@@ -54,10 +54,10 @@ def group_outcomes(events, attempts, breadth, mature_days):
     return result
 
 
-def tw_history(path):
+def tw_history(path, *, require_liquidity=False):
     try:
         market = json.loads(path.read_text(encoding="utf-8"))["markets"]["tw"]
-        if market.get("scope") != "full":
+        if market.get("scope") != "full" or (require_liquidity and not market.get("liquidity")):
             return {}
         history = market["history"]
         dates, pcts = history["dates"], history["ma60Pct"]
@@ -68,7 +68,7 @@ def tw_history(path):
         return {}
 
 
-def archive_breadth(archive, symbols, listed, wanted, closed, min_coverage):
+def archive_breadth(archive, symbols, listed, wanted, closed, min_coverage, *, use_liquidity=False):
     """Read each required annual CSV once, rolling forward over witnessed TW symbol history.
 
     Use today's verified roster (the same survivorship limitation as the report). Older
@@ -94,7 +94,11 @@ def archive_breadth(archive, symbols, listed, wanted, closed, min_coverage):
             excluded[event["symbol"]].add(event["date"])
     except (OSError, ValueError, KeyError, TypeError):
         return {}
-    above, total = defaultdict(int), defaultdict(int)
+    above, total, low = defaultdict(int), defaultdict(int), defaultdict(int)
+    if use_liquidity:
+        import pandas as pd
+        from scripts import indicator_liquidity as liquidity
+        sessions = liquidity.sessions_for('tw', warmup, last, closed)
     for symbol in symbols:
         try:
             rows = [r for r in symbol_rows(archive, symbol, years)
@@ -102,6 +106,12 @@ def archive_breadth(archive, symbols, listed, wanted, closed, min_coverage):
             rows = apply_rows(rows, factors.get(symbol))
         except (OSError, ValueError):
             continue
+        states = None
+        if use_liquidity:
+            volumes = {pd.Timestamp(r[0]): number(r[5]) for r in rows if (number(r[4]) or 0) > 0}
+            states = liquidity.classify_volume(pd.Series(volumes, dtype=float).reindex(sessions), 'tw')
+            for day in wanted:
+                low[day] += int(states.get(pd.Timestamp(day), liquidity.UNKNOWN) == liquidity.LOW)
         closes = deque(maxlen=60)
         for row in rows:
             day, close, volume = row[0], number(row[4]), number(row[5])
@@ -111,6 +121,8 @@ def archive_breadth(archive, symbols, listed, wanted, closed, min_coverage):
             # but no vote on a date without positive volume.
             closes.append(close)
             if day in wanted and len(closes) == 60 and volume is not None and volume > 0:
+                if states is not None and states.get(pd.Timestamp(day)) != liquidity.QUALIFIED:
+                    continue
                 total[day] += 1
                 above[day] += int(close * 60 > fsum(closes))
-    return {d: round(100 * above[d] / n, 1) for d, n in total.items() if n / listed >= min_coverage}
+    return {d: round(100 * above[d] / n, 1) for d, n in total.items() if listed > low[d] and n / (listed - low[d]) >= min_coverage}

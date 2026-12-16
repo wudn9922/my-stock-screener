@@ -30,10 +30,11 @@ class FullMarketBreakoutsTest(unittest.TestCase):
         self.minimum.start()
         self.addCleanup(self.minimum.stop)
         for symbol in ("2330.TW", "7777.TWO", "LARGE", "SMALL", "MICRO", "NOT_LISTED"):
-            bars = make_bars(flat_then([101, 102, 103, 104]) if symbol in ("SMALL", "7777.TWO") else [100] * 60)
+            bars = make_bars(flat_then([101, 102, 103, 104]) if symbol in ("SMALL", "7777.TWO") else [100] * 60,
+                             last="2026-10-08", volumes=[100_000] * 60)
             bars["Open"] = bars["Close"]
             full.uc.write_bars(full.uc.bars_path(self.cache, symbol), bars)
-            self.state["symbols"][symbol] = {"full": self.today, "last": AS_OF}
+            self.state["symbols"][symbol] = {"full": self.today, "last": "2026-10-08"}
         self.save()
 
     def save(self, date=None):
@@ -46,7 +47,7 @@ class FullMarketBreakoutsTest(unittest.TestCase):
     def build(self):
         return full.build_payload(full.load_inputs(self.cache, self.today), self.today)
 
-    def test_full_listing_includes_small_caps_and_otc_without_a_market_cap_or_liquidity_filter(self):
+    def test_raw_listing_still_includes_small_caps_and_otc(self):
         inputs = full.load_inputs(self.cache, self.today)
         self.assertEqual(set(inputs["us"]["frames"]), {"LARGE", "SMALL", "MICRO"})
         self.assertIn("7777.TWO", inputs["tw"]["frames"])

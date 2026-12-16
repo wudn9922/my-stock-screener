@@ -1,4 +1,5 @@
 import { palette } from '../app/palette';
+import { liquidityDescription } from '../report/indicatorLiquidity';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState } from 'react';
 import { Gauge } from 'lucide-react';
@@ -379,6 +380,7 @@ export function BreadthBody({
             檔。每條均線只以有足夠歷史且當日成交的股票為分母，缺資料不當成跌破。
           </>
         ) : null}
+        {data.liquidity ? <p>{liquidityDescription(data.liquidity)}</p> : null}
         {signals ? (
           <>
             <p>{signals.lowSignal.rule}</p>

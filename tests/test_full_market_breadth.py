@@ -12,7 +12,9 @@ from unittest.mock import patch
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_full_market_breadth as breadth  # noqa: E402
-from test_breakouts import AS_OF, make_bars  # noqa: E402
+from test_breakouts import make_bars  # noqa: E402
+
+AS_OF = "2026-10-08"
 
 
 class FullMarketBreadthTest(unittest.TestCase):
@@ -25,7 +27,8 @@ class FullMarketBreadthTest(unittest.TestCase):
                         "US": {"LARGE": {}, "SMALL": {}, "MICRO": {}}}
         self.state = {"version": 1, "symbols": {}}
         for symbol in ("2330.TW", "7777.TWO", "LARGE", "SMALL", "MICRO", "NOT_LISTED"):
-            bars = make_bars(list(range(100, 180)) if symbol == "SMALL" else [100] * 80)
+            bars = make_bars(list(range(100, 180)) if symbol == "SMALL" else [100] * 80, last=AS_OF,
+                             volumes=[100_000] * 80)
             bars["Open"] = bars["Close"]
             breadth.full.uc.write_bars(breadth.full.uc.bars_path(self.cache, symbol), bars)
             self.state["symbols"][symbol] = {"full": self.today, "last": AS_OF}
@@ -53,6 +56,22 @@ class FullMarketBreadthTest(unittest.TestCase):
         self.assertEqual(us["segments"]["all"]["ma60"], {"above": 1, "total": 3, "pct": 33.3})
         self.assertEqual(breadth.insufficient_markets(payload), [])
         self.assertEqual(us["history"]["dates"][-1], AS_OF)
+
+    def test_smallest_names_are_excluded_without_forgetting_missing_history(self):
+        low_path = breadth.full.uc.bars_path(self.cache, "MICRO")
+        low = breadth.full.uc.read_bars(low_path)
+        low["Volume"] = 9_999
+        low.loc[AS_OF, "Volume"] = 900_000   # Today's surge cannot set today's membership.
+        breadth.full.uc.write_bars(low_path, low)
+        self.listing["US"]["MISSING"] = {}
+        self.save()
+        us = self.build()["markets"]["us"]
+        self.assertEqual(us["segments"]["all"]["ma60"], {"above": 1, "total": 2, "pct": 50})
+        self.assertEqual(us["universeCount"], 4)
+        self.assertEqual(us["liquidity"]["coverageUniverse"], 3)
+        self.assertEqual(us["liquidity"]["excludedLow"], 1)
+        self.assertEqual(us["liquidity"]["unknown"], 1)
+        self.assertTrue(breadth.insufficient_markets(self.build()))
 
     def test_missing_incomplete_and_stale_bars_are_not_counted_as_below_ma(self):
         os.remove(breadth.full.uc.bars_path(self.cache, "MICRO"))

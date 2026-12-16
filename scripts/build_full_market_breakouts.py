@@ -23,6 +23,7 @@ import build_breakouts as bo  # noqa: E402
 import breakout_regimes as regimes  # noqa: E402
 import universe_cache as uc  # noqa: E402
 from build_breadth import load_daily_bars, write_json_atomic  # noqa: E402
+from scripts.indicator_liquidity import coverage_universe  # noqa: E402
 from market_sessions import archive_primary, archive_official_days, market_prices, read_policy, POLICY_FILE  # noqa: E402
 
 MIN_LIST = {"TWSE": 800, "TPEx": 500, "US": 3000}
@@ -99,7 +100,7 @@ def attach_regime_histories(inputs, report_dir, archive):
         inputs["us"]["regimeBreadth"] = regimes.us_history(report_dir / "breadth-us-history.csv")
     if "tw" in inputs:
         spec = inputs["tw"]
-        published = regimes.tw_history(report_dir / "breadth.json")
+        published = regimes.tw_history(report_dir / "breadth.json", require_liquidity=True)
         if spec["frames"]:
             # Seven monthly cohorts need six months plus the oldest 21-session window.
             as_of = bo.as_of_date(spec["frames"])
@@ -107,7 +108,7 @@ def attach_regime_histories(inputs, report_dir, archive):
             sessions = {d for bars in spec["frames"].values() for d in bars.index if start <= d <= as_of}
             needed = {d.date().isoformat() for d in sessions if d.weekday() < 5} - set(published) - set(spec["closedSessions"])
             published.update(regimes.archive_breadth(archive, spec["frames"], spec["listed"], needed,
-                                                     set(spec["closedSessions"]), MIN_COVERAGE))
+                                                     set(spec["closedSessions"]), MIN_COVERAGE, use_liquidity=True))
         spec["regimeBreadth"] = published
 
 
@@ -138,10 +139,14 @@ def monthly_history(spec, market_key, latest, months=MONTHLY_HISTORY_MONTHS):
             clipped = {symbol: bars.loc[bars.index <= as_of] for symbol, bars in frames.items()}
             clipped = {symbol: bars for symbol, bars in clipped.items() if not bars.empty}
             measured = latest if offset == 0 else bo.build_market(clipped, spec["universe"], market_key, as_of=as_of,
-                strategy_specs=MONTHLY_STRATEGIES, window_specs=(("1m", 21, "近1月"),), breadth=spec.get("regimeBreadth"))
+                strategy_specs=MONTHLY_STRATEGIES, window_specs=(("1m", 21, "近1月"),), breadth=spec.get("regimeBreadth"),
+                liquidity_listed=spec["listed"] if "liquidity" in latest else None,
+                closed=spec.get("closedSessions", ()))
             if measured:
                 point.update(asOf=as_of.strftime("%Y-%m-%d"), evaluated=measured["evaluated"])
-                sufficient = spec["listed"] > 0 and measured["evaluated"] / spec["listed"] >= MIN_COVERAGE
+                denominator = coverage_universe(measured, spec["listed"])
+                point["universeCount"] = denominator
+                sufficient = denominator > 0 and measured["evaluated"] / denominator >= MIN_COVERAGE
                 point["status"] = "ok" if sufficient else "insufficient"
                 if sufficient:
                     point["strategies"] = {key: value for key, value in measured["windows"].get("1m", {}).get("strategies", {}).items()
@@ -151,7 +156,8 @@ def monthly_history(spec, market_key, latest, months=MONTHLY_HISTORY_MONTHS):
 
 
 def build_payload(inputs, generated_at):
-    payload = bo.build_breakouts_payload(inputs, generated_at)
+    payload = bo.build_breakouts_payload({key: {**spec, "liquidity_listed": spec["listed"]}
+                                           for key, spec in inputs.items()}, generated_at)
     # The report covers different exchange calendars. Retain each market's asOf;
     # name the combined snapshot after its newest data date, never generatedAt.
     payload["asOf"] = max((market["asOf"] for market in payload["markets"].values()), default=None)
@@ -165,6 +171,8 @@ def build_payload(inputs, generated_at):
             listingAsOf=spec["listingAsOf"], listingSource=spec["listingSource"],
         )
         market["monthly"] = monthly_history(spec, key, market) if spec["frames"] else None
+        if key == "us" and spec.get("regimeBreadth"):
+            market["regimeNote"] = "美股強弱分組採獨立的歷史寬度參考序列；與本頁的流動性樣本口徑不同。"
         # Full-market rates use one 21-session cohort per monthly reference date.
         # Do not retain the generic engine's legacy five-session window.
         market["windows"] = {key: window for key, window in market["windows"].items() if key == "1m"}
@@ -176,7 +184,7 @@ def build_payload(inputs, generated_at):
 def insufficient_markets(payload):
     problems = bo.insufficient_markets(payload)
     for key, market in payload["markets"].items():
-        listed = market["universeCount"]
+        listed = coverage_universe(market, market["universeCount"])
         coverage = market["evaluated"] / listed if listed else 0
         if coverage < MIN_COVERAGE:
             problems.append(f"{key.upper()} 全市場有效日線 {market['evaluated']}/{listed}（{coverage:.1%}），未達 {MIN_COVERAGE:.0%}")

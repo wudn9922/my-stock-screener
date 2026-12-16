@@ -63,6 +63,7 @@ from breakout_regimes import group_outcomes, regime  # noqa: E402
 from breakout_outcomes import GATE_ATR_PERIOD, OBSERVATION_DAYS, evaluate_attempt, summarize_attempts, success_params  # noqa: E402
 from swing_cohort import COUNTING_MODEL, diagnostics, included, swing_attempts  # noqa: E402
 from market_sessions import market_prices, REMOVED_WEEKENDS  # noqa: E402
+from scripts import indicator_liquidity as liquidity  # noqa: E402
 
 BREAKOUTS_JSON_VERSION = 2
 HIGH_LOOKBACKS = (20, 60, 120)
@@ -248,7 +249,8 @@ def summarize(events, eligible, base_by_day, mature_days=MATURE_DAYS):
     return out
 
 
-def build_market(frames, universe_label, market_key, as_of=None, *, strategy_specs=None, window_specs=None, breadth=None):
+def build_market(frames, universe_label, market_key, as_of=None, *, strategy_specs=None, window_specs=None, breadth=None,
+                 liquidity_listed=None, closed=()):
     """
     單一市場的突破統計（純計算，不讀檔）。
     frames：{symbol: DataFrame（index 為日期，欄位 High、Low、Close、Volume）}
@@ -274,6 +276,8 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
     position = {day: index for index, day in enumerate(calendar)}
     last_position = len(calendar) - 1
     box_max_width = BOX_MAX_WIDTH[market_key]
+    states = (liquidity.membership(frames, market_key, calendar, closed) if liquidity_listed is not None else None)
+    volume_cohort = None if states is None else liquidity.coverage(states.loc[as_of], liquidity_listed, market_key)
 
     stocks = []
     anomaly_rows = []
@@ -288,6 +292,8 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
                 "dates": clean.index,
                 # 每根K在交易日曆上的位置；不在日曆上的日期（只有少數 CSV 有資料的日子）為 -1
                 "pos": np.array([position.get(day, -1) for day in clean.index]),
+                "liquid": (np.ones(len(clean), dtype=bool) if states is None
+                           else states[symbol].reindex(clean.index).eq(liquidity.QUALIFIED).to_numpy()),
                 "close": clean["Close"].to_numpy(),
                 "open": clean["Open"].to_numpy(),
                 "bars": clean,
@@ -309,7 +315,7 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
         base_returns = {}
         masks = []
         for stock in stocks:
-            mask = stock["pos"] >= first_position
+            mask = (stock["pos"] >= first_position) & stock["liquid"]
             masks.append(mask)
             last_close = stock["close"][-1]
             for index in np.flatnonzero(mask):
@@ -327,10 +333,10 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
             eligible = 0
             for stock, mask in zip(stocks, masks, strict=False):
                 fresh, level, known = stock["signals"][spec["key"]]
-                in_window = np.flatnonzero(mask)
+                in_window = np.flatnonzero(stock["pos"] >= first_position)
                 # 窗口第一天就要有完整回看＋冷卻期，才能確定窗口內第一次突破真的是「第一次」
                 swing = spec["kind"] == "swing"
-                if not len(in_window) or not (known[in_window].any() if swing else known[in_window[0]]):
+                if not mask.any() or not (known[mask].any() if swing else known[in_window[0]]):
                     continue
                 eligible += 1
                 hits = np.flatnonzero(mask & fresh)
@@ -382,11 +388,13 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
         }
 
     anomaly_rows.sort(key=lambda row: (row[0], row[1]), reverse=True)
+    measured = sum(bool(stock["liquid"][-1]) for stock in stocks)
     return {
         "asOf": as_of.strftime("%Y-%m-%d"),
         "universe": universe_label,
         "universeCount": universe_count,
-        "evaluated": len(stocks),
+        "evaluated": measured,
+        **({"liquidity": volume_cohort, "rawEvaluated": len(stocks)} if volume_cohort is not None else {}),
         # asOf 當日沒有有效K線（CSV 停更、當日無成交、只有週末K線）的檔數
         "stale": universe_count - len(stocks),
         "weekendBars": weekend_bars,
@@ -433,7 +441,9 @@ def build_breakouts_payload(inputs, generated_at):
     """inputs：與 build_breadth.load_market_inputs 相同格式；沒有股票的市場略過。"""
     markets = {}
     for key, spec in inputs.items():
-        market = build_market(spec["frames"], spec["universe"], key, breadth=spec.get("regimeBreadth")) if spec["frames"] else None
+        market = build_market(spec["frames"], spec["universe"], key, breadth=spec.get("regimeBreadth"),
+                              liquidity_listed=spec.get("liquidity_listed"),
+                              closed=spec.get("closedSessions", ())) if spec["frames"] else None
         if market is not None:
             markets[key] = market
     return {

@@ -22,6 +22,7 @@ import pandas as pd
 from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis
 from scripts import jsonio
 from scripts.market_sessions import analysis_prices, market_prices
+from scripts import indicator_liquidity as liquidity
 
 UNIVERSE_VERSION = 1
 UNIVERSE_FILE = "universe.json"
@@ -645,7 +646,7 @@ def build_stock_record(symbol, df, bench, market, name=""):
     }
 
 
-def build_universe(tickers, market, data_dir, bench, name_fn=None):
+def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_listed=None):
     """
     tickers 的 CSV 全部計算指標；過期（最後一根 K 早於市場眾數日期 7 天以上）與讀不到的略過。
     bench：{"symbol": "^TWII", "close": Series 或 None}。
@@ -697,6 +698,14 @@ def build_universe(tickers, market, data_dir, bench, name_fn=None):
             if pd.Timestamp(record["asOf"]) >= cutoff
         ]
 
+    rank_meta = None
+    if rank_listed is not None and as_of is not None:
+        dates = sorted({record["asOf"] for record in records})
+        states = liquidity.membership(frames, market.lower(), dates, excluded_dates)
+        rank_meta = liquidity.coverage(states.loc[pd.Timestamp(as_of)], rank_listed, market.lower())
+        for record in records:
+            record["rsLiquid"] = bool(states.at[pd.Timestamp(record["asOf"]), record["symbol"]] == liquidity.QUALIFIED)
+
     # A percentile compares securities observed on the same trading date.
     by_date = {}
     for record in records:
@@ -717,8 +726,20 @@ def build_universe(tickers, market, data_dir, bench, name_fn=None):
         "records": records,
         "rsDistribution": distribution,
         "rsField": RS_SCORE_FIELD,
+        **({"rsLiquidity": rank_meta} if rank_meta is not None else {}),
         "nonTradingDates": sorted(excluded_dates),
     }
+
+
+def apply_liquid_ranks(records):
+    """Rerank after all source/anomaly filters, leaving all stored scores intact."""
+    groups = {}
+    for record in records:
+        record["metrics"]["rsRank"] = None
+        if record.get("rsLiquid"):
+            groups.setdefault(record["asOf"], []).append(record["metrics"])
+    for members in groups.values():
+        assign_rs_rank(members, RS_SCORE_FIELD)
 
 
 def make_lookup(universe, data_dir, bench_map):
@@ -1044,11 +1065,18 @@ def full_rs_distribution(document, market, reference_as_of=None, today=None):
         return None
 
     column = fields.index(field)
+    rows = entry["rows"]
+    if entry.get("rsLiquidity"):
+        if not {"rsRank", "asOf"}.issubset(fields):
+            return None
+        rank_col, date_col = fields.index("rsRank"), fields.index("asOf")
+        rows = [r for r in rows if len(r) > max(rank_col, date_col) and r[rank_col] is not None
+                and r[date_col] == entry["asOf"]]
     values = sorted(
         value
         for value in (
             finite_or_none(row[column]) if isinstance(row, list) and len(row) > column else None
-            for row in entry["rows"]
+            for row in rows
         )
         if value is not None
     )

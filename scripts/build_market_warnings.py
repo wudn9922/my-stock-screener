@@ -26,6 +26,7 @@ from market_sessions import UNKNOWN_VOLUME_DATES, market_prices, primary_referen
 from breakout_outcomes import BARRIER_PCT, CLOSE_BUFFER_ATR, GATE_ATR_PERIOD, OBSERVATION_DAYS
 from swing_breakouts import ATR_PERIOD, REVERSAL_ATR
 from index_daily import read_index_daily, IndexDailyError, DEFAULT_ARCHIVE
+from scripts import indicator_liquidity as liquidity
 
 ROOT = Path(__file__).resolve().parents[1]
 PARAMS = json.loads(Path(__file__).with_name("market_warnings_params.json").read_text())
@@ -261,7 +262,7 @@ def archived_stock(root, symbol, market, years):
             raise ValueError("Invalid archive date/count")
 
 
-def archive_counts(root, symbols, listed, market, calendar, params):
+def archive_counts(root, symbols, listed, market, calendar, params, *, use_liquidity=False):
     """Reconstruct only the old prefix on the existing completed-session calendar."""
     from kline_archive import LOG
     import kline_integrity as ki
@@ -290,7 +291,7 @@ def archive_counts(root, symbols, listed, market, calendar, params):
             rows = apply_rows(rows, factors.get(symbol))
             if rows:
                 bars = pd.DataFrame(
-                    [[*r[1:5], r[5] or np.nan] for r in rows], index=[dates[r[0]] for r in rows],
+                    [[*r[1:5], r[5]] for r in rows], index=[dates[r[0]] for r in rows],
                     columns=["Open", "High", "Low", "Close", "Volume"], dtype=float)
                 op, high, low, close, volume = bars.to_numpy().T
                 ok = (low <= np.minimum(op, close)) & (high >= np.maximum(op, close)) & np.isfinite(volume)
@@ -299,8 +300,13 @@ def archive_counts(root, symbols, listed, market, calendar, params):
             continue
     if len(frames) / listed < params["minCoverage"]:
         return pd.Series(dtype=float)
-    _, _, valid = stock_matrices(frames, calendar)
+    _, volume, valid = stock_matrices(frames, calendar)
     events = market_attempts(frames, valid, calendar, f"{market} archive", params, with_outcomes=False)
+    if use_liquidity:
+        states = liquidity.classify_volume(volume, market)
+        events = [(s, a) for s, a in events if states.at[a["date"], s] == liquidity.QUALIFIED]
+        valid &= states.eq(liquidity.QUALIFIED)
+        listed = listed - states.eq(liquidity.LOW).sum(axis=1)
     return breakout_counts(events, valid, listed, params).round(7)
 
 
@@ -323,15 +329,26 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     as_of = bo.as_of_date(clipped)
     calendar = calendar[calendar <= as_of]
     close, volume, valid = stock_matrices(clipped, calendar)
-    evaluated = int(valid.iloc[-1].sum())
-    if evaluated / spec["listed"] < params["minCoverage"] or evaluated < params["minEvaluated"]:
-        raise ValueError(f"{market.upper()} 全市場有效日線 {evaluated}/{spec['listed']}，覆蓋不足，保留舊檔")
+    states = liquidity.classify_volume(volume, market) if spec.get("liquidity_market") else None
+    listed = spec["listed"]
+    measured = valid if states is None else valid & states.eq(liquidity.QUALIFIED)
+    meta = None if states is None else liquidity.coverage(states.iloc[-1], listed, market)
+    denominator = listed if meta is None else meta["coverageUniverse"]
+    evaluated = int(measured.iloc[-1].sum())
+    if not denominator or evaluated / denominator < params["minCoverage"] or evaluated < params["minEvaluated"]:
+        raise ValueError(f"{market.upper()} 全市場有效日線 {evaluated}/{denominator}，覆蓋不足，保留舊檔")
     leaders = leader_membership(close, volume, market, params)
     events = market_attempts(clipped, valid, calendar, market, params)
+    if states is not None:
+        if (previous or {}).get("liquidity", {}).get("rule") != liquidity.RULE:
+            previous = None  # Do not splice unfenced observations into a new percentile history.
+        events = [(s, a) for s, a in events if states.at[a["date"], s] == liquidity.QUALIFIED]
+        leaders &= states.eq(liquidity.QUALIFIED)
+    coverage_series = listed if states is None else listed - states.eq(liquidity.LOW).sum(axis=1)
     successes = matured_rates(events, leaders, calendar, cfg["successWindow"], params)
     # Match the persisted series precision so equal past/current counts do not
     # change sides of a strict quantile comparison after a JSON round trip.
-    count = breakout_counts(events, valid, spec["listed"], params).round(7)
+    count = breakout_counts(events, measured, coverage_series, params).round(7)
     # Retain already-calculated dated observations after the rolling price cache
     # drops their input. This lets 400/756-session thresholds mature prospectively.
     saved = (previous or {}).get("series", [])
@@ -359,13 +376,14 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
             and latest_quantile_sample_count(count, params) < params["quantileMinValid"]):
         # A few halted/stale securities may predate the common cache history.
         # Never fill a failed 21-session window once the full roster was available.
-        start_pos = np.flatnonzero(valid.sum(axis=1) / spec["listed"] >= params["minCoverage"])[0]
+        start_pos = np.flatnonzero(measured.sum(axis=1) / coverage_series >= params["minCoverage"])[0]
         prefix = calendar[:min(calendar.get_loc(first), start_pos + params["countWindow"] - 1)]
         target = max(history_start, calendar[-min(len(calendar), params["quantileWindow"] + 1)])
         begin = prefix.searchsorted(target)
         if begin < len(prefix):
+            kwargs = {"use_liquidity": True} if states is not None else {}
             earlier = archive_counts(archive_dir, clipped, spec["listed"], market,
-                                     prefix[max(0, begin - warmup):], params)
+                                     prefix[max(0, begin - warmup):], params, **kwargs)
             observed = earlier.reindex(prefix[begin:]).dropna()
             if not observed.empty:
                 count.loc[observed.index] = observed
@@ -428,6 +446,10 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
             "limitations": ["名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。",
                              "個股歷史依快取與已驗證封存實際覆蓋；已產生的突破家數沿用日期累積，三年分位數至少400個值，歷史不足保留缺值，不推定正常。",
                              "缺乏上一個已確認高點的第一次高點不納入；日線無法推斷成交先後與可執行價格。"]}
+    if meta is not None:
+        result["liquidity"] = meta
+        result["limitations"].append(liquidity.description(meta))
+        result["limitations"].append("既有歷史研究證據為舊樣本口徑，不與新流動性樣本直接比較。")
     if rebuilt and not rebuilt.get("samples"):
         result["countReconstruction"] = rebuilt
     elif rebuilt and rebuilt["through"] >= str(history_start.date()):
@@ -451,7 +473,8 @@ def build_payload(inputs, indices, now, previous=None, archive_dir=None):
             if missing:
                 raise IndexDailyError("；".join(missing))
             old_market = prior if prior and "asOf" in prior else None
-            markets[key] = build_market(inputs[key], indices, key, now, previous=old_market, archive_dir=archive_dir)
+            markets[key] = build_market({**inputs[key], "liquidity_market": key}, indices, key, now,
+                                        previous=old_market, archive_dir=archive_dir)
             markets[key]["update"] = {"status": "updated", "checkedAt": now.isoformat(),
                                        "generatedAt": now.isoformat(), "reason": None}
             updated += 1

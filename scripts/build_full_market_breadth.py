@@ -10,12 +10,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import build_breadth as breadth  # noqa: E402
 import build_full_market_breakouts as full  # noqa: E402
+from scripts.indicator_liquidity import coverage_universe  # noqa: E402
 
 
 def build_payload(inputs, generated_at):
     # Use exactly the entry-success universe, including small caps and TPEx.
     specs = {
-        key: {**spec, "segment_of": {
+        key: {**spec, "liquidity_market": key, "segment_of": {
             symbol: "tpex" if symbol.endswith(".TWO") else "twse"
             for symbol in spec["frames"]
         } if key == "tw" else None}
@@ -28,7 +29,7 @@ def build_payload(inputs, generated_at):
         market.update(
             scope="full", universeCount=spec["listed"],
             coverage={"loaded": loaded, "missing": spec["listed"] - loaded,
-                      "notTraded": loaded - market["segments"]["all"]["count"]},
+                      "notTraded": loaded - market.pop("rawPresent")},
             listingAsOf=spec["listingAsOf"], listingSource=spec["listingSource"],
         )
     return payload
@@ -41,7 +42,7 @@ def insufficient_markets(payload):
         if not market:
             problems.append(f"{key.upper()} 全市場沒有可評估日線")
             continue
-        count, listed = market["segments"]["all"]["count"], market["universeCount"]
+        count, listed = market["segments"]["all"]["count"], coverage_universe(market, market["universeCount"])
         if not listed or count / listed < full.MIN_COVERAGE:
             problems.append(f"{key.upper()} 全市場有效日線 {count}/{listed}，未達 {full.MIN_COVERAGE:.0%}")
     return problems
@@ -64,7 +65,7 @@ def main(argv=None):
         return 1
     for key, market in payload["markets"].items():
         print(f"✅ {key.upper()} 全市場寬度：{market['asOf']}，"
-              f"有效 {market['segments']['all']['count']}/{market['universeCount']} 檔，"
+              f"有效 {market['segments']['all']['count']}/{coverage_universe(market, market['universeCount'])} 檔，"
               f"快取缺漏 {market['coverage']['missing']} 檔", flush=True)
     return 0
 

@@ -98,6 +98,8 @@ def rank_rows(document, day):
     fields = document["fields"]
     if rows["scope"] != "full" or rows["asOf"] != day or rows["benchmark"] != "^TWII":
         raise ValueError("RS inputs were not a current Taiwan full-market calculation")
+    cohort = rows.get("rsLiquidity")
+    rank_col = fields.index("rsRank") if cohort else None
     symbol_col, asof_col, score_col = (fields.index(field) for field in ("symbol", "asOf", RS_SCORE_FIELD))
     eligible = []
     seen = set()
@@ -107,8 +109,10 @@ def rank_rows(document, day):
             if symbol in seen:
                 raise ValueError("Duplicated current Taiwan RS symbol")
             seen.add(symbol)
-            eligible.append({"symbol": symbol, RS_SCORE_FIELD: row[score_col]})
-    if len(eligible) < .90 * rows["counts"]["listed"] or rows["counts"]["listed"] <= 0:
+            if rank_col is None or row[rank_col] is not None:
+                eligible.append({"symbol": symbol, RS_SCORE_FIELD: row[score_col]})
+    denominator = cohort["coverageUniverse"] if cohort else rows["counts"]["listed"]
+    if len(eligible) < .90 * denominator or denominator <= 0:
         raise ValueError("Incomplete current Taiwan RS cohort")
     # Use the same score distribution, tie rule, and 1–99 cap as the
     # established daily ranking engine; do not include yesterday's rows.
@@ -128,14 +132,19 @@ def snapshot(source, day, run_id, attempt, now):
         built_at = timestamp(document.get("generatedAt"))
         if built_at.astimezone(TAIPEI).date().isoformat() < day or built_at > now:
             raise ValueError("Stale or future nightly input build time")
+    from scripts.indicator_liquidity import coverage_universe
     tw_breadth = breadth["markets"]["tw"]
+    breadth_count = coverage_universe(tw_breadth, tw_breadth["universeCount"])
     tw_warning = warning["markets"]["tw"]
+    warning_cohort = tw_warning.get("liquidity")
     if (tw_breadth["asOf"] != day or tw_breadth.get("scope") != "full"
-            or tw_breadth["segments"]["all"]["count"] < .9 * tw_breadth["universeCount"]
-            or not tw_breadth["universeCount"]
+            or tw_breadth["segments"]["all"]["count"] < .9 * breadth_count
+            or not breadth_count
             or tw_breadth["history"]["dates"][-1] != day
             or tw_warning["asOf"] != day or tw_warning["evaluated"] < .9 * tw_warning["stocks"]
-            or not tw_warning["stocks"] or tw_warning["closes"][-1]["date"] != day):
+            or not tw_warning["stocks"] or tw_warning["closes"][-1]["date"] != day
+            or (warning_cohort and (warning_cohort["coverageUniverse"] <= 0
+                                    or warning_cohort["evaluated"] < .9 * warning_cohort["coverageUniverse"]))):
         raise ValueError("Breadth and breakout sources do not both cover the complete Taiwan session")
     return {"version": 1, "asOf": day, "generatedAt": now.isoformat(),
             "upstream": {"runId": run_id, "attempt": attempt},

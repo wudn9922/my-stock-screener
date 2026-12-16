@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { indicatorLiquiditySchema, type IndicatorLiquidity } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
 import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
@@ -91,6 +92,7 @@ const marketSchema = z
     universe: text,
     scope: z.unknown().optional(),
     universeCount: countOf,
+    liquidity: indicatorLiquiditySchema.optional().catch(undefined),
     coverage: z.object({ loaded: countOf, missing: countOf, notTraded: countOf }).optional(),
     segments: z.object({
       all: segmentSchema,
@@ -102,7 +104,7 @@ const marketSchema = z
   .transform((market) => ({
     asOf: market.asOf,
     universe: market.universe,
-    ...(market.scope === 'full' ? { scope: 'full' as const, universeCount: market.universeCount, coverage: market.coverage } : {}),
+    ...(market.scope === 'full' ? { scope: 'full' as const, universeCount: market.universeCount, coverage: market.coverage, liquidity: market.liquidity } : {}),
     segments: {
       all: market.segments.all,
       twse: market.segments.twse ?? null,
@@ -154,6 +156,7 @@ export interface BreadthMarket {
   universe: string;
   scope?: 'full';
   universeCount?: number;
+  liquidity?: IndicatorLiquidity;
   coverage?: { loaded: number; missing: number; notTraded: number };
   segments: { all: BreadthSegment; twse: BreadthSegment | null; tpex: BreadthSegment | null };
   history: BreadthHistory;

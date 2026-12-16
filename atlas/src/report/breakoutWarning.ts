@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { indicatorLiquiditySchema } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
 import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
@@ -81,6 +82,7 @@ const marketSchema = z.object({
   asOf: date,
   index: z.object({ symbol: z.string(), name: z.string() }),
   stocks: z.number().int().nonnegative(),
+  liquidity: indicatorLiquiditySchema.optional().catch(undefined),
   failedStocks: z.number().int().nonnegative(),
   note: z.string().nullable(),
   methods: z.partialRecord(z.enum(['swing', 'ema20']), methodSchema),

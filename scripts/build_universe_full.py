@@ -1443,13 +1443,16 @@ class Run:
         names = {symbol: (item.get("name") or "") for symbol, item in listing.items()}
         universe = report_metrics.build_universe(
             eligible, market, uc.bars_dir(self.cache_dir), self.bench.get(market),
-            name_fn=lambda symbol: names.get(symbol, ""),
+            name_fn=lambda symbol: names.get(symbol, ""), rank_listed=len(listing),
         )
         records = universe["records"]
         reasons["other"] += len(eligible) - len(records)
         anomalies = (us_quality.guard(records, report_metrics.assign_rs_rank, report_metrics.RS_SCORE_FIELD,
                                       vouched=self.vouched_us_movers(records))
                      if market == "US" else {})
+        rank_meta = universe.get("rsLiquidity")
+        if rank_meta is not None:
+            report_metrics.apply_liquid_ranks(records)
         rows = [
             report_metrics.record_to_row(record) + ([anomalies.get(record["symbol"])] if anomalies else [])
             + self.profile(market, record["symbol"], record["close"])
@@ -1457,6 +1460,8 @@ class Run:
         ]
         info = self.list_info.get(market) or {}
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
+        if rank_meta is not None:
+            note += " RS 百分位：" + report_metrics.liquidity.description(rank_meta)
         if anomalies:
             note += f" {len(anomalies):,} 檔指標異常，暫不列入篩選或排名。"
         self.log(f"📊 {market} 全市場：名單 {len(listing):,}、輸出 {len(rows):,}、排除 {dict(reasons)}")
@@ -1474,6 +1479,7 @@ class Run:
             "asOf": universe["asOf"],
             "universe": label,
             "scope": "full",
+            **({"rsLiquidity": rank_meta} if rank_meta is not None else {}),
             "note": note,
             "counts": {
                 "listed": len(listing),

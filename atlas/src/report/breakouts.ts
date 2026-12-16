@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { indicatorLiquiditySchema, type IndicatorLiquidity } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
 import { countOf, finiteOrNull, optionalText, pctOf, text } from './breadth';
 
@@ -135,6 +136,8 @@ export interface BreakoutMarket {
   coverage: { loaded: number; missing: number } | null;
   listingAsOf: string | null;
   listingSource: string;
+  liquidity?: IndicatorLiquidity;
+  regimeNote?: string;
   asOf: string | null;
   universe: string;
   universeCount: number;
@@ -335,6 +338,9 @@ const marketSchema = z
     currentRegime: z.enum(REGIMES).nullable().catch(null).optional(),
     scope: z.unknown().optional(),
     coverage: z.unknown().optional(),
+    liquidity: indicatorLiquiditySchema.optional().catch(undefined),
+    rawEvaluated: z.number().int().nonnegative().optional(),
+    regimeNote: z.string().optional(),
     listingAsOf: optionalText,
     listingSource: text,
     asOf: optionalText,
@@ -361,7 +367,9 @@ const marketSchema = z
     const missing = finiteOrNull(coverage.missing);
     const full = market.scope === 'full' && loaded !== null && missing !== null &&
       Number.isInteger(loaded) && Number.isInteger(missing) && loaded >= market.evaluated && missing >= 0 &&
-      loaded + missing === market.universeCount && loaded - market.evaluated === market.stale;
+      loaded + missing === market.universeCount && loaded - (market.rawEvaluated ?? market.evaluated) === market.stale &&
+      (!market.liquidity || (market.liquidity.excludedLow + market.liquidity.coverageUniverse === market.universeCount &&
+        market.evaluated <= market.liquidity.qualified && market.evaluated <= (market.rawEvaluated ?? 0)));
     return {
       ...market,
       scope: full ? 'full' : 'legacy',
@@ -464,12 +472,12 @@ export function withMonthlyBackfill(latest: BreakoutsLoadResult, saved: Breakout
     if (!current || current.scope !== 'full' || current.monthly || !current.asOf || !current.windows['1m'] ||
       backfill?.scope !== 'full' || backfill.asOf !== current.asOf || !backfill.monthly ||
       current.boxMaxWidthPct !== backfill.boxMaxWidthPct || !current.universeCount ||
-      current.evaluated / current.universeCount < 0.9) continue;
+      current.evaluated / (current.liquidity?.coverageUniverse ?? current.universeCount) < 0.9) continue;
     const historical = backfill.monthly.points.filter(point => point.targetDate < current.asOf!);
     if (!historical.length) continue;
     markets[key] = { ...current, monthly: { intervalMonths: 1, referenceDate: current.asOf, calculatedAt: saved.data.generatedAt,
       points: [...historical, { targetDate: current.asOf, asOf: current.asOf, status: 'ok',
-        evaluated: current.evaluated, universeCount: current.universeCount,
+        evaluated: current.evaluated, universeCount: current.liquidity?.coverageUniverse ?? current.universeCount,
         strategies: current.windows['1m'].strategies }] } };
     changed = true;
   }
