@@ -1,0 +1,41 @@
+{
+  "_comment": "Every conservative-PE route, one shared ranking (scripts/conservative_pe_replacement.py). Each workflow keeps its own keys, quotas and gates; every run reads this file and the current reports. levels: reasoning levels the route can send, highest first, each with its Artificial Analysis Intelligence Index (null = unknown). A route runs at its first level; only routes with reasoningParam step down one level, and only after a request timeout. fixedLevel: the effort is set by the daily provider config and never changes. freeUntil: last UTC date a time-limited free model may be used (null = no end date published); a route past it drops out of the ranking and its fill stops before any request. Refresh scores with the snapshot (config/conservative-pe-aa-snapshot.json).",
+  "asOf": "2026-12-16",
+  "sources": {
+    "aa": "Artificial Analysis Intelligence Index v5 (https://artificialanalysis.ai/), Conservative PE AA preview run 49467592039 on 2026-12-15, as copied into config/conservative-pe-aa-snapshot.json; the effort AA rated is not listed there, so each fixed or top level reuses that score.",
+    "hy4": "Tencent HY4 Preview 35: repo owner's handoff of 2026-12-16 (docs/handoff/ember-selection-expansion.md); the AA preview run listed it unrated.",
+    "deepseek-v4.1-flash-max": "DeepSeek V4.1 Flash at max reasoning 41: the Artificial Analysis website's latest update, as reported by the repo owner on 2026-12-16; the AA free API preview of 2026-12-15 still listed it unrated.",
+    "levels": "Lower levels (high) are accepted by the repo's request validators for OpenRouter (check_openrouter), OrcaRouter and Zro rows and sent as reasoning.effort; AA has no score for them here (null).",
+    "modelscope": "ModelScope's API documentation for a reasoning-level parameter on DeepSeek-V4.1-Flash-1214 is not in this repo, so the route sends none: one level, the unverified provider default, score unknown."
+  },
+  "routes": [
+    {"id": "gemini-hydrogen", "workflow": "conservative-pe-ai.yml", "provider": "gemini-hydrogen", "model": "gemini-4-hydrogen",
+     "levels": [{"effort": "high", "score": 41}], "fixedLevel": true, "reasoningParam": null,
+     "dailyCap": 18, "ledger": "conservativePeAiBudget", "freeUntil": null, "timeLimitedFree": false},
+    {"id": "gemini-flash", "workflow": "conservative-pe-ai.yml", "provider": "gemini-flash", "model": "gemini-3.8-flash",
+     "levels": [{"effort": "low", "score": 22}], "fixedLevel": true, "reasoningParam": null,
+     "dailyCap": 18, "ledger": "conservativePeAiBudget", "freeUntil": null, "timeLimitedFree": false},
+    {"id": "groq-qwen", "workflow": "conservative-pe-ai.yml", "provider": "groq-qwen", "model": "qwen/qwen3.8-27b",
+     "levels": [{"effort": "low", "score": 16}], "fixedLevel": true, "reasoningParam": null,
+     "dailyCap": 25, "ledger": "conservativePeAiBudget", "freeUntil": null, "timeLimitedFree": false},
+    {"id": "cloudflare-qwen", "workflow": "conservative-pe-ai.yml", "provider": "cloudflare-qwen", "model": "@cf/qwen/qwen3.8-27b",
+     "levels": [{"effort": "medium", "score": 18}], "fixedLevel": true, "reasoningParam": null,
+     "dailyCap": 7, "ledger": "conservativePeAiBudget", "freeUntil": null, "timeLimitedFree": false},
+    {"id": "ember", "workflow": "conservative-pe-ember-fill.yml", "provider": "openrouter-free", "model": "meta/muse-ember-1.1:free",
+     "levels": [{"effort": "max", "score": 41}, {"effort": "high", "score": null}], "fixedLevel": false,
+     "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
+    {"id": "orca-hy4", "workflow": "conservative-pe-free-fill.yml", "provider": "orcarouter-aa", "model": "tencent/hy4-preview-free",
+     "levels": [{"effort": "max", "score": 35}, {"effort": "high", "score": null}], "fixedLevel": false,
+     "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
+    {"id": "orca-v41", "workflow": "conservative-pe-free-fill.yml", "provider": "orcarouter-aa", "model": "deepseek/deepseek-v4.1-flash-free",
+     "levels": [{"effort": "max", "score": 41}, {"effort": "high", "score": null}], "fixedLevel": false,
+     "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
+    {"id": "zro-v41", "workflow": "conservative-pe-free-fill.yml", "provider": "zro-aa", "model": "deepseek-v4.1-flash",
+     "levels": [{"effort": "max", "score": 41}, {"effort": "high", "score": null}], "fixedLevel": false,
+     "reasoningParam": "reasoning.effort", "dailyCap": 50, "ledger": null, "freeUntil": null, "timeLimitedFree": true},
+    {"id": "modelscope", "workflow": "conservative-pe-modelscope-fill.yml", "provider": "modelscope-native",
+     "model": "deepseek-ai/DeepSeek-V4.1-Flash-1214",
+     "levels": [{"effort": "provider-default-unverified", "score": null}], "fixedLevel": false, "reasoningParam": null,
+     "dailyCap": 10, "ledger": "conservativePeModelscopeBudget", "freeUntil": null, "timeLimitedFree": false}
+  ]
+}

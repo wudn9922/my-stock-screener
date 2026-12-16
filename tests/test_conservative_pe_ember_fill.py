@@ -1,5 +1,6 @@
 """Manual OpenRouter ember fill: planning, stop rules and offline HTTP only."""
 from contextlib import redirect_stdout
+import datetime as dt
 from io import StringIO
 import json
 from pathlib import Path
@@ -8,8 +9,10 @@ import re
 import unittest
 from unittest.mock import Mock, patch
 
+import requests
 
 from scripts import conservative_pe_ember_fill as fill
+from scripts import conservative_pe_replacement as policy
 from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, response
 
 pe = fill.pe
@@ -27,37 +30,11 @@ def completion(**changes):
     return response(payload={**payload, **changes})
 
 
-class PlanTests(unittest.TestCase):
-    def test_missing_first_then_only_qwen_reports_oldest_first(self):
-        with TemporaryDirectory() as directory:
-            output = Path(directory)
-            reports = {
-                "OLDQ": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt="2026-11-01T00:00:00+00:00"),
-                "NEWQ": dict(provider="cloudflare-qwen", model="@cf/qwen/qwen3.8-27b", generatedAt="2026-12-01T00:00:00+00:00"),
-                "GEM": dict(provider="gemini-flash", model="gemini-3.8-flash", generatedAt="2026-10-01T00:00:00+00:00"),
-            }
-            for symbol, report in reports.items():
-                (output / (symbol + ".json")).write_text(json.dumps(report))
-            selected = {s: company(s) for s in ("NEWQ", "OLDQ", "GEM", "ZZZ", "AAA")}
-            missing, qwen = fill.plan(selected, output, replace_qwen=True,
-                                      has_segments=lambda c: c["symbol"] == "ZZZ")
-            self.assertEqual([c["symbol"] for c in missing], ["ZZZ", "AAA"])
-            self.assertEqual([c["symbol"] for c in qwen], ["OLDQ", "NEWQ"])
-            _, none = fill.plan(selected, output, replace_qwen=False)
-            self.assertEqual(none, [])
-
-    def test_dated_free_snapshot_is_accepted_but_paid_names_are_not(self):
-        self.assertTrue(pe.openrouter_model_matches(MODEL, MODEL))
-        self.assertTrue(pe.openrouter_model_matches("meta/muse-ember-1.1-20261208:free", MODEL))
-        for actual in ("meta/muse-ember-1.1", "meta/muse-ember-1.1-20261208", "meta/muse-ember-1.1-x:free",
-                       "meta/muse-ember-1.2:free", None):
-            self.assertFalse(pe.openrouter_model_matches(actual, MODEL))
-        self.assertFalse(pe.openrouter_model_matches("x-20260101", "x"))
+BOOK = policy.load()
 
 
-SCORES = {"meta/muse-ember-1.1:free": 41, "gemini-4-hydrogen": 41, "hy4": 35, "tencent/hy4-preview-free": 35,
-          "gemini-3.8-flash": 22, "z-ai/glm-5.3:free": 23, "qwen/qwen3.8-27b": 16, "@cf/qwen/qwen3.8-27b": 18,
-          "edge/model-32": 32, "edge/model-33": 33}
+def at(days_ago):
+    return (NOW - dt.timedelta(days=days_ago)).isoformat()
 
 
 def write_reports(output, reports):
@@ -66,148 +43,42 @@ def write_reports(output, reports):
         (output / (symbol + ".json")).write_text(text)
 
 
-def at(day):
-    return f"2026-{day}T00:00:00+00:00"
-
-
-class TierTests(unittest.TestCase):
-    REPORTS = {
-        "QNEW": dict(provider="cloudflare-qwen", model="@cf/qwen/qwen3.8-27b", generatedAt=at("12-01")),
-        "QOLD": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at("11-01")),
-        "FLNEW": dict(provider="gemini-flash", model="gemini-3.8-flash", generatedAt=at("12-05")),
-        "FLOLD": dict(provider="gemini-flash", model="gemini-3.8-flash", generatedAt=at("10-05")),
-        "GLM": dict(provider="openrouter-aa", model="z-ai/glm-5.3:free", generatedAt=at("11-20")),
-        "EDGE32": dict(provider="openrouter-aa", model="edge/model-32", generatedAt=at("12-10")),
-        "EDGE33": dict(provider="openrouter-aa", model="edge/model-33", generatedAt=at("09-10")),
-        "HY4": dict(provider="orcarouter-aa", model="hy4", generatedAt=at("09-01")),
-        "HYD": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at("10-01")),
-        "UNK": dict(provider="zro-aa", model="deepseek-v4.1-flash-1214", generatedAt=at("11-11")),
-        "NOMODEL": dict(provider="gemini-flash", model=None, generatedAt=at("11-12")),
-        "EMB": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", generatedAt=at("01-01")),
-        "EMBAA": dict(provider="openrouter-aa", model="meta/muse-ember-1.1-20261208:free", generatedAt=at("01-02")),
-        "BROKEN": "{not json",
-    }
-
-    def plan(self, output, **flags):
-        options = dict(replace_qwen=True, replace_low_aa=True, replace_stale=True, scores=SCORES,
-                       has_segments=lambda c: c["symbol"] == "ZZZ")
-        options.update(flags)
-        selected = {s: company(s) for s in [*self.REPORTS, "ZZZ", "AAA"]}
-        tiers = fill.plan_tiers(selected, output, **options)
-        return {kind: [c["symbol"] for c in tiers[kind]] for kind in fill.KINDS}
-
-    def test_full_order_tiers_are_exclusive_and_oldest_first(self):
+class PlanTests(unittest.TestCase):
+    def test_ember_uses_the_shared_policy_at_max_and_keeps_its_own_newer_reports(self):
+        route, lower = fill.registry_route(BOOK, "ember", MODEL, "max", NOW)
+        self.assertEqual((route.effort, route.score), ("max", 41))
+        self.assertEqual(lower[0], "high")
         with TemporaryDirectory() as directory:
             output = Path(directory)
-            write_reports(output, self.REPORTS)
-            tiers = self.plan(output)
-        self.assertEqual(tiers, {
-            "missing": ["ZZZ", "AAA"],
-            "qwen": ["QOLD", "QNEW"],
-            # AA <= 32 only; 33 and HY4 (35) are not low.
-            "low-aa": ["FLOLD", "GLM", "FLNEW", "EDGE32"],
-            # Unreadable report first (no time), then unknown-AA and high-AA reports, oldest first.
-            "stale": ["BROKEN", "HY4", "EDGE33", "HYD", "UNK", "NOMODEL"],
-        })
-        flat = [symbol for kind in fill.KINDS for symbol in tiers[kind]]
-        self.assertEqual(len(flat), len(set(flat)))
-        self.assertNotIn("EMB", flat)
-        self.assertNotIn("EMBAA", flat)
+            write_reports(output, {
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at(1)),
+                "HY4": dict(provider="orcarouter-aa", model="tencent/hy4-preview-free", generatedAt=at(1)),
+                "HYD": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(26)),
+                "HYDNEW": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(3)),
+                "EMB": dict(provider="openrouter-free", model=MODEL, modelEffort="max", generatedAt=at(24)),
+            })
+            selected = {s: company(s) for s in ("Q", "HY4", "HYD", "HYDNEW", "EMB", "M")}
+            chosen = policy.plan(selected, output, route, BOOK, NOW)
+        self.assertEqual([(k, c["symbol"]) for k, c in chosen],
+                         # Q 25 + 0.4, HYD 0.4 x 26 = 10.4, HY4 6 + 0.4; EMB (24 days) and HYDNEW are kept.
+                         [("missing", "M"), ("lower-score", "Q"), ("stale", "HYD"), ("lower-score", "HY4")])
 
-    def test_disabled_tiers_stay_empty_and_do_not_move_reports_down(self):
-        with TemporaryDirectory() as directory:
-            output = Path(directory)
-            write_reports(output, self.REPORTS)
-            only_stale = self.plan(output, replace_qwen=False, replace_low_aa=False)
-            only_low = self.plan(output, replace_qwen=False, replace_stale=False)
-        self.assertEqual((only_stale["qwen"], only_stale["low-aa"]), ([], []))
-        # Qwen and low-AA reports stay in their own tier even when it is off.
-        self.assertEqual(only_stale["stale"], ["BROKEN", "HY4", "EDGE33", "HYD", "UNK", "NOMODEL"])
-        self.assertEqual((only_low["qwen"], only_low["stale"]), ([], []))
-        self.assertEqual(only_low["low-aa"], ["FLOLD", "GLM", "FLNEW", "EDGE32"])
+    def test_registry_mismatch_or_ended_free_period_stops_before_requests(self):
+        with self.assertRaisesRegex(pe.Invalid, "does not match"):
+            fill.registry_route(BOOK, "ember", MODEL, "high", NOW)
+        with self.assertRaisesRegex(pe.Invalid, "does not match"):
+            fill.registry_route(BOOK, "ember", "meta/other:free", "max", NOW)
+        ended = dict(BOOK.routes, ember=policy.Entry(**{**BOOK.routes["ember"].__dict__, "free_until": "2026-11-26"}))
+        with self.assertRaisesRegex(pe.Invalid, "Free period"):
+            fill.registry_route(policy.Book("x", ended, BOOK.snapshot), "ember", MODEL, "max", NOW)
 
-    def test_unknown_aa_is_never_low_and_without_a_snapshot_nothing_is_low(self):
-        with TemporaryDirectory() as directory:
-            output = Path(directory)
-            write_reports(output, self.REPORTS)
-            tiers = self.plan(output, scores=None)
-        self.assertEqual(tiers["low-aa"], [])
-        self.assertIn("FLOLD", tiers["stale"])
-        self.assertIsNone(fill.aa_index({"model": "deepseek-v4.1-flash-1214"}, SCORES))
-        self.assertIsNone(fill.aa_index({"model": None}, SCORES))
-        self.assertEqual(fill.tier({"model": "unknown/model"}, SCORES), "stale")
-
-    def test_aa_index_matching(self):
-        self.assertEqual(fill.aa_index({"model": "gemini-3.8-flash"}, SCORES), 22)
-        self.assertEqual(fill.aa_index({"model": "gemini-3.8-flash-20261201"}, SCORES), 22)
-        self.assertEqual(fill.aa_index({"model": "z-ai/glm-5.3"}, SCORES), 23)
-        self.assertEqual(fill.aa_index({"model": "qwen/qwen3.8-27b"}, SCORES), 16)
-        # Ambiguous normalized name: the higher score, so an uncertain match is not pulled into low-AA.
-        self.assertEqual(fill.aa_index({"model": "other/qwen3.8-27b"}, SCORES), 18)
-
-    def test_ember_reports_are_recognised_by_model_not_provider(self):
-        self.assertTrue(fill.is_ember({"provider": "openrouter-aa", "model": "meta/muse-ember-1.1-20261208:free"}))
-        self.assertTrue(fill.is_ember({"provider": "openrouter-free", "model": MODEL}))
-        self.assertFalse(fill.is_ember({"provider": "openrouter-free", "model": "z-ai/glm-5.3:free"}))
-        self.assertIsNone(fill.tier({"provider": "openrouter-free", "model": MODEL}, SCORES))
-
-    def test_plan_keeps_its_missing_and_qwen_contract(self):
-        with TemporaryDirectory() as directory:
-            output = Path(directory)
-            write_reports(output, self.REPORTS)
-            selected = {s: company(s) for s in [*self.REPORTS, "ZZZ", "AAA"]}
-            missing, qwen = fill.plan(selected, output, replace_qwen=True, has_segments=lambda c: c["symbol"] == "ZZZ")
-        self.assertEqual([c["symbol"] for c in missing], ["ZZZ", "AAA"])
-        self.assertEqual([c["symbol"] for c in qwen], ["QOLD", "QNEW"])
-
-    def test_remaining_and_category_summary(self):
-        with TemporaryDirectory() as directory:
-            output = Path(directory)
-            write_reports(output, self.REPORTS)
-            selected = {s: company(s) for s in [*self.REPORTS, "ZZZ"]}
-            left = fill.remaining(selected, output, SCORES)
-        self.assertEqual(left, {"missing": 1, "qwen": 2, "low-aa": 4, "stale": 6})
-        tiers = {"missing": [company("A")], "qwen": [], "low-aa": [company("B"), company("C")], "stale": [company("D")]}
-        counts = {kind: dict(written=0, skipped=0, failed=0) for kind in fill.KINDS}
-        counts["low-aa"].update(written=1, failed=1)
-        text = fill.category_summary(tiers, counts, left)
-        self.assertIn("Missing: planned 1 | filled 0 | skipped 0 | failed 0 | still missing 1", text)
-        self.assertIn("Qwen: planned 0 | replaced 0 | skipped 0 | failed 0 | still Qwen 2", text)
-        self.assertIn("Low AA: planned 2 | replaced 1 | skipped 0 | failed 1 | still low AA 4", text)
-        self.assertIn("Stale: planned 1 | replaced 0 | skipped 0 | failed 0 | still stale 6", text)
-
-
-class SnapshotTests(unittest.TestCase):
-    def test_repository_snapshot_is_dated_and_puts_ember_and_hy4_above_the_cut(self):
-        as_of, scores = fill.load_aa_snapshot()
-        self.assertTrue(pe.date(as_of))
-        self.assertGreater(fill.aa_index({"model": MODEL}, scores), fill.LOW_AA_MAX)
-        self.assertEqual(fill.aa_index({"model": "hy4"}, scores), 35)
-        self.assertEqual(fill.aa_index({"model": "tencent/hy4-preview-free"}, scores), 35)
-        self.assertEqual(fill.tier({"provider": "orcarouter-aa", "model": "hy4"}, scores), "stale")
-        self.assertEqual(fill.tier({"provider": "gemini-flash", "model": "gemini-3.8-flash"}, scores), "low-aa")
-        self.assertEqual(fill.tier({"provider": "gemini-hydrogen", "model": "gemini-4-hydrogen"}, scores), "stale")
-        self.assertIsNone(fill.tier({"provider": "openrouter-free", "model": MODEL}, scores))
-        source = json.loads(fill.AA_SNAPSHOT.read_text())["source"]
-        self.assertIn("Artificial Analysis", source)
-
-    def test_malformed_snapshot_is_rejected(self):
-        bad = ({}, {"asOf": "2026-12-15", "source": "x", "scores": {}},
-               {"asOf": "someday", "source": "x", "scores": {"a": 1}},
-               {"asOf": "2026-12-15", "source": "", "scores": {"a": 1}},
-               {"asOf": "2026-12-15", "source": "x", "scores": {"a": "41"}},
-               {"asOf": "2026-12-15", "source": "x", "scores": {"a": 101}})
-        with TemporaryDirectory() as directory:
-            path = Path(directory) / "aa.json"
-            for value in bad:
-                path.write_text(json.dumps(value))
-                with self.assertRaises(pe.Invalid):
-                    fill.load_aa_snapshot(path)
-            path.write_text("{")
-            with self.assertRaises(pe.Invalid):
-                fill.load_aa_snapshot(path)
-            with self.assertRaises(pe.Invalid):
-                fill.load_aa_snapshot(Path(directory) / "missing.json")
+    def test_dated_free_snapshot_is_accepted_but_paid_names_are_not(self):
+        self.assertTrue(pe.openrouter_model_matches(MODEL, MODEL))
+        self.assertTrue(pe.openrouter_model_matches("meta/muse-ember-1.1-20261208:free", MODEL))
+        for actual in ("meta/muse-ember-1.1", "meta/muse-ember-1.1-20261208", "meta/muse-ember-1.1-x:free",
+                       "meta/muse-ember-1.2:free", None):
+            self.assertFalse(pe.openrouter_model_matches(actual, MODEL))
+        self.assertFalse(pe.openrouter_model_matches("x-20260101", "x"))
 
 
 class RunTests(unittest.TestCase):
@@ -232,14 +103,15 @@ class RunTests(unittest.TestCase):
         self.assertNotIn(KEY, log.getvalue())
         return result
 
-    def test_writes_missing_and_replaces_qwen_with_ember(self):
+    def test_writes_missing_and_replaces_a_lower_score_report_recording_the_effort(self):
         old = self.output / "QW.json"
         old.write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b")))
-        counts, rows, reason = self.go([("missing", company("NEW")), ("qwen", company("QW"))], self.providers())
-        self.assertEqual((counts["missing"]["written"], counts["qwen"]["written"], reason), (1, 1, "list finished"))
+        counts, rows, reason = self.go([("missing", company("NEW")), ("lower-score", company("QW"))], self.providers(),
+                                       effort="max")
+        self.assertEqual((counts["missing"]["written"], counts["lower-score"]["written"], reason), (1, 1, "list finished"))
         for symbol in ("NEW", "QW"):
             report = json.loads((self.output / (symbol + ".json")).read_text())
-            self.assertEqual((report["provider"], report["model"]), ("openrouter-free", MODEL))
+            self.assertEqual((report["provider"], report["model"], report["modelEffort"]), ("openrouter-free", MODEL, "max"))
         body = self.session.post.call_args.kwargs["json"]
         self.assertEqual(body["provider"]["max_price"], {"prompt": 0, "completion": 0, "request": 0})
         self.assertTrue(body["provider"]["allow_fallbacks"])
@@ -268,10 +140,11 @@ class RunTests(unittest.TestCase):
         original = json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b"))
         old.write_text(original)
         self.session.post.return_value = response(429)
-        counts, rows, reason = self.go([("qwen", company("QW")), ("qwen", company("Q2"))], self.providers())
-        self.assertEqual(self.session.post.call_count, 1)
+        counts, rows, reason = self.go([("lower-score", company("QW")), ("lower-score", company("Q2"))], self.providers(),
+                                       lower=("high", None))
+        self.assertEqual(self.session.post.call_count, 1)  # A refusal never steps down a level.
         self.assertEqual(old.read_text(), original)
-        self.assertEqual(counts["qwen"]["written"], 0)
+        self.assertEqual(counts["lower-score"]["written"], 0)
         self.assertEqual(len(rows), 1)
         self.assertIn("HTTP 429", reason)
 
@@ -311,28 +184,52 @@ class RunTests(unittest.TestCase):
         self.assertEqual(self.session.post.call_count, 2)
         self.assertEqual(counts["missing"]["written"], 2)
 
-    def test_without_qwen_reports_low_aa_then_stale_fill_the_call_cap(self):
-        reports = {
-            "LOW2": dict(provider="gemini-flash", model="gemini-3.8-flash", generatedAt=at("11-02")),
-            "LOW1": dict(provider="gemini-flash", model="gemini-3.8-flash", generatedAt=at("11-01")),
-            "OLD": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at("10-01")),
-            "HY4": dict(provider="orcarouter-aa", model="hy4", generatedAt=at("12-01")),
-            "EMB": dict(provider="openrouter-free", model=MODEL, generatedAt=at("01-01")),
-        }
-        write_reports(self.output, reports)
-        selected = {s: company(s) for s in reports}
-        tiers = fill.plan_tiers(selected, self.output, replace_qwen=True, replace_low_aa=True, replace_stale=True,
-                                scores=SCORES)
-        self.assertEqual(tiers["qwen"], [])
-        chosen = [(kind, c) for kind in fill.KINDS for c in tiers[kind]]
-        counts, rows, reason = self.go(chosen, self.providers(limit=3))
-        self.assertEqual(self.session.post.call_count, 3)
-        self.assertEqual([(r[0], r[1], r[2]) for r in rows],
-                         [("low-aa", "LOW1", "written"), ("low-aa", "LOW2", "written"), ("stale", "OLD", "written")])
-        self.assertEqual({k: v["written"] for k, v in counts.items()}, {"missing": 0, "qwen": 0, "low-aa": 2, "stale": 1})
-        self.assertEqual(json.loads((self.output / "HY4.json").read_text())["model"], "hy4")
-        left = fill.remaining(selected, self.output, SCORES)
-        self.assertEqual(left, {"missing": 0, "qwen": 0, "low-aa": 0, "stale": 1})
+    def test_recheck_keeps_a_report_another_route_refreshed_before_or_during_the_request(self):
+        path = self.output / "QW.json"
+        path.write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at(1))))
+        route = policy.route(BOOK, "ember")
+        still = fill.checker(route, BOOK)
+
+        def answer(*args, **kwargs):
+            path.write_text(json.dumps(dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(0))))
+            return completion()
+        self.session.post.side_effect = answer
+        counts, rows, _ = self.go([("lower-score", company("QW"))], self.providers(), still=still)
+        self.assertEqual(json.loads(path.read_text())["model"], "gemini-4-hydrogen")
+        self.assertEqual(rows, [("lower-score", "QW", "skipped", "Prior analysis retained")])
+        self.session.post.reset_mock()
+        counts, rows, _ = self.go([("lower-score", company("QW"))], self.providers(), still=still)
+        self.session.post.assert_not_called()  # Not a candidate any more: no request at all.
+
+    def test_timeout_retries_once_at_the_lower_level_within_the_cap(self):
+        self.session.post.side_effect = [requests.Timeout("slow"), completion(), completion()]
+        providers = self.providers(limit=3)
+        counts, rows, reason = self.go([("missing", company("A")), ("missing", company("B"))], providers,
+                                       effort="max", lower=("high", lambda kind, path: True))
+        efforts = [c.kwargs["json"]["reasoning"]["effort"] for c in self.session.post.call_args_list]
+        self.assertEqual(efforts, ["max", "high", "max"])  # Back to the top level for the next stock.
+        self.assertEqual(json.loads((self.output / "A.json").read_text())["modelEffort"], "high")
+        self.assertEqual(json.loads((self.output / "B.json").read_text())["modelEffort"], "max")
+        self.assertEqual(counts["missing"]["written"], 2)
+        self.assertEqual(providers.used["openrouter-free"], 3)
+
+    def test_timeout_step_down_needs_a_justified_lower_level_and_room_under_the_cap(self):
+        # A lower-score replacement is not justified at an unscored lower level: no retry.
+        self.session.post.side_effect = [requests.Timeout("slow"), completion()]
+        lower = policy.step_down(BOOK, "ember")
+        self.output.joinpath("QW.json").write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b",
+                                                                   generatedAt=at(1))))
+        counts, rows, _ = self.go([("lower-score", company("QW"))], self.providers(), effort="max",
+                                  lower=(lower.effort, fill.checker(lower, BOOK)))
+        self.assertEqual(self.session.post.call_count, 1)
+        self.assertEqual(rows[0][2], "failed")
+        # The retry is a request: with a cap of one, the timed-out request used it.
+        self.session.post.reset_mock()
+        self.session.post.side_effect = [requests.Timeout("slow"), completion()]
+        counts, rows, _ = self.go([("missing", company("A"))], self.providers(limit=1), effort="max",
+                                  lower=("high", lambda kind, path: True))
+        self.assertEqual(self.session.post.call_count, 1)
+        self.assertFalse((self.output / "A.json").exists())
 
     def test_counts_cover_every_kind(self):
         counts, rows, reason = self.go([], self.providers())
@@ -378,20 +275,20 @@ class MainTests(unittest.TestCase):
                 self.assertRaises(pe.Invalid):
             fill.main(["--selector", "x", "--max-calls", "51"])
 
-    def test_scheduled_flags_run_tiers_in_order_and_report_each_category(self):
+    def test_flags_plan_the_shared_policy_and_report_each_category(self):
         with TemporaryDirectory() as directory:
             output = Path(directory)
             write_reports(output, {
-                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at("12-01")),
-                "L": dict(provider="gemini-flash", model="gemini-3.8-flash", generatedAt=at("12-02")),
-                "S": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at("12-03")),
-                "E": dict(provider="openrouter-free", model=MODEL, generatedAt=at("01-01")),
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at(2)),
+                "S": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(30)),
+                "E": dict(provider="openrouter-free", model=MODEL, generatedAt=at(3)),
             })
-            selected = {s: company(s) for s in ("S", "E", "L", "Q", "M")}
+            selected = {s: company(s) for s in ("S", "E", "Q", "M")}
             seen = {}
 
             def fake_run(chosen, *args, **kwargs):
                 seen["order"] = [(kind, c["symbol"]) for kind, c in chosen]
+                seen["lower"], seen["effort"] = kwargs["lower"][0], kwargs["effort"]
                 counts = {kind: dict(written=0, skipped=0, failed=0) for kind in fill.KINDS}
                 counts["stale"]["written"] = 1
                 return counts, [("stale", "S", "written", "Report written")], "list finished"
@@ -403,32 +300,36 @@ class MainTests(unittest.TestCase):
             sec = Mock()
             sec.return_value.segments.return_value = []
             with patch.dict(fill.os.environ, env, clear=True), patch.object(pe, "OUTPUT", output), \
+                    patch.object(pe, "now", return_value=NOW), \
                     patch.object(pe, "select_public", return_value=selected), patch.object(pe, "SecSegments", sec), \
                     patch.object(fill.requests, "Session"), patch.object(fill, "free_requests_left", return_value=(50, 50)), \
                     patch.object(fill, "run", side_effect=fake_run), redirect_stdout(StringIO()) as log:
-                fill.main(["--selector", "x", "--replace-qwen", "--replace-low-aa", "--replace-stale"])
+                fill.main(["--selector", "x", "--replace-lower-score", "--replace-stale"])
             text = summary.read_text()
-            self.assertEqual(seen["order"], [("missing", "M"), ("qwen", "Q"), ("low-aa", "L"), ("stale", "S")])
-            self.assertIn("plan missing=1 qwen=1 low-aa=1 stale=1", log.getvalue())
+            # Q: gap 25 + 0.8 = 25.8; S: stale 0.4 * 30 = 12; E: ember's own 3-day-old report is kept.
+            self.assertEqual(seen["order"], [("missing", "M"), ("lower-score", "Q"), ("stale", "S")])
+            self.assertEqual((seen["effort"], seen["lower"]), ("max", "high"))
+            self.assertIn("plan missing=1 lower-score=1 stale=1", log.getvalue())
             self.assertIn("category_result kind=stale planned=1 replaced=1 skipped=0 failed=0", log.getvalue())
-            for line in ("Missing: planned 1 | filled 0", "Qwen: planned 1 | replaced 0", "Low AA: planned 1 | replaced 0",
-                         "Stale: planned 1 | replaced 1", "Order: missing, qwen, low-aa, stale"):
+            for line in ("Missing: planned 1 | filled 0", "Lower score: planned 1 | replaced 0",
+                         "Stale (>= 25 days): planned 1 | replaced 1", "Route score: 41 (meta/muse-ember-1.1:free, effort max)"):
                 self.assertIn(line, text)
             self.assertIn("publish_reports=true", gh_output.read_text())
             self.assertNotIn(KEY, text + log.getvalue())
 
-    def test_workflow_enables_every_tier_by_default(self):
+    def test_workflow_enables_both_replacement_kinds_by_default_and_still_accepts_old_inputs(self):
         path = pe.ROOT / ".github/workflows/conservative-pe-ember-fill.yml"
         text = path.read_text()
         # The verify job has no PyYAML; read each input block from the workflow text.
-        for name in ("replace_qwen", "replace_low_aa", "replace_stale"):
+        for name in ("replace_lower_score", "replace_stale", "replace_qwen", "replace_low_aa"):
             block = re.search(rf"^      {name}:\n((?:        .*\n)+)", text, re.M)
             self.assertIsNotNone(block, name)
             self.assertIn("type: boolean\n", block.group(1))
             self.assertIn("default: true\n", block.group(1))
-        for flag in ("--replace-qwen", "--replace-low-aa", "--replace-stale"):
+        for flag in ("--replace-lower-score", "--replace-stale"):
             self.assertIn(flag, text)
-
+        for gone in ("--replace-qwen", "--replace-low-aa", "REPLACE_QWEN", "REPLACE_LOW_AA"):
+            self.assertNotIn(gone, text)
 
 if __name__ == "__main__":
     unittest.main()

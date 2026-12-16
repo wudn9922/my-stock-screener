@@ -1,5 +1,5 @@
 {
-  "_comment": "Artificial Analysis Intelligence Index snapshot for the ember fill's low-AA tier (scripts/conservative_pe_ember_fill.py). Scores change: refresh this file (and asOf/source) from the 'Conservative PE AA preview' workflow before relying on it again. Models not listed here count as unknown and are never put in the low-AA tier.",
+  "_comment": "Artificial Analysis Intelligence Index snapshot: the score of the model that wrote an existing conservative-PE report, used by every fill route's replacement policy (scripts/conservative_pe_replacement.py) when the route registry (config/conservative-pe-routes.json) has no model + effort entry for it. Scores change: refresh this file (and asOf/source) from the 'Conservative PE AA preview' workflow before relying on it again. Models not listed here or in the registry count as unknown: never 'lower score', only replaced once stale.",
   "asOf": "2026-12-15",
   "source": "Artificial Analysis Intelligence Index v5 (https://artificialanalysis.ai/), as printed by the Conservative PE AA preview run 49467592039 on 2026-12-15. Tencent HY4 Preview (35) is from the repo owner's handoff of 2026-12-16 (docs/handoff/ember-selection-expansion.md); that preview run listed it unrated.",
   "scores": {

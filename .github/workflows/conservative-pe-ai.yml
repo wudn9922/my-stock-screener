@@ -56,6 +56,8 @@ on:
       - 'atlas/scripts/sec_client.py'
       - 'config/conservative-pe-providers.json'
       - 'config/conservative-pe-aa-models.json'
+      - 'config/conservative-pe-aa-snapshot.json'
+      - 'config/conservative-pe-routes.json'
       - 'atlas/src/ui/financials/ConservativePeAiPanel.tsx'
       - 'atlas/src/ui/financials/ConservativePeCard.tsx'
       - 'atlas/e2e-site/financials.spec.ts'

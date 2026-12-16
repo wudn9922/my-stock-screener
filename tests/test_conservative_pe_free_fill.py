@@ -1,6 +1,7 @@
 """Manual OrcaRouter / Zro free fill and blind comparison: offline HTTP only."""
 from contextlib import redirect_stdout
 from io import StringIO
+import datetime as dt
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -142,13 +143,13 @@ class CompareTests(unittest.TestCase):
                     raise pe.Invalid("RSS unavailable")
                 return evidence(company, *args)
 
-            chosen = [("qwen", company(symbol)) for symbol in "ABCDEFG"]
+            chosen = [("lower-score", company(symbol)) for symbol in "ABCDEFG"]
             with patch.object(pe, "evidence_for", side_effect=flaky), redirect_stdout(StringIO()):
                 counts, rows, stop_reason = ember.run(chosen, root, Mock(), Mock(), providers, current=lambda: NOW,
                                                       sleep=Mock(), rss_stop=fill.RSS_STOP)
             self.assertEqual([r[1] for r in rows], ["A", "B", "C", "D", "E"])  # B resets the count; F and G untouched
             self.assertEqual(stop_reason, "News feed unavailable (3 stocks in a row)")
-            self.assertEqual(counts["qwen"]["written"], 1)
+            self.assertEqual(counts["lower-score"]["written"], 1)
 
     def test_per_minute_limit_waits_and_retries_the_same_stock(self):
         with TemporaryDirectory() as directory:
@@ -218,6 +219,50 @@ class LongWaitTests(unittest.TestCase):
 
 
 class MainTests(unittest.TestCase):
+    def test_every_route_is_in_the_shared_registry_at_max_and_steps_down_to_high(self):
+        from scripts import conservative_pe_replacement as policy
+        book = policy.load()
+        for name, (_, model) in fill.ROUTES.items():
+            route, lower = ember.registry_route(book, name, model, fill.REASONING_EFFORT, NOW)
+            self.assertEqual((route.effort, lower[0]), ("max", "high"), name)
+            self.assertEqual(book.routes[name].daily_cap, fill.MAX_CALLS, name)
+        self.assertEqual(policy.route(book, "orca-hy4").score, 35)
+
+    def test_fill_mode_plans_lower_score_and_stale_reports_for_hy4(self):
+        from scripts import conservative_pe_replacement as policy
+        stamp = lambda days: (NOW - dt.timedelta(days=days)).isoformat()  # noqa: E731
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            for symbol, report in {
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=stamp(1)),
+                "EMB": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", modelEffort="max",
+                            generatedAt=stamp(5)),
+                "OLD": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", generatedAt=stamp(25)),
+                "OWN": dict(provider="orcarouter-aa", model="tencent/hy4-preview-free", modelEffort="max",
+                            generatedAt=stamp(2)),
+            }.items():
+                (output / (symbol + ".json")).write_text(json.dumps(report))
+            seen = {}
+
+            def fake_run(chosen, *args, **kwargs):
+                seen["order"] = [(kind, c["symbol"]) for kind, c in chosen]
+                seen["effort"], seen["lower"] = kwargs["effort"], kwargs["lower"][0]
+                return {kind: dict(written=0, skipped=0, failed=0) for kind in policy.KINDS}, [], "list finished"
+
+            env = dict(ENV, FREE_FILL_CONFIRMED="1")
+            with patch.dict(fill.os.environ, env, clear=True), patch.object(pe, "OUTPUT", output), \
+                    patch.object(pe, "now", return_value=NOW), \
+                    patch.object(pe, "select_public", return_value={s: company(s) for s in ("Q", "EMB", "OLD", "OWN", "M")}), \
+                    patch.object(pe, "SecSegments"), patch.object(fill.requests, "Session"), \
+                    patch.object(ember, "run", side_effect=fake_run), redirect_stdout(StringIO()) as log:
+                fill.main(["--selector", "x", "--mode", "fill", "--routes", "orca-hy4", "--max-calls", "10",
+                           "--replace-lower-score", "--replace-stale"])
+        # HY4 (35) never replaces ember's newer report (41) or its own, only lower or 25-day-old ones.
+        self.assertEqual(seen["order"], [("missing", "M"), ("lower-score", "Q"), ("stale", "OLD")])
+        self.assertEqual((seen["effort"], seen["lower"]), ("max", "high"))
+        self.assertIn("Route score: 35 (tencent/hy4-preview-free, effort max)", log.getvalue())
+        self.assertIn("Stale (>= 25 days): planned 1", log.getvalue())
+
     def test_requires_confirmation_known_routes_and_keys(self):
         cases = (({}, ["--mode", "compare"]),
                  (dict(ENV), ["--mode", "compare"]),

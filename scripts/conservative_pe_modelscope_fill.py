@@ -1,7 +1,13 @@
-"""Owner-dispatched fill using only native ModelScope community inference.
+"""Conservative PE fill using only native ModelScope community inference.
 
-Order: missing reports first, then (with --replace-qwen) reports a Qwen provider
-wrote, oldest first. No other existing report is ever replaced."""
+Which reports: the shared policy in scripts/conservative_pe_replacement.py. Missing
+reports first, then reports by a lower-scored model (--replace-lower-score) and reports
+at least 25 days old (--replace-stale), mixed by score gap and age. This route sends no
+reasoning effort, so its own score is unknown and only missing and stale reports are
+taken until the owner confirms an effort. ModelScope's own reports under 25 days old,
+symlinks and unreadable files are never replaced. Right before reserving and right
+before writing, the file must still be the same kind of candidate; a report another
+route wrote meanwhile is kept."""
 from __future__ import annotations
 
 import argparse
@@ -16,7 +22,7 @@ import time
 import requests
 
 from scripts import build_conservative_pe as pe
-from scripts.conservative_pe_ember_fill import is_qwen, read_report
+from scripts import conservative_pe_replacement as policy
 from scripts.conservative_pe_modelscope import BASE, BLOCKED_UNTIL, DAILY, EFFORT, ROUTE, SECRET, TARGET, hold_until, receipt_matches
 
 LEDGER_OWNER = "conservativePeModelscopeBudget"
@@ -100,52 +106,49 @@ def call(session, token, prompt, state, publish, current):
     return re.sub(r"\A\s*<think>[\s\S]*?</think>\s*", "", raw, count=1)
 
 
-def absent(path):
-    return not (path.exists() or path.is_symlink())
-
-
-def qwen_report(path):
-    """A regular report file that a Qwen provider wrote; checked again right before each write."""
-    if path.is_symlink() or not path.is_file():
-        return None
-    report = read_report(path)
-    return report if report is not None and is_qwen(report) else None
-
-
-def eligible(kind, path):
-    return absent(path) if kind == "missing" else qwen_report(path) is not None
+def route(book):
+    """This route in the shared registry: model + the effort actually sent. No effort is sent,
+    so the provider default is unverified and the score stays unknown (no lower-score
+    replacements) until the owner confirms a reasoning parameter for this model."""
+    entry = book.routes.get("modelscope")
+    if (entry is None or entry.model != TARGET or entry.provider != ROUTE or len(entry.levels) != 1
+            or entry.levels[0].effort != EFFORT or entry.daily_cap != DAILY or entry.ledger != LEDGER_OWNER):
+        raise pe.Invalid("Route registry does not match the pinned route")
+    return policy.route(book, "modelscope")
 
 
 def missing(selected, reports, state, sec, stamp):
+    return [row for kind, row in candidates(selected, reports, state, sec, stamp, lower=False, stale=False)]
+
+
+def candidates(selected, reports, state, sec, stamp, *, lower=False, stale=False, book=None):
+    """Shared policy order (missing first, then mixed lower-score/stale priority), at most
+    MAX_CANDIDATES missing and MAX_CANDIDATES replacements; stocks reserved today are left out."""
     def has_segments(company):
         return company["market"] == "US" and bool(sec.segments(company, stamp.date()))
 
-    chosen = [row for symbol, row in selected.items() if symbol not in state["attempted"]
-              and absent(reports / (symbol + ".json"))]
-    return sorted(chosen, key=lambda row: (not has_segments(row), row["symbol"]))[:MAX_CANDIDATES]
+    book = book or policy.load()
+    chosen = policy.plan(selected, reports, route(book), book, stamp, lower=lower, stale=stale,
+                         has_segments=has_segments, skip=set(state["attempted"]))
+    first = [item for item in chosen if item[0] == "missing"][:MAX_CANDIDATES]
+    return first + [item for item in chosen if item[0] != "missing"][:MAX_CANDIDATES]
 
 
-def qwen(selected, reports, state):
-    """Qwen-written reports, oldest generatedAt first (ties by symbol)."""
-    rows = []
-    for symbol, row in selected.items():
-        report = None if symbol in state["attempted"] else qwen_report(reports / (symbol + ".json"))
-        if report is not None:
-            rows.append((str(report.get("generatedAt") or ""), symbol, row))
-    return [row for _, _, row in sorted(rows, key=lambda item: item[:2])][:MAX_CANDIDATES]
-
-
-def candidates(selected, reports, state, sec, stamp, *, replace_qwen):
-    chosen = [("missing", row) for row in missing(selected, reports, state, sec, stamp)]
-    if replace_qwen:
-        chosen += [("qwen", row) for row in qwen(selected, reports, state)]
-    return chosen
+def new_counts():
+    return dict(sent=0, written=0, lower_score=0, stale=0, skipped=0, failed=0, stopped=0)
 
 
 def fill(chosen, reports, state, publish, session, news_session, sec, token, max_calls, deadline,
-         *, current=pe.now, clock=time.monotonic, sleep=time.sleep, counts):
+         *, current=pe.now, clock=time.monotonic, sleep=time.sleep, counts, book=None):
     if not 1 <= max_calls <= DAILY:
         raise pe.Invalid("ModelScope request count out of range")
+    book = book or policy.load()
+    scored = route(book)
+
+    def eligible(kind, path):
+        """Re-checked right before reserving and right before writing."""
+        return policy.still(kind, path, scored, book, current())
+
     earliest = clock()
     for kind, company in chosen:
         stamp = current()
@@ -196,7 +199,7 @@ def fill(chosen, reports, state, publish, session, news_session, sec, token, max
             counts["skipped"] += 1
             continue
         pe.write_report(path, public, dict(answer, provider=ROUTE, model=TARGET, modelEffort=EFFORT), current())
-        counts["written" if kind == "missing" else "replaced"] += 1
+        counts["written" if kind == "missing" else kind.replace("-", "_")] += 1
     return "Eligible unpublished reports checked"
 
 
@@ -204,8 +207,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--selector", required=True)
     parser.add_argument("--max-calls", type=int, default=DAILY)
-    parser.add_argument("--replace-qwen", action="store_true",
-                        help="after missing reports, replace Qwen-written reports, oldest first")
+    parser.add_argument("--replace-lower-score", action="store_true",
+                        help="after missing reports, replace reports by models scoring below this route "
+                             "(none while this route's score is unknown)")
+    parser.add_argument("--replace-stale", action="store_true",
+                        help=f"also replace reports at least {policy.STALE_DAYS} days old, whatever their score")
     args = parser.parse_args(argv)
     token = os.environ.get(SECRET, "").strip()
     if (os.environ.get("MODELSCOPE_FILL_CONFIRMED") != "1"
@@ -213,32 +219,39 @@ def main(argv=None):
         raise pe.Invalid("Owner confirmation, generated storage and an existing ModelScope token are required")
     if not 1 <= args.max_calls <= DAILY:
         raise pe.Invalid("ModelScope request count out of range")
+    # Fail closed on a malformed registry or snapshot before any reservation or request.
+    book = policy.load()
+    route(book)
+    flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
     started = int(os.environ.get("MODELSCOPE_FILL_JOB_STARTED") or time.time())
     deadline = time.monotonic() + min(RUN_SECONDS, max(0, 55 * 60 - (time.time() - started)))
     stamp = pe.now()
     state = read_ledger(LEDGER, stamp)
-    counts = dict(sent=0, written=0, replaced=0, skipped=0, failed=0, stopped=0)
+    counts = new_counts()
     reason = "ModelScope remains paused or today's Atlas attempt cap is reached"
     try:
         if (stamp.timestamp() >= state[BLOCKED_UNTIL] and len(state["attempted"]) < DAILY
                 and time.monotonic() + TIMEOUT + pe.REQUEST_CLEANUP_SECONDS < deadline):
             selected = pe.select_public(args.selector, stamp)
             sec = pe.SecSegments()
-            chosen = candidates(selected, pe.OUTPUT, state, sec, stamp, replace_qwen=args.replace_qwen)
+            chosen = candidates(selected, pe.OUTPUT, state, sec, stamp, book=book, **flags)
+            total = policy.planned(chosen)
+            print("plan " + " ".join(f"{kind}={total[kind]}" for kind in policy.KINDS), flush=True)
             pe.OUTPUT.mkdir(parents=True, exist_ok=True)
             with requests.Session() as session, requests.Session() as news:
                 reason = fill(chosen, pe.OUTPUT, state, publish_ledger, session, pe.NewsPacer(news), sec,
-                              token, args.max_calls, deadline, counts=counts)
+                              token, args.max_calls, deadline, counts=counts, book=book)
     finally:
         if path := os.environ.get("GITHUB_OUTPUT"):
             with open(path, "a", encoding="utf-8") as out:
-                out.write(f"publish_reports={'true' if counts['written'] or counts['replaced'] else 'false'}\n")
+                out.write(f"publish_reports={'true' if counts['written'] or counts['lower_score'] or counts['stale'] else 'false'}\n")
     pe.summary(os.environ,
-               "## Conservative PE ModelScope one-off fill\n\n"
-               f"Route: {ROUTE} | model: {TARGET} | effort: {EFFORT} (no AA rating)\n\n"
-               f"Atlas UTC reservations: {len(state['attempted'])}/{DAILY} (not ModelScope allowance)\n\n"
-               f"Requests this run: {counts['sent']}/{args.max_calls} | new reports: {counts['written']} | "
-               f"Qwen replaced: {counts['replaced']} ({'on' if args.replace_qwen else 'off'}) | "
+               "## Conservative PE ModelScope fill\n\n"
+               f"Route: {ROUTE} | model: {TARGET} | effort: {EFFORT} (no reasoning effort sent)\n\n"
+               + policy.policy_line(route(book), book, **flags)
+               + f"Atlas UTC reservations: {len(state['attempted'])}/{DAILY} (not ModelScope allowance)\n\n"
+               f"Requests this run: {counts['sent']}/{args.max_calls} | missing new: {counts['written']} | "
+               f"lower-score replaced: {counts['lower_score']} | stale replaced: {counts['stale']} | "
                f"skipped: {counts['skipped']} | invalid answers: {counts['failed']}\n\nStopped: {reason}\n")
 
 
@@ -246,4 +259,4 @@ if __name__ == "__main__":
     try:
         main()
     except (pe.Invalid, pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
-        raise SystemExit("ModelScope fill stopped: confirmation, storage, or public inputs unavailable") from None
+        raise SystemExit("ModelScope fill stopped: confirmation, storage, route registry, AA snapshot or public inputs unavailable") from None
