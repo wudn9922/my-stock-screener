@@ -147,6 +147,8 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
 test("missing extended coverage and missing intraday history explain the cause", async ({
   page,
 }) => {
+  // Missing 5m data is an intraday case; after close the panel uses full-day volume.
+  await page.clock.setFixedTime(new Date(at * 1000));
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
   await page.route("https://edge.test/functions/v1/market-chart**", (route) =>
