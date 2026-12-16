@@ -51,11 +51,13 @@ class CanonicalRevisionTests(unittest.TestCase):
         old, src = self.sample(.94)
         old[1][1:4] = [".1","1.11",".09"]
         src[1][1:4] = [".0989","1.11",".09"]
-        self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["reason"],
-                         "ohl-outside-tolerance")
+        beyond = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(beyond["status"], "would-append")
+        self.assertTrue(beyond["receipt"]["ohlBeyondMinor"])
         src[1][1] = .098999999
-        self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["status"],
-                         "would-append")
+        within = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(within["status"], "would-append")
+        self.assertFalse(within["receipt"]["ohlBeyondMinor"])
 
     def test_minor_route_needs_a_current_difference_within_close_ratio_even_if_one_tick(self):
         dates = self.days[:2]
@@ -113,5 +115,20 @@ class CanonicalRevisionTests(unittest.TestCase):
         self.assertEqual(result["appendCount"], 1)
         self.assertEqual(result["maxDifference"]["close"], 0)
         self.assertEqual(old, unchanged)
+        self.assertFalse(result["receipt"]["ohlBeyondMinor"])
         src[0][2] = ".9899"
-        self.assertEqual(check()["reason"], "ohl-outside-tolerance")
+        beyond = check()
+        self.assertEqual(beyond["status"], "would-append")
+        self.assertTrue(beyond["receipt"]["ohlBeyondMinor"])
+        self.assertEqual(old, unchanged)
+
+    def test_ohl_only_revision_appends_but_any_close_beyond_one_tick_still_holds(self):
+        old, src = self.sample(".9401")
+        src[0][1:4] = [".80", "1.20", ".70"]  # open/high/low revised far beyond 1%
+        result = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(result["status"], "would-append")
+        self.assertTrue(result["receipt"]["ohlBeyondMinor"])
+        self.assertEqual(result["receipt"]["preservedThrough"], old[-1][0])
+        src[0][4] = ".9200"  # a close outside one tick is still not admitted
+        self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["reason"],
+                         "close-mismatch")

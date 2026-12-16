@@ -204,15 +204,17 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions):
             return hold("tail-session-gap")
         if close_bad:
             return hold("close-mismatch")
-        if ohl_bad:
-            return hold("ohl-outside-tolerance")
+        # Yahoo later revises US open/high/low (often thin-volume prints) while every
+        # retained close stays within one tick. As with Taiwan volume-only revisions,
+        # that is not a price adjustment: the archived rows stay exactly as they are
+        # and only the completed new sessions are appended. The receipt records it.
         if not tail:
             return hold("no-completed-new-sessions")
         if not minor_overlap(old, src):
             return hold("not-a-current-minor-revision")
         receipt = {k:out[k] for k in ("symbol", "changedDays", "comparedDays","changedByField",
                                          "maxDifference", "maxUsdWitness", "maxTicksWitness")}
-        receipt.update(kind=KIND, preservedFrom=first, preservedThrough=tip, appendFrom=tail[0],
+        receipt.update(ohlBeyondMinor=ohl_bad, kind=KIND, preservedFrom=first, preservedThrough=tip, appendFrom=tail[0],
                        appendThrough=tail[-1], appendCount=len(tail), archiveSha256=_hash(old.values()),
                        tailSha256=_hash([src[d] for d in tail]), units=UNITS.copy())
         out.update(status="would-append", reason="source-minor-revision", appendCount=len(tail), receipt=receipt)
