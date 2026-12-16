@@ -1,13 +1,12 @@
 name: Conservative PE free fill
 on:
   schedule:
-    # Hourly: Tencent HY4 Preview on OrcaRouter's free tier (own allowance, 250 a day), at most 10 stocks a run.
-    # DeepSeek V4.1 Flash's free model throttled after one answer and asked for 20-50 minutes.
+    # Hourly: the exact DeepSeek V4.1 Flash 1214 free alias, at most 10 requests a run.
     - cron: '37 * * * *'
   workflow_dispatch:
     inputs:
       delivery:
-        description: 'Run as the hourly scheduled fill (needs mode=fill and routes=orca-hy4; 10 model requests).'
+        description: 'Run as the hourly scheduled fill (mode=fill, routes=orca-v41-1214 or legacy orca-hy4; 10 model requests).'
         type: boolean
         default: false
       confirm:
@@ -20,15 +19,15 @@ on:
         options: [compare, fill]
         default: compare
       routes:
-        description: 'compare: comma-separated routes; fill: exactly one. orca-hy4 = Tencent HY4 Preview, orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); 0910 score unknown.'
+        description: 'compare: comma-separated routes; fill: exactly one. orca-v41-1214 = DeepSeek V4.1 Flash 1214 (OrcaRouter), orca-hy4 = Tencent HY4 Preview (manual), orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); DeepSeek scores unknown.'
         type: string
-        default: 'orca-hy4,orca-v41'
+        default: 'orca-v41-1214,orca-v41'
       count:
         description: 'compare: stocks to test, 1-6.'
         type: string
         default: '3'
       max_calls:
-        description: 'fill: model requests this run, 1-50 (OrcaRouter free tier: 50 per UTC day).'
+        description: 'fill: model requests this run, 1-50 (Atlas cap, upstream may impose a lower limit).'
         type: string
         default: '50'
 permissions:
@@ -46,7 +45,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-free-fill.yml
-      compatible-inputs: ${{ github.event_name == 'schedule' || (inputs.mode == 'fill' && inputs.routes == 'orca-hy4') }}
+      compatible-inputs: ${{ github.event_name == 'schedule' || (inputs.mode == 'fill' && (inputs.routes == 'orca-hy4' || inputs.routes == 'orca-v41-1214')) }}
   fill:
     needs: delivery-slot
     if: >-
@@ -85,7 +84,8 @@ jobs:
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ZRO_API_KEY: ${{ secrets.ZRO_API_KEY }}
           MODE: ${{ inputs.mode || 'fill' }}
-          ROUTES: ${{ inputs.routes || 'orca-hy4' }}
+          ROUTES: ${{ inputs.routes || 'orca-v41-1214' }}
+          FREE_FILL_DELIVERY: ${{ (github.event_name == 'schedule' || inputs.delivery) && '1' || '0' }}
           COUNT: ${{ inputs.count || '3' }}
           MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.delivery) && '10' || inputs.max_calls || '50' }}
         run: |
