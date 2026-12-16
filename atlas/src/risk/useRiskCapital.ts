@@ -15,7 +15,9 @@ export interface RiskCapitalOption {
   key: string;
   label: string;
   amount: string | null;
+  cash: string | null;
 }
+interface VerifiedCapital { amount: string; cash: string }
 const noSnapshot = () => null;
 const noSubscription = () => () => {};
 const noPending: ReadonlySet<string> = new Set();
@@ -26,15 +28,19 @@ const noAccounts: HoldingsDocument['accounts'] = [];
 export function accountCapitalOptions(
   accounts: readonly Account[],
   currency: Currency,
-  verified: ReadonlyMap<string, string> = new Map(),
+  verified: ReadonlyMap<string, VerifiedCapital> = new Map(),
 ): RiskCapitalOption[] {
-  const options = accounts.flatMap(({ id, name, currency: accountCurrency }) => {
-    const amount = verified.get(id);
-    if (accountCurrency !== currency || !amount || !new Money(amount).isFinite() || !new Money(amount).gt(0)) return [];
-    return [{ key:'account:' + id, label:name + '（' + currency + '）', amount }];
+  const options = accounts.map(({ id, name, currency: accountCurrency }): RiskCapitalOption => {
+    const balance = verified.get(id);
+    const label = name + '（' + accountCurrency + '）';
+    return accountCurrency === currency && balance && new Money(balance.amount).isFinite() && new Money(balance.amount).gt(0)
+      ? { key:'account:' + id, label, ...balance }
+      : { key:'account:' + id, label:label + ' · 尚未支援', amount:null, cash:null };
   });
-  return accounts.length > 1 && accounts.length === options.length
-    ? [{ key:'all', label:'全部帳戶淨值', amount:options.reduce((sum, o) => sum.plus(o.amount), new Money(0)).toString() }, ...options]
+  if (!options.some(o => o.amount !== null)) return [];
+  return options.length > 1 && options.every(o => o.amount !== null && o.cash !== null)
+    ? [{ key:'all', label:'全部帳戶淨值', amount:options.reduce((sum, o) => sum.plus(o.amount!), new Money(0)).toString(),
+      cash:options.reduce((sum, o) => sum.plus(o.cash!), new Money(0)).toString() }, ...options]
     : options;
 }
 
@@ -42,7 +48,7 @@ export function accountCapitalOptions(
  * roster/revision and quote response must belong to the same visible snapshot. */
 export function useRiskCapital(currency: Currency, enabled: boolean): { options: RiskCapitalOption[] } {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
-  const store = enabled && access.ready && canPersist() ? holdingsStore() : null;
+  const store = enabled && access.ready && access.isAdmin && access.storageMode === 'cloud' && canPersist() ? holdingsStore() : null;
   const snapshot = useSyncExternalStore(store?.subscribe ?? noSubscription, store?.getSnapshot ?? noSnapshot, noSnapshot);
   useEffect(() => {
     if (store) void store.reload();
@@ -74,12 +80,14 @@ export function useRiskCapital(currency: Currency, enabled: boolean): { options:
     })).then(() => { if (!abort.signal.aborted) setClosed({ candidates:supported, quotes }); });
     return () => abort.abort();
   }, [supported]);
-  const verified = new Map<string, string>();
+  const verified = new Map<string, VerifiedCapital>();
   if (closed?.candidates === supported) {
     for (const { account, holdings } of supported) {
       const rows = holdings.map(holding => ({ holding, result:valueHolding(holding, closed.quotes.get(holding.symbol)) }));
-      const amount = accountPrincipal(account, rows, noPending, ledger.get(account.id))?.verifiedAccountTotal ?? null;
-      if (amount !== null) verified.set(account.id, amount);
+      const metrics = accountPrincipal(account, rows, noPending, ledger.get(account.id));
+      if (metrics?.verifiedAccountTotal != null && metrics.cash !== null) {
+        verified.set(account.id, { amount:metrics.verifiedAccountTotal, cash:metrics.cash });
+      }
     }
   }
   return { options:accountCapitalOptions(accounts.map(a => a.account), currency, verified) };

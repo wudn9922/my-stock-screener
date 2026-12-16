@@ -78,13 +78,14 @@ export function sizeEntry(input: SizingInput) {
 
 /** Odd-lot alternative tries the same risk calculation; as an actionable alternative,
  * it also limits quantity to what the supplied capital could actually buy. */
-export function boardLotShortfall(input: SizingInput, result: NonNullable<ReturnType<typeof sizeEntry>>) {
+export function boardLotShortfall(input: SizingInput, result: NonNullable<ReturnType<typeof sizeEntry>>, buyingCash: Price = input.capital) {
   if (input.lot !== 1000 || result.shares !== '0') return null;
   const capital = positive(input.capital), entry = positive(input.entry), buyFee = percent(input.buyPct);
+  const cash = number(buyingCash) ?? new Money(0);
   const odd = sizeEntry({ ...input, lot: 1 });
   if (!capital || !entry || !buyFee || !odd) return null;
   const perShareCost = entry.times(buyFee.plus(1));
-  const shares = Money.min(odd.shares, capital.dividedToIntegerBy(perShareCost));
+  const shares = Money.min(odd.shares, cash.dividedToIntegerBy(perShareCost));
   const minimumLoss = new Money(result.perShareRisk).times(input.lot);
   return {
     shares: shares.toFixed(0), minimumLoss: minimumLoss.toString(),

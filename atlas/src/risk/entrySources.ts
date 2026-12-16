@@ -23,13 +23,19 @@ export function entryMaChoices(symbol: string, indicators: readonly IndicatorIns
   ];
 }
 
-export function previousMA(symbol: string, result: BarResult | null, expectedDay: string | null, indicator: IndicatorInstance | undefined) {
-  if (!expectedDay || !indicator || indicator.symbol !== symbol || indicator.scope.timeframe !== '1D' || (!['SMA', 'EMA'].includes(indicator.type) || !Number.isSafeInteger(indicator.period) || indicator.period < 1)
-    || !result || result.cacheStatus === 'stale' || result.sourceStale || result.archive?.incomplete || result.priceBasis !== 'split-adjusted') return null;
+export function previousMA(symbol: string, result: BarResult | null, completed: CompletedEntrySession | null, indicator: IndicatorInstance | undefined, nowMs: number) {
+  const expectedDay = completed?.day;
+  if (!completed || !expectedDay || !indicator || indicator.symbol !== symbol || indicator.scope.timeframe !== '1D' || (!['SMA', 'EMA'].includes(indicator.type) || !Number.isSafeInteger(indicator.period) || indicator.period < 1)
+    || !result || result.dataState === 'simulated' || result.cacheStatus === 'stale' || result.sourceStale || result.archive?.incomplete || result.priceBasis !== 'split-adjusted') return null;
   const profile = getMarketProfile(symbol);
   const bars = result.bars.filter(bar => calendarDate(bar.time, profile) <= expectedDay);
   const last = bars.at(-1);
   if (!last || last.noTrade || calendarDate(last.time, profile) !== expectedDay) return null;
+  const inArchive = result.archive && result.archive.status !== 'split' && result.archive.lastDate >= expectedDay;
+  if (!inArchive) {
+    const close = entryCloseReference(symbol, result.quote ?? null, nowMs, completed);
+    if (!close || Math.abs(close.price - last.close) >= .005) return null;
+  }
   const value = (indicator.type === 'EMA' ? ema : sma)(bars, indicator.period, indicator.source).at(-1)?.value;
   return value && Number.isFinite(value) && value > 0 ? value : null;
 }
@@ -53,12 +59,13 @@ export function entryCloseReference(symbol: string, quote: Quote | null, nowMs: 
   const profile = getMarketProfile(symbol);
   const confirmed = quote.regularSessionPrint;
   if (confirmed && Number.isFinite(confirmed.price) && confirmed.price > 0 && Number.isFinite(confirmed.asOf)
-    && sessionDate(confirmed.asOf, profile) === session.day && confirmed.asOf <= session.closesAt && confirmed.asOf * 1000 <= nowMs) {
+    && confirmed.asOf >= session.closesAt && confirmed.asOf <= session.closesAt + 15 * 60 && confirmed.asOf * 1000 <= nowMs
+    && sessionDate(confirmed.asOf, profile) === session.day) {
     return confirmed;
   }
   // A regular-market quote observed at the closing auction is usable even if this provider does not
   // include a separate regularSessionPrint. Never substitute a retrieval time.
-  return Number.isFinite(quote.price) && quote.price > 0 && quote.asOf >= session.closesAt && quote.asOf <= session.closesAt + 15 * 60 &&
+  return quote.dataState === 'live' && Number.isFinite(quote.price) && quote.price > 0 && quote.asOf >= session.closesAt && quote.asOf <= session.closesAt + 15 * 60 &&
     sessionDate(quote.asOf, profile) === session.day && quote.asOf * 1000 <= nowMs ? quote : null;
 }
 

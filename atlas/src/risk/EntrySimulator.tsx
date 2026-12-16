@@ -105,7 +105,7 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
       .catch(() => { if (!abort.signal.aborted) setLoaded(null); });
     return () => abort.abort();
   }, [provider, symbol, daily, market, needsMa, selected, manualMA]);
-  const ma = previousMA(symbol, daily ?? loaded, day, selected);
+  const ma = previousMA(symbol, daily ?? loaded, completed, selected, nowMs);
   const stop = resolveEntryStop({ strategy, entry, ma: manualMA || ma, key: manualLevel || level?.price || null, manual: manualStop, distancePct: policy.distancePct, tickRule });
   const touch = observedStopTouch(state, quote, stop.ok ? stop.price : null);
   const { options } = useRiskCapital(currency, true);
@@ -114,7 +114,7 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
   const sizing: SizingInput | null = stop.ok ? { capital, entry, stop: stop.price, risk: { kind: riskMode, value: riskMode === 'percent' ? policy.riskPct : amount },
     lot, buyPct: policy.buyPct, sellPct: policy.sellPct, shockPct: policy.shockPct } : null;
   const result = sizing && sizeEntry(sizing);
-  const shortfall = sizing && result && boardLotShortfall(sizing, result);
+  const shortfall = sizing && result && boardLotShortfall(sizing, result, account ? account.cash : undefined);
   const textInput = (label: string, value: string, onChange: (v: string) => void) =>
     <label>{label}<input inputMode="decimal" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /></label>;
   return <div className="risk-entry-body">
@@ -123,7 +123,7 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
     {options.some(o => o.amount !== null) && <label>總資金來源<select value={account?.key ?? 'manual'} onChange={e => setCapitalKey(e.target.value)}>
       <option value="manual">手動輸入</option>{options.map(o => <option key={o.key} value={o.key} disabled={o.amount === null}>{o.label}</option>)}
     </select></label>}
-    {account?.amount != null ? <p>{money(account.amount)} {currency}（已核對帳戶淨值）</p>
+    {account?.amount != null ? <p>{money(account.amount)} {currency}（已核對現金＋持股按收盤價估值）</p>
       : textInput('總資金（' + currency + '）', manualCapital, setManualCapital)}
     {textInput('預計進場價', entry, setEntry)}
     {closeQuote && day ? <p>已收盤，參考價為 {day.slice(5).replace('-', '/')} 收盤價（{closeQuote.price}）。</p> :
@@ -159,8 +159,8 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
       {shortfall ? <>
         <strong>風險預算不足以買一張</strong>
         <p>一張（1,000 股）最低停損損失 {money(shortfall.minimumLoss)} {currency}（含買賣成本，佔總資金 {formatAmount(shortfall.minimumPct)}%）。</p>
-        {shortfall.shares !== '0' ? <p>以風險預算與總資金估算，改用零股最多可買 {formatAmount(shortfall.shares, 0)} 股。 <button type="button" onClick={() => setLot(1)}>改用零股</button></p>
-          : <p>目前風險預算或總資金不足以買一股。</p>}
+        {shortfall.shares !== '0' ? <p>以風險預算及{account ? '帳戶現金' : '總資金'}估算，改用零股最多可買 {formatAmount(shortfall.shares, 0)} 股。 {!account && <button type="button" onClick={() => setLot(1)}>改用零股</button>}</p>
+          : <p>目前風險預算或可用資金不足以買一股。</p>}
       </> : <>
       <strong>可買 {formatAmount(result.shares, 0)} 股</strong>
       <p>停損損失占總資金 {formatAmount(result.stopPct)}% <small>（{money(result.stopLoss)} {currency}）</small></p>

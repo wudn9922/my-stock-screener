@@ -54,6 +54,8 @@ describe('initial sizing', () => {
     });
     const lowCash = { ...board, capital:'8000', risk:{kind:'amount', value:'10000'} as const };
     expect(boardLotShortfall(lowCash, sizeEntry(lowCash)!)?.shares).toBe('2');
+    expect(boardLotShortfall(board, sizeEntry(board)!, '8000')?.shares).toBe('2');
+    expect(boardLotShortfall(board, sizeEntry(board)!, '0')?.shares).toBe('0');
     const odds = { ...board, lot:1 as const };
     expect(boardLotShortfall(odds, sizeEntry(odds)!)).toBeNull();
   });
@@ -70,16 +72,24 @@ describe('initial sizing', () => {
   });
 });
 describe('technical sources', () => {
-  const bars: BarResult = {bars: [2,4,100].map((close,i) => ({time:Date.UTC(2026,11,1+i,14,30)/1000,open:close,high:close,low:close,close,volume:9})),source:'test',session:'regular',delayed:false,adjusted:true,priceBasis:'split-adjusted'};
+  const session = {day:'2026-12-02',closesAt:Date.parse('2026-12-02T21:00:00Z')/1000};
+  const now = Date.parse('2026-12-03T16:00:00Z');
+  const bars: BarResult = {bars: [2,4,100].map((close,i) => ({time:Date.UTC(2026,11,1+i,14,30)/1000,open:close,high:close,low:close,close,volume:9})),source:'test',session:'regular',delayed:false,adjusted:true,priceBasis:'split-adjusted',archive:{status:'live',lastDate:session.day}};
   const indicator: IndicatorInstance = {id:'i',symbol:'EX',type:'SMA',period:2,source:'close',visible:true,locked:false,lineWidth:1,color:'#fff',scope:{timeframe:'1D'}};
   it('requires verified expected day on the same basis; ignores forming bar and rejects stale, wrong stock, or wrong scope', () => {
-    expect(previousMA('EX',bars,'2026-12-02',indicator)).toBe(3);
-    expect(previousMA('EX',bars,'2026-12-04',indicator)).toBeNull();
-    expect(previousMA('EX',bars,null,indicator)).toBeNull();
-    expect(previousMA('EX',{...bars,priceBasis:'unknown'},'2026-12-02',indicator)).toBeNull();
-    expect(previousMA('EX',{...bars,sourceStale:true},'2026-12-02',indicator)).toBeNull();
-    expect(previousMA('OTHER',bars,'2026-12-02',indicator)).toBeNull();
-    expect(previousMA('EX',bars,'2026-12-02',{...indicator,scope:{timeframe:'5m'}})).toBeNull();
+    expect(previousMA('EX',bars,session,indicator,now)).toBe(3);
+    expect(previousMA('EX',bars,{...session,day:'2026-12-04'},indicator,now)).toBeNull();
+    expect(previousMA('EX',bars,null,indicator,now)).toBeNull();
+    expect(previousMA('EX',{...bars,priceBasis:'unknown'},session,indicator,now)).toBeNull();
+    expect(previousMA('EX',{...bars,sourceStale:true},session,indicator,now)).toBeNull();
+    expect(previousMA('OTHER',bars,session,indicator,now)).toBeNull();
+    expect(previousMA('EX',bars,session,{...indicator,scope:{timeframe:'5m'}},now)).toBeNull();
+  });
+  it('rejects a forming or conflicting same-day live MA even when its date matches', () => {
+    const quote: Quote = {symbol:'EX', price:4, asOf:session.closesAt - 60, change:2, changePercent:100, dataState:'live'};
+    expect(previousMA('EX',{...bars,archive:undefined,quote},session,indicator,now)).toBeNull();
+    expect(previousMA('EX',{...bars,archive:undefined,quote:{...quote,asOf:session.closesAt,price:5}},session,indicator,now)).toBeNull();
+    expect(previousMA('EX',{...bars,archive:undefined,quote:{...quote,asOf:session.closesAt}},session,indicator,now)).toBe(3);
   });
   it('uses chart defaults and suggested periods without silently saving indicators', () => {
     expect(entryMaChoices('EX', [], true, [2, 2]).map(({ indicator: i, source }) => [i.type, i.period, source]))
@@ -87,7 +97,7 @@ describe('technical sources', () => {
     expect(entryMaChoices('EX', [indicator], false, [2]).map(({ indicator: i }) => i.id)).toEqual(['i']);
     expect(entryMaChoices('EX', [], false, [])).toEqual([]);
     const selected = entryMaChoices('EX', [], true, [2])[1]!.indicator;
-    expect(previousMA('EX', bars, '2026-12-02', selected)).toBe(3);
+    expect(previousMA('EX', bars, session, selected, now)).toBe(3);
   });
   it('selects prices only from visible same-stock daily rectangles or separately assigned horizontal references', () => {
     const rect = {id:'a', type:'rectangle',visible:true,symbol:'EX',scope:{timeframes:'all'},points:[{price:10},{price:20}]} as Drawing;
@@ -110,7 +120,9 @@ describe('observed quote time, not retrieval time or guessed halt', () => {
     const completed = { day:'2026-12-07', closesAt:close };
     const after = now + 8 * 3600000;
     expect(entryQuoteState(quote.symbol,{...quote,asOf:close},after,completed)).toBe('closed');
-    expect(entryQuoteState(quote.symbol,{...quote,asOf:close-1,regularSessionPrint:{price:100,asOf:close-1}},after,completed)).toBe('closed');
+    expect(entryQuoteState(quote.symbol,{...quote,asOf:close+180, dataState:'delayed', regularSessionPrint:{price:100,asOf:close+180}},after,completed)).toBe('closed');
+    expect(entryQuoteState(quote.symbol,{...quote,asOf:close-1,regularSessionPrint:{price:100,asOf:close-1}},after,completed)).toBe('unknown');
+    expect(entryQuoteState(quote.symbol,{...quote,asOf:close+180,dataState:'delayed'},after,completed)).toBe('unknown');
     expect(entryQuoteState(quote.symbol,{...quote,retrievedAt:after/1000},after,completed)).toBe('unknown');
     expect(entryQuoteState(quote.symbol,quote,after,null)).toBe('unknown');
     expect(entryQuoteState(quote.symbol,{...quote,asOf:now/1000-86400},after,completed)).toBe('stale');
