@@ -1165,6 +1165,7 @@ class Run:
         done = 0
         metrics = self.adjustment_telemetry
         failed_minor = set()  # a rejected candidate cannot take another lane in this batch
+        invalid_rows_logged = 0
 
         deferred = 0
         for index, (symbol, kind, reason) in enumerate(queue):
@@ -1318,6 +1319,15 @@ class Run:
                     if detail is not None:
                         entry[hold_diag.KEY] = detail
                         self.log(f"Archive hold detail {symbol}: {json.dumps(detail, allow_nan=False)}")
+                    invalid = exc.__cause__
+                    if (entry["archiveAdjustmentBlockReason"] == "us-source-revision"
+                            and isinstance(invalid, us_revision.policy.InvalidRevisionRow)
+                            and src.US_SYMBOL.fullmatch(symbol)):
+                        if invalid_rows_logged < 128:
+                            self.log(f"US archive invalid row {symbol}: {json.dumps(invalid.detail, sort_keys=True)}")
+                        elif invalid_rows_logged == 128:
+                            self.log("US archive invalid row details capped at 128; hold counts are unchanged")
+                        invalid_rows_logged += 1
                     if tracked:
                         reason_code = self.entry(symbol)["archiveAdjustmentBlockReason"]
                         detail = str(exc.__cause__ or "")
