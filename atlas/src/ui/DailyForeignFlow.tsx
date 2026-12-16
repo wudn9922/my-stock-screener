@@ -270,13 +270,14 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   // update the mounted detail readout, so they never reflow the price pane.
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
     : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(newest) ?? (stale ? '沿用快照' : '');
+  const scaleKey = compactListed ? '買賣超柱 · 持股線（張）' : '左：買賣超 · 右：持股（張）';
   return <>
     <span ref={mirror} className="sr-only foreign-pane-readout"
       data-foreign-flow-compact-listed={compactListed && hasValues ? '' : undefined} />
     <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
       aria-expanded={expanded} aria-controls={detailsId}
       onClick={() => setExpanded(value => !value)}>
-      <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>{hasValues ? '左：買賣超 · 右：持股（張）' : flowStatus}</span>
+      <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>{hasValues ? scaleKey : flowStatus}</span>
       <span className="foreign-flow-action">明細 {expanded ? '▴' : '▾'}</span>
     </button>
     {market === '櫃買' && recorded[0] && <span className="sr-only" data-testid="foreign-flow-history-start">資料自 {recorded[0]}</span>}
@@ -286,7 +287,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
         : !shares ? <span>載入中…</span> : available.length ? <>
           <span ref={label} className="foreign-flow-value sr-only" />
           <small>{market === '櫃買' && recorded[0] ? `資料自 ${recorded[0]} · ` : ''}資料至 {recorded.at(-1) ?? newest!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>
-          <small className="foreign-scale-key">左軸：買賣超（張） · 右軸：持股（張）</small>
+          <small className="foreign-scale-key">{compactListed ? '柱：買賣超（移動十字線查看張數） · 右軸：持股（張）' : '左軸：買賣超（張） · 右軸：持股（張）'}</small>
         </> : <span>目前 K 線區間無資料</span>}
       {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null,
         hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.legend : null)}

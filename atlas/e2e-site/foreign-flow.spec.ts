@@ -885,6 +885,7 @@ test('[foreign-flow] listed 2308 preserves mobile plot width and reachable timef
   const before = await bounds();
   await openForeignDetails(region);
   await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
+  await expect(region.locator('.foreign-scale-key')).toContainText('柱：買賣超（移動十字線查看張數） · 右軸：持股（張）');
   await checkReachable();
   await weekly.click();
   await expect(region).toHaveCount(0);
@@ -900,6 +901,7 @@ test('[foreign-flow] listed 2308 retains its native left axis on desktop', async
   try {
     await mockListedLayout(desktop);
     await expect(desktop.locator('.foreign-pane-readout')).toContainText('外資 +1,329 張 · 持股 1,509,050 張');
+    await expect(desktop.locator('.foreign-scale-key')).toContainText('左軸：買賣超（張） · 右軸：持股（張）');
     await expect.poll(async () => (await listedPlotBounds(desktop)).gutter).toBeGreaterThan(20);
   } finally {
     await desktop.close();
