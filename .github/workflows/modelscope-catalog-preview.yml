@@ -7,7 +7,7 @@ concurrency:
   group: modelscope-catalog-preview
   cancel-in-progress: false
 jobs:
-  catalog:
+  benchmark:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 2
