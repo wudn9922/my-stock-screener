@@ -65,8 +65,8 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
     return () => { active = false; };
   }, [nowMs, market, symbol]);
   const day = completed?.day ?? null;
-  const state = entryQuoteState(symbol, quote, nowMs, completed);
-  const closeQuote = state === 'closed' ? entryCloseReference(symbol, quote, nowMs, completed) : null;
+  const state = entryQuoteState(symbol, quote, nowMs, completed, daily);
+  const closeQuote = state === 'closed' ? entryCloseReference(symbol, quote, nowMs, completed, daily) : null;
   const money = (value: string) => formatAmount(value, currency === 'TWD' ? 0 : 2);
   const quoteLabel = { live: '盤中即時報價', delayed: '延遲報價', stale: '報價過期', closed: '已收盤', unknown: '報價或交易狀態無法確認' }[state];
   const [policy, setPolicy] = useState(() => saved(market.market));

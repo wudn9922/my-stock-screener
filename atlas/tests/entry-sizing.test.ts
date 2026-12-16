@@ -127,6 +127,18 @@ describe('observed quote time, not retrieval time or guessed halt', () => {
     expect(entryQuoteState(quote.symbol,quote,after,null)).toBe('unknown');
     expect(entryQuoteState(quote.symbol,{...quote,asOf:now/1000-86400},after,completed)).toBe('stale');
   });
+  it('uses a completed archive close without mistaking a delayed daily bucket for a print', () => {
+    const close = Date.parse('2026-12-07T05:30:00Z') / 1000;
+    const completed = {day:'2026-12-07',closesAt:close};
+    const daily: BarResult = {
+      bars:[{time:close - 16200,open:99,high:102,low:98,close:100,volume:999}],
+      source:'archive',priceBasis:'split-adjusted',session:'regular',delayed:true,adjusted:true,
+      archive:{status:'archive',lastDate:completed.day},
+    };
+    expect(entryQuoteState(quote.symbol,{...quote,dataState:'delayed',asOf:close},now+8*3600000,completed,daily)).toBe('closed');
+    expect(entryQuoteState(quote.symbol,null,now+8*3600000,completed,daily)).toBe('closed');
+    expect(entryQuoteState(quote.symbol,null,now+8*3600000,completed,{...daily,sourceStale:true})).toBe('unknown');
+  });
   it('records a recent US delayed stop touch with its source time, never as a current or stale trigger', () => {
     const stamp = Date.parse('2026-12-07T15:30:00Z'), us: Quote = {...quote,symbol:'EX',dataState:'delayed',asOf:stamp/1000-60};
     const status = entryQuoteState(us.symbol,us,stamp);

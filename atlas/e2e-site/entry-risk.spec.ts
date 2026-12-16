@@ -3,6 +3,7 @@ import { expect } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
 import suggested from '../tests/fixtures/ma-selector/2330.TW.with-second.json';
 import { archives } from './archive-fixture';
+import { accessEnvelope, installLineAccount } from './account-fixture';
 
 test('初次進場：研究頁的純試算計入雙邊成本，不顯示虛構加碼', async ({ page }) => {
   await mockSite(page); await archives(page, ['AAPL']);
@@ -105,4 +106,43 @@ test('研究頁：收盤參考價、圖表預設均線、整張不足與零股�
   await odd.click();
   await expect(form.getByLabel('交易單位')).toHaveValue('1');
   await expect(result).toContainText('可買 53 股');
+});
+
+test('研究頁：只開放同幣別且核對過現金帳的淨值，不將局部合計當全部', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T06:00:00Z'));
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  await installLineAccount(page);
+  const accountId = 'c6729953-265c-477b-a250-8a3fadeaab5d';
+  const unsupportedId = '31d1a2af-9384-48fe-b4c4-55f315fba067';
+  const accounts = [
+    { account:{id:accountId,name:'已核對台股',kind:'tw-broker',currency:'TWD',broker:'sinopac',
+      principal:'1000000',principalSetAt:'2026-12-17T03:00:00Z',principalOpening:[['2330.TW','1000','100']]}, holdings:[], revision:7 },
+    { account:{id:unsupportedId,name:'沒有對帳單',kind:'tw-broker',currency:'TWD',broker:'sinopac',
+      principal:'300000'}, holdings:[], revision:1 },
+  ];
+  await page.route('**/functions/v1/user-settings', route => {
+    const action = route.request().postDataJSON()?.action;
+    if (action === 'access.get') return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+    if (action === 'holdings.list') return route.fulfill({json:{ok:true,data:{version:1,accounts}}});
+    if (action === 'holdings.statement.cashLedger') return route.fulfill({json:{ok:true,data:{accounts:[{
+      accountId, revision:7, status:'ready', trades:[{
+        id:'sinopac:TW:fixture-sale', accountId, symbol:'2330.TW', tradeDate:'2026-12-21',
+        appliedAt:'2026-12-21T09:00:00Z', quantity:'1000', amount:'120000',
+        side:'sell', currency:'TWD', before:'1000', after:'0',
+      }],
+    }]}}});
+    return route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=research');
+  await page.getByText('進場模擬計算器',{exact:true}).click();
+  const form = page.locator('.risk-entry');
+  const sources = form.getByLabel('總資金來源');
+  await expect(sources.getByRole('option',{name:/沒有對帳單.*尚未支援/})).toBeDisabled();
+  await expect(sources.getByRole('option',{name:'全部帳戶淨值'})).toHaveCount(0);
+  await sources.selectOption('account:' + accountId);
+  await expect(form).toContainText('1,020,000 TWD');
+  await expect(form.getByLabel('總資金（TWD）')).toHaveCount(0);
+  await sources.selectOption('manual');
+  await expect(form.getByLabel('總資金（TWD）')).toBeVisible();
 });
