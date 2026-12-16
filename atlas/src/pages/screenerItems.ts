@@ -1,6 +1,8 @@
 import { ITEM_STATUSES, itemStatusOf, type GroupItem, type ItemStatus } from '../report/schema';
 import type { GrowthFile, GrowthOrigin, GrowthRecord } from '../fundamentals/GrowthProvider';
 import { formatPercent, toneClass } from '../ui/format';
+import { MONTH_RETURN, MONTH_RETURN_PERIOD } from './screenerLabels';
+import { presentQuarterlyEps } from './screenerEps';
 import { LEVEL_TEXT } from '../ui/financials/qualityLabels';
 import { epsStreak, gateTally, growthRecordFor, maDeviation, screenerMa, type FixedScreenerMas, type FilterState, type GrowthGate, type YearGate } from './screenerFilters';
 
@@ -10,27 +12,28 @@ export const SORT_LABELS: Record<SortMode, string> = {
   gain: '漲幅高→低',
   loss: '跌幅高→低',
   symbol: '代號',
-  ma: '均線乖離（大→小）',
+  ma: 'EMA20 乖離（大→小）',
   rs: 'RS 百分位（強→弱）',
   hi: '距52週高（近→遠）',
   vr: '量比（今日÷昨日，大→小）',
   ma50: 'MA50 乖離（大→小）',
-  r21: '1月報酬（高→低）',
+  r21: `${MONTH_RETURN}（高→低）`,
   eps: 'EPS YoY（高→低）',
 };
 /** Sorts that need the screener metrics (`metrics`) or, for `eps`, the US growth file. */
-export const METRIC_SORTS: readonly SortMode[] = ['rs', 'hi', 'vr', 'ma50', 'r21'];
+export const METRIC_SORTS: readonly SortMode[] = ['ma', 'rs', 'hi', 'vr', 'ma50', 'r21'];
 
 export interface SortContext {
   growth?: GrowthFile | null;
   asOf?: string | null;
   fixedMAs?: FixedScreenerMas;
+  dailyLatent?: boolean;
 }
 
 /** Latest-quarter EPS YoY (a loss-to-profit turn sorts above every finite value). */
 function epsYoY(item: GroupItem, growth: GrowthFile | null | undefined): number | null {
   const record = growthRecordFor(item, growth);
-  if (!record) return null;
+  if (!record || presentQuarterlyEps(record).exceptional) return null;
   return record.epsYoY[0] ?? (record.epsTurn ? Number.MAX_VALUE : null);
 }
 
@@ -50,7 +53,6 @@ export function filterAndSortItems(
           (item.note ?? '').toLowerCase().includes(q),
       )
     : [...items];
-  const firstMa = (item: GroupItem) => screenerMa(item, context.fixedMAs).distance;
   const byNumber = (value: (item: GroupItem) => number | null | undefined, direction: 1 | -1) => (a: GroupItem, b: GroupItem) => {
     const x = value(a) ?? null,
       y = value(b) ?? null;
@@ -61,12 +63,13 @@ export function filterAndSortItems(
   };
   if (sort === 'gain') filtered.sort(byNumber((item) => item.changePct, -1));
   else if (sort === 'loss') filtered.sort(byNumber((item) => item.changePct, 1));
-  else if (sort === 'ma') filtered.sort(byNumber(firstMa, -1));
+  else if (sort === 'ma') filtered.sort(byNumber((item) => item.metrics?.ema20, -1));
   else if (sort === 'symbol') filtered.sort((a, b) => a.symbol.localeCompare(b.symbol));
   else if (sort === 'rs') {
     const rank = byNumber((item) => item.metrics?.rsRank, -1),
       rs63 = byNumber((item) => item.metrics?.rs63, -1);
-    filtered.sort((a, b) => rank(a, b) || rs63(a, b));
+    const volume = byNumber((item) => item.volume, -1);
+    filtered.sort((a, b) => rank(a, b) || (context.dailyLatent ? volume(a, b) : rs63(a, b)));
   } else if (sort === 'hi') filtered.sort(byNumber((item) => item.metrics?.fromHi52, -1));
   else if (sort === 'vr') filtered.sort(byNumber((item) => item.metrics?.volVsPrev, -1));
   else if (sort === 'ma50') filtered.sort(byNumber((item) => maDeviation(item, 50), -1));
@@ -134,7 +137,9 @@ export function rowMetricPills(sort: SortMode, state: FilterState, maList: reado
   const add = (key: MetricPill) => {
     if (!keys.includes(key) && !(key === 'ma50' && maList.slice(0, 3).includes(50))) keys.push(key);
   };
+  if (sort === 'ma') add('ema20');
   if (sort === 'rs' || sort === 'hi' || sort === 'vr' || sort === 'ma50' || sort === 'r21' || sort === 'eps') add(sort);
+  if (state.ema20) add('ema20');
   if (state.rs !== null || state.rs3 !== null || state.rs1 !== null) add('rs');
   if (state.hi !== null) add('hi');
   if (state.vr !== null) add('vr');
@@ -144,7 +149,6 @@ export function rowMetricPills(sort: SortMode, state: FilterState, maList: reado
   if (state.revY) add('revY');
   for (const entry of state.extraGates ?? []) add(entry.kind);
   if (state.epss !== null) add('epss');
-  if (state.ema20 || sort === 'ma') add('ema20');
   const technical = keys.filter((key) => !isGrowthPill(key)).slice(0, MAX_PILLS);
   const growth = keys.filter(isGrowthPill).slice(0, MAX_GROWTH_PILLS);
   return keys.filter((key) => technical.includes(key) || growth.includes(key));
@@ -201,7 +205,7 @@ export function metricPill(
         tone: 'flat',
       };
     case 'ema20': {
-      const reference = screenerMa(item, fixedMAs);
+      const reference = fixedMAs ? screenerMa(item, fixedMAs) : { distance: m?.ema20 ?? null, label: 'EMA20' };
       if (reference.distance === null) return null;
       return { text: `${reference.label} ${formatPercent(reference.distance, 1)}`, title: `收盤相對 ${reference.label} 的乖離`, tone: toneClass(reference.distance) };
     }
@@ -212,7 +216,7 @@ export function metricPill(
     }
     case 'r21':
       if (m?.r21 == null) return null;
-      return { text: `1月 ${formatPercent(m.r21, 1)}`, title: '近 21 個交易日報酬', tone: toneClass(m.r21) };
+      return { text: `${MONTH_RETURN} ${formatPercent(m.r21, 1)}`, title: MONTH_RETURN_PERIOD, tone: toneClass(m.r21) };
     case 'eps':
     case 'rev':
     case 'epsY':
@@ -224,6 +228,7 @@ export function metricPill(
       const values = annual ? (isEps ? record.epsYoYAnnual : record.revYoYAnnual) : isEps ? record.epsYoY : record.revYoY;
       const turns = isEps ? (annual ? record.epsTurnAnnual : record.epsTurnQ) : [];
       const latest = values[0] ?? null;
+      const compactEps = key === 'eps' ? presentQuarterlyEps(record) : null;
       const name = { eps: 'EPS', rev: '營收', epsY: 'EPS年', revY: '營收年' }[key];
       const excluded = isEps ? record.excludedEpsQ : 0;
       const { details, derived } = growthDetail(record, isEps, excluded);
@@ -234,9 +239,10 @@ export function metricPill(
       const isTurn = latest === null && turns[0];
       if (latest === null && !isTurn && (annual || !(excluded & 1))) return null;
       if (isTurn) details.unshift(`${annual ? '最新一年' : '最新一季'}由虧轉盈（去年同期為虧損，YoY 無法計算）。`);
+      if (compactEps?.exceptional) details.unshift(compactEps.detail);
       details.push(...tallies.map((entry) => entry.text));
       return {
-        text: `${name} ${isTurn ? '轉盈' : formatPercent(latest, 0)}${tallyText}`,
+        text: `${name} ${compactEps?.exceptional ? compactEps.label : isTurn ? '轉盈' : formatPercent(latest, 0)}${tallyText}`,
         title: details.join('；'),
         tone: isTurn ? 'up' : toneClass(latest),
         growth: { details, marks: growthMarks(record, !annual && derived, !annual && excluded !== 0) },

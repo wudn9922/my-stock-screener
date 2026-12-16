@@ -4,6 +4,7 @@ import type { PageProps } from './pageProps';
 import { type GroupItem, type Report, type ReportGroup } from '../report/schema';
 import { SignalOutcomesCard } from '../ui/SignalOutcomesCard';
 import { LINE_TRENDING_GROUP_KEY, trendingStocksGroup } from '../report/trendingStocks';
+import { latentCriteria } from './screenerLabels';
 import { statusCounts } from './screenerItems';
 import { UNIVERSE_GROUP_KEYS, UNIVERSE_LABELS, universeGroup, universeMarketOf, type UniverseMarketKey } from '../report/universe';
 import { watchlistStore } from '../watchlists/store';
@@ -18,7 +19,8 @@ export const EMPTY_GROUP_ITEMS: GroupItem[] = [];
 export function screenerGroupLabel(group: Pick<ReportGroup, 'key' | 'name' | 'kind'>): string {
   const label = group.name.replace(/^(?:🇹🇼|🇺🇸)?\s*(?:台股|美股)\s*[-－]?\s*/u, '');
   if (group.kind === 'custom' && label === '全市場') return '我的全市場條件';
-  if (group.kind === 'fixed' && (group.key === 'us_all' || group.key === 'tw_all')) return '全市場潛伏';
+  if (group.key === 'us_all') return '標普 500 成分股潛伏';
+  if (group.kind === 'fixed' && group.key === 'tw_all') return '全市場潛伏';
   return label;
 }
 
@@ -79,7 +81,8 @@ function GroupChips({
                 type="button"
                 className={`chip ${group.key === active ? 'active' : ''}`}
                 aria-pressed={group.key === active}
-                title={group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，符合 ${matched} 檔、未符合 ${unmatched} 檔、資料無法判定 ${failed} 檔` : undefined}
+                title={group.key === 'tw_all' || (group.key === 'us_all' && group.scanRule === 'daily-scan-v2')
+                  ? latentCriteria(market) : group.kind === 'fixed' ? `${group.name}：日報日期 ${reportDay}，符合 ${matched} 檔、未符合 ${unmatched} 檔、資料無法判定 ${failed} 檔` : undefined}
                 onClick={() => onChange(group.key)}
               >
                 {screenerGroupLabel(group)}
@@ -201,6 +204,8 @@ export function ScreenerGroups({
       </div>
       {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
         compactMarket={compact ? market : undefined} />}
+      {(group.key === 'tw_all' || (group.key === 'us_all' && group.scanRule === 'daily-scan-v2')) && <p className="screener-source-caption">{latentCriteria(market)}</p>}
+      {group.key === 'us_all' && group.scanRule !== 'daily-scan-v2' && <p className="screener-source-caption">這份日報仍使用舊規則；新條件只適用於改版後發布的清單。</p>}
       {scopedResults && <div className="screener-scope" role="group" aria-label="目前篩選範圍">
         <div className="screener-scope-copy">
           <b>目前範圍：{fixedDailyGroup ? `固定日報分組 · ${group.name}` : UNIVERSE_LABELS[market]}</b>

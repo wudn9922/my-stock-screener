@@ -85,6 +85,7 @@ export function activeChips(state: FilterState, availability?: FilterAvailabilit
     ...(market === 'TW' && state.vol >= 1000 && state.vol % 1000 !== 0
       ? { detail: `實際門檻：${formatMarketVolumeDetail(state.vol, market)}` } : {}),
   });
+  if (state.dayVol != null) chips.push({ id: 'dayVol', key: 'dayVol', label: `最新日 K 成交量 ≥${formatMarketVolume(state.dayVol, market)}` });
   if (state.amt != null) chips.push({ id: 'amt', key: 'amt', label: `20 日均額 ≥${formatAmount(state.amt, market)}` });
   if (state.insiderCluster) chips.push({ id: 'insiderCluster', key: 'insiderCluster', label: INSIDER_CLUSTER_LABEL });
   if (state.fq) chips.push({ id: 'fq', key: 'fq', label: state.fq === 'good' ? '財報品質：良好或未知' : '財報品質：排除有限' });
@@ -138,7 +139,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
     } else next[id] = null;
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
-  else if (id === 'amt' || id === 'fq') next[id] = null;
+  else if (id === 'amt' || id === 'dayVol' || id === 'fq') next[id] = null;
   else if (id === 'insiderCluster') next.insiderCluster = false;
   else if (id === 'fqeps') next.fqeps = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;

@@ -243,7 +243,7 @@ def tw_signal_price_warning(document):
     if not isinstance(signals, dict) or not signals:
         raise ValueError("台股訊號資料不完整")
     affected = []
-    for kind, name in (("ambush-v1", "潛伏 v1"), ("ambush-v2", "潛伏 v2"), ("daily-scan-v1", "每日掃描")):
+    for kind, name in (("ambush-v1", "潛伏 v1"), ("ambush-v2", "潛伏 v2"), ("daily-scan-v1", "每日掃描"), ("daily-scan-v2", "每日掃描（新版）")):
         if kind not in signals:
             continue
         pending = signals[kind]["pendingVerification"]
