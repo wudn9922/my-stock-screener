@@ -188,3 +188,41 @@ describe('reviewed SEC statement EPS uses only disclosed completed periods', () 
     expect(epsAt(avail - 1, live)).toEqual(epsAt(avail - 1, periods(sample(c, false))));
   });
 });
+
+describe('Q4 from a reviewed quarterly note', () => {
+  it.each(['10-K', '8-K Item 2.02 EX-99.1'])('keeps the blank through the confirmation day for %s', (method) => {
+    const c = cases[0]!;
+    const baseline = periods(sample(c, false));
+    const raw = sample(c);
+    const receipt = raw.q4EpsSources[c.end]!;
+    const proof = {
+      ...receipt, method, market: 'US', scope: 'historical-sec-quarter-note', start: '2022-09-25',
+      confirmedBy: { ...receipt.confirmedBy, method: '10-K' },
+      reported: { ...receipt.reported, basicShares: 1600000000, dilutedShares: 1610000000 },
+    };
+    const read = (entry: unknown) => periods({
+      ...raw, q4EpsSources: undefined,
+      quarterly: {
+        ...raw.quarterly,
+        epsQuality: c.ends.map((_, i) => i === 4 ? {
+          epsBasic: 'A', epsDiluted: 'A', epsBasicFiled: c.confirmed, epsDilutedFiled: c.confirmed,
+        } : null),
+        epsFiling: c.ends.map((_, i) => i === 4 ? entry : null),
+      },
+    });
+    const staged = read(proof);
+    const available = dateToSec(c.confirmed) + DAY_SECONDS + 5 * 3600;
+    expect(staged.quarters[4]?.availSec).toBe(available);
+    for (let t = dateToSec(c.end); t < available; t += DAY_SECONDS) {
+      expect(epsAt(t, staged)).toEqual(epsAt(t, baseline));
+    }
+    expect(epsAt(available - 1, staged)).toEqual(epsAt(available - 1, baseline));
+    expect(epsAt(available, staged)?.eps).toBeCloseTo(c.nextTtm);
+    for (const change of [
+      { method: '10-Q' }, { accession: c.comparator }, { confirmedBy: receipt.confirmedBy },
+      { reported: { ...proof.reported, dilutedShares: 1 } }, { symbol: 'AA' },
+    ]) {
+      expect(read({ ...proof, ...change }).quarters[4]?.blankFromSec).toBeUndefined();
+    }
+  });
+});
