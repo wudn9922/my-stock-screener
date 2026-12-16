@@ -44,3 +44,12 @@ def test_relative_strength_uses_only_same_date_qualified_distribution_without_re
     assert rows[49]["metrics"]["rsRank"] == 99
     assert rows[50]["metrics"] == {RS_SCORE_FIELD: 50, "rsRank": None}
     assert rows[-1]["metrics"]["rsRank"] is None
+
+
+def test_a_later_split_cannot_rewrite_earlier_trading_volume_used_for_membership():
+    days = liq.sessions_for("tw", "2026-11-01", "2026-12-15")
+    observed = pd.DataFrame({"Volume": 4_000.}, index=days)
+    split_adjusted = observed.assign(Volume=8_000.)
+    liq.preserve_raw_volume(observed, split_adjusted)
+    states = liq.membership({"stock": split_adjusted}, "tw", [days[-1]])
+    assert states.iloc[0, 0] == liq.LOW

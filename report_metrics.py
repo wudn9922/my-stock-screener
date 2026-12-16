@@ -204,7 +204,7 @@ def read_price_csv(path):
 
     try:
         raw = clean_prices(read_kline_csv(path, index_col=0, parse_dates=True))
-        return tw_adjusted_analysis(raw, os.path.basename(path).removesuffix(".csv"))
+        return liquidity.preserve_raw_volume(raw, tw_adjusted_analysis(raw, os.path.basename(path).removesuffix(".csv")))
     except Exception as exc:
         print(f"⚠️ {os.path.basename(path)} 讀取失敗：{type(exc).__name__}: {exc}")
         return pd.DataFrame()

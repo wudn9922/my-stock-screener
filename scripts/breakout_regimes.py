@@ -103,12 +103,13 @@ def archive_breadth(archive, symbols, listed, wanted, closed, min_coverage, *, u
         try:
             rows = [r for r in symbol_rows(archive, symbol, years)
                     if start_day <= r[0] <= end_day and r[0] not in excluded[symbol]]
+            volume_rows = rows
             rows = apply_rows(rows, factors.get(symbol))
         except (OSError, ValueError):
             continue
         states = None
         if use_liquidity:
-            volumes = {pd.Timestamp(r[0]): number(r[5]) for r in rows if (number(r[4]) or 0) > 0}
+            volumes = {pd.Timestamp(r[0]): number(r[5]) for r in volume_rows if (number(r[4]) or 0) > 0}
             states = liquidity.classify_volume(pd.Series(volumes, dtype=float).reindex(sessions), 'tw')
             for day in wanted:
                 low[day] += int(states.get(pd.Timestamp(day), liquidity.UNKNOWN) == liquidity.LOW)

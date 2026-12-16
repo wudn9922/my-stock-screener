@@ -86,7 +86,9 @@ def load_daily_bars(csv_path, price_columns=("Close",)):
     bars = bars.dropna(subset=["Date", *required_prices])
     bars = bars.drop_duplicates("Date", keep="last").sort_values("Date").set_index("Date")
     bars.attrs[UNKNOWN_VOLUME_DATES] = tuple(day.isoformat() for day in bars.index[bars.pop("_volume_unknown")])
-    return tw_adjusted_analysis(bars, os.path.basename(csv_path).removesuffix(".csv")) if len(bars) else None
+    if bars.empty:
+        return None
+    return liquidity.preserve_raw_volume(bars, tw_adjusted_analysis(bars, os.path.basename(csv_path).removesuffix(".csv")))
 
 
 def select_tw_symbols(filenames):

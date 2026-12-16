@@ -9,6 +9,7 @@ MIN_OBSERVATIONS = 16
 MIN_AVERAGE_SHARES = {"tw": 5_000, "us": 10_000}
 RULE = "prior-completed-sessions-v1"
 LOW, UNKNOWN, QUALIFIED = -1, 0, 1
+RAW_VOLUME = "atlas_indicator_raw_share_volume"
 
 
 def sessions_for(market, start, end, closed=()):
@@ -18,8 +19,22 @@ def sessions_for(market, start, end, closed=()):
     return pd.DatetimeIndex(sorted(d for d in dates - closed if start <= d <= end))
 
 
+def preserve_raw_volume(raw, adjusted):
+    """A later witnessed Taiwan split must not move an older day across the floor."""
+    if raw is not adjusted:
+        entries = raw["Volume"][raw["Volume"].ne(adjusted["Volume"])]
+        adjusted.attrs[RAW_VOLUME] = tuple((day.isoformat(), float(value)) for day, value in entries.items())
+    return adjusted
+
+
 def raw_volume(frame):
     volume = pd.to_numeric(frame["Volume"], errors="coerce")
+    if frame.attrs.get(RAW_VOLUME):
+        before = pd.Series(dict(frame.attrs[RAW_VOLUME]), dtype=float)
+        before.index = pd.DatetimeIndex(before.index)
+        dates = volume.index.intersection(before.index)
+        volume = volume.copy()
+        volume.loc[dates] = before.loc[dates]
     unknown = pd.to_datetime(list(frame.attrs.get(UNKNOWN_VOLUME_DATES, ())))
     return volume.where(np.isfinite(volume) & (volume >= 0) & ~volume.index.isin(unknown))
 

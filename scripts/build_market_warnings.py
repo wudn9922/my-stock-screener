@@ -288,6 +288,7 @@ def archive_counts(root, symbols, listed, market, calendar, params, *, use_liqui
         try:
             rows = [r for r in archived_stock(root, symbol, market, years)
                     if r[0] in dates and (symbol, r[0]) not in blocked]
+            volume_rows = rows
             rows = apply_rows(rows, factors.get(symbol))
             if rows:
                 bars = pd.DataFrame(
@@ -296,13 +297,17 @@ def archive_counts(root, symbols, listed, market, calendar, params, *, use_liqui
                 op, high, low, close, volume = bars.to_numpy().T
                 ok = (low <= np.minimum(op, close)) & (high >= np.maximum(op, close)) & np.isfinite(volume)
                 frames[symbol] = bars.loc[ok]
+                if use_liquidity and volume_rows is not rows:
+                    raw_bars = bars.assign(Volume=[r[5] for r in volume_rows])
+                    liquidity.preserve_raw_volume(raw_bars, frames[symbol])
         except (OSError, ValueError, TypeError, KeyError, csv.Error):
             continue
     if len(frames) / listed < params["minCoverage"]:
         return pd.Series(dtype=float)
-    _, volume, valid = stock_matrices(frames, calendar)
+    close, _, valid = stock_matrices(frames, calendar)
     events = market_attempts(frames, valid, calendar, f"{market} archive", params, with_outcomes=False)
     if use_liquidity:
+        volume = pd.DataFrame({s: liquidity.raw_volume(bars) for s, bars in frames.items()}).reindex(calendar).where(close.notna())
         states = liquidity.classify_volume(volume, market)
         events = [(s, a) for s, a in events if states.at[a["date"], s] == liquidity.QUALIFIED]
         valid &= states.eq(liquidity.QUALIFIED)
@@ -329,7 +334,10 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     as_of = bo.as_of_date(clipped)
     calendar = calendar[calendar <= as_of]
     close, volume, valid = stock_matrices(clipped, calendar)
-    states = liquidity.classify_volume(volume, market) if spec.get("liquidity_market") else None
+    raw = None
+    if spec.get("liquidity_market"):
+        raw = pd.DataFrame({s: liquidity.raw_volume(bars) for s, bars in clipped.items()}).reindex(calendar).where(close.notna())
+    states = liquidity.classify_volume(raw, market) if raw is not None else None
     listed = spec["listed"]
     measured = valid if states is None else valid & states.eq(liquidity.QUALIFIED)
     meta = None if states is None else liquidity.coverage(states.iloc[-1], listed, market)
