@@ -104,6 +104,10 @@ class RouteTests(unittest.TestCase):
             (pinned, zero, None, "exact-free-alias"),
             (UPSTREAM_1214, '{"cost_usd":0.000000,"cost":0}', None, "observed-1214-snapshot"),
             (pinned, '{"cost_usd":0e-400}', None, "exact-free-alias"),
+            # No inline cost: OrcaRouter omits it for this model; the owner confirmed $0 on 2026-12-16.
+            (UPSTREAM_1214, '{"cost":0}', None, "observed-1214-snapshot-owner-confirmed-free"),
+            (pinned, '{}', None, "exact-free-alias-owner-confirmed-free"),
+            (pinned, 'null', None, "exact-free-alias-owner-confirmed-free"),
             (pinned.removesuffix("-free"), zero, None, "unrecognized-model"),
             (pinned.replace("1214", "0910"), zero, None, "unrecognized-model"),
             (pinned.replace("1214", "1215"), zero, None, "unrecognized-model"),
@@ -111,9 +115,8 @@ class RouteTests(unittest.TestCase):
             (pinned.replace("-1214", ""), zero, None, "unrecognized-model"),
             (UPSTREAM_1214.replace("261214", "261215"), zero, None, "unrecognized-model"),
             (KEY, zero, None, "unrecognized-model"),
-            (UPSTREAM_1214, '{"cost":0}', None, "missing-inline-cost"),
-            (pinned, '{}', None, "missing-inline-cost"),
-            (pinned, 'null', None, "missing-inline-cost"),
+            (UPSTREAM_1214, '{"cost":0.001}', None, "conflicting-legacy-cost"),
+            (pinned, '{"cost":"0.01"}', None, "conflicting-legacy-cost"),
             (pinned, '{"cost_usd":"0.00"}', None, "invalid-inline-cost"),
             (pinned, '{"cost_usd":null}', None, "invalid-inline-cost"),
             (pinned, '{"cost_usd":false}', None, "invalid-inline-cost"),
@@ -140,10 +143,11 @@ class RouteTests(unittest.TestCase):
                 p = fill.make_providers(session, ENV, fill.ORCA_1214_ROUTE, 10, 10_000, current=lambda: NOW,
                                         clock=lambda: 0, sleep=Mock())
                 with redirect_stdout(StringIO()) as log:
-                    if tag in ("exact-free-alias", "observed-1214-snapshot"):
+                    if tag.startswith(("exact-free-alias", "observed-1214-snapshot")):
                         value = p.analyze(*evidence(company("A")))
                         self.assertEqual(value["model"], actual)
-                        self.assertIn(f"outcome=verified-zero-inline tag={tag}", log.getvalue())
+                        outcome = "owner-confirmed-free" if tag.endswith("-owner-confirmed-free") else "verified-zero-inline"
+                        self.assertIn(f"outcome={outcome} tag={tag}", log.getvalue())
                     else:
                         why = "invalid-json" if tag == "invalid-json" else "unverified-free-response"
                         with self.assertRaisesRegex(pe.ProviderInvalid, why):
@@ -166,7 +170,8 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(session.post.call_count, 1)
 
     def test_1214_hourly_writes_only_with_supported_identity_and_zero_receipt(self):
-        for usage, allowed in (('{"cost_usd":0}', True), ('{"cost":0}', False)):
+        for usage, allowed in (('{"cost_usd":0}', True), ('{"cost":0}', True), ('{"cost":0.01}', False),
+                               ('{"cost_usd":0.001}', False)):
             with self.subTest(usage=usage), TemporaryDirectory() as directory:
                 output = Path(directory)
                 flag = output / "github-output.txt"

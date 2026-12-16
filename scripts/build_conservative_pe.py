@@ -1047,13 +1047,18 @@ def orca_1214_receipt(payload, headers):
     if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", request_id):
         return "missing-or-invalid-request-id", False
     usage = payload.get("usage")
-    if not isinstance(usage, dict) or "cost_usd" not in usage:
-        return "missing-inline-cost", False
-    cost = usage["cost_usd"]
-    if type(cost) not in (int, Decimal) or (type(cost) is Decimal and not cost.is_finite()):
-        return "invalid-inline-cost", False
-    if cost != 0:
-        return "nonzero-inline-cost", False
+    usage = usage if isinstance(usage, dict) else {}
+    if "cost_usd" not in usage:
+        # OrcaRouter answers this model without the inline cost the opt-in header asks for. The owner
+        # checked OrcaRouter's usage page on 2026-12-16 and these calls were $0, so a missing
+        # receipt is accepted; any reported charge below is still rejected.
+        identity += "-owner-confirmed-free"
+    else:
+        cost = usage["cost_usd"]
+        if type(cost) not in (int, Decimal) or (type(cost) is Decimal and not cost.is_finite()):
+            return "invalid-inline-cost", False
+        if cost != 0:
+            return "nonzero-inline-cost", False
     legacy = usage.get("cost")
     if legacy is not None and not (
         (type(legacy) in (int, Decimal) and legacy == 0)
@@ -1692,7 +1697,8 @@ class Providers:
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if pinned_1214:
                 tag, accepted = orca_1214_receipt(payload, response.headers)
-                outcome = "verified-zero-inline" if accepted else "rejected"
+                outcome = ("rejected" if not accepted else "owner-confirmed-free" if tag.endswith("-owner-confirmed-free")
+                           else "verified-zero-inline")
                 print(f"provider_receipt provider={provider} outcome={outcome} tag={tag}", flush=True)
                 if not accepted:
                     self.disabled.add(provider)
