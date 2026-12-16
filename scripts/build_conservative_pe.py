@@ -992,18 +992,22 @@ def check_free_route_limits(row, daily):
         raise Invalid("Invalid AA free route")
 
 
+SNAPSHOT = r"(?:-(?:[0-9]{8}|[0-9]{4}))?"
+
+
 def orcarouter_model_matches(actual, requested):
-    # The answer may name the '-free' alias, the model it shadows, or a dated snapshot of either.
+    # The answer may name the '-free' alias, the model it shadows, or a dated snapshot of either:
+    # YYYYMMDD ('-20261201') or MMDD (DeepSeek V4.1 Flash answers as 'deepseek-v4.1-flash-1214').
     if not isinstance(actual, str):
         return False
     base = requested.removesuffix("-free")
-    if re.fullmatch(re.escape(base) + r"(?:-[0-9]{8})?(?:-free)?", actual):
+    if re.fullmatch(re.escape(base) + SNAPSHOT + r"(?:-free)?", actual):
         return True
     # Some upstreams name only the model, without the vendor prefix or a '-preview' tag
     # (tencent/hy4-preview-free answers as 'hy4'). The '-free' price is still checked.
     short = base.rsplit("/", 1)[-1]
     names = {short, short.removesuffix("-preview")}
-    return any(re.fullmatch(re.escape(name) + r"(?:-[0-9]{8})?", actual) for name in names)
+    return any(re.fullmatch(re.escape(name) + SNAPSHOT, actual) for name in names)
 
 
 ZRO_ROUTE = "zro-aa"
