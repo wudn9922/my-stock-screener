@@ -77,7 +77,7 @@ def aa_index(report, scores):
     an uncertain match never pulls a report into the low-AA tier.
     """
     model = report.get("model")
-    if not isinstance(model, str) or not model:
+    if not isinstance(model, str) or not model or report.get("modelEffort") == aa.UNVERIFIED_MODELSCOPE_EFFORT:
         return None
     if model in scores:
         return scores[model]
