@@ -45,7 +45,9 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     expect(reconcileCashLedger(reset,[],source(trade(),sell()))).toMatchObject({status:'waiting-trades',cash:'1000000'});
   });
   it('does not derive a prior cash basis, a sale without inventory, or a capital amount after a manual position edit',()=>{
-    const {principalSetAt:_,principalOpening:__,...old}=account;
+    const old={...account};
+    delete old.principalSetAt;
+    delete old.principalOpening;
     expect(accountPrincipal(old,[],new Set(),source(sell()))).toMatchObject({ledgerStatus:'basis',cash:null,verifiedAccountTotal:null});
     expect(accountPrincipal(account,[],new Set(),source(sell()))).toMatchObject({ledgerStatus:'unreconciled',realized:null,verifiedAccountTotal:null});
     const previous=accountPrincipal(account,rows(holding('1000')),new Set(),source(trade()));
