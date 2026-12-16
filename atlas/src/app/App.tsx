@@ -94,7 +94,7 @@ import { PUBLIC_BASE, SCREENER_HOSTING, STATIC_HOSTING } from './HostingMode';
 import { serializeRoute } from './routes';
 import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
-import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
+import { pendingIndexCandleDay, usStockCandleGap } from '../market-data/indexCandleDay';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate } from '../market-data/MarketProfile';
 import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
@@ -860,6 +860,8 @@ export function App({
     engine.current?.setPostPrice(symbol, currentSeries && active && stockView === 'chart' ? price : null);
   }, [symbol, currentSeries, active, stockView]);
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
+  const pendingUsDaily = currentSeries && providerId === 'market' && !asset && stockView === 'chart'
+    ? usStockCandleGap(symbol, tf, result?.bars.at(-1)?.time, headerQuote) : null;
   const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
   const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
     <small className="ws-world-snapshot" data-testid="world-quote-stamp">{worldQuoteStamp(asset.sourceSymbol, headerQuote.researchSession)}</small>
@@ -1853,7 +1855,10 @@ export function App({
           {pendingCandleDay && <p className="archive-availability" role="status" data-testid="pending-index-candle">
             報價日 {pendingCandleDay} 的日 K 尚未顯示，圖例為較早交易日。
           </p>}
-          {!pendingCandleDay && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
+          {pendingUsDaily && <p className="archive-availability" role="status" data-testid="pending-stock-candle">
+            紐約交易日 {pendingUsDaily.quoteDay} 的日 K 尚未取得，圖表與圖例至 {pendingUsDaily.candleDay}。
+          </p>}
+          {!pendingCandleDay && !pendingUsDaily && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
           <div className="chart-workspace">
