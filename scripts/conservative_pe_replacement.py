@@ -67,6 +67,7 @@ class Entry:
     ledger: str | None
     free_until: str | None
     time_limited_free: bool
+    version: str | None = None  # Provider-stated model version when the id does not carry it.
 
     @property
     def score(self):
@@ -93,6 +94,7 @@ class Route:
 
 ROUTE_FIELDS = {"id", "workflow", "provider", "model", "levels", "fixedLevel", "reasoningParam", "dailyCap", "ledger",
                 "freeUntil", "timeLimitedFree"}
+OPTIONAL_FIELDS = {"version"}
 
 
 def _score(value):
@@ -118,7 +120,7 @@ def load_snapshot(path=SNAPSHOT):
 
 
 def _entry(row):
-    if not isinstance(row, dict) or set(row) != ROUTE_FIELDS:
+    if not isinstance(row, dict) or not ROUTE_FIELDS <= set(row) <= ROUTE_FIELDS | OPTIONAL_FIELDS:
         raise ValueError
     levels = row["levels"]
     if (not all(_text(row[k]) for k in ("id", "workflow", "provider", "model"))
@@ -133,11 +135,12 @@ def _entry(row):
             or (row["reasoningParam"] is None and len(levels) != 1)
             or type(row["dailyCap"]) is not int or not 1 <= row["dailyCap"] <= 1000
             or not (row["ledger"] is None or _text(row["ledger"]))
-            or not (row["freeUntil"] is None or (isinstance(row["freeUntil"], str) and pe.date(row["freeUntil"])))):
+            or not (row["freeUntil"] is None or (isinstance(row["freeUntil"], str) and pe.date(row["freeUntil"])))
+            or not (row.get("version") is None or _text(row["version"]))):
         raise ValueError
     return Entry(row["id"], row["workflow"], row["provider"], row["model"],
                  tuple(Level(v["effort"], v["score"]) for v in levels), row["fixedLevel"], row["reasoningParam"],
-                 row["dailyCap"], row["ledger"], row["freeUntil"], row["timeLimitedFree"])
+                 row["dailyCap"], row["ledger"], row["freeUntil"], row["timeLimitedFree"], row.get("version"))
 
 
 def load(registry=REGISTRY, snapshot=SNAPSHOT):
@@ -192,7 +195,7 @@ def report_score(book, report):
     """Score of the model + effort that wrote a report, or None. Aliases that disagree count
     at their highest, so an uncertain match never overstates the gap."""
     model, effort = report.get("model"), report.get("modelEffort")
-    if not isinstance(model, str) or not model or effort == UNVERIFIED_EFFORT:
+    if not isinstance(model, str) or not model:
         return None
     if isinstance(effort, str) and effort.strip():
         wanted = effort.strip().lower()
@@ -200,6 +203,10 @@ def report_score(book, report):
                   if level.effort == wanted and level.score is not None and _listed(model, {entry.model: 0})]
         if levels:
             return max(levels)
+    if effort == UNVERIFIED_EFFORT:
+        # Only a registry level for exactly this effort (an explicit owner assumption) scores
+        # an unverified provider default; a plain AA score for the model never does.
+        return None
     plain = _listed(model, book.snapshot.scores)
     return max(plain) if plain else None
 

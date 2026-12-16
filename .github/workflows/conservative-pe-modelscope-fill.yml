@@ -1,10 +1,18 @@
 name: Conservative PE ModelScope fill
 on:
+  # Gemini first (owner 2026-12-16): run after each Conservative PE AI delivery slot finishes,
+  # whatever its outcome, never beside it. The upstream job skips its manual, comparison,
+  # pull-request and guard-skipped runs. GitHub has started that workflow's 03:17 / 15:43 UTC
+  # crons 2-9 hours late (05:55-12:13 and 17:54-23:18 UTC), so fixed times cannot keep the order.
+  workflow_run:
+    workflows: ["Conservative PE AI"]
+    types: [completed]
+    branches: [main]
   schedule:
-    # Same times as Conservative PE AI (Taipei 11:17 and 23:43). Both runs share the
-    # UTC-day Atlas cap of 10 reservations; each runs with max_calls 10 and both replacement kinds on.
-    - cron: '17 3 * * *'
-    - cron: '43 15 * * *'
+    # Fallback only (UTC 14:07 = Taipei 22:07, between its two daily runs): fills what the chained
+    # runs left of the UTC-day cap and skips while a Conservative PE AI run is queued or running.
+    # Every run uses max_calls 10 and both replacement kinds; all share the UTC-day cap of 10.
+    - cron: '7 14 * * *'
   workflow_dispatch:
     inputs:
       delivery:
@@ -16,7 +24,7 @@ on:
         type: boolean
         default: false
       replace_lower_score:
-        description: 'After missing reports, replace reports by lower-scored models (scripts/conservative_pe_replacement.py). None while this route''s score is unknown: no reasoning effort is sent.'
+        description: 'After missing reports, replace reports by models scoring below this route (scripts/conservative_pe_replacement.py; route score 40 is the owner''s assumption, no reasoning effort is sent).'
         type: boolean
         default: true
       replace_stale:
@@ -35,7 +43,8 @@ permissions:
   contents: read
 concurrency:
   # Same group as the ember and free fills so two fills never write the same reports at once
-  # (a concurrent same-path publish fails closed and would drop this run's reports).
+  # (a concurrent same-path publish fails closed and would drop this run's reports). Conservative PE
+  # AI is in another group; the workflow_run chain and the fallback's idle check keep them apart.
   group: conservative-pe-ember-fill
   cancel-in-progress: false
 jobs:
@@ -48,14 +57,53 @@ jobs:
     with:
       file: conservative-pe-modelscope-fill.yml
       compatible-inputs: ${{ github.event_name == 'schedule' || (inputs.replace_lower_score && inputs.replace_stale && inputs.max_calls == '10') }}
+  upstream:
+    # Chained: only a Conservative PE AI delivery slot on main in this repository that ran (any
+    # outcome) or was switched off. Fallback cron / delivery: only while no such run is active.
+    if: >-
+      vars.GENERATED_BRANCH_MODE == '1' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.head_branch == 'main' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      (github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')))
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      follow: ${{ steps.check.outputs.follow }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Run only after Conservative PE AI
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+          UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = "workflow_run" ]; then
+            python scripts/upstream_publication.py --workflow "Conservative PE AI" --run-id "$UPSTREAM_RUN" --attempt "$UPSTREAM_ATTEMPT"
+          else
+            python scripts/upstream_publication.py --workflow "Conservative PE AI" --idle
+          fi
   fill:
-    needs: delivery-slot
-    # Scheduled runs need no confirm input; every manual run (delivery included) still needs confirm.
+    needs: [delivery-slot, upstream]
+    # Chained and scheduled runs need no confirm input; every manual run (delivery included) still needs
+    # confirm. Owner only: for workflow_run, actor and triggering_actor are those of the upstream run
+    # (or of whoever re-runs this one), and the upstream run's own actors are checked as well.
     if: >-
       ${{ always() && github.ref == 'refs/heads/main' && vars.GENERATED_BRANCH_MODE == '1' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.confirm)) &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.confirm)) &&
       (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) &&
-      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner }}
+      ((needs.upstream.result == 'success' && needs.upstream.outputs.follow == 'true') ||
+      (github.event_name == 'workflow_dispatch' && needs.upstream.result == 'skipped' && needs.delivery-slot.result == 'skipped')) &&
+      github.actor == github.repository_owner && github.triggering_actor == github.repository_owner &&
+      (github.event_name != 'workflow_run' || (github.event.workflow_run.actor.login == github.repository_owner &&
+      github.event.workflow_run.triggering_actor.login == github.repository_owner)) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -87,9 +135,9 @@ jobs:
         env:
           MODELSCOPE_FILL_CONFIRMED: '1'
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_API_TOKEN }}
-          MAX_CALLS: ${{ github.event_name == 'schedule' && '10' || inputs.max_calls }}
-          REPLACE_LOWER_SCORE: ${{ github.event_name == 'schedule' || inputs.replace_lower_score }}
-          REPLACE_STALE: ${{ github.event_name == 'schedule' || inputs.replace_stale }}
+          MAX_CALLS: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_run') && '10' || inputs.max_calls }}
+          REPLACE_LOWER_SCORE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.replace_lower_score }}
+          REPLACE_STALE: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.replace_stale }}
         run: |
           flags=(--max-calls "$MAX_CALLS")
           if [ "$REPLACE_LOWER_SCORE" = true ]; then flags+=(--replace-lower-score); fi
@@ -108,7 +156,7 @@ jobs:
     # A partial fill can deploy, but a budget-only/failed report publish cannot.
     if: >-
       !cancelled() && needs.fill.outputs.reports_published == 'true' &&
-      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.confirm)) &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_run' || (github.event_name == 'workflow_dispatch' && inputs.confirm)) &&
       github.ref == 'refs/heads/main' && vars.GENERATED_BRANCH_MODE == '1' && github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner
     uses: ./.github/workflows/generated-pages.yml
@@ -121,7 +169,7 @@ jobs:
     with:
       suppress_failure_notice: true
   notify-system-failure:
-    needs: ["delivery-slot", "fill", "deploy-reports"]
+    needs: ["delivery-slot", "upstream", "fill", "deploy-reports"]
     if: ${{ always() && (failure() || cancelled()) }}
     permissions:
       contents: read

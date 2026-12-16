@@ -20,7 +20,7 @@ on:
         options: [compare, fill]
         default: compare
       routes:
-        description: 'compare: comma-separated routes; fill: exactly one. orca-hy4 = Tencent HY4 Preview, orca-v41 = DeepSeek V4.1 Flash (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash (Zro).'
+        description: 'compare: comma-separated routes; fill: exactly one. orca-hy4 = Tencent HY4 Preview, orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); 0910 score unknown.'
         type: string
         default: 'orca-hy4,orca-v41'
       count:

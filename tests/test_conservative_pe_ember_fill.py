@@ -72,6 +72,16 @@ class PlanTests(unittest.TestCase):
         with self.assertRaisesRegex(pe.Invalid, "Free period"):
             fill.registry_route(policy.Book("x", ended, BOOK.snapshot), "ember", MODEL, "max", NOW)
 
+    def test_owner_estimated_free_end_keeps_the_last_two_dispatched_runs(self):
+        repo = policy.load()
+        utc = dt.timezone.utc
+        # Taipei 08:10 on 12/17 and 12/18 is 00:10 UTC the same day: both still run.
+        for day in (17, 18):
+            route, _ = fill.registry_route(repo, "ember", MODEL, "max", dt.datetime(2026, 12, day, 0, 10, tzinfo=utc))
+            self.assertEqual((route.score, route.effort), (41, "max"))
+        with self.assertRaisesRegex(pe.Invalid, "Free period"):
+            fill.registry_route(repo, "ember", MODEL, "max", dt.datetime(2026, 12, 19, 0, 10, tzinfo=utc))
+
     def test_dated_free_snapshot_is_accepted_but_paid_names_are_not(self):
         self.assertTrue(pe.openrouter_model_matches(MODEL, MODEL))
         self.assertTrue(pe.openrouter_model_matches("meta/muse-ember-1.1-20261208:free", MODEL))

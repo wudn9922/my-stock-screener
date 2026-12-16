@@ -3,8 +3,9 @@
 Which reports: the shared policy in scripts/conservative_pe_replacement.py. Missing
 reports first, then reports by a lower-scored model (--replace-lower-score) and reports
 at least 25 days old (--replace-stale), mixed by score gap and age. This route sends no
-reasoning effort, so its own score is unknown and only missing and stale reports are
-taken until the owner confirms an effort. ModelScope's own reports under 25 days old,
+reasoning effort; its registry score 40 is the owner's explicit assumption (2026-12-16),
+pending programmatic verification of a reasoning parameter, and its reports keep
+modelEffort provider-default-unverified. ModelScope's own reports under 25 days old,
 symlinks and unreadable files are never replaced. Right before reserving and right
 before writing, the file must still be the same kind of candidate; a report another
 route wrote meanwhile is kept."""
@@ -108,8 +109,8 @@ def call(session, token, prompt, state, publish, current):
 
 def route(book):
     """This route in the shared registry: model + the effort actually sent. No effort is sent,
-    so the provider default is unverified and the score stays unknown (no lower-score
-    replacements) until the owner confirms a reasoning parameter for this model."""
+    so the level is the unverified provider default; its score (40) is the owner's assumption
+    recorded in the registry, not a measured AA score for this request."""
     entry = book.routes.get("modelscope")
     if (entry is None or entry.model != TARGET or entry.provider != ROUTE or len(entry.levels) != 1
             or entry.levels[0].effort != EFFORT or entry.daily_cap != DAILY or entry.ledger != LEDGER_OWNER):
@@ -209,7 +210,7 @@ def main(argv=None):
     parser.add_argument("--max-calls", type=int, default=DAILY)
     parser.add_argument("--replace-lower-score", action="store_true",
                         help="after missing reports, replace reports by models scoring below this route "
-                             "(none while this route's score is unknown)")
+                             "(route score from the registry: the owner's assumed 40)")
     parser.add_argument("--replace-stale", action="store_true",
                         help=f"also replace reports at least {policy.STALE_DAYS} days old, whatever their score")
     args = parser.parse_args(argv)

@@ -126,8 +126,9 @@ class ModelScopeFillTest(unittest.TestCase):
             report = json.loads((output / "TEST.json").read_text())
             self.assertEqual((report["provider"], report["model"], report["modelEffort"]), (ms.ROUTE, ms.TARGET, ms.EFFORT))
             self.assertNotIn("modelRevision", report)
+            # The daily pipeline's own AA lookup keeps it unknown; the shared registry scores it 40 (owner assumption).
             self.assertIsNone(aa.report_score(Mock(), report, {}))
-            self.assertIsNone(policy.report_score(BOOK, report))
+            self.assertEqual(policy.report_score(BOOK, report), 40)
 
     def test_ledger_unavailable_or_utc_budget_exhausted_never_posts(self):
         session, news, sec = Mock(), Mock(), Mock()
@@ -143,10 +144,10 @@ class ModelScopeFillTest(unittest.TestCase):
                                        current=lambda: NOW, clock=lambda: 0, counts=counters()), "Atlas attempt cap reached")
         session.post.assert_not_called()
 
-    def test_route_score_is_unknown_without_a_confirmed_reasoning_parameter(self):
+    def test_route_score_is_the_owner_assumption_40_without_sending_a_reasoning_parameter(self):
         scored = fill.route(BOOK)
         self.assertEqual((scored.model, scored.effort, scored.score, scored.provider),
-                         (ms.TARGET, ms.EFFORT, None, ms.ROUTE))
+                         (ms.TARGET, ms.EFFORT, 40, ms.ROUTE))
         self.assertIsNone(policy.step_down(BOOK, "modelscope"))  # Single level: no timeout step-down.
         entry = BOOK.routes["modelscope"]
         self.assertEqual((entry.daily_cap, entry.ledger, entry.reasoning_param), (ms.DAILY, fill.LEDGER_OWNER, None))
@@ -159,7 +160,7 @@ class ModelScopeFillTest(unittest.TestCase):
         with self.assertRaisesRegex(pe.Invalid, "does not match"):
             fill.route(policy.Book("x", changed, BOOK.snapshot))
 
-    def test_missing_first_then_only_stale_reports_by_mixed_priority_never_own_newer_or_symlinks(self):
+    def test_missing_first_then_lower_score_and_stale_reports_by_mixed_priority_never_own_newer_or_symlinks(self):
         sec = Mock()
         sec.segments.return_value = False
         with TemporaryDirectory() as folder:
@@ -181,10 +182,20 @@ class ModelScopeFillTest(unittest.TestCase):
 
             def plan(**flags):
                 return [(k, c["symbol"]) for k, c in fill.candidates(selected, output, ledger, sec, NOW, book=BOOK, **flags)]
-            # Unknown route score: a 3-day-old Qwen report is not "lower" yet; age decides (0.4 a day).
-            self.assertEqual(plan(lower=True, stale=True),
-                             [("missing", "MISS"), ("stale", "HY4"), ("stale", "HYD"), ("stale", "QOLD"), ("stale", "OWNOLD")])
-            self.assertEqual(plan(lower=True, stale=False), [("missing", "MISS")])
+            # Route score 40: Qwen (16) and HY4 (35) are lower whatever their age; Hydrogen (41) and the
+            # route's own reports only once 25 days old. Priority = gap + 0.4 x age days.
+            self.assertEqual(plan(lower=True, stale=True), [
+                ("missing", "MISS"),
+                ("lower-score", "QOLD"),   # 24 + 10.4 = 34.4
+                ("lower-score", "QNEW"),   # 24 + 1.2 = 25.2
+                ("lower-score", "HY4"),    # 5 + 16 = 21
+                ("stale", "HYD"),          # 12
+                ("stale", "OWNOLD"),       # 10
+            ])
+            self.assertEqual(plan(lower=True, stale=False),
+                             [("missing", "MISS"), ("lower-score", "QOLD"), ("lower-score", "QNEW"), ("lower-score", "HY4")])
+            self.assertEqual(plan(lower=False, stale=True),
+                             [("missing", "MISS"), ("stale", "QOLD"), ("stale", "HY4"), ("stale", "HYD"), ("stale", "OWNOLD")])
             self.assertEqual(plan(), [("missing", "MISS")])
             self.assertEqual([c["symbol"] for c in fill.missing(selected, output, ledger, sec, NOW)], ["MISS"])
 
@@ -251,7 +262,7 @@ class ModelScopeFillTest(unittest.TestCase):
         out, text = run(stale=2)
         self.assertEqual(out, "publish_reports=true\n")  # Replacements alone still publish.
         self.assertIn("missing new: 0 | lower-score replaced: 0 | stale replaced: 2", text)
-        self.assertIn("Route score: unknown (deepseek-ai/DeepSeek-V4.1-Flash-1214, effort provider-default-unverified)", text)
+        self.assertIn("Route score: 40 (deepseek-ai/DeepSeek-V4.1-Flash-1214, effort provider-default-unverified)", text)
         self.assertIn("stale >= 25 days (on)", text)
         self.assertNotIn(KEY, text)
         out, _ = run()
