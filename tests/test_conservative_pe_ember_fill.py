@@ -4,10 +4,10 @@ from io import StringIO
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import re
 import unittest
 from unittest.mock import Mock, patch
 
-import yaml
 
 from scripts import conservative_pe_ember_fill as fill
 from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, response
@@ -419,11 +419,13 @@ class MainTests(unittest.TestCase):
 
     def test_workflow_enables_every_tier_by_default(self):
         path = pe.ROOT / ".github/workflows/conservative-pe-ember-fill.yml"
-        workflow = yaml.safe_load(path.read_text())
-        inputs = workflow[True]["workflow_dispatch"]["inputs"]
-        for name in ("replace_qwen", "replace_low_aa", "replace_stale"):
-            self.assertEqual((inputs[name]["type"], inputs[name]["default"]), ("boolean", True))
         text = path.read_text()
+        # The verify job has no PyYAML; read each input block from the workflow text.
+        for name in ("replace_qwen", "replace_low_aa", "replace_stale"):
+            block = re.search(rf"^      {name}:\n((?:        .*\n)+)", text, re.M)
+            self.assertIsNotNone(block, name)
+            self.assertIn("type: boolean\n", block.group(1))
+            self.assertIn("default: true\n", block.group(1))
         for flag in ("--replace-qwen", "--replace-low-aa", "--replace-stale"):
             self.assertIn(flag, text)
 
