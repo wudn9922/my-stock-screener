@@ -20,6 +20,8 @@ import re
 
 import requests
 
+from scripts.conservative_pe_modelscope import EFFORT as UNVERIFIED_MODELSCOPE_EFFORT
+
 ROOT = Path(__file__).resolve().parents[1]
 AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 OVERRIDES = ROOT / "config/conservative-pe-aa-models.json"
@@ -180,7 +182,7 @@ def provider_scores(ranking, rows):
 
 def report_score(ranking, report, rows):
     """Score of the model that wrote an existing report, or None when unknown."""
-    if not isinstance(report, dict):
+    if not isinstance(report, dict) or report.get("modelEffort") == UNVERIFIED_MODELSCOPE_EFFORT:
         return None
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
     effort = report.get("modelEffort") or (provider_effort(row) if row else None)
