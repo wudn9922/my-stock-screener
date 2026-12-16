@@ -586,11 +586,15 @@ class RecentCoverageQueueTest(unittest.TestCase):
                  "recent": [f"recent{i}" for i in range(177)], "full": ["new0", "new1"],
                  "verify": [f"verify{i}" for i in range(400)]}
         old, old_reserved = bu.chart_queue(tasks, set())
-        new, reserved = bu.chart_queue(tasks, set(tasks["recent"]))
+        # The incident recorded 51 US.noSnapshot and no US.gap; the other
+        # recent requests were not all eligible for this reservation.
+        new, reserved = bu.chart_queue(tasks, set(tasks["recent"][:51]))
+        _, saturated = bu.chart_queue(tasks, set(tasks["recent"]))
         self.assertEqual(old_reserved, 0)
         self.assertEqual(Counter(reason for _, _, reason in old[:200]), {"adjusted": 200})
         self.assertEqual(Counter(reason for _, _, reason in new[:200]), {"adjusted": 150, "recent": 50})
-        self.assertEqual(reserved, 64)
+        self.assertEqual(reserved, 51)
+        self.assertEqual(saturated, 64)
         self.assertCountEqual(old, new)
         for reason in ("adjusted", "recent", "new", "verify"):
             self.assertEqual([r for r in new if r[2] == reason], [r for r in old if r[2] == reason])
