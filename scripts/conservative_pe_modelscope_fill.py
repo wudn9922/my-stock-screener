@@ -1,4 +1,7 @@
-"""Owner-dispatched missing-report fill using only native ModelScope community inference."""
+"""Owner-dispatched fill using only native ModelScope community inference.
+
+Order: missing reports first, then (with --replace-qwen) reports a Qwen provider
+wrote, oldest first. No other existing report is ever replaced."""
 from __future__ import annotations
 
 import argparse
@@ -13,6 +16,7 @@ import time
 import requests
 
 from scripts import build_conservative_pe as pe
+from scripts.conservative_pe_ember_fill import is_qwen, read_report
 from scripts.conservative_pe_modelscope import BASE, BLOCKED_UNTIL, DAILY, EFFORT, ROUTE, SECRET, TARGET, hold_until, receipt_matches
 
 LEDGER_OWNER = "conservativePeModelscopeBudget"
@@ -96,16 +100,46 @@ def call(session, token, prompt, state, publish, current):
     return re.sub(r"\A\s*<think>[\s\S]*?</think>\s*", "", raw, count=1)
 
 
+def absent(path):
+    return not (path.exists() or path.is_symlink())
+
+
+def qwen_report(path):
+    """A regular report file that a Qwen provider wrote; checked again right before each write."""
+    if path.is_symlink() or not path.is_file():
+        return None
+    report = read_report(path)
+    return report if report is not None and is_qwen(report) else None
+
+
+def eligible(kind, path):
+    return absent(path) if kind == "missing" else qwen_report(path) is not None
+
+
 def missing(selected, reports, state, sec, stamp):
     def has_segments(company):
         return company["market"] == "US" and bool(sec.segments(company, stamp.date()))
 
-    def absent(path):
-        return not (path.exists() or path.is_symlink())
-
     chosen = [row for symbol, row in selected.items() if symbol not in state["attempted"]
               and absent(reports / (symbol + ".json"))]
     return sorted(chosen, key=lambda row: (not has_segments(row), row["symbol"]))[:MAX_CANDIDATES]
+
+
+def qwen(selected, reports, state):
+    """Qwen-written reports, oldest generatedAt first (ties by symbol)."""
+    rows = []
+    for symbol, row in selected.items():
+        report = None if symbol in state["attempted"] else qwen_report(reports / (symbol + ".json"))
+        if report is not None:
+            rows.append((str(report.get("generatedAt") or ""), symbol, row))
+    return [row for _, _, row in sorted(rows, key=lambda item: item[:2])][:MAX_CANDIDATES]
+
+
+def candidates(selected, reports, state, sec, stamp, *, replace_qwen):
+    chosen = [("missing", row) for row in missing(selected, reports, state, sec, stamp)]
+    if replace_qwen:
+        chosen += [("qwen", row) for row in qwen(selected, reports, state)]
+    return chosen
 
 
 def fill(chosen, reports, state, publish, session, news_session, sec, token, max_calls, deadline,
@@ -113,7 +147,7 @@ def fill(chosen, reports, state, publish, session, news_session, sec, token, max
     if not 1 <= max_calls <= DAILY:
         raise pe.Invalid("ModelScope request count out of range")
     earliest = clock()
-    for company in chosen:
+    for kind, company in chosen:
         stamp = current()
         if stamp.timestamp() < state[BLOCKED_UNTIL]:
             return "ModelScope remains paused"
@@ -123,7 +157,7 @@ def fill(chosen, reports, state, publish, session, news_session, sec, token, max
             return "Atlas attempt cap reached"
         symbol = company["symbol"]
         path = reports / (symbol + ".json")
-        if symbol in state["attempted"] or path.exists() or path.is_symlink():
+        if symbol in state["attempted"] or not eligible(kind, path):
             continue
         try:
             public, news, segments = pe.evidence_for(company, news_session, sec, stamp)
@@ -139,7 +173,7 @@ def fill(chosen, reports, state, publish, session, news_session, sec, token, max
             sleep(wait)
         if utc_day(current()) != state["day"] or clock() + TIMEOUT + pe.REQUEST_CLEANUP_SECONDS >= deadline:
             return "UTC day or run deadline reached"
-        if path.exists() or path.is_symlink():
+        if not eligible(kind, path):
             continue
         state["attempted"].append(symbol)
         publish(state)  # Durable reservation first. Errors and cancellations never refund.
@@ -157,11 +191,12 @@ def fill(chosen, reports, state, publish, session, news_session, sec, token, max
         except pe.ProviderInvalid:
             counts["failed"] += 1
             continue
-        if path.exists() or path.is_symlink():  # Generated publisher also rejects a remote same-path race.
+        # Another route may have written or replaced this report meanwhile; never overwrite it.
+        if not eligible(kind, path):
             counts["skipped"] += 1
             continue
         pe.write_report(path, public, dict(answer, provider=ROUTE, model=TARGET, modelEffort=EFFORT), current())
-        counts["written"] += 1
+        counts["written" if kind == "missing" else "replaced"] += 1
     return "Eligible unpublished reports checked"
 
 
@@ -169,6 +204,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--selector", required=True)
     parser.add_argument("--max-calls", type=int, default=DAILY)
+    parser.add_argument("--replace-qwen", action="store_true",
+                        help="after missing reports, replace Qwen-written reports, oldest first")
     args = parser.parse_args(argv)
     token = os.environ.get(SECRET, "").strip()
     if (os.environ.get("MODELSCOPE_FILL_CONFIRMED") != "1"
@@ -180,14 +217,14 @@ def main(argv=None):
     deadline = time.monotonic() + min(RUN_SECONDS, max(0, 55 * 60 - (time.time() - started)))
     stamp = pe.now()
     state = read_ledger(LEDGER, stamp)
-    counts = dict(sent=0, written=0, skipped=0, failed=0, stopped=0)
+    counts = dict(sent=0, written=0, replaced=0, skipped=0, failed=0, stopped=0)
     reason = "ModelScope remains paused or today's Atlas attempt cap is reached"
     try:
         if (stamp.timestamp() >= state[BLOCKED_UNTIL] and len(state["attempted"]) < DAILY
                 and time.monotonic() + TIMEOUT + pe.REQUEST_CLEANUP_SECONDS < deadline):
             selected = pe.select_public(args.selector, stamp)
             sec = pe.SecSegments()
-            chosen = missing(selected, pe.OUTPUT, state, sec, stamp)
+            chosen = candidates(selected, pe.OUTPUT, state, sec, stamp, replace_qwen=args.replace_qwen)
             pe.OUTPUT.mkdir(parents=True, exist_ok=True)
             with requests.Session() as session, requests.Session() as news:
                 reason = fill(chosen, pe.OUTPUT, state, publish_ledger, session, pe.NewsPacer(news), sec,
@@ -195,12 +232,13 @@ def main(argv=None):
     finally:
         if path := os.environ.get("GITHUB_OUTPUT"):
             with open(path, "a", encoding="utf-8") as out:
-                out.write(f"publish_reports={'true' if counts['written'] else 'false'}\n")
+                out.write(f"publish_reports={'true' if counts['written'] or counts['replaced'] else 'false'}\n")
     pe.summary(os.environ,
                "## Conservative PE ModelScope one-off fill\n\n"
                f"Route: {ROUTE} | model: {TARGET} | effort: {EFFORT} (no AA rating)\n\n"
                f"Atlas UTC reservations: {len(state['attempted'])}/{DAILY} (not ModelScope allowance)\n\n"
                f"Requests this run: {counts['sent']}/{args.max_calls} | new reports: {counts['written']} | "
+               f"Qwen replaced: {counts['replaced']} ({'on' if args.replace_qwen else 'off'}) | "
                f"skipped: {counts['skipped']} | invalid answers: {counts['failed']}\n\nStopped: {reason}\n")
 
 

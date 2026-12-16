@@ -6,6 +6,10 @@ on:
         description: 'Owner: existing unbilled ModelScope community token only; fill missing reports, no paid fallback.'
         type: boolean
         default: false
+      replace_qwen:
+        description: 'After missing reports, replace Qwen-made reports (oldest first). Never replaces any other report.'
+        type: boolean
+        default: true
       max_calls:
         description: 'Atlas rollout cap, 1–10 this run and at most 10 UTC daily across reruns.'
         type: string
@@ -46,13 +50,17 @@ jobs:
         working-directory: atlas
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         working-directory: atlas
-      - name: Fill missing reports on the native ModelScope community route
+      - name: Fill missing reports, then replace Qwen reports, on the native ModelScope community route
         id: fill
         env:
           MODELSCOPE_FILL_CONFIRMED: '1'
           MODELSCOPE_API_TOKEN: ${{ secrets.MODELSCOPE_API_TOKEN }}
           MAX_CALLS: ${{ inputs.max_calls }}
-        run: python -u -m scripts.conservative_pe_modelscope_fill --selector /tmp/conservative-pe-selector.mjs --max-calls "$MAX_CALLS"
+          REPLACE_QWEN: ${{ inputs.replace_qwen }}
+        run: |
+          flags=(--max-calls "$MAX_CALLS")
+          if [ "$REPLACE_QWEN" = true ]; then flags+=(--replace-qwen); fi
+          python -u -m scripts.conservative_pe_modelscope_fill --selector /tmp/conservative-pe-selector.mjs "${flags[@]}"
       - name: Publish completed new reports
         id: publish_reports
         if: always() && !cancelled() && steps.fill.outputs.publish_reports == 'true'
