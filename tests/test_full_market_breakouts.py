@@ -98,6 +98,28 @@ class FullMarketBreakoutsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "過期"):
             full.load_inputs(self.cache, self.today)
 
+    def test_due_weekly_step_cannot_veto_a_valid_sibling_or_archive_a_mixed_report(self):
+        previous, out = (Path(self.cache) / name for name in ("baseline.json", "breakouts.json"))
+        args = ["--cache-dir", self.cache, "--out", str(out), "--previous", str(previous)]
+        with patch.object(full.bo, "MIN_EVALUATED", 1), patch.object(full, "archive_snapshot") as archive:
+            prior = self.build()
+            prior["generatedAt"] = AS_OF + "T10:00:00Z"
+            previous.write_text(json.dumps(prior))
+            self.listing["US"]["MISSING"] = {}
+            self.save()
+            self.assertEqual(full.main(args), 0)
+            report = json.loads(out.read_text())
+            us = report["markets"]["us"]
+            self.assertEqual(us.pop("update")["status"], "retained")
+            self.assertEqual(us, prior["markets"]["us"])
+            self.assertNotIn("update", report["markets"]["tw"])
+            archive.assert_not_called()
+            saved = out.read_bytes()
+            prior["markets"]["us"]["monthly"]["points"][-1]["status"] = "insufficient"
+            previous.write_text(json.dumps(prior))
+            self.assertEqual(full.main(args), 1)
+            self.assertEqual(out.read_bytes(), saved)
+
     def test_main_preserves_old_report_on_incomplete_coverage_and_publishes_full_output_on_success(self):
         out = os.path.join(self.cache, "report.json")
         with open(out, "w", encoding="utf-8") as file:

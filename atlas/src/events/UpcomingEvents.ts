@@ -31,6 +31,24 @@ export type UpcomingEvents = z.infer<typeof upcomingEventsSchema>;
 export type UpcomingEvent = z.infer<typeof eventSchema>;
 export const EVENTS_UNAVAILABLE = '事件資料暫時無法載入';
 
+/** This is a separate receipt: never mistake a CDN's older warning for the current report. */
+export async function retainedEventsStamp(signal: AbortSignal): Promise<string | null> {
+  try {
+    const response = await fetch(new URL('upcoming-events-status.json', reportUrl()), { signal, cache: 'no-cache' });
+    if (!response.ok) return null;
+    const result = z.object({
+      version: z.literal(1), status: z.literal('kept'),
+      checkedAt: z.string().datetime({ offset: true }), artifactGeneratedAt: z.string().datetime({ offset: true }),
+    }).safeParse(await response.json());
+    if (!result.success) return null;
+    const { checkedAt, artifactGeneratedAt } = result.data;
+    return Date.parse(artifactGeneratedAt) <= Date.parse(checkedAt) && Date.parse(checkedAt) <= Date.now() + 300000
+      ? artifactGeneratedAt : null;
+  } catch {
+    return null; // A missing receipt must not block the independently validated event file.
+  }
+}
+
 export async function fetchUpcomingEvents(signal?: AbortSignal): Promise<UpcomingEvents> {
   const response = await fetch(new URL('upcoming-events.json', reportUrl()), { signal, cache: 'no-cache' });
   if (!response.ok) throw new Error(EVENTS_UNAVAILABLE);

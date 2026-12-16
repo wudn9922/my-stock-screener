@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
-import { countOf, finiteOrNull, optionalText, pctOf, text } from './breadth';
+import { countOf, finiteOrNull, optionalText, pctOf, retainedUpdate, text } from './breadth';
 
 /**
  * Full-market breakout outcome comparisons (`report/breakouts.json`). Legacy flat return
@@ -130,6 +130,7 @@ export interface BreakoutMonthlyHistory {
   points: BreakoutMonthlyPoint[];
 }
 export interface BreakoutMarket {
+  update?: z.infer<typeof retainedUpdate>;
   currentRegime?: MarketRegime | null;
   scope: 'full' | 'legacy';
   coverage: { loaded: number; missing: number } | null;
@@ -332,6 +333,7 @@ function parseMonthly(value: unknown, latestDate: string | null): BreakoutMonthl
 
 const marketSchema = z
   .object({
+    update: retainedUpdate,
     currentRegime: z.enum(REGIMES).nullable().catch(null).optional(),
     scope: z.unknown().optional(),
     coverage: z.unknown().optional(),

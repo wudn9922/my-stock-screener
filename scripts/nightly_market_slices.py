@@ -81,6 +81,9 @@ def stage(event, repository, run_id, attempt, report, target):
     if not day or known_taiwan_holiday(report, day):
         return False
     docs = {name: read_json(report / name) for name in INPUT_NAMES}
+    # A retained TW row can have the same date as a second attempt; date
+    # equality alone would quietly mix cohorts. Validate before any staging.
+    validate_taiwan(*docs.values(), day)
     # Artifact contains public source files only, with the exact originating
     # universe run/attempt. No checkout, filesystem cache or credentials.
     for name, doc in docs.items():
@@ -128,20 +131,27 @@ def snapshot(source, day, run_id, attempt, now):
         built_at = timestamp(document.get("generatedAt"))
         if built_at.astimezone(TAIPEI).date().isoformat() < day or built_at > now:
             raise ValueError("Stale or future nightly input build time")
+    tw_breadth, tw_warning, ranks = validate_taiwan(breadth, warning, universe, day)
+    return {"version": 1, "asOf": day, "generatedAt": now.isoformat(),
+            "upstream": {"runId": run_id, "attempt": attempt},
+            "breadth": {**breadth, "markets": {"tw": tw_breadth}},
+            "breakoutWarning": {**warning, "markets": {"tw": tw_warning}},
+            "rs": ranks}
+
+
+def validate_taiwan(breadth, warning, universe, day):
     tw_breadth = breadth["markets"]["tw"]
     tw_warning = warning["markets"]["tw"]
-    if (tw_breadth["asOf"] != day or tw_breadth.get("scope") != "full"
+    if (any(item.get("update", {}).get("status", "updated") != "updated"
+            for item in (tw_breadth, tw_warning, universe["markets"]["TW"]))
+            or tw_breadth["asOf"] != day or tw_breadth.get("scope") != "full"
             or tw_breadth["segments"]["all"]["count"] < .9 * tw_breadth["universeCount"]
             or not tw_breadth["universeCount"]
             or tw_breadth["history"]["dates"][-1] != day
             or tw_warning["asOf"] != day or tw_warning["evaluated"] < .9 * tw_warning["stocks"]
             or not tw_warning["stocks"] or tw_warning["closes"][-1]["date"] != day):
         raise ValueError("Breadth and breakout sources do not both cover the complete Taiwan session")
-    return {"version": 1, "asOf": day, "generatedAt": now.isoformat(),
-            "upstream": {"runId": run_id, "attempt": attempt},
-            "breadth": {**breadth, "markets": {"tw": tw_breadth}},
-            "breakoutWarning": {**warning, "markets": {"tw": tw_warning}},
-            "rs": rank_rows(universe, day)}
+    return tw_breadth, tw_warning, rank_rows(universe, day)
 
 
 def deliver(source, output, event, repository, now, report):

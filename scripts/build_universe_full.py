@@ -75,6 +75,7 @@ DEFAULT_BUDGET_SECONDS = 2400
 RETAINED_HISTORY_SECONDS = 30
 REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
+TW_BATCH_FALLBACK_MIN = 51
 QUOTE_DELAY = 0.5
 VERIFY_PER_RUN = 400
 RECENT_US_AFTER_ADJUSTMENTS = 3
@@ -447,6 +448,8 @@ class Run:
         self.listing = {}
         self.list_info = {}
         self.snapshots = {}
+        self.twse_lag = None
+        self.twse_fallback = {}
         self.calendars = {}
         self.bench = {}
         self.us_profiles = {}
@@ -548,7 +551,9 @@ class Run:
         latest = max((snapshot["date"] for _, snapshot in loaded), default=None)
         for label, snapshot in loaded:
             if snapshot["date"] != latest:
-                message = f"{label} 資料日 {snapshot['date']} 落後 {latest}，視為未更新，改由備援來源補齊"
+                if snapshot["source"] == "TWSE STOCK_DAY_ALL":
+                    self.twse_lag = (snapshot["date"], latest)
+                message = f"{label} 資料日 {snapshot['date']} 落後 {latest}，視為未更新，嘗試備援"
                 self.warnings.append(message)
                 self.log(f"⚠️ {message}")
                 continue
@@ -770,7 +775,7 @@ class Run:
         if "TW" in self.markets and self.listing.get("TW"):
             missing = sorted(symbol for symbol in self.listing["TW"] if symbol not in tw.get("bars", {}))
 
-            if len(missing) > 50:
+            if len(missing) >= TW_BATCH_FALLBACK_MIN:
                 bars = self.quote_bars(missing, "Yahoo 台股報價（官方行情的退路）")
                 usable = {s: b for s, b in bars.items() if uc.session_done(b["date"], "TW", self.now)}
 
@@ -906,6 +911,8 @@ class Run:
                             path, frame, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                             exclude_dates=closed), self.today)
                         self.stats[f"{market}.appended"] += 1
+                        if market == "TW":
+                            self.record_twse_quote(symbol, bar)
                     elif action == "adjusted":
                         self.log(f"🔁 {symbol}：{detail} → 整檔重抓")
                         self.pending[symbol] = bar
@@ -1039,6 +1046,13 @@ class Run:
 
         raise RateLimited(429, symbol)
 
+    def record_twse_quote(self, symbol, bar):
+        # When STOCK_DAY_ALL was discarded, only the Yahoo batch can supply a .TW
+        # snapshot. A carried close or a repair is not the original quote.
+        if (self.twse_lag and symbol.endswith(".TW") and bar["date"] == self.twse_lag[1]
+                and bar.get("close") and not bar.get("quoteRepaired")):
+            self.twse_fallback[symbol] = "quote"
+
     def apply_pending(self, symbol, frame, *, daily=None):
         """逐檔抓完後，若官方／報價的當日 K 比 Yahoo 新就接上去。"""
         bar = self.pending.pop(symbol, None)
@@ -1082,6 +1096,8 @@ class Run:
         )
 
         if action == "append":
+            if market == "TW" and not repaired:
+                self.record_twse_quote(symbol, bar)
             return uc.append_row(frame, detail)
 
         return frame
@@ -1409,6 +1425,11 @@ class Run:
                 written = uc.write_bars(path, merged, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                                         exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
+            if (self.twse_lag and symbol.endswith(".TW") and not frame.empty
+                    and frame.index[-1].strftime("%Y-%m-%d") == self.twse_lag[1]):
+                # A successful daily recheck supersedes an earlier batch append;
+                # an older chart, on the other hand, did not supply the latest bar.
+                self.twse_fallback[symbol] = "daily"
             if reason == "quality":
                 self.entry(symbol)[us_quality.LAST_REVIEW] = self.today
             if minor:
@@ -1524,6 +1545,17 @@ class Run:
         ]
         info = self.list_info.get(market) or {}
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
+        if market == "TW" and self.twse_lag:
+            old_day, target = self.twse_lag
+            # Intersect with the final records: neither a successful HTTP response
+            # nor a pre-existing cache hit is evidence of a published fallback.
+            paths = Counter(self.twse_fallback.get(r["symbol"]) for r in records
+                            if r["symbol"].endswith(".TW") and r["asOf"] == target)
+            detail = (f"上市 STOCK_DAY_ALL 資料日 {old_day}，落後 {target}。"
+                      f"本輪列出的 {target} 上市日線：Yahoo 批次報價 {paths['quote']:,} 檔、"
+                      f"Yahoo 日 K 核驗流程 {paths['daily']:,} 檔、快取或其他核驗 {paths[None]:,} 檔。")
+            note += " " + detail
+            self.log(detail)
         if anomalies:
             note += f" {len(anomalies):,} 檔指標異常，暫不列入篩選或排名。"
         self.log(f"📊 {market} 全市場：名單 {len(listing):,}、輸出 {len(rows):,}、排除 {dict(reasons)}")

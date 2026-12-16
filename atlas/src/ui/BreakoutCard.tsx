@@ -138,6 +138,7 @@ function BreakoutBody({ data, params }: { data: BreakoutMarket; params: Breakout
         <button type="button" aria-label="成功率時間放大" disabled={months === 1} onClick={() => setMonths(value => value === 0 ? 5 : Math.max(1, value - 1))}>＋</button>
       </div>
     </div>
+    {data.update && <p className="bo-note" role="status">{data.update.reason}</p>}
     {!params.swingCountingModel ? <p className="bo-note">舊口徑報表：波段數值不與新版直接比較。</p> : null}
     {!data.monthly ? <p className="bo-note">每月重算結果尚未產生，目前顯示這個資料日的測試值。</p> : historicalCount < 3 ? <p className="bo-note">歷史有效日線不足，已取得 {historicalCount} 次每月結果；缺少資料的月份留空。</p> : null}
     <OutcomeSelector selected={selectedRule} onSelect={setRule} />

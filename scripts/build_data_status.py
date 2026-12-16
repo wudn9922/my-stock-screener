@@ -684,6 +684,34 @@ def held_inputs(universe, report_dir, now):
     return diagnostics, checkpoints
 
 
+def upcoming_warning(report, now):
+    """A failed event refresh is not a new trading day or a fresh event snapshot."""
+    try:
+        receipt = json.loads((report / "upcoming-events-status.json").read_text())
+        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused"):
+            return None
+        checked = artifact_outcomes.utc_timestamp(receipt["checkedAt"])
+        if checked > now:
+            return None
+    except (OSError, ValueError, TypeError, KeyError):
+        return None
+    stamp = None
+    if receipt["status"] == "kept":
+        try:
+            prior = json.loads((report / "upcoming-events.json").read_text())
+            if (prior["generatedAt"] == receipt["artifactGeneratedAt"]
+                    and artifact_outcomes.utc_timestamp(prior["generatedAt"]) <= checked):
+                stamp = prior["generatedAt"]
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    reason = ("官方注意／處置公告未通過完整性檢查。" if receipt.get("reason") == "official-alert"
+              else "事件資料來源未通過檢查。")
+    return dict(id="upcoming-events", name="未來 14 天事件" + ("（沿用舊檔）" if stamp else "（尚未取得）"),
+                market="全球", dataDate=None, generatedAt=stamp, expectedDate=None, lagTradingDays=None,
+                status="stale" if stamp else "missing", reason=reason + (
+                    "保留上次成功的事件檔，近期公告可能尚未收錄。" if stamp else "尚無可核對的事件檔。"))
+
+
 def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_error=None, workflows=(), history=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -706,9 +734,13 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             sources.append(evaluate_screenshot(source, doc, now, root, history))
             continue
         sources.append(evaluate(source, doc, now, archive_generated=archive_generated, error=error, history=history))
+    events_warning = upcoming_warning(Path(root) / "docs/report", now)
+    if events_warning:
+        sources.append(events_warning)
     by_id = {row["id"]: row for row in sources}
     insider = by_id.get("us-insider-buys")
     if insider and insider["status"] == "missing":
+        insider["reason"] = "尚未取得可驗證的 SEC Form 4 資料，不代表沒有買進。" + insider["reason"]
         workflow = next((row for row in workflows if row["file"] == "insider-buys-us.yml"), None)
         if workflow and workflow.get("conclusion") in ("failure", "timed_out"):
             insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"

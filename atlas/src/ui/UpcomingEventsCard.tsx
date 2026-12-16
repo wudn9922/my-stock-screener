@@ -4,7 +4,7 @@ import { accessState } from '../auth/access';
 import { usePageActive } from '../app/pageActivity';
 import { holdingsStore } from '../holdings/store';
 import type { SavedWatchlist } from '../watchlists/model';
-import { EVENTS_UNAVAILABLE, eventDayLabel, fetchUpcomingEvents, generatedDateTaipei, fomcSource, fomcTime, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
+import { EVENTS_UNAVAILABLE, eventDayLabel, fetchUpcomingEvents, retainedEventsStamp, generatedDateTaipei, fomcSource, fomcTime, groupUpcomingEvents, type UpcomingEvent } from '../events/UpcomingEvents';
 import { initialUpcomingEventsRefresh, refreshUpcomingEvents } from '../events/UpcomingEventsRefresh';
 import './upcoming-events.css';
 
@@ -19,6 +19,7 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
   const [open, setOpen] = useState(false);
   const [{ data, status }, setRefresh] = useState(initialUpcomingEventsRefresh);
   const [retry, setRetry] = useState(0);
+  const [retainedStamp, setRetainedStamp] = useState<string | null>(null);
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const holdings = holdingsStore();
   const snapshot = useSyncExternalStore(holdings.subscribe, holdings.getSnapshot);
@@ -30,6 +31,9 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
   useEffect(() => {
     if (!open || !active) return;
     const abort = new AbortController();
+    void retainedEventsStamp(abort.signal).then(stamp => {
+      if (!abort.signal.aborted) setRetainedStamp(stamp);
+    });
     void refreshUpcomingEvents(fetchUpcomingEvents, abort.signal, setRefresh);
     return () => abort.abort();
   }, [open, active, retry]);
@@ -49,12 +53,13 @@ export function UpcomingEventsCard({ lists }: { lists: readonly SavedWatchlist[]
       </>}
       {status === 'loading' && <p role="status">{data ? '正在更新事件，暫時顯示上次成功資料。' : '載入中…'}</p>}
       {data && <>
+        {retainedStamp === data.generatedAt && <p role="status">事件來源未通過檢查，沿用上次成功的事件檔，近期公告可能尚未收錄。</p>}
         <p className="muted">更新 <time dateTime={data.generatedAt}>{generatedDateTaipei(data.generatedAt)}</time> · 台股財報／法說會尚無預告來源；現金股利依既有約 30 天逐檔更新，可能尚未涵蓋新公告。</p>
         <p className="muted">財報日期涵蓋 {data.coverage.earnings.toLocaleString()} 檔 · 現金股利已讀取 {data.coverage.cashDividends.toLocaleString()} 檔。</p>
         {(data.coverage.retainedAlertHistories ?? 0) > 0 && <p className="muted">櫃買處置歷史暫時無法更新，{data.retainedAlertHistoryThrough
           ? <>已沿用截至 <time dateTime={data.retainedAlertHistoryThrough}>{data.retainedAlertHistoryThrough.replaceAll('-', '/')}</time> 的已驗證資料。</>
           : '已沿用先前驗證的資料；這份報告未提供驗證截止日。'}</p>}
-        {!groups.length && <p role="status">{status === 'ready' ? '已收錄的事件中' : '上次成功資料收錄的事件中'}，未來 14 天沒有符合的項目。</p>}
+        {!groups.length && <p role="status">{status === 'ready' && retainedStamp !== data.generatedAt ? '已收錄的事件中' : '上次成功資料收錄的事件中'}，未來 14 天沒有符合的項目。</p>}
         {groups.map(group => <section key={group.date} className="upcoming-event-day" aria-label={group.date}>
           <h3><time dateTime={group.date}>{group.date}</time></h3>
           <ul>{group.rows.map((row, i) => {

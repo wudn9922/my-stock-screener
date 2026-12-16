@@ -50,6 +50,7 @@ jobs:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     outputs:
+      events_partial: ${{ steps.upcoming.outputs.partial }}
       status_published: ${{ steps.status.outcome == 'success' && steps.publish_status.outcome == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -109,6 +110,12 @@ jobs:
             rm -f "$RUNNER_TEMP/stock-digest-outcome.json"
             echo "::warning::Stock digest process failed; status publication will continue without changing the digest"
           fi
+      # A rejected source cannot replace the event file. Record that decision
+      # before inventory reads it, including on ancillary-only refreshes.
+      - name: Build public upcoming events and earnings moves (offline)
+        id: upcoming
+        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true' && steps.signal_archive.outcome == 'success'
+        run: python scripts/build_upcoming_events.py --status-refresh
       - name: Build read-only data inventory
         id: status
         # An archive checkout failure is reported as unavailable, not a reason
@@ -129,9 +136,6 @@ jobs:
       - name: Build independent Taiwan cash dividends snapshot (offline)
         if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'
         run: python scripts/build_tw_cash_dividends.py
-      - name: Build public upcoming events and earnings moves (offline)
-        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true' && steps.signal_archive.outcome == 'success'
-        run: python scripts/build_upcoming_events.py
       - name: Publish only status-owned outputs
         id: publish_status
         # The existing publisher rebases ONLY this owner's delta onto each fresh
@@ -169,13 +173,14 @@ jobs:
       suppress_failure_notice: true
   notify-system-failure:
     needs: ["delivery-slot", "build", "deploy-nightly-status"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs.build.outputs.events_partial == 'true') }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/notify-failure.yml
     with:
       title: "${{ github.workflow }} · ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && '執行失敗／取消' || '部分失敗' }}"
+      summary: "${{ needs.build.outputs.events_partial == 'true' && '未來 14 天事件來源不足，未發布新的事件資料。' || '' }}"
       needs-json: ${{ toJSON(needs) }}
     secrets:
       DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}

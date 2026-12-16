@@ -11,7 +11,7 @@
 之後 40 個交易日內最低價是否較當日收盤跌 7% 以上，並與任一天的同一比例對照。
 提醒代表「風險升高、下跌可能較深」，不是買賣訊號；提醒後平均報酬並未較差。
 
-名單是封存內目前的普通股（含存活者偏差）；美股納入本輪待歸檔的已收盤日 K。
+名單是封存內目前的普通股（含存活者偏差）；台美股納入本輪待歸檔的已收盤日 K。
 """
 from __future__ import annotations
 
@@ -324,16 +324,16 @@ def method_payload(rate, n, pct, outcomes, label, market, context):
 
 
 @contextmanager
-def warning_input(root, market, staged):
-    """The real archive publisher runs later. Replay its exact accepted US
+def warning_input(root, staged):
+    """The real archive publisher runs later. Replay its exact accepted TW/US
     stocks + index batch in a private copy, including holds and adjustments.
     Never merge unchecked cache rows or update the checkout used by other jobs.
     """
-    if market != "us" or not staged:
+    if not staged:
         yield root
         return
     import kline_archive
-    with tempfile.TemporaryDirectory(prefix="warning-us-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="warning-preview-") as tmp:
         preview = Path(tmp) / "preview"
         shutil.copytree(root, preview, ignore=shutil.ignore_patterns(".git"))
         kline_archive.apply_operations(preview, staged, rebuild_manifest=False)
@@ -346,8 +346,7 @@ def _work(args):
         bars = load_bars(root, market, symbol)
         if bars.empty:
             raise ValueError('empty archived bars')
-        if market == "us":
-            bars = bars.loc[:calendar[-1]]
+        bars = bars.loc[:calendar[-1]]
         return bars.index[-1], stock_events(bars, calendar, market, methods)
     except Exception as exc:  # noqa: BLE001 - one broken file must not stop the market
         print(f"⚠️ {symbol}: {type(exc).__name__}: {exc}")
@@ -372,6 +371,12 @@ def build_market(root, market, workers=None):
         with Pool(workers or os.cpu_count() or 1) as pool:
             results = pool.map(_work, jobs, chunksize=8)
     failed = sum(r is None for r in results)
+    if market == "tw":
+        # A new index alone cannot certify an old stock cohort. Retain the
+        # existing US modal test below and require current coverage for TW.
+        current = sum(1 for result in results if result and result[0] == calendar[-1])
+        require(current * 10 >= len(symbols) * 9, "tw breakout-warning",
+                f"TW current stocks {current}/{len(symbols)} below 90%")
     if market == "us":
         # Match breadth's modal last stock session. A fresh index alone cannot
         # turn an old equity cohort into a new achievement-rate observation.
@@ -434,11 +439,17 @@ def main(argv=None):
             previous = json.loads(Path(args.out).read_text()).get("markets", {})
         except (OSError, ValueError):
             previous = {}
+    # One isolated preview for both exchanges. A bad transport is fatal:
+    # do not fall back to stale archive bars while claiming today's run.
+    with warning_input(args.archive_dir, args.staged_payload) as root:
+        return publish_markets(root, args, previous)
+
+
+def publish_markets(root, args, previous):
     markets, errors, rejected = dict(previous), [], []
     for market in [m.strip() for m in args.markets.split(",") if m.strip()]:
         try:
-            with warning_input(args.archive_dir, market, args.staged_payload) as root:
-                candidate = build_market(root, market, args.workers)
+            candidate = build_market(root, market, args.workers)
             validate_market(market, candidate, previous.get(market, {}))
             markets[market] = candidate
             print(f"{market}: asOf {candidate['asOf']}, {candidate['evaluated']} evaluated, {candidate['failedStocks']} failed")

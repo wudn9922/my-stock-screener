@@ -112,6 +112,26 @@ class TestNightlyMarketSlices(TestCase):
             self.assertFalse(nightly.deliver(inputs, output, event(), REPO, now, active))
             self.assertEqual(nightly.read_json(output), generated)
 
+    def test_current_tw_with_retained_us_is_publishable_but_not_same_day_retained_tw(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            inputs, active = root / "pinned", root / "active"
+            parent = event(name="Daily Stock Screener", path=".github/workflows/schedule.yml", event="schedule")
+            docs = reports()
+            docs["breadth.json"]["markets"]["us"] = {"asOf": "2026-12-14", "update": {"status": "retained"}}
+            fill(active, docs)
+            self.assertTrue(nightly.stage(parent, REPO, 41, 2, active, inputs))
+            output = active / "nightly-market-slices.json"
+            self.assertTrue(nightly.deliver(inputs, output, event(), REPO, timestamp("2026-12-15T10:01:00Z"), active))
+            self.assertEqual(set(nightly.read_json(output)["breadth"]["markets"]), {"tw"})
+            for name, key in (("breadth.json", "tw"), ("breakout-warning.json", "tw"), ("universe.json", "TW")):
+                altered = deepcopy(docs)
+                altered[name]["markets"][key]["update"] = {"status": "retained"}
+                fill(active, altered)
+                with self.assertRaisesRegex(ValueError, "complete"):
+                    nightly.stage(parent, REPO, 41, 3, active, root / "bad")
+                self.assertFalse((root / "bad").exists())
+
     def test_cannot_replace_fresher_data_or_publish_old_partial_wrong_attempt_inputs(self):
         now = timestamp("2026-12-15T10:01:00Z")
         with tempfile.TemporaryDirectory() as directory:

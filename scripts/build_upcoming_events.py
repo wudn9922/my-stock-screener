@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -12,7 +13,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from scripts.output_guard import require, finite, retain_count
+from scripts.output_guard import OutputRejected, require, finite, retain_count
 from scripts.market_sessions import exchange_sessions, verified_closures, read_policy
 from scripts.kline_archive import symbol_rows, LOG
 from scripts.build_screener_history import write
@@ -22,7 +23,10 @@ LABEL = "upcoming events"
 
 
 def load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        raise OutputRejected(f"{LABEL}: missing or unreadable input {path.name}; previous output kept") from exc
 
 
 def iso(value):
@@ -236,9 +240,43 @@ def build(root, archive, now=None):
     return payload
 
 
+def build_for_status(root, archive, now=None):
+    """Publish a separate receipt: never stamp rejected event bytes as fresh."""
+    now = now or datetime.now(timezone.utc)
+    report = root / "docs/report"
+    receipt = {"version": 1, "checkedAt": now.isoformat()}
+    try:
+        payload = build(root, archive, now)
+    except OutputRejected as exc:
+        # Only input rejection is recoverable. Unexpected programming, archive
+        # integrity and write errors must still fail the job.
+        reason = "official-alert" if "official alert source unavailable" in str(exc) else "source-unavailable"
+        try:
+            old = load(report / "upcoming-events.json")
+            stamp = old["generatedAt"]
+            if (old["version"] != 1 or not isinstance(old["events"], list)
+                    or not isinstance(stamp, str) or aware(stamp) > now):
+                stamp = None
+        except (ValueError, OutputRejected, KeyError, TypeError):
+            stamp = None
+        receipt.update(status="kept" if stamp else "refused", artifactGeneratedAt=stamp, reason=reason)
+        print(f"::warning::Upcoming events rejected ({reason}); no new events published, inventory continues")
+    else:
+        receipt.update(status="updated", artifactGeneratedAt=payload["generatedAt"], reason=None)
+    write(report / "upcoming-events-status.json", receipt)
+    return receipt
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--archive-dir", type=Path, default=ROOT / ".cache/kline-archive")
+    parser.add_argument("--status-refresh", action="store_true", help="Isolate rejected event inputs from status")
     args = parser.parse_args()
-    build(args.root, args.archive_dir)
+    if args.status_refresh:
+        result = build_for_status(args.root, args.archive_dir)
+        if os.environ.get("GITHUB_OUTPUT"):
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                output.write(f"partial={str(result['status'] != 'updated').lower()}\n")
+    else:
+        build(args.root, args.archive_dir)

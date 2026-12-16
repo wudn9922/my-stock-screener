@@ -101,6 +101,46 @@ class FullMarketBreadthTest(unittest.TestCase):
             self.assertEqual((Path(self.cache) / path).read_bytes(), content)
         self.assertTrue(all(m["scope"] == "full" for m in json.loads(out.read_text())["markets"].values()))
 
+    def test_retains_only_a_verified_market_and_never_relabels_its_build_time(self):
+        out = Path(self.cache) / "breadth.json"
+        args = ["--cache-dir", self.cache, "--out", str(out)]
+        self.assertEqual(breadth.main(args), 0)
+        prior = json.loads(out.read_text())
+        prior["generatedAt"] = AS_OF + "T08:00:00Z"
+        out.write_text(json.dumps(prior))
+        os.remove(breadth.full.uc.bars_path(self.cache, "MICRO"))
+        for _ in range(2):
+            self.assertEqual(breadth.main(args), 0)
+            report = json.loads(out.read_text())
+            self.assertNotIn("update", report["markets"]["tw"])
+            us = report["markets"]["us"]
+            update = us.pop("update")
+            self.assertEqual(us, prior["markets"]["us"])
+            self.assertEqual(update["status"], "retained")
+            self.assertIn("美股覆蓋不足，沿用 " + AS_OF, update["reason"])
+            self.assertIn("2/3", update["reason"])
+            self.assertEqual(update["generatedAt"], prior["generatedAt"])
+        saved = out.read_bytes()
+        os.remove(breadth.full.uc.bars_path(self.cache, "2330.TW"))
+        self.assertEqual(breadth.main(args), 1)
+        self.assertEqual(out.read_bytes(), saved)
+
+    def test_failed_tw_only_keeps_its_verified_prior_and_rejects_tampered_history(self):
+        baseline, out = (Path(self.cache) / name for name in ("previous.json", "next.json"))
+        args = ["--cache-dir", self.cache, "--out", str(out), "--previous", str(baseline)]
+        self.assertEqual(breadth.main(["--cache-dir", self.cache, "--out", str(baseline)]), 0)
+        os.remove(breadth.full.uc.bars_path(self.cache, "2330.TW"))
+        self.assertEqual(breadth.main(args), 0)
+        markets = json.loads(out.read_text())["markets"]
+        self.assertEqual(markets["tw"]["update"]["status"], "retained")
+        self.assertNotIn("update", markets["us"])
+        saved = out.read_bytes()
+        prior = json.loads(baseline.read_text())
+        prior["markets"]["tw"]["history"]["dates"][-1] = "2020-01-01"
+        baseline.write_text(json.dumps(prior))
+        self.assertEqual(breadth.main(args), 1)
+        self.assertEqual(out.read_bytes(), saved)
+
     def test_only_universe_workflow_and_owner_publish_breadth(self):
         root = Path(__file__).resolve().parents[1]
         owners = json.loads((root / ".github/generated-paths.json").read_text())["owners"]

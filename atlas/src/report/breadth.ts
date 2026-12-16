@@ -85,8 +85,11 @@ const historySchema = z
     return out;
   });
 
+export const retainedUpdate = z.object({ status: z.literal('retained'), reason: z.string().trim().min(1) }).optional().catch(undefined);
+
 const marketSchema = z
   .object({
+    update: retainedUpdate,
     asOf: optionalText,
     universe: text,
     scope: z.unknown().optional(),
@@ -100,6 +103,7 @@ const marketSchema = z
     history: historySchema,
   })
   .transform((market) => ({
+    ...(market.update ? { update: market.update } : {}),
     asOf: market.asOf,
     universe: market.universe,
     ...(market.scope === 'full' ? { scope: 'full' as const, universeCount: market.universeCount, coverage: market.coverage } : {}),
@@ -150,6 +154,7 @@ export interface BreadthHistory {
   ma60Pct: (number | null)[];
 }
 export interface BreadthMarket {
+  update?: z.infer<typeof retainedUpdate>;
   asOf: string | null;
   universe: string;
   scope?: 'full';

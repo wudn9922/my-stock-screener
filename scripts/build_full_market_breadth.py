@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
+from market_retention import resolve_coverage  # noqa: E402
 import build_breadth as breadth  # noqa: E402
 import build_full_market_breakouts as full  # noqa: E402
 
@@ -34,35 +35,56 @@ def build_payload(inputs, generated_at):
     return payload
 
 
-def insufficient_markets(payload):
-    problems = []
+def coverage_problems(payload):
+    problems = {}
     for key in ("tw", "us"):
         market = payload["markets"].get(key)
         if not market:
-            problems.append(f"{key.upper()} 全市場沒有可評估日線")
+            problems[key] = f"{key.upper()} 全市場沒有可評估日線"
             continue
         count, listed = market["segments"]["all"]["count"], market["universeCount"]
-        if not listed or count / listed < full.MIN_COVERAGE:
-            problems.append(f"{key.upper()} 全市場有效日線 {count}/{listed}，未達 {full.MIN_COVERAGE:.0%}")
+        if not 0 < count <= listed or count / listed < full.MIN_COVERAGE:
+            problems[key] = f"{key.upper()} 全市場有效日線 {count}/{listed}，未達 {full.MIN_COVERAGE:.0%}"
     return problems
+
+
+def insufficient_markets(payload):
+    return list(coverage_problems(payload).values())
+
+
+def verified_prior(key, market):
+    history = market["history"]
+    segment = market["segments"]["all"]
+    coverage = market["coverage"]
+    return (market["universe"] == full.LABELS[key]
+            and not coverage_problems({"markets": {key: market}}).get(key)
+            and history["dates"][-1] == market["asOf"]
+            and segment["count"] + coverage["notTraded"] == coverage["loaded"]
+            and coverage["loaded"] + coverage["missing"] == market["universeCount"]
+            and min(coverage["missing"], coverage["notTraded"]) >= 0
+            and all(len(history[ma + "Pct"]) == len(history["dates"])
+                    and history[ma + "Pct"][-1] == segment[ma]["pct"]
+                    and 0 <= segment[ma]["above"] <= segment[ma]["total"] <= segment["count"]
+                    for ma in ("ma20", "ma60")))
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cache-dir", default=os.environ.get("UNIVERSE_CACHE_DIR") or full.DEFAULT_CACHE)
     parser.add_argument("--out", default=breadth.DEFAULT_OUT)
+    parser.add_argument("--previous", help="Read-only published baseline for offline replay")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     try:
         payload = build_payload(full.load_inputs(args.cache_dir, now.date().isoformat()), now.isoformat())
-        problems = insufficient_markets(payload)
-        if problems:
-            raise ValueError("；".join(problems))
+        resolve_coverage(payload, args.previous or args.out, coverage_problems(payload), verified_prior)
         breadth.write_json_atomic(args.out, payload)
     except (OSError, ValueError, TypeError) as exc:
         print(f"❌ 全市場寬度未更新，保留原檔：{exc}", flush=True)
         return 1
     for key, market in payload["markets"].items():
+        if market.get("update", {}).get("status") == "retained":
+            continue
         print(f"✅ {key.upper()} 全市場寬度：{market['asOf']}，"
               f"有效 {market['segments']['all']['count']}/{market['universeCount']} 檔，"
               f"快取缺漏 {market['coverage']['missing']} 檔", flush=True)

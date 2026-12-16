@@ -349,6 +349,20 @@ class DataStatusTests(unittest.TestCase):
         row = evaluate(source, {"asOf": "2026-10-26", "generatedAt": "2026-10-28T09:00:00Z"}, now("2026-10-28T12:00:00Z"))
         self.assertEqual((row["status"], row["lagTradingDays"]), ("ok", 1))
 
+    def test_insider_missing_is_not_evidence_of_zero_purchases(self):
+        at = now("2026-12-16T12:00:00Z")
+        with tempfile.TemporaryDirectory() as folder:
+            def insider():
+                return next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
+            missing = insider()
+            self.assertEqual(missing["status"], "missing")
+            self.assertIn("尚未取得", missing["reason"])
+            self.assertIn("不代表沒有買進", missing["reason"])
+            path = Path(folder) / "docs/report/insider-buys-us.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"asOf": "2026-12-15", "generatedAt": at.isoformat(), "stocks": {}}))
+            self.assertNotIn("尚未取得", insider()["reason"])
+
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:
             row = evaluate(self.tw, doc, now("2026-10-28T12:00:00Z"))
