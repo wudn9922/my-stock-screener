@@ -1,4 +1,5 @@
-import { indexCandleDay, pendingIndexCandleDay } from './indexCandleDay';
+import { indexCandleDay, pendingIndexCandleDay, usStockCandleGap } from './indexCandleDay';
+import { marketCalendar } from './MarketCalendar';
 import { archiveSource, consistentSplitRatio, KlineArchive, klineArchive, mergeArchiveDaily, samePriceBasis } from './KlineArchive';
 import { aggregateBars } from './StaticSeriesProvider';
 import { calendarPeriodStart, filterBarsByRange, getMarketProfile, type BarResult, type CorporateEventsResult,
@@ -7,7 +8,7 @@ import { EdgeYahooProvider } from './EdgeYahooProvider';
 import { liveQuotes, mergeDailyBars, mergePeriodBars, type LiveDaily } from './LiveQuotes';
 import { usableBarResult } from './KlineIntegrity';
 import { worldAssetFor } from './worldAssets';
-import { calendarDate, marketDateTime } from './MarketProfile';
+import { calendarDate, isIndexSymbol, marketDateTime, sessionDate } from './MarketProfile';
 import { applyLiveQuoteMetadata, TWSE_MIS_SOURCE } from './YahooNormalizer';
 import { closedMarketDates, withoutClosedDates } from './MarketClosures';
 
@@ -175,18 +176,39 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
     return applyLiveQuoteMetadata({ ...current, bars, asOf: value.retrievedAt, quote: value.quote,
       latestBarAt: bars.at(-1)!.time }, value.quote, value.source);
   }
-  const daily = await archive.getDaily(value.symbol);
+  let daily = await archive.getDaily(value.symbol);
   if (!daily) return current;
   for (const day of daily.closedSessions ?? []) closed.add(day);
-  const merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
+  let merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
+  const gap = usStockCandleGap(value.symbol, timeframe, merged.bars.at(-1)?.time, value.quote);
+  if (gap && !merged.withheldRecent && !merged.splitMismatch && !closed.has(gap.quoteDay)) {
+    const venue = getMarketProfile(value.symbol);
+    const dayOfWeek = new Date(gap.quoteDay + 'T00:00:00Z').getUTCDay();
+    const session = marketCalendar.sessionForDate('US', gap.quoteDay);
+    const close = session?.close ?? marketDateTime(gap.quoteDay, venue.sessionCloseMinutes, venue);
+    const quoteTime = value.quote!.asOf;
+    if (session !== null && dayOfWeek !== 0 && dayOfWeek !== 6 && quoteTime >= close && quoteTime <= close + 900) {
+      // A quote by itself is never a candle. Recover a newly published real
+      // candle even when the browser cached the older public index on entry.
+      const refreshed = await archive.getDailyThrough?.(value.symbol, gap.quoteDay).catch(() => null);
+      if (refreshed?.archive && refreshed.archive.lastDate >= gap.quoteDay) {
+        daily = refreshed;
+        for (const day of daily.closedSessions ?? []) closed.add(day);
+        merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
+      }
+    }
+  }
   const dailyArchive = daily.archive ?? current.archive!;
   const quote = merged.withheldRecent ? undefined : value.quote;
-  // The quote batch can have a later trade but no valid session OHLC. Preserve only a
-  // previously accepted same-session index candle, never turn the last price into an OHLC row.
+  // A quote-only packet can follow a valid same-session candle. Do not roll it
+  // back, and do not replace any of its OHLCV fields with the latest quote.
   const previous = current.bars.at(-1);
-  const previousDay = indexCandleDay(value.symbol, timeframe, previous?.time);
-  const quoteDay = indexCandleDay(value.symbol, timeframe, quote?.asOf);
-  const mergedDay = indexCandleDay(value.symbol, timeframe, merged.bars.at(-1)?.time);
+  const profile = getMarketProfile(value.symbol);
+  const usStock = timeframe === '1D' && profile.market === 'US' && !isIndexSymbol(value.symbol);
+  const latest = merged.bars.at(-1);
+  const previousDay = usStock && previous ? calendarDate(previous.time, profile) : indexCandleDay(value.symbol, timeframe, previous?.time);
+  const quoteDay = usStock && quote ? sessionDate(quote.asOf, profile) : indexCandleDay(value.symbol, timeframe, quote?.asOf);
+  const mergedDay = usStock && latest ? calendarDate(latest.time, profile) : indexCandleDay(value.symbol, timeframe, latest?.time);
   const candidate = previous && previousDay && previousDay === quoteDay && mergedDay && mergedDay < previousDay
     && !merged.splitMismatch && !merged.withheldRecent && !closed.has(previousDay)
     && current.archive?.status === 'live' && previousDay > dailyArchive.lastDate && current.quote?.symbol === value.symbol;
@@ -201,7 +223,8 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
     source: merged.splitMismatch ? 'Yahoo 延遲行情 · 重疊日收盤價呈一致倍率差異，暫用 Yahoo 以免混用分割前後價格'
       : merged.withheldRecent ? `${archiveSource(dailyArchive.incomplete)} · 部分即時日 K 的價格基準待確認`
       : retainPrevious ? `${archiveSource(dailyArchive.incomplete)} · 報價已更新，日 K 沿用上次收到的同日資料`
-      : pendingIndexCandleDay(value.symbol, timeframe, bars.at(-1)?.time, quote) ? `${archiveSource(dailyArchive.incomplete)} · 尚未收到報價日的有效日 K`
+      : (pendingIndexCandleDay(value.symbol, timeframe, bars.at(-1)?.time, quote) ||
+          usStockCandleGap(value.symbol, timeframe, bars.at(-1)?.time, quote)) ? `${archiveSource(dailyArchive.incomplete)} · 尚未收到報價日的有效日 K`
       : value.source?.includes(TWSE_MIS_SOURCE) ? `${archiveSource(dailyArchive.incomplete)} · 缺少交易日由 Yahoo／MIS 補上`
       : `${archiveSource(dailyArchive.incomplete)} · 今日與缺少交易日由 Yahoo 延遲報價補上`,
     archive: { ...dailyArchive, status: merged.splitMismatch ? 'split' : 'live' } };
