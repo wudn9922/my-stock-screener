@@ -830,13 +830,14 @@ test('sorts and filters by actual warrant spreads while keeping good books from 
     const symbols = new URL(route.request().url()).searchParams.get('warrantQuotes')?.split(',');
     if (!symbols) return route.fallback();
     requests.push(symbols);
-    return route.fulfill({ json: reply(REGULAR / 1000, 'regular', Object.fromEntries(symbols.map(symbol => [
+    // The wire fixture intentionally includes a value outside the trusted book type.
+    return route.fulfill({ json: { ...reply(REGULAR / 1000, 'regular', {}), results: Object.fromEntries(symbols.map(symbol => [
       symbol, symbol === '066186.TW' ? book(20, 20.20, REGULAR / 1000)
         : symbol === '066187.TW' ? book(1.00, 1.04, REGULAR / 1000)
         : symbol === '066188.TW' ? { ...book(1, 1.03, REGULAR / 1000), bid: 'not-a-price' }
         : symbol === '066189.TW' ? book(0.20, 0.30, REGULAR / 1000)
         : book(0.90, null, REGULAR / 1000),
-    ]))) });
+    ])) } });
   });
   await page.goto('./?page=warrants&symbol=2330.TW');
   const order = page.getByLabel('排序方式');
