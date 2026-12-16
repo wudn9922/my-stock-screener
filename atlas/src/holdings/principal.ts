@@ -1,6 +1,115 @@
-import { Money, decimalText, type Holding, type HoldingAccount, type HoldingCurrency, type HoldingValue } from './model';
+import {
+  CASH_LEDGER_LEGACY_START, Money, accountMarket, decimalText,
+  type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount, type HoldingCurrency, type HoldingValue,
+} from './model';
 
 type Row = { holding: Holding; result: HoldingValue };
+export type CashLedgerState = 'unlinked' | 'loading' | 'unavailable' | 'basis' | 'waiting-trades' | 'unreconciled' | 'verified';
+export interface CashReconciliation {
+  status: CashLedgerState;
+  cash: string | null;
+  realized: string | null;
+  since: string | null;
+}
+const ZERO = () => new Money(0);
+const dayInMarket = (value: string, currency: HoldingCurrency) => new Date(value).toLocaleString('sv-SE', {
+  timeZone: currency === 'USD' ? 'America/New_York' : 'Asia/Taipei', hourCycle: 'h23',
+});
+function adjustmentSum(account: HoldingAccount, since?: string) {
+  const cutoff = since ? Date.parse(since) : -Infinity;
+  return (account.cashAdjustments ?? []).reduce((sum, item) =>
+    Date.parse(item.at) > cutoff ? sum.plus(item.amount) : sum, ZERO());
+}
+
+export function reconcileCashLedger(account: HoldingAccount, holdings: readonly Holding[], source?: CashLedgerSource): CashReconciliation {
+  if (!source) return { status: 'unlinked', cash: null, realized: null, since: null };
+  const since = account.principalSetAt ?? CASH_LEDGER_LEGACY_START;
+  const blank = (status: CashLedgerState): CashReconciliation => ({ status, since, cash: null, realized: null });
+  if (source.status !== 'ready' || source.accountId !== account.id)
+    return blank(source.status === 'loading' ? 'loading' : 'unavailable');
+  const opening = account.principalOpening;
+  if (!account.principal || !account.principalSetAt || !opening) return blank('basis');
+  try {
+    const when = Date.parse(since);
+    const local = dayInMarket(since, account.currency);
+    const cutoffDay = local.slice(0,10);
+    const wholeDay = local.slice(11) === '00:00:00' && when % 1000 === 0;
+    const trades = new Map<string, CashLedgerTrade>();
+    for (const t of source.trades) {
+      if (t.accountId !== account.id || t.currency !== account.currency || !Number.isFinite(Date.parse(t.appliedAt)))
+        return blank('unavailable');
+      const prior = trades.get(t.id);
+      if (prior) {
+        if (JSON.stringify(prior) !== JSON.stringify(t)) return blank('unavailable');
+      } else trades.set(t.id,t);
+    }
+    const sorted = [...trades.values()].sort((a,b) =>
+      a.tradeDate.localeCompare(b.tradeDate) || a.id.localeCompare(b.id,'en'));
+    // A broker reports the date, not the execution instant. A late imported old date
+    // cannot count as a fresh trade; an ambiguous date-of-reset row cannot be guessed.
+    if (!wholeDay && sorted.some(t => t.tradeDate === cutoffDay && Date.parse(t.appliedAt) > when))
+      return blank('unreconciled');
+    const eligible = sorted.filter(t => Date.parse(t.appliedAt) > when
+      && (t.tradeDate > cutoffDay || wholeDay && t.tradeDate === cutoffDay));
+    const openingCost = opening.reduce((sum,[,q,avg]) => sum.plus(new Money(q).times(avg)),ZERO());
+    let cash = new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since));
+    for (const t of eligible) cash = t.side === 'buy' ? cash.minus(t.amount) : cash.plus(t.amount);
+    const knownCash = decimalText(cash);
+    const withUnverifiedBasis: CashReconciliation = { status:'unreconciled', since, cash:knownCash, realized:null };
+    // A verified cash flow doesn't prove cost basis. Manually changed inventory
+    // or an ambiguous within-day order is never interpreted as a transaction.
+    const positions = new Map(opening.map(([symbol,q,avg]) => [symbol, { q:new Money(q), c:new Money(q).times(avg) }]));
+    if (opening.some(([, ,avg]) => new Money(avg).isZero())) return withUnverifiedBasis;
+    const byDay = new Map<string,CashLedgerTrade[]>();
+    for (const t of eligible) {
+      const key = JSON.stringify([t.tradeDate,t.symbol]);
+      const group = byDay.get(key) ?? [];
+      group.push(t);
+      byDay.set(key,group);
+    }
+    let realized = ZERO();
+    for (const group of byDay.values()) {
+      const symbol = group[0]!.symbol;
+      const position = positions.get(symbol) ?? { q:ZERO(), c:ZERO() };
+      const mixed = group.some(t => t.side === 'buy') && group.some(t => t.side === 'sell');
+      const pending = [...group];
+      while (pending.length) {
+        const choices = pending.filter(t => t.before !== null && position.q.eq(t.before));
+        // Same-side operations commute for opening/closing cost. A mixed
+        // day needs a unique observed before quantity to recover the order.
+        if (mixed && choices.length !== 1) return withUnverifiedBasis;
+        const trade = mixed ? choices[0]! : choices[0] ?? pending[0]!;
+        pending.splice(pending.indexOf(trade),1);
+        const q = new Money(trade.quantity), amount = new Money(trade.amount);
+        if (q.lte(0) || amount.lt(0) || (trade.before !== null && !position.q.eq(trade.before)))
+          return withUnverifiedBasis;
+        if (trade.side === 'buy') {
+          if (amount.isZero()) return withUnverifiedBasis;
+          position.q = position.q.plus(q);
+          position.c = position.c.plus(amount);
+        } else {
+          if (position.q.lt(q) || position.c.isZero()) return withUnverifiedBasis;
+          const sold = position.c.times(q).div(position.q);
+          realized = realized.plus(amount.minus(sold));
+          position.q = position.q.minus(q);
+          position.c = position.q.isZero() ? ZERO() : position.c.minus(sold);
+        }
+        if (trade.after !== null && !position.q.eq(trade.after)) return withUnverifiedBasis;
+      }
+      if (position.q.isZero()) positions.delete(symbol);
+      else positions.set(symbol,position);
+    }
+    const current = holdings.filter(item => item.accountId === account.id);
+    if (current.length !== positions.size || current.some(item => {
+      const p = positions.get(item.symbol);
+      return !p || item.market !== accountMarket(account) || item.costCurrency !== account.currency
+        || !p.q.eq(item.quantity) || p.c.div(p.q).minus(item.averageCost).abs().gt('0.000000000000000001');
+    })) return withUnverifiedBasis;
+    return { status: eligible.length ? 'verified' : 'waiting-trades', since, cash: knownCash,
+      realized: eligible.length ? decimalText(realized) : null };
+  } catch { return blank('unavailable'); }
+}
+
 export interface PrincipalMetrics {
   principal: string | null;
   cost: string;
@@ -8,6 +117,10 @@ export interface PrincipalMetrics {
   value: string | null;
   profit: string | null;
   total: string | null;
+  verifiedAccountTotal: string | null;
+  realized: string | null;
+  ledgerStatus: CashLedgerState;
+  ledgerSince: string | null;
   percent: string | null;
   weight: string | null;
   costPercent: string | null;
@@ -16,10 +129,25 @@ export interface PrincipalMetrics {
   incomplete: boolean;
 }
 
-function metrics(accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<string>): PrincipalMetrics {
+function metrics(
+  accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<string>,
+  ledgers: ReadonlyMap<string,CashLedgerSource>, completeRows: Row[],
+): PrincipalMetrics {
   const ids = new Set(accounts.map((account) => account.id));
-  // Callers pass the exact visible evaluated rows used by existing spot totals.
-  const visible = rows.filter((row) => ids.has(row.holding.accountId));
+  // Preserve the old view preferences for unlinked accounts. A real cash
+  // ledger must value all positions, including ones hidden in the holdings UI.
+  const visible = [
+    ...rows.filter(row => ids.has(row.holding.accountId) && !ledgers.has(row.holding.accountId)),
+    ...completeRows.filter(row => ids.has(row.holding.accountId) && ledgers.has(row.holding.accountId)),
+  ];
+  const states = accounts.map(account => ({account, ledger:reconcileCashLedger(
+    account, completeRows.filter(row => row.holding.accountId===account.id).map(row => row.holding), ledgers.get(account.id),
+  )}));
+  const linked = states.filter(state=>state.ledger.status!=='unlinked');
+  const ledgerStatus = linked.find(state=>state.ledger.status!=='verified')?.ledger.status
+    ?? (linked.length ? 'verified' : 'unlinked');
+  const realized = linked.length && linked.every(state=>state.ledger.realized!==null)
+    ? linked.reduce((sum,state)=>sum.plus(state.ledger.realized!),ZERO()) : null;
   const waiting = accounts.some((account) => pending.has(account.id));
   const missingPrincipal = accounts.some((account) => account.principal === undefined);
   const principal = missingPrincipal || !accounts.length ? null
@@ -28,8 +156,17 @@ function metrics(accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<s
   const incomplete = waiting || visible.some((row) => row.result.value === null || row.result.profit === null);
   const value = incomplete ? null : visible.reduce((sum, row) => sum.plus(row.result.value!), new Money(0));
   const profit = incomplete ? null : visible.reduce((sum, row) => sum.plus(row.result.profit!), new Money(0));
-  const cash = principal === null || waiting ? null : principal.minus(cost);
-  const total = cash === null || value === null ? null : cash.plus(value);
+  const cash = principal === null || waiting || linked.some(state=>state.ledger.cash===null) ? null
+    : states.reduce((sum,{account,ledger}) => sum.plus(ledger.status==='unlinked'
+      ? new Money(account.principal!).minus(visible.filter(row=>row.holding.accountId===account.id)
+        .reduce((costSum,row)=>costSum.plus(row.result.cost),ZERO())).plus(adjustmentSum(account,account.principalSetAt))
+      : ledger.cash!),ZERO());
+  const total = cash === null || value === null || linked.some(state =>
+    state.ledger.status !== 'verified' && state.ledger.status !== 'waiting-trades') ? null : cash.plus(value);
+  const totalProfit = profit === null || linked.some(state=>state.ledger.status!=='verified') ? null
+    : profit.plus(realized ?? 0);
+  const verifiedAccountTotal = total !== null && total.gt(0) && linked.length===accounts.length && ledgerStatus==='verified'
+    ? decimalText(total) : null;
   return {
     principal: principal === null ? null : decimalText(principal),
     cost: decimalText(cost),
@@ -37,7 +174,11 @@ function metrics(accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<s
     value: value === null ? null : decimalText(value),
     profit: profit === null ? null : decimalText(profit),
     total: total === null ? null : decimalText(total),
-    percent: principal === null || profit === null ? null : decimalText(profit.div(principal).times(100)),
+    verifiedAccountTotal,
+    realized: realized === null ? null : decimalText(realized),
+    ledgerStatus,
+    ledgerSince: linked.length===1 ? linked[0]!.ledger.since : null,
+    percent: principal === null || totalProfit === null ? null : decimalText(totalProfit.div(principal).times(100)),
     weight: value === null || total === null || total.isZero() ? null : decimalText(value.div(total).times(100)),
     costPercent: profit === null || cost.isZero() ? null : decimalText(profit.div(cost).times(100)),
     belowCost: cash !== null && cash.isNegative(),
@@ -46,15 +187,22 @@ function metrics(accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<s
   };
 }
 
-export function accountPrincipal(account: HoldingAccount, rows: Row[], pending: ReadonlySet<string> = new Set()) {
-  return account.principal === undefined ? null : metrics([account], rows, pending);
+export function accountPrincipal(
+  account: HoldingAccount, rows: Row[], pending: ReadonlySet<string> = new Set(),
+  ledger?: CashLedgerSource, completeRows: Row[] = rows,
+) {
+  return account.principal === undefined ? null : metrics([account], rows, pending,
+    ledger ? new Map([[account.id,ledger]]) : new Map(), completeRows);
 }
 
-export function principalByCurrency(accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<string> = new Set()) {
+export function principalByCurrency(
+  accounts: HoldingAccount[], rows: Row[], pending: ReadonlySet<string> = new Set(),
+  ledgers: ReadonlyMap<string,CashLedgerSource> = new Map(), completeRows: Row[] = rows,
+) {
   const groups = new Map<HoldingCurrency, PrincipalMetrics>();
   for (const currency of ['TWD', 'USD', 'USDT'] as const) {
     const matching = accounts.filter((account) => account.currency === currency);
-    if (matching.length) groups.set(currency, metrics(matching, rows, pending));
+    if (matching.length) groups.set(currency, metrics(matching, rows, pending, ledgers, completeRows));
   }
   return groups;
 }
