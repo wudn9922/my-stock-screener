@@ -1143,6 +1143,10 @@ class Run:
                                                            self.now, accepted=archive.frame_rows(frame))
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
                 raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+            receipt = proof["receipt"]
+            if receipt.get("ohlBeyondMinor"):
+                self.log(f"Archive OHL-only revision kept {symbol}: {receipt['changedDays']} retained sessions differ, "
+                         f"closes within one tick; appending {receipt['appendFrom']}..{receipt['appendThrough']}")
             keep_earlier = [r for r in archive.frame_rows(frame) if r[0] < retained[0][0]]
             return uc.frame_from_rows(keep_earlier + retained + tail), proof
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:

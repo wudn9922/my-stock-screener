@@ -219,6 +219,8 @@ def verify_record(record):
             or r["appendCount"] < 1
             or not 0 <= r["changedDays"] <= r["comparedDays"]
             or r["maxTicksWitness"]["close"]["ticks"] > 1
+            # Receipts written before OHL-only revisions were admitted omit the flag.
+            or type(r.get("ohlBeyondMinor", False)) is not bool
         ):
             raise ValueError
         for field in policy.FIELDS:

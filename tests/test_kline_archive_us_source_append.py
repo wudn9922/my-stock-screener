@@ -212,16 +212,35 @@ class USSourceRevisionIntegration(_ArchiveCase):
     def test_adjustment_summary_reports_specific_policy_hold(self):
         job = self.job
         queue = job.plan()
-        self.q["indicators"]["quote"][0]["open"][0] = 0.94
-        # A source high that exceeds the allowed OHL difference stays blocked.
-        self.q["indicators"]["quote"][0]["high"][0] = 0.98
+        # A retained close more than one tick away stays blocked.
+        self.q["indicators"]["quote"][0]["close"][0] = 0.9399
         with patch.object(job.net, "chart", return_value=self.payload_data):
             job.execute(queue)
         summary = job.adjustment_telemetry.summary()
-        self.assertEqual(summary["heldByReason"], {"us-source-revision:ohl-outside-tolerance": 1})
+        self.assertEqual(summary["heldByReason"], {"us-source-revision:close-mismatch": 1})
         self.assertEqual(summary["revalidatedWithoutMinorProof"], 0)
         self.assertEqual(summary["proofsWritten"], 0)
         self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+
+    def test_ohl_only_revision_keeps_archive_rows_and_appends_verified_tail(self):
+        log = Mock()
+        self.job.log = log
+        quote = self.q["indicators"]["quote"][0]
+        # Open/high revised far beyond the 1% minor band; every retained close is within one tick.
+        quote["open"][0], quote["high"][0] = 0.94, 0.99
+        plan = self.stage()
+        self.assertIn("revisionProofId", plan["symbols"][0])
+        self.assertTrue(any("Archive OHL-only revision kept" in str(c) for c in log.call_args_list))
+        result = ka.apply_operations(self.archive, self.payload, now=NOW)
+        self.assertEqual((result["added"], result["corrected"]), (1, 0))
+        after = ka.symbol_rows(self.archive, self.symbol)
+        self.assertEqual(after[:-1], self.prior)  # permanent rows are never rewritten
+        self.assertEqual(after[-1], ka.normalize([self.days[-1], 0.95, 0.96, 0.93, 0.95, 123]))
+        [event] = ka.json_read(self.archive / ka.LOG, {})["events"]
+        self.assertIs(event["revision"]["ohlBeyondMinor"], True)
+        ka.verify(self.archive, self.base)
+        summary = self.job.adjustment_telemetry.summary()
+        self.assertEqual(summary["heldByReason"], {})
 
     def test_due_ohl_hold_rebuilds_from_complete_verified_period_not_an_unchecked_replacement(self):
         job = self.job
