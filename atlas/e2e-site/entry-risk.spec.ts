@@ -1,9 +1,11 @@
+import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { mockSite, yahooChart } from './mocks';
-import suggested from '../tests/fixtures/ma-selector/2330.TW.with-second.json';
 import { archives } from './archive-fixture';
-import { accessEnvelope, installLineAccount } from './account-fixture';
+import { accessEnvelope, installLineAccount, mockEmptyCloudDrawings } from './account-fixture';
+
+const suggested: unknown = JSON.parse(readFileSync(new URL('../tests/fixtures/ma-selector/2330.TW.with-second.json', import.meta.url), 'utf8'));
 
 test('初次進場：研究頁的純試算計入雙邊成本，不顯示虛構加碼', async ({ page }) => {
   await mockSite(page); await archives(page, ['AAPL']);
@@ -113,11 +115,12 @@ test('研究頁：只開放同幣別且核對過現金帳的淨值，不將局�
   await mockSite(page);
   await archives(page, ['2330.TW']);
   await installLineAccount(page);
+  await mockEmptyCloudDrawings(page);
   const accountId = 'c6729953-265c-477b-a250-8a3fadeaab5d';
   const unsupportedId = '31d1a2af-9384-48fe-b4c4-55f315fba067';
   const accounts = [
     { account:{id:accountId,name:'已核對台股',kind:'tw-broker',currency:'TWD',broker:'sinopac',
-      principal:'1000000',principalSetAt:'2026-12-17T03:00:00Z',principalOpening:[['2330.TW','1000','100']]}, holdings:[], revision:7 },
+      principal:'1000000',principalSetAt:'2026-12-17T03:00:00.000Z',principalOpening:[['2330.TW','1000','100']]}, holdings:[], revision:7 },
     { account:{id:unsupportedId,name:'沒有對帳單',kind:'tw-broker',currency:'TWD',broker:'sinopac',
       principal:'300000'}, holdings:[], revision:1 },
   ];
@@ -132,7 +135,7 @@ test('研究頁：只開放同幣別且核對過現金帳的淨值，不將局�
         side:'sell', currency:'TWD', before:'1000', after:'0',
       }],
     }]}}});
-    return route.fallback();
+    return route.fulfill({status:503,json:{ok:false,error:'這項服務未納入試算測試。'}});
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D&view=research');
   await page.getByText('進場模擬計算器',{exact:true}).click();
