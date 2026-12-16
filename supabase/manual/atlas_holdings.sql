@@ -103,180 +103,36 @@ begin
     elsif operation in ('setPrincipal','adjustCash') then
       ledger_stamp := to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
       if operation = 'setPrincipal' then
-      if not (payload ? 'principal') or (payload->'principal' <> 'null'::jsonb and (
-        jsonb_typeof(payload->'principal') is distinct from 'string'
-        or payload->>'principal' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
-        or payload->>'principal' !~ '[1-9]')) then return jsonb_build_object('status','invalid'); end if;
-      definition_value := existing.definition;
-      if (existing.definition->'principal') is distinct from payload->'principal' then
-        definition_value := (definition_value - 'principal' - 'principalOpening') || jsonb_build_object('principalSetAt',ledger_stamp);
-        if payload->'principal' <> 'null'::jsonb then
-          definition_value := definition_value || jsonb_build_object('principal',payload->'principal');
-          -- Keep the existing bounded JSON envelope. Oversized bases are
-          -- omitted; the client then reports that the basis is unavailable.
-          if old_count <= 60 then
-            select coalesce(jsonb_agg(jsonb_build_array(h.symbol, pg_catalog.trim_scale(h.quantity)::text,
-                pg_catalog.trim_scale(h.average_cost)::text) order by h.symbol),'[]'::jsonb)
-              into opening_value from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid;
-            if octet_length((definition_value || jsonb_build_object('principalOpening',opening_value))::text) <= 3500 then
-              definition_value := definition_value || jsonb_build_object('principalOpening',opening_value);
+        if not (payload ? 'principal') or (payload->'principal' <> 'null'::jsonb and (
+          jsonb_typeof(payload->'principal') is distinct from 'string'
+          or payload->>'principal' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
+          or payload->>'principal' !~ '[1-9]')) then return jsonb_build_object('status','invalid'); end if;
+        definition_value := existing.definition;
+        if (existing.definition->'principal') is distinct from payload->'principal' then
+          definition_value := (definition_value - 'principal' - 'principalOpening') || jsonb_build_object('principalSetAt',ledger_stamp);
+          if payload->'principal' <> 'null'::jsonb then
+            definition_value := definition_value || jsonb_build_object('principal',payload->'principal');
+            -- Keep the existing bounded JSON envelope. Oversized bases are
+            -- omitted; the client then reports that the basis is unavailable.
+            if old_count <= 60 then
+              select coalesce(jsonb_agg(jsonb_build_array(h.symbol, pg_catalog.trim_scale(h.quantity)::text,
+                  pg_catalog.trim_scale(h.average_cost)::text) order by h.symbol),'[]'::jsonb)
+                into opening_value from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid;
+              if octet_length((definition_value || jsonb_build_object('principalOpening',opening_value))::text) <= 3500 then
+                definition_value := definition_value || jsonb_build_object('principalOpening',opening_value);
+              end if;
             end if;
           end if;
         end if;
-      end if;
       else
         cash_item := payload->'adjustment';
         if not (existing.definition ? 'principal') or jsonb_typeof(cash_item) is distinct from 'object'
           or not (cash_item ?& array['id','amount','note'])
           or (cash_item - 'id' - 'amount' - 'note') <> '{}'::jsonb
           or jsonb_typeof(cash_item->'id') is distinct from 'string'
-          or cash_item->>'id' !~ '^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}
-        where a.line_user_id=owner_id and a.id=account_uuid;
-      -- Metadata-only edit: preserve the MEXC cost-review state and advance a matching
-      -- snapshot revision atomically. A stale snapshot remains stale. No grants change.
-      if existing.definition->>'broker' = 'mexc' and pg_catalog.to_regclass('atlas_private.atlas_mexc_connections') is not null then
-        update atlas_private.atlas_mexc_connections c set holding_revision=existing.revision+1
-          where c.line_user_id=owner_id and c.account_id=account_uuid and c.holding_revision=existing.revision;
-      end if;
-    elsif operation = 'upsert' then
-      definition_value := existing.definition;
-      item := payload->'holding';
-      if item->>'accountId' is distinct from account_uuid::text then return jsonb_build_object('status','invalid'); end if;
-      if not exists(select 1 from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid and h.id=(item->>'id')::uuid)
-        and (old_count >= 1000 or total_count >= 2000) then return jsonb_build_object('status','limit'); end if;
-      target := jsonb_build_array(item);
-    elsif operation = 'delete' then
-      delete from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid and h.id=(payload->>'holdingId')::uuid;
-    elsif operation = 'deleteAccount' then
-      delete from public.atlas_holding_accounts a where a.line_user_id=owner_id and a.id=account_uuid;
-    else
-      return jsonb_build_object('status','invalid');
-    end if;
-    if operation in ('replaceAccount','upsert') then
-      -- Validate the entire incoming set BEFORE replacing the previous rows.
-      for item in select value from jsonb_array_elements(target) loop
-        if jsonb_typeof(item) is distinct from 'object' or not (item ?& array['id','accountId','symbol','market','quantity','averageCost','costCurrency','source'])
-          or exists(select 1 from unnest(array['id','accountId','symbol','market','quantity','averageCost','costCurrency','source']) as fields(field)
-            where jsonb_typeof(item->field) is distinct from 'string')
-          or item->>'accountId' is distinct from account_uuid::text
-          or item->>'market' <> (case definition_value->>'kind' when 'tw-broker' then 'TW' when 'us-broker' then 'US' else 'CRYPTO' end)
-          or item->>'costCurrency' <> definition_value->>'currency'
-          or item->>'quantity' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
-          or item->>'averageCost' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
-          or (item->>'quantity')::numeric <= 0
-          or (item->>'averageCost')::numeric < 0
-          or item->>'source' not in ('import','paste','manual','api') then return jsonb_build_object('status','invalid'); end if;
-        if (item->>'id')::uuid is null or item->>'symbol' is null then return jsonb_build_object('status','invalid'); end if;
-      end loop;
-      if (select count(*) from jsonb_array_elements(target)) <> (select count(distinct value->>'symbol') from jsonb_array_elements(target))
-        or (select count(*) from jsonb_array_elements(target)) <> (select count(distinct value->>'id') from jsonb_array_elements(target)) then return jsonb_build_object('status','invalid'); end if;
-      if operation = 'replaceAccount' then
-        insert into public.atlas_holding_accounts(line_user_id,id,definition)
-          values(owner_id,account_uuid,definition_value)
-          on conflict(line_user_id,id) do update set definition=excluded.definition;
-        delete from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid;
-      end if;
-      for item in select value from jsonb_array_elements(target) loop
-        insert into public.atlas_holdings(line_user_id,account_id,id,symbol,market,quantity,average_cost,cost_currency,source)
-          values(owner_id,account_uuid,(item->>'id')::uuid,item->>'symbol',item->>'market',(item->>'quantity')::numeric,(item->>'averageCost')::numeric,item->>'costCurrency',item->>'source')
-          on conflict(line_user_id,account_id,id) do update set symbol=excluded.symbol,market=excluded.market,quantity=excluded.quantity,
-            average_cost=excluded.average_cost,cost_currency=excluded.cost_currency,source=excluded.source,updated_at=clock_timestamp();
-      end loop;
-    end if;
-    if operation <> 'deleteAccount' then
-      update public.atlas_holding_accounts a set revision=a.revision+1, updated_at=clock_timestamp()
-        where a.line_user_id=owner_id and a.id=account_uuid;
-    end if;
-  end if;
-  select jsonb_build_object('version',1,'accounts',coalesce(jsonb_agg(jsonb_build_object(
-    'account',a.definition,'revision',a.revision,'holdings',coalesce((
-      select jsonb_agg(jsonb_build_object('id',h.id,'accountId',h.account_id,'symbol',h.symbol,'market',h.market,
-        'quantity',h.quantity::text,'averageCost',h.average_cost::text,'costCurrency',h.cost_currency,'source',h.source,'updatedAt',h.updated_at) order by h.symbol)
-      from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=a.id
-    ),'[]'::jsonb)) order by a.updated_at,a.id),'[]'::jsonb)) into document_value
-    from public.atlas_holding_accounts a where a.line_user_id=owner_id;
-  return jsonb_build_object('status','ok','document',document_value);
-end;
-$$;
-revoke all on function public.atlas_holdings_action(text,text,jsonb,bigint) from public,anon,authenticated;
-grant execute on function public.atlas_holdings_action(text,text,jsonb,bigint) to service_role;
-notify pgrst, 'reload schema';
-commit;
-
+          or cash_item->>'id' !~ '^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
           or jsonb_typeof(cash_item->'amount') is distinct from 'string'
-          or cash_item->>'amount' !~ '^-?(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?
-        where a.line_user_id=owner_id and a.id=account_uuid;
-      -- Metadata-only edit: preserve the MEXC cost-review state and advance a matching
-      -- snapshot revision atomically. A stale snapshot remains stale. No grants change.
-      if existing.definition->>'broker' = 'mexc' and pg_catalog.to_regclass('atlas_private.atlas_mexc_connections') is not null then
-        update atlas_private.atlas_mexc_connections c set holding_revision=existing.revision+1
-          where c.line_user_id=owner_id and c.account_id=account_uuid and c.holding_revision=existing.revision;
-      end if;
-    elsif operation = 'upsert' then
-      definition_value := existing.definition;
-      item := payload->'holding';
-      if item->>'accountId' is distinct from account_uuid::text then return jsonb_build_object('status','invalid'); end if;
-      if not exists(select 1 from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid and h.id=(item->>'id')::uuid)
-        and (old_count >= 1000 or total_count >= 2000) then return jsonb_build_object('status','limit'); end if;
-      target := jsonb_build_array(item);
-    elsif operation = 'delete' then
-      delete from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid and h.id=(payload->>'holdingId')::uuid;
-    elsif operation = 'deleteAccount' then
-      delete from public.atlas_holding_accounts a where a.line_user_id=owner_id and a.id=account_uuid;
-    else
-      return jsonb_build_object('status','invalid');
-    end if;
-    if operation in ('replaceAccount','upsert') then
-      -- Validate the entire incoming set BEFORE replacing the previous rows.
-      for item in select value from jsonb_array_elements(target) loop
-        if jsonb_typeof(item) is distinct from 'object' or not (item ?& array['id','accountId','symbol','market','quantity','averageCost','costCurrency','source'])
-          or exists(select 1 from unnest(array['id','accountId','symbol','market','quantity','averageCost','costCurrency','source']) as fields(field)
-            where jsonb_typeof(item->field) is distinct from 'string')
-          or item->>'accountId' is distinct from account_uuid::text
-          or item->>'market' <> (case definition_value->>'kind' when 'tw-broker' then 'TW' when 'us-broker' then 'US' else 'CRYPTO' end)
-          or item->>'costCurrency' <> definition_value->>'currency'
-          or item->>'quantity' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
-          or item->>'averageCost' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
-          or (item->>'quantity')::numeric <= 0
-          or (item->>'averageCost')::numeric < 0
-          or item->>'source' not in ('import','paste','manual','api') then return jsonb_build_object('status','invalid'); end if;
-        if (item->>'id')::uuid is null or item->>'symbol' is null then return jsonb_build_object('status','invalid'); end if;
-      end loop;
-      if (select count(*) from jsonb_array_elements(target)) <> (select count(distinct value->>'symbol') from jsonb_array_elements(target))
-        or (select count(*) from jsonb_array_elements(target)) <> (select count(distinct value->>'id') from jsonb_array_elements(target)) then return jsonb_build_object('status','invalid'); end if;
-      if operation = 'replaceAccount' then
-        insert into public.atlas_holding_accounts(line_user_id,id,definition)
-          values(owner_id,account_uuid,definition_value)
-          on conflict(line_user_id,id) do update set definition=excluded.definition;
-        delete from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid;
-      end if;
-      for item in select value from jsonb_array_elements(target) loop
-        insert into public.atlas_holdings(line_user_id,account_id,id,symbol,market,quantity,average_cost,cost_currency,source)
-          values(owner_id,account_uuid,(item->>'id')::uuid,item->>'symbol',item->>'market',(item->>'quantity')::numeric,(item->>'averageCost')::numeric,item->>'costCurrency',item->>'source')
-          on conflict(line_user_id,account_id,id) do update set symbol=excluded.symbol,market=excluded.market,quantity=excluded.quantity,
-            average_cost=excluded.average_cost,cost_currency=excluded.cost_currency,source=excluded.source,updated_at=clock_timestamp();
-      end loop;
-    end if;
-    if operation <> 'deleteAccount' then
-      update public.atlas_holding_accounts a set revision=a.revision+1, updated_at=clock_timestamp()
-        where a.line_user_id=owner_id and a.id=account_uuid;
-    end if;
-  end if;
-  select jsonb_build_object('version',1,'accounts',coalesce(jsonb_agg(jsonb_build_object(
-    'account',a.definition,'revision',a.revision,'holdings',coalesce((
-      select jsonb_agg(jsonb_build_object('id',h.id,'accountId',h.account_id,'symbol',h.symbol,'market',h.market,
-        'quantity',h.quantity::text,'averageCost',h.average_cost::text,'costCurrency',h.cost_currency,'source',h.source,'updatedAt',h.updated_at) order by h.symbol)
-      from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=a.id
-    ),'[]'::jsonb)) order by a.updated_at,a.id),'[]'::jsonb)) into document_value
-    from public.atlas_holding_accounts a where a.line_user_id=owner_id;
-  return jsonb_build_object('status','ok','document',document_value);
-end;
-$$;
-revoke all on function public.atlas_holdings_action(text,text,jsonb,bigint) from public,anon,authenticated;
-grant execute on function public.atlas_holdings_action(text,text,jsonb,bigint) to service_role;
-notify pgrst, 'reload schema';
-commit;
-
+          or cash_item->>'amount' !~ '^-?(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
           or cash_item->>'amount' !~ '[1-9]'
           or jsonb_typeof(cash_item->'note') is distinct from 'string'
           or length(btrim(cash_item->>'note')) not between 1 and 80
