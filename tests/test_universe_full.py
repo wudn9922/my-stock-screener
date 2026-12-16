@@ -6,7 +6,10 @@ import json
 import os
 import tempfile
 import unittest
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -577,7 +580,74 @@ def next_bar(data, day, close=None, reference=None):
             "volume": 2e6, "reference": reference if reference is not None else last}
 
 
+class RecentCoverageQueueTest(unittest.TestCase):
+    def test_noon_budget_prefix_keeps_adjustments_and_makes_room_for_recent(self):
+        tasks = {"adjusted": [f"adjust{i}" for i in range(285)], "quality": [],
+                 "recent": [f"recent{i}" for i in range(177)], "full": ["new0", "new1"],
+                 "verify": [f"verify{i}" for i in range(400)]}
+        old, old_reserved = bu.chart_queue(tasks, set())
+        new, reserved = bu.chart_queue(tasks, set(tasks["recent"]))
+        self.assertEqual(old_reserved, 0)
+        self.assertEqual(Counter(reason for _, _, reason in old[:200]), {"adjusted": 200})
+        self.assertEqual(Counter(reason for _, _, reason in new[:200]), {"adjusted": 150, "recent": 50})
+        self.assertEqual(reserved, 64)
+        self.assertCountEqual(old, new)
+        for reason in ("adjusted", "recent", "new", "verify"):
+            self.assertEqual([r for r in new if r[2] == reason], [r for r in old if r[2] == reason])
+
+    def test_only_due_missing_completed_us_sessions_can_be_reserved(self):
+        def make(now, day="2026-10-13", quote_gap=False):
+            run = bu.Run.__new__(bu.Run)
+            run.now, run.today = now, "2026-10-14"
+            run.cache_dir = ".fixture-not-on-disk"
+            run.args = SimpleNamespace(archive_dir=".fixture-archive", report_dir=".fixture-report")
+            run.markets = ("TW", "US")
+            run.pending, run.stats, run.us_profiles = {}, Counter(), {}
+            run.save, run.log = lambda: None, lambda _: None
+            run.closed_dates = lambda _: set()
+            run.snapshots = {"TW": {"date": "2026-10-14"}, "US": {"date": day}}
+            run.calendars = {}
+            us = ["ALFA", "BETA", "CHARLIE", "DUE", "COOLDOWN", "CURRENT", "NEW"]
+            run.listing = {"US": dict.fromkeys(us), "TW": {"2330.TW": None}}
+            entries = {s: {"full": "2026-10-01", "last": "2026-10-12",
+                           "verified": run.today} for s in [*us, "2330.TW"]}
+            for symbol in ("ALFA", "BETA", "CHARLIE"):
+                entries[symbol]["archiveAdjustmentBlocked"] = True
+            entries["COOLDOWN"]["retryAfter"] = "2026-10-15"
+            entries["CURRENT"]["last"] = "2026-10-13"
+            entries["NEW"].pop("full")
+            if quote_gap:
+                entries["DUE"]["last"] = "2026-10-09"
+                run.snapshots["US"]["bars"] = {"DUE": {"date": day, "open": 100, "high": 101,
+                                                      "low": 99, "close": 100, "volume": 5_000}}
+            run.state = {"symbols": entries}
+            with (patch.object(report_metrics, "read_universe_json", return_value={}),
+                  patch.object(bu.os.path, "exists", side_effect=lambda p: "/bars/" in str(p))):
+                return run.plan(), entries
+
+        done, after = make(NOW)
+        self.assertEqual(done, [
+            ("ALFA", "full", "adjusted"), ("BETA", "full", "adjusted"), ("CHARLIE", "full", "adjusted"),
+            ("DUE", "recent", "recent"), ("2330.TW", "recent", "recent"), ("NEW", "full", "new"),
+        ])
+        self.assertEqual(after["COOLDOWN"]["retryAfter"], "2026-10-15")
+        with_quote_gap, _ = make(NOW, quote_gap=True)
+        self.assertEqual(with_quote_gap, done)
+        before_close, _ = make(datetime(2026, 10, 13, 18, 0, tzinfo=timezone.utc))
+        self.assertEqual(before_close, [*done[:3], done[4], done[3], done[5]])
+        holiday, _ = make(NOW, "2026-10-11")  # Sunday is never a completed exchange session.
+        self.assertEqual(holiday, [*done[:3], done[4], done[5]])
+
+    def test_no_reservable_data_leaves_every_lane_in_legacy_order(self):
+        tasks = {"adjusted": ["A", "B", "C", "D"], "quality": ["Q"],
+                 "recent": ["2330.TW", "SUSPECT"], "full": ["NEW"], "verify": ["V"]}
+        queue, reserved = bu.chart_queue(tasks, {"NOT_QUEUED"})
+        self.assertEqual(reserved, 0)
+        self.assertEqual([symbol for symbol, _, _ in queue], ["A", "B", "C", "D", "Q", "2330.TW", "SUSPECT", "NEW", "V"])
+
+
 class EndToEndTest(unittest.TestCase):
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cache = os.path.join(self.tmp.name, "cache")

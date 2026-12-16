@@ -77,6 +77,8 @@ REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
 QUOTE_DELAY = 0.5
 VERIFY_PER_RUN = 400
+RECENT_US_AFTER_ADJUSTMENTS = 3
+RECENT_US_RESERVATION_LIMIT = 64
 FULL_RANGE = "2y"
 RECENT_RANGE = "3mo"
 RATE_LIMIT_WAITS = (30, 60, 120)
@@ -395,6 +397,28 @@ class AdjustmentTelemetry:
                 "notReachedTimeBudget": len(self.time_deferred) + (len(waiting) if self.stop == "time-budget" else 0),
                 "notReachedRateLimit": len(waiting) if self.stop == "rate-limit" else 0,
                 "notReachedOther": len(waiting) if self.stop not in ("time-budget", "rate-limit") else 0}
+
+
+def chart_queue(tasks, recent_us_missing):
+    """Give already-due US session gaps some slots without raising request limits.
+
+    Retain the order within adjustments, reserved gaps and remaining work.
+    Only explicit current-session gaps move. No candidate is added or attempted twice.
+    """
+    recent = iter([symbol for symbol in tasks["recent"] if symbol in recent_us_missing][:RECENT_US_RESERVATION_LIMIT])
+    queue, reserved = [], set()
+    for index, symbol in enumerate(tasks["adjusted"], 1):
+        queue.append((symbol, "full", "adjusted"))
+        if index % RECENT_US_AFTER_ADJUSTMENTS == 0:
+            gap = next(recent, None)
+            if gap is not None:
+                queue.append((gap, "recent", "recent"))
+                reserved.add(gap)
+    queue.extend((symbol, "full", "quality") for symbol in tasks["quality"])
+    queue.extend((symbol, "recent", "recent") for symbol in tasks["recent"] if symbol not in reserved)
+    queue.extend((symbol, "full", "new") for symbol in tasks["full"])
+    queue.extend((symbol, "recent", "verify") for symbol in tasks["verify"])
+    return queue, len(reserved)
 
 
 class Run:
@@ -763,6 +787,7 @@ class Run:
     # ---- 4. 套用當日行情、排出逐檔請求
     def plan(self):
         tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
+        recent_us_missing = set()
         if "US" in self.markets and getattr(self.args, "archive_dir", None):
             self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
@@ -788,6 +813,8 @@ class Run:
                 calendar.add(snapshot["date"])
 
             latest = snapshot.get("date")
+            completed_us = (market == "US" and latest and uc.session_done(latest, "US", self.now)
+                            and latest in sessions.exchange_sessions("us", latest, latest))
             listing = self.listing.get(market) or {}
             order = sorted(listing)
 
@@ -891,10 +918,14 @@ class Run:
                         self.pending[symbol] = bar
                         if uc.can_retry(entry, self.today):
                             tasks["recent"].append(symbol)
+                            if completed_us and bar["date"] == latest and entry.get("last", "") < latest:
+                                recent_us_missing.add(symbol)
                         self.stats[f"{market}.gap"] += 1
                         continue
                 elif latest and entry.get("last", "") < latest and uc.can_retry(entry, self.today):
                     tasks["recent"].append(symbol)
+                    if completed_us:
+                        recent_us_missing.add(symbol)
                     self.stats[f"{market}.noSnapshot"] += 1
                     continue
 
@@ -914,16 +945,11 @@ class Run:
         tasks["verify"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["quality"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["verify"] = tasks["verify"][:max(0, VERIFY_PER_RUN - len(tasks["quality"]))]
-        queue = (
-            [(symbol, "full", "adjusted") for symbol in tasks["adjusted"]]
-            + [(symbol, "full", "quality") for symbol in tasks["quality"]]
-            + [(symbol, "recent", "recent") for symbol in tasks["recent"]]
-            + [(symbol, "full", "new") for symbol in tasks["full"]]
-            + [(symbol, "recent", "verify") for symbol in tasks["verify"]]
-        )
+        queue, reserved_recent = chart_queue(tasks, recent_us_missing)
         self.log(
             f"🧮 逐檔請求：調整 {len(tasks['adjusted'])}、指標異常查證 {len(tasks['quality'])}、補近期 {len(tasks['recent'])}、"
-            f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}"
+            f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}；"
+            f"其中美股已收盤缺口取得 {reserved_recent} 個優先位置（總時限與冷卻不變）"
         )
         metrics = self.adjustment_telemetry
         metrics.queued = metrics.due.intersection(s for s, _, _ in queue)
