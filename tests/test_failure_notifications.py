@@ -193,6 +193,27 @@ class WorkflowCoverageTest(unittest.TestCase):
         self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS"})
         publisher = next(s for s in steps if "publish conservativePeAi" in s.get("run", ""))
         self.assertIn("steps.fill.outputs.publish_reports == 'true'", publisher["if"])
+        self.assertEqual(publisher["id"], "publish_reports")
+        self.assertEqual(publisher["run"], "python scripts/generated_branch.py publish conservativePeAi")
+        self.assertEqual(job["outputs"]["reports_published"], "${{ steps.publish_reports.outcome == 'success' }}")
+
+    def test_modelscope_pages_follows_successful_report_publish_not_just_workflow_completion(self):
+        path = ROOT / ".github/workflows/conservative-pe-modelscope-fill.yml"
+        jobs = yaml.load(path.read_text(), Loader=yaml.BaseLoader)["jobs"]
+        deploy = jobs["deploy-reports"]
+        self.assertEqual(deploy["needs"], ["fill"])
+        self.assertIn("!cancelled()", deploy["if"])
+        self.assertIn("needs.fill.outputs.reports_published == 'true'", deploy["if"])
+        self.assertIn("github.event_name == 'workflow_dispatch'", deploy["if"])
+        self.assertIn("github.ref == 'refs/heads/main'", deploy["if"])
+        self.assertIn("inputs.confirm", deploy["if"])
+        self.assertNotIn("needs.fill.result", deploy["if"])  # Valid partial outputs can still publish.
+        self.assertEqual(deploy["uses"], "./.github/workflows/generated-pages.yml")
+        self.assertEqual(deploy["permissions"], {"contents": "read", "pages": "write", "id-token": "write"})
+        self.assertEqual(deploy["with"], {"suppress_failure_notice": "true"})
+        pages = yaml.load((ROOT / ".github/workflows/generated-pages.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertIn("workflow_call", pages["on"])
+        self.assertNotIn("Conservative PE ModelScope fill", pages["on"]["workflow_run"]["workflows"])
 
     def test_all_producers_notify_without_altering_review_workflows(self):
         count = 0
