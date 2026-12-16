@@ -190,7 +190,9 @@ class WorkflowCoverageTest(unittest.TestCase):
         steps = job["steps"]
         self.assertTrue(any(s.get("run") == "python scripts/generated_branch.py restore" for s in steps))
         request = next(s for s in steps if s.get("id") == "fill")
-        self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS"})
+        self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS", "REPLACE_QWEN"})
+        self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["replace_qwen"]["default"], "true")
+        self.assertIn('if [ "$REPLACE_QWEN" = true ]; then flags+=(--replace-qwen); fi', request["run"])
         publisher = next(s for s in steps if "publish conservativePeAi" in s.get("run", ""))
         self.assertIn("steps.fill.outputs.publish_reports == 'true'", publisher["if"])
         self.assertEqual(publisher["id"], "publish_reports")
