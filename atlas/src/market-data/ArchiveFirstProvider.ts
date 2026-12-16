@@ -180,6 +180,7 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
   if (!daily) return current;
   for (const day of daily.closedSessions ?? []) closed.add(day);
   let merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
+  let recoveredFromArchive = false;
   const gap = usStockCandleGap(value.symbol, timeframe, merged.bars.at(-1)?.time, value.quote);
   if (gap && !merged.withheldRecent && !merged.splitMismatch && !closed.has(gap.quoteDay)) {
     const venue = getMarketProfile(value.symbol);
@@ -192,6 +193,7 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
       // candle even when the browser cached the older public index on entry.
       const refreshed = await archive.getDailyThrough?.(value.symbol, gap.quoteDay).catch(() => null);
       if (refreshed?.archive && refreshed.archive.lastDate >= gap.quoteDay) {
+        recoveredFromArchive = true;
         daily = refreshed;
         for (const day of daily.closedSessions ?? []) closed.add(day);
         merged = mergeArchiveDaily(daily.bars, value.bars, value.symbol, undefined, closed);
@@ -222,6 +224,7 @@ export async function mergeArchivedLive(current: BarResult, value: LiveDaily, ti
   const base: BarResult = { ...daily, bars, missingVolumeAt, asOf: value.retrievedAt, quote,
     source: merged.splitMismatch ? 'Yahoo 延遲行情 · 重疊日收盤價呈一致倍率差異，暫用 Yahoo 以免混用分割前後價格'
       : merged.withheldRecent ? `${archiveSource(dailyArchive.incomplete)} · 部分即時日 K 的價格基準待確認`
+      : recoveredFromArchive ? `${archiveSource(dailyArchive.incomplete)} · 公開封存已補上報價日的日 K`
       : retainPrevious ? `${archiveSource(dailyArchive.incomplete)} · 報價已更新，日 K 沿用上次收到的同日資料`
       : (pendingIndexCandleDay(value.symbol, timeframe, bars.at(-1)?.time, quote) ||
           usStockCandleGap(value.symbol, timeframe, bars.at(-1)?.time, quote)) ? `${archiveSource(dailyArchive.incomplete)} · 尚未收到報價日的有效日 K`
