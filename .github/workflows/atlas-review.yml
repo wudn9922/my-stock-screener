@@ -44,6 +44,9 @@ on:
       - 'tests/test_market_closures.py'
       - 'scripts/restore_closed_market_snapshot.py'
       - 'scripts/build_breadth.py'
+      - 'scripts/market_retention.py'
+      - 'scripts/nightly_market_slices.py'
+      - 'tests/test_nightly_market_slices.py'
       - 'scripts/build_full_market_breadth.py'
       - 'tests/test_market_sessions.py'
       - 'tests/test_breadth.py'
@@ -309,6 +312,8 @@ jobs:
           python -m unittest discover -s tests -p test_bond_research.py -v
           python -m unittest discover -s tests -p test_rates.py -v
           python -m unittest discover -s tests -p test_data_status.py -v
+          python -m unittest discover -s tests -p 'test*insider*.py' -v
+          python -m unittest discover -s tests -p test_nightly_market_slices.py -v
           python -m unittest discover -s tests -p test_stock_digest.py -v
           python -m unittest discover -s tests -p test_upcoming_events.py -v
           python -m unittest discover -s tests -p test_screener_history.py -v
@@ -524,10 +529,12 @@ jobs:
           path: .cache/universe-full
           key: full-market-breakout-review-${{ github.run_id }}
           restore-keys: universe-full-v1-
+      # Exercise production's per-market carry with the pinned, read-only
+      # generated inputs, never a partial response or a moving checkout.
       - name: Build real full-market entry success rates offline
-        run: python scripts/build_full_market_breakouts.py --cache-dir .cache/universe-full --out /tmp/full-market-breakouts/breakouts.json
+        run: python scripts/build_full_market_breakouts.py --cache-dir .cache/universe-full --out /tmp/full-market-breakouts/breakouts.json --previous docs/report/breakouts.json
       - name: Build real full-market breadth offline
-        run: python scripts/build_full_market_breadth.py --cache-dir .cache/universe-full --out /tmp/full-market-breadth/breadth.json
+        run: python scripts/build_full_market_breadth.py --cache-dir .cache/universe-full --out /tmp/full-market-breadth/breadth.json --previous docs/report/breadth.json
       - name: Reuse the existing full-market cache for research history
         run: |
           mkdir -p /tmp/full-market-research

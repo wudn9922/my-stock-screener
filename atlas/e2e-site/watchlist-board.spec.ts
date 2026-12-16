@@ -252,6 +252,10 @@ test('upcoming events retain the last successful report on 503 after reopening a
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   const oldTime = new Date(now - 86400000).toISOString(), newTime = new Date(now).toISOString();
   const events = (detail: string) => [{ symbol: null, market: 'US', kind: 'fomc', date: today, detail, source: 'fixture' }];
+  // Even a cached failure receipt cannot mark the next independently generated file as old.
+  await page.route('**/report/upcoming-events-status.json', route => route.fulfill({ json: {
+    version: 1, status: 'kept', checkedAt: newTime, artifactGeneratedAt: oldTime, reason: 'official-alert',
+  } }));
   let response: 'old' | 'fail' | 'new' = 'old', requests = 0;
   await page.route('**/report/upcoming-events.json', route => {
     requests++;
@@ -275,6 +279,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await expect(card).toHaveJSProperty('open', true);
   await expect(card).toContainText('上次有效測試事件');
   await expect(timestamp(oldTime)).toBeVisible();
+  await expect(card).toContainText('事件來源未通過檢查，沿用上次成功的事件檔');
   await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toContainText('已沿用截至 2026/12/07 的已驗證資料');
   expect(requests).toBe(1);
 
@@ -303,6 +308,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await expect(card).toContainText('重新取得測試事件');
   await expect(timestamp(newTime)).toBeVisible();
   await expect(timestamp(oldTime)).toHaveCount(0);
+  await expect(card).not.toContainText('事件來源未通過檢查，沿用上次成功的事件檔');
   await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toHaveCount(0);
   await expect(failure).toHaveCount(0);
   await expect(card.getByRole('button', { name: '重試更新事件' })).toHaveCount(0);

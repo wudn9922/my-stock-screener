@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { eventDayLabel, fetchUpcomingEvents, fomcSource, fomcTime, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
+import { eventDayLabel, fetchUpcomingEvents, retainedEventsStamp, fomcSource, fomcTime, generatedDateTaipei, groupUpcomingEvents, upcomingEventsSchema, type UpcomingEvent, type UpcomingEvents } from '../src/events/UpcomingEvents';
 import { initialUpcomingEventsRefresh, refreshUpcomingEvents, type UpcomingEventsRefreshState } from '../src/events/UpcomingEventsRefresh';
 
 const row = (symbol: string | null, date: string, kind: UpcomingEvent['kind'] = 'earnings'): UpcomingEvent =>
@@ -83,6 +83,24 @@ const report = (events: UpcomingEvent[], age = 0): UpcomingEvents => ({
 });
 
 describe('upcoming events refresh', () => {
+  it('only surfaces retained reports with a valid timestamped receipt', async () => {
+    const http = vi.fn();
+    const signal = new AbortController().signal;
+    const kept = { version: 1, status: 'kept', checkedAt: new Date().toISOString(), artifactGeneratedAt: new Date(Date.now() - 3600000).toISOString() };
+    vi.stubGlobal('fetch', http);
+    try {
+      http.mockResolvedValueOnce(Response.json(kept));
+      expect(await retainedEventsStamp(signal)).toBe(kept.artifactGeneratedAt);
+      for (const patch of [{ status: 'updated' }, { checkedAt: 'bad' }, { artifactGeneratedAt: null }, { checkedAt: new Date(0).toISOString() }]) {
+        http.mockResolvedValueOnce(Response.json({ ...kept, ...patch }));
+        expect(await retainedEventsStamp(signal)).toBeNull();
+      }
+      http.mockResolvedValueOnce(new Response('unavailable', { status: 503 }));
+      expect(await retainedEventsStamp(signal)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
   it('distinguishes first 503, stale nonempty, stale empty, valid empty and recovery using the real report loader', async () => {
     const old = report([row('NVDA', '2026-12-04')], 3600000);
     const empty = report([]);

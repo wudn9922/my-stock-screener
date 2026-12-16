@@ -23,6 +23,16 @@ function signals(state = 'active' as (typeof SIGNAL_STATES)[number]) {
   return parsed.data.markets.us!;
 }
 describe('calibrated breadth presentation', () => {
+  it('identifies only the retained market using its own original data day', () => {
+    const fixture = breadthFixture();
+    const reason = '美股覆蓋不足，沿用 2026-10-30（US 全市場有效日線 4643/5311，未達 90%）';
+    Object.assign(fixture.markets.us, { update: { status: 'retained', reason } });
+    const parsed = parseBreadth(fixture);
+    if (parsed.status !== 'ok') throw new Error('Invalid breadth fixture');
+    expect(parsed.data.markets.tw?.update).toBeUndefined();
+    expect(renderToStaticMarkup(<BreadthBody data={parsed.data.markets.us!} />)).toContain(reason);
+  });
+
   it('omits the percent sign in the chart label when the latest ratio is missing', () => {
     const data = breadth();
     data.history.ma20Pct.fill(null);

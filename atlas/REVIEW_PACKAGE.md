@@ -2341,3 +2341,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - First quote overlaps calendar loading, scheduled polls still wait; cold archive writes skip whole-store reads below capacity. No independent review.
 - Listed daily foreign flows: default-off per-request owner authorization, TWSE issuer check, uncached FinMind net and independent holding series. Confirm personal-use rights before activation; no independent sign-off.
 - 台股比較欄請複核定穎 1:1 延續、中傑每股盈餘附註及 firstUsable。獨立審查待完成。
+
+第十九批：請核對分市場保留舊資料、台股同輪三切片、SEC 壞日期隔離、事件收據與上市備援來源。尚未獨立審查。

@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
-from insider_form4 import FormError, aggregate, parse_filing, parse_form_index
+from insider_form4 import DateAudit, FormError, aggregate, parse_date, parse_filing, parse_form_index
 
 FIXTURE = (Path(__file__).parent / "fixtures/sec_ownership/form4.xml").read_bytes()
 RECORD = {"accession": "0001090001-26-000001", "form": "4", "filed": "2026-11-27"}
@@ -12,6 +12,27 @@ TODAY = date(2026, 12, 1)
 
 
 class Form4Test(unittest.TestCase):
+    def test_edgar_year_first_dates_only(self):
+        for value in ("20240229", "2024-02-29"):
+            self.assertEqual(parse_date(value), date(2024, 2, 29))
+        for value in ("02/03/2024", "2023-02-29", "202402-29", "2026-11-27T16:00Z", None):
+            with self.assertRaises(FormError):
+                parse_date(value)
+        filing = parse_filing(FIXTURE.replace(b"2026-11-24", b"20261124"), RECORD)
+        self.assertEqual((filing["period"], filing["trades"][0]["date"]), ("2026-11-24", "2026-11-24"))
+
+    def test_quarantine_diagnostic_is_bounded_and_cannot_emit_commands(self):
+        log = []
+        audit = DateAudit(log.append)
+        for sample in ("2026-02-30", "1" * 100, "secret\n::error::%0AEXAMPLE OWNER", *([""] * 10)):
+            audit.read(sample, "xml.periodOfReport", "unknown secret", 1)
+        self.assertEqual((audit.skipped.total(), len(log)), (13, 8))
+        self.assertIn("raw='2026-02-30'", log[0])
+        self.assertIn("1" * 32 + "...", log[1])
+        self.assertIn("raw=''", log[3])
+        for private in ("secret", "EXAMPLE OWNER", "::", "\n", "1" * 33):
+            self.assertNotIn(private, "".join(log))
+
     def test_wrapped_form_index_before_company_cutover(self):
         # SEC daily-index/2026/QTR4/form.20261204.idx, trailing spaces removed.
         index = (

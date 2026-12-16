@@ -857,6 +857,35 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(cached.index[-1].strftime("%Y-%m-%d"), "2026-10-14", symbol)
         self.assertEqual(self.universe()["markets"]["TW"]["asOf"], "2026-10-14")
 
+        note = self.universe()["markets"]["TW"]["note"]
+        self.assertIn("上市 STOCK_DAY_ALL 資料日 2026-10-13，落後 2026-10-14", note)
+        self.assertIn("Yahoo 批次報價 0 檔、Yahoo 日 K 核驗流程 4 檔", note)
+        self.assertTrue(any("Yahoo 日 K 核驗流程 4 檔" in line for line in logs))
+
+    @patch.object(bu, "TW_BATCH_FALLBACK_MIN", 1)
+    def test_stale_twse_credit_only_fallbacks_that_reach_report_day(self):
+        data = world()
+        net = self.complete_cache(data)
+        net.today_bars = {s: next_bar(data[s], "2026-10-14" if s.endswith(".TWO") else "2026-10-13")
+                          for s in TW_SYMBOLS}
+        # One current batch quote; one old quote and two old daily histories
+        # must not be counted as successful fallback. TPEx is not TWSE either.
+        current = next_bar(data["2330.TW"], "2026-10-14")
+        quotes = {"quoteResponse": {"result": [
+            {"symbol": symbol, "regularMarketTime": int(datetime.fromisoformat(day + "T05:30:00+00:00").timestamp()),
+             "regularMarketOpen": current["open"], "regularMarketDayHigh": current["high"],
+             "regularMarketDayLow": current["low"], "regularMarketPrice": current["close"],
+             "regularMarketVolume": current["volume"]}
+            for symbol, day in [("2330.TW", "2026-10-14"), ("1101.TW", "2026-10-13")]
+        ]}}
+        with patch.object(net, "quote", return_value=quotes):
+            code, job, _ = self.run_job(net, now=datetime(2026, 10, 14, 10, tzinfo=timezone.utc), markets="TW")
+        self.assertEqual(code, 0, job.problems)
+        note = self.universe()["markets"]["TW"]["note"]
+        self.assertIn("2026-10-14 上市日線：Yahoo 批次報價 1 檔、Yahoo 日 K 核驗流程 0 檔", note)
+        self.assertEqual(job.entry("2330.TW")["last"], "2026-10-14")
+        self.assertEqual(job.entry("1101.TW")["last"], "2026-10-13")
+
     def test_equal_feed_dates_are_both_used(self):
         data = world()
         net = self.complete_cache(data)
@@ -864,6 +893,7 @@ class EndToEndTest(unittest.TestCase):
         code, job, _ = self.run_job(net, now=datetime(2026, 10, 15, 1, 0, tzinfo=timezone.utc), markets="TW")
         self.assertEqual(code, 0, job.problems)
         self.assertFalse(any("落後" in warning for warning in job.warnings))
+        self.assertNotIn("Yahoo 批次報價", self.universe()["markets"]["TW"]["note"])
         self.assertEqual(job.stats["TW.appended"], len(TW_SYMBOLS))
 
     def test_zero_volume_stock_is_excluded(self):

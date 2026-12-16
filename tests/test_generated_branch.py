@@ -91,6 +91,26 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_status_and_pages_keep_event_bytes_when_only_its_source_fails(self):
+        events = "docs/report/upcoming-events.json"
+        status = "docs/report/data-status.json"
+        receipt = "docs/report/upcoming-events-status.json"
+        self.write(events, b'{"generatedAt":"2026-12-15T10:44:00Z","events":[]}\n')
+        self.write(status, b'{"generatedAt":"2026-12-15T10:44:00Z"}')
+        self.store.publish("status")
+        self.store.restore()
+        before = self.remote("generated")
+        self.write(receipt, b'{"status":"kept","artifactGeneratedAt":"2026-12-15T10:44:00Z"}')
+        self.write(status, b'{"generatedAt":"2026-12-16T11:56:33Z"}')
+        self.store.publish("status")
+        latest = self.remote("generated")
+        self.assertEqual(self.body(latest, events), self.body(before, events))
+        self.assertNotEqual(self.body(latest, status), self.body(before, status))
+        dest = Path(self.temp.name) / "site"
+        self.store.assemble(self.base, latest, dest)
+        for path in (events, receipt, status):
+            self.assertEqual((dest / path.removeprefix("docs/")).read_bytes(), self.body(latest, path))
+
     def test_status_publication_leaves_both_excluded_digest_files_at_their_existing_blobs(self):
         status = "docs/report/data-status.json"
         digest = "docs/report/stock-digest.json"

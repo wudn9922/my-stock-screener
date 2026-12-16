@@ -80,6 +80,7 @@ docs/report/**/*.tmp
 /docs/report/signal-ledger-meta/ambush-v2.json
 /docs/report/signal-outcomes.json
 /docs/report/upcoming-events.json
+/docs/report/upcoming-events-status.json
 /docs/report/stock-digest.json
 # Generator-only digest baseline (covered by .cache/; excluded from Pages).
 /.cache/stock-digest-state.json

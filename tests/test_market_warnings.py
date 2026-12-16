@@ -459,6 +459,30 @@ class DownloadIsolationTest(unittest.TestCase):
         self.assertTrue(payload['markets']['tw']['indices']['^TWII']['series'])
         self.assertEqual(payload['markets']['us']['update']['status'],'unavailable')
 
+    def test_coverage_partial_reuses_only_the_verified_risk_block_and_never_relogs_it(self):
+        prior = self.previous()
+        now = datetime(2026, 10, 15, 9, tzinfo=timezone.utc)
+        indices = dict.fromkeys(["^TWII", "^GSPC", "^IXIC", "^SOX", "SOXX"])
+        bad = mw.InsufficientCoverage("US 4643/5311")
+        with tempfile.TemporaryDirectory() as folder:
+            out, forward = Path(folder) / "report.json", Path(folder) / "log.csv"
+            out.write_text(json.dumps(prior))
+            def run():
+                return mw.main(["--out", str(out), "--log", str(forward)],
+                               inputs_loader=lambda *_: {"tw": {}, "us": {}}, indices_loader=lambda: indices, now=now)
+            with patch.object(mw, "build_market", side_effect=[prior["markets"]["tw"], bad]):
+                self.assertEqual(run(), 0)
+            report = json.loads(out.read_text())
+            us = report["markets"]["us"]
+            update = us.pop("update")
+            self.assertIn("美股覆蓋不足，沿用 2026-10-13", update["reason"])
+            self.assertEqual(us, prior["markets"]["us"])
+            self.assertEqual([r["market"] for r in log.read_rows(forward.read_bytes())], ["tw"])
+            saved = out.read_bytes(), forward.read_bytes()
+            with patch.object(mw, "build_market", side_effect=bad):
+                self.assertEqual(run(), 1)
+            self.assertEqual((out.read_bytes(), forward.read_bytes()), saved)
+
     def test_only_us_download_failure_updates_tw_retains_us_and_never_relogs_us(self):
         previous = self.previous()
         indices = IndexDailyBars()
