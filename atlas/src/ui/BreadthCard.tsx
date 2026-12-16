@@ -369,7 +369,7 @@ export function BreadthBody({
         </div>
       ) : null}
       <HelpDisclosure label="樣本與歷史說明">
-        {data.universe}，當日有成交 {all.count.toLocaleString('zh-TW')}{' '}
+        {data.universe}，{data.liquidity ? '達量門檻且當日有成交' : '當日有成交'} {all.count.toLocaleString('zh-TW')}{' '}
         檔。此處只計這個資料日有收盤價且成交量大於零的股票，不與不同資料日的突破覆蓋檔數直接比較。
         {market === 'tw' || (market == null && twse && tpex) ? '台股寬度若需回算，採現行名單，可能有存活者偏差。' : '歷史走勢以目前名單回推，含存活者偏差。'}
         {data.scope === 'full' && data.coverage ? (
@@ -466,7 +466,7 @@ export function BreadthCard({ market }: { market: BreadthMarketKey }) {
         ) : data ? (
           <>
             <BreadthBody data={data} signals={signals} twSignals={twSignals} market={market} />
-            {market === 'us' && data.liquidity && !signals && (
+            {market === 'us' && data.liquidity && signalResult !== null && !signals && (
               <p className="muted-text">訊號需同口徑的歷史校準；最新校準尚未與此資料日對齊。</p>
             )}
           </>

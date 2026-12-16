@@ -60,7 +60,7 @@ class FullMarketBreadthTest(unittest.TestCase):
     def test_smallest_names_are_excluded_without_forgetting_missing_history(self):
         low_path = breadth.full.uc.bars_path(self.cache, "MICRO")
         low = breadth.full.uc.read_bars(low_path)
-        low["Volume"] = 9_999
+        low["Volume"] = 4_999
         low.loc[AS_OF, "Volume"] = 900_000   # Today's surge cannot set today's membership.
         breadth.full.uc.write_bars(low_path, low)
         self.listing["US"]["MISSING"] = {}
