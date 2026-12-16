@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 from collections import Counter, defaultdict
 import datetime as dt
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 import email.utils
 import json
@@ -958,6 +958,8 @@ ORCA_ROUTE = "orcarouter-aa"
 ORCA_BASE = "https://api.orcarouter.ai/v1"
 ORCA_SECRET = "ORCAROUTER_API_KEY"
 ORCA_1214_FREE_MODEL = "deepseek/deepseek-v4.1-flash-1214-free"
+ORCA_1214_UPSTREAM_MODEL = "deepseek-v4-1-flash-261214"
+ORCA_INCLUDE_COST_HEADER = "X-OrcaRouter-Include-Cost"
 ORCA_DAILY = 50  # OrcaRouter free tier before any top-up: 10 RPM, 50 RPD (UTC day)
 ORCA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_tokens", "timeout_seconds",
                      "daily_limit", "min_interval_seconds", "counts_failed_requests"}
@@ -998,8 +1000,8 @@ SNAPSHOT = r"(?:-(?:[0-9]{8}|[0-9]{4}))?"
 
 def orcarouter_model_matches(actual, requested):
     if requested == ORCA_1214_FREE_MODEL:
-        # This route's documented response echoes the free alias. A metered
-        # base id or any other snapshot is not a receipt for that route.
+        # The one observed upstream alias requires the full cost receipt below.
+        # A bare name by itself is never proof of free use.
         return actual == requested
     # The answer may name the '-free' alias, the model it shadows, or a dated snapshot of either:
     # YYYYMMDD ('-20261201') or MMDD (DeepSeek V4.1 Flash answers as 'deepseek-v4.1-flash-1214').
@@ -1013,6 +1015,52 @@ def orcarouter_model_matches(actual, requested):
     short = base.rsplit("/", 1)[-1]
     names = {short, short.removesuffix("-preview")}
     return any(re.fullmatch(re.escape(name) + SNAPSHOT, actual) for name in names)
+
+
+def orca_1214_json_object(pairs):
+    # A malformed object must not be able to overwrite a conflicting charge.
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field in OrcaRouter response")
+        result[key] = value
+    return result
+
+
+def orca_1214_receipt(payload, headers):
+    # The exact free request and preflight are separate from this receipt.
+    # OrcaRouter calculates usage.cost_usd inline for the opt-in header.
+    # https://docs.orcarouter.ai/operations/per-request-cost
+    actual = payload.get("model") if isinstance(payload, dict) else None
+    if actual == ORCA_1214_FREE_MODEL:
+        identity = "exact-free-alias"
+    elif actual == ORCA_1214_UPSTREAM_MODEL:
+        identity = "observed-1214-snapshot"
+    else:
+        return "unrecognized-model", False
+    # A direct, pinned request must not have named-router, fallback or
+    # escalation metadata. Never print any of these header values.
+    if any(header in headers for header in ("X-Orca-Router", "X-Orca-Resolved-Model", "X-Orca-Session-Tier",
+                                            "X-Orca-Fallback-Level", "X-Orca-Fallback-Model")):
+        return "unexpected-routing", False
+    request_id = headers.get("X-Orca-Request-Id")
+    if not isinstance(request_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{1,128}", request_id):
+        return "missing-or-invalid-request-id", False
+    usage = payload.get("usage")
+    if not isinstance(usage, dict) or "cost_usd" not in usage:
+        return "missing-inline-cost", False
+    cost = usage["cost_usd"]
+    if type(cost) not in (int, Decimal) or (type(cost) is Decimal and not cost.is_finite()):
+        return "invalid-inline-cost", False
+    if cost != 0:
+        return "nonzero-inline-cost", False
+    legacy = usage.get("cost")
+    if legacy is not None and not (
+        (type(legacy) in (int, Decimal) and legacy == 0)
+        or (isinstance(legacy, str) and re.fullmatch(r"0+(?:\.0+)?", legacy) is not None)
+    ):
+        return "conflicting-legacy-cost", False
+    return identity, True
 
 
 ZRO_ROUTE = "zro-aa"
@@ -1431,6 +1479,7 @@ class Providers:
         project = provider == self.project_id
         minimum_budget = (configured_timeout if project else MIN_REQUEST_SECONDS) + REQUEST_CLEANUP_SECONDS
         model = row["model"]
+        pinned_1214 = row["secret"] == ORCA_SECRET and model == ORCA_1214_FREE_MODEL
         url = row["base_url"]
         if row["type"] == "gemini":
             url += f"/models/{model}:generateContent"
@@ -1444,6 +1493,8 @@ class Providers:
                 url = url.format(account_id=self.env["CLOUDFLARE_ACCOUNT_ID"])
             url += "/chat/completions"
             headers = {"Authorization": "Bearer " + self.env[row["secret"]]}
+            if pinned_1214:
+                headers[ORCA_INCLUDE_COST_HEADER] = "true"
             body = {"model": model, "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"}}
             if row["secret"] == "OPENROUTER_API_KEY":
@@ -1628,6 +1679,9 @@ class Providers:
                 if payload is None:
                     self.halt_pool(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
+            elif pinned_1214:
+                # Decode decimal numbers without float rounding/underflow.
+                payload = response.json(parse_float=Decimal, object_pairs_hook=orca_1214_json_object)
             else:
                 payload = response.json()
             if not dynamic and row["secret"] == "OPENROUTER_API_KEY":
@@ -1636,7 +1690,14 @@ class Providers:
                 if type(cost) not in (int, float) or cost != 0 or not openrouter_model_matches(payload.get("model"), model):
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
-            if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
+            if pinned_1214:
+                tag, accepted = orca_1214_receipt(payload, response.headers)
+                outcome = "verified-zero-inline" if accepted else "rejected"
+                print(f"provider_receipt provider={provider} outcome={outcome} tag={tag}", flush=True)
+                if not accepted:
+                    self.disabled.add(provider)
+                    raise self.failure(provider, "unverified-free-response", ProviderInvalid)
+            elif row["secret"] in (ORCA_SECRET, ZRO_SECRET):
                 usage = payload.get("usage") if isinstance(payload, dict) else None
                 cost = usage.get("cost") if isinstance(usage, dict) else None
                 # No documented cost field; any reported charge must be zero.
@@ -1666,7 +1727,9 @@ class Providers:
                     raw = re.sub(r"\A\s*<think>[\s\S]*?</think>\s*", "", raw, count=1)
             if not isinstance(raw, str):
                 raise self.failure(provider, "invalid-json", ProviderInvalid)
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, InvalidOperation):
+            if pinned_1214:
+                self.disabled.add(provider)
             raise self.failure(provider, "invalid-json", ProviderInvalid) from None
         actual = payload.get("modelVersion" if row["type"] == "gemini" else "model")
         if project and actual != model:

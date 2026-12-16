@@ -8,6 +8,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
+import requests
+
 from scripts import conservative_pe_free_fill as fill
 from scripts import conservative_pe_ember_fill as ember
 from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, response
@@ -24,6 +26,21 @@ def company(symbol, market="US"):
 def completion(model, **changes):
     payload = dict(model=model, choices=[{"finish_reason": "stop", "message": {"content": json.dumps(ANSWER)}}])
     return response(payload={**payload, **changes})
+
+
+RECEIPT_ID = "20261216223524-test-only"
+UPSTREAM_1214 = "deepseek-v4-1-flash-261214"
+
+
+def orca_1214_response(model, usage, headers=None):
+    # A real Response exercises JSON's decimal decoder and case-insensitive headers.
+    raw = completion(model).json()
+    output = requests.Response()
+    output.status_code = 200
+    output.headers.update(headers if headers is not None else {"x-orca-request-id": RECEIPT_ID})
+    encoded = json.dumps(raw)
+    output._content = (encoded[:-1] + ', "usage": ' + usage + "}").encode("utf-8")
+    return output
 
 
 def free_catalog_row(**changes):
@@ -80,34 +97,98 @@ class RouteTests(unittest.TestCase):
             fill.require_pinned_1214_free(session)
         session.post.assert_not_called()
 
-    def test_only_exact_1214_free_receipt_is_accepted_and_reported_charges_still_stop(self):
+    def test_1214_receipt_requires_gateway_inline_zero_and_the_pinned_model_identity(self):
         pinned = pe.ORCA_1214_FREE_MODEL
-        for actual, cost, ok in ((pinned, None, True), (pinned, "0.000000", True), (pinned, .001, False),
-                                 (pinned.removesuffix("-free"), 0, False),
-                                 (pinned.replace("1214", "0910"), 0, False),
-                                 (pinned.replace("deepseek/", "other/"), 0, False),
-                                 (pinned.replace("1214", "1215"), 0, False),
-                                 (pinned.replace("-1214", ""), 0, False)):
-            with self.subTest(actual=actual, cost=cost):
+        zero = '{"cost_usd":0}'
+        cases = [
+            (pinned, zero, None, "exact-free-alias"),
+            (UPSTREAM_1214, '{"cost_usd":0.000000,"cost":0}', None, "observed-1214-snapshot"),
+            (pinned, '{"cost_usd":0e-400}', None, "exact-free-alias"),
+            (pinned.removesuffix("-free"), zero, None, "unrecognized-model"),
+            (pinned.replace("1214", "0910"), zero, None, "unrecognized-model"),
+            (pinned.replace("1214", "1215"), zero, None, "unrecognized-model"),
+            (pinned.replace("deepseek/", "unknown/"), zero, None, "unrecognized-model"),
+            (pinned.replace("-1214", ""), zero, None, "unrecognized-model"),
+            (UPSTREAM_1214.replace("261214", "261215"), zero, None, "unrecognized-model"),
+            (KEY, zero, None, "unrecognized-model"),
+            (UPSTREAM_1214, '{"cost":0}', None, "missing-inline-cost"),
+            (pinned, '{}', None, "missing-inline-cost"),
+            (pinned, 'null', None, "missing-inline-cost"),
+            (pinned, '{"cost_usd":"0.00"}', None, "invalid-inline-cost"),
+            (pinned, '{"cost_usd":null}', None, "invalid-inline-cost"),
+            (pinned, '{"cost_usd":false}', None, "invalid-inline-cost"),
+            (pinned, '{"cost_usd":NaN}', None, "invalid-inline-cost"),
+            (pinned, '{"cost_usd":Infinity}', None, "invalid-inline-cost"),
+            (pinned, '{"cost_usd":[]}', None, "invalid-inline-cost"),
+            (pinned, '{"cost_usd":0.001}', None, "nonzero-inline-cost"),
+            (UPSTREAM_1214, '{"cost_usd":1e-400}', None, "nonzero-inline-cost"),
+            (UPSTREAM_1214, '{"cost_usd":-0.1}', None, "nonzero-inline-cost"),
+            (pinned, '{"cost_usd":0,"cost":0.001}', None, "conflicting-legacy-cost"),
+            (pinned, '{"cost_usd":0.001,"cost_usd":0}', None, "invalid-json"),
+            (pinned, zero, {}, "missing-or-invalid-request-id"),
+            (pinned, zero, {"X-Orca-Request-Id": "invalid,duplicate"}, "missing-or-invalid-request-id"),
+            (pinned, zero, {"X-Orca-Request-Id": "a" * 129}, "missing-or-invalid-request-id"),
+        ]
+        for routed_header in ("X-Orca-Router", "X-Orca-Resolved-Model", "X-Orca-Session-Tier",
+                              "X-Orca-Fallback-Level", "X-Orca-Fallback-Model"):
+            cases.append((UPSTREAM_1214, zero, {"x-orca-request-id": RECEIPT_ID, routed_header: KEY},
+                          "unexpected-routing"))
+        for actual, usage, headers, tag in cases:
+            with self.subTest(tag=tag, usage=usage, headers=headers):
                 session = Mock()
-                session.post.return_value = completion(actual, usage={"cost": cost})
+                session.post.return_value = orca_1214_response(actual, usage, headers)
                 p = fill.make_providers(session, ENV, fill.ORCA_1214_ROUTE, 10, 10_000, current=lambda: NOW,
                                         clock=lambda: 0, sleep=Mock())
-                with redirect_stdout(StringIO()):
-                    if ok:
-                        p.analyze(*evidence(company("A")))
+                with redirect_stdout(StringIO()) as log:
+                    if tag in ("exact-free-alias", "observed-1214-snapshot"):
+                        value = p.analyze(*evidence(company("A")))
+                        self.assertEqual(value["model"], actual)
+                        self.assertIn(f"outcome=verified-zero-inline tag={tag}", log.getvalue())
                     else:
-                        with self.assertRaises(pe.Invalid):
+                        why = "invalid-json" if tag == "invalid-json" else "unverified-free-response"
+                        with self.assertRaisesRegex(pe.ProviderInvalid, why):
                             p.analyze(*evidence(company("A")))
+                        if tag != "invalid-json":
+                            self.assertIn(f"outcome=rejected tag={tag}", log.getvalue())
                         self.assertIn(pe.ORCA_ROUTE, p.disabled)
+                self.assertNotIn(KEY, log.getvalue())
+                self.assertNotIn(RECEIPT_ID, log.getvalue())
                 call = session.post.call_args
                 self.assertEqual(call.args[0], pe.ORCA_BASE + "/chat/completions")
+                self.assertFalse(call.kwargs["allow_redirects"])
+                self.assertEqual(call.kwargs["headers"]["X-OrcaRouter-Include-Cost"], "true")
                 self.assertEqual(call.kwargs["json"]["model"], pinned)
                 self.assertEqual(call.kwargs["json"]["reasoning_effort"], "high")
                 self.assertEqual(call.kwargs["json"]["max_tokens"], 16000)
                 self.assertNotIn("models", call.kwargs["json"])
                 self.assertNotIn("provider", call.kwargs["json"])
+                session.get.assert_not_called()
                 self.assertEqual(session.post.call_count, 1)
+
+    def test_1214_hourly_writes_only_with_supported_identity_and_zero_receipt(self):
+        for usage, allowed in (('{"cost_usd":0}', True), ('{"cost":0}', False)):
+            with self.subTest(usage=usage), TemporaryDirectory() as directory:
+                output = Path(directory)
+                flag = output / "github-output.txt"
+                env = dict(ENV, FREE_FILL_CONFIRMED="1", FREE_FILL_DELIVERY="1", GITHUB_OUTPUT=str(flag))
+                with patch.dict(fill.os.environ, env, clear=True), patch.object(pe, "OUTPUT", output), \
+                        patch.object(pe, "now", return_value=NOW), \
+                        patch.object(pe, "select_public", return_value={"A": company("A")}), \
+                        patch.object(pe, "SecSegments"), patch.object(fill.requests, "Session") as factory, \
+                        patch.object(pe, "evidence_for", side_effect=evidence), redirect_stdout(StringIO()):
+                    s = factory.return_value
+                    s.get.return_value = response(payload={"data": [free_catalog_row()]})
+                    s.post.return_value = orca_1214_response(UPSTREAM_1214, usage)
+                    fill.main(["--selector", "x", "--mode", "fill", "--routes", "orca-hy4", "--max-calls", "10",
+                               "--replace-lower-score", "--replace-stale"])
+                s.get.assert_called_once_with(fill.ORCA_PRICING_URL, timeout=15, allow_redirects=False)
+                s.post.assert_called_once()
+                self.assertEqual([step[0] for step in s.method_calls], ["get", "post"])
+                self.assertEqual(flag.read_text(), f"publish_reports={str(allowed).lower()}\n")
+                report = output / "A.json"
+                self.assertEqual(report.is_file(), allowed)
+                if allowed:
+                    self.assertEqual(json.loads(report.read_text())["model"], UPSTREAM_1214)
 
     def test_validator_still_rejects_out_of_range_limits(self):
         row = fill.route_row("orca-hy4", 50)
