@@ -9,9 +9,9 @@ from report_metrics import RS_SCORE_FIELD, apply_liquid_ranks
 def test_only_prior_exchange_sessions_and_unknown_not_low():
     days = liq.sessions_for("us", "2026-11-01", "2026-12-15")
     today = days[-1]
-    thin = pd.DataFrame({"Volume": 9999.}, index=days)
+    thin = pd.DataFrame({"Volume": 4_999.}, index=days)
     thin.loc[today, "Volume"] = 1_000_000
-    exact = thin.assign(Volume=10_000)
+    exact = thin.assign(Volume=5_000)
     missing = thin.copy()
     missing.attrs[UNKNOWN_VOLUME_DATES] = tuple(d.isoformat() for d in days[-6:-1])
     halted = thin.assign(Volume=0)

@@ -6,7 +6,8 @@ from scripts.market_sessions import UNKNOWN_VOLUME_DATES, exchange_sessions, ver
 
 WINDOW = 20
 MIN_OBSERVATIONS = 16
-MIN_AVERAGE_SHARES = {"tw": 5_000, "us": 10_000}
+# 12/15 real cache: these floors exclude 30/1,988 TW and 78/5,311 US.
+MIN_AVERAGE_SHARES = {"tw": 5_000, "us": 5_000}
 RULE = "prior-completed-sessions-v1"
 LOW, UNKNOWN, QUALIFIED = -1, 0, 1
 RAW_VOLUME = "atlas_indicator_raw_share_volume"
