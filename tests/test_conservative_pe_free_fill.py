@@ -332,7 +332,7 @@ class MainTests(unittest.TestCase):
                         generatedAt=(NOW - dt.timedelta(days=days)).isoformat())))
                 seen = {}
 
-                def fake_run(chosen, *args, **kwargs):
+                def fake_run(chosen, *args, seen=seen, **kwargs):
                     seen["order"] = [(kind, c["symbol"]) for kind, c in chosen]
                     seen["effort"], seen["lower"] = kwargs["effort"], kwargs["lower"]
                     return {kind: dict(written=0, skipped=0, failed=0) for kind in policy.KINDS}, [], "list finished"
