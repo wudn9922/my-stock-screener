@@ -24,6 +24,8 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: write
+    outputs:
+      reports_published: ${{ steps.publish_reports.outcome == 'success' }}
     env:
       GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
     steps:
@@ -52,10 +54,27 @@ jobs:
           MAX_CALLS: ${{ inputs.max_calls }}
         run: python -u -m scripts.conservative_pe_modelscope_fill --selector /tmp/conservative-pe-selector.mjs --max-calls "$MAX_CALLS"
       - name: Publish completed new reports
+        id: publish_reports
         if: always() && !cancelled() && steps.fill.outputs.publish_reports == 'true'
         run: python scripts/generated_branch.py publish conservativePeAi
-  notify-system-failure:
+  deploy-reports:
     needs: ["fill"]
+    # Actions' default token cannot trigger Pages via its generated push.
+    # A partial fill can deploy, but a budget-only/failed report publish cannot.
+    if: >-
+      !cancelled() && needs.fill.outputs.reports_published == 'true' &&
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.confirm &&
+      vars.GENERATED_BRANCH_MODE == '1' && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner
+    uses: ./.github/workflows/generated-pages.yml
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    with:
+      suppress_failure_notice: true
+  notify-system-failure:
+    needs: ["fill", "deploy-reports"]
     if: ${{ always() && (failure() || cancelled()) }}
     permissions:
       contents: read
