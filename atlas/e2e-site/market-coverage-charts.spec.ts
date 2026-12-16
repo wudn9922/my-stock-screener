@@ -116,8 +116,17 @@ test('world index rows have native chart links and preserve comparison navigatio
     // Intercept only this new tab's chart document, not the original World page/data.
     await context.route(url => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225',
       route => route.fulfill({ contentType: 'text/html', body: '<title>chart destination</title>' }));
-    // Native Ctrl+click creates a sibling tab; Chromium may not expose an opener.
-    const newTab = context.waitForEvent('page');
+    // Chromium can load the sibling tab even when Playwright misses its 'page'
+    // event. Observe the actual browser target and committed document instead.
+    const browser = context.browser();
+    if (!browser) throw new Error('Chromium browser is unavailable');
+    const cdp = await browser.newBrowserCDPSession();
+    const source = await context.newCDPSession(page);
+    const { targetInfo: sourceTarget } = await source.send('Target.getTargetInfo');
+    await source.detach();
+    expect(sourceTarget.browserContextId).toBeTruthy();
+    const { targetInfos: before } = await cdp.send('Target.getTargets');
+    const existing = new Set(before.map(target => target.targetId));
     // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
     await settleLayout(page);
     // The row's stretched chart link covers the price cell. Click that link at the cell's
@@ -129,10 +138,22 @@ test('world index rows have native chart links and preserve comparison navigatio
     const cell = (await price.boundingBox())!, box = (await link.boundingBox())!;
     await link.click({ modifiers: ['Control'],
       position: { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y } });
-    const chart = await newTab;
-    expect(chart).not.toBe(page);
-    await expect(chart).toHaveURL(isNikkeiChart);
-    await chart.close();
+    let chart: { targetId: string; url: string; title: string } | undefined;
+    try {
+      await expect.poll(async () => {
+        const { targetInfos } = await cdp.send('Target.getTargets');
+        const matches = targetInfos.filter(target => target.type === 'page'
+          && target.browserContextId === sourceTarget.browserContextId
+          && !existing.has(target.targetId) && target.url && isNikkeiChart(new URL(target.url)));
+        chart = matches.length === 1 ? matches[0] : undefined;
+        return { count: matches.length, title: chart?.title };
+      }).toEqual({ count: 1, title: 'chart destination' });
+      expect(chart!.targetId).not.toBe(sourceTarget.targetId);
+      expect(isNikkeiChart(new URL(chart!.url))).toBe(true);
+    } finally {
+      if (chart) await cdp.send('Target.closeTarget', { targetId: chart.targetId });
+      await cdp.detach();
+    }
     await expect(page).toHaveURL(/page=world&view=indices$/);
     await expect(table.getByRole('columnheader', { name: '指數' })).toHaveAttribute('aria-sort', 'ascending');
   } else {
