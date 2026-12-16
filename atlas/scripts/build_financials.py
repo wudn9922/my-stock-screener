@@ -2086,12 +2086,17 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         if parse_day(checked):
             items[key]["incomeCheckedAt"] = checked
     if sec is not None and not stats["stopped"] and clock() < deadline:
-        from latest_quarter_income import supplement
+        from latest_quarter_income import missing_receipted_operating_income, supplement
         from sec_client import FetchError, SecForbidden, TooManyFailures
 
         due = [key for key in listed if key in documents and key not in observations
                and documents[key].get("symbol") == key and documents[key].get("currency") == "USD"
-               and partial_quarter_due(documents[key], today, items[key].get("incomeCheckedAt", "1970-01-01"))
+               and (partial_quarter_due(documents[key], today, items[key].get("incomeCheckedAt", "1970-01-01"))
+                    or (missing_receipted_operating_income(documents[key])
+                        and (end := parse_day(documents[key]["quarterly"]["end"][-1])) is not None
+                        and 0 <= (today - end).days <= REPORT_DUE_DAYS
+                        and (today - (parse_day(items[key].get("incomeCheckedAt")) or date(1970, 1, 1))).days
+                        >= PARTIAL_QUARTER_RECHECK_DAYS))
                and (documents[key]["quarterly"].get("fq") or [None])[-1] in (1, 2, 3)]
         due.sort(key=lambda k: items[k].get("incomeCheckedAt", ""))
         stats["secIncomeFilled"] = []

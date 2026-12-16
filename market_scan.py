@@ -1,6 +1,7 @@
 import math
 import os
 from collections import Counter
+from datetime import datetime, timedelta, timezone
 
 import pandas as pd
 
@@ -56,7 +57,36 @@ def _scan_analysis_frames(tickers):
     return frames
 
 
-def scan_candidate_dates(tickers, analysis_frames, *, latent_rules=False):
+def latest_completed_us_session(now=None):
+    """XNYS session as of actual close, including holidays and scheduled early closes."""
+    import exchange_calendars as xcals
+
+    now = now or datetime.now(timezone.utc)
+    calendar = xcals.get_calendar("XNYS", start=now.date() - timedelta(days=14), end=now.date() + timedelta(days=1))
+    return max(s.date().isoformat() for s in calendar.sessions if calendar.session_close(s) <= now)
+
+
+def us_latent_report(tickers, frames, lookup, universe, session):
+    # Use the same day's US rank, not an old or on-demand proxy for a missing row.
+    rank_dates = {r["symbol"]: r.get("asOf") for r in (universe or {}).get("records", [])}
+    return _market_scan_report(
+        tickers, frames, screener_config.US_MIN_VOLUME, latent_rules=True, as_of=session,
+        rs_rank_of=report_rs_rank_of(lookup, rank_dates=rank_dates, as_of=session),
+    )
+
+
+def _known_final_volume(frame, day):
+    from scripts.market_sessions import UNKNOWN_VOLUME_DATES
+
+    volume = safe_float(frame["Volume"].iloc[-1], None)
+    if volume is None or not math.isfinite(volume):
+        return None
+    if any(str(date)[:10] == day for date in frame.attrs.get(UNKNOWN_VOLUME_DATES, ())):
+        return None
+    return volume
+
+
+def scan_candidate_dates(tickers, analysis_frames, *, latent_rules=False, as_of=None):
     """Count distinct candidates BEFORE filtering, by last evaluable bar's session.
 
     Frames come from _scan_analysis_frames: sorted, cleaned prices with market
@@ -64,8 +94,6 @@ def scan_candidate_dates(tickers, analysis_frames, *, latent_rules=False):
     known; a stale local CSV must never count as a freshly evaluated candidate.
     """
     from report_metrics import SLOPE_BARS
-    from scripts.market_sessions import UNKNOWN_VOLUME_DATES
-
     candidates = set(tickers)
     dates = Counter()
     min_rows = 20 + (SLOPE_BARS if latent_rules else 0)
@@ -74,8 +102,10 @@ def scan_candidate_dates(tickers, analysis_frames, *, latent_rules=False):
         if frame is None or len(frame) < min_rows:
             continue
         day = frame.index[-1].strftime("%Y-%m-%d")
-        if latent_rules and day in frame.attrs.get(UNKNOWN_VOLUME_DATES, ()):
-            continue  # Taiwan's volume filter cannot evaluate an unknown volume.
+        if as_of is not None and day != as_of:
+            continue
+        if latent_rules and _known_final_volume(frame, day) is None:
+            continue  # Unknown is not a verified below-threshold sample.
         dates[day] += 1
     return len(candidates), dates
 
@@ -412,8 +442,7 @@ def collect_market_frames(tickers):
                 )
 
     # -----------------------------------------------------------------
-    # 全部 CSV 更新後才篩選報告清單（_market_scan_report）：台股 tw_all 最新日 K 至少 100 萬股、
-    # MA20 上彎並依 RS 百分位排序；美股不限量、依成交量排序。這些條件只影響每日 LINE 報告，不影響行情收集。
+    # 台、美日報共用 MA20 上彎與 RS 百分位；日 K 量門檻按市場分開，只篩報告、不影響行情收集。
     # -----------------------------------------------------------------
     return _scan_analysis_frames(tickers)
 
@@ -423,13 +452,14 @@ def _market_scan_report(
     analysis_frames,
     report_min_volume=0,
     latent_rules=False,
-    rs_rank_of=None
+    rs_rank_of=None,
+    as_of=None,
 ):
     """
     Evaluate already collected histories; no downloads, cache writes or messages.
 
     共同條件：收盤在 MA20 的 −2%～+1%、最新日 K 成交量 ≥ report_min_volume；預設依成交量由大到小排序。
-    latent_rules=True（只給台股 tw_all「全市場潛伏」）：另需 MA20 上彎（5 根斜率 > 0，與
+    latent_rules=True（台、美「潛伏」共用）：另需 MA20 上彎（5 根斜率 > 0，與
     report_metrics 的 ma20Slope5 同定義），並依 RS 百分位由高到低排序（rs_rank_of(ticker) 取得；
     沒有百分位的排最後，同百分位依成交量由大到小）。
     """
@@ -443,9 +473,13 @@ def _market_scan_report(
             if df is None or len(df) < 20:
                 continue
 
-            latest_volume = safe_float(
-                df["Volume"].iloc[-1]
-            )
+            stamp = df.index[-1].strftime("%Y-%m-%d")
+            if as_of is not None and stamp != as_of:
+                continue
+            latest_volume = (_known_final_volume(df, stamp) if latent_rules
+                             else safe_float(df["Volume"].iloc[-1], None))
+            if latest_volume is None or not math.isfinite(latest_volume):
+                continue
 
             is_tw_stock = ticker.endswith((".TW", ".TWO"))
 
@@ -584,13 +618,13 @@ def _rs_rank_or_none(rs_rank_of, ticker):
     return value
 
 
-def report_rs_rank_of(metrics_lookup):
+def report_rs_rank_of(metrics_lookup, *, rank_dates=None, as_of=None):
     """
-    tw_all 排序用的 RS 百分位：與報告群組、選股頁相同的 metrics_lookup（build_report_universe）的 rsRank；
+    台、美潛伏排序用的 RS 百分位：與報告群組、選股頁相同的 metrics_lookup（build_report_universe）的 rsRank；
     沒有 lookup（指標產生失敗）時一律 None（清單改依成交量排序）。不另外下載任何資料。
     """
     def rank(ticker):
-        if metrics_lookup is None:
+        if metrics_lookup is None or (rank_dates is not None and rank_dates.get(ticker) != as_of):
             return None
 
         metrics = metrics_lookup(ticker) or {}

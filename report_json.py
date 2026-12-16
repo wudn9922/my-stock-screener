@@ -936,7 +936,9 @@ def build_report_groups(
                 "maList": group_ma_list,
                 "count": len(items),
                 "unmatchedCount": len(unmatched_items),
-                "items": items + unmatched_items
+                "items": items + unmatched_items,
+                **({"scanRule": metadata["scanRule"], "scanRuleAsOf": metadata["scanRuleAsOf"]}
+                   if group_key == "us_all" and metadata.get("scanRule") == "daily-scan-v2" else {}),
             }
         )
 
