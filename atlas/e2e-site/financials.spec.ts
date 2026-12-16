@@ -1216,13 +1216,14 @@ test('annual provenance identifies Yahoo fields inside official rows', async ({ 
   await expect(page.locator('.fin-table').getByText('SEC ＋ Yahoo 欄位回補', { exact: true })).toBeVisible();
 });
 
-function conservativePeFinancials() {
+function conservativePeFinancials(annualEps: number[] = Array(10).fill(10)) {
   const fixture = JSON.parse(fixtures.AAPL!);
+  const first = 2026 - annualEps.length;
   fixture.annual = {
-    end: Array.from({ length: 10 }, (_, i) => `${2016 + i}-12-31`),
-    fy: Array.from({ length: 10 }, (_, i) => 2016 + i),
-    fq: Array(10).fill(null), src: Array(10).fill('sec'),
-    values: { epsDiluted: Array(10).fill(10) },
+    end: annualEps.map((_, i) => `${first + i}-12-31`),
+    fy: annualEps.map((_, i) => first + i),
+    fq: annualEps.map(() => null), src: annualEps.map(() => 'sec'),
+    values: { epsDiluted: annualEps },
   };
   fixture.quarterly = {
     end: Array.from({ length: 7 }, (_, i) => `${2024 + Math.floor(i / 4)}-${['03-31', '06-30', '09-30', '12-31'][i % 4]}`),
@@ -1251,6 +1252,26 @@ test('conservative PE explains eligibility and both inertia calculations at 390p
   await section.scrollIntoViewIfNeeded();
   if (info.project.name.includes('webkit') && process.env.ATLAS_CONSERVATIVE_PE_SCREENSHOT === '1')
     await page.screenshot({ path: info.outputPath('conservative-pe-390.png'), scale: 'css' });
+});
+
+test('conservative PE names the five-year growth rule and lists both unmet conditions', async ({ page }) => {
+  await mockMarketLogin(page);
+  const files = { AAPL: conservativePeFinancials([6, 7, 8, 9, 10]) };
+  await mockFinancials(page, {}, files);
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const section = page.locator('[data-group="conservative-pe"]');
+  await expect(section).toContainText('符合適用條件');
+  await openFold(section);
+  await expect(section).toContainText('適用：近 5 年 EPS 均為正且逐年成長（平均 EPS 8）；未達長期穩定條件：年度 EPS 年數不足（5 年，至少 10 年）。');
+  await expect(section.getByRole('region', { name: '年度慣性本益比' })).toContainText('本益比分母 EPS');
+  files.AAPL = conservativePeFinancials([6, 7, 7, 9, 10]);
+  await page.reload();
+  await expect(section).toContainText('不適用');
+  await openFold(section);
+  const reasons = section.getByRole('listitem');
+  await expect(reasons.filter({ hasText: '長期穩定（至少 10 年）' })).toContainText('年度 EPS 年數不足（5 年，至少 10 年）');
+  await expect(reasons.filter({ hasText: '近 5 年 EPS 逐年成長' })).toContainText('2023-12-31 EPS 未高於前一年（7 → 7）');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
 test('AI conservative PE uses the financial period and suppresses a stale scenario at 390px', async ({ page }, info) => {

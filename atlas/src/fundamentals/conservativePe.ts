@@ -9,9 +9,15 @@ export interface EpsObservation {
   period: number | null;
   eps: number | null;
 }
+/**
+ * Either rule qualifies. `longTerm`: the last 10–15 years are all positive with ≥70% growth years or all within
+ * mean ±20%. `fiveYearGrowth`: the last 5 years are all positive and increase every year. When only the five-year
+ * rule passes, years/growthShare/mean describe those 5 years and stableGrowth/stableRange stay false.
+ */
 export type Eligibility =
-  | { applicable: true; years: number; growthShare: number; stableGrowth: boolean; stableRange: boolean; mean: number }
-  | { applicable: false; reason: string };
+  | { applicable: true; years: number; growthShare: number; stableGrowth: boolean; stableRange: boolean; mean: number;
+    longTerm: boolean; fiveYearGrowth: boolean; longTermReason: string | null }
+  | { applicable: false; reason: string; fiveYearReason: string };
 export interface Inertia {
   rates: [number, number, number];
   velocity: number;
@@ -95,23 +101,55 @@ export function conservativeEps(history: FinancialHistory, kind: PeriodKind): Ep
   });
 }
 
-export function assessEligibility(annual: EpsObservation[]): Eligibility {
-  const rows = annual.slice(-15);
-  if (rows.length < 10) return { applicable: false, reason: `年度 EPS 年數不足（${rows.length} 年，至少 10 年）` };
+type RuleResult = { applicable: true; values: number[] } | { applicable: false; reason: string };
+
+/** Shared validity checks: consecutive fiscal years about a year apart, each EPS usable and positive. */
+function positiveAnnualEps(rows: EpsObservation[]): RuleResult {
   if (!consecutive(rows) || rows.slice(1).some((row, i) => !samePeriod(row, rows[i]!)))
     return { applicable: false, reason: '年度財報期別不連續或不明' };
   for (const row of rows) {
     if (!valid(row)) return { applicable: false, reason: `${row.end} EPS 缺值、低信心或無法還原` };
     if (row.eps <= 0) return { applicable: false, reason: `${row.end} EPS 非正值（${row.eps}）` };
   }
-  const values = rows.map(row => row.eps!);
-  const mean = values.reduce((a, b) => a + b, 0) / values.length;
-  const growthShare = values.slice(1).filter((v, i) => v > values[i]!).length / (values.length - 1);
-  const stableGrowth = growthShare >= 0.7;
-  const stableRange = values.every(v => v >= mean * 0.8 && v <= mean * 1.2);
-  return stableGrowth || stableRange
-    ? { applicable: true, years: values.length, growthShare, stableGrowth, stableRange, mean }
-    : { applicable: false, reason: `僅 ${(growthShare * 100).toFixed(1)}% 的年份成長，且年度 EPS 超出平均值 ±20%` };
+  return { applicable: true, values: rows.map(row => row.eps!) };
+}
+
+function assessFiveYearGrowth(annual: EpsObservation[]): RuleResult {
+  const rows = annual.slice(-5);
+  if (rows.length < 5) return { applicable: false, reason: `年度 EPS 年數不足（${rows.length} 年，至少 5 年）` };
+  const checked = positiveAnnualEps(rows);
+  if (!checked.applicable) return checked;
+  const flat = rows.findIndex((row, i) => i > 0 && row.eps! <= rows[i - 1]!.eps!);
+  return flat < 0 ? checked
+    : { applicable: false, reason: `${rows[flat]!.end} EPS 未高於前一年（${rows[flat - 1]!.eps} → ${rows[flat]!.eps}）` };
+}
+
+const growthShareOf = (values: number[]) => values.slice(1).filter((v, i) => v > values[i]!).length / (values.length - 1);
+const meanOf = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
+
+export function assessEligibility(annual: EpsObservation[]): Eligibility {
+  const five = assessFiveYearGrowth(annual);
+  const rows = annual.slice(-15);
+  let longTermReason: string;
+  if (rows.length < 10) longTermReason = `年度 EPS 年數不足（${rows.length} 年，至少 10 年）`;
+  else {
+    const checked = positiveAnnualEps(rows);
+    if (!checked.applicable) longTermReason = checked.reason;
+    else {
+      const values = checked.values;
+      const mean = meanOf(values);
+      const growthShare = growthShareOf(values);
+      const stableGrowth = growthShare >= 0.7;
+      const stableRange = values.every(v => v >= mean * 0.8 && v <= mean * 1.2);
+      if (stableGrowth || stableRange)
+        return { applicable: true, years: values.length, growthShare, stableGrowth, stableRange, mean,
+          longTerm: true, fiveYearGrowth: five.applicable, longTermReason: null };
+      longTermReason = `僅 ${(growthShare * 100).toFixed(1)}% 的年份成長，且年度 EPS 超出平均值 ±20%`;
+    }
+  }
+  if (!five.applicable) return { applicable: false, reason: longTermReason, fiveYearReason: five.reason };
+  return { applicable: true, years: five.values.length, growthShare: growthShareOf(five.values), stableGrowth: false,
+    stableRange: false, mean: meanOf(five.values), longTerm: false, fiveYearGrowth: true, longTermReason };
 }
 
 /** Inputs and outputs are percentage points, not decimal fractions. */
