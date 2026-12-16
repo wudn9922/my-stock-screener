@@ -15,6 +15,7 @@ from scripts import us_revision_append as policy
 
 NY = ZoneInfo("America/New_York")
 ATTR = "usRevisionYahooEvidence"
+REFETCH_ATTR = "usRevisionYahooRefetchEvidence"
 MARK = "usMinorRevisionGate"
 STATE_KEY = "usRevisionProofId"
 OLD_WARNING = "Retained OHLCV differs without a price adjustment witness"
