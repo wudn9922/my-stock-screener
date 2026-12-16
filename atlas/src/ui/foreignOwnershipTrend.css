@@ -13,3 +13,5 @@
   content: attr(data-measure);
   visibility: hidden;
 }
+
+.foreign-holding-range { white-space: nowrap; }

@@ -1,3 +1,4 @@
+import { LT_VOLUME } from '../screenerLabels';
 import ambushV2 from '../../../../config/ambush-v2.json' with { type: 'json' };
 import type { InsiderBuys } from '../../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../../report/monthlyRevenue';
@@ -80,6 +81,8 @@ export interface FilterState {
   vr: number | null;
   /** Minimum 20-session average volume in shares; null means no volume threshold. */
   vol: number | null;
+  /** Minimum shares in the latest settled daily K, not average liquidity. */
+  dayVol?: number | null;
   amt?: number | null;
   insiderCluster?: boolean;
   fq?: 'partial' | 'good' | null;
@@ -205,8 +208,17 @@ export function ambushPreset(market: 'TW' | 'US'): { filters: FilterState; sort:
   };
 }
 
+/** The daily public scan's rule; never alters archived ambush-v2 definitions or saved avg-volume links. */
+export function dailyLatentPreset(market: 'TW' | 'US'): { filters: FilterState; sort: 'rs' } {
+  return { filters: { ...EMPTY_FILTERS, tr: ['slope', 'near20'], dayVol: LT_VOLUME[market] }, sort: 'rs' };
+}
+
 /** Never silently remove a preset's liquidity floor when a whole market is missing volume or turnover. */
 export function ambushLiquidityUnavailable(state: FilterState, market: 'TW' | 'US', availability: FilterAvailability): string | null {
+  if (state.dayVol != null) {
+    return availability.dayVol ?? (state.tr.includes('near20') ? availability.ma20 : null)
+      ?? (state.tr.includes('slope') ? availability.tr : null);
+  }
   if (!state.tr.includes('near20') || !state.tr.includes('slope')) return null;
   if (market === 'TW') return state.vol === AMBUSH_MIN_VOLUME_TW ? availability.vol : null;
   return state.amt === AMBUSH_MIN_TURNOVER_US ? availability.amt : null;
@@ -219,8 +231,8 @@ export interface FixedScreenerMa {
 }
 export type FixedScreenerMas = Readonly<Record<string, FixedScreenerMa>>;
 
-export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster';
-export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster'];
+export type FilterKey = VolatilityKey | 'chg' | 'ema20' | 'tr' | 'hi' | 'rs' | 'rs3' | 'rs1' | 'vr' | 'vol' | 'dayVol' | 'amt' | 'fq' | 'fqeps' | 'pe' | 'per' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss' | 'accel' | 'accelY' | 'mrev' | 'mrev3' | 'insiderCluster';
+export const FILTER_KEYS: readonly FilterKey[] = ['chg', 'ema20', 'tr', 'hi', 'rs', 'rs3', 'rs1', 'vr', 'vol', 'dayVol', 'amt', 'fq', 'fqeps', ...VOLATILITY_FILTERS.map(({ key }) => key), 'pe', 'per', 'eps', 'rev', 'epsY', 'revY', 'epss', 'accel', 'accelY', 'mrev', 'mrev3', 'insiderCluster'];
 /** SMA distances are no longer a filter, but the trend flags still need them; their availability is tracked too. */
 export type TrendMaKey = 'ma20' | 'ma50' | 'ma200';
 
@@ -228,6 +240,8 @@ export interface FilterContext {
   market: 'TW' | 'US';
   /** Universe's modal observation date; absent for legacy report groups. */
   asOf?: string | null;
+  /** Dated daily report can confirm one session even when no modal universe is loaded. */
+  dailyAsOf?: string | null;
   /** Growth data of the market (see `loadMarketGrowth`): undefined = not loaded (yet), null = unavailable. */
   growth?: GrowthFile | null;
   monthlyRevenue?: MonthlyRevenueFile | null;

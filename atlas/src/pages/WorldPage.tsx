@@ -32,7 +32,7 @@ import {
   performanceRow,
   rebase,
   repeatedDailyCandle,
-  usesAsiaClose,
+  usesWorldIndexClose,
   worldClosedIndexQuote,
   worldCloseDayFloor,
   latestConfirmedWorldIndexPrint,
@@ -205,7 +205,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
   const [prints, setPrints] = useState<Record<string, LiveDaily>>({});
   useEffect(() => {
     if (!active) return;
-    const unsubscribe = indices.filter(index => usesAsiaClose(index.symbol)).map(index =>
+    const unsubscribe = indices.filter(index => usesWorldIndexClose(index.symbol)).map(index =>
       liveQuotes().subscribe(index.symbol, print => setPrints(previous => {
         const next = latestConfirmedWorldIndexPrint(index.symbol, previous[index.symbol], print);
         return next && next !== previous[index.symbol] ? { ...previous, [index.symbol]: next } : previous;
@@ -265,7 +265,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         ...worldIndexClose(index, history, archiveDate),
         ...worldIndexDayReturn(index, history, archiveDate),
         ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
-        closeTitle: final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
+        closeTitle: final && 'sourceDayOnly' in final ? `完成日 K 資料日 ${final.day} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
         performanceThrough: performanceDay && selectedDay && performanceDay < selectedDay ? performanceDay : null,
         r1w: perf?.r1w ?? null,

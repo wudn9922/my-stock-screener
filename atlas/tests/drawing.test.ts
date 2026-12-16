@@ -1,3 +1,4 @@
+import { roundTaiwanStockPrice } from '../src/market-data/taiwanStockPriceTick';
 import { DEFAULT_FIB_LEVELS, fibPrice, fibSegments } from '../src/tools/Fibonacci';
 import { describe, it, expect, vi } from 'vitest';
 import { TimeMapper } from '../src/chart/TimeMapper';
@@ -66,6 +67,23 @@ describe('Trend Line interaction regression', () => {
     const custom = new DrawingStateMachine('AAPL', mapper, projection, [], () => {}, () => {}, () => ({ lineWidth: 3, widthMode: 'atr' }));
     custom.setTool('horizontal'); custom.begin({ x: 100, y: 120 }, 1, false); custom.end({ x: 100, y: 120 }, 1);
     expect(custom.drawings[0].style).toMatchObject({ lineWidth: 3, widthMode: 'atr' });
+  });
+  it('places listed/OTC horizontal drawings and their canonical anchors on the authorized stock tick', () => {
+    const raw = { x: 100, y: 2443.5 };
+    const stock = new DrawingStateMachine('6488.TWO', mapper, projection, [], () => {}, () => {}, undefined, roundTaiwanStockPrice);
+    stock.setTool('horizontal');
+    stock.begin(raw, 1, true);
+    expect(stock.preview?.points[0].price).toBe(244.5);
+    stock.end(raw, 1);
+    expect(stock.drawings[0].points[0].price).toBe(244.5);
+    stock.setTool('vertical');
+    stock.begin(raw, 2, true); stock.end(raw, 2);
+    expect(stock.drawings[1].points[0].price).toBe(244.35);
+    const { m: unverified } = machine();
+    unverified.setTool('horizontal'); unverified.begin(raw, 1, true); unverified.end(raw, 1);
+    expect(unverified.drawings[0].points[0].price).toBe(244.35);
+    expect([9.994, 10.024, 49.98, 100.25, 500.49, 1002.5].map(roundTaiwanStockPrice))
+      .toEqual([9.99, 10, 50, 100.5, 500, 1005]);
   });
   it('publishes menu positions on selection/release, never on pointer movement', () => {
     const { m, select } = machine([drawing]);

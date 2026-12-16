@@ -6,6 +6,7 @@ import {
   workflowDeliveryEvidence,
   formatWorkflowInterval,
   dailyReportPublicationLabel,
+  dataStatusSnapshotExpiresAt,
   fetchDataStatus,
   groupDataStatus,
   statusSummary,
@@ -94,6 +95,11 @@ function DigestOutcome({ outcome }: { outcome: NonNullable<DataStatus["artifactO
 export function DataStatusPanel() {
   const [state, setState] = useState<DataStatusResult>();
   const [attempt, setAttempt] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => {
     const abort = new AbortController();
     setState(undefined);
@@ -113,6 +119,8 @@ export function DataStatusPanel() {
       />
     );
   const { data } = state;
+  const expiresAt = dataStatusSnapshotExpiresAt(data.generatedAt);
+  const snapshotStale = expiresAt !== null && now > expiresAt;
   const counts = statusSummary(data.sources, data.workflows);
   const total = counts.ok + counts.late + counts.stale + counts.missing + counts.retained;
   const allOk = counts.ok === total;
@@ -121,6 +129,10 @@ export function DataStatusPanel() {
   return (
     <section className="data-status-panel" aria-label="資料狀態">
       <div className="console-card data-status-summary">
+        {snapshotStale && <p role="alert">
+          <strong className="data-status-badge is-stale">狀態快照過期</strong>
+          {" "}以下是上次發布時的狀態，不能代表工作目前仍在執行。
+        </p>}
         <p className="data-status-summary-label" role="status">
           {allOk
             ? (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)

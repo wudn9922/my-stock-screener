@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { GroupItem } from '../report/schema';
 import { maDistance, maValue, formatPercent, formatRatio } from './format';
+import { MONTH_RETURN, MONTH_RETURN_PERIOD } from '../pages/screenerLabels';
 import './marketColumns.css';
 
 const labels = {
@@ -13,7 +14,7 @@ const labels = {
   pe: '本益比',
   rs: 'RS 百分位',
   high: '距 52 週高',
-  month: '1 月報酬',
+  month: MONTH_RETURN,
   technical: '技術',
   fundamental: '基本面',
 };
@@ -70,7 +71,8 @@ export function useColumns() {
       >
         <button
           type="button"
-          title={key === 'trend' ? '按近一月報酬排序' : undefined}
+          title={key === 'trend' || key === 'month' ? MONTH_RETURN_PERIOD
+            : key === 'ma' ? '收盤相對簡單 MA20（SMA20）的乖離；不同於 EMA20 篩選／排序' : undefined}
           onClick={() => set({ key, asc: sort?.key === key ? !sort.asc : key === 'symbol' })}
         >
           {shares && key === 'volume' ? '成交量（股）' : labels[key]}

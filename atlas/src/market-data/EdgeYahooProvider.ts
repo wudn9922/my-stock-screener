@@ -13,7 +13,7 @@ import {
   type Quote,
   type Timeframe,
 } from './MarketDataProvider';
-import { MarketDataUnavailableError } from './ProviderErrors';
+import { MarketDataUnavailableError, MarketSymbolNotFoundError } from './ProviderErrors';
 import { isYahooTimeframe, twVolumeCapability, yahooIntervals, type YahooTimeframe } from './YahooIntervals';
 import {
   normalizeYahooCalendarResponse,
@@ -440,7 +440,12 @@ export class EdgeYahooProvider implements MarketDataProvider {
         throw new MarketDataUnavailableError(timedOut ? `${symbol} 行情來源回應逾時` : `${symbol} 無法連線至行情來源`, { cause: error });
       }
       if (!response.ok) {
-        if (response.status === 404) throw new Error(`找不到 ${symbol} 的行情資料，代號可能有誤或已下市`);
+        if (response.status === 404) {
+          const detail = await response.json().catch(() => null) as { error?: { code?: string } } | null;
+          if (timeframe === '1D' && detail?.error?.code === 'not_found') throw new MarketSymbolNotFoundError(symbol);
+          if (detail?.error?.code === 'not_found') throw new Error(`來源未提供 ${symbol} 的這個週期，可改看日 K`);
+          throw new MarketDataUnavailableError(`${symbol} 行情服務暫時無法使用（HTTP 404）`);
+        }
         if (response.status === 400) throw new Error(`${symbol} 不是行情代理接受的代號或週期`);
         if (response.status === 403) throw new Error('行情代理拒絕此網站來源，請檢查 Edge Function 的允許來源設定');
         throw new MarketDataUnavailableError(`${symbol} 行情服務暫時無法使用（HTTP ${response.status}）`);

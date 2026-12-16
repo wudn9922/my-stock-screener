@@ -18,6 +18,7 @@ import {
   ColorType,
   CrosshairMode,
   type IChartApi,
+  type IPaneApi,
   type IPriceLine,
   LineStyle,
   type ISeriesApi,
@@ -53,13 +54,14 @@ import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
-import { getMarketProfile, type MarketProfile } from '../market-data/MarketProfile';
+import { getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
 import { chartTimeZone, marketTimeOptions } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
 import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface ChartCallbacks {
   defaults?: (type: ToolKind) => Partial<DrawingStyle>;
+  horizontalPrice?: (symbol: string, price: number) => number;
   commit: (symbol: string, drawings: Drawing[], label: string, timeframe: Timeframe) => void;
   selection: (id: string | null, point?: Point) => void;
   tool: (t: ActiveTool) => void;
@@ -106,6 +108,10 @@ export class ChartEngine {
   private legacyVolumeValues = new Map<number, number>();
   private legacyVolumeAverageValues = new Map<number, number>();
   private legacyVolumeVisible = false;
+  private dailyOtcVolumePane: IPaneApi<Time> | null = null;
+  private readonly shortPhone = typeof window.matchMedia === 'function'
+    ? window.matchMedia('(max-width: 600px) and (max-height: 730px)')
+    : undefined;
   private indicatorInstances: readonly IndicatorInstance[] = [];
   private activePointers = new Set<number>();
   private viewTimer: ReturnType<typeof setTimeout> | null = null;
@@ -203,6 +209,7 @@ export class ChartEngine {
     window.addEventListener('pointerup', this.pointerEnd, { passive: true });
     window.addEventListener('pointercancel', this.pointerEnd, { passive: true });
     window.addEventListener('blur', this.clearActivePointers);
+    this.shortPhone?.addEventListener?.('change', this.fitDailyOtcVolume);
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().subscribeSizeChange(this.scaleSizeChanged);
   }
@@ -277,6 +284,7 @@ export class ChartEngine {
     this.legacyVolumeVisible = false;
     this.detachController();
     this.indicators.clear();
+    this.placeDailyOtcVolume(false);
     this.suppressCrosshairReadout = true;
     this.chart.clearCrosshairPosition();
     this.suppressCrosshairReadout = false;
@@ -366,6 +374,7 @@ export class ChartEngine {
       },
       this.callbacks.selection,
       this.callbacks.defaults,
+      price => this.callbacks.horizontalPrice?.(symbol, price) ?? price,
     );
     const primitive = new DrawingPrimitive(() => machine.scene(), transform);
     this.candles.attachPrimitive(primitive);
@@ -548,7 +557,42 @@ export class ChartEngine {
     this.legacyVolumeVisible = enabled && !hasExplicitVolume && !hasUnverifiedChartVolume(this.symbol);
     this.volume.applyOptions({ visible: this.legacyVolumeVisible });
     this.volumeAverage.applyOptions({ visible: this.legacyVolumeVisible });
+    const visibleVolume = this.legacyVolumeVisible || instances.some(i => i.type === 'Volume' && i.visible
+      && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
+    this.placeDailyOtcVolume(visibleVolume && this.timeframe === '1D' && this.symbol.endsWith('.TWO'));
   }
+  private placeDailyOtcVolume(separate: boolean) {
+    // A single native pane keeps price ticks out of the volume area. Use the
+    // official series move API so view history, markers and crosshair stay shared.
+    if (!separate && !this.dailyOtcVolumePane) return;
+    if (separate && !this.dailyOtcVolumePane) {
+      this.dailyOtcVolumePane = this.chart.addPane(true);
+      this.fitDailyOtcVolume();
+    }
+    const pane = this.dailyOtcVolumePane!;
+    const next = separate ? pane.paneIndex() : 0;
+    const legacyPane = this.legacyVolumeVisible ? next : 0;
+    if (this.volume.getPane().paneIndex() !== legacyPane) {
+      this.volume.moveToPane(legacyPane);
+      this.volumeAverage.moveToPane(legacyPane);
+      const priceScaleId = legacyPane ? 'right' : 'volume';
+      this.volume.applyOptions({ priceScaleId });
+      this.volumeAverage.applyOptions({ priceScaleId });
+      this.volume.priceScale().applyOptions({
+        scaleMargins: { top: legacyPane ? 0.12 : 0.8, bottom: 0 }, entireTextOnly: true,
+      });
+    }
+    this.indicators.placeVolumeInPane(next);
+    if (!separate) {
+      this.chart.removePane(pane.paneIndex());
+      this.dailyOtcVolumePane = null;
+    }
+  }
+  private fitDailyOtcVolume = () => {
+    // Preserve the price pane’s majority even with P/E and foreign flow. Only
+    // a breakpoint change (not normal resize) resets the volume pane size.
+    this.dailyOtcVolumePane?.setStretchFactor(this.chart.panes()[0]!.getStretchFactor() * (this.shortPhone?.matches ? 0.085 : 0.14));
+  };
   setStrategy(result: StrategyResult | null) {
     this.researchMarkers =
       result?.config.symbol === this.symbol && result.config.timeframe === this.timeframe
@@ -870,6 +914,8 @@ export class ChartEngine {
   private renderLegend() {
     if (!this.legend) return;
     const bar = this.ohlcBar;
+    // This readout is always about the latest session, not the crosshair day.
+    this.legend.toggleAttribute('data-historical-candle', bar?.time !== this.bars.at(-1)?.time);
     const taiwanLots = marketVolumeUnit(this.symbol) === '張';
     const auctionWithoutSize = !!bar && this.loadedResult?.sessionCloseObservations?.includes(bar.time) && bar.volume === 0;
     const volumeScope = this.loadedResult && chartVolumeScope(this.loadedResult, this.symbol, bar?.time);
@@ -889,8 +935,13 @@ export class ChartEngine {
             : formatPrice(value, 2);
       const measured = format === 'volume' && !hidden && value !== null;
       const observation = measured && auctionWithoutSize && !target.hasAttribute('data-volume-average');
-      if (observation) target.textContent = '量未提供';
-      const title = observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
+      const unknownTaiwanIndex = format === 'volume' && !hidden && !target.hasAttribute('data-volume-average') && !!bar
+        && Object.hasOwn(TAIWAN_INDEX_EXCHANGES, this.symbol)
+        && (bar.volumeUnknown || bar.volume === 0 || this.loadedResult?.missingVolumeAt?.includes(bar.time));
+      if (unknownTaiwanIndex) target.textContent = '—';
+      else if (observation) target.textContent = '量未提供';
+      const title = unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
+        : observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
         : measured ? [taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, this.symbol) : null, volumeScope].filter(Boolean).join(' · ') : '';
       if (title) target.setAttribute('title', title);
       else target.removeAttribute('title');
@@ -1008,6 +1059,7 @@ export class ChartEngine {
     window.removeEventListener('pointerup', this.pointerEnd);
     window.removeEventListener('pointercancel', this.pointerEnd);
     window.removeEventListener('blur', this.clearActivePointers);
+    this.shortPhone?.removeEventListener?.('change', this.fitDailyOtcVolume);
     this.activePointers.clear();
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);

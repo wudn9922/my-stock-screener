@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import kline_integrity as kline
@@ -8,6 +8,7 @@ from tpex_otc import update_tpex_otc_index_history
 from screener_config import (
     TW_MIN_VOLUME,
     REPORT_NON_TRADING_DATES,
+    US_LATENT_SCAN_RULE,
     BACKFILL_ENABLED,
     REPORT_LIFF_URL,
 )
@@ -24,6 +25,8 @@ from market_scan import (
     _market_scan_report,
     report_rs_rank_of,
     backfill_short_csvs,
+    latest_completed_us_session,
+    us_latent_report,
 )
 from index_charts import (
     process_index_charts,
@@ -133,7 +136,7 @@ def main():
     # Saturday's independent workflow never reaches the Taiwan or notification paths.
     if os.environ.get("US_SATURDAY_ONLY") == "1":
         from scripts.saturday_report import scan_us
-        scan_us(today_str, supabase_user_id, user_configs, db_index_configs, group_metadata)
+        scan_us(today_str, supabase_user_id, user_configs, db_index_configs, group_metadata, now=datetime.now(timezone.utc))
         return
 
     # 台股全市場
@@ -160,12 +163,11 @@ def main():
     us_tickers = get_us_tickers()
 
     us_frames = collect_market_frames(us_tickers)
+    us_session = latest_completed_us_session(datetime.now(timezone.utc))
     scan_candidates = {
         "TW": scan_candidate_dates(tw_tickers, tw_frames, latent_rules=True),
-        "US": scan_candidate_dates(us_tickers, us_frames),
+        "US": scan_candidate_dates(us_tickers, us_frames, latent_rules=True, as_of=us_session),
     }
-    us_all = _market_scan_report(us_tickers, us_frames)
-    del us_frames
 
     # -----------------------------------------------------------------
     # 選用：補齊歷史不足 240 根的 CSV（52 週高點需要 252 根）
@@ -224,8 +226,8 @@ def main():
 
     # -----------------------------------------------------------------
     # 選股篩選器：全市場 universe 與群組指標（report_metrics.py）
-    # 失敗時報告照舊產生，只是沒有 metrics 與 universe.json，tw_all 改依成交量排序。
-    # 要在 tw_all 篩選前建立：RS 百分位（metrics_lookup 的 rsRank）用於 tw_all 排序，
+    # 失敗時報告照舊產生，只是沒有 metrics 與 universe.json，台美潛伏名單才依成交量排序。
+    # 要在台美潛伏篩選前建立：RS 百分位（metrics_lookup 的 rsRank）供排序，
     # 指標只讀已更新的 CSV 與 INDEX_HISTORY_CACHE 的 ^TWII，不增加下載
     # （^TWII 已由 process_index_charts 放進快取；美股基準 SPY 仍只下載這一次）。
     # -----------------------------------------------------------------
@@ -248,7 +250,7 @@ def main():
         )
 
     # -----------------------------------------------------------------
-    # 台股 tw_all（全市場潛伏）：收盤在 MA20 −2%～+1%、最新日 K 至少 100 萬股、
+    # 台美潛伏：收盤在 MA20 −2%～+1%、最新日 K 台股至少 100 萬／美股至少 50 萬股、
     # MA20 上彎，依 RS 百分位由高到低排序（沒有百分位的排最後，同百分位依成交量）。
     # 低量與非上彎的股票照常下載、保留在全部資料，只是不進這份報告清單。
     # -----------------------------------------------------------------
@@ -261,6 +263,12 @@ def main():
             metrics_lookup
         )
     )
+
+    us_all = us_latent_report(us_tickers, us_frames, metrics_lookup,
+                              (report_universes or {}).get("US"), us_session)
+    del us_frames
+    group_metadata["us_all"] = {**group_metadata.get("us_all", {}),
+                                 "scanRule": US_LATENT_SCAN_RULE, "scanRuleAsOf": us_session}
 
     # -----------------------------------------------------------------
     # 建立固定分類
@@ -412,7 +420,7 @@ def main():
         f"｜權值 {stock_count('tw_g1')}"
         f"｜熱門 {stock_count('tw_g2')}\n"
         "🇺🇸 符合檔數："
-        f"全市場 {stock_count('us_all')}"
+        f"標普 500 成分股潛伏 {stock_count('us_all')}"
         f"｜權值 {stock_count('us_g1')}"
         f"｜低本益 {stock_count('us_g2')}"
         f"｜績效 {stock_count('us_g3')}"

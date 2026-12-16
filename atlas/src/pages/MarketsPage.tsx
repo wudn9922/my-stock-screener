@@ -56,10 +56,11 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const maList = marketIndexPeriods(useIndexMaParameters(), reported.symbol, reported.maList);
   const quoted = displayLive?.quote ? { ...reported, close: displayLive.quote.price, changePct: displayLive.quote.changePercent } : reported;
   const index = { ...quoted, maList };
-  // The daily trend, averages and score are one published observation. Do not combine
-  // today's price with yesterday's average and present the result as either a live or report score.
-  const indicatorClose = indicatorDate ? reported.close : index.close;
-  const position = singleMaPosition({ ...index, close: indicatorClose });
+  // Keep the report's trend/score independent. The numerical distance measures
+  // the displayed price against the same published moving average.
+  const position = singleMaPosition(index);
+  const distanceHint = indicatorDate
+    ? '乖離依卡片顯示價格重算；均線值、趨勢與評分來自日報。' : undefined;
   const observation = taiwanIndexObservation(reported.symbol, reported.asOf, displayLive)
     ?? overseasIndexObservation(reported.symbol, reported.asOf, displayLive);
   const observationId = useId();
@@ -93,10 +94,10 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
       </a>
       <MiniChart symbol={index.symbol} ariaLabel={`${index.name} 日 K 圖`} height={244} tickMarkFormatter={marketIndexTick} maPeriods={index.maList} interactive showVolume live />
       <div className="index-card-foot">
-        <span className="ma-legend">
+        <span className="ma-legend" title={distanceHint}>
           {index.maList.length ? (
             index.maList.map((period, i) => {
-              const distance = maDistance(indicatorClose, maValue(index.maValues, period));
+              const distance = maDistance(index.close, maValue(index.maValues, period));
               return (
                 <span key={period} className="ma-chip">
                   <i style={{ background: indicatorColors[i % indicatorColors.length] }} aria-hidden="true" />

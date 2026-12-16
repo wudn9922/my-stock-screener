@@ -19,6 +19,23 @@ from scripts.report_run_status import record_failure
 # Atlas 選股篩選器：全市場 universe（docs/report/universe.json）與群組指標
 # 計算邏輯在 report_metrics.py；台股基準 ^TWII 優先取 INDEX_HISTORY_CACHE
 # =========================================================================
+def same_session_us_rank_source(published, universe):
+    """Do not substitute yesterday's US distribution for today's percentile."""
+    if not isinstance(published, dict):
+        return published
+    markets = dict(published.get("markets") or {})
+    source = markets.get("US")
+    fields = published.get("fields") or []
+    stamp = (universe or {}).get("asOf")
+    if source and stamp and source.get("asOf") == stamp and "asOf" in fields:
+        column = fields.index("asOf")
+        rows = [r for r in source.get("rows", []) if len(r) > column and r[column] == stamp]
+        markets["US"] = {**source, "rows": rows}
+    else:
+        markets.pop("US", None)
+    return {**published, "markets": markets}
+
+
 def build_report_universe(
     tw_tickers,
     us_tickers,
@@ -70,7 +87,7 @@ def build_report_universe(
     # 已有夠新的全市場檔（scripts/build_universe_full.py）時，RS 百分位改用全市場分布
     adopted = report_metrics.adopt_full_rs_distribution(
         universes,
-        report_metrics.read_universe_json(report_dir)
+        same_session_us_rank_source(report_metrics.read_universe_json(report_dir), universes["US"])
     )
 
     if adopted:

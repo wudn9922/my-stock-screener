@@ -56,6 +56,13 @@ describe('market-aware chart and measurement labels', () => {
     expect(marketIndexTick('2026-01-02', TickMarkType.Year)).toBeNull();
   });
 
+  it('shows the month in a daily day tick on the first active trading session', () => {
+    const time = (Date.parse('2026-11-03T01:00:00Z') / 1000) as UTCTimestamp;
+    for (const symbol of ['6488.TWO', 'NVDA']) {
+      expect(labels(symbol, '1D').timeScale?.tickMarkFormatter?.(time, TickMarkType.DayOfMonth)).toBe('11/3');
+    }
+  });
+
   it('uses Taipei calendar dates for Taiwan monthly crosshair and month ticks', () => {
     const timestamp = (Date.parse('2026-09-30T16:00:00Z') / 1000) as UTCTimestamp;
     const options = labels('2330.TW', '1M');

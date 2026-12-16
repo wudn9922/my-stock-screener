@@ -1,6 +1,6 @@
 import type { Bar, BarResult, Quote } from './MarketDataProvider';
 import { normalizeSymbol } from './MarketDataProvider';
-import { calendarPeriodStart, getMarketProfile, type MarketProfile } from './MarketProfile';
+import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
 import { normalizeYahooResponse, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
 import { worldAssetFor } from './worldAssets';
@@ -31,10 +31,13 @@ if (pageLifetime) {
 export interface LiveDaily {
   /** UI hint only; private rows require a fresh server-side access check. */
   listedFlow?: true;
+  /** Official TPEx closes are session publications, not trade timestamps. */
+  officialTpexCloseDay?: string;
   symbol: string;
   /** Validated daily rows (about one month), oldest first. */
   bars: readonly Bar[];
   missingVolumeAt?: number[];
+  healedDailyCloseAt?: number;
   quote?: Quote;
   /** Unix seconds the batch was received. */
   retrievedAt: number;
@@ -131,10 +134,36 @@ export function quotesUrl(proxyUrl: string, symbols: readonly string[]): string 
 
 /** Normalizes one symbol of a batch with the same validation as the chart; returns null when no usable response remains. */
 export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number): LiveDaily | null {
+  if (symbol === '^TWOII' && raw && typeof raw === 'object' && 'atlasTpexIndexDaily' in raw) {
+    const rows: unknown = raw.atlasTpexIndexDaily;
+    if (!Array.isArray(rows) || rows.length !== 2 || !Number.isFinite(retrievedAt)) return null;
+    const market = getMarketProfile(symbol);
+    const parsed = rows.flatMap(row => {
+      if (!row || typeof row !== 'object' || typeof row.day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(row.day)) return [];
+      const ms = Date.parse(row.day + 'T00:00:00Z');
+      if (!Number.isFinite(ms) || !new Date(ms).toISOString().startsWith(row.day)) return [];
+      const { open, high, low, close } = row;
+      if (![open, high, low, close].every(value => typeof value === 'number' && Number.isFinite(value) && value > 0) ||
+          low > Math.min(open, close) || high < Math.max(open, close)) return [];
+      return [{ day: String(row.day), bar: { time: marketDateTime(row.day, market.sessionOpenMinutes, market),
+        open: Number(open), high: Number(high), low: Number(low), close: Number(close), volume: 0, volumeUnknown: true } satisfies Bar }];
+    });
+    const [prev, latest] = parsed;
+    if (!prev || !latest || prev.day >= latest.day || latest.day !== calendarDate(retrievedAt, market)) return null;
+    const asOf = marketDateTime(latest.day, market.sessionCloseMinutes, market);
+    if (asOf > retrievedAt) return null;
+    const price = latest.bar.close;
+    const source = '證券櫃檯買賣中心（TPEx）官方日 K';
+    const bars = [prev.bar, latest.bar];
+    return { symbol, bars, retrievedAt, source, officialTpexCloseDay: latest.day, missingVolumeAt: bars.map(bar => bar.time),
+      quote: { symbol, asOf, price, change: price - prev.bar.close, changePercent: (price / prev.bar.close - 1) * 100,
+        retrievedAt, market, source, dataState: 'delayed', cacheStatus: 'fresh' } };
+  }
   try {
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
     return { symbol, bars: result.bars, ...(quote ? { quote } : {}), retrievedAt,
+      ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
       ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
       source: result.source.replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
   } catch {

@@ -198,7 +198,8 @@ describe('strategy execution and accounting', () => {
       costs: { commissionBps: 10_000 },
     });
     expect(fullyReserved.markers[0].costs).toBeCloseTo(500);
-    expect(fullyReserved.equity[3].equity).toBeCloseTo(400);
+    // The terminal mark now reserves the same 100% sell commission as hold.
+    expect(fullyReserved.equity[3].equity).toBeCloseTo(0);
     expect(fullyReserved.equity.every((point) => Number.isFinite(point.equity))).toBe(true);
   });
 
@@ -338,4 +339,24 @@ it('marks the same bars and charges hold both fills and the sale tax',()=>{
  expect(result.hold?.equity.map(p=>p.time)).toEqual(result.equity.map(p=>p.time));
  expect(result.hold?.totalReturn).toBeCloseTo(0.9*0.987/1.01-1);
  expect(result.hold?.maxDrawdown).toBeCloseTo(1-9*0.987/12);
+});
+
+
+it.each([
+  { direction: 'long', closes: [10, 9, 10, 12, 13], open: 12, terminal: 13 },
+  { direction: 'short', closes: [10, 11, 9, 8, 7], open: 8, terminal: 7 },
+] as const)('deducts only the applicable estimated terminal costs from an open $direction', ({ direction, closes, open, terminal }) => {
+  const input = { config: config({ direction }), closedBars: bars([...closes]), initialCapital: 1000 };
+  const result = runBacktest({ ...input, costs: { commissionBps: 100, sellTaxBps: 30, slippageBps: 50 } });
+  const sign = direction === 'long' ? 1 : -1;
+  const entry = open * (1 + .005 * sign);
+  const exit = terminal * (1 - .005 * sign);
+  const qty = 1000 / (entry * (1.01 + (sign < 0 ? .003 : 0)));
+  const cash = 1000 - qty * entry * (sign + .01 + (sign < 0 ? .003 : 0));
+  const expected = cash + qty * exit * (sign - .01 - (sign > 0 ? .003 : 0));
+  expect(result.equity.at(-1)?.equity).toBeCloseTo(expected);
+  expect(result.metrics.totalReturn).toBeCloseTo(expected / 1000 - 1);
+  expect(result.markers).toHaveLength(1);
+  expect(result.trades).toHaveLength(0);
+  expect(result.openPosition?.markPrice).toBe(terminal);
 });

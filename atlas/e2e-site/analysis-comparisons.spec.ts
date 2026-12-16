@@ -243,7 +243,7 @@ test("historical screener uses the same condition for entries, retained and exit
   expect(await daily.evaluate(el => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
   await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
   const why = page.getByRole("dialog", { name: /2330.*名單原因/ });
-  await expect(why).toContainText("原先未通過：量比");
+  await expect(why).toContainText(/10\/27 未通過：量比.*10\/28 通過/);
   await why.getByRole("button", { name: "關閉" }).click();
   await daily.click();
   await expect(daily).toHaveAttribute("aria-expanded", "true");
@@ -264,7 +264,7 @@ test("historical screener uses the same condition for entries, retained and exit
     changes.getByRole("button", { name: "新進入 1", exact: true }),
   ).toBeVisible();
   await expect(changes).toContainText("台積電");
-  await expect(changes).toContainText("原先未通過：量比");
+  await expect(changes).toContainText(/10\/27 未通過：量比.*10\/28 通過/);
   await changes
     .getByRole("button", { name: "持續符合 1", exact: true })
     .click();
@@ -515,31 +515,39 @@ test('pending verification separates signal counts from truncated symbols and id
   await expect(card.getByRole('note')).toContainText('S29 等 87 檔');
 });
 
-test("US ambush v2 preset filters by dollar turnover and shares the same result on reload", async ({ page }) => {
+test("US daily latent preset uses same-day volume, preserves reload and old turnover links", async ({ page }) => {
   const report = buildReport(20);
-  const group = (report.groups as { key: string; market: string; items: unknown[] }[]).find(g => g.market === 'US')!;
-  group.items = [999999, 1000000, null].map((turnover20, i) => ({
-    symbol: ['THIN', 'EXACT', 'UNKNOWN'][i], name: '測試', status: 'matched', close: 100, changePct: 1,
-    maList: [20], maValues: { 20: 100 }, asOf: report.reportDate,
-    metrics: { ma: { 20: 0 }, ma20Slope5: 1, turnover20, volumeAvg20: 9_000_000 },
+  const group = (report.groups as { key: string; items: unknown[]; scanRule?: string; scanRuleAsOf?: string }[])
+    .find(g => g.key === 'us_all')!;
+  group.scanRule = 'daily-scan-v2';
+  group.scanRuleAsOf = String(report.reportDate);
+  group.items = [499_999, 500_000, null, 2_000_000].map((volume, i) => ({
+    symbol: ['THIN', 'EXACT', 'UNKNOWN', 'DOWN'][i], name: '測試', status: 'matched', close: 100, changePct: 1,
+    maList: [20], maValues: { 20: 100 }, asOf: report.reportDate, volume,
+    metrics: { ma: { 20: 0 }, ma20Slope5: i === 3 ? -1 : 1, rsRank: 95-i,
+      turnover20: [900_000, 1_000_000, null, 20_000_000][i], volumeAvg20: 9_000_000 },
   }));
   await mockSite(page, { report });
   await page.goto(`./?page=screener&group=${group.key}`);
   await page.getByRole('button', { name: '篩選條件', exact: true }).click();
   const sheet = page.getByRole('dialog', { name: '篩選條件' });
   const quick = sheet.getByRole('region', { name: '快速組合' });
-  await expect(quick).toContainText('20 日均額 ≥1 百萬美元');
+  await expect(quick).toContainText('最新已收盤日 K 成交量至少 50 萬股');
   await quick.getByRole('button', { name: '潛伏', exact: true }).click();
-  expect(new URL(page.url()).searchParams.get('f')).toBe('tr:slope,near20;amt:1000000');
+  expect(new URL(page.url()).searchParams.get('f')).toBe('tr:slope,near20;dayvol:500000');
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('EXACT');
   await page.reload();
   await expect(page.locator('.screener-row')).toHaveCount(1);
   await expect(page.locator('.screener-row')).toContainText('EXACT');
-  // Same shared filter on an older source with no turnover column is unverified, not a genuine zero.
-  for (const row of group.items as { metrics: { turnover20: number | null } }[]) row.metrics.turnover20 = null;
-  await page.reload();
-  await expect(page.locator('.result-count')).toContainText('沒有完整 20 日平均成交金額資料');
+  // Existing saved average-turnover links continue to apply their original rule.
+  await page.goto(`./?page=screener&group=${group.key}&f=tr:slope,near20;amt:1000000`);
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('EXACT');
+  // No same-session volume is an unverified source, not a true empty result.
+  for (const row of group.items as { volume: number | null }[]) row.volume = null;
+  await page.goto(`./?page=screener&group=${group.key}&f=tr:slope,near20;dayvol:500000`);
+  await expect(page.locator('.result-count')).toContainText('沒有同一資料日的完整日 K 成交量');
   await expect(page.getByRole('button', { name: '存成自選清單', exact: true })).toBeDisabled();
   await expect(page.locator('.screener-row')).toHaveCount(0);
 });

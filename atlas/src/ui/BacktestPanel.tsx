@@ -483,7 +483,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
           {output.hold && <>
             <h3>同期間買進持有</h3>
             <p>報酬 {percentText(output.hold.totalReturn)} · 最大回撤 {percentText(output.hold.maxDrawdown)}</p>
-            <p className="small muted">首根開盤買進，末根收盤賣出，計入相同手續費、滑價與證交稅。策略未平倉部位按收盤價估值。</p>
+            <p className="small muted">買進持有於首根開盤買進；末根收盤時，買進持有與策略未平倉部位皆以估計扣除出場成本後比較，不另記策略成交。</p>
             <EquityChart result={output}/>
           </>}
           <details className="research-details">

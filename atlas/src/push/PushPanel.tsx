@@ -1,7 +1,7 @@
 import { InboxSettings } from './Inbox';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
 import { Bell, Share, Trash2 } from 'lucide-react';
-import { accessState } from '../auth/access';
+import { accessState, type AccessSnapshot } from '../auth/access';
 import { settingsApi } from '../cloud/settingsApi';
 import { installPlatform } from '../pwa/install';
 import { formatDateTime } from '../ui/format';
@@ -45,7 +45,15 @@ function IosGuide() {
 }
 
 type DigestPreference = { available: boolean; enabled: boolean };
-function EventDigestToggle() {
+/** No warning until the account's actual delivery routes are known. */
+export function digestHasNoDelivery(access: Pick<AccessSnapshot, 'userId' | 'emailAccount'>, status: PushStatus | null) {
+  if (!status || !access.userId) return false;
+  const linked = access.emailAccount ? access.emailAccount.needsLink === null ? undefined : !!access.emailAccount.lineUserId
+    : /^U[0-9a-f]{32}$/.test(access.userId) ? true : /^E[0-9a-f]{32}$/.test(access.userId) ? false : undefined;
+  return linked === false && (!status.configured || !status.devices.length);
+}
+
+function EventDigestToggle({ noDelivery, deviceSetupId }: { noDelivery: boolean; deviceSetupId?: string }) {
   const [preference, setPreference] = useState<DigestPreference | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -74,6 +82,9 @@ function EventDigestToggle() {
       <input type="checkbox" role="switch" checked={preference?.enabled === true}
         disabled={busy || preference?.available !== true} onChange={event => { void set(event.target.checked); }} />
     </label>
+    {preference?.enabled && noDelivery && <p role="status" className="push-state">
+      目前沒有可送達的通知管道。{deviceSetupId ? <>請先<a href={`#${deviceSetupId}`}>在這台裝置接收通知</a>。</> : '請使用支援通知的 Atlas 裝置開啟本機通知。'}
+    </p>}
     {error && <p role="alert" className="push-error">{error}</p>}
   </>;
 }
@@ -83,27 +94,33 @@ export function PushPanel() {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
   const [support] = useState(() => (typeof window === 'undefined' ? 'unsupported' : pushSupport()));
   const [permission, setPermission] = useState(() => notificationPermission());
-  const [status, setStatus] = useState<PushStatus | null>(null);
+  const [deviceStatus, setDeviceStatus] = useState<{ epoch: number; value: PushStatus }>();
+  const status = deviceStatus?.epoch === access.epoch ? deviceStatus.value : null;
+  const deviceSetupId = useId();
   const [subscribed, setSubscribed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const cloudReady = !!access.userId && access.storageMode === 'cloud';
   const webEnabled = webPushEnabled();
-  const ready = webEnabled && support === 'supported' && cloudReady;
 
   const refresh = useCallback(async () => {
+    const epoch = accessState.getSnapshot().epoch;
     try {
       const [next, subscription] = await Promise.all([fetchPushStatus(), currentSubscription()]);
-      setStatus(next);
+      if (accessState.getSnapshot().epoch !== epoch) return;
+      setDeviceStatus({ epoch, value: next });
       // On only when this browser holds a subscription that this account owns.
       setSubscribed(!!subscription && next.devices.some(device => device.current));
       setError('');
     } catch (failure) {
-      setError(message(failure));
+      if (accessState.getSnapshot().epoch === epoch) setError(message(failure));
     }
   }, []);
-  useEffect(() => { if (ready) void refresh(); }, [ready, access.epoch, refresh]);
+  useEffect(() => {
+    // Even a browser without Web Push may have other subscribed devices.
+    if (cloudReady) void refresh();
+  }, [cloudReady, access.epoch, refresh]);
 
   if (!webEnabled && !cloudReady) return null;
   const run = async (task: () => Promise<string | void>) => {
@@ -168,9 +185,10 @@ export function PushPanel() {
   return <section className="pwa-install push-panel" aria-label="手機通知">
     <h3><Bell size={17} aria-hidden="true" />通知設定 <span>免費</span></h3>
     {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
-    {webEnabled && body}
+    {webEnabled && <div id={deviceSetupId}>{body}</div>}
     {cloudReady && <InboxSettings key={access.epoch} />}
-    {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`} />}
+    {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`}
+      noDelivery={digestHasNoDelivery(access, status)} deviceSetupId={webEnabled ? deviceSetupId : undefined} />}
     <p role="status" aria-live="polite" className="pwa-install-status">{notice}</p>
     {error && <p role="alert" className="push-error">{error}</p>}
   </section>;

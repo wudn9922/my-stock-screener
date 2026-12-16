@@ -82,6 +82,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   const points = useMemo(() => segments.flat(), [segments]);
   const hasTrend = segments.some(segment => segment.length >= 2);
   const canPlot = Boolean(histogram) && hasTrend;
+  const firstHoldingDate = points[0]?.date;
   useLayoutEffect(() => {
     const pane = histogram?.getPane();
     if (!pane || !enabled || !segments.length) return;
@@ -141,6 +142,9 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
         總持股趨勢
       </button></>
       : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}
+      {!listed && firstHoldingDate && <small className="foreign-holding-range" data-testid="otc-holding-range">
+        {' '}持股自 {firstHoldingDate}{segments.length > 1 && ' · 缺日不連線'}
+      </small>}
     </> : missing}
   </span>;
 }

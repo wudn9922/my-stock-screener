@@ -141,3 +141,11 @@ export function maDistance(close: number | null, ma: number | null): number | nu
   if (close === null || ma === null || !Number.isFinite(close) || !Number.isFinite(ma) || ma <= 0) return null;
   return (close / ma - 1) * 100;
 }
+
+/** Present NASDAQ directory company names consistently without changing the source record. */
+export function stockDisplayName(symbol: string, value: string): string {
+  if (/\.TWO?$/.test(symbol)) return value;
+  const name = value.trim();
+  // Strip only tail annotations, never legal issuer names, classes, or ADR units.
+  return name.replace(/(?:\s+\((?:The|new)\)|\s+Common Stock)+$/gi, '').trim() || name;
+}

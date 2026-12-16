@@ -887,3 +887,62 @@ test('holdings hides inert quote tabs on a phone and returns to the previous Wat
   await bar.getByRole('button', { name: '清單', exact: true }).click();
   await expect(sources.getByRole('button', { name: '突破訊號' })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('F4 reconciled cash and negative adjustment fit desktop, iPad and phone', async ({page})=>{
+  await installLineAccount(page);
+  const accountId='c6729953-265c-477b-a250-8a3fadeaab5d';
+  const account={id:accountId,name:'現金帳測試',kind:'tw-broker',currency:'TWD',broker:'sinopac',
+    principal:'1000000',principalSetAt:'2026-12-17T03:00:00.000Z',principalOpening:[['2330.TW','1000','100']]};
+  let revision=7;
+  let cashAdjustments: Record<string,unknown>[]=[];
+  const purchasedOldAccount=()=>({version:1,accounts:[{
+    account:{...account,cashAdjustments},holdings:[],revision,
+  }]});
+  await open(page,()=>page.route('**/functions/v1/user-settings', route=>{
+    const body=route.request().postDataJSON();
+    if (body.action==='access.get') return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+    // The cloud shell starts these explicit, read-only side requests. This
+    // fixture has no notification inbox, cloud lists/parameters or API sync.
+    if (body.action==='push.inbox.status') return route.fulfill({json:{ok:true,data:{enabled:false}}});
+    if (body.action==='stocks.list' || body.action==='watchlists.list') return route.fulfill({json:{ok:true,data:[]}});
+    if (body.action==='holdings.mexc.status') return route.fulfill({json:{ok:true,data:{connections:[],retryAt:null,configured:false}}});
+    if (body.action==='holdings.sinopac.status') return route.fulfill({status:403,json:{ok:false,error:'此帳號無永豐同步權限。'}});
+    if (body.action==='holdings.list') return route.fulfill({json:{ok:true,data:purchasedOldAccount()}});
+    if (body.action==='holdings.statement.status') return route.fulfill({json:{ok:true,data:{
+      links:[{accountId,broker:'sinopac',market:'TW',pending:0}],messages:[],unlinkedPending:0,
+    }}});
+    if (body.action==='holdings.statement.cashLedger') return route.fulfill({json:{ok:true,data:{accounts:[{
+      revision,accountId,status:'ready',trades:[{id:'sinopac:TW:fixture-sale',accountId,symbol:'2330.TW',
+        tradeDate:'2026-12-21',appliedAt:'2026-12-21T09:00:00Z',quantity:'1000',amount:'120000',
+        side:'sell',currency:'TWD',before:'1000',after:'0'}],
+    }]}}});
+    if (body.action==='holdings.adjustCash') {
+      expect(body.accountId).toBe(accountId);
+      expect(body.expectedRevision).toBe(revision);
+      cashAdjustments=[{...body.adjustment,at:'2026-12-22T09:00:00.000Z'}];
+      revision++;
+      return route.fulfill({json:{ok:true,data:purchasedOldAccount()}});
+    }
+    return route.fallback();
+  }));
+  await panel(page).getByRole('combobox',{name:'持股帳戶'}).selectOption(accountId);
+  const principal=panel(page).getByRole('region',{name:'帳戶本金摘要'});
+  await expect(principal).toContainText('1,020,000.00 TWD');
+  await expect(principal).toContainText('已實現損益');
+  await expect(principal).toContainText('20,000.00 TWD');
+  const adjust=panel(page).getByRole('form',{name:'調整現金'});
+  await adjust.getByLabel('現金調整（TWD）').fill('-500');
+  await adjust.getByLabel('現金調整備註').fill('手動匯出');
+  await adjust.getByRole('button',{name:'調整現金'}).click();
+  await expect(principal).toContainText('1,019,500.00 TWD');
+  for(const [width,height] of [[1440,900],[1194,834],[834,1194],[390,844]] as const){
+    await page.setViewportSize({width,height});
+    await settleLayout(page);
+    const box=await adjust.boundingBox();
+    expect(box).not.toBeNull();
+    expect(box!.width).toBeGreaterThan(200);
+    expect(box!.x+box!.width).toBeLessThanOrEqual(width);
+    expect((await adjust.getByRole('button',{name:'調整現金'}).boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(0);
+  }
+});

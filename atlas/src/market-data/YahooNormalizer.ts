@@ -17,7 +17,7 @@ import {
   isSessionCloseObservation,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
-import { calendarDate, marketDateTime, sessionDate, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
+import { calendarDate, marketDateTime, sessionDate, TAIWAN_INDEX_EXCHANGES, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
 import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
@@ -387,6 +387,13 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   // summer opening row is still on the previous UTC date; it is not yesterday’s close.
   const zone = timeframe === '1D' ? indexZone(canonicalSymbol) : undefined;
   let previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  if (timeframe === '1D' && canonicalSymbol && Object.hasOwn(TAIWAN_INDEX_EXCHANGES, canonicalSymbol)) {
+    const quoteDay = calendarDate(quoteTime, market);
+    // An MIS packet can include a previous-close estimate; prefer the actual
+    // last completed trading day's normalized daily row when available.
+    previous = bars.filter(bar => calendarDate(bar.time, market) < quoteDay).at(-1)?.close
+      ?? meta?.chartPreviousClose;
+  }
   if (zone && meta?.exchangeTimezoneName === zone) {
     const venueDate = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
     const printDate = venueDate.format(quoteTime * 1000);

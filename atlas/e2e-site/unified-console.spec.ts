@@ -4,7 +4,7 @@ import { isCompactConsole, openConsoleSection } from './console-nav';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
-import { accessEnvelope, mockDeviceAccount } from './account-fixture';
+import { accessEnvelope, accountDatabase, DEVICE_USER_ID, mockDeviceAccount } from './account-fixture';
 
 test('filter application is reachable and changes the rows, URL, and reloaded view', async ({ page }) => {
   await mockSite(page, { report: buildReport(20) });
@@ -273,10 +273,32 @@ test('[b14-b] a non-admin link replaces its URL with 我的 without exposing too
 test('[b14-b] empty backup does not export and the backup disclosure has no native marker', async ({ page }) => {
   await mockSite(page);
   await mockDeviceAccount(page, false, 'cloud');
+  await page.route('**/functions/v1/user-settings', route => {
+    const action = route.request().postDataJSON()?.action;
+    return action === 'groups.list' || action === 'stocks.list'
+      ? route.fulfill({ json: { ok: true, data: [] } }) : route.fallback();
+  });
+  await page.route('**/__empty-backup-fixture', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Empty backup fixture</title>' }));
+  await page.goto('./__empty-backup-fixture');
+  await page.evaluate(database => new Promise<void>((resolve, reject) => {
+    const request = indexedDB.open(database, 4);
+    request.onupgradeneeded = () => {
+      request.result.createObjectStore('symbols', { keyPath: 'symbol' });
+      request.result.createObjectStore('app');
+    };
+    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      const transaction = db.transaction('app', 'readwrite');
+      transaction.objectStore('app').put({ watchlist: [], activeSymbol: '2330.TW', provider: 'market' }, 'settings');
+      transaction.oncomplete = () => { db.close(); resolve(); };
+      transaction.onabort = () => { db.close(); reject(transaction.error); };
+    };
+  }), accountDatabase(DEVICE_USER_ID, 'cloud'));
   await page.goto('./?page=console&view=backup');
   const backup = page.getByRole('region', { name: '清單備份', exact: true });
-  await expect(backup.getByText('目前沒有可匯出的清單。')).toBeVisible();
-  await expect(backup.getByRole('button', { name: '匯出清單備份', exact: true })).toBeDisabled();
+  await expect(backup.getByText('目前沒有可匯出的清單、收藏、分組或均線參數。')).toBeVisible();
+  await expect(backup.getByRole('button', { name: '匯出備份', exact: true })).toBeDisabled();
   await expect(backup.getByRole('button', { name: '匯入備份', exact: true })).toBeEnabled();
   const disclosure = page.locator('.console-cloud-disclosure');
   await expect(disclosure.locator('summary')).toHaveCSS('list-style-type', 'none');

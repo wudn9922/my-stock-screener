@@ -21,7 +21,34 @@ export interface HoldingAccount {
   broker: Broker;
   mapping?: ColumnMapping;
   principal?: string;
+  principalSetAt?: string;
+  /** Compact immutable opening lots; absent when the saved basis is unavailable. */
+  principalOpening?: [symbol: string, quantity: string, averageCost: string][];
+  cashAdjustments?: CashAdjustment[];
 }
+export interface CashAdjustment { id: string; amount: string; note: string; at: string }
+export const CASH_LEDGER_LEGACY_START = '2026-12-16T16:00:00.000Z';
+export const CASH_ADJUSTMENTS_MAX = 20;
+export interface CashLedgerTrade {
+  id: string;
+  accountId: string;
+  symbol: string;
+  tradeDate: string;
+  appliedAt: string;
+  quantity: string;
+  amount: string;
+  side: 'buy' | 'sell';
+  currency: 'TWD' | 'USD';
+  before: string | null;
+  after: string | null;
+}
+export interface CashLedgerSource {
+  accountId: string;
+  revision: number;
+  status: 'ready' | 'unavailable' | 'loading';
+  trades: readonly CashLedgerTrade[];
+}
+
 export interface Holding {
   id: string;
   accountId: string;
@@ -81,9 +108,23 @@ export function holdingDecimal(value: unknown, zero = false): string {
 export function accountMarket(account: HoldingAccount): HoldingMarket {
   return account.kind === 'tw-broker' ? 'TW' : account.kind === 'us-broker' ? 'US' : 'CRYPTO';
 }
+function ledgerTimestamp(value: unknown) {
+  if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z$/.test(value)
+      || !Number.isFinite(Date.parse(value)) || new Date(value).toISOString() !== value) fail();
+  return value;
+}
+export function validateCashAdjustmentInput(value: unknown) {
+  const row = holdingsObject(value);
+  keys(row, ['id', 'amount', 'note']);
+  const id = holdingsId(row.id);
+  if (typeof row.amount !== 'string' || !/^-?(?:0|[1-9]\d{0,14})(?:\.\d{1,18})?$/.test(row.amount)
+      || !/[1-9]/.test(row.amount) || typeof row.note !== 'string' || !row.note.trim()
+      || row.note.length > 80 || /[\x00-\x1f\x7f]/.test(row.note)) fail();
+  return { id, amount: row.amount, note: row.note.trim() };
+}
 export function validateHoldingAccount(value: unknown): HoldingAccount {
   const row = holdingsObject(value);
-  keys(row, ['id', 'name', 'kind', 'currency', 'broker', 'mapping', 'principal']);
+  keys(row, ['id', 'name', 'kind', 'currency', 'broker', 'mapping', 'principal', 'principalSetAt', 'principalOpening', 'cashAdjustments']);
   const id = holdingsId(row.id);
   if (typeof row.name !== 'string' || !row.name.trim() || row.name.length > 40 || /[\x00-\x1f\x7f]/.test(row.name))
     fail();
@@ -112,7 +153,31 @@ export function validateHoldingAccount(value: unknown): HoldingAccount {
     };
   }
   const principal = row.principal === undefined ? undefined : holdingDecimal(row.principal);
-  return { id, name: row.name.trim(), kind, currency, broker, ...(mapping ? { mapping } : {}), ...(principal === undefined ? {} : { principal }) };
+  const principalSetAt = row.principalSetAt === undefined ? undefined : ledgerTimestamp(row.principalSetAt);
+  let principalOpening: HoldingAccount['principalOpening'];
+  if (row.principalOpening !== undefined) {
+    if (!principalSetAt || !principal || !Array.isArray(row.principalOpening) || row.principalOpening.length > 60) fail();
+    principalOpening = row.principalOpening.map((item: unknown) => {
+      if (!Array.isArray(item) || item.length !== 3 || typeof item[0] !== 'string'
+          || !/^[A-Z0-9][A-Z0-9./-]{0,31}$/.test(item[0])) fail();
+      return [item[0], holdingDecimal(item[1]), holdingDecimal(item[2], true)];
+    });
+    if (new Set(principalOpening.map(([symbol]) => symbol)).size !== principalOpening.length) fail();
+  }
+  let cashAdjustments: CashAdjustment[] | undefined;
+  if (row.cashAdjustments !== undefined) {
+    if (!Array.isArray(row.cashAdjustments) || row.cashAdjustments.length > CASH_ADJUSTMENTS_MAX) fail();
+    cashAdjustments = row.cashAdjustments.map((item: unknown) => {
+      const adjustment = holdingsObject(item);
+      keys(adjustment, ['id', 'amount', 'note', 'at']);
+      return { ...validateCashAdjustmentInput({id: adjustment.id, amount: adjustment.amount, note: adjustment.note}),
+        at: ledgerTimestamp(adjustment.at) };
+    });
+    if (new Set(cashAdjustments.map((item) => item.id)).size !== cashAdjustments.length) fail();
+  }
+  return { id, name: row.name.trim(), kind, currency, broker, ...(mapping ? { mapping } : {}),
+    ...(principal === undefined ? {} : { principal }), ...(principalSetAt ? { principalSetAt } : {}),
+    ...(principalOpening ? { principalOpening } : {}), ...(cashAdjustments ? { cashAdjustments } : {}) };
 }
 export function validateHolding(value: unknown, account?: HoldingAccount): Holding {
   const row = holdingsObject(value);
@@ -224,6 +289,10 @@ export async function handleHoldings(db: HoldingsDatabase, owner: string, body: 
     expected = holdingsRevision(body.expectedRevision);
   } else if (operation === 'setPrincipal') {
     payload = { accountId: holdingsId(body.accountId), principal: body.principal === null ? null : holdingDecimal(body.principal) };
+    expected = holdingsRevision(body.expectedRevision);
+    if (expected === null) fail();
+  } else if (operation === 'adjustCash') {
+    payload = { accountId: holdingsId(body.accountId), adjustment: validateCashAdjustmentInput(body.adjustment) };
     expected = holdingsRevision(body.expectedRevision);
     if (expected === null) fail();
   } else if (operation === 'upsert') {

@@ -108,6 +108,16 @@ test('a live ^TWII bar says so when no same-unit intraday volume exists, with no
   const missing = page.getByTestId('index-volume-missing');
   await expect(missing).toHaveText('今日量：盤中來源未提供');
   await expect(missing).toHaveAttribute('title', /台灣交易所 MIS/);
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('—');
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+});
+
+test('[B18 R5] the Taiwan index after close does not display zero or a live-session volume notice', async ({ page }) => {
+  await chart(page, '^TWII', twii(0), 0, undefined, new Date('2026-10-08T06:45:00Z'));
+  const missing = page.getByTestId('index-volume-missing');
+  await expect(missing).toHaveText('收盤量：日線來源未提供');
+  await expect(missing).not.toHaveAttribute('title', /盤中來源/);
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('—');
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
 });
 

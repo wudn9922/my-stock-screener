@@ -161,6 +161,8 @@ jobs:
     uses: ./.github/workflows/generated-pages.yml
     permissions:
       contents: read
+      # GitHub validates nested reusable jobs even when suppress_failure_notice skips them.
+      actions: read
       pages: write
       id-token: write
     with:

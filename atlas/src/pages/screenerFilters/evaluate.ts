@@ -40,11 +40,14 @@ const TREND_TESTS: Record<TrendFlag, (item: GroupItem) => boolean> = {
  * Watchlist baseline protection still uses `filterAvailability` before calling this evaluator.
  */
 export function applyFilters(items: readonly GroupItem[], state: FilterState, context: FilterContext): GroupItem[] {
-  const dateSensitive = state.vol !== null || state.vr !== null
+  const dateSensitive = state.dayVol != null || state.vol !== null || state.vr !== null
     || (state.amt != null && items.some(item => item.metrics?.turnover20 != null))
     || state.rs !== null || state.rs1 !== null || state.rs3 !== null;
-  if (context.asOf && dateSensitive) items = items.filter(item => item.asOf === context.asOf);
+  const observationDay = state.dayVol != null ? (context.dailyAsOf ?? context.asOf) : context.asOf;
+  if (observationDay && dateSensitive) items = items.filter(item => item.asOf === observationDay);
   const available = filterAvailability(items, context);
+  if (state.dayVol != null && (!observationDay || available.dayVol
+    || state.tr.some(flag => trendFlagUnavailable(flag, available)))) return [];
   // Old standalone turnover filters deliberately leave an entirely unavailable field unapplied.
   // The reconstructed v2 preset (including a shared URL) may never admit a stock on that basis.
   if (ambushLiquidityUnavailable(state, context.market, available)) return [];
@@ -77,6 +80,7 @@ export function applyFilters(items: readonly GroupItem[], state: FilterState, co
   if (rs3 !== null && !available.rs3) tests.push((item) => (item.metrics?.rs63 ?? -Infinity) > rs3);
   if (rs1 !== null && !available.rs1) tests.push((item) => (item.metrics?.rs21 ?? -Infinity) > rs1);
   if (vr !== null && !available.vr) tests.push((item) => (item.metrics?.volVsPrev ?? -Infinity) >= vr);
+  if (state.dayVol != null) tests.push(item => item.status !== 'failed' && (item.volume ?? -Infinity) >= state.dayVol!);
   if (vol !== null && !available.vol) tests.push((item) => (item.metrics?.volumeAvg20 ?? -Infinity) >= vol);
   for (const filter of VOLATILITY_FILTERS) {
     const bound = state[filter.key];
