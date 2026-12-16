@@ -837,7 +837,7 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   expect(leaks).toEqual([]);
 });
 
-test('[foreign-flow] listed 2308 preserves mobile plot width and reachable timeframes', async ({ page }) => {
+async function mockListedLayout(page: Page) {
   const symbol = '2308.TW';
   const dates = dailyBars(symbol).slice(-30).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
   await mockDeviceAccount(page);
@@ -847,21 +847,25 @@ test('[foreign-flow] listed 2308 preserves mobile plot width and reachable timef
     flow: dates.map((date, i) => ({ date, net: (i % 2 ? 1329 : -12345) * 1000 })),
     holdings: dates.map((date, i) => ({ date, count: (1_506_150 + i * 100) * 1000, pct: 58.09 })),
   } }));
-  await page.setViewportSize({ width: 390, height: 844 });
   await openPersonalChart(page, symbol);
+}
 
-  const region = page.getByRole('region', { name: '外資買賣超' });
-  const chart = page.getByTestId('chart');
-  const plot = chart.locator('.tv-lightweight-charts tr:first-child td:nth-child(2) canvas').last();
-  const weekly = page.getByRole('button', { name: '週期 1W', exact: true });
-  const bounds = async () => {
-    await settleLayout(page);
-    return plot.evaluate(canvas => {
+async function listedPlotBounds(page: Page) {
+  await settleLayout(page);
+  return page.getByTestId('chart').locator('.tv-lightweight-charts tr:first-child td:nth-child(2) canvas').last()
+    .evaluate(canvas => {
       const rect = canvas.getBoundingClientRect();
       const host = canvas.closest('.chart-host')!.getBoundingClientRect();
       return { gutter: rect.left - host.left, width: rect.width };
     });
-  };
+}
+
+test('[foreign-flow] listed 2308 preserves mobile plot width and reachable timeframes', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockListedLayout(page);
+  const region = page.getByRole('region', { name: '外資買賣超' });
+  const weekly = page.getByRole('button', { name: '週期 1W', exact: true });
+  const bounds = () => listedPlotBounds(page);
   const checkReachable = async () => {
     await expectForeignChartAboveDock(page);
     await expect.poll(() => weekly.evaluate(el => {
@@ -887,10 +891,19 @@ test('[foreign-flow] listed 2308 preserves mobile plot width and reachable timef
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(region.locator('.foreign-pane-readout')).toContainText('外資 +1,329 張');
   await expect.poll(async () => (await bounds()).width).toBe(before.width);
+});
 
-  await page.setViewportSize({ width: 1440, height: 900 });
-  // Wide charts still have a separate, visible native left axis for the histogram.
-  await expect.poll(async () => (await bounds()).gutter).toBeGreaterThan(20);
+test('[foreign-flow] listed 2308 retains its native left axis on desktop', async ({ browser, baseURL }) => {
+  // Use actual desktop metrics instead of resizing a DPR-3, touch-enabled iPhone
+  // emulator to a desktop window (the backing canvases would be oversized).
+  const desktop = await browser.newPage({ baseURL, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  try {
+    await mockListedLayout(desktop);
+    await expect(desktop.locator('.foreign-pane-readout')).toContainText('外資 +1,329 張 · 持股 1,509,050 張');
+    await expect.poll(async () => (await listedPlotBounds(desktop)).gutter).toBeGreaterThan(20);
+  } finally {
+    await desktop.close();
+  }
 });
 
 test('[foreign-flow] quota and empty do not appear as zero; hidden listed indicator makes no request', async ({ page }) => {
