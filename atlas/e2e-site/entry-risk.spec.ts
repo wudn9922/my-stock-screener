@@ -141,7 +141,7 @@ test('研究頁：只開放同幣別且核對過現金帳的淨值，不將局�
   await page.getByText('進場模擬計算器',{exact:true}).click();
   const form = page.locator('.risk-entry');
   const sources = form.getByLabel('總資金來源');
-  await expect(sources.getByRole('option',{name:/沒有對帳單.*尚未支援/})).toBeDisabled();
+  await expect(sources.getByRole('option',{name:/沒有對帳單.*尚未支援/})).toHaveJSProperty('disabled', true);
   await expect(sources.getByRole('option',{name:'全部帳戶淨值'})).toHaveCount(0);
   await sources.selectOption('account:' + accountId);
   await expect(form).toContainText('1,020,000 TWD');
