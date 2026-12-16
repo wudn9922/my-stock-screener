@@ -103,6 +103,34 @@ class USSourceRevisionIntegration(_ArchiveCase):
         self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["added"], 0)
         self.assertEqual(ka.json_read(self.archive / ka.LOG, {})["events"], [event])
 
+    def test_raw_required_invalid_volume_holds_and_logs_only_safe_detail(self):
+        log = Mock()
+        self.job.log = log
+        self.q["indicators"]["quote"][0]["volume"][-1] = 123.125
+        self.collect()
+        self.assertEqual(ka.symbol_rows(self.archive, self.symbol), self.prior)
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+        self.assertTrue(self.job.entry(self.symbol)["archiveAdjustmentBlocked"])
+        [line] = [c.args[0] for c in log.call_args_list if c.args[0].startswith("US archive invalid row ")]
+        self.assertIn(self.symbol, line)
+        self.assertEqual(json.loads(line.split(": ", 1)[1]), {
+            "scope": "source", "row": 3, "date": self.days[-1], "field": "volume", "category": "fractional",
+        })
+        self.assertNotIn("123.125", line)
+
+    def test_only_proven_out_of_scope_daily_rows_can_have_missing_values(self):
+        packet = rev.source_packet(self.payload_data, self.symbol)
+        self.assertIsNotNone(packet)
+        as_of = datetime(2026, 10, 26, 10, 0, tzinfo=rev.NY)
+        packet["rows"].insert(0, ["2026-10-20", None, None, None, None, None])
+        packet["rows"].append(["2026-10-26", None, None, None, None, None])
+        _, tail = rev.checked_candidate(self.symbol, self.prior, packet, as_of)
+        self.assertEqual([r[0] for r in tail], [self.days[-1]])
+        with self.assertRaises(rev.policy.InvalidRevisionRow) as cm:
+            rev.checked_candidate(self.symbol, self.prior, packet, as_of.replace(hour=17))
+        self.assertEqual(cm.exception.detail["date"], "2026-10-26")
+        self.assertEqual(cm.exception.detail["category"], "missing")
+
     def test_adjustment_summary_counts_proof_after_write_and_plan_skip_reasons(self):
         job = self.job
         job.entry("COOL").update(archiveAdjustmentBlocked=True, retryAfter="2026-10-25")
