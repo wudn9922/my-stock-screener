@@ -207,13 +207,37 @@ class WorkflowCoverageTest(unittest.TestCase):
         self.assertIn("github.event_name == 'workflow_dispatch'", deploy["if"])
         self.assertIn("github.ref == 'refs/heads/main'", deploy["if"])
         self.assertIn("inputs.confirm", deploy["if"])
+        for gate in ("github.actor == github.repository_owner",
+                     "github.triggering_actor == github.repository_owner", "vars.GENERATED_BRANCH_MODE == '1'"):
+            self.assertIn(gate, deploy["if"])
         self.assertNotIn("needs.fill.result", deploy["if"])  # Valid partial outputs can still publish.
         self.assertEqual(deploy["uses"], "./.github/workflows/generated-pages.yml")
-        self.assertEqual(deploy["permissions"], {"contents": "read", "pages": "write", "id-token": "write"})
+        self.assertEqual(deploy["permissions"], {"contents": "read", "pages": "write", "id-token": "write", "actions": "read"})
         self.assertEqual(deploy["with"], {"suppress_failure_notice": "true"})
         pages = yaml.load((ROOT / ".github/workflows/generated-pages.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertIn("workflow_call", pages["on"])
         self.assertNotIn("Conservative PE ModelScope fill", pages["on"]["workflow_run"]["workflows"])
+
+    def test_modelscope_supplies_effective_permissions_for_both_notification_paths(self):
+        def read(filename):
+            return yaml.load((ROOT / ".github/workflows" / filename).read_text(), Loader=yaml.BaseLoader)
+
+        workflow = read("conservative-pe-modelscope-fill.yml")
+        pages = read("generated-pages.yml")
+        notifier = read("notify-failure.yml")
+        self.assertEqual(workflow["permissions"], {"contents": "read"})
+        self.assertEqual(workflow["jobs"]["fill"]["permissions"], {"contents": "write"})
+        # A skipped job is still validated when GitHub expands reusable workflows.
+        direct = workflow["jobs"]["notify-system-failure"]
+        nested = pages["jobs"]["notify-system-failure"]
+        self.assertEqual(direct["uses"], nested["uses"])
+        self.assertEqual(direct["uses"], "./.github/workflows/notify-failure.yml")
+        required = notifier["jobs"]["notify"].get("permissions", notifier["permissions"])
+        self.assertEqual(required, {"contents": "read", "actions": "read"})
+        self.assertEqual(direct["permissions"], required)
+        self.assertEqual(nested["permissions"], required)
+        for scope, access in (pages["permissions"] | required).items():
+            self.assertEqual(workflow["jobs"]["deploy-reports"]["permissions"].get(scope), access, scope)
 
     def test_all_producers_notify_without_altering_review_workflows(self):
         count = 0
