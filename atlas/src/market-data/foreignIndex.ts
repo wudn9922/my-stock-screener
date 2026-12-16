@@ -76,6 +76,36 @@ const asiaCloseMinutes: Readonly<Record<string, number>> = {
   'Asia/Hong_Kong': 16 * 60 + 10, 'Australia/Sydney': 16 * 60 + 10,
 };
 
+const hongKong = 'Asia/Hong_Kong';
+const sydney = 'Australia/Sydney';
+// ASX cash-market calendars, not ASX 24 derivatives. The exchange publishes the
+// last business day before Christmas and year-end separately for each year.
+// https://www.asx.com.au/markets/market-resources/trading-hours-calendar/cash-market-trading-hours/trading-calendar
+const asxEarlyCloseDays: ReadonlySet<string> = new Set([
+  '2026-12-24', '2026-12-31', '2027-12-24', '2027-12-31',
+]);
+const asxYearEndClosures: ReadonlySet<string> = new Set([
+  '2026-12-28', '2027-12-27', '2027-12-28',
+]);
+
+function asiaCloseOn(zone: string, date: string): number | null {
+  const weekday = new Date(date + 'T00:00:00Z').getUTCDay();
+  if (weekday === 0 || weekday === 6) return null;
+  if (zone === hongKong || zone === sydney) {
+    const monthDay = date.slice(5);
+    if (monthDay === '12-25' || monthDay === '01-01') return null;
+    if (zone === sydney) {
+      if (asxYearEndClosures.has(date)) return null;
+      if (asxEarlyCloseDays.has(date)) return 14 * 60 + 10;
+    }
+    // HKEX fixed holiday eves are half-days when traded. Wait for the end of
+    // the random 12:08–12:10 closing auction, not the 12:00 continuous session.
+    // https://www.hkex.com.hk/Services/Trading-hours-and-Severe-Weather-Arrangements/Trading-Hours/Securities-Market
+    if (zone === hongKong && (monthDay === '12-24' || monthDay === '12-31')) return 12 * 60 + 10;
+  }
+  return asiaCloseMinutes[zone] ?? null;
+}
+
 export function supportsAsiaIndexClose(symbol: string): boolean {
   return Object.hasOwn(asiaCloseMinutes, indexZone(symbol) ?? '');
 }
@@ -88,19 +118,27 @@ export function supportsAsiaIndexClose(symbol: string): boolean {
 export function completedAsiaIndexDay(symbol: string, observation: IndexObservation | undefined,
   time: number, price: number, last: { time: number; close: number } | undefined): string | null {
   const zone = indexZone(symbol), stamp = observation?.asOf;
-  if (!zone || !Object.hasOwn(asiaCloseMinutes, zone) || stamp !== time || !timestamp(stamp)) return null;
+  if (!zone || !Object.hasOwn(asiaCloseMinutes, zone) || stamp !== time || !timestamp(stamp) ||
+      !Number.isFinite(price) || price <= 0) return null;
   const asOf = foreignIndexPrintDate(symbol, observation);
-  if (!asOf || [0, 6].includes(new Date(asOf + 'T00:00:00Z').getUTCDay())) return null;
+  if (!asOf) return null;
+  const scheduledClose = asiaCloseOn(zone, asOf);
+  if (scheduledClose === null) return null;
   const parts = new Intl.DateTimeFormat('en-GB', {
     timeZone: zone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
   }).formatToParts(stamp * 1000);
   const clock = (type: 'hour' | 'minute' | 'second') => Number(parts.find(part => part.type === type)?.value);
   const elapsed = clock('hour') * 3600 + clock('minute') * 60 + clock('second');
+  const venueClose = scheduledClose * 60;
+  if (elapsed < venueClose || elapsed > venueClose + 900) return null;
   const regular = observation?.regular;
-  const venueClose = asiaCloseMinutes[zone]! * 60;
   if (regular && timestamp(regular.start) && timestamp(regular.end) && regular.start < regular.end &&
-      foreignIndexPrintDate(symbol, { asOf: regular.end }) === asOf &&
-      stamp >= regular.end && stamp <= regular.end + 900 && elapsed >= venueClose) return asOf;
-  return Number.isFinite(price) && price > 0 && last && last.close === price && foreignIndexDailyDate(symbol, last.time) === asOf &&
-    elapsed >= venueClose && elapsed <= venueClose + 900 ? asOf : null;
+      foreignIndexPrintDate(symbol, { asOf: regular.start }) === asOf &&
+      foreignIndexPrintDate(symbol, { asOf: regular.end }) === asOf) {
+    // A same-session calendar contradiction (the feed still has regular
+    // trading ahead) can't be turned into final evidence by a forming day bar.
+    if (stamp < regular.end) return null;
+    if (stamp <= regular.end + 900) return asOf;
+  }
+  return last && last.close === price && foreignIndexDailyDate(symbol, last.time) === asOf ? asOf : null;
 }

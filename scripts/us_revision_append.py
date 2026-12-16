@@ -3,6 +3,7 @@ from collections import Counter
 from datetime import date
 from decimal import Decimal
 from hashlib import sha256
+import math
 
 from scripts.universe_sources import US_SYMBOL
 
@@ -17,25 +18,82 @@ def _day(value):
     return value
 
 
+class InvalidRevisionRow(ValueError):
+    """A row rejection with a value-free diagnostic; preserve the existing hold code."""
+
+    def __init__(self, label, row, day, field, category, *, reason=None):
+        super().__init__(reason or f"invalid-{label}-row")
+        self.detail = {"scope": label, "row": row, "field": field, "category": category}
+        if day is not None:
+            self.detail["date"] = day
+
+
+def _number(value):
+    if value is None or value == "":
+        return None, "missing"
+    try:
+        number = Decimal(str(value))
+    except (ArithmeticError, TypeError, ValueError):
+        return None, "non-numeric"
+    if not number.is_finite():
+        return None, "nonfinite"
+    return number, None
+
+
+def _normalization_failure(row):
+    # Explanation only, after the archive writer has already rejected the row.
+    values = []
+    for field, raw in zip(FIELDS[:4], row[1:5], strict=True):
+        value, category = _number(raw)
+        if category is not None:
+            return field, category
+        if value <= 0:
+            return field, "nonpositive"
+        values.append(value)
+    for field, value in zip(FIELDS[:4], values, strict=True):
+        if not math.isfinite(float(value)):
+            return field, "outside-finite-range"
+    o, h, low, c = values
+    if low > min(o, c):
+        return "low", "ohlc-bounds"
+    if h < max(o, c):
+        return "high", "ohlc-bounds"
+    for field, value in zip(FIELDS[:4], values, strict=True):
+        if round(float(value), 4) <= 0:
+            return field, "nonpositive-on-storage-grid"
+    # Volume already passed integer/domain checks; a finite value can still
+    # exceed the Decimal precision of the writer's integer quantization.
+    return "volume", "storage-conversion"
+
+
 def _canonical(rows, label):
     from scripts.kline_archive import normalize
 
     bars = {}
-    for r in rows:
+    for index, r in enumerate(rows, 1):
         if not isinstance(r, (list, tuple)) or len(r) != 6:
-            raise ValueError(f"invalid-{label}-row")
+            raise InvalidRevisionRow(label, index, None, "row", "row-shape")
         try:
             day = _day(r[0])
-            if day in bars or bars and day <= next(reversed(bars)):
-                raise ValueError
-            v = Decimal(str(r[5]))
-            if not v.is_finite() or v != v.to_integral_value() or v < 0:
-                raise ValueError
-            # The archive writer checks *raw* OHLC before rounding. This is its
-            # actual conversion, including its exact float rounding convention.
+        except ValueError as exc:
+            raise InvalidRevisionRow(label, index, None, "date", "malformed-date") from exc
+        if day in bars:
+            raise InvalidRevisionRow(label, index, day, "date", "duplicate-session")
+        if bars and day <= next(reversed(bars)):
+            raise InvalidRevisionRow(label, index, day, "date", "out-of-order-session")
+        v, category = _number(r[5])
+        if category is None and v != v.to_integral_value():
+            category = "fractional"
+        if category is None and v < 0:
+            category = "negative"
+        if category is not None:
+            raise InvalidRevisionRow(label, index, day, "volume", category)
+        # Use the archive writer's exact raw OHLC validation and rounding.
+        try:
             bars[day] = normalize(r)
         except (ArithmeticError, ValueError, TypeError, IndexError) as exc:
-            raise ValueError(f"invalid-{label}-row") from exc
+            field, category = _normalization_failure(r)
+            raise InvalidRevisionRow(label, index, day, field, category) from exc
     if not bars:
         raise ValueError(f"empty-{label}")
     return bars
@@ -159,6 +217,9 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions):
                        tailSha256=_hash([src[d] for d in tail]), units=UNITS.copy())
         out.update(status="would-append", reason="source-minor-revision", appendCount=len(tail), receipt=receipt)
         return out
+    except InvalidRevisionRow as exc:
+        out["invalidRow"] = exc.detail
+        return hold(str(exc))
     except (ArithmeticError, ValueError, TypeError, IndexError) as exc:
         valid = {"invalid-source-row", "invalid-archive-row", "empty-source", "empty-archive", "invalid-date"}
         return hold(str(exc) if str(exc) in valid else "invalid-evidence")

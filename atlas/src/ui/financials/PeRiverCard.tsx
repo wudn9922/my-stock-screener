@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { type FinancialHistory } from '../../fundamentals/FinancialHistory';
-import { PUBLISH_DELAY_DAYS, ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
+import { ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
 import { calendarDate, getMarketProfile } from '../../market-data/MarketProfile';
 import { PanelBoundary } from '../PanelBoundary';
 import { FoldCard } from './FoldCard';
@@ -9,7 +9,7 @@ import { FinancialNote } from './FinancialNote';
 import { Skeleton } from '../PageState';
 import { BAND_COLORS, buildRiverChartData } from './peRiverChartData';
 import { currentBasisLabel, coverageText, delayText, epsBasisText, excludedText, percentileText, premiumText, shortWarning, unavailableDetail } from './peRiverText';
-import { weeklyPeQuote, type WeeklyPeQuote } from './weeklyPeQuote';
+import { weeklyPePrices, weeklyPeQuote, type WeeklyPeQuote } from './weeklyPeQuote';
 import './peRiver.css';
 
 // lightweight-charts is only fetched once there is a river to draw.
@@ -31,13 +31,15 @@ export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Pro
       catch (error) { signal.throwIfAborted(); void error; /* retain the available archive */ }
     }
     const last = result.bars.at(-1);
+    const market = getMarketProfile(symbol);
+    const closingQuote = weeklyPeQuote(result, market);
     return {
       status: 'ok',
-      bars: result.bars.map((bar) => ({ time: bar.time, close: bar.close })),
+      bars: weeklyPePrices(result, market, closingQuote),
       priceBasis: result.priceBasis,
       asOfSec: result.quote?.asOf ?? result.asOf ?? last?.time ?? 0,
       stale: result.cacheStatus === 'stale',
-      closingQuote: weeklyPeQuote(result, getMarketProfile(symbol)),
+      closingQuote,
     };
   } catch (error) {
     if (signal.aborted) return { status: 'loading' };
@@ -221,7 +223,7 @@ function riverSummary(load: PriceLoad, result: ReturnType<typeof buildPeRiver> |
   if (result && result.status === 'ok') {
     const current = result.model.current;
     const basisNote = market === 'US' && current?.basis === 'ttm'
-      ? `。河流圖為避免提前使用財報，季末至少 ${PUBLISH_DELAY_DAYS.US.quarter} 天後才納入 EPS；圖表標頭採最新估值快照，可能已含新一季。` : '';
+      ? '。河流圖使用價格當時已可用的 EPS；圖表標頭採最新估值快照，可能已含新一季。' : '';
     return current ? `${priceDate} · ${currentBasisLabel(current)} ${formatMultiple(current.pe)} · EPS 期末 ${current.epsPeriodEnd} · ${percentileText(current)}${basisNote}` : '河流圖已計算，目前沒有可用的本益比';
   }
   return result?.message ?? '資料不足，無法計算河流圖';

@@ -234,7 +234,51 @@ def gaps(keys):
     return sorted(set(range(keys[0], keys[-1] + 1)) - set(keys)) if keys else []
 
 
-def audit(report_dir, check=None):
+def comparison_review(root, candidates, now=None):
+    """Intersect the reviewed sample with today's gaps. Readability records a
+    manual inspection of the following report, never an inference from tw.json.
+    Rejected observations are diagnostic only and cannot authorize a write.
+    """
+    from datetime import datetime, timezone
+    import apply_tw_historical_eps as writer
+
+    # Group by first failing check. Page numbers count from the PDF cover.
+    holds = {
+        "original_half_year_only": ("7794.TWO/2025Q2", "6835.TW/2021Q2"),  # pp.8,5
+        "original_missing": ("6671.TW/2018Q1", "6598.TW/2019Q2", "6887.TW/2024Q3", "6924.TW/2024Q3",
+                             "6924.TW/2021FY", "7827.TW/2022FY"),
+        "continuing_operations_only": ("6671.TW/2018Q2", "6671.TW/2018Q3"),  # p.6
+        "different_entity_usd": ("6933.TW/2023Q1",),  # AMAX Engineering vs group
+        "diluted_shares_changed": ("6933.TW/2023Q2",),  # note p.34: 36,176 vs 36,286
+        "note_disagrees": ("4581.TW/2019Q3",),  # pp.26,24: 19,048 / 30,000 vs printed .64
+        "exchange_ratio_changed": ("3716.TW/2023Q3", "3716.TW/2023FY"),  # 1:0.5
+    }
+    unreadable = {
+        "annual_not_q4": ("3715.TW/2021Q4", "3716.TW/2023Q4", "4581.TW/2018Q4"),
+        "no_comparison_found": ("7827.TW/2025Q2", "6962.TW/2021FY"),
+        "wrong_document": ("6887.TW/2021FY",),  # link labelled FY2022 serves governance rules
+    }
+    details = {}
+    list(writer.replay(root / "financials", now or datetime.now(timezone.utc), details=details))
+    reviewed = {key: (True, outcome) for key, outcome in details.items() if "/" in key}
+    for readable, reasons in ((True, holds), (False, unreadable)):
+        for reason, keys in reasons.items():
+            for key in keys:
+                if key in reviewed:
+                    raise ValueError(f"duplicate comparison review: {key}")
+                reviewed[key] = (readable, reason)
+    result = {}
+    for period, keys in candidates.items():
+        sample = {key: reviewed[key] for key in sorted(keys & reviewed.keys())}
+        rejected = {key: outcome for key, (_, outcome) in sample.items() if outcome != "filled"}
+        result[period] = dict(candidates=len(keys), sampled=len(sample), unreviewed=len(keys) - len(sample),
+                              readable=sum(readable for readable, _ in sample.values()),
+                              eligible=sorted(sample.keys() - rejected.keys()),
+                              rejected=dict(Counter(rejected.values())), holds=rejected)
+    return result
+
+
+def audit(report_dir, check=None, *, comparisons=False):
     root = Path(report_dir)
     errors, totals = [], Counter()
     examples = defaultdict(list)
@@ -267,6 +311,7 @@ def audit(report_dir, check=None):
     backfill_path = root / "fundamentals/tw-mops-backfill.json"
     loaded = load(backfill_path, backfill_pages) if backfill_path.exists() else None
     pages, last_page = loaded if isinstance(loaded, tuple) else ({}, None)
+    candidates = {"quarterly": set(), "annual": set()}
     gap_reasons, gap_reasons_by_year, gap_list = Counter(), defaultdict(Counter), []
     state = load(root / "fundamentals/tw-financials-finmind.json", lambda doc: doc["fetch"])
     if not isinstance(state, dict):
@@ -322,6 +367,8 @@ def audit(report_dir, check=None):
                 record("bs_without_pl_whole_year_pattern", symbol, f"{year}Q{q}")
             reason = gap_reason(code, year, q, finmind, pages, last_page, official, official_seasons)
             route = "next_year_comparative" if has(quarterly.get((year + 1, q), {}), PL) else "none"
+            if comparisons and route == "next_year_comparative":
+                candidates["quarterly"].add(f"{symbol}/{year}Q{q}")
             gap_reasons[reason] += 1
             gap_reasons_by_year[str(year)][reason] += 1
             record("gap_route_" + route, symbol, f"{year}Q{q}")
@@ -367,6 +414,8 @@ def audit(report_dir, check=None):
                     # A later annual report shows this year as its comparative column.
                     if f"{year + 1}Q4" in official.get(code, {}):
                         record("eps_route_next_year_comparative", symbol, year)
+                        if comparisons:
+                            candidates["annual"].add(f"{symbol}/{year}FY")
                 record("eps_reason_" + reason, symbol, year)
         ag = gaps(annual)
         qg = gaps(year * 4 + q - 1 for year, q in quarterly)
@@ -425,7 +474,8 @@ def audit(report_dir, check=None):
             }
     if not totals["files"]:
         errors.append("no Taiwan financial statement files")
-    return {"totals": dict(totals), "finmind_state": dict(fetch_counts),
+    return {**({"comparison_review": comparison_review(root, candidates)} if comparisons else {}),
+            "totals": dict(totals), "finmind_state": dict(fetch_counts),
             "eps_null_by_year": dict(sorted(eps_by_year.items())),
             "annual_periods_by_year": dict(sorted(annual_periods_by_year.items())),
             "annual_null": dict(annual_null), "annual_null_by_year": dict(sorted(annual_null_by_year.items())),
@@ -450,6 +500,7 @@ def main(argv=None):
     parser.add_argument("--json", type=Path, help="optional output file (default: stdout only)")
     parser.add_argument("--check", type=check_arg)
     parser.add_argument("--strict", action="store_true")
+    parser.add_argument("--comparison-review", action="store_true", help="count reviewed pairs among current routes")
     parser.add_argument("--gaps-json", type=Path,
                         help="optional file for every quarter with a balance sheet but no income statement: "
                              "[symbol, season, reason, route]")
@@ -461,7 +512,7 @@ def main(argv=None):
         print(json.dumps(stats, sort_keys=True))
         failed = any(not row["compared"] or row["over_2pct"] * 20 > row["compared"] for row in stats.values())
         return int(failed)
-    result = audit(args.report_dir, args.check)
+    result = audit(args.report_dir, args.check, comparisons=args.comparison_review)
     gap_list = result.pop("gap_list")
     if args.gaps_json:
         args.gaps_json.write_text(json.dumps(gap_list, ensure_ascii=False) + "\n", encoding="utf-8")

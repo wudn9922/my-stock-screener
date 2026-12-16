@@ -1,7 +1,7 @@
-import { marketCalendar } from '../../market-data/MarketCalendar';
+import { marketCalendar, type MarketCalendarStore } from '../../market-data/MarketCalendar';
 import type { BarResult } from '../../market-data/MarketDataProvider';
 import { calendarDate, calendarPeriodStart, marketDateTime, sessionDate, type MarketProfile } from '../../market-data/MarketProfile';
-import type { CurrentPe } from '../../fundamentals/peRiver';
+import type { CurrentPe, PriceBar } from '../../fundamentals/peRiver';
 
 export interface WeeklyPeQuote {
   time: number;
@@ -46,6 +46,42 @@ export function weeklyPeQuote(result: BarResult, market: MarketProfile): WeeklyP
     }
   }
   return { time: bar.time, date, week, completed: Boolean(verifiedClose && restClosed) };
+}
+
+/**
+ * Link EPS to the price's actual observation, not to the later retrieval. A whole past week's
+ * observation needs a fully known US schedule. For the newest bar use same-week price evidence,
+ * particularly when it is still a partial week. Otherwise keep the existing conservative cutoff.
+ */
+export function weeklyPePrices(result: BarResult, market: MarketProfile, evidence?: WeeklyPeQuote,
+  calendar: Pick<MarketCalendarStore, 'sessionForDate'> = marketCalendar): PriceBar[] {
+  return result.bars.map((bar, index) => {
+    const base = { time: bar.time, close: bar.close };
+    if (market.market !== 'US') return base;
+    if (index === result.bars.length - 1) {
+      if (!evidence?.date || evidence.time !== bar.time) return base;
+      const session = calendar.sessionForDate('US', evidence.date);
+      if (session === null) return base;
+      const quoted = result.quote?.regularSessionPrint ?? result.quote;
+      const matchingPrint = !result.quote?.researchSession && quoted && quoted.price === bar.close
+        && sessionDate(quoted.asOf, market) === evidence.date ? quoted.asOf : undefined;
+      if (session) return { ...base, observedAt: Math.min(session.close, matchingPrint ?? session.close) };
+      if (matchingPrint !== undefined) {
+        // Without a verified timetable, don't turn an after-hours timestamp into a later cutoff.
+        const normalClose = marketDateTime(evidence.date, market.sessionCloseMinutes, market);
+        return { ...base, observedAt: Math.min(matchingPrint, normalClose) };
+      }
+      return base;
+    }
+    const week = calendarDate(calendarPeriodStart(bar.time, '1W', market), market);
+    let observedAt: number | undefined;
+    for (let offset = 0; offset < 5; offset++) {
+      const session = calendar.sessionForDate('US', laterDay(week, offset));
+      if (session === undefined) return base;
+      if (session) observedAt = session.close;
+    }
+    return observedAt === undefined ? base : { ...base, observedAt };
+  });
 }
 
 export function weeklyPeBasis(current: CurrentPe, quote?: WeeklyPeQuote): string {

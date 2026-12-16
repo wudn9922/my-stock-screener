@@ -1107,13 +1107,15 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     requested = set(args.tickers or ())
     available = set(listing)
     selected = {listing[code] for code in (requested & available if requested else available)}
-    receipts = Counter()
-    for symbol, document, result in audited_eps.replay(Path(out_dir), now, selected):
-        receipts[result] += 1
+    outcomes_by_period = {}
+    for symbol, document, _ in audited_eps.replay(Path(out_dir), now, selected, outcomes_by_period):
         if document is not None:
             write_atomic(os.path.join(out_dir, symbol + ".json"), document)
-    if receipts:
-        log("Reviewed Taiwan issuer quarterly EPS: " + json.dumps(dict(receipts), ensure_ascii=False))
+    for suffix, frequency in ((False, "quarterly"), (True, "annual")):
+        receipts = Counter(result for key, result in outcomes_by_period.items() if key.endswith("FY") == suffix)
+        if receipts:
+            log(f"Reviewed Taiwan issuer {frequency} EPS: " + json.dumps(receipts, ensure_ascii=False)
+                + f" ({2 * receipts['filled']} cells)")
 
     if getattr(args, "only_after_backfill", False):
         fetched = sum(1 for code in listing if code in state["fetch"])

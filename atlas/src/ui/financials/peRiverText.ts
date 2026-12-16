@@ -38,7 +38,7 @@ export function excludedText(model: PeRiverModel): string {
 export function delayText(market: 'US' | 'TW'): string {
   if (market === 'TW')
     return `為避免前視偏誤，EPS 在期末後 ${PUBLISH_DELAY_DAYS.TW.quarter} 天（第二季 ${PUBLISH_DELAY_DAYS.TW.secondQuarter} 天、第四季與年度 ${PUBLISH_DELAY_DAYS.TW.yearEnd} 天，皆為法定公布期限）才納入。`;
-  return `為避免前視偏誤，EPS 在期末後 ${PUBLISH_DELAY_DAYS.US.quarter} 天才納入；第四季與年度依申報日或期末後 ${PUBLISH_DELAY_DAYS.US.yearEnd} 天（取較晚者）納入，缺少申報日期時改用 90 天。`;
+  return `以已驗證的 SEC 申報時間納入 EPS；僅有申報日期時，自美東隔日起納入。缺少申報紀錄，季度以實際期末後 ${PUBLISH_DELAY_DAYS.US.quarter} 天、第四季與年度以 90 天推估。歷史缺值補錄仍遵守原本較保守的規則。`;
 }
 
 export function shortWarning(model: PeRiverModel): string | null {
@@ -65,7 +65,7 @@ export function percentileText(current: CurrentPe): string {
 
 /** Why there is no river, in the voice of the card. */
 export function unavailableDetail(reason: PeRiverUnavailableReason, extra: { validCount?: number; epsPeriodCount?: number; coverageYears?: number; priceYears?: number }): string | null {
-  if (reason !== 'insufficient') return null;
+  if (reason !== 'insufficient' && reason !== 'mostly-losses') return null;
   const parts: string[] = [];
   if (extra.validCount !== undefined) parts.push(`有效本益比 ${extra.validCount} 週（至少需要 ${MIN_VALID_POINTS} 週）`);
   if (extra.epsPeriodCount !== undefined) parts.push(`不同 EPS ${extra.epsPeriodCount} 組（至少需要 ${MIN_EPS_PERIODS} 組）`);

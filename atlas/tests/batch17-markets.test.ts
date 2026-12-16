@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { marketCalendar } from '../src/market-data/MarketCalendar';
-import { awaitingIndexQuote, regularPrintLag } from '../src/pages/overseasIndexObservation';
+import { awaitingIndexQuote, overseasIndexObservation, regularPrintLag } from '../src/pages/overseasIndexObservation';
 import { worldClosedIndexQuote, withWorldConfirmedClose, performanceRow, repeatedDailyCandle, smallWorldDayMove } from '../src/pages/worldPerformance';
 import { breakoutTestLabel } from '../src/ui/BreakoutCard';
 import { hasKnownIndexVolume, indexAxisColor } from '../src/ui/MiniChart';
@@ -32,6 +32,72 @@ describe('Batch XVII regional index display', () => {
     expect(worldClosedIndexQuote(symbol, '2026-12-15', { ...live, bars: [] }, close + 120)).toBeNull();
     expect(worldClosedIndexQuote(symbol, '2026-12-15', { ...live, bars: [{ ...candle, time: previous }] }, close + 120)).toBeNull();
   });
+  it.each([
+    ['^HSI', '2026-12-24', '09:30:00+08:00', '12:00:00+08:00', '12:10:00+08:00'],
+    ['^HSI', '2026-12-31', '09:30:00+08:00', '12:00:00+08:00', '12:10:00+08:00'],
+    ['^HSI', '2027-12-24', '09:30:00+08:00', '12:00:00+08:00', '12:10:00+08:00'],
+    ['^AXJO', '2026-12-24', '10:00:00+11:00', '14:10:00+11:00', '14:10:00+11:00'],
+    ['^AXJO', '2026-12-31', '10:00:00+11:00', '14:10:00+11:00', '14:10:00+11:00'],
+    ['^AXJO', '2027-12-31', '10:00:00+11:00', '14:10:00+11:00', '14:10:00+11:00'],
+  ])('uses the dated official %s %s half-session for cards, table and comparison endpoints', (symbol, date, start, end, at) => {
+    const close = unix(date + 'T' + at);
+    const regular = { start: unix(date + 'T' + start), end: unix(date + 'T' + end) };
+    const daily = { ...candle, time: unix(date + 'T00:00:00Z') };
+    const previousDay = { ...daily, time: daily.time - 86400, close: 103 };
+    const observation = (asOf: number, hours?: typeof regular, bars = [daily]): LiveDaily => ({
+      symbol, bars, retrievedAt: close + 120,
+      quote: { symbol, price: 104, change: 1, changePercent: .97, asOf, indexObservation: { asOf, regular: hours } },
+    });
+    const now = close + 120;
+    const scheduled = observation(close, regular);
+    expect(worldClosedIndexQuote(symbol, date, scheduled, now)?.day).toBe(date);
+    expect(overseasIndexObservation(symbol, date, scheduled, now)).toMatch(/^收盤 /);
+    const rollingHours = { start: regular.start + 86400, end: regular.end + 86400 };
+    const corroborated = worldClosedIndexQuote(symbol, date, observation(close, rollingHours), now);
+    expect(withWorldConfirmedClose(symbol, [previousDay], corroborated).at(-1)).toEqual({ time: daily.time, close: 104 });
+    const unconfirmed = observation(close - 1, regular);
+    expect(worldClosedIndexQuote(symbol, date, unconfirmed, now)).toBeNull();
+    expect(overseasIndexObservation(symbol, date, unconfirmed, now)).not.toMatch(/^收盤 /);
+    expect(worldClosedIndexQuote(symbol, date, observation(close, rollingHours, [{ ...daily, time: previousDay.time }]), now)).toBeNull();
+    expect(worldClosedIndexQuote(symbol, date, observation(close, rollingHours, [{ ...daily, close: 103 }]), now)).toBeNull();
+    expect(worldClosedIndexQuote(symbol, date, observation(close, { ...regular, end: close + 3600 }), now)).toBeNull();
+    const elapsedHours = { ...regular, end: close - 16 * 60 };
+    expect(worldClosedIndexQuote(symbol, date, observation(close, elapsedHours), now)?.day).toBe(date);
+    expect(worldClosedIndexQuote(symbol, date, observation(close, elapsedHours, []), now)).toBeNull();
+    expect(worldClosedIndexQuote(symbol, date, observation(regular.end, regular), now)?.day ?? null)
+      .toBe(symbol === '^HSI' ? null : date);
+  });
+
+  it.each([
+    ['^HSI', '2026-12-25', '16:10:00+08:00'],
+    ['^AXJO', '2026-12-25', '16:10:00+11:00'],
+    ['^AXJO', '2026-12-28', '16:10:00+11:00'],
+    ['^HSI', '2027-01-01', '16:10:00+08:00'],
+  ])('won’t use synthetic matching quote and daily data on the %s %s holiday', (symbol, date, at) => {
+    const close = unix(date + 'T' + at);
+    const live: LiveDaily = {
+      symbol, bars: [{ ...candle, time: unix(date + 'T00:00:00Z') }], retrievedAt: close + 120,
+      quote: {
+        symbol, price: 104, change: 1, changePercent: .97, asOf: close,
+        indexObservation: { asOf: close, regular: { start: close - 6 * 3600, end: close } },
+      },
+    };
+    expect(worldClosedIndexQuote(symbol, date, live, close + 120)).toBeNull();
+    expect(overseasIndexObservation(symbol, date, live, close + 120)).not.toMatch(/^收盤 /);
+  });
+
+  it.each([['^HSI', '+08:00'], ['^AXJO', '+11:00']])('keeps the regular January %s 16:10 close', (symbol, zone) => {
+    const date = '2027-01-04';
+    const close = unix(date + 'T16:10:00' + zone);
+    const live: LiveDaily = {
+      symbol, bars: [{ ...candle, time: unix(date + 'T00:00:00Z') }], retrievedAt: close + 120,
+      quote: { symbol, price: 104, change: 1, changePercent: .97, asOf: close, indexObservation: { asOf: close } },
+    };
+    expect(worldClosedIndexQuote(symbol, date, live, close + 120)?.day).toBe(date);
+    const early = unix(date + 'T14:10:00' + zone);
+    expect(worldClosedIndexQuote(symbol, date, { ...live, quote: { ...live.quote!, asOf: early, indexObservation: { asOf: early } } }, close + 120)).toBeNull();
+  });
+
   it('does not manufacture data when both archive and raw quote lack a verified close', () => {
     const bars = [candle];
     expect(withWorldConfirmedClose('^AXJO', bars, null)).toBe(bars);

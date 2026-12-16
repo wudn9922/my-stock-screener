@@ -84,6 +84,7 @@ export interface FinancialsView {
   epsBasis: EpsDisplayBasis;
   labels: PeriodLabel[];
   metrics: Record<MetricId, MetricView>;
+  latestIncomeOnly?: boolean;
 }
 
 /**
@@ -133,7 +134,12 @@ export function buildView(
         average: ratio ? windowAverage(values, window) : null,
       };
     }
-  return { kind, epsBasis, labels, metrics };
+  // The verified latest-quarter receipt came from the income-only importer.
+  // Don't say "只補到" once any actual cash-flow or balance-sheet input is available.
+  const latestIncomeOnly = history.market === 'US' && kind === 'quarterly' && Boolean(ctx.series.secIncomeFiling?.at(-1))
+    && (['operatingCashFlow', 'capex', 'fcfYahoo', 'equity', 'totalDebt', 'cash', 'totalAssets', 'dividendsPaid', 'buybacks'] as const)
+      .every((field) => ctx.series.values[field].at(-1) == null);
+  return { kind, epsBasis, labels, metrics, latestIncomeOnly };
 }
 
 // ------------------------------------------------------------------ key metrics (first screen)
@@ -320,8 +326,9 @@ export function metricPeriodText(view: FinancialsView, id: MetricId): string | n
   const latest = view.labels.at(-1);
   if (!latest) return null;
   const shown = index === null ? null : view.labels[index];
-  if (!shown) return `${latest.long}：此欄位無資料`;
-  return shown === latest ? shown.long : `${latest.long} 此欄位尚無資料，顯示 ${shown.long}`;
+  const sourceNote = view.latestIncomeOnly ? '（最新季只補到損益表）' : '';
+  if (!shown) return `${latest.long}：此欄位無資料${sourceNote}`;
+  return shown === latest ? shown.long : `${latest.long} 此欄位尚無資料，顯示 ${shown.long}${sourceNote}`;
 }
 
 /** Folded-card line for the summary chips: 「營收 CAGR +6.1% · EPS CAGR +7.0% · 平均 ROIC 22.4%」 (annual window). */

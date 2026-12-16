@@ -480,14 +480,42 @@ test('tracked US file exposes all annual periods and retains the quarterly optio
   await expect(page.locator('.fin-table-note')).toContainText('所有已取得期別');
 });
 
-test('SEC actual period end is visible beside the aligned NVDA FY2026 date', async ({ page }) => {
+test('SEC actual period end replaces the vendor alignment date in NVDA FY2026', async ({ page }) => {
   await mockFinancials(page, {}, { NVDA: trackedNVDA });
   await page.goto('./?page=financials&symbol=NVDA&p=a');
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const header = page.locator('.fin-table thead th').filter({ hasText: 'FY2026' });
   await header.scrollIntoViewIfNeeded();
-  await expect(header).toContainText('2026/01/31');
-  await expect(header).toContainText('SEC 2026-01-25');
+  await expect(header.getByText('2026/01/25', { exact: true })).toHaveAttribute('title', 'SEC 申報的實際期末日');
+  await expect(header.getByText('2026/01/31', { exact: true })).toHaveCount(0);
+});
+
+test('[B17 FN1/FN2] NVDA shows the SEC fiscal end and explains which newest fields are absent', async ({ page }) => {
+  const fixture = JSON.parse(trackedNVDA);
+  // Preserve authentic prior values and fix the newest fixture to the reviewed filing.
+  const q = fixture.quarterly;
+  const index = q.end.indexOf('2026-07-26') + 1;
+  expect(index).toBeGreaterThan(0);
+  const n = index + 1;
+  q.end = [...q.end.slice(0, index), '2026-10-31'];
+  q.secEnd = [...q.secEnd.slice(0, index), '2026-10-25'];
+  q.fy = [...q.fy.slice(0, index), 2027];
+  q.fq = [...q.fq.slice(0, index), 3];
+  q.src = [...q.src.slice(0, index), 'sec'];
+  q.secIncomeFiling = Array(n).fill(null);
+  q.secIncomeFiling[index] = { cik: '0001045810', accession: '0001045810-26-000101', filed: '2026-12-09', form: '10-Q' };
+  const newest: Record<string, number> = { revenue: 115844e6, grossProfit: 86676e6, netIncome: 65287e6, epsDiluted: 2.70, epsBasic: 2.71, dilutedShares: 24186e6 };
+  for (const key of Object.keys(q.values)) q.values[key] = [...q.values[key].slice(0, index), newest[key] ?? null];
+  await mockFinancials(page, {}, { NVDA: JSON.stringify(fixture) });
+  await page.goto('./?page=financials&symbol=NVDA&p=q');
+  for (const group of ['nonOperating', 'cashFlow', 'returns', 'strength']) {
+    const summary = page.locator(`.fin-card[data-group="${group}"] > summary`);
+    await expect(summary).toContainText('FY2027 Q3 此欄位尚無資料，顯示 FY2027 Q2（最新季只補到損益表）');
+  }
+  await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
+  const header = page.locator('.fin-table thead th').filter({ hasText: 'FY27 Q3' });
+  await expect(header.getByText('2026/10/25', { exact: true })).toBeVisible();
+  await expect(header.getByText('2026/10/31', { exact: true })).toHaveCount(0);
 });
 
 test('restated AD keeps its quarterly basis warning and original-value audit visible', async ({ page }) => {

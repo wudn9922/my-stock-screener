@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { CurrentPe } from '../src/fundamentals/peRiver';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
-import { weeklyPeBasis, weeklyPeQuote } from '../src/ui/financials/weeklyPeQuote';
+import { weeklyPeBasis, weeklyPePrices, weeklyPeQuote } from '../src/ui/financials/weeklyPeQuote';
 
 const time = (date: string) => Date.parse(date) / 1000;
 const market = getMarketProfile('ORCL');
@@ -27,6 +27,20 @@ describe('C7 weekly P/E provenance', () => {
     expect(evidence).toEqual({ time: start, date: '2026-12-11', week: '2026-12-07', completed: true });
     expect(weeklyPeBasis(current, evidence)).toBe('2026/12/11 週收盤 · 近四季 EPS 6.48');
     expect(weeklyPeBasis({ ...current, basis: 'annual' }, evidence)).toContain('年度 EPS 6.48');
+  });
+  it('observes EPS at the actual shortened-week close rather than the Friday holiday or retrieval', () => {
+    const thursday = time('2026-12-24T18:00:00Z');
+    const monday = time('2026-12-21T00:00:00Z');
+    const result = bars({
+      bars: [ { time: monday, open: 95, high: 100, low: 90, close: 98.6, volume: 1 } ],
+      archive: { status: 'archive', lastDate: '2026-12-24' },
+      quote: snapshot(time('2026-12-28T20:00:00Z'), 98.60),
+    });
+    const calendar = { sessionForDate: (_market: 'US' | 'TW', date: string) =>
+      date === '2026-12-24' ? { open: thursday - 12600, close: thursday, earlyClose: true } : null };
+    const evidence = weeklyPeQuote(result, market);
+    expect(weeklyPePrices(result, market, evidence, calendar)).toEqual([{ time: monday, close: 98.60, observedAt: thursday }]);
+    expect(weeklyPePrices(result, market, evidence, { sessionForDate: () => undefined })).toEqual([{ time: monday, close: 98.60 }]);
   });
   it('does not turn a Friday intraday quote into a final weekly close', () => {
     const provisional = weeklyPeQuote(bars({ quote: snapshot(friday - 60, current.close) }), market);

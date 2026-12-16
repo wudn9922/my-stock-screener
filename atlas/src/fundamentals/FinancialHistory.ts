@@ -84,6 +84,8 @@ export interface EpsQuality {
   epsDiluted?: string;
   epsBasic?: string;
   epsDilutedFiled?: string;
+  epsDilutedFiledAt?: string;
+  epsBasicFiledAt?: string;
   epsDilutedEnd?: string;
   epsDilutedSource?: 'SEC 8-K EX-99.1';
   epsBasicFiled?: string;
@@ -95,11 +97,20 @@ export interface EpsQuality {
   reviewedDateOnly?: true;
 }
 
+/** Exact current-quarter 10-Q evidence; the producer corroborates diluted EPS, not basic EPS. */
+export interface SecIncomeFiling {
+  cik: string;
+  accession: string;
+  filed: string;
+  filedAt?: string;
+}
+
 export interface FinancialSeries {
   /** Period end dates, ascending (YYYY-MM-DD). */
   end: string[];
   /** Actual SEC period end; `end` keeps the existing alignment and fiscal labels. */
   secEnd?: (string | null)[];
+  secIncomeFiling?: (SecIncomeFiling | null)[];
   /** Field overrides to the row source (e.g. an annual Yahoo null fill in an SEC row). */
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
@@ -217,6 +228,18 @@ const validDate = (value: unknown): string | null => {
   const time = Date.parse(`${day}T00:00:00Z`);
   return Number.isNaN(time) || new Date(time).toISOString().slice(0, 10) !== day ? null : day;
 };
+/** Display/observation date, independent of the vendor's fiscal join key. */
+export function actualFiscalEnd(series: FinancialSeries, index: number): string {
+  return validDate(series.secEnd?.[index]) ?? series.end[index]!;
+}
+
+/** Require a zone and a fully valid date, never the host's time zone. */
+function filingTimestamp(value: unknown): string | undefined {
+  return typeof value === 'string'
+    && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
+    && validDate(value) && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
 const optionalText = z
   .unknown()
   .optional()
@@ -281,6 +304,10 @@ function parseQuality(value: unknown): EpsQuality | null {
     const date = validDate(record[key]);
     if (date) out[key] = date;
   }
+  for (const key of ['epsDilutedFiledAt', 'epsBasicFiledAt'] as const) {
+    const stamp = filingTimestamp(record[key]);
+    if (stamp) out[key] = stamp;
+  }
   if (record.epsDilutedSource === 'SEC 8-K EX-99.1') out.epsDilutedSource = record.epsDilutedSource;
   return Object.keys(out).length > 0 ? out : null;
 }
@@ -293,6 +320,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const src = arrayOf(block.src);
   const qualities = arrayOf(block.epsQuality);
   const secEnds = Array.isArray(block.secEnd) ? block.secEnd : null;
+  const secIncomeFilings = Array.isArray(block.secIncomeFiling) ? block.secIncomeFiling : null;
   const fieldSources = Array.isArray(block.fieldSrc) ? block.fieldSrc : null;
   const rawValues = recordOf(block.values);
   const columns = RAW_FIELDS.map((field) => arrayOf(rawValues[field]));
@@ -324,6 +352,18 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     const source = src[index];
     out.src.push(source === 'sec' || source === 'finmind' || source === 'mops' ? source : 'yahoo');
     (out.epsQuality ??= []).push(parseQuality(qualities[index]));
+    if (secIncomeFilings) {
+      const receipt = recordOf(secIncomeFilings[index]);
+      const fiscalEnd = out.secEnd?.at(-1);
+      const filed = validDate(receipt.filed);
+      const filedAt = filingTimestamp(receipt.filedAt);
+      const cik = typeof receipt.cik === 'string' && /^\d{1,10}$/.test(receipt.cik) ? receipt.cik : null;
+      const accession = typeof receipt.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(receipt.accession)
+        ? receipt.accession : null;
+      const verified = kind === 'quarterly' && source === 'sec' && (quarter === 1 || quarter === 2 || quarter === 3)
+        && receipt.form === '10-Q' && cik && accession && fiscalEnd && filed && receipt.filed === filed && filed >= fiscalEnd;
+      (out.secIncomeFiling ??= []).push(verified ? { cik, accession, filed, filedAt } : null);
+    }
     RAW_FIELDS.forEach((field, column) => {
       let value = finiteOrNull(columns[column]![index]);
       // Capex is stored as a positive outflow; a stray sign must not inflate free cash flow.
@@ -382,19 +422,29 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
   const storedIndex = new Map(storedEnds.map((end, i) => [end, i]));
   const series = history[kind];
   const quarterly = kind === 'quarterly';
-  const method = quarterly ? '10-Q' : '10-K';
+
   series.end.forEach((end, i) => {
     const q = series.epsQuality?.[i];
     const fq = series.fq[i];
+    const note = quarterly && fq === 4;
     if (series.src[i] !== 'sec' || q?.epsBasic !== 'A' || q.epsDiluted !== 'A' ||
-        (quarterly && fq !== 1 && fq !== 2 && fq !== 3)) return;
+        (quarterly && !note && fq !== 1 && fq !== 2 && fq !== 3)) return;
     const originalIndex = storedIndex.get(end);
     if (originalIndex === undefined) return;
     const receipt = recordOf(filings[originalIndex]);
     const confirmation = recordOf(receipt.confirmedBy);
     const reported = recordOf(receipt.reported);
     const cik = receipt.cik;
-    if (receipt.scope !== 'historical-sec-statement' || receipt.method !== method || receipt.grade !== 'A' ||
+    if (note) {
+      // The reviewed quarter columns include weighted shares. Keep the original
+      // blank share cell intact and use only the reviewed Q4 filing pairs.
+      if (receipt.scope !== 'historical-sec-quarter-note' || confirmation.method !== '10-K' ||
+          (receipt.method !== '10-K' && receipt.method !== '8-K Item 2.02 EX-99.1') ||
+          series.values.dilutedShares[i] !== null || typeof reported.basicShares !== 'number' ||
+          typeof reported.dilutedShares !== 'number' || !(reported.basicShares > 0) ||
+          !(reported.dilutedShares >= reported.basicShares)) return;
+    } else if (receipt.scope !== 'historical-sec-statement' || receipt.method !== (quarterly ? '10-Q' : '10-K')) return;
+    if (receipt.grade !== 'A' ||
         receipt.market !== 'US' || receipt.currency !== 'USD' || receipt.symbol !== history.symbol || receipt.reportedEnd !== end ||
         typeof cik !== 'string' || !/^\d{10}$/.test(cik) || !Number(cik) ||
         !matchesFiling(receipt, cik) || !matchesFiling(confirmation, cik) || receipt.accession === confirmation.accession) return;
@@ -404,7 +454,8 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
     const duration = (Date.parse(end) - Date.parse(start)) / 86400000 + 1;
     const [min, max] = quarterly ? [80, 100] : [350, 380];
     if (duration < min || duration > max) return;
-    const fields = ['revenue', 'netIncome', 'dilutedShares', 'epsBasic', 'epsDiluted'] as const;
+    const fields = ['revenue', 'netIncome', 'epsBasic', 'epsDiluted'] as const;
+    if (!note && (typeof reported.dilutedShares !== 'number' || reported.dilutedShares !== series.values.dilutedShares[i])) return;
     if (fields.every(field => typeof reported[field] === 'number' && reported[field] === series.values[field][i])) {
       q.historicalBlankStatement = true;
       q.reviewedDateOnly = true;

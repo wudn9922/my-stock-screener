@@ -84,6 +84,78 @@ const okModel = (result: ReturnType<typeof buildPeRiver>): PeRiverModel => {
 };
 const opts = (day: string) => ({ asOfSec: asOf(day), priceBasis: 'split-adjusted' as const });
 
+describe('Batch 17 SEC period and timing evidence', () => {
+  const nvda = () => {
+    // Pin the real FY2027 Q3 10-Q facts/receipt, independent of newer generated periods.
+    const result = parseFinancials({
+      version: 1, symbol: 'NVDA', market: 'US', currency: 'USD',
+      quarterly: {
+        end: ['2025-10-26', '2026-01-25', '2026-04-26', '2026-07-26', '2026-10-31'],
+        fq: [3, 4, 1, 2, 3], src: ['sec', 'sec', 'sec', 'sec', 'sec'],
+        secEnd: ['2025-10-26', '2026-01-25', '2026-04-26', '2026-07-26', '2026-10-25'],
+        secIncomeFiling: [null, null, null, null, {
+          cik: '0001045810', accession: '0001045810-26-000101', filed: '2026-12-09', form: '10-Q',
+        }],
+        fieldSrc: [null, null, null, null, { epsDiluted: 'yahoo' }],
+        values: { epsDiluted: [1.3, 1.76, 2.39, 2.46, 2.7], epsBasic: [1.3, 1.76, 2.39, 2.46, 2.71] },
+      },
+    });
+    if (result.status !== 'ok') throw new Error(result.status);
+    return result.data;
+  };
+  const sec = (stamp: string) => Date.parse(stamp) / 1000;
+
+  it('keeps Yahoo join keys while displaying real fiscal ends and applying the unknown-date guard to them', () => {
+    const data = nvda();
+    expect(data.quarterly.end.at(-1)).toBe('2026-10-31');
+    data.quarterly.secIncomeFiling = undefined;
+    const latest = () => buildEpsPeriods(data).quarters.at(-1);
+    expect(latest()).toMatchObject({ end: '2026-10-25', availSec: dateToSec('2026-12-09') });
+    data.quarterly.secEnd![4] = '2026-11-01'; // P filed later than the aligned label, not earlier.
+    expect(latest()).toMatchObject({ end: '2026-11-01', availSec: dateToSec('2026-12-16') });
+    data.quarterly.secEnd![4] = '2026-02-30';
+    expect(latest()).toMatchObject({ end: '2026-10-31', availSec: dateToSec('2026-12-15') });
+    data.quarterly.end[4] = '2026-09-30';
+    data.quarterly.secEnd![4] = '2026-09-27'; // TER.
+    expect(latest()).toMatchObject({ end: '2026-09-27', availSec: dateToSec('2026-11-11') });
+  });
+
+  it('changes NVDA TTM on Dec 10, not the Dec 9 close; exact timestamps are never used earlier', () => {
+    const data = nvda();
+    const periods = buildEpsPeriods(data);
+    expect(epsAt(sec('2026-12-09T21:00:00Z'), periods)).toMatchObject({ periodEnd: '2026-07-26', eps: 7.91 });
+    expect(epsAt(sec('2026-12-10T21:00:00Z'), periods)).toMatchObject({ periodEnd: '2026-10-25', eps: 9.31 });
+    const receipt = data.quarterly.secIncomeFiling!.at(-1)!;
+    receipt.filedAt = '2026-12-09T16:41:29-05:00';
+    const exact = buildEpsPeriods(data);
+    expect(exact.quarters.at(-1)?.availSec).toBe(sec('2026-12-09T21:41:29Z'));
+    expect(epsAt(sec('2026-12-09T21:41:28Z'), exact)?.periodEnd).toBe('2026-07-26');
+    expect(epsAt(sec('2026-12-09T21:41:29Z'), exact)?.periodEnd).toBe('2026-10-25');
+    receipt.filedAt = '2026-12-08T17:15:00-05:00'; // Contradicts the recorded filing day.
+    expect(buildEpsPeriods(data).quarters.at(-1)?.availSec).toBe(sec('2026-12-10T05:00:00Z'));
+  });
+
+  it('does not use the income-only SEC receipt for uncorroborated basic-only EPS', () => {
+    const data = nvda();
+    data.quarterly.values.epsDiluted[4] = null;
+    data.quarterly.secIncomeFiling!.at(-1)!.filed = '2026-11-20';
+    expect(buildEpsPeriods(data).quarters.at(-1)).toMatchObject({ basic: true, availSec: dateToSec('2026-12-09') });
+  });
+
+  it('distinguishes majority loss weeks from sparse EPS enough to know only a few losing weeks', () => {
+    const recent = weekly('2023-07-03', '2025-04-07', () => 20);
+    const losses = history({ quarters: flatQuarters(-1) });
+    expect(buildPeRiver(losses, recent, opts('2025-04-11'))).toMatchObject({
+      status: 'unavailable', reason: 'mostly-losses', message: '多數期間虧損，無法畫出本益比河流', validCount: 0,
+    });
+    const sparse = history({ quarters: [{ end: '2024-12-31', fq: 4, eps: -1 }],
+      annuals: [{ end: '2024-12-31', eps: -1 }] });
+    expect(buildPeRiver(sparse, recent, opts('2025-04-11'))).toMatchObject({
+      status: 'unavailable', reason: 'insufficient', message: INSUFFICIENT_MESSAGE, validCount: 0,
+    });
+  });
+});
+
 describe('publish delay constants', () => {
   it('uses the filing deadlines per market and period kind', () => {
     expect(publishDelayDays('US', 'quarter', 1)).toBe(45);
@@ -153,13 +225,13 @@ describe('epsAt: TTM, fallback and the publish delay', () => {
     const filedUs = buildEpsPeriods(history({
       quarters: quarters.map((period) => period.end === '2023-12-31' ? { ...period, filed: '2024-03-15' } : period),
     }));
-    // A known late filing remains usable on its actual date, without the 90-day fallback.
-    expect(epsAt(dateToSec('2024-03-14'), filedUs)).toBeNull();
-    expect(epsAt(dateToSec('2024-03-15'), filedUs)).toMatchObject({ eps: 12, periodEnd: '2023-12-31' });
+    // The date-only receipt must not reveal EPS on any March 15 New York candle.
+    expect(epsAt(dateToSec('2024-03-16') + 3 * 3600, filedUs)).toBeNull();
+    expect(epsAt(dateToSec('2024-03-16') + 5 * 3600, filedUs)).toMatchObject({ eps: 12, periodEnd: '2023-12-31' });
     const filedEarlyUs = buildEpsPeriods(history({
       quarters: quarters.map((period) => period.end === '2023-12-31' ? { ...period, filed: '2024-02-10' } : period),
     }));
-    expect(filedEarlyUs.quarters.at(-1)!.availSec).toBe(dateToSec('2024-02-29')); // Existing 60-day floor.
+    expect(filedEarlyUs.quarters.at(-1)!.availSec).toBe(dateToSec('2024-02-11') + 5 * 3600); // No 60-day floor on an ordinary verified filing.
     const tw = buildEpsPeriods(history({ market: 'TW', quarters }));
     // Taiwan: Q2 +60 (08-29), Q4 +90 (2024-03-30).
     expect(epsAt(dateToSec('2024-03-29'), tw)).toBeNull();
@@ -174,8 +246,8 @@ describe('epsAt: TTM, fallback and the publish delay', () => {
     expect(epsAt(dateToSec('2024-03-30'), unfiled)).toMatchObject({ eps: 3.5, basis: 'annual' });
 
     const filed = buildEpsPeriods(history({ annuals: [annuals[0]!, { ...annuals[1]!, filed: '2024-03-15' }] }));
-    expect(epsAt(dateToSec('2024-03-14'), filed)).toMatchObject({ eps: 3, basis: 'annual' });
-    expect(epsAt(dateToSec('2024-03-15'), filed)).toMatchObject({ eps: 3.5, basis: 'annual' });
+    expect(epsAt(dateToSec('2024-03-15') + 23 * 3600, filed)).toMatchObject({ eps: 3, basis: 'annual' });
+    expect(epsAt(dateToSec('2024-03-16') + 5 * 3600, filed)).toMatchObject({ eps: 3.5, basis: 'annual' });
   });
 
   it('returns null when nothing is published yet', () => {

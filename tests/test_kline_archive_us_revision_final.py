@@ -1,3 +1,4 @@
+from copy import deepcopy
 import unittest
 
 from scripts.us_revision_append import evaluate_final
@@ -67,3 +68,50 @@ class CanonicalRevisionTests(unittest.TestCase):
         self.assertEqual(check()["reason"], "not-a-current-minor-revision")
         new[0][4] = 1.005
         self.assertEqual(check()["status"], "would-append")
+
+    def test_invalid_archive_diagnostic_does_not_expose_untrusted_values(self):
+        old, src = self.sample(.94)
+        old[0][5] = "private-value\n::warning::raw"
+        result = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(result["reason"], "invalid-archive-row")
+        self.assertEqual(result["invalidRow"], {
+            "scope": "archive", "row": 1, "date": self.days[0], "field": "volume", "category": "non-numeric",
+        })
+        self.assertNotIn("private-value", str(result))
+
+    def test_required_invalid_source_rows_have_safe_distinct_categories(self):
+        old, src = self.sample(.94)
+        for column, value, field, category in [
+            (1, None, "open", "missing"),
+            (2, 1.0499999, "high", "ohlc-bounds"),
+            (3, "NaN", "low", "nonfinite"),
+            (4, 0, "close", "nonpositive"),
+            (5, None, "volume", "missing"),
+            (5, 100.5, "volume", "fractional"),
+            (5, -1, "volume", "negative"),
+            (0, self.days[1], "date", "duplicate-session"),
+        ]:
+            with self.subTest(field=field, category=category):
+                rows = deepcopy(src)
+                rows[-1][column] = value
+                result = evaluate_final("BLRX", old, rows, completed_sessions=self.days, split_days=[])
+                self.assertEqual(result["reason"], "invalid-source-row")
+                self.assertEqual(result["invalidRow"]["field"], field)
+                self.assertEqual(result["invalidRow"]["category"], category)
+                self.assertEqual(result["invalidRow"]["row"], 3)
+                self.assertIsNone(result["receipt"])
+
+    def test_exact_ohl_boundary_does_not_change_history_or_admit_larger_changes(self):
+        old, src = self.sample(".9401")
+        src[0][2] = ".9898"  # exactly 1% above the archived high of .9800
+        def check():
+            return evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+
+        unchanged = deepcopy(old)
+        result = check()
+        self.assertEqual(result["status"], "would-append")
+        self.assertEqual(result["appendCount"], 1)
+        self.assertEqual(result["maxDifference"]["close"], 0)
+        self.assertEqual(old, unchanged)
+        src[0][2] = ".9899"
+        self.assertEqual(check()["reason"], "ohl-outside-tolerance")

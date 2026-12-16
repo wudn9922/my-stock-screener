@@ -38,6 +38,14 @@ class RouteTests(unittest.TestCase):
             self.assertFalse(pe.orcarouter_model_matches(actual, requested), actual)
         self.assertTrue(pe.orcarouter_model_matches("deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash-free"))
 
+    def test_v41_month_day_snapshot_counts_as_the_free_model(self):
+        requested = "deepseek/deepseek-v4.1-flash-free"
+        for actual in ("deepseek-v4.1-flash-1214", "deepseek-v4.1-flash-0910", "deepseek/deepseek-v4.1-flash-1214"):
+            self.assertTrue(pe.orcarouter_model_matches(actual, requested), actual)
+        for actual in ("deepseek-v4.1-flash-12", "deepseek-v4.1-flash-121", "deepseek-v4.1-flash-pro-1214",
+                       "deepseek-v4.2-flash-1214", "deepseek-v4.1-flash-1214x"):
+            self.assertFalse(pe.orcarouter_model_matches(actual, requested), actual)
+
     def test_every_route_uses_max_reasoning_16000_tokens_and_300_seconds(self):
         for name in fill.ROUTES:
             row = fill.route_row(name, 50)
