@@ -989,7 +989,15 @@ class Run:
                     if filled is not observations:
                         raw = pd.DataFrame([row[1:] for row in filled],
                             index=pd.to_datetime([row[0] for row in filled]), columns=uc.PRICE_COLUMNS)
-                checked = kline.accept_frame(raw, symbol, refetch=lambda:self.fetch_raw_chart_once(symbol, range_), now=self.now,
+                retry_packet = None
+
+                def refetch():
+                    nonlocal retry_packet
+                    retry = self.fetch_raw_chart_once(symbol, range_)
+                    retry_packet = retry.attrs.get(us_revision.ATTR)
+                    return retry
+
+                checked = kline.accept_frame(raw, symbol, refetch=refetch, now=self.now,
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
@@ -997,6 +1005,8 @@ class Run:
                 observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
                 if us_revision.ATTR in raw.attrs:
                     observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
+                if retry_packet is not None:
+                    observed.attrs[us_revision.REFETCH_ATTR] = retry_packet
                 return observed
             except RateLimited:
                 continue
@@ -1138,11 +1148,32 @@ class Run:
         if pending and not minor_source:
             raise AdjustmentHold("us-source-revision", "Pending US source revision: current overlap no longer qualifies")
         if minor_source:
+            accepted = archive.frame_rows(frame)
             try:
-                proof, tail = us_revision.checked_candidate(symbol, retained, frame.attrs.get(us_revision.ATTR),
-                                                           self.now, accepted=archive.frame_rows(frame))
+                proof, tail = us_revision.checked_candidate(
+                    symbol, retained, frame.attrs.get(us_revision.ATTR), self.now, accepted=accepted
+                )
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
-                raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                retry_packet = frame.attrs.get(us_revision.REFETCH_ATTR)
+                # The ordinary integrity check repairs only the latest session. A
+                # refetch may supply its proof, but only as one complete packet
+                # matching every accepted retained/tail row, never a stitched proof.
+                if not (retry_packet and accepted
+                        and isinstance(exc, us_revision.policy.InvalidRevisionRow)
+                        and exc.detail["scope"] == "source"
+                        and exc.detail.get("date") == accepted[-1][0]):
+                    raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                try:
+                    proof, tail = us_revision.checked_candidate(
+                        symbol, retained, retry_packet, self.now, accepted=accepted
+                    )
+                except (ArithmeticError, KeyError, TypeError, ValueError):
+                    raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                self.log(f"US archive source revision proven by complete Yahoo refetch {symbol}: {accepted[-1][0]}")
+            receipt = proof["receipt"]
+            if receipt.get("ohlBeyondMinor"):
+                self.log(f"Archive OHL-only revision kept {symbol}: {receipt['changedDays']} retained sessions differ, "
+                         f"closes within one tick; appending {receipt['appendFrom']}..{receipt['appendThrough']}")
             keep_earlier = [r for r in archive.frame_rows(frame) if r[0] < retained[0][0]]
             return uc.frame_from_rows(keep_earlier + retained + tail), proof
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
@@ -1165,6 +1196,7 @@ class Run:
         done = 0
         metrics = self.adjustment_telemetry
         failed_minor = set()  # a rejected candidate cannot take another lane in this batch
+        invalid_rows_logged = 0
 
         deferred = 0
         for index, (symbol, kind, reason) in enumerate(queue):
@@ -1318,6 +1350,15 @@ class Run:
                     if detail is not None:
                         entry[hold_diag.KEY] = detail
                         self.log(f"Archive hold detail {symbol}: {json.dumps(detail, allow_nan=False)}")
+                    invalid = exc.__cause__
+                    if (entry["archiveAdjustmentBlockReason"] == "us-source-revision"
+                            and isinstance(invalid, us_revision.policy.InvalidRevisionRow)
+                            and src.US_SYMBOL.fullmatch(symbol)):
+                        if invalid_rows_logged < 128:
+                            self.log(f"US archive invalid row {symbol}: {json.dumps(invalid.detail, sort_keys=True)}")
+                        elif invalid_rows_logged == 128:
+                            self.log("US archive invalid row details capped at 128; hold counts are unchanged")
+                        invalid_rows_logged += 1
                     if tracked:
                         reason_code = self.entry(symbol)["archiveAdjustmentBlockReason"]
                         detail = str(exc.__cause__ or "")

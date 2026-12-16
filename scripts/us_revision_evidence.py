@@ -15,6 +15,7 @@ from scripts import us_revision_append as policy
 
 NY = ZoneInfo("America/New_York")
 ATTR = "usRevisionYahooEvidence"
+REFETCH_ATTR = "usRevisionYahooRefetchEvidence"
 MARK = "usMinorRevisionGate"
 STATE_KEY = "usRevisionProofId"
 OLD_WARNING = "Retained OHLCV differs without a price adjustment witness"
@@ -109,8 +110,15 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None):
     # that very date may be excluded. Weekend/foreign/future sessions fail closed.
     if not isinstance(packet.get("splitDays"), list) or not isinstance(packet.get("rows"), list):
         raise ValueError("malformed-source-packet")
-    if any(not isinstance(r, (list, tuple)) or len(r) != 6 or not isinstance(r[0], str) for r in packet["rows"]):
-        raise ValueError("malformed-source-row")
+    for index, row in enumerate(packet["rows"], 1):
+        if not isinstance(row, (list, tuple)) or len(row) != 6:
+            raise policy.InvalidRevisionRow("source", index, None, "row", "row-shape",
+                                            reason="malformed-source-row")
+        try:
+            policy._day(row[0])
+        except ValueError as exc:
+            raise policy.InvalidRevisionRow("source", index, None, "date", "malformed-date",
+                                            reason="malformed-source-row") from exc
     open_current = current_day > sessions[-1] and any(
         d == current_day and cutoff > as_of for d, cutoff in _grid(int(first[:4]), as_of.date().isoformat())
     )
@@ -119,6 +127,10 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None):
         symbol, archive, trimmed, split_days=packet["splitDays"], completed_sessions=sessions
     )
     if result["status"] != "would-append":
+        detail = result.get("invalidRow")
+        if detail:
+            raise policy.InvalidRevisionRow(detail["scope"], detail["row"], detail.get("date"),
+                                            detail["field"], detail["category"], reason=result["reason"])
         raise ValueError(result["reason"])
     if accepted is not None and [normalize(r) for r in trimmed] != [tuple(r) for r in accepted if r[0] >= first]:
         raise ValueError("accepted-frame-disagrees-with-yahoo-packet")
@@ -208,6 +220,8 @@ def verify_record(record):
             or r["appendCount"] < 1
             or not 0 <= r["changedDays"] <= r["comparedDays"]
             or r["maxTicksWitness"]["close"]["ticks"] > 1
+            # Receipts written before OHL-only revisions were admitted omit the flag.
+            or type(r.get("ohlBeyondMinor", False)) is not bool
         ):
             raise ValueError
         for field in policy.FIELDS:

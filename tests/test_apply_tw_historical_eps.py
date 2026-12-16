@@ -140,3 +140,136 @@ def test_builder_refresh_never_replaces_an_eps_finmind_now_supplies(tmp_path):
     assert after["quarterly"]["fieldSrc"][index]["epsBasic"] == "finmind"
     assert after["quarterly"]["values"]["epsDiluted"][index] == 1.15
     assert after["quarterly"]["fieldSrc"][index]["epsDiluted"] == "issuer"
+
+
+def comparison_fixture(symbol):
+    """Model the compact writer, including its omission of all-null diluted columns."""
+    doc = fixture("3715.TW")
+    doc["symbol"] = symbol
+    for period in ("quarterly", "annual"):
+        entries = [p for p in repair.comparisons.PAIRS if p.symbol == symbol and p.period == period]
+        if not entries:
+            continue
+        assets = {p.end: p.asset_anchor for p in entries}
+        ends = sorted(set(assets) | {p.comparative.report_end for p in entries})
+        block = {"end": ends, "fy": [int(end[:4]) for end in ends], "src": ["finmind"] * len(ends),
+                 "values": {"epsBasic": [None if end in assets else 1 for end in ends],
+                            "totalAssets": [assets.get(end, 1) for end in ends]}}
+        if period == "quarterly":
+            block["fq"] = [int(end[5:7]) // 3 for end in ends]
+        else:
+            block["values"].update(revenue=[15_753_057_000, 2], netIncome=[470_454_000, 1])
+        doc[period] = block
+    return doc
+
+
+def test_reviewed_comparison_batch_through_regular_builder(tmp_path):
+    out = tmp_path / "financials"
+    out.mkdir()
+    symbols = ["3715.TW", "6962.TW", "6965.TW", "7794.TWO"]
+    originals = {}
+    for symbol in symbols:
+        doc = comparison_fixture(symbol)
+        originals[symbol] = doc
+        (out / f"{symbol}.json").write_text(json.dumps(doc))
+    (tmp_path / "universe.json").write_text(json.dumps({"markets": {"TW": {"rows": [[s, s] for s in symbols]}}}))
+    args = builder.parse_args(["--report-dir", str(tmp_path), "--only-after-backfill", "--limit", "0"])
+    assert builder.run(args, now=NOW) == 0
+    snapshot = {s: json.loads((out / f"{s}.json").read_text()) for s in symbols}
+    assert snapshot["7794.TWO"] == originals["7794.TWO"]
+    assert sum(len(doc.get("sourceCorrections", [])) for doc in snapshot.values()) == 14
+    for pair in repair.comparisons.PAIRS:
+        new = snapshot[pair.symbol]
+        row = new[pair.period]
+        index = row["end"].index(pair.end)
+        for field, value in zip(repair.FIELDS, pair.original.values, strict=True):
+            assert repair.at(originals[pair.symbol][pair.period], field, index) is None
+            assert repair.at(row, field, index) == value
+            assert row["fieldSrc"][index][field] == "issuer"
+            assert row["epsQuality"][index][field + "Filed"] == "2026-12-16"
+            receipt, = [r for r in new["sourceCorrections"] if r["field"] == field and r["end"] == pair.end]
+            assert receipt["old"] is None and receipt["start"] == pair.start and receipt["period"] == pair.period
+            assert [f["column"] for f in receipt["filings"]] == [1, 2]
+            assert all(f["values"] != f["ytd"] for f in receipt["filings"])
+    assert builder.run(args, now=NOW.replace(day=17)) == 0
+    assert snapshot == {s: json.loads((out / f"{s}.json").read_text()) for s in symbols}
+
+
+def test_pair_rejects_wrong_column_dates_issuer_basis_and_modified_pdf(tmp_path):
+    from dataclasses import replace
+
+    pair = next(p for p in repair.comparisons.PAIRS if p.symbol == "6962.TW")
+    assert pair.original.values == (.59, .55)
+    assert pair.original.ytd == (4.48, 4.24)
+    for change in (dict(start="2024-01-01"), dict(report_end=pair.end), dict(column=4), dict(code="7794"),
+                   dict(values=(.55, .59)), dict(values=(4.48, 4.24)), dict(uploaded="2027-01-01"),
+                   dict(shares_thousands=(393463, 424842)), dict(sha256=pair.original.sha256)):
+        with pytest.raises(ValueError):
+            replace(pair, comparative=replace(pair.comparative, **change)).validate()
+    (tmp_path / "6962.TW-2024-09-30.pdf").write_bytes(b"changed PDF")
+    with pytest.raises(ValueError, match="unreviewed PDF"):
+        pair.validate(tmp_path)
+    doc = comparison_fixture(pair.symbol)
+    assert repair.materialize(doc, pair.symbol, NOW.replace(hour=16))[0] is doc
+    doc["quarterly"]["values"]["epsDiluted"] = [0, None]
+    assert repair.materialize(doc, pair.symbol, NOW)[0] is doc
+
+
+def test_annual_comparison_never_writes_q4_or_moves_older_annual_forward():
+    original = comparison_fixture("3715.TW")
+    pair = next(p for p in repair.comparisons.PAIRS if p.period == "annual")
+    q = original["quarterly"]
+    q["end"].insert(1, "2021-12-31")
+    q["fy"].insert(1, 2021)
+    q["fq"].insert(1, 4)
+    q["src"].insert(1, "finmind")
+    for column in q["values"].values():
+        column.insert(1, None)
+    candidate, _ = repair.batch(original, pair.symbol, NOW, [pair])
+    assert candidate["annual"]["values"]["epsBasic"][0] == 1.70
+    assert candidate["annual"]["values"]["epsDiluted"][0] == 1.61
+    assert candidate["quarterly"] == original["quarterly"]
+    a = original["annual"]
+    for key, item in (("end", "2020-12-31"), ("fy", 2020), ("src", "finmind")):
+        a[key].insert(0, item)
+    for column in a["values"].values():
+        column.insert(0, 1)
+    assert repair.batch(original, pair.symbol, NOW, [pair])[0] is original
+
+
+@pytest.mark.parametrize("symbol", ["6962.TW", "3715.TW"])
+def test_refresh_carries_availability_even_when_provider_omits_eps(symbol, tmp_path):
+    doc, _ = repair.materialize(comparison_fixture(symbol), symbol, NOW)
+    path = tmp_path / f"{symbol}.json"
+    path.write_text(json.dumps(doc))
+    refresh = {"annual": [], "quarterly": []}
+    for pair in repair.comparisons.PAIRS:
+        if pair.symbol == symbol:
+            row = doc[pair.period]
+            i = row["end"].index(pair.end)
+            values = {k: v[i] for k, v in row["values"].items() if k not in repair.FIELDS}
+            refresh[pair.period].append(fin.period(pair.end, values, "finmind"))
+    later = NOW.replace(day=18)
+    builder.write_stock(str(tmp_path), symbol, refresh["annual"], refresh["quarterly"], [], later, later.date())
+    saved = json.loads(path.read_text())
+    assert saved["sourceCorrections"] == doc["sourceCorrections"]
+    for kind in refresh:
+        for item in refresh[kind]:
+            i = saved[kind]["end"].index(item["end"])
+            assert saved[kind]["epsQuality"][i] == doc[kind]["epsQuality"][i]
+
+
+def test_comparison_counts_separate_readability_from_write_eligibility(tmp_path):
+    import audit_tw_financials as audit
+
+    path = tmp_path / "financials"
+    path.mkdir()
+    doc = comparison_fixture("6962.TW")
+    (path / "6962.TW.json").write_text(json.dumps(doc))
+    result = audit.comparison_review(tmp_path, {
+        "quarterly": {"6962.TW/2024Q3", "7794.TWO/2025Q2", "4581.TW/2018Q4", "9999.TW/2014Q1"},
+    }, NOW)["quarterly"]
+    assert (result["candidates"], result["sampled"], result["readable"], result["unreviewed"]) == (4, 3, 2, 1)
+    assert result["eligible"] == ["6962.TW/2024Q3"]
+    assert result["rejected"] == {"annual_not_q4": 1, "original_half_year_only": 1}
+    assert json.loads((path / "6962.TW.json").read_text()) == doc

@@ -2335,3 +2335,4 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - Live US pre/post price: market-chart prepost=1 (1m/1d only, 20 s cache); chart polls 1m every 60 s only in NY extended windows while visible; snapshot fallback keeps the superseded rule. No independent review.
 - First quote overlaps calendar loading, scheduled polls still wait; cold archive writes skip whole-store reads below capacity. No independent review.
 - Listed daily foreign flows: default-off per-request owner authorization, TWSE issuer check, uncached FinMind net and independent holding series. Confirm personal-use rights before activation; no independent sign-off.
+- 台股比較欄請複核定穎 1:1 延續、中傑每股盈餘附註及 firstUsable。獨立審查待完成。

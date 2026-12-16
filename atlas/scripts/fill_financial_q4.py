@@ -6,6 +6,7 @@ from datetime import date
 
 import backfill_q4_eps_8k as bq
 import build_financials as fin
+import direct_sec_quarters as direct
 import review_historical_q4 as historical
 import review_historical_sec_rows as statements
 
@@ -58,8 +59,12 @@ def fill_reviewed(doc, path, review, sec, today, *, statement=False):
         if not body:
             raise ValueError(f"{key}: reviewed exhibit unavailable ({filing.accession})")
         exhibits[filing.accession] = body
-    result = (statements.candidate(doc, key, review, tickers, exhibits, today) if statement
-              else historical.candidate(doc, tickers, exhibits, today))
+    if isinstance(review, direct.Pair):
+        result = direct.candidate(doc, review, tickers, exhibits, today)
+    elif statement:
+        result = statements.candidate(doc, key, review, tickers, exhibits, today)
+    else:
+        result = historical.candidate(doc, tickers, exhibits, today)
     if result is None:
         return "already populated; unchanged"
     if not statement:
@@ -96,7 +101,7 @@ def fill_one(target, sec, directory, today=None):
     review = historical.REVIEWS.get(key)
     if review and end == actual == review.end and accession == review.original.accession:
         return fill_reviewed(doc, path, review, sec, today or date.today().isoformat())
-    review = statements.REVIEWS.get((key, end))
+    review = statements.REVIEWS.get((key, end)) or direct.REVIEWS.get((key, end))
     if review and end == actual and accession == review.original.filing.accession:
         return fill_reviewed(doc, path, review, sec, today or date.today().isoformat(), statement=True)
     periods = [p for p in bq.q4_periods(doc) if p["end"] == end]

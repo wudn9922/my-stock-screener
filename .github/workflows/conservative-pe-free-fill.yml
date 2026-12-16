@@ -1,12 +1,13 @@
 name: Conservative PE free fill
 on:
   schedule:
-    # Hourly: DeepSeek V4.1 Flash on OrcaRouter's free tier answers about two stocks, then asks for ~50 minutes.
+    # Hourly: Tencent HY4 Preview on OrcaRouter's free tier (own allowance, 250 a day), at most 10 stocks a run.
+    # DeepSeek V4.1 Flash's free model throttled after one answer and asked for 20-50 minutes.
     - cron: '37 * * * *'
   workflow_dispatch:
     inputs:
       delivery:
-        description: 'Run as the hourly scheduled fill (needs mode=fill and routes=orca-v41).'
+        description: 'Run as the hourly scheduled fill (needs mode=fill and routes=orca-hy4; 10 model requests).'
         type: boolean
         default: false
       confirm:
@@ -45,7 +46,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-free-fill.yml
-      compatible-inputs: ${{ github.event_name == 'schedule' || (inputs.mode == 'fill' && inputs.routes == 'orca-v41') }}
+      compatible-inputs: ${{ github.event_name == 'schedule' || (inputs.mode == 'fill' && inputs.routes == 'orca-hy4') }}
   fill:
     needs: delivery-slot
     if: >-
@@ -84,9 +85,9 @@ jobs:
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ZRO_API_KEY: ${{ secrets.ZRO_API_KEY }}
           MODE: ${{ inputs.mode || 'fill' }}
-          ROUTES: ${{ inputs.routes || 'orca-v41' }}
+          ROUTES: ${{ inputs.routes || 'orca-hy4' }}
           COUNT: ${{ inputs.count || '3' }}
-          MAX_CALLS: ${{ inputs.max_calls || '50' }}
+          MAX_CALLS: ${{ (github.event_name == 'schedule' || inputs.delivery) && '10' || inputs.max_calls || '50' }}
         run: |
           # The owner asked for the hourly fill for about three days only (until 2026-12-18 17:00 Taipei).
           if [ "$GITHUB_EVENT_NAME" = schedule ] && [ "$(date -u +%s)" -ge "$(date -u -d 2026-12-18T09:00:00Z +%s)" ]; then
