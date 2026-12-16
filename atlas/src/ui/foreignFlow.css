@@ -87,3 +87,5 @@
 @media (max-width: 390px) {
   .foreign-flow-disclosure { padding-inline: 4px; gap: 3px; }
 }
+
+.foreign-listed-summary { display: inline-flex; flex-wrap: wrap; gap: 2px 5px; align-items: baseline; }

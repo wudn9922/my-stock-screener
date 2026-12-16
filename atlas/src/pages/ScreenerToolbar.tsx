@@ -2,6 +2,7 @@ import { screenerCsv, screenerCsvName } from './screenerCsv';
 import { ArrowDownUp, Search, SlidersHorizontal } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { type ReportGroup } from '../report/schema';
+import { MONTH_RETURN_PERIOD } from './screenerLabels';
 import { SORT_LABELS, type SortMode } from './screenerItems';
 import { serializeFilters, type FilterState } from './screenerFilters';
 import { UNIVERSE_GROUP_KEYS } from '../report/universe';
@@ -121,7 +122,7 @@ export function screenerToolbar({
           )}
           <select aria-label="排序" value={activeSort} onChange={(event) => setSort(event.target.value as SortMode)}>
             {sortModes.map((mode) => (
-              <option key={mode} value={mode}>
+              <option key={mode} value={mode} title={mode === 'r21' ? MONTH_RETURN_PERIOD : undefined}>
                 {manualList && mode === 'default' ? '自選清單順序' : SORT_LABELS[mode]}
               </option>
             ))}

@@ -1,3 +1,4 @@
+import { usesWesternClose, worldWesternClose } from './worldWesternClose';
 import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile, marketDateTime, TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
@@ -144,13 +145,24 @@ export function usesAsiaClose(symbol: string): boolean {
 }
 
 /** Select price and day return as a pair only when the source proves a final same-session print. */
+export const usesWorldIndexClose = (symbol: string) => usesAsiaClose(symbol) || usesWesternClose(symbol);
+
 export function worldClosedIndexQuote(symbol: string, minimumDay: string | null, live: LiveDaily | undefined, now = Date.now() / 1000) {
+  if (usesWesternClose(symbol) && live) {
+    const western = worldWesternClose(symbol, live, now);
+    return western && (!minimumDay || western.day >= minimumDay) ? western : null;
+  }
   const quote = live?.quote;
   if (!usesAsiaClose(symbol) || !quote || !live || quote.symbol !== symbol || quote.dataState === 'simulated' ||
       !Number.isFinite(new Date(live.retrievedAt * 1000).getTime()) || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
       quote.asOf > live.retrievedAt || quote.asOf > now || !Number.isFinite(new Date(quote.asOf * 1000).getTime()) ||
       !Number.isFinite(quote.price) || quote.price <= 0 ||
       !Number.isFinite(quote.changePercent)) return null;
+  const officialTpexDay = symbol === '^TWOII' ? live.officialTpexCloseDay : undefined;
+  if (officialTpexDay && (!minimumDay || officialTpexDay >= minimumDay)) {
+    return { day: officialTpexDay, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${officialTpexDay}`,
+      asOf: quote.asOf, retrievedAt: live.retrievedAt, sourceDayOnly: true };
+  }
   let day: string | null;
   if (Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol)) {
     const profile = getMarketProfile(symbol);
@@ -166,7 +178,7 @@ export function worldClosedIndexQuote(symbol: string, minimumDay: string | null,
     if (day !== foreignIndexPrintDate(symbol, { asOf: regular.end })) return null;
   }
   if (!day || (minimumDay && day < minimumDay)) return null;
-  return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt };
+  return { day, last: quote.price, r1d: quote.changePercent, stamp: `收盤 ${day}`, asOf: quote.asOf, retrievedAt: live.retrievedAt, sourceDayOnly: false };
 }
 
 /** A later retrieval of an older/incomplete market observation must not replace a verified print. */

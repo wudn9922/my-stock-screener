@@ -51,8 +51,8 @@ def plan(root, repo, records=PUBLISHED):
     ledger = root / "docs/report/signal-ledger"
     staged = []
     for market, stamp, commit, expected in records:
-        path = ledger / f"{market}-{stamp}-daily-scan-v1.json"
-        if path.exists():
+        if any((ledger / f"{market}-{stamp}-{kind}.json").exists()
+               for kind in ("daily-scan-v1", "daily-scan-v2")):
             continue
         signals.day(stamp)
         signals.require(stamp in signals.exchange_sessions(market.lower(), stamp, stamp)
@@ -62,10 +62,13 @@ def plan(root, repo, records=PUBLISHED):
         signals.require(report.get("version") == 1, signals.LABEL, "unsupported public report version")
         report_date = report.get("reportDate")
         signals.day(report_date)
+        kind = signals.daily_scan_type(report, market, stamp)
+        signals.require(kind is not None, signals.LABEL, "unverified scan rule or session")
+        path = ledger / f"{market}-{stamp}-{kind}.json"
         rows = signals.daily_scan_rows(report, market, stamp, require_latest=True)
         signals.require(bool(rows) and len(rows) == expected and report_date >= stamp,
                         signals.LABEL, f"{market} {stamp}: published scan count or date mismatch")
-        staged.append((path, {"version": 1, "market": market, "signalType": "daily-scan-v1",
+        staged.append((path, {"version": 1, "market": market, "signalType": kind,
                               "triggerDate": stamp, "rows": rows,
                               "source": {"kind": "published-git-report", "commit": commit,
                                          "reportDate": report_date, "generatedAt": report.get("generatedAt")}}))

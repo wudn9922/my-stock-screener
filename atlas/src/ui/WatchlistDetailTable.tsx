@@ -1,3 +1,4 @@
+import { stockDisplayName } from './format';
 import { useEffect, useRef, useState } from 'react';
 import { getPeFigures, type PeFigures } from '../app/dataSources';
 import { usePageActive } from '../app/pageActivity';
@@ -132,7 +133,7 @@ function DetailRow({
     };
   }, [active, visible, unsupported, row.symbol, price]);
   const figures = figuresForSymbol(pe, row.symbol);
-  const displayName = row.name !== row.symbol ? row.name : item?.name !== row.symbol ? item?.name : '';
+  const displayName = stockDisplayName(row.symbol, row.name !== row.symbol ? row.name : (item?.name !== row.symbol ? item?.name : null) ?? '');
   const quoteDate = quote
     ? new Intl.DateTimeFormat('zh-TW', {
         timeZone: profile.timezone,

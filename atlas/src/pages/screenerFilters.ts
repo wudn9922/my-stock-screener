@@ -10,7 +10,7 @@ export {
   VOLATILITY_EDITOR_BOUNDS, EMPTY_FILTERS, VOLUME_PRESETS, SHARE_VOLUME_PRESETS, AMOUNT_PRESETS,
   amountUnit, amountThresholdOf, formatAmount, qualityLabel, recentExcludedEps, volumeThresholdOf,
   formatShares, toggleVolume, isCustomVolume, AMBUSH_PRESET_LABEL, AMBUSH_MIN_VOLUME_TW,
-  AMBUSH_MIN_TURNOVER_US, ambushPreset, ambushLiquidityUnavailable, type FixedScreenerMa,
+  AMBUSH_MIN_TURNOVER_US, ambushPreset, dailyLatentPreset, ambushLiquidityUnavailable, type FixedScreenerMa,
   type FixedScreenerMas, type FilterKey, FILTER_KEYS, type TrendMaKey, type FilterContext,
   type FilterAvailability, needsMonthlyRevenue, needsGrowth,
 } from './screenerFilters/state';

@@ -302,8 +302,8 @@ test('remaining sessions use the official last trading date and update at Taipei
   await anyRemaining(page);
   await expect(row(page, '066186.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-08', { exact: true })).toBeVisible();
   await expect(row(page, '066187.TW').locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-10', { exact: true })).toBeVisible();
-  await expect(row(page, '066186.TW')).toContainText('可交易 2 天');
-  await expect(row(page, '066187.TW')).toContainText('可交易 2 天');
+  await expect(row(page, '066186.TW')).toContainText('可交易 1 天');
+  await expect(row(page, '066187.TW')).toContainText('可交易 1 天');
   await expect(row(page, '066188.TW')).toHaveCount(0);
   await page.clock.pauseAt(midnight - 1_000);
   await page.clock.runFor(2_000);
@@ -798,7 +798,8 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();
   await expect(page.getByText(/主檔出表日 上市 2026-12-13 · 上櫃 2026-12-13.*最新掛牌可能尚未納入/)).toBeVisible();
   await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00 · 更新時間（台北）.*14:00:00/)).toBeVisible();
-  await expect(list(page).first()).toContainText('可交易 3 天（含今日交易日）');
+  await expect(list(page).first()).toContainText('可交易 2 天');
+  await expect(list(page).first()).not.toContainText('含今日交易日');
   await expect(list(page).first()).toContainText('0.010');
   await expect(list(page).first()).toContainText('統一證券');
   await expect(list(page).first()).toContainText('1,234／10');
@@ -815,4 +816,24 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
       await page.screenshot({ path: info.outputPath(`pwa-atlas-b13-c-086-${width}.png`), scale: 'css' });
     }
   }
+});
+
+test('warrants include a proved long-expiry lower bound and stop counting the Taipei session at close', async ({ page }) => {
+  const close = Date.parse('2026-12-15T13:30:00+08:00');
+  await page.clock.install({ time: close - 60_000 });
+  await mockSite(page);
+  await mockWarrantCalendar(page);
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', [
+    warrant('066186','call','2028-04-12'),
+    warrant('066187','call','2026-12-19'), // invalid Saturday last-trading date
+  ]) }));
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(row(page, '066186.TW')).toContainText(/可交易 \d+\+ 天（含今日交易日）/);
+  await expect(row(page, '066187.TW')).toHaveCount(0);
+  await expect(page.getByText('1 檔無法確認符合剩餘交易日門檻，已排除。')).toBeVisible();
+  const count = row(page, '066186.TW').locator('.warrant-session-count');
+  const before = Number((await count.innerText()).match(/\d+/)?.[0]);
+  await page.clock.pauseAt(close - 1_000);
+  await page.clock.runFor(61_000);
+  await expect(count).toHaveText(`可交易 ${before - 1}+ 天`);
 });

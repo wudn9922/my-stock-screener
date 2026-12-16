@@ -2698,3 +2698,6 @@
   .ws-header-compact .ws-pe-basis-full { display: none; }
   .ws-header-compact .ws-pe-basis-short { display: inline; }
 }
+
+/* Today's volume ratio must never sit beside a historical candle's OHLC and volume. */
+.indicator-chips[data-historical-candle] [data-latest-volume-comparison] { display: none; }

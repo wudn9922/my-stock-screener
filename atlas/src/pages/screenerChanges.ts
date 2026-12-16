@@ -162,6 +162,10 @@ export function compareScreenerResults(
     };
   });
   const [before, after] = sets;
+  const shortDate = (day: string | null) => day && /^\d{4}-\d{2}-\d{2}$/.test(day)
+    ? `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}` : day ?? '日期不明';
+  const beforeDay = shortDate(before.context.asOf);
+  const afterDay = shortDate(after.context.asOf);
   const symbols = new Set([...before.passed, ...after.passed]);
   const rows = [...symbols].sort().map((symbol) => {
     const was = before.passed.has(symbol),
@@ -203,8 +207,8 @@ export function compareScreenerResults(
         : kind === "retained"
           ? "兩日皆符合相同條件。"
           : kind === "entered"
-            ? `原先未通過：${missingBefore ? "未入選當日掃描名單" + (changedBefore.length ? "；全市場快照確認本次篩選變為通過：" + changedBefore.join("、") : "（來源未提供落選條件）") : failedBefore.join("、")}；比較日已通過。`
-            : `比較日未通過：${missingAfter ? "未入選當日掃描名單" + (changedAfter.length ? "；全市場快照確認本次篩選變為未通過：" + changedAfter.join("、") : "（來源未提供落選條件）") : failedAfter.join("、")}。`,
+            ? `${beforeDay} ${missingBefore ? "未入選掃描名單" + (changedBefore.length ? "（全市場快照確認本次篩選變為通過：" + changedBefore.join("、") + "）" : "（來源未提供落選條件）") : "未通過：" + failedBefore.join("、")}；${afterDay} ${after.hits ? "入選" : "通過"}。`
+            : `${beforeDay} ${before.hits ? "入選" : "通過"}；${afterDay} ${missingAfter ? "未入選掃描名單" + (changedAfter.length ? "（全市場快照確認本次篩選變為未通過：" + changedAfter.join("、") + "）" : "（來源未提供落選條件）") : "未通過：" + failedAfter.join("、")}。`,
     };
   });
   // The union of hits omits stocks that fell short on both days. Only judge

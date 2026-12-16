@@ -87,7 +87,7 @@ from scripts.output_guard import finite, require, retain_keys, unique_keys
 
 VERSION = 1
 SOURCE = "financials+official"
-FIELDS = ["symbol", "lv", "src", "qEnd", "yEnd", "epsQ", "revQ", "epsY", "revY", "tQ", "tY", "srcY", "dQ", "gQ"]
+FIELDS = ["symbol", "lv", "src", "qEnd", "yEnd", "epsQ", "revQ", "epsY", "revY", "tQ", "tY", "srcY", "dQ", "gQ", "epQ"]
 # Quarterly YoY values per row: the newest 12 quarters (each needs the same quarter a year earlier, so 16 quarters of history).
 QUARTER_SLOTS = 12
 # Annual YoY values per row from the financials files (each needs the year before it: 11 fiscal years for 10 values).
@@ -322,6 +322,7 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
     top = period_number(latest, quarterly)
     step = 4 if quarterly else 1
     eps, rev, mask, derived, excluded = [], [], 0, 0, 0
+    latest_eps_pair = None
     for slot in range(slots):
         current, base = by_number.get(top - slot), by_number.get(top - slot - step)
         if current is None or base is None or not same_period(current, base):
@@ -339,6 +340,16 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
                     excluded |= 1 << slot
         else:
             value, turn, revenue = pair(current, base)
+        if quarterly and slot == 0 and value is not None:
+            # Data already passed the same share-basis and low-confidence guards as YoY.
+            for field, basis in (("epsD", "diluted"), ("epsB", "basic")):
+                a, b = current.get(field), base.get(field)
+                if a is not None and b is not None:
+                    if abs(b) < 0.1 or value > 999:
+                        # Diluted is the compact default. A third entry marks basic EPS.
+                        receipt = [int(n) if int(n) == n else n for n in (a, b)]
+                        latest_eps_pair = [*receipt, 1] if basis == "basic" else receipt
+                    break
         eps.append(value)
         rev.append(revenue)
         if turn:
@@ -349,7 +360,7 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
     if not (eps or rev or mask):
         return None
     return {"eps": eps, "rev": rev, "mask": mask, "end": latest["end"], "src": latest["src"],
-            "derived": derived, "excluded": excluded}
+            "derived": derived, "excluded": excluded, "latestEpsPair": latest_eps_pair}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -360,11 +371,14 @@ def make_row(key, level, quarterly, annual):
     if quarterly is None and annual is None:
         return None
     q, y = quarterly or {}, annual or {}
-    return [
+    row = [
         key, level, (quarterly or annual)["src"], q.get("end"), y.get("end"),
         q.get("eps", []), q.get("rev", []), y.get("eps", []), y.get("rev", []),
         q.get("mask", 0), y.get("mask", 0), y.get("src"), q.get("derived", 0), q.get("excluded", 0),
     ]
+    if pair := q.get("latestEpsPair"):
+        row.append(pair)
+    return row
 
 
 def restate_periods(periods, events):

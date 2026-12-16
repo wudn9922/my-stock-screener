@@ -442,7 +442,7 @@ test('[b14-b] watchlist backup links to 我的 and desktop data health aligns to
   await expect(page.getByRole('region', { name: '清單備份', exact: true })).toBeVisible();
 });
 
-test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #88,91)', async ({ page }, testInfo) => {
+test('LINE six-month fallback colors follow six-month movement, even opposite to the daily quote', async ({ page }, testInfo) => {
   await page.clock.setFixedTime(new Date('2026-10-10T06:00:00Z'));
   await mockSite(page);
   await trending(page, ['META', 'ORCL']);
@@ -459,19 +459,19 @@ test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #8
       return { ...bar, open: close, high: close + 1, low: close - 1, close };
     });
   });
-  for (const width of [600, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]]) {
+    await page.setViewportSize({ width: width!, height: height! });
     await page.goto('./?page=watchlist');
     const meta = rows(page).filter({ hasText: 'META' });
     const orcl = rows(page).filter({ hasText: 'ORCL' });
     await expect(meta.locator('.wb-change')).toHaveText('▼ 4.00%');
     await expect(orcl.locator('.wb-change')).toHaveText('▲ 4.00%');
-    await expect(meta.locator('.wb-spark.down polyline')).toHaveCount(1);
-    await expect(orcl.locator('.wb-spark.up polyline')).toHaveCount(1);
+    await expect(meta.locator('.wb-spark.up polyline')).toHaveCount(1);
+    await expect(orcl.locator('.wb-spark.down polyline')).toHaveCount(1);
     await expect(meta.getByText('近半年日線')).toBeVisible();
     await expect(orcl.getByText('近半年日線')).toBeVisible();
-    if (testInfo.project.name.startsWith('desktop-')) {
-      const screenshot = 'pwa-atlas-b13-d-088-' + width + '.png';
+    if (width === 390 && testInfo.project.name.startsWith('desktop-')) {
+      const screenshot = 'pwa-atlas-b18-wl1-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });
     }
   }

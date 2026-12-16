@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  dataStatusSnapshotExpiresAt,
   fetchDataStatus,
   formatWorkflowInterval,
   WORKFLOW_CADENCE_LABELS,
@@ -10,6 +11,16 @@ import {
   workflowLabel,
   workflowDeliveryEvidence,
 } from "../src/report/dataStatus";
+
+describe("data status snapshot expiry", () => {
+  it("uses the 10h, 5h and overnight 9h schedule intervals, anchored at actual publication", () => {
+    expect(dataStatusSnapshotExpiresAt("2026-12-16T00:42:00Z")).toBe(Date.parse("2026-12-16T10:42:00Z"));
+    expect(dataStatusSnapshotExpiresAt("2026-12-16T10:42:00Z")).toBe(Date.parse("2026-12-16T15:42:00Z"));
+    expect(dataStatusSnapshotExpiresAt("2026-12-15T15:42:31Z")).toBe(Date.parse("2026-12-16T00:42:31Z"));
+    expect(dataStatusSnapshotExpiresAt("2026-12-16T10:34:00Z")).toBe(Date.parse("2026-12-16T20:34:00Z"));
+    expect(dataStatusSnapshotExpiresAt("not an instant")).toBeNull();
+  });
+});
 
 const source = (id: string, market: string, status: string) => ({
   id,

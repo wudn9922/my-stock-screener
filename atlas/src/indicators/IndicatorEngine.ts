@@ -185,6 +185,20 @@ export class IndicatorEngine {
     }
   }
 
+  placeVolumeInPane(paneIndex: number) {
+    for (const [id, entry] of this.series) {
+      if (entry.kind !== 'Histogram') continue;
+      const next = entry.visible ? paneIndex : 0;
+      if (entry.api.getPane().paneIndex() === next) continue;
+      entry.api.moveToPane(next);
+      entry.averageApi.moveToPane(next);
+      const priceScaleId = next ? 'right' : `volume-indicator-${id}`;
+      entry.api.applyOptions({ priceScaleId });
+      entry.averageApi.applyOptions({ priceScaleId });
+      entry.api.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: next ? 0.12 : 0.8, bottom: 0 } });
+    }
+  }
+
   valueAt(id: string, time: number): number | null {
     const entry = this.series.get(id);
     return entry?.visible ? (entry.values.get(time) ?? null) : null;

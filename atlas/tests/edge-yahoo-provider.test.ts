@@ -6,7 +6,7 @@ import {
   EdgeYahooProvider,
   alignIndexCurrency,
 } from '../src/market-data/EdgeYahooProvider';
-import { MarketDataUnavailableError } from '../src/market-data/ProviderErrors';
+import { MarketDataUnavailableError, MarketSymbolNotFoundError } from '../src/market-data/ProviderErrors';
 import { normalizeYahooCalendarResponse, normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
 import { marketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
 
@@ -271,14 +271,17 @@ describe('EdgeYahooProvider', () => {
 
   it('reports clear Chinese errors; transient failures are MarketDataUnavailableError', async () => {
     const failing = (status: number) =>
-      new EdgeYahooProvider(PROXY, { now: () => asOfMs, fetcher: (async () => json({ error: {} }, status)) as typeof fetch });
+      new EdgeYahooProvider(PROXY, { now: () => asOfMs, fetcher: (async () => json({ error: { code: 'not_found' } }, status)) as typeof fetch });
     const unavailable = failing(503).getBars('NVDA', '1D');
     await expect(unavailable).rejects.toBeInstanceOf(MarketDataUnavailableError);
     await expect(unavailable).rejects.toThrow('NVDA 行情服務暫時無法使用（HTTP 503）');
     await expect(failing(502).getQuote('2330.TW')).rejects.toThrow('2330.TW 行情服務暫時無法使用（HTTP 502）');
     const notFound = failing(404).getBars('ZZZZ', '1D');
     await expect(notFound).rejects.toThrow('找不到 ZZZZ 的行情資料');
-    await expect(notFound).rejects.not.toBeInstanceOf(MarketDataUnavailableError);
+    await expect(notFound).rejects.toBeInstanceOf(MarketSymbolNotFoundError);
+    await expect(failing(404).getBars('ZZZZ', '5m')).rejects.not.toBeInstanceOf(MarketSymbolNotFoundError);
+    const missingRoute = new EdgeYahooProvider(PROXY, { now: () => asOfMs, fetcher: (async () => json({}, 404)) as typeof fetch });
+    await expect(missingRoute.getBars('ZZZZ', '1D')).rejects.toBeInstanceOf(MarketDataUnavailableError);
     const offline = new EdgeYahooProvider(PROXY, {
       now: () => asOfMs,
       fetcher: (async () => {

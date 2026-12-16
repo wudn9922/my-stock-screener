@@ -2,6 +2,26 @@ import { z } from "zod";
 import { reportUrl } from "./loadReport";
 import { archiveHealthSchema } from "./archiveHealth";
 
+// Expected UTC slots in data-status.yml (08:35 / 18:35 / 23:35 Taipei).
+const STATUS_SLOT_MINUTES = [35, 10 * 60 + 35, 15 * 60 + 35] as const;
+const UTC_DAY_MS = 86_400_000;
+
+/**
+ * A snapshot keeps its freshness for one scheduled interval, not a fixed 15 hours.
+ * Anchor the interval to the actual snapshot time so event-driven or queued
+ * publications just before/after a scheduled slot do not become stale immediately.
+ */
+export function dataStatusSnapshotExpiresAt(generatedAt: string): number | null {
+  const snapshot = Date.parse(generatedAt);
+  if (!Number.isFinite(snapshot)) return null;
+  const utcDay = Math.floor(snapshot / UTC_DAY_MS) * UTC_DAY_MS;
+  const slots = [-1, 0, 1].flatMap(offset =>
+    STATUS_SLOT_MINUTES.map(minutes => utcDay + offset * UTC_DAY_MS + minutes * 60_000));
+  const preceding = slots.filter(slot => slot <= snapshot).at(-1);
+  const following = slots.find(slot => slot > snapshot);
+  return preceding === undefined || following === undefined ? null : snapshot + following - preceding;
+}
+
 export const DATA_STATUS_LABELS = {
   ok: "正常",
   late: "延遲",

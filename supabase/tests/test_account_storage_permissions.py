@@ -632,6 +632,46 @@ class HoldingsSqlTests(_PostgresFixture):
         self.assertNotIn("principal", cleared["document"]["accounts"][0]["account"])
         self.assertNotIn("principal", self.action("list")["document"]["accounts"][0]["account"])
 
+    def test_cash_ledger_basis_and_adjustment_are_owner_revision_checked(self):
+        record = holding("0a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "2330.TW")
+        entry = self.replace([record])["document"]["accounts"][0]
+        self.assertEqual(entry["revision"], 1)
+
+        principal = {"accountId": ACCOUNT, "principal": "1000000"}
+        self.assertEqual(self.action("setPrincipal", OTHER, principal, 1)["status"], "conflict")
+        self.assertEqual(self.action("setPrincipal", USER, principal, 0)["status"], "conflict")
+        reset = self.action("setPrincipal", USER, principal, 1)["document"]["accounts"][0]
+        self.assertEqual(reset["revision"], 2)
+        self.assertEqual(reset["account"]["principalOpening"], [["2330.TW", "1000", "612.5"]])
+        self.assertRegex(reset["account"]["principalSetAt"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$")
+
+        correction = {"id": "1a1b2c3d-4e5f-4a6b-8c7d-8e9f0a1b2c3d", "amount": "-150.25", "note": "手動更正"}
+        payload = {"accountId": ACCOUNT, "adjustment": correction}
+        for bad in (
+            dict(correction, id=correction["id"] + "x"), dict(correction, amount="99junk"),
+            dict(correction, amount="0"), dict(correction, amount=50),
+            dict(correction, amount="0.1234567890123456789"), dict(correction, note=" "),
+            dict(correction, note="line\nbreak"), dict(correction, at="1999-01-01T00:00:00Z"),
+        ):
+            with self.subTest(bad=bad):
+                self.assertEqual(self.action("adjustCash", USER, dict(payload, adjustment=bad), 2)["status"], "invalid")
+        self.assertEqual(self.action("adjustCash", OTHER, payload, 2)["status"], "conflict")
+        self.assertEqual(self.action("adjustCash", USER, payload, 1)["status"], "conflict")
+        adjusted = self.action("adjustCash", USER, payload, 2)["document"]["accounts"][0]
+        self.assertEqual(adjusted["revision"], 3)
+        self.assertEqual(len(adjusted["account"]["cashAdjustments"]), 1)
+        self.assertEqual(adjusted["account"]["cashAdjustments"][0]["amount"], "-150.25")
+        self.assertRegex(adjusted["account"]["cashAdjustments"][0]["at"], r"^\d{4}-\d{2}-\d{2}T.*Z$")
+        self.assertEqual(self.action("adjustCash", USER, payload, 3)["status"], "conflict")
+
+        legacy = self.replace([dict(record, quantity="500")], revision=3)["document"]["accounts"][0]
+        for key in ("principal", "principalSetAt", "principalOpening", "cashAdjustments"):
+            self.assertEqual(legacy["account"][key], adjusted["account"][key])
+        updated = self.action("setPrincipal", USER, dict(principal, principal="1100000"), 4)
+        self.assertEqual(updated["document"]["accounts"][0]["account"]["principalOpening"], [["2330.TW", "500", "612.5"]])
+        cleared = self.action("setPrincipal", USER, dict(principal, principal=None), 5)
+        self.assertNotIn("principalOpening", cleared["document"]["accounts"][0]["account"])
+
     def test_principal_edit_keeps_mexc_snapshot_revision_and_sync_preserves_principal(self):
         self.run_sql((MIGRATION.parent / "atlas_mexc_holdings.sql").read_text())
         try:

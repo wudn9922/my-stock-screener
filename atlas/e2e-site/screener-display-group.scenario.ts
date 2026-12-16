@@ -59,8 +59,8 @@ test('switching result columns keeps screening, sort order and CSV while loading
   expect(expectedCsv).not.toContain('EXCL');
 
   await selector.selectOption('technical');
-  await expect(alpha.locator('.screener-display-metrics')).toHaveText('近月報酬 +4.6%量比 1.5');
-  await expect(beta.locator('.screener-display-metrics')).toHaveText('近月報酬 —量比 2.0');
+  await expect(alpha.locator('.screener-display-metrics')).toHaveText('近 1 月報酬 +4.6%量比 1.5');
+  await expect(beta.locator('.screener-display-metrics')).toHaveText('近 1 月報酬 —量比 2.0');
   expect(growthRequests).toBe(0);
   await selector.selectOption('fundamental');
   await expect(beta.locator('.screener-display-metrics')).toHaveText('EPS年增 +45.0%營收年增 +8.0%');
@@ -100,7 +100,7 @@ test('US full-market ambush loads visible fundamentals in report order and disti
   }
 
   await page.goto('./?page=screener&group=us_all');
-  await expect(page.getByRole('button', { name: /^全市場潛伏/, pressed: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: /^標普 500 成分股潛伏/, pressed: true })).toBeVisible();
   const rows = page.locator('.screener-row');
   const firstSymbols = rows.locator('.row-id b');
   await expect(firstSymbols.nth(0)).toHaveText('NVDA');
@@ -140,3 +140,32 @@ test('a failed growth load keeps report rows visible and labels the failed cells
   await expect(rows).toHaveCount(9);
   await expect(page.getByRole('combobox', { name: '排序' })).toHaveValue('default');
 });
+
+for (const viewport of [{ width: 1440, height: 900 }, { width: 1194, height: 834 },
+  { width: 834, height: 1194 }, { width: 390, height: 844 }]) {
+  test(`SC6 result metrics have space at ${viewport.width}×${viewport.height}`, async ({ page }, info) => {
+    await page.setViewportSize(viewport);
+    const report = buildReport(5);
+    const group = (report.groups as { key: string; items: unknown[] }[]).find(entry => entry.key === 'us_all')!;
+    group.items = [{ symbol: 'AAPL', name: 'Apple', close: 100, changePct: 1, maList: [20],
+      asOf: report.reportDate, metrics: { r21: -0.4, volVsPrev: 1.4, ma: { 20: -0.6 }, ema20: 1.5 } }];
+    await mockSite(page, { report, fundamentals: true });
+    await page.goto('./?page=screener&group=us_all');
+    const selector = page.getByRole('combobox', { name: '選股結果欄位' });
+    const row = page.locator('.screener-row').filter({ hasText: 'AAPL' }).first();
+    for (const [mode, values] of [['technical', ['近 1 月報酬', '量比']], ['fundamental', ['EPS年增', '營收年增']]] as const) {
+      await selector.selectOption(mode);
+      for (const label of values) await expect(row.locator('.screener-display-metrics').getByText(label, { exact: true })).toBeVisible();
+      await expect.poll(() => row.evaluate(element => {
+        const within = element.getBoundingClientRect();
+        return [...element.querySelectorAll('.screener-display-metrics > span')].filter(metric => {
+          const box = metric.getBoundingClientRect();
+          return box.width >= 32 && box.height > 0 && box.x >= within.x - 1 && box.right <= within.right + 1
+            && box.y >= within.y - 1 && box.bottom <= within.bottom + 1 && metric.scrollWidth <= metric.clientWidth + 1;
+        }).length;
+      })).toBe(2);
+      if (viewport.width === 390 && mode === 'fundamental' && info.project.name.toLowerCase().includes('webkit'))
+        await row.screenshot({ path: info.outputPath('sc6-screener-metrics-390.png') });
+    }
+  });
+}

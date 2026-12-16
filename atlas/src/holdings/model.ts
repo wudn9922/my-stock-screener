@@ -30,8 +30,11 @@ export function replaceAccount(
       {
         account: {
           ...account,
-          ...(account.principal === undefined && previous?.account.principal !== undefined
-            ? { principal: previous.account.principal } : {}),
+          // A position-only import from older UI must preserve the ledger.
+          ...(previous?.account.principal !== undefined ? { principal: previous.account.principal } : {}),
+          principalSetAt: previous?.account.principalSetAt,
+          principalOpening: previous?.account.principalOpening,
+          cashAdjustments: previous?.account.cashAdjustments,
         },
         holdings,
         revision: (previous?.revision ?? 0) + 1,

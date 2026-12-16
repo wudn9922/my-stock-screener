@@ -153,7 +153,8 @@ describe("historical screener results", () => {
     expect(result.error).toBeNull();
     expect(result.rows.filter(r => r.kind === "entered")).toHaveLength(11);
     expect(result.rows.filter(r => r.kind === "left").map(r => r.symbol)).toEqual(["2466.TW", "6925.TWO"]);
-    expect(result.rows.every(r => r.reason.includes("未入選當日掃描名單"))).toBe(true);
+    expect(result.rows.find(r => r.kind === "entered")?.reason).toMatch(/12\/10 未入選掃描名單.*12\/11 入選/);
+    expect(result.rows.find(r => r.kind === "left")?.reason).toMatch(/12\/10 入選.*12\/11 未入選掃描名單/);
     const empty = { ...prev, items: [], group: { ...prev.group, asOf: prev.context.asOf, items: [] } };
     expect(compareScreenerResults(empty, next, filters).rows.filter(r => r.kind === "entered")).toHaveLength(11);
     expect(compareScreenerResults({ ...prev, group: null }, next, filters).error).toContain("無法比較");

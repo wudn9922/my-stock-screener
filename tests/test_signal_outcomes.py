@@ -54,6 +54,30 @@ class SignalOutcomesTests(unittest.TestCase):
             self.assertEqual(so.capture(root, now=datetime(2026, 7, 8, tzinfo=timezone.utc)), 2)
             self.assertEqual(len(list(ledger.iterdir())), 4)
 
+    def test_us_revised_daily_scan_starts_new_cohort_without_rewriting_old_day(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            history = root / "docs/report/screener-history"
+            ledger = root / "docs/report/signal-ledger"
+            first, later = "2026-07-02", "2026-07-06"
+            now = datetime(2026, 7, 8, tzinfo=timezone.utc)
+            index = history / "index.json"
+            dump(index, {"version": 1, "markets": {"TW": [], "US": [first]}})
+            dump(history / f"US-{first}.json", snapshot(first))
+            so.capture(root, now=now)
+            earliest = ledger / f"US-{first}-daily-scan-v1.json"
+            before = earliest.read_bytes()
+            for stamp in (first, later):
+                payload = snapshot(stamp)
+                payload["report"]["groups"][0].update(scanRule="daily-scan-v2", scanRuleAsOf=stamp)
+                dump(history / f"US-{stamp}.json", payload)
+            dump(index, {"version": 1, "markets": {"TW": [], "US": [first, later]}})
+            so.capture(root, now=now)
+            self.assertEqual(earliest.read_bytes(), before)
+            self.assertFalse((ledger / f"US-{first}-daily-scan-v2.json").exists())
+            self.assertFalse((ledger / f"US-{later}-daily-scan-v1.json").exists())
+            self.assertEqual(so.load(ledger / f"US-{later}-daily-scan-v2.json")["rows"], [["MSFT", 50]])
+
     def test_us_ambush_v2_inclusive_dollar_turnover_v1_unchanged(self):
         stamp = "2026-12-01"
         doc = snapshot(stamp)

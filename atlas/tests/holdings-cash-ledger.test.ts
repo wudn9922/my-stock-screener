@@ -1,0 +1,109 @@
+import { describe, expect, it, vi } from 'vitest';
+import { accountPrincipal, reconcileCashLedger } from '../src/holdings/principal';
+import { valueHolding, type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount } from '../src/holdings/model';
+import { handleHoldings, validateHoldingAccount } from '../../supabase/functions/user-settings/holdings';
+import { handleStatement } from '../../supabase/functions/user-settings/statement';
+
+const id='c6729953-265c-477b-a250-8a3fadeaab5d';
+const other='04662a80-ad8f-45cf-86c1-aec6167e24ee';
+const entry='f38e3460-127d-444d-a029-a33b6a40952d';
+const noteId='b80b690c-f130-4c6f-9c7b-fd7b1f5a8b73';
+const owner='U'+'1'.repeat(32);
+const when='2026-12-17T03:00:00.000Z';
+const account: HoldingAccount={id,name:'F4 fixture',kind:'tw-broker',currency:'TWD',broker:'sinopac',
+  principal:'1000000',principalSetAt:when,principalOpening:[]};
+const trade=(patch:Partial<CashLedgerTrade>={}):CashLedgerTrade=>({
+  id:'broker:TW:buy',accountId:id,symbol:'2330.TW',tradeDate:'2026-12-18',appliedAt:'2026-12-18T06:00:00Z',
+  quantity:'1000',amount:'100000',side:'buy',currency:'TWD',before:null,after:null,...patch,
+});
+const sell=(patch:Partial<CashLedgerTrade>={})=>trade({id:'broker:TW:sell',tradeDate:'2026-12-21',
+  appliedAt:'2026-12-21T06:00:00Z',side:'sell',amount:'120000',...patch});
+const source=(...trades:CashLedgerTrade[]):CashLedgerSource=>({accountId:id,revision:7,status:'ready',trades});
+const holding=(quantity:string,avg='100'):Holding=>({id:entry,accountId:id,symbol:'2330.TW',quantity,
+  averageCost:avg,market:'TW',costCurrency:'TWD',updatedAt:when,source:'manual'});
+const price={price:'120',previous:'100',source:'Fixture',asOf:when};
+const rows=(...holdings:Holding[])=>holdings.map(item=>({holding:item,result:valueHolding(item,price)}));
+
+describe('F4 accounting, no market-value-only fallback',()=>{
+  it('posts the buy outflow, sell net proceeds and realized profit exactly once',()=>{
+    const result=accountPrincipal(account,[],new Set(),source(trade(),sell(),sell()));
+    expect(result).toMatchObject({cash:'1020000',realized:'20000',total:'1020000',percent:'2',verifiedAccountTotal:'1020000'});
+  });
+  it('preserves opening equity and realizes average cost on the partial sale',()=>{
+    const opened:HoldingAccount={...account,principalOpening:[['2330.TW','1000','100']]};
+    expect(accountPrincipal(opened,rows(holding('1000')),new Set(),source()))
+      .toMatchObject({cash:'900000',total:'1020000',verifiedAccountTotal:null});
+    expect(accountPrincipal(opened,rows(holding('500')),new Set(),source(sell({quantity:'500',amount:'60000'}))))
+      .toMatchObject({cash:'960000',realized:'10000',total:'1020000',percent:'2',verifiedAccountTotal:'1020000'});
+  });
+  it('only counts booked post-cutoff trading dates and refuses an ambiguous same-date import',()=>{
+    const late=sell({tradeDate:'2026-12-16'});
+    expect(reconcileCashLedger(account,[],source(late))).toMatchObject({status:'waiting-trades',cash:'1000000'});
+    expect(reconcileCashLedger(account,[],source(sell({tradeDate:'2026-12-17'}))))
+      .toMatchObject({status:'unreconciled',cash:null});
+    const reset={...account,principalSetAt:'2026-12-22T03:00:00.000Z'};
+    expect(reconcileCashLedger(reset,[],source(trade(),sell()))).toMatchObject({status:'waiting-trades',cash:'1000000'});
+  });
+  it('does not derive a prior cash basis, a sale without inventory, or a capital amount after a manual position edit',()=>{
+    const old={...account};
+    delete old.principalSetAt;
+    delete old.principalOpening;
+    expect(accountPrincipal(old,[],new Set(),source(sell()))).toMatchObject({ledgerStatus:'basis',cash:null,verifiedAccountTotal:null});
+    expect(accountPrincipal(account,[],new Set(),source(sell()))).toMatchObject({ledgerStatus:'unreconciled',realized:null,verifiedAccountTotal:null});
+    const previous=accountPrincipal(account,rows(holding('1000')),new Set(),source(trade()));
+    const edited=accountPrincipal(account,rows(holding('500')),new Set(),source(trade()));
+    expect(previous?.cash).toBe('900000');
+    expect(edited).toMatchObject({cash:'900000',ledgerStatus:'unreconciled',verifiedAccountTotal:null});
+  });
+  it('keeps unlinked behavior plus signed corrections and rejects cross-account money',()=>{
+    const adjusted={...account,cashAdjustments:[{id:noteId,at:'2026-12-21T08:00:00.000Z',amount:'-500',note:'匯出更正'}]};
+    expect(accountPrincipal(adjusted,rows(holding('1000')))).toMatchObject({cash:'899500',verifiedAccountTotal:null,percent:'2'});
+    const ledger=source(trade(),sell({accountId:other}));
+    expect(accountPrincipal(adjusted,[],new Set(),ledger)).toMatchObject({ledgerStatus:'unavailable',cash:null});
+    expect(accountPrincipal(adjusted,[],new Set(),source(trade(),sell()))).toMatchObject({cash:'1019500',verifiedAccountTotal:'1019500'});
+  });
+  it('never treats a conflicting duplicate key or ambiguous mixed-day order as proven cost',()=>{
+    expect(reconcileCashLedger(account,[],source(trade(),trade({amount:'80000'})))).toMatchObject({status:'unavailable'});
+    expect(reconcileCashLedger(account,[],source(trade(),sell({tradeDate:'2026-12-18'}))))
+      .toMatchObject({status:'unreconciled',cash:'1020000',realized:null});
+  });
+});
+
+describe('F4 offline Edge gates',()=>{
+  it('normalizes a signed adjustment and sends only session owner and revision to the existing RPC',async()=>{
+    const adjustment={id:noteId,amount:'-500.25',note:' 測試更正 '};
+    const rpc=vi.fn().mockResolvedValue({data:{status:'ok',document:{version:1,accounts:[]}},error:null});
+    const req={action:'holdings.adjustCash',accountId:id,expectedRevision:2,adjustment,line_user_id:'U'+'2'.repeat(32)};
+    await handleHoldings({rpc},owner,req);
+    expect(rpc).toHaveBeenCalledWith('atlas_holdings_action',{operation:'adjustCash',owner_id:owner,
+      expected_revision:2,payload:{accountId:id,adjustment:{...adjustment,note:'測試更正'}}});
+    await expect(handleHoldings({rpc},owner,{...req,adjustment:{...adjustment,amount:'-0'}})).rejects.toMatchObject({status:400});
+    await expect(handleHoldings({rpc},owner,{...req,adjustment:{...adjustment,note:'\ninvalid'}})).rejects.toMatchObject({status:400});
+    expect(rpc).toHaveBeenCalledTimes(1);
+    expect(()=>validateHoldingAccount({...account,cashAdjustments:[
+      {...adjustment,at:when},{...adjustment,at:when},
+    ]})).toThrow();
+  });
+  it('reads only the verified owner and disposition=applied, binds the matching account and revision',async()=>{
+    const chain={ eq:vi.fn(), in:vi.fn(), not:vi.fn(), gte:vi.fn(), order:vi.fn(), select:vi.fn(),
+      limit:vi.fn().mockResolvedValue({error:null,count:1,data:[{
+        account_id:id,broker:'sinopac',market:'TW',trade_key:'one',trade_date:'2026-12-18',
+        applied_at:'2026-12-18T09:00:00Z',symbol:'2330.TW',side:'buy',quantity:'1',amount:'100',
+        currency:'TWD',book_before:'0',book_after:'1',
+      }]})};
+    for(const name of ['eq','in','not','gte','order','select'] as const) chain[name].mockReturnValue(chain);
+    const links = { select: vi.fn().mockReturnValue({eq:vi.fn().mockResolvedValue({
+      data:[{account_id:id,broker:'sinopac',market:'TW'}],error:null})}) };
+    const db={from:vi.fn().mockImplementation((name:string)=>name==='atlas_statement_links'?links:chain),
+      rpc:vi.fn().mockResolvedValue({data:{status:'ok',document:{version:1,accounts:[{account,holdings:[],revision:7}]}},error:null})};
+    const adapter=db as unknown as Parameters<typeof handleStatement>[0];
+    await expect(handleStatement(adapter,owner,'U'+'2'.repeat(32),{action:'holdings.statement.cashLedger'})).rejects.toMatchObject({status:403});
+    expect(db.from).not.toHaveBeenCalled();
+    const result=await handleStatement(adapter,owner,owner,{action:'holdings.statement.cashLedger',accountId:other});
+    expect(chain.eq).toHaveBeenCalledWith('line_user_id',owner);
+    expect(chain.eq).toHaveBeenCalledWith('disposition','applied');
+    expect(chain.not).toHaveBeenCalledWith('applied_at','is',null);
+    expect(chain.in).toHaveBeenCalledWith('account_id',[id]);
+    expect(result).toMatchObject({accounts:[{accountId:id,revision:7,status:'ready',trades:[{id:'sinopac:TW:one',accountId:id}]}]});
+  });
+});

@@ -211,7 +211,7 @@ test('Console backup distinguishes the seven default list cards and eight chart 
   await expect(card).toContainText('備份清單 0 份');
 });
 
-test('Console backup uses local favourites without starting a cloud drawing pull or loading groups', async ({ page }) => {
+test('Console backup exports favorites with no saved lists, and the home summary makes no group reads', async ({ page }) => {
   if (!isCompactConsole(page)) await page.setViewportSize({ width: 390, height: 844 });
   await mockSite(page);
   await owner(page);
@@ -223,10 +223,18 @@ test('Console backup uses local favourites without starting a cloud drawing pull
   await page.goto('./?page=console');
   const row = page.getByRole('link', { name: /^備份與還原/ });
   await expect(row).toContainText('備份清單 0・收藏 8・條件 0');
+  expect(requests).not.toContain('groups.list');
   await row.click();
   await expect(page.getByRole('region', { name: '清單備份' })).toContainText('圖表收藏 8 檔、分組與個股均線都包含在備份中。');
   expect(requests).not.toContain('chart-drawings');
-  expect(requests).not.toContain('groups.list');
+  const card = page.getByRole('region', { name: '清單備份' });
+  await expect(card.getByRole('list', { name: '匯出備份內容' })).toContainText('個股均線記錄 0 筆');
+  await expect(card).toContainText('自訂分組 0 組');
+  const downloaded = page.waitForEvent('download');
+  await card.getByRole('button', { name: '匯出備份', exact: true }).click();
+  const backup = JSON.parse(readFileSync((await (await downloaded).path())!, 'utf8'));
+  expect(backup).toMatchObject({ version: 2, lists: [], groups: [], stocks: [] });
+  expect(backup.favorites).toHaveLength(8);
   await page.getByRole('button', { name: '返回我的', exact: true }).click();
   await openConsoleSection(page, 'lists');
   await expect(page.locator('.list-manager-lists .list-card')).toHaveCount(7);
@@ -252,7 +260,7 @@ test('Console backup and restore show counts for the actual watchlist file', asy
     '備份清單 2 份（手動 1 份、條件清單 1 份）', '篩選條件 2 個',
   ]);
   const exported = page.waitForEvent('download');
-  await card.getByRole('button', { name: '匯出清單備份' }).click();
+  await card.getByRole('button', { name: '匯出備份' }).click();
   const download = await exported;
   expect(download.suggestedFilename()).toBe('atlas-watchlists.json');
   const backup = JSON.parse(readFileSync((await download.path())!, 'utf8'));
@@ -288,11 +296,11 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await openListActions(page);
   await expect(page.getByRole('button', { name: '以篩選條件建立清單', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '匯入備份', exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '匯出備份', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: '備份與還原', exact: true }).click();
   await expect(page).toHaveURL(/page=console&view=backup/);
   await expect(page.getByRole('button', { name: '匯入備份', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: '匯出備份', exact: true })).toBeEnabled();
   await page.goBack();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   for (const [name, symbol] of [['導覽 NVDA', 'NVDA'], ['導覽 AAPL', 'AAPL']]) {
@@ -319,9 +327,9 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
   await openListActions(page);
   await page.getByRole('link', { name: '備份與還原', exact: true }).click();
   const backup = page.getByRole('region', { name: '清單備份' });
-  await expect(backup.getByRole('button', { name: '匯出清單備份', exact: true })).toBeEnabled();
+  await expect(backup.getByRole('button', { name: '匯出備份', exact: true })).toBeEnabled();
   const exported = page.waitForEvent('download');
-  await backup.getByRole('button', { name: '匯出清單備份', exact: true }).click();
+  await backup.getByRole('button', { name: '匯出備份', exact: true }).click();
   const download = await exported;
   const payload = readFileSync((await download.path())!);
   await backup.locator('input[type="file"]').setInputFiles({ name: 'atlas-watchlists.json', mimeType: 'application/json', buffer: payload });

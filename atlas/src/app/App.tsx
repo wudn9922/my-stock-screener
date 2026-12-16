@@ -1,3 +1,5 @@
+import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
+import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
 import { newestStockQuote, waitingForStockClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
@@ -215,6 +217,7 @@ export interface ChartWorkspaceProps {
   comparison?: ResearchComparison;
   onComparisonChange?: (choice: ResearchComparison) => void;
   onShowPeChart?: () => void;
+  onSymbolNotFound?: (symbol: string, provider: ProviderId, missing: boolean) => void;
   /** Phone/tablet header back button: returns to the page the chart was opened from. */
   onBack?: () => void;
   /** Opens 我的 › 清單 from the 加入清單 sheet. */
@@ -233,6 +236,7 @@ export function App({
   comparison,
   onComparisonChange,
   onShowPeChart,
+  onSymbolNotFound,
   onManageLists,
   onBack,
 }: ChartWorkspaceProps = {}) {
@@ -263,6 +267,7 @@ export function App({
     [selected, setSelected] = useState<string | null>(null),
     [loading, setLoading] = useState(true),
     [dataError, setDataError] = useState(''),
+    [absentSymbol, setAbsentSymbol] = useState<{ symbol: string; provider: ProviderId } | null>(null),
     // Signed out (or the token was refused) and this chart has no static data: show the LINE login.
     [loginRequired, setLoginRequired] = useState(false),
     [notice, setNotice] = useState(''),
@@ -280,12 +285,15 @@ export function App({
     [drawingPickerOpen, setDrawingPickerOpen] = useState(false),
     [reloadToken, setReloadToken] = useState(0);
   const [drawingMenuPoint, setDrawingMenuPoint] = useState<Point | null>(null);
+  const symbolNotFound = absentSymbol?.symbol === symbol && absentSymbol.provider === providerId;
   const currentSeries = loadedSeries?.context === chartContext ? loadedSeries.result : null;
   const [drawingMenuBounds, setDrawingMenuBounds] = useState<{ top: number; bottom: number } | null>(null);
   const [quickEditing, setQuickEditing] = useState(false);
   const [visibleWatchSymbols, setVisibleWatchSymbols] = useState<string[]>([]);
   useEffect(() => setQuickEditing(false), [symbol, tf, selected]);
   const [catalogEntries, setCatalogEntries] = useState<SymbolCatalogEntry[]>([]);
+  const drawingStockCatalog = useRef(catalogEntries);
+  useEffect(() => { drawingStockCatalog.current = catalogEntries; }, [catalogEntries]);
   const refreshController = useRef<AbortController | null>(null);
   // Reloads after the account's storage scope changed mid-load (sign-in settling on a cold start).
   const storageScopeReloads = useRef(0);
@@ -466,6 +474,8 @@ export function App({
       sourceLabel,
       {
         defaults: (type) => store.getSnapshot().app.drawingDefaults[type] ?? {},
+        horizontalPrice: (symbol, price) => /\.TWO?$/.test(symbol) && drawingStockCatalog.current.some(entry => entry.symbol === symbol && entry.kind === 'stock')
+          ? roundTaiwanStockPrice(price) : price,
         commit: (symbol, drawings, label, timeframe) => store.commitDrawings(symbol, drawings, label, timeframe),
         selection: (id, point) => {
           setSelected(id); setDrawingMenuPoint(point ?? null);
@@ -549,6 +559,8 @@ export function App({
           legacyVolumeFor(symbol, settings.preferences, tf),
         );
         setResult(result);
+        setAbsentSymbol(null);
+        onSymbolNotFound?.(symbol, providerId, false);
         storageScopeReloads.current = 0;
         liveState.current.result = result;
         intradayClock.current = { key: chartContext, lastAttempt: Date.now() };
@@ -596,7 +608,14 @@ export function App({
           return;
         }
         if (isMarketLoginRequired(error)) setLoginRequired(true);
-        else setDataError(reportError('market', error));
+        else {
+          if (error instanceof MarketSymbolNotFoundError && error.symbol === symbol) {
+            setAbsentSymbol({ symbol, provider: providerId });
+            setListPickerOpen(false);
+            onSymbolNotFound?.(symbol, providerId, true);
+          }
+          setDataError(reportError('market', error));
+        }
         setLoading(false);
       },
       () => { setDataError(''); setLoading(true); },
@@ -607,7 +626,7 @@ export function App({
       abort.abort();
       chart.flushView();
     };
-  }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory, chartContext]);
+  }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory, chartContext, onSymbolNotFound]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
     if (!state.ready) return;
@@ -683,8 +702,10 @@ export function App({
   }, [volumeBars, symbol]);
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
   const currentSession = marketCalendar.session(market, Date.now());
-  const postClose = active && (stockView === 'chart' || stockView === 'volume') && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol) && providerId === 'market'
-    && currentSession !== null && Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
+  const marketClosed = currentSession !== null &&
+    Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
+  const postClose = active && (stockView === 'chart' || stockView === 'volume') && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol)
+    && providerId === 'market' && marketClosed;
   const dailyForRatio = tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate
     ? result : postClose && fullDaily?.symbol === symbol
       ? { bars: [...fullDaily.bars], missingVolumeAt: fullDaily.missingVolumeAt, quote: fullDaily.quote,
@@ -880,6 +901,9 @@ export function App({
       live = false;
     };
   }, [state.ready, symbol, headerPrice, priceDay, providerId]);
+  // A market valuation snapshot can contain an exchange P/E even without a
+  // price. Don't display that placeholder while the actual candle/quote loads.
+  const stockTtmReady = !!currentSeries?.bars.length && headerPrice !== null && priceDay !== null && !pendingStockClose;
   const peFigures = providerId !== 'demo' && pe?.symbol === symbol && pe.price === headerPrice && pe.day === priceDay ? pe.figures : null;
   useEffect(() => {
     engine.current?.sync(
@@ -1142,7 +1166,7 @@ export function App({
       setNotice(reportError('import', e));
     }
   };
-  const pePaneSupported = !isIndex && !asset && providerId !== 'demo';
+  const pePaneSupported = !symbolNotFound && !isIndex && !asset && providerId !== 'demo';
   const pePaneEnabled = s.preferences.pePane === true;
   const togglePePane = () => store.updateSymbol(symbol, current => ({
     ...current, preferences: { ...current.preferences, pePane: current.preferences.pePane !== true },
@@ -1382,7 +1406,7 @@ export function App({
           refreshDaily={market.market === 'TW' && tf === '1D' && providerId !== 'demo' && 'refreshBars' in providers[providerId]
             ? (signal) => readWorkspaceBars(providers[providerId], symbol, '1D', signal, false, true) : undefined} />
       ) : panel === 'alerts' ? (
-        <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
+        symbolNotFound ? <p role="status">查無此代號，無法建立價格提醒。</p> : <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
       ) : (
         <>
           <label className="provider-field">
@@ -1429,7 +1453,7 @@ export function App({
   // Cloud MA groups are still editable in 加入清單, but only favorites and saved watchlists fill the star.
   const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists });
   const headerStar = <StockHeaderStar symbol={symbol} inList={inAnyList} open={listPickerOpen}
-    ready={state.ready} onOpen={() => setListPickerOpen(true)} />;
+    ready={state.ready && !symbolNotFound} onOpen={() => setListPickerOpen(true)} />;
   const fiscalYear = peFigures?.fiscalYear;
   // This denominator is the last completed year, not a forecast or an annualized partial year.
   const annualPeLabel = fiscalYear == null ? '年度本益比'
@@ -1541,7 +1565,7 @@ export function App({
                     <RefreshCw size={18} aria-hidden="true" />重新整理行情
                   </button>
                 )}
-                {!isIndex && providerId !== 'demo' && (
+                {!symbolNotFound && !isIndex && providerId !== 'demo' && (
                   <>
                     {!stockViews && (
                       <StockStatsMenu inline label="價量" testId="volume-analysis-toggle">
@@ -1596,7 +1620,7 @@ export function App({
                     <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span></>}
               </span>
             )}
-            {!isIndex && providerId !== 'demo' && (
+            {!symbolNotFound && !isIndex && providerId !== 'demo' && (
               <span className="ws-meta-item ws-stock-statistics">
                 <dl className="ws-valuation" data-testid="valuation">
                   <div>
@@ -1605,12 +1629,12 @@ export function App({
                   </div>
                   <div>
                     <dt>TTM</dt>
-                    <dd className={peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss)}</dd>
+                    <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
                   </div>
                 </dl>
                 <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
                   <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
-                  <p>{peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true)}</p>
+                  <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
                   {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
                   {onShowPeChart && <button type="button" className="ghost-button" onClick={onShowPeChart}>查看下方本益比圖表</button>}
                 </StockStatsMenu>
@@ -1652,7 +1676,7 @@ export function App({
         {worldSnapshot}
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
-        {!isIndex && providerId !== 'demo' && (
+        {!symbolNotFound && !isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
             <dl className="ws-valuation" data-testid="valuation">
               <div>
@@ -1661,18 +1685,18 @@ export function App({
               </div>
               <div>
                 <dt>TTM</dt>
-                <dd className={peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss)}</dd>
+                <dd className={stockTtmReady && peFigures?.peTtmLoss ? 'pe-loss' : undefined}>{stockTtmReady ? formatPe(peFigures?.peTtm, !!peFigures?.peTtmLoss) : '—'}</dd>
               </div>
             </dl>
             <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
               <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
-              <p>{peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true)}</p>
+              <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
               {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
               {onShowPeChart && <button type="button" className="ghost-button" onClick={onShowPeChart}>查看下方本益比圖表</button>}
             </StockStatsMenu>
           </div>
         )}
-        {!isIndex && providerId !== 'demo' && (
+        {!symbolNotFound && !isIndex && providerId !== 'demo' && (
           <div className="ws-stock-controls stock-page-controls">
             {onOpenFinancials && (
               <StockTabs
@@ -1757,7 +1781,7 @@ export function App({
           {!asset && !isIndex && stockView === 'research' && <div className="stock-view-card">
             <Suspense fallback={<p>載入進場計算器…</p>}><EntrySimulator key={symbol + ':' + providerId} symbol={symbol}
               provider={providers[providerId]} daily={tf === '1D' ? currentSeries : null} indicators={s.indicators}
-              drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
+              defaultDailyMA={showsDefaultMovingAverage(s, '1D')} drawings={s.drawings} quote={headerQuote} tickRule={market.market === 'TW' && catalogEntries.find(e => e.symbol === symbol)?.kind === 'stock' ? 'tw-stock' : 'unverified'} />
             </Suspense>
           </div>}
           <div className="stock-view-card">
@@ -1878,7 +1902,7 @@ export function App({
                     </div>
                   )}
                   {tf === '1D' && !unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
-                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose} indexVolume={indexVolume}
+                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
                   {chartIndicators.map((i) => {
@@ -1983,18 +2007,18 @@ export function App({
               )}
               {dataError && (
                 <div className="chart-loading error">
-                  <b>行情資料暫時無法取得</b>
+                  <b>{symbolNotFound ? '查無此代號' : '行情資料暫時無法取得'}</b>
                   <p>{dataError}</p>
                   <div className="error-actions">
-                    <button className="primary-button" type="button" onClick={() => setReloadToken((n) => n + 1)}>
+                    {symbolNotFound && onOpenSearch ? <button className="primary-button" type="button" onClick={onOpenSearch}>回到搜尋</button> : <button className="primary-button" type="button" onClick={() => setReloadToken((n) => n + 1)}>
                       <RefreshCw size={15} />
                       重試
-                    </button>
-                    {!['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
+                    </button>}
+                    {!symbolNotFound && !['1D', '1W', '1M'].includes(tf) && <button className="ghost-button" type="button"
                       onClick={() => selectTimeframe('1D')}>
                       改看日 K
                     </button>}
-                    {providerId !== 'demo' && (
+                    {!symbolNotFound && providerId !== 'demo' && (
                       <button className="ghost-button" type="button" onClick={() => store.updateApp({ provider: 'demo' })}>
                         改看離線模擬資料
                       </button>
@@ -2164,7 +2188,7 @@ export function App({
           </div>
         </div>
       )}
-      {active && listPickerOpen && <ListPicker key={symbol} symbol={symbol} appStore={store} onClose={closeListPicker} onManage={onManageLists} />}
+      {active && !symbolNotFound && listPickerOpen && <ListPicker key={symbol} symbol={symbol} appStore={store} onClose={closeListPicker} onManage={onManageLists} />}
       {active && quickEditing && selectedDrawing && <ConsoleDialog title="修改畫線" onClose={() => setQuickEditing(false)}>
         <button type="button" autoFocus className="ghost-button" style={{ minHeight: 44 }} onClick={() => setQuickEditing(false)}>取消</button>
         <DrawingSettings store={store} drawing={selectedDrawing} onCancelGesture={() => engine.current?.controller?.cancel()} onSaved={() => setQuickEditing(false)} />

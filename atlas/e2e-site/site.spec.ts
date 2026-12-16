@@ -101,6 +101,25 @@ test('2330 shows the source fiscal year next to its TTM valuation in the chart h
   await expect(help).toContainText('本益比 TTM（近四季 EPS）');
 });
 
+test('B18 K4 leaves TTM blank until the stock quote and candle arrive', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/market-chart?symbol=2330.TW&*', async route => {
+    await pending;
+    await route.fallback();
+  });
+  try {
+    await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+    const ttm = page.getByTestId('valuation').locator('dd').last();
+    await expect(page.getByTestId('valuation').locator('dt').last()).toContainText('TTM');
+    await expect(ttm).toHaveText('—');
+    release();
+    await expect(ttm).toHaveText('22.6');
+  } finally { release(); }
+});
+
 test('global search finds Chinese names, bare digits and tickers, with keyboard and recent list', async ({ page }) => {
   await mockMarketLogin(page); // mini charts / quotes come from market-chart, which needs a LINE login
   await mockSite(page);
@@ -217,7 +236,7 @@ test('global search waits for a verified company name before bare Enter navigate
   await expect(page).toHaveURL(/page=chart&symbol=NVDA(?:&|$)/);
 });
 
-test('global search queues a no-match direct ticker until the directory finishes', async ({ page }) => {
+test('global search never opens a no-match ticker without final explicit selection', async ({ page }) => {
   await mockSite(page, { report: 'missing' });
   const { requested, release } = await holdSymbolDirectory(page);
   await page.goto('./?page=markets&market=tw');
@@ -234,6 +253,12 @@ test('global search queues a no-match direct ticker until the directory finishes
   } finally {
     release();
   }
+  await expect(page.locator('.search-results').getByRole('status')).toHaveCount(0);
+  await expect(page).toHaveURL(/page=markets/);
+  await input.press('Enter');
+  await expect(page).toHaveURL(/page=markets/);
+  await input.press('ArrowDown');
+  await input.press('Enter');
   await expect(page).toHaveURL(/page=chart&symbol=ZZATLAS(?:&|$)/);
 });
 

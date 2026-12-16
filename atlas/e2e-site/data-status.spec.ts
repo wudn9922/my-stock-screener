@@ -238,6 +238,23 @@ test("all healthy sources display 全部正常", async ({ page }) => {
   ).toBeVisible();
 });
 
+test("[B18 DS1] stale publication is explicit and a fresh replacement clears the warning", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-16T07:20:00Z"));
+  await mockSite(page);
+  let snapshot = "2026-12-15T15:42:31Z";
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, generatedAt: snapshot } }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const summary = page.locator(".data-status-summary");
+  await expect(summary.getByRole("alert")).toContainText("狀態快照過期");
+  await expect(summary).toContainText("23:42");
+  await expect(summary.getByRole("alert")).toContainText("不能代表工作目前仍在執行");
+  snapshot = "2026-12-16T07:19:00Z";
+  await summary.getByRole("button", { name: "重新載入狀態" }).click();
+  await expect(summary).toContainText("15:19");
+  await expect(summary.getByRole("alert")).toHaveCount(0);
+});
+
 test("missing, malformed and offline status files keep settings usable and support retry", async ({
   page,
 }) => {

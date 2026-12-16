@@ -43,16 +43,20 @@ def recent_scan_members(report_dir, now):
     members = set()
     present = 0
     for day in days:
-        path = root / f"US-{day}-daily-scan-v1.json"
-        if not path.is_file():
+        shards = [(kind, root / f"US-{day}-{kind}.json") for kind in ("daily-scan-v1", "daily-scan-v2")]
+        present_shards = [(kind, path) for kind, path in shards if path.is_file()]
+        if not present_shards:
             continue
+        if len(present_shards) != 1:
+            raise ValueError("two scan versions for one US trading session")
+        kind, path = present_shards[0]
         doc = json.loads(path.read_text(encoding="utf-8"))
         if (
             not isinstance(doc, dict)
             or doc.get("version") != 1
             or doc.get("market") != "US"
             or doc.get("triggerDate") != day
-            or doc.get("signalType") != "daily-scan-v1"
+            or doc.get("signalType") != kind
             or not isinstance(doc.get("rows"), list)
         ):
             raise ValueError("invalid recent US scan shard")

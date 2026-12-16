@@ -1,3 +1,4 @@
+import { tpexIndexDaily } from "./tpex-index-daily.ts";
 // market-chart: read-only Yahoo history with a Taiwan MIS overlay (GitHub Pages cannot call Yahoo
 // directly because of CORS). GET ?symbol=&interval=&range=&events=1 → Yahoo's raw chart JSON.
 // Optional prepost=1 (only with interval=1m or 1d; ignored elsewhere) asks Yahoo for pre/post-market bars
@@ -268,6 +269,7 @@ async function quoteBatch(
   const now = Date.now();
   // One MIS batch for the Taiwan members; Yahoo history and #224 fills run unchanged in parallel.
   const taiwan = mis.get(validation.symbols);
+  const otcClose = validation.symbols.includes(MIS_ONLY_QUOTE_SYMBOL) ? tpexIndexDaily(now) : null;
   const pending = validation.symbols.filter((symbol) => {
     // Filter before reading the Yahoo cache or assigning Yahoo rate-limit errors.
     // When MIS has no fresh quote, omit the symbol without an error or fake close.
@@ -311,6 +313,8 @@ async function quoteBatch(
       delete errors[symbol];
     }
   }
+  const officialOtc = await otcClose;
+  if (officialOtc) results[MIS_ONLY_QUOTE_SYMBOL] = officialOtc;
   if (quoteCache.size > 2000) quoteCache.clear();
   if (Object.keys(errors).length) {
     console.warn(

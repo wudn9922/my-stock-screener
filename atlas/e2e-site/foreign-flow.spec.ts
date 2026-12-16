@@ -129,6 +129,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await test.info().attach('390px 外資日線副圖', { body: await page.screenshot(), contentType: 'image/png' });
   }
   await openForeignDetails(flow);
+  await expect(flow.getByTestId('otc-holding-range')).toHaveText(`持股自 ${days[8]} · 缺日不連線`);
   await expect(readout).toHaveText(/資料至 2026-10-07/);
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
@@ -800,6 +801,9 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await openForeignDetails(region);
   await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
   await expect(region).toContainText('資料至 ' + dates[3]);
+  const summary = region.getByTestId('listed-flow-summary');
+  await expect(summary).toContainText('資料至 ' + dates[3] + ' · 3 日 · 持股 3.20%');
+  await expect(region.locator('.foreign-flow-details').getByText(/資料至/)).toHaveCount(1);
   const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
   await expect(panes).toHaveCount(2);
   const flow = region.locator('.foreign-flow-value');
@@ -835,6 +839,91 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect(region).not.toContainText('80,103');
   await expect(panes).toHaveCount(1);
   expect(leaks).toEqual([]);
+});
+
+const batch18Viewports = [
+  { width: 1440, height: 900 }, { width: 1194, height: 834 }, { width: 834, height: 1194 }, { width: 390, height: 844 },
+];
+
+test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating the report date', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
+  try {
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    const listed = '2330.TW';
+    const listedDays = dailyBars(listed).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+    await page.route('**/market-chart?listedFlow=2330.TW', route => route.fulfill({ json: {
+      symbol: listed, status: 'ok',
+      flow: listedDays.map(date => ({ date, net: -9502000 })),
+      holdings: listedDays.map(date => ({ date, count: 17489871000, pct: 67.39 })),
+    } }));
+    const region = page.getByRole('region', { name: '外資買賣超' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPersonalChart(page);
+    await openForeignDetails(region);
+    const summary = region.getByTestId('listed-flow-summary');
+    await expect(summary).toContainText('持股 67.39%');
+    // Use an ordinary desktop context for 1440, not an oversized DPR-3 iPhone.
+    for (const viewport of batch18Viewports) {
+      await page.setViewportSize(viewport);
+      await settleLayout(page);
+      await openForeignDetails(region);
+      await expect(summary).toBeVisible();
+      if (viewport.width >= 834) {
+        const box = (await summary.boundingBox())!;
+        expect(box.height).toBeLessThanOrEqual(17);
+      }
+    }
+  } finally { await page.close(); }
+});
+
+test('[foreign-flow] B18 K2/CH5: OTC price, flow and volume use distinct pane bounds', async ({ browser, baseURL, browserName }, info) => {
+  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
+  try {
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    const otc = '6488.TWO';
+    const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+    const storage = index.storage.markets.TWO;
+    const sample = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
+    const field = (row: unknown[], name: string) => storage.shapes[String(row[0])].indexOf(name) + 1;
+    sample[field(sample, 'symbol')] = otc;
+    const rowsAt = field(sample, 'rows');
+    const example = sample[rowsAt][1];
+    sample[rowsAt] = [null, ...dailyBars(otc).slice(-4).map(bar => {
+      const row = structuredClone(example);
+      row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+      return row;
+    })];
+    const body = JSON.stringify(sample);
+    storage.records[otc] = [2, Buffer.byteLength(body), 0];
+    await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+    await page.route('**/research/institutions/TWO.json', route => route.fulfill({ status: 206, body, contentType: 'application/json' }));
+
+    const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+    const region = page.getByRole('region', { name: '外資買賣超' });
+    await page.goto(`./?page=chart&symbol=${otc}&tf=1D`);
+    await expect(region.locator('.foreign-pane-readout')).not.toHaveText('');
+    await expect(panes).toHaveCount(3);
+    for (const viewport of [...batch18Viewports, { width: 500, height: 844 }, { width: 834, height: 992 }]) {
+      await page.setViewportSize(viewport);
+      await settleLayout(page);
+      // After a responsive portal remount, wait for all three native panes
+      // and measure them in one frame instead of mixing two resize states.
+      await expect.poll(() => panes.evaluateAll(rows => {
+        const [price, foreign, volume] = rows.map(row => row.getBoundingClientRect());
+        return {
+          count: rows.length,
+          priceAboveFlow: !!price && !!foreign && price.bottom <= foreign.top + 1,
+          flowAboveVolume: !!foreign && !!volume && foreign.bottom <= volume.top + 1,
+          usableVolumeHeight: (volume?.height ?? 0) > 20,
+        };
+      })).toEqual({ count: 3, priceAboveFlow: true, flowAboveVolume: true, usableVolumeHeight: true });
+      if (viewport.width === 390 && browserName === 'chromium' && info.project.name.startsWith('desktop-')) {
+        await page.getByTestId('chart').screenshot({ path: info.outputPath('batch18-foreign-volume-390.png'), scale: 'css' });
+      }
+    }
+  } finally { await page.close(); }
 });
 
 test('[foreign-flow] quota and empty do not appear as zero; hidden listed indicator makes no request', async ({ page }) => {

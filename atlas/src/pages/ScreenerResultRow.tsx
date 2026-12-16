@@ -1,6 +1,7 @@
+import { stockDisplayName } from '../ui/format';
 import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
-import {MetricCell} from '../ui/MarketColumns';
+import { MetricCell, metric } from '../ui/MarketColumns';
 import { useId, useState, type MouseEvent } from 'react';
 import { itemStatusOf, type GroupItem } from '../report/schema';
 import { type PeFigures } from '../app/dataSources';
@@ -13,12 +14,16 @@ import { serializeRoute } from '../app/routes';
 import { getMarketProfile } from '../market-data/MarketProfile';
 import { EarningsBadge } from '../ui/EarningsBadge';
 
+export function rowMaDistance(item: GroupItem, period: number) {
+  return period === 20 ? metric(item, 'ma') ?? null : maDistance(item.close, maValue(item.maValues, period));
+}
+
 /** Full-scale distance for the bars: the largest first-MA distance in the list, never below ±5%. */
 export function maBarScale(items: readonly GroupItem[]) {
   let scale = 5;
   for (const item of items) {
     const period = item.maList[0];
-    const distance = period === undefined ? null : maDistance(item.close, maValue(item.maValues, period));
+    const distance = period === undefined ? null : rowMaDistance(item, period);
     if (distance !== null && Number.isFinite(distance)) scale = Math.max(scale, Math.abs(distance));
   }
   return scale;
@@ -75,14 +80,14 @@ export function Row({
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
-  const metricPills = (displayMode === 'default' ? pills : []).flatMap((key) => {
-    const pill = metricPill(item, key, growth, filters.turn, gateForPill(filters, key), fixedMAs);
+  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20')).flatMap((key) => {
+    const pill = metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
     return pill ? [{ key, pill }] : [];
   });
   // A failed row has no close, so its MA distances would only read "—".
   const distances = (status === 'failed' ? [] : item.maList).slice(0, 3).map((period) => ({
     period,
-    distance: maDistance(item.close, maValue(item.maValues, period)),
+    distance: rowMaDistance(item, period),
   }));
   const note = item.note && !isRedundantRowNote(item.note) ? item.note : '';
   const change = formatPercent(item.changePct);
@@ -120,6 +125,7 @@ export function Row({
       onOpen();
     },
   };
+  const visibleName = stockDisplayName(item.symbol, item.name);
   const identity = (
     <span className="row-id" id={cardLink ? id : undefined}>
       {status === 'matched' ? (
@@ -133,7 +139,7 @@ export function Row({
         </span>
       )}
       <EarningsBadge symbol={item.symbol} />
-      <small>{item.name !== item.symbol ? item.name : getMarketProfile(item.symbol).market === 'TW' ? '台股' : '美股'}</small>
+      <small>{visibleName !== item.symbol ? visibleName : getMarketProfile(item.symbol).market === 'TW' ? '台股' : '美股'}</small>
       {marketDate && item.asOf !== marketDate && (
         <small className="row-observation-date" title={`市場資料日 ${marketDate}；本列未與其他日期直接比較`}>
           {item.asOf ? `資料日 ${item.asOf}` : '資料日不明'}
@@ -190,7 +196,7 @@ export function Row({
         </span>
         <MetricCell item={item} column="rs" className="row-rs"/><MetricCell item={item} column="high"/><MetricCell item={item} column="ratio"/><MetricCell item={item} column="month"/>
       </> : (
-        <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} />
+        <ScreenerDisplayMetrics mode={displayMode} item={item} growth={growth} growthSourceFailed={growthSourceFailed} ema={shownPills.find(({ key }) => key === 'ema20')?.pill} />
       )}
       <span className="row-pe" aria-hidden={cardLink || undefined} title={unresolvedPeText ?? peDescription ?? undefined}>
         {cards && <small className="card-pe-label" aria-hidden="true">本益比</small>}
@@ -243,7 +249,7 @@ export function Row({
   // Keep the chart link and the growth details buttons separate interactive targets.
   return (
     <div {...rowProps}>
-      <a {...linkProps} className="screener-row-link" aria-label={`開啟 ${displayTicker(item.symbol)} ${item.name} 圖表`}>{identity}</a>
+      <a {...linkProps} className="screener-row-link" aria-label={`開啟 ${displayTicker(item.symbol)} ${visibleName} 圖表`}>{identity}</a>
       {cells}
       {growthDetail && (
         <ConsoleDialog title={`${displayTicker(item.symbol)} 成長率資料`} onClose={() => setGrowthDetail(undefined)}>

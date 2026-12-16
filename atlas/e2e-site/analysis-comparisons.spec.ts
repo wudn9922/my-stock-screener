@@ -243,7 +243,7 @@ test("historical screener uses the same condition for entries, retained and exit
   expect(await daily.evaluate(el => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
   await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
   const why = page.getByRole("dialog", { name: /2330.*名單原因/ });
-  await expect(why).toContainText("原先未通過：量比");
+  await expect(why).toContainText(/10\/27 未通過：量比.*10\/28 通過/);
   await why.getByRole("button", { name: "關閉" }).click();
   await daily.click();
   await expect(daily).toHaveAttribute("aria-expanded", "true");
@@ -264,7 +264,7 @@ test("historical screener uses the same condition for entries, retained and exit
     changes.getByRole("button", { name: "新進入 1", exact: true }),
   ).toBeVisible();
   await expect(changes).toContainText("台積電");
-  await expect(changes).toContainText("原先未通過：量比");
+  await expect(changes).toContainText(/10\/27 未通過：量比.*10\/28 通過/);
   await changes
     .getByRole("button", { name: "持續符合 1", exact: true })
     .click();
