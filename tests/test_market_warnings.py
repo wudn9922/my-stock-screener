@@ -270,12 +270,13 @@ class ArchivedCountTest(unittest.TestCase):
         self.save('1234.TW',bars)
         self.journal.write_text(json.dumps({'version':1,'events':[], 'quarantined':[
             {'symbol':'1234.TW','date':str(bars.index[80].date())}]}))
-        def historical(listed=1):
-            return mw.archive_counts(self.root,['1234.TW'],listed,'tw',bars.index,mw.PARAMS)
-        counts = historical()
-        for i in (25,50,80):
-            self.assertTrue(counts.iloc[i:i+21].isna().all())
-            self.assertEqual(counts.iloc[i+21],0)
+        def historical(listed=1, use_liquidity=False):
+            return mw.archive_counts(self.root,['1234.TW'],listed,'tw',bars.index,mw.PARAMS, use_liquidity=use_liquidity)
+        for use_liquidity in (False, True):
+            counts = historical(use_liquidity=use_liquidity)
+            for i in (25,50,80):
+                self.assertTrue(counts.iloc[i:i+21].isna().all())
+                self.assertEqual(counts.iloc[i+21],0)
         self.assertTrue(historical(2).empty)
         (self.root/'tw/1234.TW/2022.csv').write_text('corrupt')
         self.assertTrue(historical().empty)

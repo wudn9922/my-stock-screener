@@ -266,7 +266,7 @@ def archive_counts(root, symbols, listed, market, calendar, params, *, use_liqui
     """Reconstruct only the old prefix on the existing completed-session calendar."""
     from kline_archive import LOG
     import kline_integrity as ki
-    from tw_archive_split_basis import apply_rows
+    from tw_archive_split_basis import apply_rows, number
 
     root = Path(root)
     journal = root / LOG
@@ -292,13 +292,13 @@ def archive_counts(root, symbols, listed, market, calendar, params, *, use_liqui
             rows = apply_rows(rows, factors.get(symbol))
             if rows:
                 bars = pd.DataFrame(
-                    [[*r[1:5], r[5]] for r in rows], index=[dates[r[0]] for r in rows],
+                    [[*r[1:5], number(r[5])] for r in rows], index=[dates[r[0]] for r in rows],
                     columns=["Open", "High", "Low", "Close", "Volume"], dtype=float)
                 op, high, low, close, volume = bars.to_numpy().T
                 ok = (low <= np.minimum(op, close)) & (high >= np.maximum(op, close)) & np.isfinite(volume)
                 frames[symbol] = bars.loc[ok]
                 if use_liquidity and volume_rows is not rows:
-                    raw_bars = bars.assign(Volume=[r[5] for r in volume_rows])
+                    raw_bars = bars.assign(Volume=pd.to_numeric([r[5] for r in volume_rows], errors='coerce')).loc[ok]
                     liquidity.preserve_raw_volume(raw_bars, frames[symbol])
         except (OSError, ValueError, TypeError, KeyError, csv.Error):
             continue
