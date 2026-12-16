@@ -85,6 +85,22 @@ export type WarrantQuote = z.infer<typeof quote>;
 export type WarrantQuotes = z.infer<typeof warrantQuotesSchema>;
 export type WarrantQuoteSample = { book: WarrantQuote; session: WarrantQuotes['session']; asOf: number };
 
+const warrantQuoteEnvelope = warrantQuotesSchema.extend({ results: z.record(z.string(), z.unknown()) });
+
+/** Validate independently: an unexpected source row must not erase the verified books in its batch. */
+export function decodeWarrantQuoteBatch(payload: unknown, symbols: readonly string[]): WarrantQuotes {
+  const envelope = warrantQuoteEnvelope.parse(payload);
+  const results: Record<string, WarrantQuote> = Object.fromEntries(symbols.flatMap(symbol => {
+    if (!Object.hasOwn(envelope.results, symbol)) return [];
+    const parsed = quote.safeParse(envelope.results[symbol]);
+    const book: WarrantQuote = parsed.success ? parsed.data : {
+      status: 'source_unavailable', reason: 'parse_error', quoteTime: null, bid: null, bidSize: null, ask: null, askSize: null,
+    };
+    return [[symbol, book]];
+  }));
+  return { ...envelope, results };
+}
+
 export function waitForWarrantRefresh(delay: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
   return new Promise((resolve, reject) => {
@@ -120,9 +136,7 @@ export async function loadWarrantQuotes(symbols: string[], signal: AbortSignal):
   url.searchParams.set('limit', String(WARRANT_BATCH));
   const response = await marketProxyAccess.fetch(fetch, url.href, { signal, cache: 'no-store', headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`報價載入失敗（HTTP ${response.status}）`);
-  const result = warrantQuotesSchema.parse(await response.json());
-  // An unsolicited result cannot change the rows being compared.
-  return { ...result, results: Object.fromEntries(symbols.flatMap(symbol => result.results[symbol] ? [[symbol, result.results[symbol]!]] : [])) };
+  return decodeWarrantQuoteBatch(await response.json(), symbols);
 }
 
 // Never guess Friday or a holiday from a weekday alone. Without a
@@ -159,10 +173,15 @@ export function currentWarrantQuotes(samples: Record<string, WarrantQuoteSample>
   }));
 }
 
+export function spreadAmount(value: WarrantQuote | undefined): number | null {
+  if (value?.status !== 'available' || value.bid === null || value.ask === null
+    || !Number.isFinite(value.bid) || !Number.isFinite(value.ask) || value.bid <= 0 || value.ask < value.bid) return null;
+  return value.ask - value.bid;
+}
+
 export function spreadPercent(value: WarrantQuote | undefined): number | null {
-  if (value?.status !== 'available' || value.bid === null || value.ask === null || value.bid <= 0 || value.ask < value.bid) return null;
-  const mid = (value.ask + value.bid) / 2;
-  return mid > 0 ? (value.ask - value.bid) / mid * 100 : null;
+  const amount = spreadAmount(value);
+  return amount === null || value?.bid == null || value.ask === null ? null : amount / ((value.ask + value.bid) / 2) * 100;
 }
 // A spread above 20% of the midpoint is shown, but not ranked as normally comparable.
 export const WARRANT_WIDE_SPREAD_PERCENT = 20;
@@ -196,16 +215,32 @@ export function filterWarrants(rows: Warrant[], type: '' | 'call' | 'put', from:
   return rows.filter(row => row.lastTradingDate >= today && (!type || row.type === type)
     && (!from || row.expiryDate >= from) && (!to || row.expiryDate <= to));
 }
-export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>): Warrant[] {
+export type WarrantSort = 'spread-percent' | 'spread-amount' | 'trading-end-asc' | 'trading-end-desc' | 'symbol';
+
+export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>, sort: WarrantSort = 'spread-percent'): Warrant[] {
   const quality = (book: WarrantQuote | undefined) => {
-    const spread = spreadPercent(book);
+    const spread = sort === 'spread-amount' ? spreadAmount(book) : spreadPercent(book);
     if (warrantSpreadIsAbnormal(book)) return [1, spread ?? Infinity] as const;
     if (spread !== null) return [0, spread] as const;
     return [warrantBookKind(book) === 'one-sided' ? 2 : 3, Infinity] as const;
   };
   return [...rows].sort((a, b) => {
+    const tie = a.symbol.localeCompare(b.symbol);
+    if (sort === 'symbol') return tie;
+    if (sort === 'trading-end-asc') return a.lastTradingDate.localeCompare(b.lastTradingDate) || tie;
+    if (sort === 'trading-end-desc') return b.lastTradingDate.localeCompare(a.lastTradingDate) || tie;
     const [qa, sa] = quality(quotes[a.symbol]), [qb, sb] = quality(quotes[b.symbol]);
-    return qa - qb || sa - sb || a.symbol.localeCompare(b.symbol);
+    return qa - qb || sa - sb || tie;
+  });
+}
+
+/** A quote-based filter only matches confirmed comparable books; it never requests new quotes. */
+export function filterWarrantSpreads(rows: Warrant[], quotes: Record<string, WarrantQuote>, ceiling: number | null): Warrant[] {
+  if (ceiling === null) return rows;
+  return rows.filter(row => {
+    const book = quotes[row.symbol];
+    const spread = spreadPercent(book);
+    return spread !== null && !warrantSpreadIsAbnormal(book) && spread - ceiling <= 1e-9;
   });
 }
 
@@ -215,16 +250,39 @@ export function warrantMoneyness(underlyingPrice: number | null, strike: number 
   return (type === 'call' ? 1 : -1) * (underlyingPrice - strike) / strike * 100;
 }
 
+/** Count only the contiguous, published portion of the calendar before an out-of-range expiry. */
+function warrantConfirmedDaysBefore(lastTradingDate: string, today: string, calendar: typeof marketCalendar): number {
+  const from = calendarDateMs(today), last = calendarDateMs(lastTradingDate);
+  if (from === null || last === null) return 0;
+  let count = 0;
+  for (let day = from; day <= last; day += 86_400_000) {
+    const session = calendar.sessionForDate('TW', new Date(day).toISOString().slice(0, 10));
+    if (session === undefined) break;
+    if (session) count++;
+  }
+  return count;
+}
+
 export function warrantCandidates(rows: readonly Warrant[], options: {
   price: number | null; maxDistance: number | null; minimum: number | null; today: string;
 }, calendar = marketCalendar) {
   const days = new Map<string, number | null>();
+  const confirmedMinimum = new Map<string, number>();
   const included: Warrant[] = [];
   let unknownDays = 0, unknownStrike = 0;
   for (const row of rows) {
     if (!days.has(row.lastTradingDate)) days.set(row.lastTradingDate, warrantTradingDays(row.lastTradingDate, options.today, calendar));
     const remaining = days.get(row.lastTradingDate) ?? null;
-    if (options.minimum && remaining === null) { unknownDays++; continue; }
+    if (remaining === null && calendar.sessionForDate('TW', row.lastTradingDate) === undefined) {
+      // A later expiry can meet the selected minimum through already published sessions alone.
+      if (!confirmedMinimum.has(row.lastTradingDate)) {
+        confirmedMinimum.set(row.lastTradingDate, warrantConfirmedDaysBefore(row.lastTradingDate, options.today, calendar));
+      }
+    }
+    if (options.minimum && remaining === null && (confirmedMinimum.get(row.lastTradingDate) ?? 0) < options.minimum) {
+      unknownDays++;
+      continue;
+    }
     if (options.minimum && remaining !== null && remaining < options.minimum) continue;
     const distance = warrantMoneyness(options.price, row.strikePrice, row.type);
     if (options.price !== null && options.maxDistance !== null) {
@@ -234,9 +292,13 @@ export function warrantCandidates(rows: readonly Warrant[], options: {
     included.push(row);
   }
   const nearest = (row: Warrant) => Math.abs(warrantMoneyness(options.price, row.strikePrice, row.type) ?? Infinity);
+  const counted = (day: string) => days.get(day) ?? confirmedMinimum.get(day) ?? -1;
   const targets = [...included].sort((a, b) => nearest(a) - nearest(b)
-    || (days.get(b.lastTradingDate) ?? -1) - (days.get(a.lastTradingDate) ?? -1) || a.symbol.localeCompare(b.symbol)).slice(0, WARRANT_GROUP_MAX);
-  return { included, targets, days, unknownDays, unknownStrike };
+    || counted(b.lastTradingDate) - counted(a.lastTradingDate)
+    || (confirmedMinimum.has(a.lastTradingDate) && confirmedMinimum.has(b.lastTradingDate)
+      ? b.lastTradingDate.localeCompare(a.lastTradingDate) : 0)
+    || a.symbol.localeCompare(b.symbol)).slice(0, WARRANT_GROUP_MAX);
+  return { included, targets, days, confirmedMinimum, unknownDays, unknownStrike };
 }
 
 export function warrantQuoteScope(filtered: Warrant[], offset: number) {

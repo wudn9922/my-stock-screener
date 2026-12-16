@@ -5,7 +5,7 @@ import { validateWarrantQuotesRequest } from '../../supabase/functions/market-ch
 import { TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
 import { scanWarrants, type WarrantScan } from '../src/pages/useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, decodeWarrantQuoteBatch, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
 const bookFor = (symbol: string, book: WarrantQuote) => ({ [symbol]: book });
@@ -278,5 +278,55 @@ describe('warrant list retry identity', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+
+describe('explicit warrant ranking and verified spread filter', () => {
+  it('admits a distant expiry only when enough sessions are already published, without inventing an exact count', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const today = '2026-11-27';
+    await calendar.ensure(Date.parse(today));
+    const far = { ...row('066001'), expiryDate: '2028-04-15', lastTradingDate: '2028-04-12' };
+    const days = Object.keys(calendarFixture.markets.TW.sessions).filter(day => day >= today).length;
+    const options = { price: null, maxDistance: null, today };
+    const confirmed = warrantCandidates([far], { ...options, minimum: 180 }, calendar);
+    expect(confirmed.included).toEqual([far]);
+    expect(confirmed.days.get(far.lastTradingDate)).toBeNull();
+    expect(confirmed.confirmedMinimum.get(far.lastTradingDate)).toBe(days);
+    expect(warrantCandidates([far], { ...options, minimum: days + 1 }, calendar)).toMatchObject({ included: [], unknownDays: 1 });
+  });
+  it('sorts price difference or midpoint percentage on the complete list and groups unusable books at the end', () => {
+    const rows = ['066001', '066002', '066003', '066004', '066005', '066006'].map(code => row(code));
+    rows[0]!.lastTradingDate = '2027-02-08';
+    const quotes = {
+      '066001.TW': quote(20, 20.20), '066002.TW': quote(1, 1.04),
+      '066003.TW': quote(0.20, 0.30), '066004.TW': quote(1, null),
+      '066005.TW': quote(1, 1.10, 'stale'), '066006.TW': quote(1, 0.9),
+    };
+    const codes = (value: Warrant[]) => value.map(warrant => warrant.code);
+    expect(spreadAmount(quotes['066001.TW'])).toBeCloseTo(0.20);
+    expect(spreadAmount(quotes['066005.TW'])).toBeNull();
+    expect(spreadAmount(quotes['066006.TW'])).toBeNull();
+    expect(codes(sortWarrants(rows, quotes))).toEqual(['066001', '066002', '066003', '066006', '066004', '066005']);
+    expect(codes(sortWarrants(rows, quotes, 'spread-amount'))).toEqual(['066002', '066001', '066003', '066006', '066004', '066005']);
+    expect(codes(sortWarrants(rows, quotes, 'trading-end-asc'))[0]).toBe('066002');
+    expect(codes(sortWarrants(rows, quotes, 'trading-end-desc'))[0]).toBe('066001');
+    expect(codes(sortWarrants([...rows].reverse(), quotes, 'symbol'))[0]).toBe('066001');
+    expect(codes(filterWarrantSpreads(rows, quotes, 2))).toEqual(['066001']);
+    expect(codes(filterWarrantSpreads(rows, quotes, 5))).toEqual(['066001','066002']);
+    expect(filterWarrantSpreads(rows, quotes, null)).toBe(rows);
+  });
+
+  it('preserves a valid bid/ask alongside a malformed row, with no invented book or unsolicited symbol', () => {
+    const valid = quote(1.1, 1.2);
+    const response = decodeWarrantQuoteBatch({ asOf: 15, source: 'twse-mis', session: 'regular', results: {
+      '066001.TW': valid, '066002.TW': { ...valid, bid: 'invalid-price' }, '066042.TW': valid,
+    } }, ['066001.TW', '066002.TW', '066003.TW']);
+    expect(response.results).toEqual({
+      '066001.TW': valid,
+      '066002.TW': { bid: null, ask: null, bidSize: null, askSize: null, quoteTime: null, status: 'source_unavailable', reason: 'parse_error' },
+    });
+    expect(() => decodeWarrantQuoteBatch({ ...response, source: 'unknown' }, ['066001.TW'])).toThrow();
   });
 });
