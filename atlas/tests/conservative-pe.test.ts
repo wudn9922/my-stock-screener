@@ -29,6 +29,46 @@ describe('conservative PE inertia', () => {
     expect(assessEligibility(years(Array(9).fill(1)))).toMatchObject({ applicable: false });
     expect(assessEligibility(years([...Array(9).fill(1), -1]))).toMatchObject({ applicable: false });
   });
+  it('keeps the long-term rule and records whether the five-year growth rule also passes', () => {
+    expect(assessEligibility(years(Array.from({ length: 10 }, (_, i) => i + 1)))).toMatchObject({
+      applicable: true, longTerm: true, fiveYearGrowth: true, years: 10, stableGrowth: true, longTermReason: null });
+    expect(assessEligibility(years(Array.from({ length: 10 }, (_, i) => i % 2 ? 10 : 11)))).toMatchObject({
+      applicable: true, longTerm: true, fiveYearGrowth: false, years: 10, stableRange: true });
+    // 15 rising years: the long-term statistics still cover the last 15, not the last 5.
+    expect(assessEligibility(years(Array.from({ length: 16 }, (_, i) => i + 1)))).toMatchObject({ longTerm: true, years: 15, mean: 9 });
+  });
+  it('qualifies exactly five positive, consecutive, strictly increasing years', () => {
+    const result = assessEligibility(years([1, 2, 3, 4, 5]));
+    expect(result).toEqual({ applicable: true, years: 5, growthShare: 1, stableGrowth: false, stableRange: false, mean: 3,
+      longTerm: false, fiveYearGrowth: true, longTermReason: '年度 EPS 年數不足（5 年，至少 10 年）' });
+    // Only the most recent five years matter; an older loss or gap does not block this rule.
+    expect(assessEligibility(years([-3, 0, 9, 1, 2, 3, 4, 5]))).toMatchObject({ applicable: true, fiveYearGrowth: true, years: 5 });
+    const loss = assessEligibility(years([-1, 8, 7, 1, 2, 3, 4, 5, 6, 7]));
+    expect(loss).toMatchObject({ applicable: true, longTerm: false, fiveYearGrowth: true, longTermReason: '2000-12-31 EPS 非正值（-1）' });
+  });
+  it('rejects the five-year rule for a flat or down year, a loss, a missing year or a period gap', () => {
+    expect(assessEligibility(years([1, 2, 2, 3, 4]))).toEqual({ applicable: false,
+      reason: '年度 EPS 年數不足（5 年，至少 10 年）', fiveYearReason: '2002-12-31 EPS 未高於前一年（2 → 2）' });
+    expect(assessEligibility(years([1, 2, 3, 4, 3.9]))).toMatchObject({ applicable: false, fiveYearReason: '2004-12-31 EPS 未高於前一年（4 → 3.9）' });
+    expect(assessEligibility(years([-1, 2, 3, 4, 5]))).toMatchObject({ applicable: false, fiveYearReason: '2000-12-31 EPS 非正值（-1）' });
+    expect(assessEligibility(years([0, 2, 3, 4, 5]))).toMatchObject({ applicable: false, fiveYearReason: '2000-12-31 EPS 非正值（0）' });
+    const missing = years([1, 2, 3, 4, 5]);
+    missing[2]!.eps = null;
+    expect(assessEligibility(missing)).toMatchObject({ applicable: false, fiveYearReason: '2002-12-31 EPS 缺值、低信心或無法還原' });
+    const skipped = years([1, 2, 3, 4, 5]);
+    skipped[3]!.period = 2004;
+    skipped[4]!.period = 2005;
+    expect(assessEligibility(skipped)).toMatchObject({ applicable: false, fiveYearReason: '年度財報期別不連續或不明' });
+    const gap = years([1, 2, 3, 4, 5]);
+    gap[2]!.end = '2002-06-30';
+    expect(assessEligibility(gap)).toMatchObject({ applicable: false, fiveYearReason: '年度財報期別不連續或不明' });
+    const unknown = years([1, 2, 3, 4, 5]);
+    unknown[0]!.period = null;
+    expect(assessEligibility(unknown)).toMatchObject({ applicable: false, fiveYearReason: '年度財報期別不連續或不明' });
+    expect(assessEligibility(years([1, 2, 3, 4]))).toMatchObject({ applicable: false, fiveYearReason: '年度 EPS 年數不足（4 年，至少 5 年）' });
+    // Older growth does not count when the latest year falls.
+    expect(assessEligibility(years([1, 2, 3, 4, 5, 6, 7, 8, 1]))).toMatchObject({ applicable: false });
+  });
   it('rejects nonpositive bases and negative projections; does not clip excessive growth', () => {
     expect(forecastInertia(years([0, 1, 2, 3]), 'annual', 100)).toMatchObject({ applicable: false });
     expect(forecastInertia(years([100, 100, 100, 10]), 'annual', 100)).toMatchObject({ applicable: false, inertia: { excessive: true } });

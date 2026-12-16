@@ -102,4 +102,17 @@ describe('scenario PE', () => {
     data.annual.values.epsDiluted[9] = -1;
     expect(conservativePeScenarioBaseline(data)).toBeNull();
   });
+  it('selects a company with only five years of rising annual EPS', () => {
+    const annual = (eps: number[]) => parseFinancials({ ...financials,
+      annual: { end: eps.map((_, i) => String(2021 + i) + '-12-31'), fy: eps.map((_, i) => 2021 + i), values: { epsDiluted: eps } },
+      quarterly: { end: [], fy: [], fq: [], values: { epsDiluted: [] } },
+      quality: { ...financials.quality, issues: [] },
+    });
+    const rising = annual([1, 2, 3, 4, 5]);
+    if (rising.status !== 'ok') throw new Error(rising.message);
+    expect(conservativePeScenarioBaseline(rising.data)).toMatchObject({ basis: 'annual', eps: 5, end: '2025-12-31' });
+    const flat = annual([1, 2, 3, 3, 5]);
+    if (flat.status !== 'ok') throw new Error(flat.message);
+    expect(conservativePeScenarioBaseline(flat.data)).toBeNull();
+  });
 });
