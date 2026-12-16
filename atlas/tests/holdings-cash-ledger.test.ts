@@ -1,8 +1,29 @@
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
 import { accountPrincipal, reconcileCashLedger } from '../src/holdings/principal';
 import { valueHolding, type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount } from '../src/holdings/model';
-import { handleHoldings, validateHoldingAccount } from '../../supabase/functions/user-settings/holdings';
-import { handleStatement } from '../../supabase/functions/user-settings/statement';
+import * as holdingsAdapter from '../../supabase/functions/user-settings/holdings';
+
+const { handleHoldings, validateHoldingAccount } = holdingsAdapter;
+
+function loadStatementCashLedger() {
+  // Same isolation as statement-handler.test.ts: use the actual Edge source,
+  // with its runtime-only Deno/Supabase imports kept out of the Atlas TS graph.
+  type Handle = (db: unknown, owner: string, admin: string | null, body: Record<string, unknown>) =>
+    Promise<{ accounts: CashLedgerSource[] }>;
+  const module = { exports: {} as { handleStatement: Handle } };
+  const source = readFileSync(new URL('../../supabase/functions/user-settings/statement.ts', import.meta.url), 'utf8');
+  runInNewContext(transformSync(source, { loader: 'ts', format: 'cjs' }).code, {
+    module, exports: module.exports,
+    require: (name: string) => {
+      if (name !== './holdings.ts') throw new Error('Unexpected Edge module: ' + name);
+      return holdingsAdapter;
+    },
+  });
+  return module.exports.handleStatement;
+}
 
 const id='c6729953-265c-477b-a250-8a3fadeaab5d';
 const other='04662a80-ad8f-45cf-86c1-aec6167e24ee';
@@ -96,10 +117,10 @@ describe('F4 offline Edge gates',()=>{
       data:[{account_id:id,broker:'sinopac',market:'TW'}],error:null})}) };
     const db={from:vi.fn().mockImplementation((name:string)=>name==='atlas_statement_links'?links:chain),
       rpc:vi.fn().mockResolvedValue({data:{status:'ok',document:{version:1,accounts:[{account,holdings:[],revision:7}]}},error:null})};
-    const adapter=db as unknown as Parameters<typeof handleStatement>[0];
-    await expect(handleStatement(adapter,owner,'U'+'2'.repeat(32),{action:'holdings.statement.cashLedger'})).rejects.toMatchObject({status:403});
+    const handleStatement = loadStatementCashLedger();
+    await expect(handleStatement(db,owner,'U'+'2'.repeat(32),{action:'holdings.statement.cashLedger'})).rejects.toMatchObject({status:403});
     expect(db.from).not.toHaveBeenCalled();
-    const result=await handleStatement(adapter,owner,owner,{action:'holdings.statement.cashLedger',accountId:other});
+    const result=await handleStatement(db,owner,owner,{action:'holdings.statement.cashLedger',accountId:other});
     expect(chain.eq).toHaveBeenCalledWith('line_user_id',owner);
     expect(chain.eq).toHaveBeenCalledWith('disposition','applied');
     expect(chain.not).toHaveBeenCalledWith('applied_at','is',null);
