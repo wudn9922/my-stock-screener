@@ -160,8 +160,20 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1194, height: 834
         const within = element.getBoundingClientRect();
         return [...element.querySelectorAll('.screener-display-metrics > span')].filter(metric => {
           const box = metric.getBoundingClientRect();
-          return box.width >= 32 && box.height > 0 && box.x >= within.x - 1 && box.right <= within.right + 1
-            && box.y >= within.y - 1 && box.bottom <= within.bottom + 1 && metric.scrollWidth <= metric.clientWidth + 1;
+          const inside = (actual: DOMRect, container: DOMRect) => actual.width > 0 && actual.height > 0
+            && actual.x >= container.x - 1 && actual.right <= container.right + 1
+            && actual.y >= container.y - 1 && actual.bottom <= container.bottom + 1;
+          // A short label such as 量比 may legitimately be narrower than 32px.
+          // Measure all rendered label/value text within its cell AND the row,
+          // not an arbitrary min-width on the wrapper.
+          const children = Array.from(metric.querySelectorAll(':scope > span, :scope > b'));
+          const allTextFits = children.length === 2 && children.every(child => {
+            const words = document.createRange();
+            words.selectNodeContents(child);
+            const lines = [...words.getClientRects()];
+            return lines.length > 0 && lines.every(line => inside(line, box) && inside(line, within));
+          });
+          return inside(box, within) && allTextFits && metric.scrollWidth <= metric.clientWidth + 1;
         }).length;
       })).toBe(2);
       if (viewport.width === 390 && mode === 'fundamental' && info.project.name.toLowerCase().includes('webkit'))
