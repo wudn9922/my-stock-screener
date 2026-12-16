@@ -118,6 +118,64 @@ class USSourceRevisionIntegration(_ArchiveCase):
         })
         self.assertNotIn("123.125", line)
 
+    def retry_latest_bad_bar(self, change_retry=None):
+        corrected = deepcopy(self.payload_data)
+        retry = corrected["chart"]["result"][0]
+        if change_retry is not None:
+            change_retry(retry)
+        quote = self.q["indicators"]["quote"][0]
+        quote["high"][-1] = None  # only the latest completed session is eligible for the existing refetch
+        with patch.object(self.job.net, "chart", side_effect=[self.payload_data, corrected]) as requests:
+            self.job.execute([(self.symbol, "full", "adjusted")])
+        self.assertEqual(requests.call_count, 2)  # no additional request beyond the integrity refetch
+        self.job.net.chart_period.assert_not_called()
+        return rev.source_packet(corrected, self.symbol)
+
+    def test_latest_bad_yahoo_bar_uses_only_the_complete_clean_retry_packet(self):
+        file = self.archive / "us" / self.symbol / "2026.csv"
+        previous = file.read_bytes()
+        retried = self.retry_latest_bad_bar()
+        self.assertFalse(self.job.entry(self.symbol).get("archiveAdjustmentBlocked"))
+        proof = ka.json_read(rev.proof_path(self.cache, self.symbol), None)
+        self.assertEqual(proof["packet"], retried)
+        self.assertEqual(file.read_bytes(), previous)
+        self.assertEqual(ka.stage_cache(self.cache, self.archive, self.payload, NOW)["skipped"], [])
+        applied = ka.apply_operations(self.archive, self.payload, now=NOW)
+        self.assertEqual((applied["added"], applied["corrected"]), (1, 0))
+        self.assertEqual(file.read_bytes().splitlines(keepends=True)[:-1], previous.splitlines(keepends=True))
+        ka.verify(self.archive, self.base)
+
+    def assert_unproven_retry_is_held(self, change_retry):
+        self.retry_latest_bad_bar(change_retry)
+        self.assertEqual(ka.symbol_rows(self.archive, self.symbol), self.prior)
+        self.assertTrue(self.job.entry(self.symbol)["archiveAdjustmentBlocked"])
+        self.assertFalse(rev.proof_path(self.cache, self.symbol).exists())
+
+    def test_retry_with_a_different_valid_history_cannot_prove_a_mixed_frame(self):
+        def different_history(result):
+            result["indicators"]["quote"][0]["high"][0] = 0.963  # valid, but differs from the accepted first packet
+
+        self.assert_unproven_retry_is_held(different_history)
+
+    def test_retry_with_invalid_accepted_tail_volume_still_cannot_prove_a_bar(self):
+        def fractional_volume(result):
+            result["indicators"]["quote"][0]["volume"][-1] = 123.5
+
+        self.assert_unproven_retry_is_held(fractional_volume)
+
+    def test_retry_missing_source_identity_still_cannot_prove_a_bar(self):
+        def wrong_identity(result):
+            result["meta"]["currency"] = "CAD"
+
+        self.assert_unproven_retry_is_held(wrong_identity)
+
+    def test_retry_with_completed_tail_split_still_cannot_prove_append_only(self):
+        def tail_split(result):
+            stamp = result["timestamp"][-1]
+            result["events"] = {"splits": {str(stamp): {"date": stamp, "numerator": 2, "denominator": 1}}}
+
+        self.assert_unproven_retry_is_held(tail_split)
+
     def test_only_proven_out_of_scope_daily_rows_can_have_missing_values(self):
         packet = rev.source_packet(self.payload_data, self.symbol)
         self.assertIsNotNone(packet)
