@@ -162,7 +162,7 @@ export function compareScreenerResults(
     };
   });
   const [before, after] = sets;
-  const shortDate = (day: string | null) => day && /^\d{4}-\d{2}-\d{2}$/.test(day)
+  const shortDate = (day: string | null | undefined) => day && /^\d{4}-\d{2}-\d{2}$/.test(day)
     ? `${Number(day.slice(5, 7))}/${Number(day.slice(8, 10))}` : day ?? '日期不明';
   const beforeDay = shortDate(before.context.asOf);
   const afterDay = shortDate(after.context.asOf);
