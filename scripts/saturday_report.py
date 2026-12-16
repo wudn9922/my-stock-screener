@@ -35,7 +35,7 @@ def merge_us(previous, current):
     return report
 
 
-def scan_us(today, owner, configs, index_configs, metadata):
+def scan_us(today, owner, configs, index_configs, metadata, *, now=None):
     import report_metrics
     from custom_groups import process_group_for_data_dict
     from group_config import get_sorted_custom_group_keys
@@ -51,7 +51,7 @@ def scan_us(today, owner, configs, index_configs, metadata):
     previous = json.loads((Path(REPORT_DIR) / "latest.json").read_text(encoding="utf-8"))
     tickers = get_us_tickers()
     frames = collect_market_frames(tickers)
-    session = latest_completed_us_session()
+    session = latest_completed_us_session(now)
     coverage = scan_candidate_dates(tickers, frames, latent_rules=True, as_of=session)
     data = {}
     data["sectors"], _ = process_sector_weekly_charts()

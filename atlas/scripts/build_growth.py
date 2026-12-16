@@ -340,13 +340,15 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
                     excluded |= 1 << slot
         else:
             value, turn, revenue = pair(current, base)
-        if quarterly and slot == 0 and (value is not None or turn):
+        if quarterly and slot == 0 and value is not None:
             # Data already passed the same share-basis and low-confidence guards as YoY.
             for field, basis in (("epsD", "diluted"), ("epsB", "basic")):
                 a, b = current.get(field), base.get(field)
                 if a is not None and b is not None:
-                    if abs(b) < 0.1 or (value is not None and value > 999):
-                        latest_eps_pair = [a, b, basis]
+                    if abs(b) < 0.1 or value > 999:
+                        # Diluted is the compact default. A third entry marks basic EPS.
+                        receipt = [int(n) if int(n) == n else n for n in (a, b)]
+                        latest_eps_pair = [*receipt, 1] if basis == "basic" else receipt
                     break
         eps.append(value)
         rev.append(revenue)

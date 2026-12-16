@@ -100,7 +100,7 @@ function latestEpsPair(raw: unknown): GrowthRecord['epsLatestPair'] {
   if (!Array.isArray(raw)) return undefined;
   const [current, prior, basis] = raw as unknown[];
   return typeof current === 'number' && Number.isFinite(current) && typeof prior === 'number' && Number.isFinite(prior)
-    && (basis === 'basic' || basis === 'diluted') ? { current, prior, basis } : undefined;
+    && (basis === undefined || basis === 1) ? { current, prior, basis: basis === 1 ? 'basic' : 'diluted' } : undefined;
 }
 
 /** Tolerant per-symbol parse; null for anything that is not an object. */

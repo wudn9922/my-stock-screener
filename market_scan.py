@@ -78,6 +78,8 @@ def us_latent_report(tickers, frames, lookup, universe, session):
 def _known_final_volume(frame, day):
     from scripts.market_sessions import UNKNOWN_VOLUME_DATES
 
+    if "Volume" not in frame:
+        return None
     volume = safe_float(frame["Volume"].iloc[-1], None)
     if volume is None or not math.isfinite(volume):
         return None

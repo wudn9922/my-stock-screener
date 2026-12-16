@@ -1,5 +1,5 @@
 import os
-from datetime import datetime
+from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
 import kline_integrity as kline
@@ -136,7 +136,7 @@ def main():
     # Saturday's independent workflow never reaches the Taiwan or notification paths.
     if os.environ.get("US_SATURDAY_ONLY") == "1":
         from scripts.saturday_report import scan_us
-        scan_us(today_str, supabase_user_id, user_configs, db_index_configs, group_metadata)
+        scan_us(today_str, supabase_user_id, user_configs, db_index_configs, group_metadata, now=datetime.now(timezone.utc))
         return
 
     # 台股全市場
@@ -163,7 +163,7 @@ def main():
     us_tickers = get_us_tickers()
 
     us_frames = collect_market_frames(us_tickers)
-    us_session = latest_completed_us_session()
+    us_session = latest_completed_us_session(datetime.now(timezone.utc))
     scan_candidates = {
         "TW": scan_candidate_dates(tw_tickers, tw_frames, latent_rules=True),
         "US": scan_candidate_dates(us_tickers, us_frames, latent_rules=True, as_of=us_session),
