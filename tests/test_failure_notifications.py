@@ -179,6 +179,21 @@ class WorkflowCoverageTest(unittest.TestCase):
             self.assertNotIn('uses', job)
             self.assertNotRegex(raw.lower(), r'notify[-_]failure|discord|line_access_token|line_user|api[.]line[.]me')
 
+    def test_workflow_is_owner_main_manual_only_and_uses_generated_report_owner(self):
+        wf = yaml.load((ROOT / ".github/workflows/conservative-pe-modelscope-fill.yml").read_text(), Loader=yaml.BaseLoader)
+        self.assertEqual(set(wf["on"]), {"workflow_dispatch"})
+        self.assertEqual(wf["on"]["workflow_dispatch"]["inputs"]["confirm"]["default"], "false")
+        job = wf["jobs"]["fill"]
+        for gate in ("refs/heads/main", "inputs.confirm", "github.actor == github.repository_owner",
+                     "github.triggering_actor == github.repository_owner", "vars.GENERATED_BRANCH_MODE == '1'"):
+            self.assertIn(gate, job["if"])
+        steps = job["steps"]
+        self.assertTrue(any(s.get("run") == "python scripts/generated_branch.py restore" for s in steps))
+        request = next(s for s in steps if s.get("id") == "fill")
+        self.assertEqual(set(request["env"]), {"MODELSCOPE_FILL_CONFIRMED", "MODELSCOPE_API_TOKEN", "MAX_CALLS"})
+        publisher = next(s for s in steps if "publish conservativePeAi" in s.get("run", ""))
+        self.assertIn("steps.fill.outputs.publish_reports == 'true'", publisher["if"])
+
     def test_all_producers_notify_without_altering_review_workflows(self):
         count = 0
         for path in (ROOT / '.github/workflows').glob('*.yml'):
