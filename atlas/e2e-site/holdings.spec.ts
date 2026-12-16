@@ -901,6 +901,12 @@ test('F4 reconciled cash and negative adjustment fit desktop, iPad and phone', a
   await open(page,()=>page.route('**/functions/v1/user-settings', route=>{
     const body=route.request().postDataJSON();
     if (body.action==='access.get') return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+    // The cloud shell starts these explicit, read-only side requests. This
+    // fixture has no notification inbox, cloud lists/parameters or API sync.
+    if (body.action==='push.inbox.status') return route.fulfill({json:{ok:true,data:{enabled:false}}});
+    if (body.action==='stocks.list' || body.action==='watchlists.list') return route.fulfill({json:{ok:true,data:[]}});
+    if (body.action==='holdings.mexc.status') return route.fulfill({json:{ok:true,data:{connections:[],retryAt:null,configured:false}}});
+    if (body.action==='holdings.sinopac.status') return route.fulfill({status:403,json:{ok:false,error:'此帳號無永豐同步權限。'}});
     if (body.action==='holdings.list') return route.fulfill({json:{ok:true,data:purchasedOldAccount()}});
     if (body.action==='holdings.statement.status') return route.fulfill({json:{ok:true,data:{
       links:[{accountId,broker:'sinopac',market:'TW',pending:0}],messages:[],unlinkedPending:0,
