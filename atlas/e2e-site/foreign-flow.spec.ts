@@ -202,9 +202,18 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
   await expect(flow).toHaveCount(0);
   await switchStock(page, '2330.TW');
-  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  // The symbol header changes before the listed access decision and its footer
+  // settle. Wait for the denied state and the resulting toolbar layout.
+  await expect(flow).toContainText('授權待確認');
+  await settleLayout(page);
+  const weekly = page.getByRole('button', { name: '週期 1W', exact: true });
+  if (isMobile) await weekly.tap();
+  else await weekly.click();
+  await expect(page).toHaveURL(/[?&]tf=1W(?:&|$)/);
   await expect(flow).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  const daily = page.getByRole('button', { name: '週期 1D', exact: true });
+  if (isMobile) await daily.tap();
+  else await daily.click();
   await openForeignDetails(flow);
   await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
