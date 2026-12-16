@@ -957,6 +957,7 @@ def check_aa_openrouter(row):
 ORCA_ROUTE = "orcarouter-aa"
 ORCA_BASE = "https://api.orcarouter.ai/v1"
 ORCA_SECRET = "ORCAROUTER_API_KEY"
+ORCA_1214_FREE_MODEL = "deepseek/deepseek-v4.1-flash-1214-free"
 ORCA_DAILY = 50  # OrcaRouter free tier before any top-up: 10 RPM, 50 RPD (UTC day)
 ORCA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_tokens", "timeout_seconds",
                      "daily_limit", "min_interval_seconds", "counts_failed_requests"}
@@ -996,6 +997,10 @@ SNAPSHOT = r"(?:-(?:[0-9]{8}|[0-9]{4}))?"
 
 
 def orcarouter_model_matches(actual, requested):
+    if requested == ORCA_1214_FREE_MODEL:
+        # This route's documented response echoes the free alias. A metered
+        # base id or any other snapshot is not a receipt for that route.
+        return actual == requested
     # The answer may name the '-free' alias, the model it shadows, or a dated snapshot of either:
     # YYYYMMDD ('-20261201') or MMDD (DeepSeek V4.1 Flash answers as 'deepseek-v4.1-flash-1214').
     if not isinstance(actual, str):

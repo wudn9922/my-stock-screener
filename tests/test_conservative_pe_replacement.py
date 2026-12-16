@@ -99,7 +99,7 @@ class RankTests(unittest.TestCase):
         names = [e.id for e in policy.rank(BOOK, today)]
         # Ember (free until 2026-12-18) before the open-ended Hydrogen at 41.
         self.assertEqual(names[:4], ["ember", "gemini-hydrogen", "modelscope", "orca-hy4"])
-        self.assertEqual(names[-2:], ["orca-v41", "zro-v41"])  # unknown scores last
+        self.assertEqual(names[-3:], ["orca-v41", "orca-v41-1214", "zro-v41"])  # unknown scores last
         top = (policy.Level("max", 41), policy.Level("high", None))
         routes = dict(REPO.routes, ember=entry("ember", free_until="2026-12-31"),
                       **{"orca-hy4": entry("orca-hy4", levels=top, free_until="2026-12-20")})
@@ -253,7 +253,7 @@ class SnapshotTests(unittest.TestCase):
                          [(policy.UNVERIFIED_EFFORT, 40)])
         self.assertIsNone(REPO.routes["modelscope"].reasoning_param)
         self.assertEqual(set(REPO.routes), {"gemini-hydrogen", "gemini-flash", "groq-qwen", "cloudflare-qwen", "ember",
-                                            "orca-hy4", "orca-v41", "zro-v41", "modelscope"})
+                                            "orca-hy4", "orca-v41-1214", "orca-v41", "zro-v41", "modelscope"})
         self.assertTrue(REPO.routes["ember"].time_limited_free)
         # The daily routes are fixed at the effort their provider config sends.
         daily = {row["id"]: row for row in json.loads((pe.ROOT / "config/conservative-pe-providers.json").read_text())}

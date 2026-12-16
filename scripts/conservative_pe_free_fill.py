@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import os
 from pathlib import Path
+import re
 import subprocess
 import time
 
@@ -23,7 +24,12 @@ from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_ember_fill as ember
 from scripts import conservative_pe_replacement as policy
 
+ORCA_1214_ROUTE = "orca-v41-1214"
+ORCA_PRICING_URL = "https://api.orcarouter.ai/api/pricing"
+DEFAULT_COMPARE_ROUTES = f"{ORCA_1214_ROUTE},orca-v41"
+SCHEDULED_MAX_CALLS = 10
 ROUTES = {
+    ORCA_1214_ROUTE: (pe.ORCA_SECRET, pe.ORCA_1214_FREE_MODEL),
     "orca-hy4": (pe.ORCA_SECRET, "tencent/hy4-preview-free"),
     "orca-v41": (pe.ORCA_SECRET, "deepseek/deepseek-v4.1-flash-free"),
     "zro-v41": (pe.ZRO_SECRET, pe.ZRO_MODEL),
@@ -32,18 +38,54 @@ ROUTES = {
 MAX_OUTPUT_TOKENS = 16000
 TIMEOUT_SECONDS = 300
 REASONING_EFFORT = "max"
-MAX_CALLS = 50  # OrcaRouter free tier: 50 requests per UTC day; Zro: own cap.
+MAX_CALLS = 50  # Keep the existing Atlas cap, independent of an upstream alias's allowance.
 MAX_COMPARE = 6
 RATE_LIMIT_WAITS = (65, 125)  # Fallback when the route gives no Retry-After.
 RSS_STOP = 3  # an hourly run must not walk every stock against a news feed that refuses us
 MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one long answer.
 
 
+def route_effort(name):
+    return "high" if name == ORCA_1214_ROUTE else REASONING_EFFORT
+
+
+def scheduled_route(names, mode, max_calls):
+    # The external delivery job still sends orca-hy4. Only delivery translates
+    # the alias; an explicit owner-only manual HY4 request is unchanged.
+    if mode != "fill" or names not in (["orca-hy4"], [ORCA_1214_ROUTE]) or not 1 <= max_calls <= SCHEDULED_MAX_CALLS:
+        raise pe.Invalid("Invalid scheduled free fill")
+    return [ORCA_1214_ROUTE]
+
+
+def require_pinned_1214_free(session):
+    # Anonymous official pricing catalog; quota_type=1 is per request.
+    # A similarly named model or even ambiguous/partially reported prices are
+    # not enough to call the route. Never use an authenticated catalog fallback.
+    matching = []
+    try:
+        response = session.get(ORCA_PRICING_URL, timeout=15, allow_redirects=False)
+        if response.status_code == 200:
+            rows = response.json().get("data")
+            if isinstance(rows, list):
+                matching = [row for row in rows if isinstance(row, dict)
+                            and row.get("model_name") == pe.ORCA_1214_FREE_MODEL]
+    except (requests.RequestException, ValueError, AttributeError):
+        pass
+    row = matching[0] if len(matching) == 1 else {}
+    prices = {key for key in row if key.endswith(("_ratio", "_price"))}
+    if (row.get("is_free_tier") is not True or type(row.get("quota_type")) is not int or row["quota_type"] != 1
+            or row.get("free_base_model") != pe.ORCA_1214_FREE_MODEL.removesuffix("-free")
+            or not {"model_price", "model_ratio", "completion_ratio"} <= prices
+            or any(type(row[k]) not in (int, float, str) or re.fullmatch(r"0+(?:\.0+)?", str(row[k])) is None
+                   for k in prices)):
+        raise pe.Invalid("Exact OrcaRouter 1214 zero-price catalog unavailable")
+
+
 def route_row(name, daily_limit):
     secret, model = ROUTES[name]
     row = pe.aa_orcarouter_provider(model, daily_limit) if secret == pe.ORCA_SECRET else pe.aa_zro_provider(daily_limit)
     return dict(row, max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS,
-                reasoning_effort=REASONING_EFFORT)
+                reasoning_effort=route_effort(name))
 
 
 def make_providers(session, env, name, daily_limit, deadline, current=pe.now, **options):
@@ -154,7 +196,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--selector", required=True)
     parser.add_argument("--mode", choices=("compare", "fill"), required=True)
-    parser.add_argument("--routes", default="orca-hy4,orca-v41")
+    parser.add_argument("--routes", default=DEFAULT_COMPARE_ROUTES)
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
     parser.add_argument("--replace-lower-score", action="store_true",
@@ -165,6 +207,8 @@ def main(argv=None):
     args = parser.parse_args(argv)
     env = os.environ
     names = [name.strip() for name in args.routes.split(",") if name.strip()]
+    if env.get("FREE_FILL_DELIVERY") == "1":
+        names = scheduled_route(names, args.mode, args.max_calls)
     if env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(name not in ROUTES for name in names):
         raise pe.Invalid("Owner confirmation and a known route required")
     if len(set(names)) != len(names) or any(not env.get(ROUTES[name][0], "").strip() for name in names):
@@ -176,9 +220,11 @@ def main(argv=None):
     job_started = int(env.get("FREE_FILL_JOB_STARTED") or time.time())
     deadline = time.monotonic() + min(pe.RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
     current = pe.now()
+    session = requests.Session()
+    if ORCA_1214_ROUTE in names:
+        require_pinned_1214_free(session)
     selected = pe.select_public(args.selector, current)
     sec = pe.SecSegments()
-    session = requests.Session()
     pe.OUTPUT.mkdir(parents=True, exist_ok=True)
     has_segments = lambda company: company["market"] == "US" and bool(sec.segments(company, current.date()))  # noqa: E731
     if args.mode == "compare":
@@ -189,7 +235,7 @@ def main(argv=None):
         out = Path(args.out)
         rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count)
         content = ("## Conservative PE free-model comparison (nothing published)\n"
-                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]}' for n in names)} | reasoning: {REASONING_EFFORT} | "
+                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]} ({route_effort(n)})' for n in names)} | "
                    f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s\n\n"
                    "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
         content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
@@ -198,7 +244,8 @@ def main(argv=None):
         return
     name = names[0]
     book = policy.load()
-    scored, lower = ember.registry_route(book, name, ROUTES[name][1], REASONING_EFFORT, current)
+    effort = route_effort(name)
+    scored, lower = ember.registry_route(book, name, ROUTES[name][1], effort, current)
     providers = make_providers(session, env, name, args.max_calls, deadline)
     flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
     chosen = policy.plan(selected, pe.OUTPUT, scored, book, current, **flags, has_segments=has_segments)
@@ -211,12 +258,12 @@ def main(argv=None):
     # A free-tier 429 is a pacing limit: wait while the upstream's Retry-After fits, stop when it does not.
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                           quota_left=lambda: free_left(providers, route), sleep=pause,
-                                          rss_stop=RSS_STOP, effort=REASONING_EFFORT,
+                                          rss_stop=RSS_STOP, effort=effort,
                                           still=ember.checker(scored, book), lower=lower)
     stop_reason = stop_text(stop_reason, providers, route)
     left = policy.remaining(selected, pe.OUTPUT, scored, book, pe.now())
     content = ("## Conservative PE free fill\n"
-               f"Route: {name} | model: {ROUTES[name][1]} | reasoning: {REASONING_EFFORT} | output cap: {MAX_OUTPUT_TOKENS} | "
+               f"Route: {name} | model: {ROUTES[name][1]} | reasoning: {effort} | output cap: {MAX_OUTPUT_TOKENS} | "
                f"timeout: {TIMEOUT_SECONDS}s | requests this run: {sum(providers.used.values())}/{args.max_calls}\n\n"
                + policy.policy_line(scored, book, **flags)
                + f"Stopped: {stop_reason}\n\n"
@@ -237,7 +284,8 @@ if __name__ == "__main__":
     except pe.Invalid as error:
         safe = str(error) in ("Owner confirmation and a known route required", "Fill uses exactly one route",
                               "Request counts out of range", "Invalid AA snapshot", "Invalid route registry",
-                              "Route registry does not match the pinned route", "Free period of this route has ended")
+                              "Route registry does not match the pinned route", "Free period of this route has ended",
+                              "Invalid scheduled free fill", "Exact OrcaRouter 1214 zero-price catalog unavailable")
         raise SystemExit(f"Free fill stopped: {error if safe else 'unavailable'}") from None
     except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit("Free fill stopped: unavailable; no sensitive error details logged") from None
