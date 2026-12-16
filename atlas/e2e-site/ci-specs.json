@@ -11,6 +11,7 @@
     "market-closures.spec.ts",
     "market-calendar.spec.ts",
     "archive-intraday-fill.spec.ts",
+    "mms-daily-gap.spec.ts",
     "archive-first.spec.ts",
     "archive-board.spec.ts",
     "archive-sidebar.spec.ts",
