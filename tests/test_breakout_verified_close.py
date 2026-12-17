@@ -6,7 +6,7 @@ import pandas as pd
 
 from breakout_alert.market_clock import get_tw_market_decision, get_us_market_decision
 from breakout_alert.price_provider import (
-    PriceProvider, parse_twse_timestamp, TWSE_CLOSE_URL, TPEX_CLOSE_URL, TWSE_MIS_URL,
+    PriceProvider, PriceQuote, parse_twse_timestamp, TWSE_CLOSE_URL, TPEX_CLOSE_URL, TWSE_MIS_URL,
 )
 
 
@@ -91,3 +91,19 @@ class VerifiedCloseTests(TestCase):
             self.assertFalse(fetch.call_args.kwargs["prepost"])
             fetch.return_value = rows.iloc[:1]
             self.assertEqual(self.provider.get_completed_close_quotes(["MMS"],"US",early), {})
+
+    def test_reject_previous_day_or_fetch_time_only_in_normal_monitor(self):
+        session = get_tw_market_decision(instant("2026-12-17T05:15:00+00:00"))
+        codes = ["2330.TW", "2308.TW", "2317.TW", "2454.TW"]
+        timed = [
+            ("twse_mis", "2026-12-17T05:14:50+00:00"),
+            ("yahoo_fast_info", "2026-12-17T05:15:00+00:00"),
+            ("yahoo_1m", "2026-12-16T05:30:00+00:00"),
+            ("yahoo_1m", "2026-12-17T04:49:00+00:00"),
+        ]
+        self.provider.get_market_quotes = Mock(return_value={
+            code:PriceQuote(code,"TW",200,source,stamp)
+            for code,(source,stamp) in zip(codes,timed,strict=True)
+        })
+        result = self.provider.get_due_quotes([{"ticker":code,"market":"TW"} for code in codes], {"TW":session})
+        self.assertEqual(set(result), {"2330.TW"})

@@ -167,6 +167,20 @@ def official_taiwan_day(value):
         return None
 
 
+def valid_monitor_trade(quote, checked_at, session_date):
+    if quote.source == "yahoo_fast_info" or not checked_at.tzinfo:
+        return False
+    try:
+        stamp = datetime.fromisoformat(quote.quoted_at)
+    except (TypeError, ValueError):
+        return False
+    if not stamp.tzinfo or stamp.astimezone(checked_at.tzinfo).date().isoformat() != session_date:
+        return False
+    # Keep legitimate delayed bars available, but stop previous/untimed or
+    # unexpectedly delayed blocks from revising an active breakout baseline.
+    return 0 <= (checked_at - stamp).total_seconds() <= 20 * 60
+
+
 def get_twse_channel(ticker):
     ticker = str(
         ticker or ""
@@ -860,6 +874,14 @@ class PriceProvider:
                 market_quotes = self.get_completed_close_quotes(market_tickers, market, decision)
             else:
                 market_quotes = self.get_market_quotes(market_tickers, market, decision.session_type)
+                now = datetime.fromisoformat(decision.local_time)
+                # fast_info returns a price without a trade timestamp, while the
+                # source gap can leave Yahoo's minute response on an older day.
+                # Neither an HTTP fetch time nor stale tape may drive alerts.
+                market_quotes = {
+                    ticker: quote for ticker, quote in market_quotes.items()
+                    if valid_monitor_trade(quote, now, decision.session_date)
+                }
 
             all_quotes.update(
                 market_quotes
