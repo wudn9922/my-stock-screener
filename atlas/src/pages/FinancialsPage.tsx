@@ -79,7 +79,7 @@ function FinancialStockActions({ symbol, name, tf, onBack, onManage }: {
   const [notice, setNotice] = useState('');
   const close = useCallback(() => setPicker(false), []);
   useEffect(() => { void initializeChartStore(store); }, [store]);
-  return <div className="ws-header-actions">
+  return <div className="ws-header-actions fin-header-actions">
     <StockHeaderStar symbol={symbol} inList={inList} open={picker} ready={account.ready} onOpen={() => setPicker(true)} />
     <StockHeaderShare onShare={() => void shareStockLink(
       `${symbol}${name ? ' ' + name : ''} · Atlas`,
@@ -143,20 +143,23 @@ function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodK
 export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onManageLists, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
   const [twDirectory, setTwDirectory] = useState<readonly SymbolCatalogEntry[] | null>(null);
+  const [directoryUnavailable, setDirectoryUnavailable] = useState(false);
+  const [directoryAttempt, setDirectoryAttempt] = useState(0);
   useEffect(() => {
     if (!isTaiwanSymbol) return;
     const abort = new AbortController();
+    setDirectoryUnavailable(false);
     void loadSymbolCatalog(abort.signal).then(entries => {
       if (!abort.signal.aborted) setTwDirectory(entries);
     }, () => {
-      if (!abort.signal.aborted) setTwDirectory([]);
+      if (!abort.signal.aborted) setDirectoryUnavailable(true);
     });
     return () => abort.abort();
-  }, [isTaiwanSymbol, symbol]);
+  }, [isTaiwanSymbol, symbol, directoryAttempt]);
   const issuer = twDirectory?.find(entry => entry.symbol === symbol || entry.ticker === symbol);
   const fund = isKnownFund(issuer?.symbol ?? symbol, twDirectory ?? []);
   const waitForIssuer = isTaiwanSymbol && twDirectory === null;
-  const key = fund ? null : financialsKey(symbol);
+  const key = fund || waitForIssuer ? null : financialsKey(symbol);
   // Company reports exclude 00-prefixed Taiwan funds; indices do not have a financials key.
   const showTwCompanyReports = !!key && isChipsPageSymbol(symbol) && !key.startsWith('00');
   const showQuarterly = !fund && (key !== null || isTaiwanSymbol);
@@ -310,6 +313,10 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
 
   let body;
   if (!symbol) body = <PageState kind="empty" title="選擇一檔股票" message="用上方搜尋輸入代號或名稱，或從圖表頁按「財務」開啟。" />;
+  else if (waitForIssuer && directoryUnavailable)
+    body = <PageState kind="error" title="證券分類暫無法確認" message="無法確認是否為公司，暫不查詢公司財報。" onRetry={() => setDirectoryAttempt(n => n + 1)} />;
+  else if (waitForIssuer)
+    body = <div className="fin-loading" role="status">載入證券分類中…</div>;
   else if (fund) body = <PageState kind="empty" title="ETF 不適用公司財報" message="ETF 不適用單一公司的財報與本益比；請由 K 線查看基金價格。" />;
   else if (!key && !/^\d{4,6}[A-Z]?$/.test(symbol))
     body = <PageState kind="empty" title="沒有個股財報" message={`${symbol} 是指數或不支援的代號，指數沒有財報。`} />;
@@ -440,7 +447,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
         {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
-        {symbol && !fund && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
+        {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={`insiders-${symbol}`} symbol={symbol} />}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
         <footer className="page-foot fin-foot">
