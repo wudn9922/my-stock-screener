@@ -12,7 +12,7 @@ describe('completed market index card close', () => {
       open: value, high: value, low: value, close: value, volume: 1 });
     const bars = [bar('2026-12-15', previous), bar('2026-12-16', close), bar('2026-12-17', 42)];
     const archive = { status: 'live', lastDate: '2026-12-16' } as const;
-    const daily: BarResult = { bars, market, archive, source: 'fixture' };
+    const daily: BarResult = { bars, market, archive, source: 'fixture', session: 'regular', delayed: false, adjusted: false };
     it(`${symbol}: uses the last completed archive day and prior close, not a newer forming bar or old daily report`, () => {
       expect(archivedIndexCardPrice(symbol, '2026-12-15', daily, undefined, now)).toMatchObject({
         close, changePct: (close / previous - 1) * 100, day: '2026-12-16',
