@@ -827,3 +827,13 @@ class AccountSearchSqlTests(_PostgresFixture):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PublicApiPrivilegesTests(_PostgresFixture):
+    def test_future_defaults_and_existing_acl_without_revoking_service(self):
+        root = Path(__file__).parent
+        self.run_sql((root / "public_api_privileges_fixture.sql").read_text())
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_tighten_public_api_privileges.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql((root / "public_api_privileges.sql").read_text())
