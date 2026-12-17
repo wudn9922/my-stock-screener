@@ -28,7 +28,7 @@ import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
 import { monitorMembership } from '../report/monitorSignals';
 import { loadFailureReason } from '../market-data/loadFailureReason';
-import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
+import { isMarketLoginRequired, marketProxyAccess, type MarketAccessSnapshot } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
 import { WatchlistDetailTable } from './WatchlistDetailTable';
 import { WatchlistSessionSpark } from './WatchlistSessionSpark';
@@ -46,6 +46,11 @@ interface BoardRow {
 
 const FIRST_ROWS = 20;
 const SPARK_BARS = 126;
+
+// Static markup and the first hydration pass have no browser account. Never
+// reuse a process-global client token or quota status when rendering a row.
+const INITIAL_MARKET_ACCESS: Readonly<MarketAccessSnapshot> = Object.freeze({ status: 'pending' });
+const serverMarketAccess = () => INITIAL_MARKET_ACCESS;
 
 /**
  * Read-only rows of a saved list: the last recorded result (manual lists keep their own order).
@@ -193,7 +198,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const cachedQuote = Array.isArray(bars) ? rowQuote(bars) : null;
   const profile = getMarketProfile(row.symbol);
   const supportsExtended = profile.market === 'US' && !isIndexSymbol(row.symbol) && !worldAssetFor(row.symbol) && isLiveSymbol(row.symbol);
-  const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
+  const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
   const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl());
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);

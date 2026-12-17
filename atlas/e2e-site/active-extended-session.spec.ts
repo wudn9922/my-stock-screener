@@ -176,6 +176,33 @@ test('the visible watchlist receives distinct post trades across UTC midnight wi
   expect(regularBatch).toBe(initial);
 });
 
+test('a guest watchlist shows a public post snapshot without starting protected polling', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-16T23:59:30Z') });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: '2026-12-16T23:50:00Z', sentAt: '2026-12-16T23:50:00Z', symbols: ['ANT'] },
+  }));
+  let protectedRequests = 0;
+  await page.route('**/market-chart**', route => {
+    protectedRequests++;
+    return route.fulfill({ status: 401 });
+  });
+  await page.route('**/report/extended-quotes/ANT.json', route => route.fulfill({
+    json: { version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-16T23:59:00Z',
+      pre: { status: 'unavailable' }, post: { status: 'ok', price: 132.75, asOf: '2026-12-16T23:58:00Z' } },
+  }));
+  await page.goto('./?page=watchlist');
+  const row = page.getByRole('link', { name: /ANT.*行情，開啟個股/ });
+  const price = row.getByTestId('board-extended-quote');
+  await expect(price).toContainText('盤後快照 132.75');
+  await expect(price).toHaveAttribute('title', /18:58紐約/);
+  await expect(row.getByText('盤後價需登入才會即時更新')).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(price).toContainText('盤後快照 132.75');
+  expect(protectedRequests).toBe(0);
+});
+
 test('a guest chart refreshes only the public snapshot on the visible five-minute cycle', async ({ page }) => {
   await page.clock.install({ time: new Date('2026-12-16T23:59:30Z') });
   await mockSite(page);
