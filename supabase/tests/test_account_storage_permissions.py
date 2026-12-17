@@ -155,10 +155,18 @@ class _PostgresFixture(unittest.TestCase):
 
 class EventDigestSqlTests(_PostgresFixture):
     def test_cover_foreign_keys_without_exposing_digest_rows(self):
-        self.run_sql((MIGRATION.parent / "atlas_event_digest.sql").read_text())
         migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_foreign_key_indexes.sql")
-        self.run_sql(migration.read_text())
-        self.run_sql(migration.read_text())
+        sql = migration.read_text()
+        self.run_sql(sql)  # Both opt-in digest tables missing: applies as a no-op.
+        self.assertEqual(self.run_sql("select to_regclass('public.atlas_event_digest_scans_owner_fk_idx') is null;"), 't')
+        self.run_sql("create table public.atlas_event_digest_scans(line_user_id text);")
+        self.run_sql(sql)  # Only one of the two tables exists.
+        self.assertEqual(self.run_sql("select to_regclass('public.atlas_event_digest_scans_owner_fk_idx') is not null;"), 't')
+        self.assertEqual(self.run_sql("select to_regclass('public.atlas_event_digest_receipts_owner_fk_idx') is null;"), 't')
+        self.run_sql("drop table public.atlas_event_digest_scans;")
+        self.run_sql((MIGRATION.parent / "atlas_event_digest.sql").read_text())
+        self.run_sql(sql)
+        self.run_sql(sql)
         self.run_sql(Path(__file__).with_name("event_digest_foreign_keys.sql").read_text())
 
     def test_cron_limits_opportunities_and_retains_recent_job_details(self):
