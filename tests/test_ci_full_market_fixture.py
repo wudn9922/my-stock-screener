@@ -1,4 +1,5 @@
 """The deterministic PR fixture covers both production builders and their hard gates."""
+import json
 import sys
 import tempfile
 import unittest
@@ -57,3 +58,53 @@ class FullMarketFixtureTest(unittest.TestCase):
                             args += ["--breadth-dir", str(root)]
                         self.assertEqual(builder.main(args), 1)
                         self.assertFalse(result.exists())
+
+    def test_breakouts_previous_published_baseline_retains_only_the_unqualified_market(self):
+        sizes = {"TWSE": 6, "TPEx": 6, "US": 10}
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(fixture.breakout, "MIN_LIST", sizes),
+            patch.object(fixture.breakout.bo, "MIN_EVALUATED", 1),
+            patch.object(fixture.breakout, "datetime", fixture.FixtureClock),
+        ):
+            root = Path(scratch)
+            # Mirror the published --previous docs/report/breakouts.json path
+            # solely under scratch; make the baseline with the real builder.
+            previous = root / "docs/report/breakouts.json"
+            old_day = "2026-09-29"
+            old_now = fixture.NOW.replace(day=29)
+            old_cache = root / "previous-cache"
+            with patch.object(fixture, "LAST_DAY", old_day), patch.object(fixture, "NOW", old_now):
+                fixture.create_cache(old_cache, sizes)
+                self.assertEqual(fixture.breakout.main([
+                    "--cache-dir", str(old_cache), "--out", str(previous),
+                    "--breadth-dir", str(previous.parent),
+                ]), 0)
+                fixture.verify_report(previous, "breakouts", sizes)
+            before = previous.read_bytes()
+            old_us = json.loads(before)["markets"]["us"]
+
+            cache = root / "current-cache"
+            fixture.create_cache(cache, sizes)
+            for missing in ("CI0000.csv", "CI0001.csv"):
+                (cache / "bars" / missing).unlink()
+            output = root / "reports/breakouts.json"
+            self.assertEqual(fixture.breakout.main([
+                "--cache-dir", str(cache), "--out", str(output),
+                "--breadth-dir", str(previous.parent), "--previous", str(previous),
+            ]), 0)
+            self.assertEqual(previous.read_bytes(), before)
+            fresh = json.loads(output.read_bytes())
+            self.assertEqual(fresh["asOf"], fixture.LAST_DAY)
+            self.assertEqual(fresh["markets"]["tw"]["asOf"], fixture.LAST_DAY)
+            self.assertEqual(fresh["markets"]["tw"]["evaluated"], 12)
+            self.assertNotEqual(fresh["markets"]["tw"].get("update", {}).get("status"), "retained")
+            retained = fresh["markets"]["us"]
+            receipt = retained.pop("update")
+            self.assertEqual(retained, old_us)
+            self.assertEqual(retained["asOf"], old_day)
+            self.assertEqual(receipt["status"], "retained")
+            self.assertEqual(receipt["generatedAt"], old_now.isoformat())
+            self.assertEqual(receipt["checkedAt"], fixture.NOW.isoformat())
+            self.assertIn("有效日線 8/10", receipt["reason"])
+            self.assertFalse((output.parent / "breakouts-archive").exists())
