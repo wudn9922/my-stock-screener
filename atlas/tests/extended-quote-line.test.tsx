@@ -170,3 +170,17 @@ it.each([
   expect(selectExtendedQuote(symbol, undefined, { ...recorded, post: { ...recorded.post, asOf: '2026-12-12T00:59:00Z' } },
     weekend, { dailyDate: '2026-12-11' })).toMatchObject({ price });
 });
+
+it('expires the previous post at 04:00 ET, even on a failed poll or without a new daily bar', async () => {
+  const { visibleExtendedUntil } = await import('../src/market-data/extendedHeadline');
+  const post = { mode: 'post' as const, price: 117.76, asOf: unix('2026-12-16T00:59:00Z') };
+  expect(visibleExtendedUntil(post, unix('2026-12-16T08:59:59Z'), calendar)).toBe(unix('2026-12-16T09:00:00Z'));
+  expect(visibleExtendedUntil(post, unix('2026-12-16T09:00:00Z'), calendar)).toBeNull();
+  expect(visibleExtendedUntil({ ...post, indicative: true }, unix('2026-12-16T01:00:00Z'), calendar)).toBeNull();
+  vi.useFakeTimers(); vi.setSystemTime(Date.parse('2026-12-16T12:35:00Z'));
+  const quote = { ...regularQuote('NVDA',119.22,unix('2026-12-15T21:00:00Z')), extended: { post } };
+  const header = renderToStaticMarkup(<ExtendedQuoteLine symbol="NVDA" quote={quote} />);
+  expect(header).toContain('盤前待更新');
+  expect(header).not.toContain('117.76');
+  expect(renderToStaticMarkup(<ExtendedQuoteLine symbol="NVDA" quote={quote} compact />)).toBe('');
+});
