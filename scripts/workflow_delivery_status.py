@@ -68,7 +68,7 @@ def _timestamp(value):
 
 def _receipt_slots(jobs, publication, clock, external, created, now):
     by_slot = set()
-    final_jobs = {recipe[-1][0] for recipe in publication.alternatives}
+    final_jobs = publication.receipt_jobs
     prefix = guard.RECEIPT + " "
     for job in jobs:
         if job.get("name") not in final_jobs:
