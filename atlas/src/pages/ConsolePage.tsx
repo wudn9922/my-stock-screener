@@ -562,7 +562,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole key={stockParameters.context} part="stocks" stockParameters={stockParameters} />;
         case 'lists':
-          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
+          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} notificationOwner={access.isAdmin} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':
@@ -691,7 +691,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       ) : tab === 'admin'  && access.isAdmin ? (
         <StorageAdminPanel />
       ) : tab === 'manage' ? (
-        <ListManager openChart={openChart} navigate={navigate} />
+        <ListManager openChart={openChart} navigate={navigate} notificationOwner={access.isAdmin} />
       ) : tab === 'parameters' ? (
         <ParameterConsole key={stockParameters.context} stockParameters={stockParameters} />
       ) : (

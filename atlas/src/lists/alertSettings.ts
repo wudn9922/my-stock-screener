@@ -18,6 +18,8 @@ export interface AlertSettings {
 export const DEFAULT_ALERT_SETTINGS: AlertSettings = { version: 1, mode: 'all', lists: {} };
 export const ALERT_KIND_LABELS: Record<AlertKind, string> = { ma: '均線突破／跌破', drawing: '畫線突破／跌破' };
 
+export const listServerAlertsAvailable = (cloud: boolean, notificationOwner: boolean) => cloud && notificationOwner;
+
 export const canNotify = (list: UnifiedList) => list.kind === 'group' || list.kind === 'watchlist' || list.kind === 'rules';
 
 /** What a list sends: everything (groups) or its own monitor switch (watchlist MA) while every list notifies. */

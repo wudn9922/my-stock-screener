@@ -8,7 +8,7 @@ import { parameterTickerKey, stockParameterMap } from '../cloud/stockParameters'
 import { createList, deleteList, renameList, setListMembership, useUnifiedLists } from '../lists/listActions';
 import { DEFAULT_LIST_MAS, listAvailability, type UnifiedList } from '../lists/unifiedLists';
 import { FixedStockParameters } from './FixedStockParameters';
-import { ALERT_KIND_LABELS, canNotify, listAlertFlags, useAlertSettings, withAllLists, withListAlert, type AlertKind, type AlertSettings } from '../lists/alertSettings';
+import { ALERT_KIND_LABELS, canNotify, listAlertFlags, listServerAlertsAvailable, useAlertSettings, withAllLists, withListAlert, type AlertKind, type AlertSettings } from '../lists/alertSettings';
 import { HelpDisclosure } from './HelpDisclosure';
 import { displayTicker } from './format';
 import './listPicker.css';
@@ -19,14 +19,19 @@ const KIND_LABEL: Record<UnifiedList['kind'], string> = { favorites: '圖表收�
  * 我的 › 清單: groups (提醒／日報 with cloud storage), saved watchlists and chart favourites in one place.
  * Reads and writes go through the existing stores and APIs; nothing is migrated or copied.
  */
-export function ListManager({ openChart, navigate }: { openChart: (options: OpenChartOptions) => void; navigate: (route: Route) => void }) {
+export function ListManager({ openChart, navigate, notificationOwner }: {
+  openChart: (options: OpenChartOptions) => void;
+  navigate: (route: Route) => void;
+  notificationOwner: boolean;
+}) {
   const chartStore = getChartStore();
   useEffect(() => {
     void initializeChartStore(chartStore);
   }, [chartStore]);
   const data = useUnifiedLists(true, chartStore);
-  const alerts = useAlertSettings(data.cloud);
-  const notify: NotifyProps | null = data.cloud && alerts.loaded
+  const canSendServerAlerts = listServerAlertsAvailable(data.cloud, notificationOwner);
+  const alerts = useAlertSettings(canSendServerAlerts);
+  const notify: NotifyProps | null = canSendServerAlerts && alerts.loaded
     ? { settings: alerts.settings, onChange: (list, kind, value) => void alerts.save(withListAlert(alerts.settings, data.lists, list, kind, value)) }
     : null;
   const fixed = stockParameterMap(data.stocks);
@@ -63,13 +68,13 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
     <section className="list-manager" aria-label="清單管理">
       <p className="muted list-manager-intro">
         自選清單、分組與圖表收藏都在這裡。在個股圖表按星號即可加入或移出。
-        {data.cloud ? '分組會用於每日報告與突破提醒。' : '分組在允許雲端保存後才會用於每日報告與提醒。'}
+        {canSendServerAlerts ? '分組會用於每日報告與突破提醒。' : '清單仍可用來整理和查看股票。'}
       </p>
       <form className="list-manager-create console-card" onSubmit={create} aria-label="新增清單">
         <input aria-label="清單名稱" placeholder="清單名稱" value={name} maxLength={type === 'group' ? 30 : 40} required onChange={(event) => setName(event.target.value)} />
         <select aria-label="清單類型" value={type} onChange={(event) => setType(event.target.value as 'watchlist' | 'group')}>
           <option value="watchlist">自選清單（不提醒）</option>
-          <option value="group">分組（提醒／日報）</option>
+          <option value="group">{canSendServerAlerts ? '分組（提醒／日報）' : '分組'}</option>
         </select>
         {type === 'watchlist' && (
           <select aria-label="清單市場" value={market} onChange={(event) => setMarket(event.target.value as 'TW' | 'US')}>
@@ -84,7 +89,7 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
       {message && <p role="status" className="console-message">{message}</p>}
       <section className="list-notify console-card" aria-label="清單通知">
         <h3>通知</h3>
-        {data.cloud ? (
+        {canSendServerAlerts ? (
           <>
             <label className="list-notify-all">
               <input type="checkbox" role="switch" checked={alerts.settings.mode === 'all'} disabled={!alerts.loaded}
@@ -99,7 +104,11 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
             {alerts.error && <p role="alert" className="console-message">{alerts.error}</p>}
           </>
         ) : (
-          <p className="muted">伺服器通知需登入並允許雲端保存；目前的清單只在這台裝置使用，不會送出通知。</p>
+          <p className="muted">
+            {data.cloud
+              ? '伺服器只監控已設定的管理員帳號。你的清單可以正常使用，但不會從這裡發出突破通知。'
+              : '伺服器通知需使用已設定的管理員帳號並允許雲端保存；這台裝置的清單不會送出通知。'}
+          </p>
         )}
       </section>
       {data.loading && <p role="status" className="muted">載入清單…</p>}

@@ -181,7 +181,7 @@ test('清單 notifications: 所有清單都通知 by default, then MA / drawing 
   await page.route('**/functions/v1/chart-drawings', route => route.fulfill({ json: { ok: true, records: [] } }));
   await page.route('**/functions/v1/user-settings', async route => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    if (body.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud', true) });
     if (body.action === 'alerts.settings.get') return route.fulfill({ json: { ok: true, data: { settings: state.stored ?? { version: 1, mode: 'all', lists: {} } } } });
     if (body.action === 'alerts.settings.save') {
       saves.push(body.settings);
@@ -357,4 +357,27 @@ test('saved rules open canonical tracking; private manual IDs survive refresh on
   await page.goto('./?page=screener');
   await expect(source).toHaveValue(`watchlist:${b}`);
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2317']);
+});
+
+
+test('non-admin can use cloud lists without reading or saving system notification settings', async ({ page }) => {
+  const requests: string[] = [];
+  await page.route('**/*', route => {
+    const host = new URL(route.request().url()).hostname;
+    return (host === '127.0.0.1' || host === 'localhost') ? route.continue() : route.abort();
+  });
+  await mockSite(page);
+  await installLineAccount(page, SECOND_USER_ID);
+  await page.route('**/functions/v1/user-settings', async route => {
+    const body = route.request().postDataJSON() as { action?: string };
+    requests.push(body.action ?? '');
+    const data = body.action === 'access.get' ? accessEnvelope(SECOND_USER_ID, 'cloud', false).data : [];
+    await route.fulfill({ json: { ok: true, data } });
+  });
+  await page.goto('./?page=console&view=lists');
+  const section = page.getByRole('region', { name: '清單通知' });
+  await expect(section).toContainText('伺服器只監控已設定的管理員帳號');
+  await expect(section.getByRole('switch')).toHaveCount(0);
+  await expect(page.getByRole('form', { name: '新增清單' })).toBeVisible();
+  expect(requests.filter(action => action.startsWith('alerts.settings.'))).toEqual([]);
 });

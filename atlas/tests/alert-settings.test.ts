@@ -47,3 +47,11 @@ describe('per-list notification settings', () => {
     expect([...symbolAlertKinds(settings, lists, new Set([group.key, favorites.key]))]).toEqual([]);
   });
 });
+
+it('only configured owner cloud lists enable server alert settings', async () => {
+  const { listServerAlertsAvailable } = await import('../src/lists/alertSettings');
+  expect(listServerAlertsAvailable(true, true)).toBe(true);
+  for (const [cloud, owner] of [[true, false], [false, true], [false, false]] as const) {
+    expect(listServerAlertsAvailable(cloud, owner)).toBe(false);
+  }
+});
