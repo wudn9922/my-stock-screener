@@ -20,7 +20,7 @@ import { mergeArchiveDaily } from '../market-data/KlineArchive';
 import { sitePreferences, upDownColors } from '../app/sitePreferences';
 import { AXIS_FONT_FAMILY } from '../chart/AxisAppearance';
 import { hasUnverifiedChartVolume } from '../chart/RutVolumePresentation';
-import type { Bar } from '../market-data/MarketDataProvider';
+import type { Bar, BarResult } from '../market-data/MarketDataProvider';
 import { sma } from '../indicators/MovingAverage';
 import { ema } from '../indicators/ExponentialMovingAverage';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
@@ -85,6 +85,7 @@ export function MiniChart({
   height = 150,
   ariaLabel,
   onStatus,
+  onInitialDaily,
   maPeriods = NO_MAS,
   interactive = false,
   showVolume = false,
@@ -97,6 +98,8 @@ export function MiniChart({
   symbol: string;
   height?: number;
   ariaLabel?: string;
+  /** The accepted initial series and its certification metadata, without another market request. */
+  onInitialDaily?: (result: BarResult | null) => void;
   onStatus?: (status: MiniChartStatus, bars: Bar[] | null) => void;
   maPeriods?: readonly number[];
   interactive?: boolean;
@@ -138,12 +141,15 @@ export function MiniChart({
   const colors = useSyncExternalStore(sitePreferences.subscribe, () => sitePreferences.get().colors);
   const statusRef = useRef(onStatus);
   statusRef.current = onStatus;
+  const initialDaily = useRef(onInitialDaily);
+  initialDaily.current = onInitialDaily;
   const configuredPeriods = maPeriods.filter(period => Number.isInteger(period) && period > 0);
   const usesDefaultMa = configuredPeriods.length === 0;
   const maKey = [...new Set(previewMovingAverages(configuredPeriods))].join(',');
   context.current = `${symbol}:${maKey}:${interactive}:${initialMonths}`;
   const replaceSplitHistory = () => {
     archivedThrough.current = undefined;
+    initialDaily.current?.(null);
     setSourceNote('封存價格差異超過 2%，整段改用 Yahoo');
     if (splitPending.current) return;
     splitPending.current = true;
@@ -160,6 +166,7 @@ export function MiniChart({
     recentRef.current = null; barsRef.current = null; archivedThrough.current = undefined;
     splitPending.current = false; setSourceNote('');
     setBars(null); setBlocked(null);
+    initialDaily.current?.(null);
     // Long configured MAs need historical warm-up; the visible chart still starts at six months.
     return loadHistory(
       () => Math.max(0, ...maPeriods) > 126 || (interactive && initialMonths !== 6) ? getDailyBarResult(symbol) : getWatchlistDailyResult(symbol),
@@ -170,6 +177,7 @@ export function MiniChart({
         const next = merged?.bars ?? (recent ? mergeDailyBars(result.bars, recent.bars) : result.bars);
         barsRef.current = next; setBars(next);
         setSourceNote(result.source);
+        initialDaily.current?.(merged?.splitMismatch ? null : result);
         if (merged?.splitMismatch) replaceSplitHistory();
         setStatus(next.length ? 'ready' : 'error');
         statusRef.current?.(next.length ? 'ready' : 'error', next);
