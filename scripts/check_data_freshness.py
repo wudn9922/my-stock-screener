@@ -8,6 +8,7 @@ import csv
 import io
 import copy
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -309,7 +310,7 @@ def warrant_publication_issue(fetch, now):
             if result := _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
                 at, outcome = result
                 outcomes.append((slot, at, run_id, outcome))
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
         return {}, set()  # Unknown or truncated evidence cannot clear or invent a hold.
     if not outcomes:
         return {}, set()

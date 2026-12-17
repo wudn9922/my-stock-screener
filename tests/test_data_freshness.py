@@ -1,6 +1,7 @@
 """Offline, exchange-calendar-shaped fixtures. No production workflows or APIs."""
 import copy
 from datetime import datetime, timedelta
+from http.client import IncompleteRead
 import io
 import json
 import os
@@ -191,7 +192,11 @@ class WarrantProducerHealthTest(unittest.TestCase):
     def test_truncated_or_incomplete_api_metadata_never_predicts_recovery(self):
         older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
         good, held = self.published_jobs(newer), self.held_jobs(older)
+        def interrupted_response(_path):
+            raise IncompleteRead(b'{}', 80)
+
         for fetch in (
+            interrupted_response,
             self.fixture([newer, older], {(16, 1): held, (19, 1): good}, total_count=3)[0],
             self.fixture([newer, older], {(16, 1): held, (19, 1): {'total_count': 2, 'jobs': good}})[0],
             self.fixture([newer, older], {(16, 1): held, (19, 1): {'jobs': good}})[0],
