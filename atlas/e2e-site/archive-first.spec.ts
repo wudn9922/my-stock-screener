@@ -4,6 +4,7 @@ import { mockMarketLogin } from './account-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite } from './mocks';
+import { archives } from './archive-fixture';
 
 const archiveRoot = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
@@ -119,4 +120,33 @@ test('S&P 500 daily headline distinguishes the archive session from a newer NY q
   await expect(header).toContainText('0.91%');
   await expect(status).toContainText('2026/12/11 13:13:42 紐約');
   await expect(page.getByTestId('source-label')).toContainText('Yahoo');
+});
+
+
+test('C8: the Taiwan index legend distinguishes source units from TPEx shares', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-12-17T14:00:00+08:00'));
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await archives(page, ['^TWII', '^TWOII'], symbol => ['2026-12-15', '2026-12-16'].map((day, index) => {
+    const close = symbol === '^TWII' ? [36102.06, 36866.52][index]! : [280.77, 290.92][index]!;
+    return { time: Date.parse(day + 'T01:00:00Z') / 1000, open: close - 0.5, high: close + 1, low: close - 1,
+      close, volume: symbol === '^TWII' ? 4723000 : 991841000 };
+  }));
+  await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 503 }));
+  for (const [symbol, label, text] of [
+    ['^TWII', '來源量（口徑待確認）', '4,723,000 單位'],
+    ['^TWOII', '成交量', '991,841 張'],
+  ] as const) {
+    await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=1D');
+    await page.mouse.move(0, 0);
+    await expect(page.getByTestId('source-label')).toContainText('顯示至 2026-12-16 收盤');
+    const legend = page.locator('[data-legacy-volume]');
+    await expect(legend.locator('.indicator-name')).toHaveText(label);
+    await expect(legend.locator('[data-volume-value]')).toHaveText(text);
+    if (symbol === '^TWOII') {
+      await expect(legend.locator('[data-volume-average]')).toHaveText('—');
+      await expect(legend.locator('[data-volume-average]')).toHaveAttribute('title', /20 個交易日.*同口徑/);
+    }
+    await info.attach(symbol + '-volume-scope.png', { body: await page.screenshot(), contentType: 'image/png' });
+  }
 });

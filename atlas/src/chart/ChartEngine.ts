@@ -966,9 +966,13 @@ export class ChartEngine {
       const unknownTaiwanIndex = format === 'volume' && !hidden && !target.hasAttribute('data-volume-average') && !!bar
         && Object.hasOwn(TAIWAN_INDEX_EXCHANGES, this.symbol)
         && (bar.volumeUnknown || bar.volume === 0 || this.loadedResult?.missingVolumeAt?.includes(bar.time));
-      if (unknownTaiwanIndex) target.textContent = '—';
+      const incompleteOtcAverage = this.symbol === '^TWOII' && this.timeframe === '1D' && !hidden
+        && !!bar && format === 'volume' && target.hasAttribute('data-volume-average') && value === null;
+      if (unknownTaiwanIndex || incompleteOtcAverage) target.textContent = '—';
       else if (observation) target.textContent = '量未提供';
-      const title = unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
+      const title = incompleteOtcAverage ? '近 20 個交易日沒有完整、同口徑的成交量，無法計算 MA20。'
+        : measured && this.symbol === '^TWII' ? '來源量的單位未能和證交所全市場成交股數核對；未轉成股或張。'
+        : unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
         : observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
         : measured ? [taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, this.symbol) : null, volumeScope].filter(Boolean).join(' · ') : '';
       if (title) target.setAttribute('title', title);
