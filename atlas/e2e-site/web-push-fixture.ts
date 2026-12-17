@@ -38,8 +38,9 @@ export async function browser(page: Page, options: Browser) {
       };
     }
     if (captureForegroundPoll) {
-      const interval = window.setInterval.bind(window);
-      window.setInterval = (handler, delay, ...args) => {
+      const browserWindow: Window = window;
+      const interval = browserWindow.setInterval.bind(browserWindow);
+      browserWindow.setInterval = (handler: TimerHandler, delay?: number, ...args: unknown[]): number => {
         if (delay === 30000 && typeof handler === 'function') Object.assign(window, { __pollNativeNotice: handler });
         return interval(handler, delay, ...args);
       };
