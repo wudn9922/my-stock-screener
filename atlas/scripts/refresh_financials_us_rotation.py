@@ -60,9 +60,16 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
         last = fin.parse_day(item.get(ATTEMPT))
         timely = fin.parse_day(end)
-        if timely and (today - timely).days >= fin.REPORT_DUE_DAYS and (last is None or (today - last).days >= RECHECK_DAYS):
+        annual = doc.get("annual") or {}
+        annual_end = fin.parse_day((annual.get("end") or [None])[-1])
+        pending_annual_date = (annual_end and (annual.get("src") or [None])[-1] == "yahoo"
+                               and not (annual.get("secEnd") or [None])[-1]
+                               and 0 <= (today - annual_end).days <= 150)
+        if (timely and ((today - timely).days >= fin.REPORT_DUE_DAYS or pending_annual_date)
+                and (last is None or (today - last).days >= RECHECK_DAYS)):
             queue.append((last or datetime.min.date(), not stale, key))
     queue.sort()
+    stats["annualReceipts"] = 0
     stats["due"] = len(queue)
     facts_cache = {}
     try:
@@ -86,10 +93,15 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
             item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
             if updated:
                 write_atomic(str(out / f"{key}.json"), updated)
+                doc_ends = docs[key]["quarterly"]["end"]
+                prior_annual_receipt = (docs[key]["annual"].get("secEnd") or [None])[-1]
                 docs[key] = updated
                 item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed")))
                 item[STATUS] = "stale" if domestic_quarter_stale(updated, today) else "usable"
-                stats["updated"] += 1
+                if updated["quarterly"]["end"] != doc_ends:
+                    stats["updated"] += 1
+                if (updated["annual"].get("secEnd") or [None])[-1] != prior_annual_receipt:
+                    stats["annualReceipts"] += 1
     except (FetchError, SecForbidden, TooManyFailures) as exc:
         stats["status"] = "source-hold"
         print(f"::warning::SEC full-market financial history held ({type(exc).__name__}); existing statements retained")

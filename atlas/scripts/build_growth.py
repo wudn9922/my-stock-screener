@@ -81,6 +81,7 @@ from build_valuation_us import finite_number, read_json, write_atomic
 import tw_capital_reductions as capital_reductions
 import tw_splits
 import tw_stock_dividends as stock_dividends
+from us_fiscal_basis import select_statement_periods
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
@@ -631,8 +632,10 @@ def financials_blocks(document, today):
     if not isinstance(document, dict):
         return None
     events = split_events(document)
-    quarterly = read_periods(document.get("quarterly"), True, document.get("market"))
-    annual = read_periods(document.get("annual"), False, document.get("market"))
+    quarter_source, _ = select_statement_periods(document, "quarterly")
+    annual_source, _ = select_statement_periods(document, "annual")
+    quarterly = read_periods(quarter_source, True, document.get("market"))
+    annual = read_periods(annual_source, False, document.get("market"))
     restate_for_stock_dividends(document, quarterly + annual)
     q_pair = y_pair = splits = None
     if document.get("market") == "TW":

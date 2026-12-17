@@ -1256,7 +1256,7 @@ def fiscal_label_eligible_ends(annual, quarterly):
     return eligible
 
 
-def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_quarter_ends=None):
+def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_quarter_ends=None, *, prefer_sec=False):
     """Assign annual FYs and quarterly FY/FQs, using each actual annual end as the anchor.
 
     A quarter belongs to the first annual end on or after it, provided that end is within 371 days.
@@ -1264,13 +1264,20 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
     the latest annual end continue from that end's month. When there are no annual periods, retain
     the caller's existing month-based (or year-only) behavior.
     """
+    from us_fiscal_basis import row_actual_end
+
     anchors = []
+    confirmed = []
     for item in annual:
-        item["fy"] = fiscal_year(item["end"])
-        day = parse_day(item["end"])
+        end = (row_actual_end(item) if prefer_sec else item["end"])
+        item["fy"] = fiscal_year(end)
+        day = parse_day(end)
         if day is not None:
-            anchors.append((day, item["end"], item["fy"]))
-    anchors.sort(key=lambda anchor: anchor[0])
+            anchor = (day, end, item["fy"])
+            anchors.append(anchor)
+            if item.get("src") == "sec" or end != item["end"]:
+                confirmed.append(anchor)
+    anchors = sorted(confirmed if prefer_sec and confirmed else anchors)
 
     if not anchors:
         for item in quarterly:
@@ -1287,8 +1294,9 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
     for item in quarterly:
         if eligible is not None and item.get("end") not in eligible:
             continue
-        quarter_day = parse_day(item["end"])
-        effective_quarter = effective(item["end"])
+        end = row_actual_end(item) if prefer_sec else item["end"]
+        quarter_day = parse_day(end)
+        effective_quarter = effective(end)
         owner = next(
             (anchor for anchor in anchors
              if 0 <= (anchor[0] - quarter_day).days <= 371),
@@ -1582,12 +1590,15 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     adjusted = repair_split_eps([annual, quarterly], events) > 0 or adjusted
     adjusted = split_adjusted(adjusted, stored["adjusted"], annual + quarterly)
 
-    end_month = fy_end_month([p["end"] for p in annual])
+    from us_fiscal_basis import authoritative_fy_end_month
+
+    end_month = ((authoritative_fy_end_month(annual) if market == "US" else None)
+                 or fy_end_month([p["end"] for p in annual]))
     if end_month is None and market == "TW":
         end_month = 12     # Taiwan companies report on the calendar year
     eligible_ends = fiscal_label_eligible_ends(annual, quarterly) if market == "US" else None
     assign_fiscal_labels(
-        annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends,
+        annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends, prefer_sec=market == "US",
     )
 
     revisions = merge_revisions(stored["revisions"], revised_a + revised_q, annual, quarterly, renamed)
