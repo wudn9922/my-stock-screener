@@ -20,6 +20,7 @@ F5 市場寬度：站上 MA20 / MA60 的股票比例 → docs/report/breadth.jso
 """
 
 import argparse
+import logging
 import os
 import re
 import sys
@@ -65,7 +66,8 @@ def load_daily_bars(csv_path, price_columns=("Close",)):
         raw = pd.read_csv(csv_path)
         if "Date" in raw:
             raw = usable_frame(raw.set_index("Date"), os.path.basename(csv_path).removesuffix(".csv")).reset_index()
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        logging.getLogger(__name__).warning("Skipping an unreadable breadth input (%s)", type(exc).__name__)
         return None
     if not {"Date", "Volume", *price_columns}.issubset(raw.columns):
         return None
