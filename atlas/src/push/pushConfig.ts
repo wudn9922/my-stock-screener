@@ -23,7 +23,9 @@ const FRESH_WITNESS_MS = 120000;
 const WITNESS_WRITE_MS = 30000;
 const OPEN_LIMIT_MS = 2000;
 const PULL_LIMIT_MS = 5000;
-const PUSH_POLL_MS = 2000;
+const PUSH_POLL_MS = 30000;
+const RESUME_EVIDENCE_MS = 10000;
+const NATIVE_REPLY_MS = 500;
 const PUSH_ID = /^[A-Za-z0-9-]{1,80}$/;
 
 type Timed = { id: string; at: number };
@@ -149,7 +151,9 @@ export function takeRecordedTap(read: TapRead, id?: string, fromWindowLaunch = f
   }, null);
 }
 
-export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, read: TapRead) {
+export async function takeDismissedPush(
+  registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, read: TapRead, inferClick = true,
+) {
   const rows = await tapStore('readonly', read, inbox => inbox.pushes ?? [], []);
   if (!rows.length || !read.authorized()) return null;
   const at = read.now?.() ?? Date.now();
@@ -165,11 +169,12 @@ export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistra
   // registration actually saw that ID recently. Clear All, expiry, and non-listing stay ambiguous.
   const missing = valid.filter(row => row.listed && !listed.has(row.id));
   const witnessAge = missing.length === 1 ? at - (missing[0].seenAt ?? missing[0].at) : Infinity;
-  const disappeared = witnessAge >= -5000 && witnessAge <= FRESH_WITNESS_MS ? missing[0] : undefined;
-  const discard = new Set([...missing, ...rows.filter(row => !validRecord(row, at, PUSH_RETENTION_MS))].map(row => row.id));
+  const disappeared = inferClick && witnessAge >= -5000 && witnessAge <= FRESH_WITNESS_MS ? missing[0] : undefined;
+  const noLongerListed = new Set(missing.map(row => row.id));
+  const discard = new Set([...(inferClick ? missing : []), ...rows.filter(row => !validRecord(row, at, PUSH_RETENTION_MS))].map(row => row.id));
   const witness = new Set(valid.filter(row => listed.has(row.id) && (!row.listed || at - (row.seenAt ?? row.at) >= WITNESS_WRITE_MS))
     .map(row => row.id));
-  if (!discard.size && !witness.size) return null;
+  if (!discard.size && !witness.size && !noLongerListed.size) return null;
   // After the async system listing, recheck ownership, deadline and the same stored ID.
   return tapStore('readwrite', read, (inbox, save) => {
     const current = inbox.pushes ?? [];
@@ -178,12 +183,36 @@ export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistra
       && current.find(row => row.id === disappeared.id && row.listed && validRecord(row, at, PUSH_RETENTION_MS));
     const url = candidate && notificationUrl(candidate.url, read.root);
     const pushes = current.filter(row => !discard.has(row.id))
-      .map(row => witness.has(row.id) ? { ...row, listed: true, seenAt: at } : row);
-    if (pushes.length !== current.length || witness.size) save({
+      .map(row => witness.has(row.id) ? { ...row, listed: true, seenAt: at }
+        : noLongerListed.has(row.id) ? { ...row, listed: false } : row);
+    if (pushes.length !== current.length || witness.size || noLongerListed.size) save({
       ...inbox, pushes, handled: url && candidate ? [{ id: candidate.id, at }, ...handled] : handled,
     });
     return url && candidate ? { id: candidate.id, url } : null;
   }, null);
+}
+
+/** Native-click-only memory reply when the worker proved that its storage write failed. */
+function takeNativeFallback(worker: ServiceWorker | null | undefined, tapId: string, script: string, read: TapRead) {
+  if (!read.authorized() || worker?.scriptURL !== script || typeof worker.postMessage !== 'function') return Promise.resolve(null);
+  return new Promise<{ id: string; url: URL } | null>(resolve => {
+    const channel = new MessageChannel();
+    const finish = (url: URL | null) => {
+      clearTimeout(timer);
+      read.signal?.removeEventListener('abort', cancel);
+      channel.port1.close();
+      resolve(url && read.authorized() ? { id: tapId, url } : null);
+    };
+    const cancel = () => finish(null);
+    const timer = setTimeout(cancel, NATIVE_REPLY_MS);
+    read.signal?.addEventListener('abort', cancel, { once: true });
+    channel.port1.onmessage = event => {
+      const url = event.data?.id === tapId ? notificationUrl(event.data?.url, read.root) : null;
+      finish(url?.searchParams.get('page') === 'chart' ? url : null);
+    };
+    try { worker.postMessage({ type: 'atlas-push-take-native', tapId, recipient: read.recipient }, [channel.port2]); }
+    catch { channel.port2.close(); cancel(); }
+  });
 }
 
 interface PullGeneration {
@@ -233,6 +262,21 @@ export function startPushNavigation(access?: NavigationAccess) {
     || (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches
       && installPlatform(browser) === 'ios');
   const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+  let wasVisible = visible();
+  let visibilityGeneration = 0;
+  let resumeEvidenceUntil = 0;
+  let recordedResume = false;
+  const recordBackground = () => {
+    visibilityGeneration++;
+    recordedResume = false;
+    resumeEvidenceUntil = 0;
+  };
+  const grantResumeEvidence = () => {
+    if (!iosHomeScreen || recordedResume) return;
+    visibilityGeneration++;
+    recordedResume = true;
+    resumeEvidenceUntil = Date.now() + RESUME_EVIDENCE_MS;
+  };
 
   const readAccess = async (lease: PullGeneration): Promise<TapRead | null> => {
     const owner = access?.current();
@@ -243,10 +287,11 @@ export function startPushNavigation(access?: NavigationAccess) {
     }
     if (cachedScope?.userId !== owner.userId)
       cachedScope = { userId: owner.userId, value: pushRoutingScope(owner.userId) };
+    const visibility = visibilityGeneration;
     const recipient = await cachedScope.value;
     return { recipient, root, signal: lease.signal, authorized: () => {
       const current = access?.current();
-      return lease.current() && visible() && current?.userId === owner.userId && current.epoch === owner.epoch;
+      return lease.current() && visibilityGeneration === visibility && visible() && current?.userId === owner.userId && current.epoch === owner.epoch;
     } };
   };
 
@@ -267,6 +312,8 @@ export function startPushNavigation(access?: NavigationAccess) {
 
   const open = (tap: { id: string; url: URL }, read: TapRead) => {
     if (!read.authorized()) return false;
+    if (clearHandledHint(tap.id)) return true;
+    resumeEvidenceUntil = 0; // An actual tap takes precedence over guessing from a disappearance.
     const nowMs = Date.now();
     for (const [id, handledAt] of consumed) if (nowMs - handledAt > TAP_TTL_MS) consumed.delete(id);
     consumed.set(tap.id, nowMs);
@@ -287,13 +334,15 @@ export function startPushNavigation(access?: NavigationAccess) {
 
   workers.addEventListener('message', (event: MessageEvent) => {
     const source = event.source as ServiceWorker | null;
-    const data = event.data as { type?: string; tapId?: string } | null;
+    const data = event.data as { type?: string; tapId?: string; fromMemory?: boolean } | null;
     if (source?.scriptURL !== script || data?.type !== 'atlas-push-open' || typeof data.tapId !== 'string' || !PUSH_ID.test(data.tapId)) return;
     const id = data.tapId;
     void runBounded(async lease => {
       const read = await readAccess(lease);
       if (!read?.authorized()) return;
-      const tap = await takeRecordedTap(read, id, windowTap === id);
+      const tap = data.fromMemory === true
+        ? await takeNativeFallback(source, id, script, read)
+        : await takeRecordedTap(read, id, windowTap === id);
       if (tap ? open(tap, read) : read.authorized() && handledHere(id)) event.ports[0]?.postMessage(id);
     });
   });
@@ -310,11 +359,16 @@ export function startPushNavigation(access?: NavigationAccess) {
       const read = await readAccess(lease);
       if (!read) return;
       if (windowTap && Date.now() > windowTapExpires) windowTap = undefined;
-      const explicit = await takeRecordedTap(read, windowTap, !!windowTap);
+      const hinted = windowTap;
+      if (hinted && clearHandledHint(hinted)) return;
+      const native = hinted ? await takeNativeFallback(registration.active, hinted, script, read) : null;
+      if (native) { open(native, read); return; }
+      const explicit = await takeRecordedTap(read, hinted, !!hinted);
       if (explicit) { open(explicit, read); return; }
-      if (windowTap && clearHandledHint(windowTap)) return;
-      if (!windowTap && iosHomeScreen) {
-        const dismissed = await takeDismissedPush(registration, read);
+      if (!hinted && iosHomeScreen) {
+        const infer = resumeEvidenceUntil !== 0 && Date.now() <= resumeEvidenceUntil;
+        resumeEvidenceUntil = 0; // Exactly one inference attempt per genuine foreground return.
+        const dismissed = await takeDismissedPush(registration, read, infer);
         if (dismissed) open(dismissed, read);
       }
     }).finally(() => { pulling = null; });
@@ -350,10 +404,22 @@ export function startPushNavigation(access?: NavigationAccess) {
       refreshedAt = Date.now();
       refreshWorker();
     };
-    document.addEventListener('visibilitychange', foreground);
+    document.addEventListener('visibilitychange', () => {
+      const nowVisible = visible();
+      if (nowVisible !== wasVisible) {
+        if (nowVisible) grantResumeEvidence();
+        else recordBackground();
+        wasVisible = nowVisible;
+      }
+      foreground();
+    });
     if (iosHomeScreen && typeof addEventListener === 'function') {
       addEventListener('focus', foreground);
-      addEventListener('pageshow', foreground);
+      addEventListener('pagehide', recordBackground);
+      addEventListener('pageshow', event => {
+        if (visible() && (event as PageTransitionEvent).persisted) grantResumeEvidence();
+        foreground();
+      });
     }
   }
   access?.subscribe(() => { watch(); void pullTap(); });

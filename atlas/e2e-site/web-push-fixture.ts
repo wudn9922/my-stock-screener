@@ -7,11 +7,12 @@ export const ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWeb
 export const TOKEN = `atlasdev.${'p'.repeat(43)}`;
 export const ENDPOINT = 'https://web.push.apple.com/QAtlasTestDevice';
 
-interface Browser { ua: string; standalone?: boolean; standaloneDisplay?: boolean; push?: boolean; permission?: NotificationPermission; subscribed?: boolean; remembered?: boolean; userId?: string; hangFirstTapOpen?: boolean }
+type NativeTapFixture = { id: string; symbol: string; tf: string; owner?: string };
+interface Browser { ua: string; standalone?: boolean; standaloneDisplay?: boolean; push?: boolean; permission?: NotificationPermission; subscribed?: boolean; remembered?: boolean; userId?: string; hangFirstTapOpen?: boolean; nativeTap?: NativeTapFixture; captureForegroundPoll?: boolean }
 
 /** Simulated browser capabilities: Web Push, the permission state and the push-only worker are stubs. */
 export async function browser(page: Page, options: Browser) {
-  await page.addInitScript(({ ua, standalone, standaloneDisplay, push, permission, subscribed, remembered, endpoint, token, user, hangFirstTapOpen }) => {
+  await page.addInitScript(({ ua, standalone, standaloneDisplay, push, permission, subscribed, remembered, endpoint, token, user, hangFirstTapOpen, nativeTap, captureForegroundPoll }) => {
     Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => ua });
     Object.defineProperty(navigator, 'standalone', { configurable: true, get: () => standalone });
     if (standalone || standaloneDisplay) {
@@ -36,6 +37,13 @@ export async function browser(page: Page, options: Browser) {
         return open(name, version);
       };
     }
+    if (captureForegroundPoll) {
+      const interval = window.setInterval.bind(window);
+      window.setInterval = (handler, delay, ...args) => {
+        if (delay === 30000 && typeof handler === 'function') Object.assign(window, { __pollNativeNotice: handler });
+        return interval(handler, delay, ...args);
+      };
+    }
     if (remembered) localStorage.setItem('atlas-device-session-v1', JSON.stringify({ token, userId: user }));
     const state = window as unknown as { pushLog: string[] };
     state.pushLog = [];
@@ -51,7 +59,20 @@ export async function browser(page: Page, options: Browser) {
       unsubscribe: async () => { state.pushLog.push('unsubscribe'); current = null; return true; },
     };
     if (subscribed) current = subscription;
-    const registration = { scope, active: {}, pushManager: { getSubscription: async () => current, subscribe: async () => (current = subscription) },
+    let taken = false;
+    const active = {
+      scriptURL: new URL('../push-sw.js', scope).href,
+      postMessage: (message: { type: string; tapId: string; recipient: string }, [port]: MessagePort[]) => {
+        if (message.type !== 'atlas-push-take-native') return;
+        document.documentElement.dataset.nativeTapProbed = 'yes';
+        if (!taken && nativeTap && nativeTap.id === message.tapId && nativeTap.scope === message.recipient) {
+          taken = true;
+          const url = new URL(`../?page=chart&symbol=${nativeTap.symbol}&tf=${nativeTap.tf}`, scope).href;
+          port.postMessage({ id: nativeTap.id, url });
+        } else port.postMessage(null);
+      },
+    };
+    const registration = { scope, active, pushManager: { getSubscription: async () => current, subscribe: async () => (current = subscription) },
       getNotifications: async () => [],
       unregister: async () => { state.pushLog.push('unregister'); return true; } };
     Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} });
@@ -65,7 +86,10 @@ export async function browser(page: Page, options: Browser) {
       startMessages: () => {},
     }) });
   }, { ua: options.ua, standalone: options.standalone ?? false, standaloneDisplay: options.standaloneDisplay ?? false, push: options.push ?? true, permission: options.permission ?? 'default',
-    subscribed: options.subscribed ?? false, remembered: options.remembered ?? false, endpoint: ENDPOINT, token: TOKEN, user: options.userId ?? DEVICE_USER_ID, hangFirstTapOpen: options.hangFirstTapOpen });
+    subscribed: options.subscribed ?? false, remembered: options.remembered ?? false, endpoint: ENDPOINT, token: TOKEN, user: options.userId ?? DEVICE_USER_ID, hangFirstTapOpen: options.hangFirstTapOpen,
+    captureForegroundPoll: options.captureForegroundPoll,
+    nativeTap: options.nativeTap ? { ...options.nativeTap,
+      scope: createHash('sha256').update(`atlas-push-route-v1:${options.nativeTap.owner ?? DEVICE_USER_ID}`).digest('base64url') } : undefined });
 }
 
 const devices = (subscribed: boolean) => [
@@ -161,4 +185,29 @@ export async function seedPreviousWorkspace(page: Page) {
       tx.onerror = () => { db.close(); reject(tx.error); };
     };
   }), accountDatabase(DEVICE_USER_ID, 'cloud'));
+}
+
+
+export async function simulatePushForegroundPoll(page: Page) {
+  await page.evaluate(async () => {
+    const poll = (window as typeof window & { __pollNativeNotice?: () => Promise<void> }).__pollNativeNotice;
+    if (!poll) throw new Error('Foreground notification poll is not ready');
+    await poll();
+  });
+}
+
+export async function simulatePushBackground(page: Page) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+}
+
+export async function simulatePushResume(page: Page) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
 }

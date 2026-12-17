@@ -2,7 +2,7 @@ import { expect, test } from '../e2e-support/test';
 import type { Page } from '@playwright/test';
 import { SECOND_USER_ID } from './account-fixture';
 import { buildReport, mockSite } from './mocks';
-import { ANDROID_CHROME, browser, cloudAccount, IPHONE_SAFARI, seedPreviousWorkspace, seedTapInbox, tapNotification } from './web-push-fixture';
+import { ANDROID_CHROME, browser, cloudAccount, IPHONE_SAFARI, seedPreviousWorkspace, seedTapInbox, simulatePushForegroundPoll, simulatePushResume, tapNotification } from './web-push-fixture';
 
 test.beforeEach(async ({ page, browserName }) => {
   if (browserName === 'webkit') await page.setViewportSize({ width: 390, height: 844 });
@@ -78,13 +78,28 @@ test('an opaque fallback navigation to a fragment can reuse the existing app doc
   await expect(page).toHaveURL(url => url.hash === '');
 });
 
-test('iPhone cold starts with the scoped two-minute disappearance even without notificationclick', async ({ page, browserName }) => {
-  // Explicit taps work in both engines; disappearance inference is iOS Home Screen only.
-  await prepare(page, true);
+test('fresh cold launch, focus and foreground polling do not infer a tap from an empty notification tray', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standaloneDisplay: true, subscribed: true, remembered: true, captureForegroundPoll: true });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, true);
   await seedPreviousWorkspace(page);
-  await seedTapInbox(page, { pushes: [{ id: `cold-${browserName}`, symbol: 'NVDA', tf: '1W' }] });
+  await seedTapInbox(page, { pushes: [{ id: 'cold-not-a-click', symbol: 'NVDA', tf: '1W' }] });
   await page.goto('./?page=watchlist');
-  await chart(page, 'NVDA', '1W');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  await page.evaluate(() => {
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }));
+    dispatchEvent(new Event('focus'));
+  });
+  await simulatePushForegroundPoll(page);
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+
+  await seedTapInbox(page, { pushes: [{ id: 'foreground-cleared', symbol: 'MSFT', tf: '1D' }] });
+  await simulatePushForegroundPoll(page);
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  // A different recently witnessed notice disappears while actually resuming.
+  await seedTapInbox(page, { pushes: [{ id: 'resume-click', symbol: 'AAPL', tf: '1D' }] });
+  await simulatePushResume(page);
+  await chart(page, 'AAPL', '1D');
 });
 
 test('restored iPhone pageshow consumes its vanished notification once, but no other account record', async ({ page }) => {
@@ -93,8 +108,16 @@ test('restored iPhone pageshow consumes its vanished notification once, but no o
   await seedTapInbox(page, { pushes: [{ id: 'other-account', symbol: 'MSFT' }] });
   await page.goto('./?page=markets');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true }));
+  });
   await seedTapInbox(page, { pushes: [{ id: 'me', symbol: 'NVDA', tf: '1W' }] }, SECOND_USER_ID);
-  await page.evaluate(() => dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
+    dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+  });
   await chart(page, 'NVDA', '1W');
   await page.goBack();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
@@ -114,4 +137,56 @@ test('one hung tap-store open cannot strand the iPhone-style app on the watchlis
   await chart(page, 'AAPL', '1D');
   await page.goBack();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+});
+
+
+test('cold native fallback opens the verified public chart when its saved tap cannot be read', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, subscribed: true, remembered: true, hangFirstTapOpen: true,
+    nativeTap: { id: 'native', symbol: 'AAPL', tf: '1W' },
+  });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, true);
+  await page.goto('./#atlasPushTap=native');
+  await chart(page, 'AAPL', '1W');
+  await expect(page.locator('html')).toHaveAttribute('data-native-tap-probed', 'yes');
+  await expect(page).toHaveURL(url => url.hash === '');
+});
+
+test('cold native fallback never routes a remembered different account to the notified stock', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, subscribed: true, remembered: true, userId: SECOND_USER_ID,
+    nativeTap: { id: 'private-a', symbol: 'MSFT', tf: '1W' },
+  });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, true, SECOND_USER_ID);
+  await page.goto('./?page=watchlist#atlasPushTap=private-a');
+  await expect(page.locator('html')).toHaveAttribute('data-native-tap-probed', 'yes');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  expect(new URL(page.url()).searchParams.has('symbol')).toBe(false);
+});
+
+
+test('native memory fallback routes a verified existing window without reloading it', async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, standalone: true, subscribed: true, remembered: true,
+    nativeTap: { id: 'same-window', symbol: 'AAPL', tf: '1W' },
+  });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, true);
+  await page.goto('./?page=markets');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
+  const acknowledgement = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.getRegistration(new URL('push/', location.href));
+    if (!registration?.active) throw new Error('Missing offline push worker');
+    document.documentElement.dataset.sameDocument = 'yes';
+    const channel = new MessageChannel();
+    return new Promise(resolve => {
+      const timer = setTimeout(() => { channel.port1.close(); resolve(null); }, 2000);
+      channel.port1.onmessage = event => { clearTimeout(timer); channel.port1.close(); resolve(event.data); };
+      navigator.serviceWorker.dispatchEvent(Object.assign(new Event('message'), {
+        source: registration.active, data: { type: 'atlas-push-open', tapId: 'same-window', fromMemory: true }, ports: [channel.port2],
+      }));
+    });
+  });
+  expect(acknowledgement).toBe('same-window');
+  await chart(page, 'AAPL', '1W');
+  await expect(page.locator('html')).toHaveAttribute('data-same-document', 'yes');
 });
