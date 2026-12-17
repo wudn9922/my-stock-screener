@@ -198,6 +198,13 @@ def report_score(book, report):
     model, effort = report.get("model"), report.get("modelEffort")
     if not isinstance(model, str) or not model:
         return None
+    if aa.deepseek_v41(model):
+        if not aa.proven_1214_report(report):
+            return None
+        exact = [level.score for entry in book.routes.values() for level in entry.levels
+                 if entry.provider == report["provider"] and entry.model == aa.ORCA_1214_ID
+                 and entry.version == "1214" and level.effort == effort and level.score is not None]
+        return max(exact) if exact else None
     if isinstance(effort, str) and effort.strip():
         wanted = effort.strip().lower()
         levels = [level.score for entry in book.routes.values() for level in entry.levels

@@ -1931,6 +1931,58 @@ def select_public(selector, current, *, root=None):
     return selected
 
 
+def retire_legacy_reports(selected, selector, output, current):
+    """Remove only old, obsolete files with explicit local fiscal ineligibility."""
+    candidates = {}
+    for path in sorted(output.glob("*.json")):
+        symbol = path.stem
+        if symbol in selected or normalize(symbol) != symbol or path.is_symlink():
+            continue
+        try:
+            old = json.loads(path.read_text(encoding="utf-8"))
+            end = old["baseline"]["annualEnd"]
+            stamp = dt.datetime.fromisoformat(old["generatedAt"])
+            version = old.get("promptVersion", 1)
+            if (old["symbol"] == symbol and old["version"] == 1 and date(end) and type(version) is int
+                    and 1 <= version < PROMPT_VERSION and stamp.tzinfo
+                    and current - stamp >= dt.timedelta(days=REFRESH_DAYS)):
+                candidates[symbol] = (path, old)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            continue
+    if not candidates:
+        return []
+    try:
+        response = subprocess.run(["node", selector, "--legacy-retirement"], cwd=ROOT,
+                                  input=json.dumps(sorted(candidates)), text=True, check=True,
+                                  capture_output=True, timeout=45)
+        records = json.loads(response.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        print("Legacy report eligibility audit unavailable; all prior files kept", flush=True)
+        return []
+    if not isinstance(records, list) or len(records) > len(candidates):
+        return []
+    confirmed = {}
+    for item in records:
+        if (not isinstance(item, dict) or set(item) != {"symbol", "annualEnd"}
+                or not isinstance(item["symbol"], str) or item["symbol"] not in candidates
+                or item["symbol"] in confirmed or not date(item["annualEnd"])):
+            return []
+        confirmed[item["symbol"]] = item["annualEnd"]
+    retired = []
+    for symbol, end in sorted(confirmed.items()):
+        path, old = candidates[symbol]
+        age = (current.date() - dt.date.fromisoformat(end)).days
+        if not (0 <= age <= 540 and end >= old["baseline"]["annualEnd"]):
+            continue
+        try:
+            if not path.is_symlink() and json.loads(path.read_text(encoding="utf-8")) == old:
+                path.unlink()
+                retired.append(symbol)
+        except (OSError, ValueError):
+            continue
+    return retired
+
+
 def empty_budget(current):
     return dict(day=current.date().isoformat(), used=0, providers={}, windows={}, attempted={})
 
@@ -2507,6 +2559,7 @@ def main():
         with open(output, "a", encoding="utf-8") as stream:
             stream.write("publish_reports=true\n")
     OUTPUT.mkdir(parents=True, exist_ok=True)
+    retired = retire_legacy_reports(selected, args.selector, OUTPUT, current) if not private else []
     # Only missing reports in the owner-confirmed window. Preserve the
     # complete selection for the independent mechanical stress publisher.
     eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
@@ -2536,6 +2589,7 @@ def main():
                f'Deferred before any model request (no verified segment ratio): '
                f'TW {missing_basis.get("TW", 0)}; US {missing_basis.get("US", 0)}; '
                f'recheck {counts.get("missing_segment_evidence", 0)}\n\n'
+               f'Proven ineligible legacy reports retired: {len(retired)} ({", ".join(retired) or "-"})\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
                f'Free route: {pool.status} | project: {"verified" if pool.project else "not admitted"} | upgraded: {counts.get("upgraded", 0)} | '

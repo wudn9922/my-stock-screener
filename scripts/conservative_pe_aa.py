@@ -181,10 +181,36 @@ def provider_scores(ranking, rows):
     return scores
 
 
+ORCA_1214_ID = "deepseek/deepseek-v4.1-flash-1214-free"
+ORCA_1214_ECHO = "deepseek-v4-1-flash-261214"
+DEEPSEEK_41 = re.compile(r"^deepseek[-_.]v4[-_.]1[-_.]flash(?:$|[-_.])")
+EXACT_1214_AA = re.compile(r"^deepseek[-_.]v4[-_.]1[-_.]flash[-_.](?:1214|261214|20261214|2026-12-14)(?:$|[-_.])")
+
+
+def deepseek_v41(model):
+    return isinstance(model, str) and DEEPSEEK_41.match(
+        model.lower().removesuffix(":free").removesuffix("-free").rsplit("/", 1)[-1]
+    ) is not None
+
+
+def proven_1214_report(report):
+    # The upstream echo alone establishes a family for audit, not proof of effort.
+    # Never substitute today's route/model configuration for a prior receipt.
+    return (report.get("provider") == "orcarouter-aa" and report.get("model") in (ORCA_1214_ID, ORCA_1214_ECHO)
+            and report.get("modelRevision") in {"1214", "261214", "20261214", "2026-12-14"}
+            and report.get("modelEffort") in {"low", "medium", "high", "max"})
+
+
 def report_score(ranking, report, rows):
     """Score of the model that wrote an existing report, or None when unknown."""
     if not isinstance(report, dict) or report.get("modelEffort") == UNVERIFIED_EFFORT:
         return None
+    if deepseek_v41(report.get("model")):
+        if not proven_1214_report(report):
+            return None
+        exact = [entry.score for entry in ranking.entries
+                 if entry.effort == report["modelEffort"] and EXACT_1214_AA.match(entry.slug)]
+        return min(exact) if exact else None
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
     effort = report.get("modelEffort") or (provider_effort(row) if row else None)
     for model in (report.get("model"), row["model"] if row else None):
