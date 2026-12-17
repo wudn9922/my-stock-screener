@@ -132,7 +132,9 @@ for (const [name, type, settings] of [
         if (values[0] !== expected(latest.up_vol_up_ratio_60) || values[1] !== expected(latest.down_vol_down_ratio_60) ||
             values[2] !== `${expected(latest.avg60)}／${expected(latest.median756)}`)
           throw new Error("Warning ratios differ from the real generated calculation");
-        if (!(await volume.locator(".mw-score time").innerText()).includes(raw.markets.tw.asOf))
+        const day = volume.locator(".mw-score time");
+        if (await day.getAttribute("datetime") !== raw.markets.tw.asOf ||
+            !(await day.innerText()).includes(raw.markets.tw.asOf.replaceAll("-", "/")))
           throw new Error("Market warning source date was lost");
         indexVolume.push({ symbol: "^TWII", asOf: raw.markets.tw.asOf, ratios: values });
       }
