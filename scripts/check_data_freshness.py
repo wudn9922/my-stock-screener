@@ -241,6 +241,37 @@ def warrant_publication_issue(fetch, now):
     return {}, set()
 
 
+PUBLISHED_ARTIFACTS = {
+    'financials-index': ('財報歷史索引', 'docs/report/financials/index.json', {1}, 'items', timedelta(days=7)),
+    'ma-index': ('建議均線索引', 'docs/report/ma-selector/index.json', {2, 3}, None, timedelta(days=35)),
+    'pe-stress': ('保守本益比壓力測試快照', 'docs/report/conservative-pe-stress.json', {1}, 'rows', timedelta(days=4)),
+}
+
+
+def artifact_age_issues(samples, now):
+    """Only published index age, not proof of complete financial or AI coverage."""
+    issues, checked, partial = {}, set(), {'pe-ai-coverage'}
+    for label, (name, _, versions, required, limit) in PUBLISHED_ARTIFACTS.items():
+        key = f'artifact/{label}'
+        payload = samples.get(label)
+        try:
+            if not isinstance(payload, dict) or payload.get('version') not in versions:
+                raise ValueError('unobserved version')
+            if required and (not isinstance(payload.get(required), (dict, list)) or not payload[required]):
+                raise ValueError('missing inventory')
+            stamp = scheduled_workflow_guard.parse_timestamp(payload['generatedAt'])
+            if stamp > now:
+                raise ValueError('future publication')
+        except (ValueError, TypeError, KeyError):
+            partial.add(label)
+            continue  # Unobserved data cannot recover a previous problem.
+        checked.add(key)
+        if now - stamp > limit:
+            stamp_day = stamp.astimezone(ZoneInfo('Asia/Taipei')).date()
+            issues[key] = f'{name}：公開索引最後更新 {stamp_day}，超過 {limit.days} 天'
+    return issues, checked, partial
+
+
 def research_issues(calendar, world, radar, now):
     """Never infer freshness from the enclosing publication timestamp."""
     issues, checked = {}, set()
@@ -446,6 +477,15 @@ def main(argv=None):
     )
     issues.update(event_issues)
     checked.update(event_checked)
+    source_reports = {}
+    for key, (_, path, _, _, _) in PUBLISHED_ARTIFACTS.items():
+        source_reports[key] = github_json(repo, ref, path, token)
+        if source_reports[key] is None and key == 'financials-index' and ref == 'generated':
+            # The currently published financials index still belongs to main.
+            source_reports[key] = github_json(repo, 'main', path, token)
+    artifact_errors, artifact_checked, artifact_partial = artifact_age_issues(source_reports, now)
+    issues.update(artifact_errors)
+    checked.update(artifact_checked)
     world = github_json(repo, ref, "docs/report/" + research.WORLD_PATH, token)
     radar = github_json(repo, ref, "docs/report/" + research.RADAR_PATH, token)
     research_errors, research_checked = research_issues(calendar, world, radar, now)
@@ -500,6 +540,8 @@ def main(argv=None):
                 delimiter = 'NOTICE_' + os.urandom(12).hex()
                 stream.write(f'{key}<<{delimiter}\n{value}\n{delimiter}\n')
     print(f'Data watchdog: {len(issues)} active problems; {len(events)} new notices; raw sources omitted.')
+    if artifact_partial:
+        print('Published artifact checks partial: ' + ', '.join(sorted(artifact_partial)))
     return 0
 
 

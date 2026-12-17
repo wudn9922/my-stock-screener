@@ -86,6 +86,20 @@ class WarrantProducerHealthTest(unittest.TestCase):
         self.assertEqual(health.warrant_publication_issue(fetch, clock()), ({}, {'producer/warrants'}))
 
 
+class PublishedArtifactHealthTest(unittest.TestCase):
+    def test_partial_coverage_and_stale_published_indices_are_distinct(self):
+        samples = {
+            'financials-index': {'version': 1, 'generatedAt': '2026-11-01T00:00:00Z', 'items': ['fixture']},
+            'ma-index': {'version': 3, 'generatedAt': '2026-10-01T00:00:00Z'},
+            'pe-stress': {'version': 1, 'generatedAt': '2026-11-04T00:00:00Z', 'rows': {}},
+        }
+        errors, checked, partial = health.artifact_age_issues(samples, clock())
+        self.assertEqual(checked, {'artifact/financials-index', 'artifact/ma-index'})
+        self.assertEqual(set(errors), {'artifact/ma-index'})
+        self.assertEqual(partial, {'pe-ai-coverage', 'pe-stress'})
+        self.assertNotIn('fixture', str(errors))
+
+
 class SourceDateTest(unittest.TestCase):
     def test_current_data_and_one_session_lag_are_healthy(self):
         issues, checked = health.evaluate(calendar(), sources(), clock())
@@ -326,6 +340,9 @@ class DedupeRecoveryTest(unittest.TestCase):
         by_path['docs/report/upcoming-events.json'] = {'version': 1, 'events': [], 'generatedAt': '2026-11-05T10:00:00Z'}
         by_path['docs/report/upcoming-events-status.json'] = {'version': 1, 'status': 'updated',
             'checkedAt': '2026-11-05T10:00:00Z', 'artifactGeneratedAt': '2026-11-05T10:00:00Z'}
+        by_path['docs/report/financials/index.json'] = {'version': 1, 'generatedAt': '2026-11-05T10:00:00Z', 'items': ['fixture']}
+        by_path['docs/report/ma-selector/index.json'] = {'version': 3, 'generatedAt': '2026-11-05T10:00:00Z'}
+        by_path['docs/report/conservative-pe-stress.json'] = {'version': 1, 'generatedAt': '2026-11-05T10:00:00Z', 'rows': {'MOCK': {}}}
         current = {"status": "ok", "asOf": "2026-11-05"}
         by_path['docs/report/research/world-assets.json'] = {'series': dict.fromkeys(health.research.ASSET_NAMES, current)}
         by_path['docs/report/research/sec-radar.json'] = current
