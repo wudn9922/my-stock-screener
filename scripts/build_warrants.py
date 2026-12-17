@@ -9,6 +9,7 @@ from datetime import date, datetime
 from decimal import Decimal
 import html
 import json
+import os
 from pathlib import Path
 import re
 import socket
@@ -27,8 +28,10 @@ from lxml import html as lxml_html
 
 if __package__:
     from .output_guard import require, retain_keys, unique_keys
+    from .tpex_retry import tpex_read, transient
 else:
     from output_guard import require, retain_keys, unique_keys
+    from tpex_retry import tpex_read, transient
 
 
 MASTERS = {
@@ -312,7 +315,7 @@ def read_previous(output, as_of):
         receipt = previous.get("asOf") if isinstance(previous, dict) else None
         rows = previous.get("warrants") if isinstance(previous, dict) else None
         if (not isinstance(previous, dict) or previous.get("version") != 1 or previous.get("underlying") != path.stem
-                or not isinstance(receipt, dict) or not all(isinstance(receipt.get(m), str) for m in as_of)
+                or not isinstance(receipt, dict) or not all(iso_day(receipt.get(m)) for m in as_of)
                 or not isinstance(rows, list)
                 or not all(isinstance(r, dict) and all(isinstance(r.get(k), str) for k in ("market", "code", "name"))
                            for r in rows)):
@@ -467,23 +470,49 @@ def publish_documents(output, contents, as_of, through, listed=None):
     return retired
 
 
+def fetch_official_catalogue(through):
+    as_of, warrants = {}, []
+    for market, url in MASTERS.items():
+        as_of[market], rows = parse_master(json.loads(tpex_read(fetch, url, wait=sleep, allow_twse=True)), market, through)
+        if len(rows) < 1000:
+            raise ValueError(f"{market} master shrank to {len(rows)} current warrants")
+        warrants.extend(rows)
+    _, issues = release(json.loads(tpex_read(fetch, ISSUE_URL, wait=sleep)), "Date", "Code", through)
+    return as_of, warrants, issues
+
+
+def load_official_or_retain(output, through):
+    try:
+        return fetch_official_catalogue(through)
+    except OSError as exc:
+        # A verified prior national catalogue remains untouched; cold starts
+        # and bad input/schema/authorization failures must still report failure.
+        if not transient(exc):
+            raise
+        latest = {market: through.isoformat() for market in MASTERS}
+        if set(key[0] for key in read_previous(output, latest)) != set(MASTERS):
+            raise
+        print(f"::warning::Official warrant inputs unavailable ({type(exc).__name__}); existing catalogue retained")
+        return None
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", type=Path, default=OUTPUT)
     args = cli.parse_args()
     through = datetime.now(ZoneInfo("Asia/Taipei")).date()
-    as_of, warrants = {}, []
-    for market, url in MASTERS.items():
-        as_of[market], rows = parse_master(json.loads(fetch(url)), market, through)
-        if len(rows) < 1000:
-            raise ValueError(f"{market} master shrank to {len(rows)} current warrants")
-        warrants.extend(rows)
-    _, issues = release(json.loads(fetch(ISSUE_URL)), "Date", "Code", through)
+    releases = load_official_or_retain(args.output, through)
+    if releases is None:
+        if os.environ.get("GITHUB_OUTPUT"):
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                output.write("retained=true\n")
+        return
+    as_of, warrants, issues = releases
     underlyings = Underlyings(json.loads(DIRECTORY.read_text()))
     wanted = {normalize_name(row.underlying_name) for row in warrants}
     for url, (suffix, code_key, name_key) in DIRECTORIES.items():
         try:
-            underlyings.add_official_directory(json.loads(fetch(url)), suffix, code_key, name_key, wanted)
+            underlyings.add_official_directory(json.loads(tpex_read(fetch, url, wait=sleep)), suffix, code_key, name_key, wanted)
         except (OSError, ValueError) as exc:
             print(f"Official directory {suffix}: {exc}. Using checked-in directory for this source.", file=sys.stderr)
     previous = read_previous(args.output, as_of)

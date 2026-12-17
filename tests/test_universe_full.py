@@ -1291,6 +1291,24 @@ if __name__ == "__main__":
 
 
 class NetworkTransportRetryTest(unittest.TestCase):
+    def test_tp_ex_cash_snapshot_retry_does_not_retry_rate_limit(self):
+        from unittest.mock import Mock
+        import build_universe_full as universe
+        from requests.exceptions import ReadTimeout
+        run = universe.Run.__new__(universe.Run)
+        run.sleep = Mock()
+        run.log = Mock()
+        url = universe.TPEX_DAILY_URL
+        run.net = Mock()
+        run.net.get_json.side_effect = [universe.HttpError(522, url), ReadTimeout(), {"data": "complete"}]
+        self.assertEqual(run.fetch_json(url), ({"data": "complete"}, None))
+        self.assertEqual([c.args[0] for c in run.sleep.call_args_list], [3, 10])
+        run.net.get_json.reset_mock(side_effect=True)
+        run.net.get_json.side_effect = universe.RateLimited(429, url)
+        self.assertEqual(run.fetch_json(url), (None, "RateLimited, status=429"))
+        run.net.get_json.assert_called_once()
+
+
     """A transport error (curl's "HTTP/2 stream reset", seen on TPEx) is retried once over plain HTTP/1.1."""
 
     class Response:

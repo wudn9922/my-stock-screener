@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'scripts/build_warrants.py'
+      - 'scripts/tpex_retry.py'
       - 'tests/test_warrants.py'
       - '.github/workflows/warrant-data.yml'
       - '.github/generated-paths.json'
@@ -50,6 +51,8 @@ jobs:
       - run: deno check --no-lock --config supabase/functions/market-chart/deno.json supabase/functions/market-chart/index.ts
   refresh:
     needs: delivery-slot
+    outputs:
+      retained: ${{ steps.build_warrants.outputs.retained }}
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) && (github.event_name != 'pull_request' && vars.GENERATED_BRANCH_MODE == '1') }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -66,22 +69,25 @@ jobs:
       - name: Restore the previous generated warrant catalogue
         run: python scripts/generated_branch.py restore
       - name: Build the warrant catalogue from official releases
+        id: build_warrants
         run: python -u scripts/build_warrants.py
       - name: Publish the warrant-owned files
         id: publish_warrants
+        if: steps.build_warrants.outputs.retained != 'true'
         run: python scripts/generated_branch.py publish warrants
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.publish_warrants.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "verify", "refresh"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs.refresh.outputs.retained == 'true') }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/notify-failure.yml
     with:
       title: "${{ github.workflow }} · ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && '執行失敗／取消' || '部分失敗' }}"
+      summary: "${{ needs.refresh.outputs.retained == 'true' && '交易所權證主檔暫時無法取得，沿用前次資料；本次不產交付收據。' || '' }}"
       needs-json: ${{ toJSON(needs) }}
     secrets:
       DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}

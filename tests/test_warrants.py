@@ -48,6 +48,38 @@ def tls_alert(reason):
 
 
 class WarrantTests(unittest.TestCase):
+    def test_exchange_retry_525_timeout_then_success_and_no_429_retry(self):
+        for url in (*w.MASTERS.values(), w.ISSUE_URL):
+            with self.subTest(url=url):
+                errors = [HTTPError(url, 525, "unavailable", {}, None), TimeoutError(), "healthy"]
+                fake = Mock(side_effect=errors)
+                pause = Mock()
+                self.assertEqual(w.tpex_read(fake, url, wait=pause, allow_twse=True), "healthy")
+                self.assertEqual([c.args for c in pause.call_args_list], [(2,), (5,)])
+                fake = Mock(side_effect=HTTPError(url, 429, "rate limited", {}, None))
+                with self.assertRaises(HTTPError):
+                    w.tpex_read(fake, url, wait=Mock(), allow_twse=True)
+                fake.assert_called_once()
+
+    def test_retained_catalogue_requires_both_sources_and_remains_byte_identical(self):
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            with patch.object(w, "fetch_official_catalogue", side_effect=TimeoutError):
+                with self.assertRaises(TimeoutError):
+                    w.load_official_or_retain(output, SESSION)
+                path = output / "2454.TW.json"
+                original = {"version": 1, "underlying": path.stem, "asOf": AS_OF,
+                            "warrants": [{"market": market, "name": "name", "code": code}
+                                         for market, code in (("TWSE", "066186"), ("TPEx", "72984U"))]}
+                path.write_text(json.dumps(original))
+                before = path.read_bytes()
+                self.assertIsNone(w.load_official_or_retain(output, SESSION))
+                self.assertEqual(path.read_bytes(), before)
+                original["asOf"] = {"TWSE": "2026-11-25", "TPEx": "2026-02-30"}
+                path.write_text(json.dumps(original))
+                with self.assertRaises(ValueError):
+                    w.load_official_or_retain(output, SESSION)
+
     def test_listed_otc_terms_and_early_expiry(self):
         self.assertEqual(w.parse_master([TWSE], "TWSE", SESSION)[0], "2026-11-25")
         listed = w.parse_master([TWSE], "TWSE", SESSION)[1]
