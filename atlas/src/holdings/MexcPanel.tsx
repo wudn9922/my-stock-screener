@@ -5,6 +5,7 @@ import { parseNumber } from './import';
 import { formatDateTime } from '../ui/format';
 import { mexcKeyAgeNotice } from './mexcStatus';
 import { usePageActive } from '../app/pageActivity';
+import { MEXC_ERRORS } from '../../../supabase/functions/user-settings/mexcContract';
 
 interface Props {
   account: HoldingAccount;
@@ -25,6 +26,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
       accountSkippedAssetNames,
     } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const error = accountErrors[account.id] ?? loadError;
+  const needsReauthorization = accountErrors[account.id] === MEXC_ERRORS.credentials;
   const skippedAssets = accountSkippedAssets[account.id] ?? 0;
   const skippedNames = accountSkippedAssetNames[account.id] ?? [];
   const connection = state.connections.find((entry) => entry.accountId === account.id);
@@ -74,12 +76,13 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
     }
   };
   useEffect(() => {
-    if (!connection || disabled || keyForm || connection.needsReview || !pageActive) return;
+    if (!connection || disabled || keyForm || connection.needsReview || needsReauthorization || !pageActive) return;
     const sync = () => {
       if (
         document.visibilityState !== 'visible' ||
         draftCosts.current ||
         store.getSnapshot().busy ||
+        store.getSnapshot().accountErrors[account.id] === MEXC_ERRORS.credentials ||
         (store.getSnapshot().state.retryAt && Date.parse(store.getSnapshot().state.retryAt!) > Date.now()) ||
         Date.now() - lastAttempt.current < 300000
       )
@@ -102,6 +105,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
   }, [
     connection?.snapshotId,
     connection?.needsReview,
+    needsReauthorization,
     connection?.holdingRevision,
     account.id,
     disabled,
@@ -126,12 +130,12 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
       {connection && (
         <div className="mexc-connected-status">
           <span>
-            已連線 · 末四碼 {connection.keyLast4} · 上次同步 {formatDateTime(connection.syncedAt)}
+            {needsReauthorization ? '須重新授權' : '已連線'} · 末四碼 {connection.keyLast4} · 上次同步成功 {formatDateTime(connection.syncedAt)}
           </span>
           <button
             type="button"
             className="primary-button"
-            disabled={blocked || cooldown > 0 || draftCosts.current}
+            disabled={blocked || needsReauthorization || cooldown > 0 || draftCosts.current}
             onClick={() => {
               lastAttempt.current = Date.now();
               void run(() => store.call('sync', { accountId: account.id }), '已讀取最新 MEXC 餘額。');
@@ -190,11 +194,15 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
         {connection && (
           <>
             <p>
-              已連線 · API Key 末四碼 <strong>{connection.keyLast4}</strong>
+              {needsReauthorization ? '須重新授權' : '已連線'} · API Key 末四碼 <strong>{connection.keyLast4}</strong>
             </p>
             <p className="holdings-muted">
-              上次同步 {formatDateTime(connection.syncedAt)}
-              。停留此頁且可見時，每五分鐘讀取一次現貨餘額與報價。
+              上次同步成功 {formatDateTime(connection.syncedAt)}。
+              {needsReauthorization
+                ? ' 自動同步已暫停。請使用「更換 API 金鑰」填入新的唯讀金鑰；目前的已確認持股會保留。'
+                : connection.needsReview
+                  ? ' 自動同步已暫停，因為上次取得的餘額仍待確認；這不表示 API 金鑰已失效。'
+                  : ' 停留此頁且可見時，每五分鐘讀取一次現貨餘額與報價。'}
             </p>
             {mexcKeyAgeNotice(connection.connectedAt, tick) && (
               <p role="note" data-testid="mexc-key-age-warning" className="holdings-muted">
