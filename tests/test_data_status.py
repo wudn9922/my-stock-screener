@@ -522,22 +522,28 @@ class DataStatusTests(unittest.TestCase):
                 self.assertEqual(update_history(Path(directory) / FILENAME, now(at), history), 0)
             return row
 
-        at = "2026-12-13T00:42:33Z"
-        self.assertEqual(lookup("2026-12-12T08:46:59Z", [])["status"], "not_due")
+        at = "2026-12-19T09:42:33Z"
+        for before in ("2026-12-12T08:47:00Z", "2026-12-13T00:42:33Z", "2026-12-19T08:46:59Z"):
+            self.assertEqual(lookup(before, [])["status"], "not_due")
         self.assertEqual(lookup(at, None)["status"], "unknown")
         late = lookup(at, [])
         self.assertEqual((late["status"], late["cadence"]["status"]), ("late", "late"))
-        self.assertIn("2026-12-12 08:47 UTC", late["reason"])
+        self.assertIn("2026-12-19 08:47 UTC", late["reason"])
         with tempfile.TemporaryDirectory() as directory:
             status = build(directory, now(at), workflows=[late])
             self.assertEqual(status["summary"]["late"], 1)
         preview = {"display_title": "Saturday US preview", "status": "completed", "conclusion": "success",
-                   "created_at": "2026-12-12T09:00:00Z", "updated_at": "2026-12-12T09:30:00Z"}
+                   "created_at": "2026-12-19T09:00:00Z", "updated_at": "2026-12-19T09:30:00Z"}
+        earlier_preview = {**preview, "created_at": "2026-12-13T09:00:00Z", "updated_at": "2026-12-13T09:30:00Z"}
+        waiting = lookup("2026-12-19T08:46:59Z", [earlier_preview])
+        self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
+        self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2026-12-19）")
+        self.assertEqual(lookup(at, [earlier_preview])["status"], "late")
         self.assertEqual(lookup(at, [preview])["status"], "late")
         run = {**preview, "display_title": "Saturday US publication"}
         self.assertEqual(lookup(at, [preview, run])["conclusion"], "success")
         self.assertEqual(lookup(at, [{**run, "conclusion": "failure"}])["conclusion"], "failure")
-        self.assertEqual(lookup("2026-12-19T09:00:00Z", [run])["status"], "late")
+        self.assertEqual(lookup("2026-12-26T09:00:00Z", [run])["status"], "late")
 
     def test_us_warning_waiting_for_archive_then_rebuild(self):
         at = now("2026-12-13T00:42:33Z")

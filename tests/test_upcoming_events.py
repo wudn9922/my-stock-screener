@@ -215,13 +215,23 @@ class UpcomingEventsTests(unittest.TestCase):
             with self.assertRaisesRegex(OutputRejected, "official alert source unavailable"):
                 ue.build(root, archive, checked)
             result = ue.build_for_status(root, archive, checked)
-            self.assertEqual((result["status"], result["reason"]), ("kept", "official-alert"))
-            self.assertEqual(report.read_bytes(), good)
+            self.assertEqual((result["status"], result["reason"]), ("partial", "tpex-notice"))
+            pruned = json.loads(report.read_bytes())
+            self.assertEqual(pruned["generatedAt"], checked.isoformat())
+            self.assertEqual(pruned["alertSourceUpdates"]["TWO:notice"], {"status": "unavailable"})
+            self.assertEqual(pruned["events"], doc["events"])
             snapshot = inventory(root, checked)
             self.assertEqual(snapshot["generatedAt"], checked.isoformat())
             row = next(r for r in snapshot["sources"] if r["id"] == "upcoming-events")
-            self.assertEqual((row["status"], row["generatedAt"]), ("stale", now.isoformat()))
-            self.assertIn("官方注意／處置", row["reason"])
+            self.assertEqual((row["status"], row["generatedAt"]), ("stale", checked.isoformat()))
+            self.assertIn("櫃買注意股來源未核實", row["reason"])
+            self.assertTrue({"name", "market", "dataDate", "expectedDate", "lagTradingDays"} <= row.keys())
+            alerts["sources"]["TWO:notice"]["latestWithRetainedHistory"] = {
+                "through": "2026-11-27", "latestAsOf": "2026-11-27", "checkedOn": "2026-11-28",
+            }
+            put("docs/report/research/alerts.json", alerts)
+            result = ue.build_for_status(root, archive, checked)
+            self.assertEqual(result["sourceUpdate"], {"status": "retained", "through": "2026-11-27"})
             alerts["sources"]["TWO:notice"] = {"status": "ok"}
             put("docs/report/research/alerts.json", alerts)
             self.assertEqual(ue.build_for_status(root, archive, checked)["status"], "updated")

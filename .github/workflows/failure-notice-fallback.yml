@@ -9,6 +9,7 @@ on:
       - "Recalibrate US breadth signals"
       - "Deploy Cloud Run (breakout alert)"
       - "Daily Report Watchdog"
+      - "Workflow startup failure watchdog"
       - "Data status"
       - "Financial Statement History"
       - "Official Fundamentals (TW / US)"

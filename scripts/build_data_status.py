@@ -130,8 +130,8 @@ SOURCES = (
 SATURDAY = "schedule-us-saturday.yml"
 KNOWN_FIRST_SCHEDULE = {
     "breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc),
-    # First intended report slot, even though the workflow landed later that day.
-    SATURDAY: datetime(2026, 12, 12, 8, 47, tzinfo=timezone.utc),
+    # First slot after c03be676 (#741), which added the workflow at 12/12 16:38:17 UTC.
+    SATURDAY: datetime(2026, 12, 19, 8, 47, tzinfo=timezone.utc),
 }
 WORKFLOWS = {
     "schedule.yml": "每日報告", "universe-full.yml": "全市場資料／K 線封存",
@@ -624,8 +624,10 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
             try:
                 row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
                 first = KNOWN_FIRST_SCHEDULE.get(filename)
-                if available and not runs and first and now < first:
-                    row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.astimezone(data_status_history.TAIPEI).date()}）")
+                if available and first and now < first and (filename == SATURDAY or not runs):
+                    if not runs:
+                        first_day = first.astimezone(data_status_history.TAIPEI).date()
+                        row.update(status="not_due", reason=f"尚未到首次排程（下次 {first_day}）")
                     row["cadence"]["status"] = "not_due"
                 elif available and not runs and first and now >= first and filename != SATURDAY:
                     row["reason"] = (f"已到首次排程（{first.astimezone(data_status_history.TAIPEI):%Y-%m-%d %H:%M} 台北），"
@@ -701,13 +703,33 @@ def upcoming_warning(report, now):
     """A failed event refresh is not a new trading day or a fresh event snapshot."""
     try:
         receipt = json.loads((report / "upcoming-events-status.json").read_text())
-        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused"):
+        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused", "partial"):
             return None
         checked = artifact_outcomes.utc_timestamp(receipt["checkedAt"])
         if checked > now:
             return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
+    if receipt["status"] == "partial":
+        try:
+            report_doc = json.loads((report / "upcoming-events.json").read_text())
+            source = receipt["sourceUpdate"]
+            if (receipt["reason"] != "tpex-notice"
+                    or report_doc["generatedAt"] != receipt["artifactGeneratedAt"]
+                    or report_doc["alertSourceUpdates"]["TWO:notice"] != source
+                    or artifact_outcomes.utc_timestamp(report_doc["generatedAt"]) > checked
+                    or source["status"] not in ("retained", "unavailable")):
+                return None
+            retained = source["status"] == "retained"
+            day = date.fromisoformat(source["through"]).isoformat() if retained else None
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        status = "stale"
+        reason = (f"櫃買注意股歷史沿用至 {day}；其他事件已更新。" if retained
+                  else "櫃買注意股來源未核實，本次不列；其他事件已更新。")
+        return dict(id="upcoming-events", name="未來 14 天事件（部分更新）",
+                    market="全球", dataDate=None, generatedAt=report_doc["generatedAt"],
+                    expectedDate=None, lagTradingDays=None, status=status, reason=reason)
     stamp = None
     if receipt["status"] == "kept":
         try:

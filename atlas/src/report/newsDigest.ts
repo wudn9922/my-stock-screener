@@ -34,8 +34,15 @@ export function parseNewsDigest(body: unknown): NewsEntry[] {
 export function newsImageUrl(file: string): string {
   return new URL('../news/' + encodeURIComponent(file), reportUrl()).href;
 }
+export const NEWS_SNAPSHOT_MAX_AGE_MS = 36 * 3600000;
 export function staleSnapshot(image: NewsImage, now = Date.now()): boolean {
-  return image.snapshot !== null && now - Date.parse(image.snapshot) > 36 * 3600000;
+  return image.snapshot !== null && now - Date.parse(image.snapshot) > NEWS_SNAPSHOT_MAX_AGE_MS;
+}
+export function newsSnapshotDisplay(image: NewsImage, now = Date.now(), historical = false) {
+  const age = image.snapshot === null ? NaN : now - Date.parse(image.snapshot);
+  if (historical) return 'image';
+  if (!Number.isFinite(age) || age < -300000) return 'unknown';
+  return age > NEWS_SNAPSHOT_MAX_AGE_MS ? 'expired' : 'image';
 }
 // The screenshot publisher and digest publisher are independent. This fallback reads
 // only previously published images, never LINE text, user settings or arbitrary URLs.
