@@ -193,7 +193,7 @@ def extended_quote(payload, symbol, mode, now):
             return base
         price = float(price_text)
         minute = stamp.hour * 60 + stamp.minute
-        window = (240 <= minute < 570) if mode == 'pre' else (960 <= minute <= 1200)
+        window = (240 <= minute < 570) if mode == 'pre' else (960 <= minute < 1200)
         if not math.isfinite(price) or price <= 0 or not window or stamp.timestamp() > now.timestamp() + 300:
             return base
     except (KeyError, TypeError, ValueError):

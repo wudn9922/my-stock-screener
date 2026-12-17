@@ -63,13 +63,16 @@ const chartSchema = z.object({
     result: z.array(z.object({
       meta: z.object({
         symbol: z.string(),
+        hasPrePostMarketData: z.boolean().optional(),
+        dataGranularity: z.string().optional(),
+        exchangeTimezoneName: z.string().optional(),
         preMarketPrice: z.number().finite().positive().optional().catch(undefined),
         preMarketTime: z.number().int().positive().optional().catch(undefined),
         postMarketPrice: z.number().finite().positive().optional().catch(undefined),
         postMarketTime: z.number().int().positive().optional().catch(undefined),
       }),
       timestamp: z.array(z.number().int().positive()).catch([]),
-      indicators: z.object({ quote: z.array(z.object({ close: series.optional(), volume: series.optional() })).catch([]) }),
+      indicators: z.object({ quote: z.array(z.object({ open: series.optional(), high: series.optional(), low: series.optional(), close: series.optional(), volume: series.optional() })).catch([]) }),
     })).min(1),
   }),
 });
@@ -77,11 +80,9 @@ const chartSchema = z.object({
 const positive = (value: number | null | undefined): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
 /**
- * The latest pre and post trade in a `prepost=1` chart: the last 1-minute bar inside that window with
- * volume > 0 (a zero-volume bar repeats the previous price and is not a trade), timed at the bar, on
- * the response's latest New York date.
- * Yahoo's meta pre/postMarketPrice is used only when no such bar exists and its time lies in the same
- * window type on the response's latest trading date. Returns null when neither yields a price.
+ * Keep the existing volume-qualified trade/meta path. Yahoo can also return an entire extended
+ * session with changing OHLC but volume=0. Only a bounded non-flat 1m bar, explicitly from a US
+ * pre/post feed, may supply a newer *reference*. Never infer trades from a repeated close.
  */
 export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: number, calendar: SessionCalendar = marketCalendar): LiveExtendedQuote | null {
   const parsed = chartSchema.safeParse(raw);
@@ -89,18 +90,30 @@ export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: num
   const result = parsed.data.chart.result[0]!;
   if (result.meta.symbol.trim().toUpperCase() !== symbol) return null;
   const times = result.timestamp;
-  const close = result.indicators.quote[0]?.close ?? [];
-  const volume = result.indicators.quote[0]?.volume ?? [];
+  const bars = result.indicators.quote[0];
+  const references: Partial<Record<ExtendedMode, ExtendedPrice>> = {};
+  const canReference = result.meta.hasPrePostMarketData && result.meta.dataGranularity === '1m'
+    && result.meta.exchangeTimezoneName === US.timezone;
   const latest = retrievedAt + FUTURE_TOLERANCE_SECONDS;
   const value: LiveExtendedQuote = { symbol, retrievedAt };
   const current = times.filter((time) => time <= latest);
   // Only the response's latest New York trading date counts (an older session is the snapshot's job).
   const newestDate = current.length ? sessionDate(Math.max(...current), US) : undefined;
-  for (let i = times.length - 1; i >= 0 && !(value.pre && value.post); i--) {
-    const time = times[i]!, price = close[i], traded = volume[i];
-    if (time > latest || !positive(price) || !positive(traded) || sessionDate(time, US) !== newestDate) continue;
-    const window = extendedWindowAt(time, calendar);
-    if (window && !value[window.mode]) value[window.mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
+  const windows = newestDate ? extendedWindowsFor(newestDate, calendar) : [];
+  for (let i = times.length - 1; i >= 0; i--) {
+    const time = times[i]!, price = bars?.close?.[i], traded = bars?.volume?.[i];
+    if (time > retrievedAt || !positive(price)) continue;
+    const mode = windows.find(w => time >= w.start && time < w.end)?.mode;
+    if (!mode) continue;
+    if (typeof traded === 'number' && Number.isFinite(traded) && traded > 0) {
+      if (time > (value[mode]?.asOf ?? 0)) value[mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
+    } else if (canReference && traded === 0 && time > (references[mode]?.asOf ?? 0)) {
+      const open = bars?.open?.[i], high = bars?.high?.[i], low = bars?.low?.[i];
+      if (positive(open) && positive(low) && positive(high) && high > low
+        && low <= Math.min(open, price) && Math.max(open, price) <= high) {
+        references[mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE, indicative: true };
+      }
+    }
   }
   for (const mode of ['pre', 'post'] as const) {
     if (value[mode]) continue;
@@ -109,6 +122,10 @@ export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: num
     if (!positive(price) || !time || time > latest || extendedWindowAt(time, calendar)?.mode !== mode) continue;
     if (newestDate && sessionDate(time, US) !== newestDate) continue;
     value[mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
+  }
+  for (const mode of ['pre', 'post'] as const) {
+    const ref = references[mode];
+    if (ref && ref.asOf > (value[mode]?.asOf ?? 0)) value[mode] = ref;
   }
   return value.pre || value.post ? value : null;
 }

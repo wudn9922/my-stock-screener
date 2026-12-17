@@ -277,3 +277,40 @@ describe('live price, published snapshot and the stale rule', () => {
     expect(selectExtendedQuote('AAPL', quote, old, now, { live: { symbol: 'AAPL', post: { price: 101, asOf: sec('2026-12-10T21:29:00Z') } } })?.price).toBe(101);
   });
 });
+
+describe('Yahoo extended minute references without a verified trade', () => {
+  const received = sec('2026-12-16T12:35:30Z');
+  const meta = { symbol: 'ANT', dataGranularity: '1m', hasPrePostMarketData: true, exchangeTimezoneName: 'America/New_York' };
+  function sample() {
+    const raw = chart([['2026-12-16T12:35:00Z', 134.74, 0], ['2026-12-16T12:36:00Z', 134.8, 0]], meta);
+    const bars = raw.chart.result[0]!.indicators.quote[0]!;
+    Object.assign(bars, { open: [134.6, 134.74], high: [134.75, 134.8], low: [134.5401, 134.65] });
+    return { raw, bars };
+  }
+  it('shows the changing ANT 07:35 bar without inventing a trade, then picks up the next minute', () => {
+    const { raw } = sample();
+    expect(extendedFromChart(raw, 'ANT', received)?.pre).toMatchObject({ price: 134.74, asOf: received - 30, indicative: true });
+    expect(extendedFromChart(raw, 'ANT', received + 60)?.pre).toMatchObject({ price: 134.8, asOf: received + 30, indicative: true });
+    expect(extendedFromChart(raw, 'NVDA', received)).toBeNull();
+  });
+  it('rejects malformed, flat and wrong-feed bars; a newer verified quote wins', () => {
+    const { raw, bars } = sample();
+    const info = raw.chart.result[0]!.meta;
+    Object.assign(info, { preMarketPrice: 135, preMarketTime: received - 1 });
+    expect(extendedFromChart(raw, 'ANT', received)?.pre).toEqual({ price: 135, asOf: received - 1, source: LIVE_EXTENDED_SOURCE });
+    Object.assign(info, { preMarketPrice: undefined, dataGranularity: '1d' });
+    expect(extendedFromChart(raw, 'ANT', received)).toBeNull();
+    Object.assign(info, { dataGranularity: '1m' });
+    bars.low[0] = 135;
+    expect(extendedFromChart(raw, 'ANT', received)).toBeNull();
+    bars.low[0] = bars.high[0] = bars.open[0] = 134.74;
+    expect(extendedFromChart(raw, 'ANT', received)).toBeNull();
+  });
+  it('does not freeze on a 16:00 auction volume if a later after-hours bar moves', () => {
+    const raw = chart([['2026-12-16T21:00:00Z', 131.3836, 840005], ['2026-12-17T00:30:00Z', 132.7507, 0]], meta);
+    Object.assign(raw.chart.result[0]!.indicators.quote[0]!, { open: [131.49,132.85], high: [131.5,132.9], low: [131.28,132.75] });
+    expect(extendedFromChart(raw, 'ANT', sec('2026-12-17T00:31:00Z'))?.post).toMatchObject({
+      price: 132.7507, asOf: sec('2026-12-17T00:30:00Z'), indicative: true,
+    });
+  });
+});

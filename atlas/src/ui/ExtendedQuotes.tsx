@@ -6,11 +6,13 @@ import {
   selectExtendedQuote,
   type SelectedExtendedPrice,
   type ExtendedSnapshot,
+  type ExtendedPrice,
   type LiveExtendedPrices,
 } from "../market-data/extendedQuotes";
 import type { Quote } from "../market-data/MarketDataProvider";
-import { extendedHeadlineUntil } from '../market-data/extendedHeadline';
 import { postAxisUntil } from '../chart/PostMarketAxis';
+import { visibleExtendedUntil } from '../market-data/extendedHeadline';
+import { extendedWindowAt } from '../market-data/liveExtendedQuotes';
 import { formatDateTime, formatPercent, formatPrice } from "./format";
 function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   const [state, setState] = useState<{ symbol: string; data?: ExtendedSnapshot; error?: string }>();
@@ -51,7 +53,7 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
   const date = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' });
   const historical = date.format(value.asOf * 1000) !== date.format(now);
   const time = new Intl.DateTimeFormat('zh-TW', { timeZone: 'America/New_York', ...(historical ? { month: '2-digit', day: '2-digit' } as const : {}), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(value.asOf * 1000).replace(/[,\s]+/g, ' ');
-  return `${value.mode === 'pre' ? '盤前' : '盤後'} ${formatPrice(value.price)}${value.changePercent === undefined ? '' : ` ${formatPercent(value.changePercent)}`}${compact ? ` · ${time}紐約` : `（${time} 紐約）`}`;
+  return `${value.mode === 'pre' ? '盤前' : '盤後'}${value.indicative ? '參考' : ''} ${formatPrice(value.price)}${value.changePercent === undefined ? '' : ` ${formatPercent(value.changePercent)}`}${compact ? ` · ${time}紐約` : `（${time} 紐約）`}`;
 }
 
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
@@ -64,7 +66,8 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
   const value = selectExtendedQuote(symbol, quote, state?.data, undefined, { live, closeQuotes, dailyDate, notBefore });
   const [, tick] = useState(0);
   const now = Date.now() / 1000;
-  const headlineUntil = compact ? null : extendedHeadlineUntil(value, now);
+  const headlineUntil = compact ? null : visibleExtendedUntil(value, now);
+  const current = extendedWindowAt(now);
   // A retained chart or an empty live feed may not issue another quote at the exchange open.
   // Expire the label on time without polling the network or adding per-watchlist-row timers.
   useEffect(() => {
@@ -73,7 +76,7 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
     return () => window.clearTimeout(id);
   }, [headlineUntil]);
   // Share the selected header observation; the axis must not initiate a second request.
-  const until = onPostPrice ? postAxisUntil(value, Date.now() / 1000) : null;
+  const until = onPostPrice && value && !value.indicative && postAxisUntil(value, now) !== null ? headlineUntil : null;
   const postPrice = until !== null && value ? value.price : null;
   useEffect(() => {
     if (!onPostPrice) return;
@@ -82,14 +85,15 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
     return () => { clearTimeout(expiry); onPostPrice(null); };
   }, [onPostPrice, postPrice, until]);
   if (!value) return null;
+  if (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now)) return null;
   if (!compact && headlineUntil === null) return <button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
-    aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>查看歷史延長時段報價</button>;
+    aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{current ? `${current.mode === 'pre' ? '盤前' : '盤後'}待更新 · 查看歷史` : '查看歷史延長時段報價'}</button>;
   const text = extendedLineText(value, compact);
   if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={text + " · " + value.source}>
-    <span className="wb-extended-value">{value.mode === 'pre' ? '盤前' : '盤後'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>
+    <span className="wb-extended-value">{value.mode === 'pre' ? '盤前' : '盤後'}{value.indicative && '參考'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>
     <time className="wb-extended-time" dateTime={new Date(value.asOf * 1000).toISOString()}>{formatDateTime(value.asOf).slice(5)} 台北</time>
   </span>;
-  return <button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
+  return <button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" title={value.indicative ? 'Yahoo 延遲分 K 參考價，非確認成交' : value.source} aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
 }
 export function ExtendedQuotes({
   symbol,
@@ -118,15 +122,16 @@ export function ExtendedQuotes({
       {(["pre", "post"] as const).map((mode) => {
         const inline = inlineExtended(symbol, mode, quote, live);
         const snapshot = current?.data?.[mode];
-        const recorded =
-          snapshot?.price && snapshot.asOf
+        const recorded: ExtendedPrice | undefined =
+          snapshot?.status !== 'unavailable' && snapshot?.price && snapshot.asOf
             ? { price: snapshot.price, asOf: Date.parse(snapshot.asOf) / 1000 }
             : undefined;
         const value =
-          inline && (!recorded || inline.asOf >= recorded.asOf)
+          inline && (!recorded || inline.asOf > recorded.asOf || (inline.asOf === recorded.asOf && !inline.indicative))
             ? inline
             : recorded;
-        const valid = value && value.asOf <= Date.now() / 1000 + 300;
+        const now = Date.now() / 1000;
+        const valid = value && value.asOf <= now && extendedWindowAt(value.asOf)?.mode === mode;
         const page = mode === "pre" ? "pre-market" : "after-hours";
         return (
           <section key={mode}>
@@ -134,12 +139,13 @@ export function ExtendedQuotes({
             {valid ? (
               <>
                 <b>{formatPrice(value.price)} USD</b>
-                <p>成交時間 {time(value.asOf)}（紐約）</p>
+                <p>{value.indicative ? '分 K 參考時間' : '成交時間'} {time(value.asOf)}（紐約）</p>
+                {value.indicative && <p>Yahoo 延遲分 K 參考價，成交量未確認，非確認成交。</p>}
                 <small>
                   {inline === value ? "Yahoo 延遲行情" : current?.data?.source}
                 </small>
-                {Date.now() / 1000 - value.asOf > 86400 && (
-                  <p>歷史最近可用報價，非今日報價</p>
+                {extendedWindowAt(now)?.start !== extendedWindowAt(value.asOf)?.start && (
+                  <p>歷史最近可用報價，非目前時段</p>
                 )}
               </>
             ) : (
@@ -151,7 +157,7 @@ export function ExtendedQuotes({
                     "來源未提供此時段成交報價")}
               </p>
             )}
-            {snapshot?.status === "stale" && (
+            {snapshot?.status === "stale" && inline !== value && (
               <p role="status">{snapshot.reason}</p>
             )}
             <a

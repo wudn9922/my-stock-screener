@@ -357,6 +357,14 @@ class MarketExtrasTests(unittest.TestCase):
         self.assertEqual(value['price'], 123.45)
         self.assertEqual(value['asOf'], '2026-11-04T00:59:53+00:00')
         self.assertEqual(extended_quote(payload('pre'), 'AAPL', 'post', NOW)['status'], 'unavailable')
+    def test_ipo_extended_windows_exclude_regular_open_and_after_hours_end(self):
+        for mode, time, expected in [('pre', '04:00:00', 'ok'), ('pre', '09:30:00', 'unavailable'),
+                                     ('post', '16:00:00', 'ok'), ('post', '20:00:00', 'unavailable')]:
+            with self.subTest(mode=mode, time=time):
+                raw = payload(mode)
+                raw['data']['tradeDetailTable']['rows'][0]['time'] = time
+                self.assertEqual(extended_quote(raw, 'ANT', mode, NOW)['status'], expected)
+
     def test_empty_invalid_and_future_quotes_never_fabricate(self):
         for raw in [{'data': None}, {'data': {}}, {'data': {'previousInfo': 'Market Close: $100'}}]:
             self.assertIsNone(extended_quote(raw, 'AAPL', 'pre', NOW)['price'])
