@@ -1,4 +1,5 @@
 import logging
+import os
 import re
 import time
 from datetime import datetime, timezone
@@ -184,6 +185,18 @@ def health():
     ), 200
 
 
+def authorized_volume_query(interaction, environ=None):
+    """A signed interaction alone does not authorize reading the owner's cache."""
+    env = os.environ if environ is None else environ
+    user_id = env.get("DISCORD_VOLUME_USER_ID", "").strip()
+    guild_id = env.get("DISCORD_VOLUME_GUILD_ID", "").strip()
+    if not all(re.fullmatch(r"[0-9]{17,20}", value) for value in (user_id, guild_id)):
+        return False
+    member = interaction.get("member")
+    user = member.get("user") if isinstance(member, dict) else None
+    return isinstance(user, dict) and user.get("id") == user_id and interaction.get("guild_id") == guild_id
+
+
 @app.post("/discord/interactions")
 def discord_interactions():
     raw_body = request.get_data(
@@ -253,6 +266,9 @@ def discord_interactions():
         {}
     )
 
+    if not isinstance(interaction_data, dict):
+        return build_ephemeral_response("指令格式不正確。"), 200
+
     command_name = str(
         interaction_data.get("name")
         or ""
@@ -262,6 +278,9 @@ def discord_interactions():
         return build_ephemeral_response(
             "不支援此指令。"
         ), 200
+
+    if not authorized_volume_query(interaction):
+        return build_ephemeral_response("此帳號或伺服器未開放量比查詢。"), 200
 
     raw_ticker = get_command_option(
         interaction_data,
