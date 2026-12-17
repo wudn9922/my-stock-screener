@@ -67,7 +67,7 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
     }
 
 
-def drawing_message(*, ticker, symbol, display_name, label, level, price, direction, timeframe):
+def drawing_message(*, ticker, symbol, display_name, label, level, price, direction, timeframe, event_id=None):
     up = direction == "breakout_up"
     price = _number(price)
     level = _number(level)
@@ -82,7 +82,7 @@ def drawing_message(*, ticker, symbol, display_name, label, level, price, direct
         body.append(text)
     body.append(f"週期 {timeframe}")
     return {
-        "eventId": str(uuid.uuid4()),
+        "eventId": event_id or str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, action),
         "body": "｜".join(body),
         "url": push_chart_url(symbol or ticker, timeframe),
@@ -145,6 +145,10 @@ class WebPushClient:
             if type(sent) is not int or type(devices) is not int or not 0 <= sent <= devices:
                 print("⚠️ 手機通知失敗：通知服務回覆格式不正確")
                 return False
+            line_accepted = data.get("lineAccepted") is True
+            if envelope.get("ok") is True and line_accepted and not sent:
+                print("📱 LINE 突破通知已獲接受")
+                return True
             if not envelope.get("ok") or not sent:
                 print(f"⚠️ 手機通知失敗：{sent}/{devices} 台裝置的推播服務接受")
                 return False
@@ -190,6 +194,12 @@ class PushingNotifier:
 
     def push_drawing_alert(self, **kwargs):
         """Each drawing attempts its authorized mobile channel independently."""
+        line_key = kwargs.pop("line_key", None)
+        session_date = kwargs.pop("session_date", None)
+        if line_key and session_date:
+            key = ":".join(str(part) for part in ("atlas-drawing-v1", self._line_user_id, kwargs.get("ticker"),
+                                                line_key, session_date, kwargs.get("direction")))
+            kwargs["event_id"] = str(uuid.uuid5(uuid.NAMESPACE_URL, key))
         return self._attempt_push(drawing_message, kwargs)
 
     def close(self):

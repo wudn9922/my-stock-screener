@@ -170,6 +170,15 @@ class WebPushTests(unittest.TestCase):
         self.assertEqual(line["url"], "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=4H&symbol=NVDA")
         self.assertEqual(line["tag"], "NVDA:line")
 
+    def test_line_acceptance_is_independent_of_web_push(self):
+        for accepted in (True, False):
+            session = FakeSession(response=FakeResponse(
+                200, {"ok": True, "data": {"devices": 0, "sent": 0, "lineAccepted": accepted}},
+            ))
+            client = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
+            sent, _ = self.quiet(client.notify, USER, breakout_message(**BREAKOUT))
+            self.assertIs(sent, accepted)
+
     def test_no_device_delivery_is_a_failure_even_with_http_200(self):
         for devices in (0, 1):
             session = FakeSession(response=FakeResponse(200, {"ok": True, "data": {"devices": devices, "sent": 0}}))
@@ -182,14 +191,19 @@ class WebPushTests(unittest.TestCase):
         session = FakeSession()
         notifier = PushingNotifier(FakeDiscord(), WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER)
         alert = SimpleNamespace(
-            plan=SimpleNamespace(entry=SimpleNamespace(ticker="2330.TW", symbol="2330.TW"), quote=SimpleNamespace(display_name="台積電"), price=1050),
-            line=SimpleNamespace(label="趨勢線", level=1000, timeframe="1W"),
+            plan=SimpleNamespace(entry=SimpleNamespace(ticker="2330.TW", symbol="2330.TW"), quote=SimpleNamespace(display_name="台積電"), price=1050, decision=SimpleNamespace(session_date="2026-12-17")),
+            line=SimpleNamespace(label="趨勢線", key="mock-line-id", level=1000, timeframe="1W"),
             direction="breakout_down",
         )
         self.quiet(drawing_alerts.push_alert, notifier, alert)
         payload = session.calls[0][1]["json"]
         self.assertEqual(payload["title"], "⚠️ 2330.TW 台積電 向下跌破 趨勢線 1,000.00")
         self.assertIn("tf=1W", payload["url"])
+        self.quiet(drawing_alerts.push_alert, notifier, alert)
+        self.assertEqual(session.calls[1][1]["json"]["eventId"], payload["eventId"])
+        alert.plan.decision.session_date = "2026-12-18"
+        self.quiet(drawing_alerts.push_alert, notifier, alert)
+        self.assertNotEqual(session.calls[2][1]["json"]["eventId"], payload["eventId"])
         # A plain Discord notifier has no push hook: nothing happens.
         drawing_alerts.push_alert(FakeDiscord(), alert)
 

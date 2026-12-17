@@ -89,6 +89,40 @@ function EventDigestToggle({ noDelivery, deviceSetupId }: { noDelivery: boolean;
   </>;
 }
 
+type BreakoutLinePreference = { available: boolean; enabled: boolean; suspended: boolean };
+
+function BreakoutLineToggle() {
+  const [preference, setPreference] = useState<BreakoutLinePreference | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    const controller = new AbortController();
+    void settingsApi<BreakoutLinePreference>('push.breakoutLine.status', {}, controller.signal).then(
+      value => { if (!controller.signal.aborted) setPreference(value); },
+      failure => { if (!controller.signal.aborted) setError(message(failure)); },
+    );
+    return () => controller.abort();
+  }, []);
+  const save = async (enabled: boolean) => {
+    setBusy(true); setError('');
+    try { setPreference(await settingsApi<BreakoutLinePreference>('push.breakoutLine.save', { enabled })); }
+    catch (failure) { setError(message(failure)); }
+    finally { setBusy(false); }
+  };
+  return <>
+    <label className="push-toggle">
+      <span><b>LINE 突破提醒</b><small>{preference?.suspended
+        ? 'LINE 拒絕傳送，已暫停此帳號。確認已加入官方帳號後可重新開啟。'
+        : preference?.available === false ? '目前未連結 LINE，或 LINE 通道尚未可用。'
+          : '另用 LINE 接收均線與畫線提醒。只送到此帳號綁定的本人 LINE，不影響其他通知。'}</small></span>
+      <input type="checkbox" role="switch" aria-label="LINE 突破提醒" checked={preference?.enabled === true}
+        disabled={busy || !preference || (!preference.available && !preference.enabled)}
+        onChange={event => { void save(event.target.checked); }} />
+    </label>
+    {error && <p role="alert" className="push-error">{error}</p>}
+  </>;
+}
+
 /** 手機通知: one toggle for this device, a test button and this account's device list. */
 export function PushPanel() {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
@@ -187,6 +221,7 @@ export function PushPanel() {
     {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
     {webEnabled && <div id={deviceSetupId}>{body}</div>}
     {cloudReady && <InboxSettings key={access.epoch} />}
+    {cloudReady && <BreakoutLineToggle key={access.epoch} />}
     {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`}
       noDelivery={digestHasNoDelivery(access, status)} deviceSetupId={webEnabled ? deviceSetupId : undefined} />}
     <p role="status" aria-live="polite" className="pwa-install-status">{notice}</p>

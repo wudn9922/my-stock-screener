@@ -874,7 +874,9 @@ def push_alert(notifier, alert):
             level=alert.line.level,
             price=alert.plan.price,
             direction=alert.direction,
-            timeframe=alert.line.timeframe
+            timeframe=alert.line.timeframe,
+            line_key=alert.line.key,
+            session_date=alert.plan.decision.session_date,
         ))
     except Exception as exc:
         print(f"⚠️ 畫線手機通知失敗：{type(exc).__name__}")

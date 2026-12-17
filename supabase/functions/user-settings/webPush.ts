@@ -424,7 +424,7 @@ export async function requirePushServerKey(request: Request, deps: PushDeps) {
 export async function handlePushNotify(
   request: Request, body: Record<string, unknown>, deps: PushDeps,
   requireCloud: (accountKey: string) => Promise<unknown>,
-  sendLine?: (accountKey: string, message: PushMessage) => Promise<void>,
+  sendLine?: (accountKey: string, message: PushMessage) => Promise<string>,
 ) {
   await requirePushServerKey(request, deps);
   const lineUserId = String(body.line_user_id ?? '');
@@ -435,7 +435,11 @@ export async function handlePushNotify(
   const message = { ...(typeof body.eventId === 'string' && UUID.test(body.eventId) ? { eventId: body.eventId } : {}), title: clip(body.title, 100), body: clip(body.body, 400), url: validateAtlasUrl(body.url), tag: String(body.tag ?? '') };
   if (!sendLine) return sendToUser(deps, lineUserId, message);
   buildPayload(message, deps.now?.() ?? Date.now());
-  const [web] = await Promise.allSettled([sendToUser(deps, lineUserId, message), sendLine(lineUserId, message)]);
-  if (web.status === 'rejected') throw web.reason;
-  return web.value;
+  const [web, line] = await Promise.allSettled([sendToUser(deps, lineUserId, message), sendLine(lineUserId, message)]);
+  const lineAccepted = line.status === 'fulfilled' && line.value === 'accepted';
+  if (web.status === 'rejected') {
+    if (!lineAccepted) throw web.reason;
+    return { devices: 0, sent: 0, removed: 0, failed: 0, lineAccepted };
+  }
+  return { ...web.value, lineAccepted };
 }
