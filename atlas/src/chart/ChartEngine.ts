@@ -26,7 +26,7 @@ import {
   type MouseEventParams,
 } from 'lightweight-charts';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
-import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, restoreViewRange, type ViewRange } from './ChartPreferences';
+import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, listedTailRange, restoreViewRange, type ViewRange } from './ChartPreferences';
 import { applyChartDateRange, resolveChartDate, type DateJumpResult } from './ChartDateJump';
 import { TimeMapper, type SessionCalendar } from './TimeMapper';
 import { ChartTransform } from './ChartTransform';
@@ -108,7 +108,8 @@ export class ChartEngine {
   private legacyVolumeValues = new Map<number, number>();
   private legacyVolumeAverageValues = new Map<number, number>();
   private legacyVolumeVisible = false;
-  private dailyOtcVolumePane: IPaneApi<Time> | null = null;
+  private savedListedView?: ViewRange;
+  private dailyVolumePane: IPaneApi<Time> | null = null;
   private readonly shortPhone = typeof window.matchMedia === 'function'
     ? window.matchMedia('(max-width: 600px) and (max-height: 730px)')
     : undefined;
@@ -209,7 +210,7 @@ export class ChartEngine {
     window.addEventListener('pointerup', this.pointerEnd, { passive: true });
     window.addEventListener('pointercancel', this.pointerEnd, { passive: true });
     window.addEventListener('blur', this.clearActivePointers);
-    this.shortPhone?.addEventListener?.('change', this.fitDailyOtcVolume);
+    this.shortPhone?.addEventListener?.('change', this.fitDailyVolume);
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().subscribeSizeChange(this.scaleSizeChanged);
   }
@@ -284,7 +285,8 @@ export class ChartEngine {
     this.legacyVolumeVisible = false;
     this.detachController();
     this.indicators.clear();
-    this.placeDailyOtcVolume(false);
+    this.setListedFlowLayout(false);
+    this.placeDailyVolume(false);
     this.suppressCrosshairReadout = true;
     this.chart.clearCrosshairPosition();
     this.suppressCrosshairReadout = false;
@@ -316,7 +318,10 @@ export class ChartEngine {
     drawingPriceFormatter?: (price: number) => string,
   ) {
     const contextChanged = this.symbol !== symbol || this.timeframe !== timeframe;
-    if (contextChanged) this.setPostPrice(this.symbol, null);
+    if (contextChanged) {
+      this.setListedFlowLayout(false);
+      this.setPostPrice(this.symbol, null);
+    }
     this.cancelOhlcFrame();
     this.activePointers.clear();
     this.ohlcBar = null;
@@ -390,6 +395,9 @@ export class ChartEngine {
     this.refreshMaReturns();
     this.syncLegacyVolumeVisibility(indicators, legacyVolume);
     const viewport = restoreViewRange(range, result.bars.length, result.bars);
+    // Only repair a persisted viewport on initial load, not a later live reload.
+    this.savedListedView = contextChanged && range && !range.anchor && !drawings.length
+      && timeframe === '1D' && symbol.endsWith('.TW') ? viewport : undefined;
     this.chart.timeScale().setVisibleLogicalRange(viewport);
     // A new dataset can change which candle is latest without changing the numeric viewport.
     this.updateLatestVisibility(viewport);
@@ -557,19 +565,38 @@ export class ChartEngine {
     this.legacyVolumeVisible = enabled && !hasExplicitVolume && !hasUnverifiedChartVolume(this.symbol);
     this.volume.applyOptions({ visible: this.legacyVolumeVisible });
     this.volumeAverage.applyOptions({ visible: this.legacyVolumeVisible });
+    this.syncVolumePane(instances);
+  }
+  /** Only a mounted, populated TWSE pane opts in. A quote grant is not data. */
+  setListedFlowLayout(active: boolean) {
+    const enabled = active && this.symbol.endsWith('.TW') && this.timeframe === '1D';
+    if (this.indicators.candlesOnlyScale === enabled) return;
+    this.indicators.candlesOnlyScale = enabled;
+    if (enabled) {
+      const scale = this.chart.timeScale();
+      const range = listedTailRange(this.savedListedView, scale.getVisibleLogicalRange(), this.bars.length);
+      this.savedListedView = undefined;
+      if (range && !this.interacting && !this.allDrawings.length) scale.setVisibleLogicalRange(range);
+    }
+    // The volume band now has its own pane; return its reserved space to price.
+    this.candles.priceScale().applyOptions({ scaleMargins: { top: 0.05, bottom: enabled ? 0.05 : 0.22 } });
+    this.syncVolumePane(this.indicatorInstances);
+  }
+  private syncVolumePane(instances: readonly IndicatorInstance[]) {
     const visibleVolume = this.legacyVolumeVisible || instances.some(i => i.type === 'Volume' && i.visible
       && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
-    this.placeDailyOtcVolume(visibleVolume && this.timeframe === '1D' && this.symbol.endsWith('.TWO'));
+    this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
+      && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale));
   }
-  private placeDailyOtcVolume(separate: boolean) {
+  private placeDailyVolume(separate: boolean) {
     // A single native pane keeps price ticks out of the volume area. Use the
     // official series move API so view history, markers and crosshair stay shared.
-    if (!separate && !this.dailyOtcVolumePane) return;
-    if (separate && !this.dailyOtcVolumePane) {
-      this.dailyOtcVolumePane = this.chart.addPane(true);
-      this.fitDailyOtcVolume();
+    if (!separate && !this.dailyVolumePane) return;
+    if (separate && !this.dailyVolumePane) {
+      this.dailyVolumePane = this.chart.addPane(true);
+      this.fitDailyVolume();
     }
-    const pane = this.dailyOtcVolumePane!;
+    const pane = this.dailyVolumePane!;
     const next = separate ? pane.paneIndex() : 0;
     const legacyPane = this.legacyVolumeVisible ? next : 0;
     if (this.volume.getPane().paneIndex() !== legacyPane) {
@@ -585,13 +612,14 @@ export class ChartEngine {
     this.indicators.placeVolumeInPane(next);
     if (!separate) {
       this.chart.removePane(pane.paneIndex());
-      this.dailyOtcVolumePane = null;
+      this.dailyVolumePane = null;
     }
   }
-  private fitDailyOtcVolume = () => {
+  private fitDailyVolume = () => {
     // Preserve the price pane’s majority even with P/E and foreign flow. Only
     // a breakpoint change (not normal resize) resets the volume pane size.
-    this.dailyOtcVolumePane?.setStretchFactor(this.chart.panes()[0]!.getStretchFactor() * (this.shortPhone?.matches ? 0.085 : 0.14));
+    const fraction = this.indicators.candlesOnlyScale ? 0.18 : this.shortPhone?.matches ? 0.085 : 0.14;
+    this.dailyVolumePane?.setStretchFactor(this.chart.panes()[0]!.getStretchFactor() * fraction);
   };
   setStrategy(result: StrategyResult | null) {
     this.researchMarkers =
@@ -1059,7 +1087,7 @@ export class ChartEngine {
     window.removeEventListener('pointerup', this.pointerEnd);
     window.removeEventListener('pointercancel', this.pointerEnd);
     window.removeEventListener('blur', this.clearActivePointers);
-    this.shortPhone?.removeEventListener?.('change', this.fitDailyOtcVolume);
+    this.shortPhone?.removeEventListener?.('change', this.fitDailyVolume);
     this.activePointers.clear();
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);

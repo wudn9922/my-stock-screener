@@ -1176,16 +1176,20 @@ export function App({
   const narrowFlow = useNarrowForeignFlow();
   // The native axes align across all panes. Use stable plot columns on
   // narrow OTC charts so showing or hiding foreign flow does not zoom candles.
+  const [listedPane, setListedPane] = useState<string>();
+  const listedLayout = listedPane === symbol && tf === '1D' && foreignFlowEnabled && stockView === 'chart';
   const reserveOtcFlowAxes = narrowFlow && symbol.endsWith('.TWO');
   const flowAxes = tf === '1D' && foreignFlowSupported && (reserveOtcFlowAxes
-    || stockView === 'chart' && foreignFlowEnabled && (symbol.endsWith('.TWO') || entryQuote?.listedFlow === true));
-  useEffect(() => {
+    || (stockView === 'chart' && foreignFlowEnabled && symbol.endsWith('.TWO'))
+    || (listedLayout && !narrowFlow));
+  useLayoutEffect(() => {
     if (!state.ready) return;
+    engine.current?.setListedFlowLayout(listedLayout);
     engine.current?.chart.applyOptions({
       leftPriceScale: { visible: flowAxes, minimumWidth: flowAxes && reserveOtcFlowAxes ? 68 : 0, borderVisible: false },
       rightPriceScale: { minimumWidth: flowAxes ? 82 : 0 },
     });
-  }, [state.ready, sourceLabel, flowAxes, reserveOtcFlowAxes]);
+  }, [state.ready, sourceLabel, flowAxes, reserveOtcFlowAxes, listedLayout]);
 
   const indicatorPanel = (
     <IndicatorPanel
@@ -1968,7 +1972,7 @@ export function App({
                         {currentSeries && engine.current &&
                           catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
                           ? <Suspense fallback={<ListedFlowLoading />}>
-                              <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars}
+                              <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars} onListedPane={setListedPane}
                                 chart={engine.current.chart} colors={colorConvention} />
                             </Suspense>
                           : <ListedFlowLoading />}

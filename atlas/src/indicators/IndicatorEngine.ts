@@ -1,6 +1,7 @@
 import {
   HistogramSeries,
   LineSeries,
+  type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
@@ -40,6 +41,9 @@ type HistogramEntry = {
 type SeriesEntry = LineEntry | HistogramEntry;
 
 export class IndicatorEngine {
+  // Keep plotting the actual MA on the candle scale, without letting a remote
+  // line dictate the candle range when several licensed panes share the screen.
+  candlesOnlyScale = false;
   private series = new Map<string, SeriesEntry>();
   readonly registry = new IndicatorRegistry();
 
@@ -84,6 +88,7 @@ export class IndicatorEngine {
           kind: 'Line',
           type: instance.type,
           api: this.chart.addSeries(LineSeries, {
+            autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => this.candlesOnlyScale ? null : original(),
             lineWidth: instance.lineWidth,
             priceLineVisible: false,
             lastValueVisible: false,
