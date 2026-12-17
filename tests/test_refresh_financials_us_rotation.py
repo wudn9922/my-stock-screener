@@ -1,6 +1,6 @@
 """Test the resumable full-market 10-Q rotation without provider calls."""
 from copy import deepcopy
-from datetime import date
+from datetime import date, timedelta
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -11,6 +11,7 @@ import _test_paths  # noqa: F401
 import build_growth
 import refresh_financials_us_rotation as rotation
 from sec_client import SecForbidden
+from sec_merge import update_index
 from test_refresh_sec_eps_gaps import CIK, END, NOW, company, history
 from us_history_freshness import domestic_quarter_stale
 
@@ -62,6 +63,108 @@ class MarketRotationTests(unittest.TestCase):
             self.assertEqual(index["items"]["DELL"]["checkedAt"], "2026-10-15")
             self.assertEqual(index["items"]["FOREIGN"][rotation.STATUS], "independent-basis")
             self.assertFalse((out / "NOFILE.json").exists())
+
+    def test_two_real_index_rebuilds_leave_next_rotation_on_the_next_batch(self):
+        fin = rotation.fin
+        names = ["BRK-B", *(f"CASE{i:02d}" for i in range(69))]
+        ciks = {name: f"{i:010d}" for i, name in enumerate(names, 1)}
+        sec = Mock()
+        sec.ticker_map.return_value = ciks
+        sec.company_facts.return_value = None
+        old_checks = {"secCheckedAt": "2026-03-20", "secGapCheckedAt": "2026-09-13",
+                      "secFillCheckedAt": "2026-11-03"}
+        with TemporaryDirectory() as root:
+            report = Path(root)
+            out = report / "financials"
+            out.mkdir()
+            for key in [*names, "BRK.B"]:
+                (out / f"{key}.json").write_text(json.dumps(history(key)))
+            index_path = out / "index.json"
+            index_path.write_text(json.dumps({"version": 1, "items": {
+                "BRK-B": old_checks,
+                "BRK.B": {rotation.ATTEMPT: NOW.date().isoformat(),
+                          rotation.OUTCOME: "advanced", rotation.STATUS: "unavailable"},
+            }}))
+            # Both class spellings are in this real roster; only the canonical
+            # BRK-B row can carry the checkpoint and consume a CompanyFacts slot.
+            universe_rows = [["BRK.B"], ["BRK-B"], *[[key] for key in names[1:]]]
+            (report / "universe.json").write_text(json.dumps({
+                "fields": ["symbol"], "markets": {"US": {
+                    "scope": "full", "asOf": "2026-12-11", "rows": universe_rows}},
+            }))
+
+            first = rotation.run(report, out, NOW, sec)
+            self.assertEqual(first["listed"], 70)
+            self.assertEqual(first["requested"], 32)
+            first_calls = [entry.args[0] for entry in sec.company_facts.call_args_list]
+            self.assertEqual(first_calls, [ciks[key] for key in names[:32]])
+            saved = json.loads(index_path.read_text())
+
+            def unexpected(*_):
+                self.fail("Missing/dormant Yahoo core must not contact a provider in this replay")
+
+            def rebuild(stamp):
+                # The same writer used by Financial Statement History. It
+                # rebuilds full-market index entries even when no core is due.
+                fin.run_refresh([], str(out), unexpected, stamp, budget_seconds=120,
+                                universe=names, sleep=lambda _: None)
+                return json.loads(index_path.read_text())
+
+            rebuilt = rebuild(NOW + timedelta(hours=2))
+            self.assertEqual(rebuilt[fin.SEC_MARKET_ROTATION_KEY], saved[fin.SEC_MARKET_ROTATION_KEY])
+            for key in names[:32]:
+                for field in (rotation.ATTEMPT, rotation.OUTCOME, rotation.STATUS):
+                    self.assertEqual(rebuilt["items"][key][field], saved["items"][key][field], (key, field))
+            self.assertTrue(all(rebuilt["items"]["BRK-B"][key] == value for key, value in old_checks.items()))
+            self.assertTrue(all(field not in rebuilt["items"]["BRK.B"] for field in (
+                rotation.ATTEMPT, rotation.OUTCOME, rotation.STATUS)))
+
+            # The separate SEC seeder also replaces its touched index item:
+            # it may not erase a valid in-progress full-market cursor.
+            state, _, _ = update_index(out, {"BRK-B": history("BRK-B")}, NOW.date().isoformat())
+            self.assertEqual(state, "updated")
+            post_seed = json.loads(index_path.read_text())["items"]["BRK-B"]
+            for field in (*old_checks, rotation.ATTEMPT, rotation.OUTCOME, rotation.STATUS):
+                self.assertEqual(post_seed[field], rebuilt["items"]["BRK-B"][field])
+
+            sec.company_facts.reset_mock()
+            second = rotation.run(report, out, NOW + timedelta(hours=3), sec)
+            self.assertEqual(second["requested"], 32)
+            second_calls = [entry.args[0] for entry in sec.company_facts.call_args_list]
+            self.assertEqual(second_calls, [ciks[key] for key in names[32:64]])
+            self.assertTrue(set(first_calls).isdisjoint(second_calls))
+
+            rebuild(NOW + timedelta(days=1))
+            sec.company_facts.reset_mock()
+            third = rotation.run(report, out, NOW + timedelta(days=1, hours=1), sec)
+            self.assertEqual(third["requested"], 6)
+            self.assertEqual([entry.args[0] for entry in sec.company_facts.call_args_list],
+                             [ciks[key] for key in names[64:]])
+            completed = json.loads(index_path.read_text())["items"]["BRK-B"]
+            self.assertEqual(completed[rotation.ATTEMPT], NOW.date().isoformat())
+            self.assertTrue(all(completed[key] == value for key, value in old_checks.items()))
+            # At days 6/7 supply a fresh universe again: the roster gate
+            # must not mask the precise per-issuer cooldown boundary.
+            universe = report / "universe.json"
+            universe.write_text(universe.read_text().replace("2026-12-11", "2026-12-18"))
+            sec.company_facts.reset_mock()
+            sixth = rotation.run(report, out, NOW + timedelta(days=6), sec)
+            self.assertEqual(sixth["requested"], 0)
+            sec.company_facts.assert_not_called()
+            seventh = rotation.run(report, out, NOW + timedelta(days=7), sec)
+            self.assertEqual(seventh["requested"], 32)
+            self.assertEqual([entry.args[0] for entry in sec.company_facts.call_args_list], first_calls)
+
+    def test_bad_checkpoint_cannot_suppress_a_due_canonical_us_issuer(self):
+        fin = rotation.fin
+        bogus = {rotation.ATTEMPT: "2099-01-01", rotation.OUTCOME: "advanced",
+                 rotation.STATUS: "unknown"}
+        for key, doc in (("MISSING", history("OTHER")), ("BRK.B", history("BRK.B")),
+                         ("2330.TW", history("2330.TW")), ("BRK-B", history("BRK-B"))):
+            with self.subTest(key=key):
+                row = {}
+                fin.carry_sec_market_checkpoint(row, bogus, key, doc, NOW.date())
+                self.assertEqual(row, {})
 
     def test_held_index_and_stale_inventory_do_not_fetch_or_rewrite_prior_facts(self):
         sec = Mock()

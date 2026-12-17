@@ -20,9 +20,9 @@ MAX_FACTS = 32
 BUDGET_SECONDS = 150
 RECHECK_DAYS = 7
 FRESH_INVENTORY_DAYS = 7
-ATTEMPT = "secMarketAttemptedAt"
-OUTCOME = "secMarketOutcome"
-STATUS = "secMarketQuarterStatus"
+ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
+OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
+STATUS = fin.SEC_MARKET_STATUS_KEY
 
 
 def cohort(report, today):
@@ -111,7 +111,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
     stats["held"] += summary["stale"] + summary["unavailable"]
     if stats["status"] != "source-hold":
         stats["status"] = ("checked" if stats["requested"] else "no-request" if client else "no-contact")
-    index["usSecMarketRotation"] = {"checkedOn": today.isoformat(), **stats}
+    index[fin.SEC_MARKET_ROTATION_KEY] = {"checkedOn": today.isoformat(), **stats}
     write_atomic(str(out / "index.json"), index)
     return stats
 

@@ -268,6 +268,24 @@ def tw_signal_price_warning(document):
     return "、".join(affected)
 
 
+def sec_rotation_receipt(document):
+    """A recent index date alone cannot prove that the rotation could run."""
+    receipt = document.get("usSecMarketRotation")
+    if document.get("version") != 1 or not isinstance(receipt, dict):
+        raise ValueError("尚無可驗證的 SEC 財報輪替紀錄")
+    state = receipt.get("status")
+    listed, requested, updated, held = (receipt.get(key) for key in ("listed", "requested", "updated", "held"))
+    day = receipt.get("checkedOn")
+    if (not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)
+            or state not in ("checked", "no-request", "source-hold", "no-contact")
+            or not all(type(n) is int and n >= 0 for n in (listed, requested, updated, held))
+            or listed == 0 or updated > listed or held > listed
+            or (state == "checked" and requested == 0)
+            or (state in ("no-request", "no-contact") and (requested or updated))):
+        raise ValueError("SEC 財報輪替紀錄缺少可驗證的執行狀態或覆蓋資訊")
+    return state, requested, updated, held
+
+
 def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
     result = {"id": source.id, "name": source.name, "market": source.market,
               "path": source.path, "dateField": source.date_field, "type": source.kind,
@@ -297,6 +315,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         reason_code = "invalid-input"
         if not isinstance(document, dict):
             raise ValueError("資料不是 JSON 物件")
+        rotation = sec_rotation_receipt(document) if source.id == "us-sec-market-rotation" else None
         # Date-only fields are source session labels. Timestamp-only sources use
         # their exchange timezone; a fresh collection is not a new fiscal period.
         if source.source_status_field.startswith("sources.") and "sources" not in document:
@@ -315,7 +334,9 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     and "T" in document["generatedAt"]):
                 day = produced.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
         result["dataDate"] = day
-        if day > today:
+        # The rotation records its UTC check date, not an NYSE trading session.
+        observed_today = now.astimezone(timezone.utc).date().isoformat() if rotation is not None else today
+        if day > observed_today:
             reason_code = "future-data"
             if source.source_status_field:
                 result["dataDate"] = None
@@ -344,6 +365,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                                 if result["status"] == "ok" else f"最後有效資料日 {day}，{lag_reason}")
         history_reason = {"ok": "within-window", "late": "late-source",
                           "stale": "stale-source"}[result["status"]]
+        if rotation is not None:
+            state, requested, updated, held = rotation
+            result["reason"] += (f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，"
+                                 f"{held:,} 檔過期或未取得；輪替日期不代表全市場財報已齊。")
+            if state in ("source-hold", "no-contact"):
+                result["reason"] += (" SEC 來源中斷，本輪保留既有資料。" if state == "source-hold"
+                                     else " 本輪未能連線 SEC，沒有新的 SEC 查詢。")
+                if result["status"] == "ok":
+                    result["status"] = "late"
+                history_reason = "upstream-unavailable"
         if source.source_status_field:
             # The producer may have retained old data after this source failed,
             # even if a different source advanced the enclosing file timestamp.
@@ -750,15 +781,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         if workflow and workflow.get("conclusion") in ("failure", "timed_out"):
             insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"
                                   "請查看下方工作流程的失敗步驟；失敗不代表本期沒有申報。")
-    rotation = by_id.get("us-sec-market-rotation")
     report_index, _ = loaded.get("financials/index.json", (None, None))
-    market_refresh = report_index.get("usSecMarketRotation") if isinstance(report_index, dict) else None
-    if rotation and isinstance(market_refresh, dict):
-        requested, updated, held = (market_refresh.get(key) for key in ("requested", "updated", "held"))
-        if all(type(n) is int and n >= 0 for n in (requested, updated, held)):
-            rotation["reason"] += f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，{held:,} 檔過期或未取得。"
-        if (held or market_refresh.get("status") in {"source-hold", "no-contact"}) and rotation["status"] == "ok":
-            rotation["status"] = "late"
     basis_row = by_id.get("financial-basis-review")
     basis = report_index.get("financialBasisDiagnostics") if isinstance(report_index, dict) else None
     if basis_row and isinstance(basis, dict):
