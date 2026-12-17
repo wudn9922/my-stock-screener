@@ -133,6 +133,42 @@ class GeneratedStorageTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.publish("status", exclude_paths=["docs/report/latest.json"])
 
+    def test_market_extras_partial_plans_only_verified_quote_and_coverage_blobs(self):
+        import requests
+        from build_market_extras import PARTIAL, collect
+        from test_market_extras import NOW, payload
+
+        report = "docs/report/"
+        ipo = report + "ipo-watch.json"
+        quote = report + "extended-quotes/AAPL.json"
+        status = report + "extended-quotes-status.json"
+        unrelated = report + "extended-quotes/MSFT.json"
+        self.write(ipo, b'{"version":1,"companies":[],"generatedAt":"previous"}\n')
+        self.write(unrelated, b'{"version":1,"symbol":"MSFT","checkedAt":"previous"}\n')
+        self.store.publish("marketExtras")  # Only the fixture's local bare origin.
+        self.store.restore()
+        before = self.remote("generated")
+
+        def fetch(url):
+            if "/ipo/" in url:
+                raise requests.ReadTimeout()
+            return payload()
+
+        self.assertEqual(collect(self.work, fetch, NOW, limit=1, modes=('post',)), PARTIAL)
+        self.assertEqual(Path(ipo).read_bytes(), self.body(before, ipo))
+        self.assertEqual(Path(unrelated).read_bytes(), self.body(before, unrelated))
+        self.write(ipo, b"failed rollback would still be excluded by the publisher")
+        with patch.object(self.store, "publish_one") as publish:
+            self.store.publish("marketExtras", exclude_paths=[ipo])
+            publish.assert_called_once()
+            branch, base, patterns, _ = publish.call_args.args
+            self.assertEqual((branch, base), ("generated", before))
+            self.assertNotIn(ipo, patterns)
+            delta, _ = self.store.changed(before, patterns)
+            self.assertEqual(set(delta), {quote, status})
+            self.assertTrue(all(delta.values()))
+        self.assertEqual(self.remote("generated"), before)  # The partial publication was only planned.
+
     def test_seed_orphan_all_outputs_no_records_and_byte_identical_pages(self):
         self.assertEqual(self.git("rev-list", "--count", self.seed), "1")
         seed_paths = self.store.entries(self.seed)

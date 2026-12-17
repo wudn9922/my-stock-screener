@@ -242,6 +242,7 @@ RETAINED_CHECK_MAX_AGE = timedelta(days=7)
 INDEX_ROSTER_MAX_AGE = timedelta(days=7)
 ROSTER_MAX_AGE = timedelta(days=7)
 QUOTE_SOURCE = 'Nasdaq 公開延長時段成交快照（非即時）'
+COMPLETE, FAILED, PARTIAL = 0, 1, 2
 
 
 def instant(value, now):
@@ -465,11 +466,15 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
     dest = root / 'docs/report'
-    ipo_failed = False
+    ipo_error_type = None
+    ipo_status = {'state': 'not-requested'}
     if cohort == 'active':
         # Curated verified records are a floor, never stamped fresh just because a run happened.
         seeds = read(root / 'config/ipo-watch.json', [])
-        previous = read(dest / 'ipo-watch.json', {})
+        ipo_path = dest / 'ipo-watch.json'
+        previous = read(ipo_path, {})
+        if not isinstance(previous, dict):
+            previous = {}
         try:
             fresh = ipo_window(getter, now, checked)
             companies = merge_ipos(previous.get('companies', []), seeds, fresh, now)
@@ -478,12 +483,14 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             # Failure reason goes to the job log; the previous file (including reason/generatedAt) stays byte-for-byte.
             reason = str(exc) if isinstance(exc, OutputRejected) else type(exc).__name__
             print(f"US Nasdaq IPO {now:%Y-%m}: {reason}; 保留前版 {len(previous.get('companies', []))} 筆", flush=True)
-            ipo_failed = True
+            ipo_error_type = type(exc).__name__
+            ipo_status = {'state': 'retained' if ipo_path.is_file() else 'missing',
+                          'checkedAt': checked, 'failureType': ipo_error_type}
         else:
-            ipo_failed = False
             listed = listed_us_symbols(read(dest / 'universe.json', {}))
             pending = list(ipo_watch_rows(companies.values(), listed, now))
-            write(dest / 'ipo-watch.json', {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
+            write(ipo_path, {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
+            ipo_status = {'state': 'updated', 'checkedAt': checked}
     trending = read(dest / 'trending-stocks.json')
     report = read(dest / 'latest.json')
     validated = roster(trending, report)
@@ -495,6 +502,8 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     prior_status = read(dest / 'extended-quotes-status.json', {})
     if not isinstance(prior_status, dict):
         prior_status = {}
+    if cohort == 'retained' and isinstance(prior_status.get('ipo'), dict):
+        ipo_status = prior_status['ipo']  # This lane did not recheck or repair the IPO feed.
     sp500, sp500_checked = active_index_roster(prior_status, now, sp500_loader if cohort == 'active' else None)
     symbols.extend(sp500)
     hot = readable_symbols(trending, None)
@@ -557,9 +566,23 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         for session in sessions:
             session.close()
     counts = [0, 0, 0]
-    for symbol, old, anchor in queue:
-        fresh = attempts[symbol]
+    for fresh in attempts.values():
         counts[len(fresh)] += 1
+    # A stale/invalid response or a deadline skip cannot attest to independent
+    # quote delivery. Compare the source trade's exchange date, not the UTC day.
+    qualified = {symbol: {mode: row for mode, row in fresh.items()
+                          if row.get('status') == 'ok'
+                          and datetime.fromisoformat(row['asOf']).astimezone(NEW_YORK).date()
+                          == datetime.fromisoformat(row['attemptedAt']).astimezone(NEW_YORK).date()}
+                 for symbol, fresh in attempts.items()}
+    current_trade_slots = sum(map(len, qualified.values()))
+    if ipo_error_type and not current_trade_slots:
+        print(f'Market extras failed: IPO {ipo_error_type}; no verified current-session quotes; '
+              f'{counts[0]} symbols skipped by deadline; previous snapshots retained', flush=True)
+        return FAILED
+
+    for symbol, old, anchor in queue:
+        fresh = qualified[symbol] if ipo_error_type else attempts[symbol]
         if not fresh:
             continue
         last = max(row['attemptedAt'] for row in fresh.values())
@@ -579,13 +602,13 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             prior = old.get(mode) if isinstance(old.get(mode), dict) else {}
             if mode in fresh:
                 output[mode] = fresh[mode]
-            elif mode not in modes:
+            elif ipo_error_type or mode not in modes:
                 output[mode] = prior if prior.get('status') in {'ok', 'stale', 'unavailable'} else {'status': 'unavailable'}
             else:
                 output[mode] = {**prior, 'status': 'stale', 'reason': '本次收集已達時間上限，保留上次報價時間'}
         write(dest / 'extended-quotes' / f'{symbol}.json', output)
 
-    deleted = remove_expired_quotes(dest, current, now) if roster_fresh and cohort == 'active' else 0
+    deleted = remove_expired_quotes(dest, current, now) if roster_fresh and cohort == 'active' and not ipo_error_type else 0
     finished = datetime.now(timezone.utc) if live_clock else now
     counts_by_age = quote_coverage(dest, current, finished)
     retained = {p.stem for p in (dest / 'extended-quotes').glob('*.json')
@@ -598,22 +621,40 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 'cohort': cohort, 'sp500Roster': sp500, 'sp500CheckedAt': sp500_checked,
                 'slotsAttempted': 2 * counts[2] + counts[1], 'symbolsSkipped': counts[0], 'attemptModes': list(modes),
                 'maxUnattemptedHours': SERIES_CHECK_MAX_AGE.total_seconds() / 3600,
-                'rosterValidated': roster_fresh, 'expiredRemoved': deleted}
+                'rosterValidated': roster_fresh, 'expiredRemoved': deleted,
+                'delivery': 'partial' if ipo_error_type else 'complete', 'ipo': ipo_status,
+                'quotes': {'state': 'verified' if current_trade_slots else 'no-verified-current-trade',
+                           'verifiedSlots': current_trade_slots}}
     write(dest / 'extended-quotes-status.json', coverage)
     completed = counts[len(modes)]
     print(f'Market extras ({cohort}, {"/".join(modes)}): {completed} planned slots complete, {sum(counts[1:len(modes)])} partial, '
           f'{counts[0]} skipped by deadline; {len(queue)} symbols, {time.monotonic()-started:.1f}s; '
           f'coverage stale={counts_by_age["stale"]}, missing={counts_by_age["missing"]}, expired removed={deleted}', flush=True)
 
-    return 1 if ipo_failed else 0
+    if ipo_error_type:
+        print(f'::warning::Market extras partial: IPO {ipo_error_type} ({ipo_status["state"]}); '
+              f'{current_trade_slots} verified current-session quote slots', flush=True)
+        return PARTIAL
+    return COMPLETE
 
-if __name__ == '__main__':
+
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--limit', type=int, default=240)
     parser.add_argument('--cohort', choices=('active', 'retained'), default='active')
     parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--github-output', type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     from ticker_lists import get_us_tickers
-    raise SystemExit(collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
-                             modes=(args.mode,) if args.mode else MODES))
+    outcome = collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
+                      modes=(args.mode,) if args.mode else MODES)
+    if args.github_output and outcome in (COMPLETE, PARTIAL):
+        with args.github_output.open('a', encoding='utf-8') as output:
+            output.write(f'delivery={"partial" if outcome == PARTIAL else "complete"}\n')
+        return COMPLETE  # Partial can publish only the explicitly allowed subset in Actions.
+    return outcome
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

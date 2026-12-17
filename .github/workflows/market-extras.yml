@@ -54,26 +54,34 @@ jobs:
         if: steps.session.outputs.is_session == 'true'
         run: python scripts/generated_branch.py restore
       - name: Refresh public IPO and extended quote snapshots
+        id: collect_quotes
         if: steps.session.outputs.is_session == 'true'
         env:
           SLOT_CRON: ${{ needs.delivery-slot.outputs.cron }}
         run: |
           case "$SLOT_CRON" in
             '17 3 * * 2-6')
-              python scripts/build_market_extras.py --cohort retained --limit 120 ;;
+              python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" --cohort retained --limit 120 ;;
             '41 12 * * 1-5'|'41 13 * * 1-5')
-              python scripts/build_market_extras.py --mode pre ;;
+              python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" --mode pre ;;
             '41 21 * * 1-5'|'41 22 * * 1-5'|'41 1 * * 2-6')
-              python scripts/build_market_extras.py --mode post ;;
+              python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" --mode post ;;
             *)
-              python scripts/build_market_extras.py ;;
+              python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" ;;
           esac
       - name: Publish only new display snapshots
         id: publish_quotes
-        if: steps.session.outputs.is_session == 'true'
-        run: python scripts/generated_branch.py publish marketExtras
+        if: steps.collect_quotes.outputs.delivery == 'complete' || steps.collect_quotes.outputs.delivery == 'partial'
+        env:
+          DELIVERY: ${{ steps.collect_quotes.outputs.delivery }}
+        run: |
+          if [ "$DELIVERY" = partial ]; then
+            python scripts/generated_branch.py publish marketExtras --exclude-path docs/report/ipo-watch.json
+          else
+            python scripts/generated_branch.py publish marketExtras
+          fi
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && steps.publish_quotes.outcome == 'success'
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish_quotes.outcome == 'success' && steps.collect_quotes.outputs.delivery == 'complete'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "refresh"]
