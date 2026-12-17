@@ -8,6 +8,7 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+from breakout_alert.market_clock import TW_CALENDAR_NAME, get_exchange_session_times
 from breakout_alert.tw_names import fill_missing_names
 
 
@@ -43,6 +44,11 @@ HTTP_HEADERS = {
 
 YAHOO_CHUNK_SIZE = 20
 TWSE_CHUNK_SIZE = 40
+MONITOR_MAX_AGE_SECONDS = 20 * 60
+# Yahoo documents 20 minutes for both .TW and .TWO. A Yahoo one-minute bar
+# is labelled by bucket start, so allow only one additional completed bucket.
+TW_YAHOO_DELAY_MINUTES = 20
+TW_YAHOO_MAX_AGE_SECONDS = (TW_YAHOO_DELAY_MINUTES + 1) * 60
 
 
 @dataclass(frozen=True)
@@ -105,11 +111,12 @@ def normalize_ticker(ticker, market):
     return ticker
 
 
+def utc_now():
+    return datetime.now(timezone.utc)
+
+
 def utc_now_string():
-    return (
-        datetime.now(timezone.utc)
-        .isoformat()
-    )
+    return utc_now().isoformat()
 
 
 def normalize_timestamp(index_value):
@@ -118,22 +125,12 @@ def normalize_timestamp(index_value):
             index_value
         )
 
-        if pd.isna(timestamp):
-            return utc_now_string()
+        if pd.isna(timestamp) or timestamp.tzinfo is None:
+            return None
+        return timestamp.tz_convert("UTC").isoformat()
 
-        if timestamp.tzinfo is None:
-            timestamp = timestamp.tz_localize(
-                "UTC"
-            )
-        else:
-            timestamp = timestamp.tz_convert(
-                "UTC"
-            )
-
-        return timestamp.isoformat()
-
-    except Exception:
-        return utc_now_string()
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def parse_twse_timestamp(item):
@@ -167,7 +164,7 @@ def official_taiwan_day(value):
         return None
 
 
-def valid_monitor_trade(quote, checked_at, session_date):
+def valid_monitor_trade(quote, checked_at, session_date, *, regular_window=None):
     if quote.source == "yahoo_fast_info" or not checked_at.tzinfo:
         return False
     try:
@@ -176,9 +173,12 @@ def valid_monitor_trade(quote, checked_at, session_date):
         return False
     if not stamp.tzinfo or stamp.astimezone(checked_at.tzinfo).date().isoformat() != session_date:
         return False
-    # Keep legitimate delayed bars available, but stop previous/untimed or
-    # unexpectedly delayed blocks from revising an active breakout baseline.
-    return 0 <= (checked_at - stamp).total_seconds() <= 20 * 60
+    if regular_window is not None and not regular_window[0] <= stamp < regular_window[1]:
+        return False
+    if checked_at.date().isoformat() != session_date:
+        return False
+    max_age = TW_YAHOO_MAX_AGE_SECONDS if quote.market == "TW" and quote.source == "yahoo_1m" else MONITOR_MAX_AGE_SECONDS
+    return 0 <= (checked_at - stamp).total_seconds() <= max_age
 
 
 def get_twse_channel(ticker):
@@ -276,7 +276,8 @@ def extract_yfinance_ticker(
 
 
 class PriceProvider:
-    def __init__(self):
+    def __init__(self, *, clock=utc_now):
+        self._clock = clock
         self.http = requests.Session()
 
         self.http.headers.update(
@@ -309,7 +310,6 @@ class PriceProvider:
         max_age=300,
     ):
         quotes = {}
-        now = now or datetime.now(timezone.utc)
 
         ticker_to_channel = {}
 
@@ -368,6 +368,9 @@ class PriceProvider:
                 response.raise_for_status()
 
                 payload = response.json()
+                received_at = now if now is not None else self._clock()
+                if not received_at.tzinfo:
+                    continue
 
                 msg_array = payload.get(
                     "msgArray",
@@ -400,10 +403,10 @@ class PriceProvider:
                     if not parsed_time or ticker not in {candidate for candidate, _ in chunk}:
                         continue
                     stamp = datetime.fromisoformat(parsed_time)
-                    if stamp > now or stamp.astimezone(TAIPEI).date() != now.astimezone(TAIPEI).date():
+                    if stamp > received_at or stamp.astimezone(TAIPEI).date() != received_at.astimezone(TAIPEI).date():
                         continue
-                    # Don't let a stale MIS row suppress the existing delayed backup.
-                    if (now - stamp).total_seconds() > max_age:
+                    # Don't let an old MIS row suppress the existing delayed backup.
+                    if (received_at - stamp).total_seconds() > max_age:
                         continue
 
                     price = safe_float(
@@ -553,6 +556,9 @@ class PriceProvider:
                     latest_index = (
                         valid_close.index[-1]
                     )
+                    quoted_at = normalize_timestamp(latest_index)
+                    if quoted_at is None:
+                        continue
 
                     latest_price = safe_float(
                         valid_close.iloc[-1]
@@ -584,11 +590,7 @@ class PriceProvider:
                         market=market,
                         price=latest_price,
                         source="yahoo_1m",
-                        quoted_at=(
-                            normalize_timestamp(
-                                latest_index
-                            )
-                        ),
+                        quoted_at=quoted_at,
                         session_type=session_type,
                         metadata={
                             "prepost": (
@@ -596,7 +598,8 @@ class PriceProvider:
                             ),
                             "minute_volume": (
                                 latest_volume
-                            )
+                            ),
+                            **({"provider_delay_minutes": TW_YAHOO_DELAY_MINUTES} if market == "TW" else {}),
                         }
                     )
 
@@ -804,9 +807,8 @@ class PriceProvider:
                                                 {"completed_close": True})
             # MIS can prove the auction before the two exchanges publish daily files.
             # Never use a pre-auction print or odd-lot/after-hours endpoint here.
-            now = datetime.fromisoformat(decision.local_time)
             remaining = [ticker for ticker in tickers if ticker not in quotes]
-            for ticker, q in self.get_twse_mis_quotes(remaining, now=now, max_age=960).items():
+            for ticker, q in self.get_twse_mis_quotes(remaining, max_age=960).items():
                 if datetime.fromisoformat(q.quoted_at) == close_at:
                     quotes[ticker] = PriceQuote(ticker, market, q.price, "twse_mis_closing_print",
                                                 q.quoted_at, q.display_name, "regular", {"completed_close": True})
@@ -867,20 +869,28 @@ class PriceProvider:
                         ticker
                     )
 
-            if not market_tickers:
+            if not market_tickers or not decision.should_run:
                 continue
 
             if getattr(decision, "regular_close_at", None):
                 market_quotes = self.get_completed_close_quotes(market_tickers, market, decision)
             else:
+                decision_at = datetime.fromisoformat(decision.local_time)
+                if not decision_at.tzinfo:
+                    continue
+                regular_window = None
+                if market == "TW":
+                    regular_window = get_exchange_session_times(TW_CALENDAR_NAME, decision_at.date(), TAIPEI)
                 market_quotes = self.get_market_quotes(market_tickers, market, decision.session_type)
-                now = datetime.fromisoformat(decision.local_time)
-                # fast_info returns a price without a trade timestamp, while the
-                # source gap can leave Yahoo's minute response on an older day.
-                # Neither an HTTP fetch time nor stale tape may drive alerts.
+                received_at = self._clock()
+                if not received_at.tzinfo or received_at < decision_at:
+                    continue
+                received_at = received_at.astimezone(decision_at.tzinfo)
+                # Keep the exchange-stamped trade, not our fetch time. A price can
+                # trade after scheduling but never after we receive the answer.
                 market_quotes = {
                     ticker: quote for ticker, quote in market_quotes.items()
-                    if valid_monitor_trade(quote, now, decision.session_date)
+                    if valid_monitor_trade(quote, received_at, decision.session_date, regular_window=regular_window)
                 }
 
             all_quotes.update(
