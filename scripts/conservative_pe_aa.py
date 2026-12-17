@@ -210,7 +210,8 @@ def report_score(ranking, report, rows):
             return None
         exact = [entry.score for entry in ranking.entries
                  if entry.effort == report["modelEffort"] and EXACT_1214_AA.match(entry.slug)]
-        return min(exact) if exact else None
+        # Match the replacement planner: conflicting exact ratings cannot overstate the upgrade gap.
+        return max(exact, default=None)
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
     effort = report.get("modelEffort") or (provider_effort(row) if row else None)
     for model in (report.get("model"), row["model"] if row else None):
