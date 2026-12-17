@@ -43,11 +43,11 @@ from report_json import build_report_payload, write_report_json
 from report_universe import build_report_universe, write_report_universe, write_tpex_otc_series
 from custom_groups import process_group_for_data_dict
 from scripts.report_run_status import reset_status, record_failure
-from scripts.report_line_delivery import stage_daily
+from scripts.report_line_delivery import intended_day, stage_daily
 
 
 def report_day():
-    return datetime.now(ZoneInfo("Asia/Taipei")).date()
+    return intended_day(now=datetime.now(ZoneInfo("Asia/Taipei")))
 
 
 def main():

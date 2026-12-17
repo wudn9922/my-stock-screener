@@ -11,7 +11,7 @@ from breakout_alert.account_permissions import is_public_report_owner
 
 
 from dify_config import LINE_ACCESS_TOKEN, LINE_USER_ID
-from scripts.report_line_delivery import stage, TAIPEI
+from scripts.report_line_delivery import stage, intended_day
 
 
 from news_screenshots import (
@@ -288,7 +288,7 @@ def build_daily_dify():
         save_trending_stocks(stocks_live, stocks_fetched_at)
         # Plain image messages are valid even when LINE rejects a Flex layout.
         # The sender batches these without dropping images above the API limit.
-        stage("dify", datetime.now(TAIPEI).date().isoformat(),
+        stage("dify", intended_day().isoformat(),
               build_line_messages(report_text, image_urls, as_flex=False))
     else:
         print("沒有報告或圖片可以發送。")

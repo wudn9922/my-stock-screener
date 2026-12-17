@@ -1,5 +1,6 @@
 """Offline sender contract: build, gated publish, stable keys and receipt."""
 from datetime import datetime
+import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
@@ -26,9 +27,18 @@ class ReportLineDeliveryTests(unittest.TestCase):
         self.resolve = Mock(return_value="test-recipient")
         self.session = Mock()
         self.session.post.return_value = SimpleNamespace(status_code=200, headers={})
+        self.latest = Path(directory.name) / "latest.fixture.json"
+        self.write_dates("2026-12-16", "2026-12-16")
+        line.record_baseline(self.env, self.latest)
+        self.write_dates(DAY, "2026-12-16")
+
+    def write_dates(self, tw, us):
+        self.latest.write_text(json.dumps({"scanCoverage": {"TW": {"asOf": tw}, "US": {"asOf": us}},
+                                           "reportDate": DAY, "generatedAt": NOW.isoformat()}))
 
     def run_sender(self, **env):
-        return line.publish("daily", {**self.env, **env}, now=NOW, resolve=self.resolve, session=self.session)
+                return line.publish("daily", {**self.env, **env}, now=NOW, resolve=self.resolve,
+                            session=self.session, report_path=self.latest)
 
     def test_no_publish_or_without_opt_in_is_preview_with_no_recipient_lookup(self):
         self.assertTrue(line.stage_daily(DAY, ["sample"], env=self.env))
@@ -40,6 +50,26 @@ class ReportLineDeliveryTests(unittest.TestCase):
             self.assertEqual(self.run_sender(**changed), "skipped")
         self.session.post.assert_not_called()
         self.resolve.assert_not_called()
+
+    def test_late_slot_is_labeled_taipei_intended_day_and_never_delivered_as_today(self):
+        line.stage_daily(DAY, ["new"], env=self.env)
+        yesterday = {"ATLAS_LINE_SLOT": "2026-12-16T08:47:00+00:00"}
+        self.assertEqual(line.intended_day(yesterday, NOW).isoformat(), "2026-12-16")
+        self.assertEqual(self.run_sender(**yesterday), "skipped")
+        self.assertEqual(self.run_sender(**yesterday, GITHUB_EVENT_NAME="workflow_dispatch",
+                                         ATLAS_LINE_EXPLICIT="true"), "skipped")
+        self.session.post.assert_not_called()
+        self.resolve.assert_not_called()
+
+    def test_rebuilt_report_without_a_new_market_session_is_not_delivered(self):
+        line.stage_daily(DAY, ["same sessions, newer render"], env=self.env)
+        self.write_dates("2026-12-16", "2026-12-16")
+        self.assertEqual(self.run_sender(), "skipped")
+        self.write_dates("2026-12-15", DAY)
+        self.assertEqual(self.run_sender(), "skipped")
+        self.assertFalse(self.resolve.called)
+        self.write_dates("2026-12-16", DAY)
+        self.assertEqual(self.run_sender(), "accepted")
 
     def test_stable_accepted_retry_receipt_and_explicit_day_share_same_key(self):
         line.stage_daily(DAY, ["brief"], env=self.env)

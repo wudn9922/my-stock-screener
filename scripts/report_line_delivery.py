@@ -16,6 +16,7 @@ from report_line_messages import split_line_text
 TAIPEI = ZoneInfo("Asia/Taipei")
 KINDS = ("daily", "dify")
 LINE_ENDPOINT = "https://api.line.me/v2/bot/message/push"
+REPORT_PATH = Path("docs/report/latest.json")
 
 
 def outbox(kind, env=None):
@@ -43,20 +44,92 @@ def stage_daily(day, parts, *, env=None):
     return stage("daily", day, [{"type": "text", "text": text} for text in split_line_text(content)], env=env)
 
 
+def slot_day(raw):
+    try:
+        timestamp = datetime.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    return timestamp.astimezone(TAIPEI).date() if timestamp.tzinfo else None
+
+
+def intended_day(env=None, now=None):
+    env = os.environ if env is None else env
+    return slot_day(env.get("ATLAS_LINE_SLOT")) or (now or datetime.now(TAIPEI)).astimezone(TAIPEI).date()
+
+
 def delivery_day(env, now=None):
-    today = (now or datetime.now(TAIPEI)).astimezone(TAIPEI).date().isoformat()
+    today = intended_day({}, now)
     if env.get("GITHUB_REF") != "refs/heads/main" or env.get("ATLAS_LINE_PUBLISHED") != "true":
         return None
-    if env.get("ATLAS_LINE_EXPLICIT") == "true" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch":
-        return today
-    slot = env.get("ATLAS_LINE_SLOT")
-    if env.get("GITHUB_EVENT_NAME") not in {"schedule", "workflow_dispatch"} or not slot:
+    event = env.get("GITHUB_EVENT_NAME")
+    if event not in {"schedule", "workflow_dispatch"}:
+        return None
+    if env.get("ATLAS_LINE_SLOT"):
+        # A missed prior-date slot cannot become today's notice; the provider's
+        # retry receipt also expires after 24h. An explicit opt-in is not a bypass.
+        return today.isoformat() if slot_day(env["ATLAS_LINE_SLOT"]) == today else None
+    return today.isoformat() if event == "workflow_dispatch" and env.get("ATLAS_LINE_EXPLICIT") == "true" else None
+
+
+def date_marker(value):
+    if not isinstance(value, str):
         return None
     try:
-        timestamp = datetime.fromisoformat(slot)
+        return value if date.fromisoformat(value).isoformat() == value else None
     except ValueError:
         return None
-    return timestamp.astimezone(TAIPEI).date().isoformat() if timestamp.tzinfo else None
+
+
+def market_dates(document):
+    """The accepted data session, not the generatedAt timestamp or today."""
+    coverage = document.get("scanCoverage")
+    if isinstance(coverage, dict):
+        result = {}
+        for market in ("TW", "US"):
+            entry = coverage.get(market)
+            day = date_marker(entry.get("asOf")) if isinstance(entry, dict) else None
+            if day:
+                result[market] = day
+        return result
+    return {"report": day} if (day := date_marker(document.get("reportDate"))) else {}
+
+
+def read_market_dates(path):
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict):
+        return {}
+    return market_dates(payload)
+
+
+def record_baseline(env=None, report_path=REPORT_PATH):
+    dest = outbox("daily", env)
+    if dest is None:
+        return
+    baseline = dest.with_name("baseline.json")
+    try:
+        dates = read_market_dates(report_path) or None
+    except FileNotFoundError:
+        dates = {}
+    except (OSError, ValueError):
+        dates = None
+    baseline.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    baseline.write_text(json.dumps(dates), encoding="utf-8")
+
+
+def latest_has_new_session(dest, report_path=REPORT_PATH):
+    try:
+        prior = json.loads(dest.with_name("baseline.json").read_text(encoding="utf-8"))
+        current = read_market_dates(report_path)
+        if not isinstance(prior, dict) or not current:
+            return False
+        if not prior:
+            return True  # first valid publication
+        if prior.keys() != current.keys():
+            return max(current.values()) > max(prior.values())
+        return (all(current[key] >= prior[key] for key in prior)
+                and any(current[key] > prior[key] for key in prior))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
 
 
 def retry_key(kind, day, batch):
@@ -68,12 +141,15 @@ def accepted(response):
             or (response.status_code == 409 and bool(response.headers.get("x-line-accepted-request-id"))))
 
 
-def publish(kind, env=None, *, now=None, session=None, resolve=None):
+def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path=REPORT_PATH):
     """Use no credentials on preview/failed builds. A batch keeps its UUID on retry."""
     env = os.environ if env is None else env
     day = delivery_day(env, now=now)
     dest = outbox(kind, env)
     if not day or dest is None or not dest.is_file():
+        return "skipped"
+    if kind == "daily" and not latest_has_new_session(dest, report_path):
+        print("ℹ️ 每日 LINE 通知略過：沒有新的台／美交易資料日。")
         return "skipped"
     try:
         bundle = json.loads(dest.read_text(encoding="utf-8"))
@@ -105,8 +181,11 @@ def publish(kind, env=None, *, now=None, session=None, resolve=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=KINDS)
+    parser.add_argument("kind", choices=(*KINDS, "baseline"))
     args = parser.parse_args()
+    if args.kind == "baseline":
+        record_baseline()
+        return 0
     result = publish(args.kind)
     if os.environ.get("GITHUB_OUTPUT"):
         with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
