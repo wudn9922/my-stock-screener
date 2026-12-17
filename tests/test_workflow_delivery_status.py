@@ -102,16 +102,32 @@ class DeliveryStatus(TestCase):
                                 "research-data.yml", stamp("2026-12-04T16:00:00Z"))
         self.assertEqual((after["status"], after["missingSlots"], after["lastReceiptSlot"]), ("ok", [], late))
 
-    def test_research_btc_native_slot_does_not_page_for_external_delivery(self):
+    def test_research_btc_and_sec_native_slots_do_not_page_for_external_delivery(self):
         filename = "research-data.yml"
         checked = stamp("2026-11-30T14:00:00Z")  # Monday after both market slots' deadlines.
         native_btc = stamp("2026-11-30T05:23:00Z")
+        native_sec = stamp("2026-11-28T09:23:00Z")
         taiwan = stamp("2026-11-30T11:23:00Z")
         us = stamp("2026-11-28T05:23:00Z")  # Saturday, the latest ordinary US delivery.
         self.assertEqual(guard.clock_for(filename).containing_slot(native_btc), native_btc)
         self.assertEqual(set(monitor.matured_slots(filename, checked)), {taiwan, us})
-        observed = monitor.observe(api_for(), filename, checked)
-        self.assertEqual(observed["missingSlots"], [us.isoformat(), taiwan.isoformat()])
+        self.assertEqual(guard.clock_for(filename).containing_slot(native_sec), native_sec)
+        native_receipt = job("publish", step(f"{guard.RECEIPT} {native_sec.isoformat()}", native_sec.isoformat()))
+        with_native_only = api_for([run(3, native_sec.isoformat(), "schedule")], {(3, 1): [native_receipt]})
+        for lookup, last_receipt in ((api_for(), None), (with_native_only, native_sec.isoformat())):
+            observed = monitor.observe(lookup, filename, checked)
+            self.assertEqual(observed["missingSlots"], [us.isoformat(), taiwan.isoformat()])
+            self.assertEqual(observed["lastReceiptSlot"], last_receipt)
+
+    def test_late_external_research_arrival_still_matches_the_regular_us_slot(self):
+        at = "2026-12-04T09:35:00Z"
+        native_sec = "2026-12-04T09:23:00+00:00"
+        receipt = job("publish", step(f"{guard.RECEIPT} {native_sec}", at))
+        arrival = job("delivery-slot / lookup", step(monitor.ARRIVAL, at), step(guard.EXTERNAL_OPT_IN, at))
+        observed = monitor.observe(api_for([run(4, at)], {(4, 1): [arrival, receipt]}),
+                                   "research-data.yml", stamp("2026-12-04T16:00:00Z"))
+        self.assertEqual(observed["missingSlots"], ["2026-12-04T11:23:00+00:00"])
+        self.assertIsNone(observed["lastReceiptSlot"])  # External cannot claim the SEC-only receipt.
 
     def test_invalid_slot_or_interrupted_http_is_unknown_without_losing_last_receipt(self):
         now = stamp("2026-12-04T16:00:00Z")
