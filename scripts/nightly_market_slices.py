@@ -18,7 +18,17 @@ SYMBOL = re.compile(r"[0-9]{4,6}\.(?:TW|TWO)")
 
 def nightly_day(started):
     local = timestamp(started).astimezone(TAIPEI)
-    return local.date().isoformat() if local.weekday() < 5 and local.time() >= time(16) else None
+    # A delayed follow-up created after midnight belongs to the evening
+    # window that opened before it, not the not-yet-traded new session.
+    # Do not absorb morning runs or bridge a weekend/holiday to an old day:
+    # inputs still need the exact attempt, matching date and >=90% coverage.
+    clock = local.time()
+    day = local.date()
+    if clock < time(8):
+        day -= timedelta(days=1)
+    elif clock < time(16):
+        return None
+    return day.isoformat() if day.weekday() < 5 else None
 
 
 def read_json(path):

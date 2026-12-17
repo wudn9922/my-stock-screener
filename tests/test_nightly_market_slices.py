@@ -72,6 +72,18 @@ class TestNightlyMarketSlices(TestCase):
             with self.subTest(overrides=overrides), self.assertRaises(ValueError):
                 nightly.resolve_day(event(**overrides), REPO)
 
+    def test_delayed_upstream_created_after_taipei_midnight_keeps_its_evening(self):
+        for started, expected in [
+            ("2026-12-16T15:59:59Z", "2026-12-16"),  # 23:59
+            ("2026-12-16T16:00:01Z", "2026-12-16"),  # 00:00
+            ("2026-12-16T23:59:59Z", "2026-12-16"),  # 07:59
+            ("2026-12-17T00:00:00Z", None),          # 08:00
+            ("2026-12-18T16:01:00Z", "2026-12-18"),  # Sat inherits Friday evening
+            ("2026-12-20T16:01:00Z", None),          # Mon must not inherit Sunday
+        ]:
+            with self.subTest(started=started):
+                self.assertEqual(nightly.resolve_day(event(created_at=started), REPO), expected)
+
     def test_explicit_published_taiwan_holiday_is_not_a_collection_failure(self):
         with tempfile.TemporaryDirectory() as directory:
             report = Path(directory)
