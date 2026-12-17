@@ -11,11 +11,10 @@ begin
     assert not has_sequence_privilege(r,'public.test_new_seq','USAGE, SELECT, UPDATE');
     assert not has_function_privilege(r,'public.test_new_rpc()','EXECUTE'), 'PUBLIC default must not leak execute';
     foreach f in array array['public.atlas_alert_settings_updated_at()','public.atlas_watchlist_updated_at()',
-      'public.set_breakout_alert_updated_at()','net.http_post(text)','net.http_get(text)','net.http_delete(text)'] loop
+      'public.set_breakout_alert_updated_at()'] loop
       assert not has_function_privilege(r,f,'EXECUTE');
     end loop;
   end loop;
   assert has_table_privilege('service_role','public.index_configs','UPDATE');
   assert has_function_privilege('service_role','public.test_service_rpc()','EXECUTE');
-  assert has_function_privilege('service_role','net.http_post(text)','EXECUTE');
 end $$;

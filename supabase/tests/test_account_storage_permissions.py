@@ -848,16 +848,50 @@ class AccountSearchSqlTests(_PostgresFixture):
 
 
 class PublicApiPrivilegesTests(_PostgresFixture):
-    def test_future_defaults_and_existing_acl_without_revoking_service(self):
+    def test_project_defaults_commit_under_a_non_owner_of_the_managed_extension(self):
         root = Path(__file__).parent
-        self.run_sql((root / "public_api_privileges_fixture.sql").read_text())
+        self.run_sql((root / "net_http_execute_privileges_fixture.sql").read_text())
+        self.run_sql("alter table public.index_configs owner to atlas_public_migration_fixture;")
+        as_migration_owner = "set role atlas_public_migration_fixture;\n"
+        self.run_sql(as_migration_owner + (root / "public_api_privileges_fixture.sql").read_text())
         migration, = (MIGRATION.parent.parent / "migrations").glob("*_tighten_public_api_privileges.sql")
-        self.run_sql(migration.read_text())
-        self.run_sql(migration.read_text())
-        self.run_sql((root / "public_api_privileges.sql").read_text())
+        sql = as_migration_owner + migration.read_text()
+        self.run_sql(sql)
+        self.run_sql(sql)
+        self.run_sql(as_migration_owner + (root / "public_api_privileges.sql").read_text())
+        self.assertEqual(self.run_sql("select has_function_privilege('anon','net.http_post(text)','EXECUTE');"), 't')
         self.run_sql("create role inherited_fixture; grant inherited_fixture to anon;"
-                     "grant execute on function net.http_post(text) to inherited_fixture;")
-        self.assertIn("retain EXECUTE", self.run_sql(migration.read_text(), success=False))
+                     "grant execute on function public.atlas_alert_settings_updated_at() to inherited_fixture;")
+        self.assertIn("retain EXECUTE", self.run_sql(sql, success=False))
+
+
+class OptionalNetPrivilegesTests(_PostgresFixture):
+    def test_optional_extension_revoke_verifies_authority_and_preserves_trusted_callers(self):
+        root = Path(__file__).parent
+        sql = (MIGRATION.parent / "net_http_execute_privileges.sql").read_text()
+        self.run_sql(sql)  # No pg_net schema: there is nothing to change.
+        self.run_sql((root / "net_http_execute_privileges_fixture.sql").read_text())
+        ordinary = "set role atlas_public_migration_fixture;\n"
+        as_extension_owner = "set role pgnet_extension_owner_fixture;\n"
+        err = self.run_sql(ordinary + sql, success=False)
+        self.assertRegex(err, r"retain EXECUTE|permission denied")
+        self.assertEqual(self.run_sql("select has_function_privilege('anon','net.http_post(text)','EXECUTE');"), 't')
+
+        self.run_sql(as_extension_owner + "revoke execute on function net.http_post(text) from service_role;")
+        self.assertIn("would remove existing EXECUTE for trusted role service_role",
+                      self.run_sql(as_extension_owner + sql, success=False))
+        self.assertEqual(self.run_sql("select has_function_privilege('anon','net.http_post(text)','EXECUTE');"), 't')
+        self.run_sql(as_extension_owner + "grant execute on function net.http_post(text) to service_role;")
+        self.run_sql(as_extension_owner + sql)
+        self.run_sql(as_extension_owner + sql)
+        for role in ("anon", "authenticated", "service_role"):
+            expected = 't' if role == 'service_role' else 'f'
+            for method in ("get", "post", "delete"):
+                self.assertEqual(self.run_sql(
+                    f"select has_function_privilege('{role}','net.http_{method}(text)','EXECUTE');"), expected)
+        self.run_sql("create role inherited_net_fixture; grant inherited_net_fixture to anon;"
+                     "grant execute on function net.http_post(text) to inherited_net_fixture;")
+        self.assertIn("retain EXECUTE", self.run_sql(as_extension_owner + sql, success=False))
 
 
 

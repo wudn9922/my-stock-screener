@@ -29,17 +29,14 @@ revoke truncate, references, trigger on table public.index_configs from public, 
 do $$
 declare target regprocedure;
 begin
-  -- Enumerate signatures from the local catalog: pg_net defaults/overloads
-  -- vary by extension version. Do not touch queues/schemas or grant new access.
+  -- Project-owned public functions only. Managed pg_net permissions are
+  -- deliberately isolated in manual/net_http_execute_privileges.sql.
   for target in select p.oid::regprocedure from pg_proc p join pg_namespace n on n.oid=p.pronamespace
-    where (n.nspname='public' and p.prorettype='pg_catalog.trigger'::regtype and p.pronargs=0
-      and p.proname in ('atlas_alert_settings_updated_at','atlas_watchlist_updated_at','set_breakout_alert_updated_at'))
-      or (n.nspname='net' and p.prokind='f' and p.proname in ('http_post','http_get','http_delete'))
+    where n.nspname='public' and p.prorettype='pg_catalog.trigger'::regtype and p.pronargs=0
+      and p.proname in ('atlas_alert_settings_updated_at','atlas_watchlist_updated_at','set_breakout_alert_updated_at')
   loop
     execute format('revoke execute on function %s from public, anon, authenticated',target);
-    -- A managed extension may not be owned by this migration role. REVOKE
-    -- can warn rather than fail when the role has no grant option; never
-    -- report a successful lockdown if inherited EXECUTE is still effective.
+    -- Check effective access so a direct revoke cannot hide inherited grants.
     if has_function_privilege('anon',target,'EXECUTE')
       or has_function_privilege('authenticated',target,'EXECUTE') then
       raise exception 'Browser roles retain EXECUTE on %; review function owner or inherited grants before applying',target;
