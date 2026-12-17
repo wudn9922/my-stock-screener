@@ -255,8 +255,13 @@ export async function runEventDigest(deps: DigestDeps) {
     } catch { result.unavailable++; }
   };
   // Supabase picks the bounded priority cohort. Sort within it so independent
-  // eight-account slices are reproducible without changing who is eligible.
+  // admission order is reproducible without changing who is eligible.
   const batch = [...owners].sort();
-  for (let i = 0; i < batch.length; i += 8) await Promise.all(batch.slice(i, i + 8).map(runOwner));
+  let next = 0;
+  // Keep the same peak of eight active accounts; one slow lookup occupies only
+  // its own worker and cannot block the other workers from taking the next batch item.
+  await Promise.all(Array.from({ length: Math.min(batch.length, 8) }, async () => {
+    while (next < batch.length) await runOwner(batch[next++]);
+  }));
   return result;
 }

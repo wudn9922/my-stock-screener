@@ -141,6 +141,50 @@ describe('private portfolio events digest', () => {
     expect(JSON.stringify(result)).not.toContain('test-state-only');
   });
 
+  it('processes later accounts next tick and does not skip a peer when one provider fails', async () => {
+    const h = harness();
+    const owners = Array.from({ length: 42 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`);
+    const attempted = new Set<string>();
+    const done = new Set<string>();
+    const failing = owners[0];
+    h.deps.due = vi.fn(async () => [
+      ...owners.filter(owner => !attempted.has(owner)),
+      ...owners.filter(owner => attempted.has(owner) && !done.has(owner)),
+    ].slice(0, 40));
+    h.deps.startScan = vi.fn(async owner => { attempted.add(owner); return true; });
+    h.deps.markScanned = vi.fn(async owner => { done.add(owner); });
+    h.deps.owned = vi.fn(async owner => {
+      if (owner === failing) throw new Error('mock account read unavailable');
+      return portfolio(owner);
+    });
+    const first = await runEventDigest(h.deps);
+    expect(first).toMatchObject({ scanned: 39, accepted: 78, unavailable: 1 });
+    h.advance(now + 10 * 60_000);
+    const second = await runEventDigest(h.deps);
+    expect(second).toMatchObject({ scanned: 2, accepted: 4, unavailable: 1 });
+    expect(done.has(owners[41])).toBe(true);
+    expect(h.deliveries.filter(record => record.owner === owners[4])).toHaveLength(2);
+  });
+
+  it('keeps admitting later accounts while one account lookup is still pending', async () => {
+    const h = harness();
+    const owners = Array.from({ length: 16 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`);
+    h.deps.due = async () => owners;
+    const slow = Promise.withResolvers<void>();
+    const tail = Promise.withResolvers<void>();
+    h.deps.owned = vi.fn(async owner => {
+      if (owner === owners[0]) await slow.promise;
+      if (owner === owners[15]) tail.resolve();
+      return portfolio(owner);
+    });
+    const run = runEventDigest(h.deps);
+    try {
+      await tail.promise;
+      expect(h.deliveries.filter(record => record.owner === owners[0])).toHaveLength(0);
+    } finally { slow.resolve(); }
+    await expect(run).resolves.toMatchObject({ scanned: 16, accepted: 32 });
+  });
+
   it('leaves Web Push partial deliveries alone and retries LINE with the same ID and body', async () => {
     const h = harness();
     const attempts: { channel: Channel; id: string; body: string }[] = [];
