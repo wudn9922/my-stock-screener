@@ -155,6 +155,7 @@ jobs:
     needs: [input-snapshot, python-records-only, python, lint]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Require research test results
         env:

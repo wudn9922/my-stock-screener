@@ -444,6 +444,7 @@ jobs:
     needs: [verify-core, site-regressions, full-market-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Require core verification, every browser shard and full market report
         env:
