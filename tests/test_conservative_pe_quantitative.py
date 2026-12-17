@@ -94,6 +94,22 @@ class QuantitativeReports(unittest.TestCase):
                             {"body": "Test Inc. revenue declined 8% as orders fell."}):
             self.assertFalse(q.prose_receipts(PUBLIC, [real | replacement], NOW.date()), replacement)
 
+    def test_optional_article_transport_failure_preserves_baseline_and_rss_titles(self):
+        request, sec = Mock(), Mock()
+        sec.company_name.return_value = PUBLIC["companyName"]
+        sec.segments.return_value = None
+        news = [HEADLINE]
+        with patch.object(pe, "news_items", return_value=news), patch(
+                "scripts.conservative_pe_research.research_for_repository", side_effect=OSError("publisher unavailable")) as fetch:
+            public, evidence, filing = pe.evidence_for(PUBLIC, request, sec, NOW)
+        self.assertEqual(public, PUBLIC)
+        self.assertEqual(evidence, news)
+        self.assertEqual(evidence.quantitative, [])
+        self.assertIsNone(filing)
+        self.assertEqual(fetch.call_count, 1)
+        answer, _ = self.validate(PUBLIC, evidence.quantitative, .5, None, news=news)
+        self.assertIsNone(answer["affectedEarningsRatio"])
+
     def test_monthly_and_same_ytd_quarter_proxies_are_dated_but_not_earnings(self):
         with TemporaryDirectory() as folder:
             report = Path(folder)

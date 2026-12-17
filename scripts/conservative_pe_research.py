@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import datetime as dt
+from functools import lru_cache
 import json
+import os
 from pathlib import Path
 import re
 import time
@@ -353,3 +355,17 @@ def research(public, news, current, *, session=None):
             break
         read_candidates(session.search(query, current))
     return list(rows.values())
+
+
+@lru_cache(maxsize=1)
+def repository_session(repository):
+    """One session per run; disabled reviewed configuration performs no I/O beyond config."""
+    session = ResearchSession.from_repository(repository)
+    if session.policy["tavily"].get("enabled") is True:
+        session.key = os.environ.get("TAVILY_API_KEY")
+    return session
+
+
+def research_for_repository(public, news, current, *, repository):
+    """Explicit repository configuration still cannot establish paid/add-on eligibility."""
+    return research(public, news, current, session=repository_session(repository))

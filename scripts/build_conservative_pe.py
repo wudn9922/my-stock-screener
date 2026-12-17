@@ -2272,20 +2272,15 @@ def evidence_for(public, session, sec, current):
         news = []
     except (requests.RequestException, ET.ParseError):
         raise Invalid("RSS unavailable") from None
+    from scripts.conservative_pe_research import research_for_repository
+
+    # Publisher/configuration/usage proof can fail independently of the usual
+    # titles and filings. Neither body retrieval nor enrichment is mandatory.
     try:
-        from scripts.conservative_pe_research import research
-    except ModuleNotFoundError as missing:
-        if missing.name != "scripts.conservative_pe_research":
-            raise
-        research = None
-    if research is not None:
-        # Without an explicitly verified budget session, additional providers
-        # are disabled by the shared adapter. Existing free RSS remains available.
-        try:
-            retrieved = research(public, news, current, session=None)
-        except (requests.RequestException, OSError, ValueError):
-            retrieved = []
-        facts.extend(quantitative.prose_receipts(public, retrieved, current.date()))
+        retrieved = research_for_repository(public, news, current, repository=ROOT)
+    except (requests.RequestException, OSError, ValueError):
+        retrieved = []
+    facts.extend(quantitative.prose_receipts(public, retrieved, current.date()))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")
     return public, quantitative.EvidenceNews(news, facts), segments

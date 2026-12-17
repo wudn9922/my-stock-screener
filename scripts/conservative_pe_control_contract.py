@@ -115,4 +115,3 @@ def build_control_prompt(pe, public, news, segments, row=None):
     if not evidence["news"] and not (included and included["facts"] and included["riskFactors"]):
         raise pe.Skipped("No recent public evidence")
     return candidate, evidence["news"], included
-
