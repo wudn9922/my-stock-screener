@@ -210,7 +210,7 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
   await expect(card).toHaveAttribute('data-ready', '');
   const summary = card.locator('.bw-summary');
   if (await summary.isVisible()) {
-    await expect(summary).toContainText('資料日 2026-12-04');
+    await expect(summary).toContainText('資料日 2026/12/04');
     await expect(summary).toContainText('提醒期已結束，目前達成率仍偏低');
     await summary.click();
   }
@@ -231,7 +231,7 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
   await expect(card.locator('.bw-score')).not.toContainText('0／1 項提醒中');
   await expect(card.locator('.bw-method-head')).toContainText('上次提醒 11/04 開始，至資料日已過 23 個交易日，提醒期已結束');
   await expect(card.locator('.bw-method-head')).toContainText('目前達成率仍偏低（P4.4）');
-  await expect(card.locator('.bw-context')).toContainText('資料日 2026-12-04');
+  await expect(card.locator('.bw-context')).toContainText('資料日 2026/12/04');
   await expect(card.locator('.bw-values')).toContainText('偏低門檻：≤ P10');
   await expect(card).not.toContainText('今天');
   await expect(card).not.toContainText('≤ P10 提醒');

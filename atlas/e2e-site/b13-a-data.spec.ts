@@ -172,12 +172,14 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await expect(allDay).toContainText('含收盤集合競價');
   await expect(allDay).not.toContainText('累計至');
   await page.getByTestId('stock-tab-research').click();
-  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026-11-03 · 至 2026-11-05');
+  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026/11/03 · 至 2026/11/05');
   await expect(page.locator('.analysis-caption')).toContainText('2 個共同交易日 · 藍：台積電／金：加權指數');
   const ranks = page.getByTestId('stock-rs');
   await expect(ranks.locator('b')).toHaveText('80');
-  await expect(ranks).toContainText('RS 百分位資料日 2026-11-04（全市場每晚更新）');
-  await expect(ranks).toContainText('走勢至 2026-11-05');
+  await expect(ranks).toContainText('RS 百分位資料日 2026/11/04（全市場每晚更新）');
+  await expect(ranks).toContainText('走勢至 2026/11/05');
+  await expect(ranks.locator('time')).toHaveText(['2026/11/04', '2026/11/05']);
+  for (const locator of await ranks.locator('time').all()) await expect(locator).toHaveCSS('white-space', 'nowrap');
 });
 
 test('Atlas 13 A: Japan separates observation, policy effective day and waiting monthly fit', async ({ page }) => {
