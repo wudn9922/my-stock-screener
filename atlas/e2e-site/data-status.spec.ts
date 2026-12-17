@@ -625,3 +625,21 @@ test("insider dispatch arrival does not claim a successful publication receipt",
   await expect(delivery).toContainText("最近收據時段 2026/12/16");
   await expect(delivery).not.toContainText("尚未收到成功收據");
 });
+
+test('C10: a missing optional nightly report is not requested on every navigation', async ({ page }) => {
+  await mockSite(page);
+  let attempts = 0;
+  await page.route('**/report/nightly-market-slices.json', route => {
+    attempts += 1;
+    return route.fulfill({ status: 404 });
+  });
+  for (let i = 0; i < 3; i += 1) {
+    await page.goto('./?page=markets&market=tw');
+    await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+    if (i === 0) await expect.poll(() => attempts).toBe(1);
+    await expect.poll(() => page.evaluate(() => Object.keys(sessionStorage).some(
+      key => key.startsWith('atlas:missing-public-report:') && key.endsWith('/nightly-market-slices.json'),
+    ))).toBe(true);
+  }
+  expect(attempts).toBe(1);
+});
