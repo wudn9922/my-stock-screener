@@ -1,0 +1,92 @@
+name: Orca 1214 Max one-shot probe
+on:
+  push:
+    branches: [dot/one-shot-orca-1214-max-dec17]
+    paths: ['.github/workflows/orca1214-max-one-shot-dec17.yml']
+permissions: {}
+concurrency:
+  group: orca1214-max-one-shot-dec17
+  cancel-in-progress: false
+jobs:
+  one-shot:
+    if: github.repository == 'wudn9922/my-stock-screener' && github.event.before == '22e6edf506a6e217597b5afd14248bd03f6eff44' && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - name: Probe exact free alias once (no fallback, no data writes)
+        env:
+          ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
+        shell: bash --noprofile --norc -e -o pipefail {0}
+        run: |
+          python3 -I - <<'PY'
+          import json, os, re, time, urllib.error, urllib.parse, urllib.request
+          key = os.environ.pop("ORCAROUTER_API_KEY", "")
+          if not key:
+              raise SystemExit("No configured key; zero inference requests")
+          model = "deepseek/deepseek-v4.1-flash-1214-free"
+          class NoRedirect(urllib.request.HTTPRedirectHandler):
+              def redirect_request(self, *args, **kwargs):
+                  return None
+          opener = urllib.request.build_opener(NoRedirect())
+          headers = {"Authorization":"Bearer "+key, "Content-Type":"application/json",
+                     "X-OrcaRouter-Include-Cost":"true"}
+          def req(path, data=None):
+              try:
+                  with opener.open(urllib.request.Request("https://api.orcarouter.ai"+path,
+                       data=data, headers=headers), timeout=35 if data is not None else 5) as x:
+                      raw=x.read(2097153)
+                      payload=json.loads(raw) if len(raw)<=2097152 else {}
+                      return x.status, x.headers, payload if isinstance(payload,dict) else {}
+              except urllib.error.HTTPError as e:
+                  try:
+                      info=json.loads(e.read(16384))
+                  except (OSError,ValueError):
+                      info={}
+                  return e.code, e.headers, info if isinstance(info,dict) else {}
+              except (OSError, ValueError):
+                  return 0, {}, {}
+          payload=json.dumps({"model":model,"reasoning_effort":"max","max_tokens":128,
+               "stream":False,"messages":[{"role":"user","content":"What is two plus two? Answer with one digit."}]}).encode()
+          status, rh, out=req("/v1/chat/completions", payload)
+          print("orca_probe_post_attempts=1 http_status="+str(status), flush=True)
+          if status!=200:
+              err=out.get("error")
+              if isinstance(err,dict):
+                  val=err.get("code")
+                  if val in ("invalid_request_error","unsupported_parameter","invalid_reasoning_effort","model_not_found","rate_limit_exceeded"):
+                      print("provider_error_code="+str(val))
+              raise SystemExit("No successful Max response; no retries, no fallback")
+          rid=rh.get("X-Orca-Request-Id","")
+          settled={}
+          if re.fullmatch(r"[A-Za-z0-9_-]{6,128}",rid):
+              for delay in (0,2,4):
+                  if delay: time.sleep(delay)
+                  gs, _, g=req("/v1/generation?"+urllib.parse.urlencode({"id":rid}))
+                  if gs==200 and isinstance(g.get("data"),dict) and g["data"].get("id")==rid:
+                      settled=g["data"]
+                      break
+                  if gs!=404: break
+          def zero(x):
+              return type(x) in (int,float) and x==0
+          usage=out.get("usage") if isinstance(out.get("usage"),dict) else {}
+          fallback=any(out.get(x) or settled.get(x) for x in ("fallback","fallback_used","routed_model"))
+          accepted={model,"deepseek-v4-1-flash-261214"}
+          version=type(out.get("model")) is str and out["model"] in accepted
+          if settled.get("model") is not None:
+              version=version and type(settled["model"]) is str and settled["model"] in accepted
+          cost=settled.get("total_cost")
+          usd=settled.get("cost_currency")=="USD"
+          zero_settled=zero(cost) and usd
+          inline=usage.get("cost_usd")
+          no_cost_conflict=inline is None or zero(inline)
+          effective=out.get("effective_reasoning_effort")
+          settled_effort=settled.get("effective_reasoning_effort")
+          effort=(effective=="max" or settled_effort=="max") and all(x in (None,"max") for x in (effective,settled_effort))
+          choices=out.get("choices")
+          completed=bool(isinstance(choices,list) and choices and isinstance(choices[0],dict) and choices[0].get("finish_reason") in ("stop","length"))
+          result=dict(snapshot_1214=version, settled_zero_usd=zero_settled, no_cost_conflict=no_cost_conflict,
+                      explicitly_effective_max=effort, fallback_signal=fallback, completed=completed)
+          print("orca_probe="+json.dumps(result,sort_keys=True))
+          if not (version and zero_settled and no_cost_conflict and effort and not fallback and completed):
+              raise SystemExit("Max unverified (do not score or retry)")
+          PY
