@@ -116,6 +116,31 @@ describe('private portfolio events digest', () => {
     expect(quiet.send).not.toHaveBeenCalled();
   });
 
+  it('checks source age on the first tick even without subscribers; does not start another job or send', async () => {
+    const h = harness();
+    h.deps.due = async () => [];
+    h.set(data([], now - 37 * 60 * 60_000));
+    expect(await runEventDigest(h.deps)).toMatchObject({ source: 'aged', accepted: 0, scanned: 0 });
+    expect(h.send).not.toHaveBeenCalled();
+    h.advance(now + 10 * 60_000);
+    expect(await runEventDigest(h.deps)).toMatchObject({ source: 'not-checked' });
+    expect(h.deps.report).toHaveBeenCalledOnce();
+  });
+
+  it('reports older pending deliveries and newly ambiguous outcomes as private-safe aggregate counts', async () => {
+    const h = harness();
+    h.advance(now + 10 * 60_000);
+    await h.deps.reserve(u, date, 'line', ['test-state-only'], 'test body');
+    const line = [...h.claims.values()][0];
+    line.status = 'retryable';
+    line.retry_at = new Date(now).toISOString();
+    h.send.mockImplementation(async (_owner, channel) => channel === 'line' ? 'ambiguous' : 'accepted');
+    const result = await runEventDigest(h.deps);
+    expect(result).toMatchObject({ source: 'current', agedDeliveries: 1, ambiguousDeliveries: 1, deferred: 1 });
+    expect(JSON.stringify(result)).not.toContain(u);
+    expect(JSON.stringify(result)).not.toContain('test-state-only');
+  });
+
   it('leaves Web Push partial deliveries alone and retries LINE with the same ID and body', async () => {
     const h = harness();
     const attempts: { channel: Channel; id: string; body: string }[] = [];
