@@ -117,13 +117,15 @@ jobs:
 
       # ✨ 已修改：注入 Imgur 金鑰，讓自動截圖流能順利上傳並傳入 LINE
       - name: Run Dify Wall Street Report
+        id: notice_soft_dify_build
+        continue-on-error: true
         if: steps.guard.outputs.skip != 'true'
         env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
           DIFY_API_KEY: ${{ secrets.DIFY_API_KEY }}
           SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID || 'Ua0037dbd5037b64fc76804c60520ad76' }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
@@ -221,6 +223,27 @@ jobs:
         if: steps.notice_soft_daily_line.outputs.result == 'accepted'
         run: echo 'LINE Platform accepted the daily batch.'
 
+      - name: Deliver completed news report to LINE
+        id: notice_soft_dify_line
+        if: >-
+          github.ref == 'refs/heads/main' && steps.notice_soft_dify_build.outcome == 'success' &&
+          (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') &&
+          (steps.guard.outputs.slot != '' || (github.event_name == 'workflow_dispatch' && inputs.send_line))
+        continue-on-error: true
+        env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_PUBLISHED: 'true'
+          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
+          ATLAS_LINE_EXPLICIT: ${{ inputs.send_line }}
+          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m scripts.report_line_delivery dify
+      - name: Record news LINE delivery receipt
+        if: steps.notice_soft_dify_line.outputs.result == 'accepted'
+        run: echo 'LINE Platform accepted the news batch.'
+
       - name: "Scheduled delivery receipt ${{ steps.guard.outputs.slot }}"
         if: steps.guard.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
         run: echo 'Scheduled delivery publication was verified.'
@@ -237,7 +260,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line": "Deliver completed daily report to LINE"}'
+          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line": "Deliver completed daily report to LINE", "notice_soft_dify_build": "Run Dify Wall Street Report", "notice_soft_dify_line": "Deliver completed news report to LINE"}'
         run: |
           python - <<'PY'
           import json, os

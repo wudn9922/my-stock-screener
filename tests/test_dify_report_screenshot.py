@@ -522,6 +522,34 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class DifyDailyBuildTests(unittest.TestCase):
+    def test_hard_build_failure_returns_nonzero_and_does_not_leak_upstream_error(self):
+        with mock.patch.object(dify_report, "build_daily_dify", side_effect=RuntimeError("private-fixture")), \
+             mock.patch("builtins.print") as output:
+            self.assertEqual(dify_report.main(), 1)
+        self.assertIn("RuntimeError", str(output.mock_calls))
+        self.assertNotIn("private-fixture", str(output.mock_calls))
+
+    def test_failed_translation_still_stages_verified_original_screenshot_without_delivery(self):
+        screenshot = {"url": "https://images.example.invalid/sample.jpg", "name": "Sample"}
+        with mock.patch.multiple(
+            dify_report,
+            capture_prepare_and_publish=mock.Mock(return_value=([screenshot], [])),
+            fetch_yahoo_realtime_trending=mock.Mock(return_value=""),
+            fetch_us_rates_report=mock.Mock(return_value=""),
+            run_dify_workflow=mock.Mock(side_effect=RuntimeError("fixture")),
+            insert_rates_below_trending=mock.Mock(side_effect=lambda text, rates: text),
+            save_trending_stocks=mock.Mock(return_value=True),
+            send_line_report=mock.Mock(side_effect=AssertionError("real delivery is not part of the producer")),
+            stage=mock.DEFAULT,
+        ) as patched:
+            self.assertEqual(dify_report.main(), 0)
+        kind, _day, messages = patched["stage"].call_args.args
+        self.assertEqual(kind, "dify")
+        self.assertEqual([message["type"] for message in messages], ["text", "image"])
+        self.assertEqual(messages[-1]["originalContentUrl"], screenshot["url"])
+
+
 class PublishScreenshotsTest(unittest.TestCase):
     ITEMS = [{"name": "WSJ", "path": "docs/wsj.jpg", "url": None,
               "publish_path": "docs/news/wsj-20261106-0123456789ab.jpg"}]
@@ -724,7 +752,9 @@ class NewsDigestTest(unittest.TestCase):
                             side_effect=None if summary else RuntimeError("failed")), \
                  mock.patch("breakout_alert.atlas_links.plain_ticker_links", return_value="LINE-private-link"), \
                  mock.patch("report_line_messages.push_line_messages", side_effect=RuntimeError("offline")):
-                runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
+                with self.assertRaises(SystemExit) as recorded:
+                    runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
+                self.assertEqual(recorded.exception.code, 0)
                 path = Path("docs/report/news-digest.json")
                 self.assertEqual(path.exists(), publish)
                 if publish:
