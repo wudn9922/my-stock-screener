@@ -966,7 +966,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         has_file = symbol in revision_locked
         claim_id = entry.get(us_revision.STATE_KEY)
         acknowledged = False
-        if has_file or claim_id or entry.get(us_revision.MARK):
+        if has_file or claim_id or entry.get(us_revision.MARK) or entry.get(us_revision.RECOVERY) is True:
             revision_locked.add(symbol)
             acknowledged = us_revision.acknowledged(cache, symbol, claim_id, has_file, applied_ids)
         if entry.get("archiveAdjustmentBlocked"):
@@ -991,7 +991,9 @@ def stage_cache(cache, archive, output, now=None, previous=None):
                 stamp = datetime.fromisoformat(proof["fetchedAt"])
                 if stamp.tzinfo is None or stamp > now:
                     raise ValueError("Future US revision proof")
-                verified, tail = us_revision.checked_candidate(symbol, symbol_rows(archive,symbol), proof["packet"], stamp)
+                verified, tail = us_revision.checked_candidate(
+                    symbol, symbol_rows(archive,symbol), proof["packet"], stamp, version=proof.get("version")
+                )
                 if verified != proof or not tail:
                     raise ValueError("Archive changed since US source revision preview")
                 seen = {r[0]: r for r in rows}
@@ -1210,7 +1212,9 @@ def _apply_operations(archive, payload, now, audit):
                 skipped += 1
                 continue
             prior = symbol_rows(archive,symbol)
-            verified, tail = us_revision.checked_candidate(symbol,prior,proof["packet"],stamp)
+            verified, tail = us_revision.checked_candidate(
+                symbol, prior, proof["packet"], stamp, version=proof.get("version")
+            )
             if (verified != proof or _read_rows(io.StringIO(body.decode()),path,strict=True) != tail):
                 raise ValueError("US revision proof does not authorize this prefix and tail")
             result = put_symbol(archive,symbol,tail,"daily",_audit=audit,_conflicts=audit.conflicts)

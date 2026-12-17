@@ -642,6 +642,9 @@ class DataStatusTests(unittest.TestCase):
                  "reasonCounts": {"us-source-revision": 413, "unknown": 6, "insufficient-budget": 7,
                                   "nonpositive-or-nonfinite-price": 2, "incomplete-history": 7,
                                   "nonpositive-or-nonfinite-price; alpaca:no-bar": 1}}
+        audit["sourceRevision"] = {"reasonCounts": {"legacy-ohl": 259, "close-mismatch": 88,
+                                                    "invalid-row": 63, "history-gap": 3},
+                                   "cooldown": 335, "due": 78, "legacyEligible": 199}
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "docs/report"
             path.mkdir(parents=True)
@@ -652,6 +655,10 @@ class DataStatusTests(unittest.TestCase):
 
             self.assertEqual(snapshot()["reasonCounts"], audit["reasonCounts"])
             self.assertNotIn("ignored", snapshot())
+            self.assertEqual(snapshot()["sourceRevision"], audit["sourceRevision"])
+            for invalid_details in ({"cooldown": 413}, {"legacyEligible": 260}, {"due": False},
+                                    {"reasonCounts": {"private": 413}}, {"reasonCounts": {"legacy-ohl": 1}}):
+                self.assertNotIn("sourceRevision", snapshot(sourceRevision=audit["sourceRevision"] | invalid_details))
             for invalid in ({"count": 435}, {"signalOnly": 437}, {"unknownIndex": False},
                             {"observedAt": "2026-12-18T03:00:00Z"}, {"scanSessions": 22},
                             {"reasonCounts": {"private": 436}}):

@@ -9,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scripts.kline_instruments import url_path
-from scripts.market_holds import ARCHIVE_REASONS
+from scripts.market_holds import ARCHIVE_REASONS, retired_guard_recheck, revision_cooling, revision_detail
 
 THRESHOLD = 3
 NY = ZoneInfo("America/New_York")
@@ -141,11 +141,21 @@ def report(archive_dir, roster, entries, journal, now, log, report_dir, *, obser
         log("Archive freshness: daily-scan evidence unavailable; inspecting listed symbols")
     overdue, unknown = inspect(archive_dir, roster, entries, journal, now, members)
     if observation is not None:
+        revisioned = {s: entries.get(s) or {} for s, *_, reason in overdue if reason == "us-source-revision"}
+        today = now.date().isoformat()
+        listed_revision = {s: e for s, e in revisioned.items() if s in roster}
         observation.update({
             "version": 1, "observedAt": now.isoformat(), "count": len(overdue),
             "reasonCounts": dict(sorted(Counter(r[4] for r in overdue).items())),
             "signalOnly": sum(symbol not in roster for symbol, *_ in overdue),
             "unknownIndex": len(unknown), "scanSessions": present,
+            "sourceRevision": {
+                "reasonCounts": dict(sorted(Counter(revision_detail(e) for e in revisioned.values()).items())),
+                "cooldown": sum(revision_cooling(e, today) for e in listed_revision.values()),
+                "due": sum(not e.get("retryAfter") or (isinstance(e["retryAfter"], str)
+                           and e["retryAfter"] <= today) for e in listed_revision.values()),
+                "legacyEligible": sum(retired_guard_recheck(e, today) for e in listed_revision.values()),
+            },
         })
     if recovery is not None:
         recovery.update((symbol, day) for symbol, day, *_ in overdue if symbol in roster)

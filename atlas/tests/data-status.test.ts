@@ -68,6 +68,15 @@ describe("data status contract", () => {
     for (const patch of [{ count: 6 }, { signalOnly: 8 }, { scanSessions: 22 }, { reasonCounts: { private: 7 } }])
       expect(read({ ...audit, ...patch })).toBeNull();
     expect(read(undefined)).toBeUndefined();
+    const sourceRevision = { reasonCounts: { "legacy-ohl": 3, "close-mismatch": 1, unclassified: 1 },
+      cooldown: 4, due: 1, legacyEligible: 2 };
+    expect(read({ ...audit, sourceRevision })?.sourceRevision).toEqual(sourceRevision);
+    for (const patch of [{ due: 2 }, { legacyEligible: 4 }, { reasonCounts: { private: 5 } },
+      { reasonCounts: { "close-mismatch": 4 } }, { reasonCounts: { "close-mismatch": 5, "legacy-ohl": 0 } }]) {
+      const result = read({ ...audit, sourceRevision: { ...sourceRevision, ...patch } });
+      expect(result?.sourceRevision).toBeUndefined();
+      expect(result?.count).toBe(7);
+    }
   });
 
   it("accepts old status JSON and distinguishes missing, unknown and unconfigured external delivery", () => {

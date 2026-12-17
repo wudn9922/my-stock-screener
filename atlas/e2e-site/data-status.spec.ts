@@ -88,7 +88,9 @@ test("US archive audit distinguishes recent signals from listed stocks before co
   const archiveStaleUS = { observedAt: "2026-12-17T03:00:00Z", count: 436, signalOnly: 4,
     unknownIndex: 3, scanSessions: 19,
     reasonCounts: { "us-source-revision": 413, "incomplete-history": 7, "insufficient-budget": 7, unknown: 6,
-      "nonpositive-or-nonfinite-price": 2, "nonpositive-or-nonfinite-price; alpaca:no-bar": 1 } };
+      "nonpositive-or-nonfinite-price": 2, "nonpositive-or-nonfinite-price; alpaca:no-bar": 1 },
+    sourceRevision: { reasonCounts: { "legacy-ohl": 259, "close-mismatch": 88, "invalid-row": 63, "history-gap": 3 },
+      cooldown: 335, due: 78, legacyEligible: 199 } };
   await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload,
     generatedAt: "2026-12-17T04:00:00Z", archiveStaleUS } }));
   await page.goto("./?page=console&view=status");
@@ -98,6 +100,13 @@ test("US archive audit distinguishes recent signals from listed stocks before co
   await expect(audit).toContainText("美股來源修正比對未通過 413 檔");
   await expect(audit).toContainText("尚無足夠紀錄判斷 6 檔");
   await expect(audit).toContainText("近期訊號紀錄 19/21 日，另有 3 檔");
+  await audit.getByText("來源修正暫緩細分", { exact: true }).click();
+  await expect(audit.getByText("舊規則：開高低差異 259 檔")).toBeVisible();
+  await expect(audit.getByText("收盤價比對未通過 88 檔")).toBeVisible();
+  await expect(audit.getByText("來源或封存資料列無效 63 檔")).toBeVisible();
+  await expect(audit.getByText("歷史交易日不完整 3 檔")).toBeVisible();
+  await expect(audit).toContainText("等待重試 335 檔 · 已可重試 78 檔");
+  await expect(audit).toContainText("199 檔曾被舊開高低規則擋住，可優先重新核對，不代表資料已回補");
   await audit.scrollIntoViewIfNeeded();
   await settleLayout(page);
   expect(await audit.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);

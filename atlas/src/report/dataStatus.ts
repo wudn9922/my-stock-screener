@@ -97,14 +97,37 @@ export const STALE_US_LABELS = {
   "archive-adjustment-blocked": "封存調整待核對",
   unknown: "尚無足夠紀錄判斷",
 } as const;
+export const SOURCE_REVISION_LABELS = {
+  "legacy-ohl": "舊規則：開高低差異",
+  "close-mismatch": "收盤價比對未通過",
+  "invalid-row": "來源或封存資料列無效",
+  "history-gap": "歷史交易日不完整",
+  "split-evidence": "拆併股比例或生效日待核對",
+  "source-evidence": "來源證據不足",
+  unclassified: "尚無細分紀錄",
+} as const;
+const sourceRevision = z.object({
+  reasonCounts: z.partialRecord(z.enum(Object.keys(SOURCE_REVISION_LABELS) as (keyof typeof SOURCE_REVISION_LABELS)[]), holdCount),
+  cooldown: holdCount, due: holdCount, legacyEligible: holdCount,
+});
 const staleUS = z.object({
   observedAt: timestamp, count: holdCount, signalOnly: holdCount, unknownIndex: holdCount,
   scanSessions: holdCount.max(21),
   reasonCounts: z.partialRecord(z.enum(Object.keys(STALE_US_LABELS) as (keyof typeof STALE_US_LABELS)[]), holdCount),
+  sourceRevision: sourceRevision.optional().catch(undefined),
 }).refine(({ count, signalOnly, reasonCounts }) =>
   signalOnly <= count && Object.values(reasonCounts).every(n => n > 0) &&
   Object.values(reasonCounts).reduce((total, n) => total + n, 0) === count,
-);
+).transform(audit => {
+  const detail = audit.sourceRevision;
+  const total = audit.reasonCounts["us-source-revision"] ?? 0;
+  if (!detail) return audit;
+  const counts = Object.values(detail.reasonCounts);
+  return counts.every(n => n > 0) && counts.reduce((sum, n) => sum + n, 0) === total
+    && detail.cooldown + detail.due <= total && detail.legacyEligible <= detail.cooldown
+    && detail.legacyEligible <= (detail.reasonCounts["legacy-ohl"] ?? 0)
+    ? audit : { ...audit, sourceRevision: undefined };
+});
 const optionalHeldInput = heldInput.nullable().optional().catch(null);
 const knownCadence = z.object({
   cron: z.array(z.string().regex(/^[0-9*,/ -]+$/).max(60)).min(1).max(12),
