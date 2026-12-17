@@ -720,6 +720,18 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
       const params = new URL(target.url()).searchParams;
       expect(Object.fromEntries(params)).toMatchObject({ symbol: '2330.TW', tf: '1W', p: period, view: 'table', statement });
       expect(await noHorizontalScroll(target)).toBeLessThanOrEqual(0);
+      if ((target.viewportSize()?.width ?? Infinity) <= 1099) {
+        const quote = target.getByTestId('financials-header-quote');
+        const tabs = target.getByRole('navigation', { name: '個股頁面' });
+        await expect(quote).toBeVisible();
+        await expect(tabs).toBeVisible();
+        expect(await tabs.evaluate(node => getComputedStyle(node.parentElement!).gridArea)).toBe('views');
+        const quoteBox = (await quote.boundingBox())!;
+        const tabsBox = (await tabs.boundingBox())!;
+        expect(tabsBox.x + tabsBox.width).toBeLessThanOrEqual(quoteBox.x + 1);
+        expect(tabsBox.y).toBeLessThan(quoteBox.y + quoteBox.height);
+        expect(quoteBox.y).toBeLessThan(tabsBox.y + tabsBox.height);
+      }
       const scroller = target.getByRole('region', { name: `${label}數字表，可左右捲動` });
       const canScroll = await scroller.evaluate((element) => element.scrollWidth > element.clientWidth);
       if (canScroll) {

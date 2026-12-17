@@ -88,7 +88,9 @@
     padding-block-end: 0;
   }
   .fin-stock-header .fin-head-main { grid-area: title; }
-  .fin-stock-header .ws-stock-controls {
+  /* The shared chart CSS may load after Financials on tab switches; do not
+     let its generic "controls" area create an implicit column on tablets. */
+  .ws-header.fin-stock-header:has(.fin-header-quote) > .ws-stock-controls {
     grid-area: views;
     margin: 0;
     padding: 0 0 0 8px;
