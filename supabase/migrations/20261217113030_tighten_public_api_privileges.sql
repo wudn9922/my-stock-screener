@@ -37,6 +37,17 @@ begin
       or (n.nspname='net' and p.prokind='f' and p.proname in ('http_post','http_get','http_delete'))
   loop
     execute format('revoke execute on function %s from public, anon, authenticated',target);
+    -- A managed extension may not be owned by this migration role. REVOKE
+    -- can warn rather than fail when the role has no grant option; never
+    -- report a successful lockdown if inherited EXECUTE is still effective.
+    if has_function_privilege('anon',target,'EXECUTE')
+      or has_function_privilege('authenticated',target,'EXECUTE') then
+      raise exception 'Browser roles retain EXECUTE on %; review function owner or inherited grants before applying',target;
+    end if;
   end loop;
+  if has_table_privilege('anon','public.index_configs','TRUNCATE,REFERENCES,TRIGGER')
+    or has_table_privilege('authenticated','public.index_configs','TRUNCATE,REFERENCES,TRIGGER') then
+    raise exception 'Browser roles retain legacy index_configs privileges; review inherited grants';
+  end if;
 end $$;
 commit;

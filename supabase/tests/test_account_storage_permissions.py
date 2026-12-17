@@ -848,6 +848,10 @@ class PublicApiPrivilegesTests(_PostgresFixture):
         self.run_sql(migration.read_text())
         self.run_sql(migration.read_text())
         self.run_sql((root / "public_api_privileges.sql").read_text())
+        self.run_sql("create role inherited_fixture; grant inherited_fixture to anon;"
+                     "grant execute on function net.http_post(text) to inherited_fixture;")
+        self.assertIn("retain EXECUTE", self.run_sql(migration.read_text(), success=False))
+
 
 
 class BreakoutPollIndexTests(_PostgresFixture):
