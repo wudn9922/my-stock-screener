@@ -34,10 +34,11 @@ test('LINE breakout reminders default off; only the signed-in account can enable
   await expect(toggle).toBeEnabled();
   await expect(toggle).not.toBeChecked();
   expect(saved).toEqual([]);
-  await toggle.check();
+  // The controlled switch changes only after the authenticated response.
+  await toggle.click();
   await expect(toggle).toBeChecked();
   await expect.poll(() => saved).toEqual([true]);
-  await toggle.uncheck();
+  await toggle.click();
   await expect(toggle).not.toBeChecked();
   await expect.poll(() => saved).toEqual([true, false]);
 });
