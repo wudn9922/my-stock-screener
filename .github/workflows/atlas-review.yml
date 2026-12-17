@@ -346,7 +346,9 @@ jobs:
   site-regressions:
     needs: input-snapshot
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # #865 shard 6 lost two 360s install attempts, then reached 379/391
+    # regressions before the runner timeout. Keep install bounded independently.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:

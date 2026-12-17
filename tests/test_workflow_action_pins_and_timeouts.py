@@ -75,6 +75,17 @@ class WorkflowActionsAndTimeoutsTest(unittest.TestCase):
                 doc = yaml.load((GITHUB / "workflows" / file).read_text(), Loader=yaml.BaseLoader)
                 self.assertEqual(int(doc["jobs"][name]["timeout-minutes"]), limit)
 
+    def test_site_shard_runner_has_headroom_after_bounded_browser_install(self):
+        doc = yaml.load((GITHUB / "workflows/atlas-review.yml").read_text(), Loader=yaml.BaseLoader)
+        site = doc["jobs"]["site-regressions"]
+        self.assertEqual(site["timeout-minutes"], "45")
+        self.assertEqual(site["strategy"]["matrix"]["shard"], ["1", "2", "3", "4", "5", "6"])
+        install = next(step for step in site["steps"] if step.get("name") == "Install browsers")
+        self.assertEqual(install["timeout-minutes"], "20")
+        self.assertIn("install-playwright.sh chromium webkit", install["run"])
+        regressions = next(step for step in site["steps"] if step.get("name") == "Desktop, phone and WebKit regressions")
+        self.assertIn("site-ci.mjs required", regressions["run"])
+
     def test_scoped_timeout_change_does_not_raise_step_or_conservative_pe_limits(self):
         def jobs(file):
             return yaml.load((GITHUB / "workflows" / file).read_text(encoding="utf-8"),
