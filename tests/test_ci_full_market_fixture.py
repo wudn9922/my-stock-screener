@@ -1,0 +1,59 @@
+"""The deterministic PR fixture covers both production builders and their hard gates."""
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import ci_full_market_fixture as fixture
+
+
+class FullMarketFixtureTest(unittest.TestCase):
+    def test_roster_names_clocks_and_known_gaps_are_reproducible(self):
+        sizes = {"TWSE": 80, "TPEx": 50, "US": 60}
+        with tempfile.TemporaryDirectory() as scratch:
+            left, right = (Path(scratch) / variant for variant in ("left", "right"))
+            fixture.create_cache(left, sizes)
+            fixture.create_cache(right, sizes)
+            for filename in ("lists.json", "state.json", "bars/CI0000.TW.csv", "bars/CI0000.csv"):
+                self.assertEqual((left / filename).read_bytes(), (right / filename).read_bytes(), filename)
+            self.assertFalse((left / "bars/CI0049.TW.csv").exists())
+            self.assertFalse((left / "bars/CI0049.TWO.csv").exists())
+            self.assertTrue((left / "bars/CI0050.csv").is_file())
+            self.assertEqual((left / "bars/CI0000.TW.csv").read_text().splitlines()[-1].split(",")[0], fixture.LAST_DAY)
+
+    def test_small_fixture_exercises_both_report_entrypoints(self):
+        sizes = {"TWSE": 6, "TPEx": 6, "US": 10}
+        with (
+            tempfile.TemporaryDirectory() as scratch,
+            patch.object(fixture, "LIST_SIZES", sizes),
+            patch.object(fixture.breakout, "MIN_LIST", sizes),
+            patch.object(fixture.breakout.bo, "MIN_EVALUATED", 1),
+        ):
+            # The real 90% checks remain in effect even in this scaled-down
+            # unit case; only the roster-size floor changes.
+            output = Path(scratch) / "fixture"
+            fixture.run(output)
+            self.assertTrue((output / "reports/breakouts.json").is_file())
+            self.assertTrue((output / "reports/breadth.json").is_file())
+
+    def test_production_builders_reject_a_fixture_below_90_percent(self):
+        sizes = {"TWSE": 5, "TPEx": 5, "US": 10}
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            cache = root / "cache"
+            fixture.create_cache(cache, sizes)
+            # Retain all roster entries and completion flags. Remove two bars
+            # files so US is 8/10, while Taiwan remains good.
+            for name in ("CI0000.csv", "CI0001.csv"):
+                (cache / "bars" / name).unlink()
+            with patch.object(fixture.breakout, "MIN_LIST", sizes), patch.object(fixture.breakout.bo, "MIN_EVALUATED", 1):
+                for name, builder in (("breadth", fixture.breadth), ("breakouts", fixture.breakout)):
+                    with self.subTest(name=name), patch.object(builder, "datetime", fixture.FixtureClock):
+                        result = root / name / f"{name}.json"
+                        args = ["--cache-dir", str(cache), "--out", str(result)]
+                        if name == "breakouts":
+                            args += ["--breadth-dir", str(root)]
+                        self.assertEqual(builder.main(args), 1)
+                        self.assertFalse(result.exists())
