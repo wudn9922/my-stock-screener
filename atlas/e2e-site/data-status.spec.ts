@@ -83,6 +83,26 @@ const payload = {
   ],
 };
 
+test("US archive audit distinguishes recent signals from listed stocks before collection", async ({ page }) => {
+  await mockSite(page);
+  const archiveStaleUS = { observedAt: "2026-12-17T03:00:00Z", count: 436, signalOnly: 4,
+    unknownIndex: 3, scanSessions: 19,
+    reasonCounts: { "us-source-revision": 413, "incomplete-history": 7, "insufficient-budget": 7, unknown: 6,
+      "nonpositive-or-nonfinite-price": 2, "nonpositive-or-nonfinite-price; alpaca:no-bar": 1 } };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload,
+    generatedAt: "2026-12-17T04:00:00Z", archiveStaleUS } }));
+  await page.goto("./?page=console&view=status");
+  const audit = page.getByRole("region", { name: "美股封存落後原因" });
+  await expect(audit).toContainText("收集前共 436 檔");
+  await expect(audit).toContainText("現行名單 432 檔，另有近期訊號 4 檔");
+  await expect(audit).toContainText("美股來源修正比對未通過 413 檔");
+  await expect(audit).toContainText("尚無足夠紀錄判斷 6 檔");
+  await expect(audit).toContainText("近期訊號紀錄 19/21 日，另有 3 檔");
+  await audit.scrollIntoViewIfNeeded();
+  await settleLayout(page);
+  expect(await audit.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
 test("news capture failures show the retained snapshot age, not a trading-day lag", async ({ page }) => {
   await mockSite(page);
   const shot = { ...sources[2], id: "news-shot-barrons", name: "Barron's 新聞截圖", market: "US",

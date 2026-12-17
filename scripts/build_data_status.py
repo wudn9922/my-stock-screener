@@ -756,6 +756,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     result = {"version": 1, "generatedAt": now.isoformat(), "summary": {state: sum(row["status"] == state for row in sources) for state in STATES}, "sources": sources, "workflows": list(workflows)}
     result["summary"]["late"] += sum(run["status"] == "late" for run in result["workflows"])
     universe = loaded.get("universe.json", (None, None))[0]
+    result["archiveStaleUS"] = market_holds.stale_us_observation(universe, now)
     result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
     return result
 

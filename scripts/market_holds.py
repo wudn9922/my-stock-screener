@@ -68,6 +68,31 @@ def exact_count(value):
     return type(value) is int and 0 <= value <= 1_000_000
 
 
+US_STALE_REASONS = ARCHIVE_REASONS | {
+    "nonpositive-or-nonfinite-price", "nonpositive-or-nonfinite-price; alpaca:no-bar",
+    "archive-adjustment-blocked", "unknown",
+}
+
+
+def stale_us_observation(universe, now):
+    """Publish only coherent aggregate fields from the pre-collection index audit."""
+    markets = universe.get("markets") if isinstance(universe, dict) else None
+    us = markets.get("US") if isinstance(markets, dict) else None
+    part = us.get("archiveStaleUS") if isinstance(us, dict) and us.get("scope") == "full" else None
+    if not isinstance(part, dict) or type(part.get("version")) is not int or part["version"] != 1:
+        return None
+    stamp = observed_stamp(part.get("observedAt"), now)
+    numbers = {key: part.get(key) for key in ("count", "signalOnly", "unknownIndex", "scanSessions")}
+    reasons = part.get("reasonCounts")
+    if (stamp is None or not all(map(exact_count, numbers.values()))
+            or numbers["signalOnly"] > numbers["count"] or numbers["scanSessions"] > 21
+            or not isinstance(reasons, dict)
+            or any(code not in US_STALE_REASONS or not exact_count(n) or not n for code, n in reasons.items())
+            or sum(reasons.values()) != numbers["count"]):
+        return None
+    return {"observedAt": stamp.isoformat(), "reasonCounts": reasons, **numbers}
+
+
 def archive_observation(part, now):
     if not isinstance(part, dict) or type(part.get("version")) is not int or part["version"] != 1:
         return None

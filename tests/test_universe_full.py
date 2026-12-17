@@ -181,6 +181,34 @@ class UsSourcesTest(unittest.TestCase):
         for reason in ("warrant", "preferred", "fixed-income", "right", "spac", "fund"):
             self.assertIn(reason, excluded)
 
+    def test_legacy_when_issued_needs_a_current_independent_regular_listing(self):
+        header = "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares\n"
+        lines = ("CEG|Constellation Energy Corporation - Common Stock When-Issued|Q|N|N|40|N|N\n"
+                 "SNDK|Sandisk Corporation - Common Stock When-Issued|Q|N|N|10|N|N\n"
+                 "FOO.WI|Foo - Common Stock When-Issued|Q|N|N|100|N|N\n"
+                 "FILEV|New - Common Stock When-Issued|Q|N|N|100|N|N\n")
+        directory = header + lines + "File Creation Time: 1216202621:31|||||||\n"
+        def profile(name):
+            return {"name": name + " Common Stock", "lastSale": 9, "marketCap": 1_000_000}
+
+        candidates = {"CEG": profile("Constellation Energy Corporation"), "SNDK": profile("Sandisk Corporation"),
+                      "FOO": profile("Foo"), "FILEV": profile("New"), "AES": profile("AES")}
+        def parse(rows=candidates, today="2026-12-17", text=directory):
+            return us.parse_us_listed(text, "", current_screener=rows, today=today)
+
+        self.assertFalse(parse(None))
+        self.assertFalse(parse(today="2026-12-18"))
+        self.assertFalse(parse(today="2026-12-15"))
+        self.assertFalse(parse(text=header + lines))
+        self.assertEqual(set(parse()), {"SNDK", "CEG"})
+        self.assertEqual(parse()["SNDK"]["name"], "Sandisk Corporation")
+        for case in (profile("Different"), profile("Sandisk") | {"name": "Sandisk Corporation Preferred Stock"},
+                     profile("Sandisk Corporation") | {"lastSale": 0},
+                     profile("Sandisk Corporation") | {"marketCap": None}):
+            self.assertFalse(parse({"SNDK": case}))
+        for flags in ("Q|N|N|40|Y|N", "Q|N|N|40|N|Y", "Q|Y|N|40|N|N", "Q|N|D|40|N|N"):
+            self.assertNotIn("CEG", parse(text=directory.replace("Q|N|N|40|N|N", flags)))
+
     def test_symbol_normalization(self):
         self.assertEqual(us.normalize_us_symbol("BRK.B"), "BRK-B")
         self.assertEqual(us.normalize_us_symbol("BRK/B"), "BRK-B")
