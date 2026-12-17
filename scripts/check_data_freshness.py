@@ -8,6 +8,7 @@ import csv
 import io
 import copy
 from datetime import date, datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -209,36 +210,113 @@ def upcoming_events_receipt_issue(payload, receipt, now):
     return {}, set()
 
 
+WARRANT_WORKFLOW = 'warrant-data.yml'
+WARRANT_HELD_STEP = 'Warrant catalogue held (official source unavailable)'
+WARRANT_RUN_LIMIT = 12
+WARRANT_JOB_LIMIT = 30
+
+
+def _complete_warrant_listing(payload, key, limit):
+    rows, total = payload[key], payload.get('total_count')
+    if not isinstance(rows, list) or type(total) is not int or not 0 <= total <= limit or len(rows) != total:
+        raise ValueError('Incomplete warrant Actions evidence')
+    if not all(isinstance(row, dict) for row in rows):
+        raise ValueError('Invalid warrant Actions evidence')
+    return rows
+
+
+def _warrant_steps(job):
+    steps = job['steps']
+    if not isinstance(steps, list) or not all(isinstance(step, dict) and isinstance(step.get('name'), str) for step in steps):
+        raise ValueError('Invalid warrant step metadata')
+    return steps
+
+
+def _warrant_step_at(steps, name, created, updated):
+    steps = [step for step in steps if step.get('name') == name]
+    if len(steps) != 1 or steps[0].get('status') != 'completed' or steps[0].get('conclusion') != 'success':
+        return None
+    completed = scheduled_workflow_guard.parse_timestamp(steps[0]['completed_at'])
+    return completed if created <= completed <= updated else None
+
+
+def _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
+    # The caller reads the attempt-specific endpoint. If a field is present,
+    # it must agree too; never combine a publish, receipt or opt-in across jobs
+    # belonging to different runs/attempts.
+    if any(type(job.get('run_id')) is not int or job['run_id'] != run_id
+           or type(job.get('run_attempt', attempt)) is not int or job.get('run_attempt', attempt) != attempt
+           for job in jobs):
+        raise ValueError('Warrant job identity mismatch')
+    completed = [job for job in jobs if job.get('status') == 'completed' and job.get('conclusion') == 'success']
+    refresh = [job for job in completed if job.get('name') == 'refresh']
+    if len(refresh) != 1:
+        return None
+
+    opted_in_at = None
+    if external:
+        lookup = [job for job in completed if job.get('name') == 'delivery-slot / lookup']
+        if len(lookup) != 1:
+            return None
+        opted_in_at = _warrant_step_at(_warrant_steps(lookup[0]), scheduled_workflow_guard.EXTERNAL_OPT_IN, created, updated)
+        if opted_in_at is None:
+            return None
+
+    steps = _warrant_steps(refresh[0])
+    publish_step = scheduled_workflow_guard.WARRANT_PUBLISH_STEP
+    published = _warrant_step_at(steps, publish_step, created, updated)
+    held = _warrant_step_at(steps, WARRANT_HELD_STEP, created, updated)
+    receipt = _warrant_step_at(steps, f'{scheduled_workflow_guard.RECEIPT} {slot.isoformat()}', created, updated)
+    if published and receipt and not held and (opted_in_at or created) <= published <= receipt:
+        return receipt, 'published'
+    has_successful_receipt = any(step['name'].startswith(scheduled_workflow_guard.RECEIPT)
+                                 and step.get('conclusion') == 'success' for step in steps)
+    if held and not published and not has_successful_receipt and (opted_in_at or created) <= held and any(
+            step.get('name') == publish_step and step.get('status') == 'completed'
+            and step.get('conclusion') == 'skipped' for step in steps):
+        return held, 'held'
+    return None
+
+
 def warrant_publication_issue(fetch, now):
-    """Read the explicit A7 hold marker, not an ambiguous green job."""
+    """Only exact, same-attempt evidence can change warrant catalogue health."""
     key = 'producer/warrants'
+    since = (now - timedelta(days=3)).astimezone(timezone.utc).replace(microsecond=0)
+    clock = scheduled_workflow_guard.clock_for(WARRANT_WORKFLOW)
+    query = urllib.parse.urlencode({'branch': 'main', 'status': 'completed', 'created': '>=' + since.strftime('%Y-%m-%dT%H:%M:%SZ'),
+                                    'per_page': WARRANT_RUN_LIMIT})
+    outcomes, seen = [], set()
     try:
-        inventory = fetch('actions/workflows/warrant-data.yml/runs?branch=main&status=completed&per_page=3')
-        rows = inventory['workflow_runs']
-        if not isinstance(rows, list) or len(rows) > 3:
-            return {}, set()
-        for run in rows:
-            if not isinstance(run, dict) or run.get('head_branch') != 'main' or type(run.get('id')) is not int:
-                return {}, set()
-            at = scheduled_workflow_guard.parse_timestamp(run['updated_at'])
-            if not now - timedelta(days=3) <= at <= now:
+        inventory = fetch(f'actions/workflows/{WARRANT_WORKFLOW}/runs?{query}')
+        for run in _complete_warrant_listing(inventory, 'workflow_runs', WARRANT_RUN_LIMIT):
+            if run.get('head_branch') != 'main' or run.get('status') != 'completed':
+                raise ValueError('Unexpected warrant run')
+            event = run.get('event')
+            if event not in {'schedule', 'workflow_dispatch'}:
                 continue
-            jobs = fetch(f"actions/runs/{run['id']}/jobs?per_page=30")['jobs']
-            if not isinstance(jobs, list) or len(jobs) > 30:
-                return {}, set()
-            steps = next((job.get('steps') for job in jobs if job.get('name') == 'refresh' and job.get('status') == 'completed'), None)
-            if not isinstance(steps, list):
-                continue
-            results = {step.get('name'): step.get('conclusion') for step in steps if isinstance(step, dict)}
-            held = results.get('Warrant catalogue held (official source unavailable)') == 'success'
-            published = results.get('Publish warrant-owned files') == 'success'
-            if held and not published:
-                return {key: '權證資料：官方來源暫時無法取得，本次保留舊主檔'}, {key}
-            if published and not held:
-                return {}, {key}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        pass
-    return {}, set()
+            run_id, attempt = run.get('id'), run.get('run_attempt')
+            if (type(run_id) is not int or run_id <= 0 or run_id in seen
+                    or type(attempt) is not int or attempt < 1):
+                raise ValueError('Invalid warrant run identity')
+            seen.add(run_id)
+            created = scheduled_workflow_guard.parse_timestamp(run['created_at'])
+            updated = scheduled_workflow_guard.parse_timestamp(run['updated_at'])
+            if not since <= created <= updated <= now:
+                raise ValueError('Warrant run outside inventory window')
+            external = event == 'workflow_dispatch'
+            slot = scheduled_workflow_guard.dispatch_slot(clock, created) if external else clock.containing_slot(created)
+            path = f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={WARRANT_JOB_LIMIT}'
+            jobs = _complete_warrant_listing(fetch(path), 'jobs', WARRANT_JOB_LIMIT)
+            if result := _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
+                at, outcome = result
+                outcomes.append((slot, at, run_id, outcome))
+    except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
+        return {}, set()  # Unknown or truncated evidence cannot clear or invent a hold.
+    if not outcomes:
+        return {}, set()
+    if max(outcomes)[-1] == 'held':
+        return {key: '權證資料：官方來源暫時無法取得，本次保留舊主檔'}, {key}
+    return {}, {key}
 
 
 PUBLISHED_ARTIFACTS = {
