@@ -9,7 +9,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   one-shot:
-    if: github.repository == 'wudn9922/my-stock-screener' && github.event.before == '22e6edf506a6e217597b5afd14248bd03f6eff44' && github.run_attempt == 1
+    if: github.repository == 'wudn9922/my-stock-screener' && github.event.before == '9f67b5db19a975c07832f474512130863096099f' && github.run_attempt == 1
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
@@ -50,6 +50,9 @@ jobs:
           status, rh, out=req("/v1/chat/completions", payload)
           print("orca_probe_post_attempts=1 http_status="+str(status), flush=True)
           if status!=200:
+              wait=rh.get("Retry-After","")
+              if re.fullmatch(r"[0-9]{1,8}",wait):
+                  print("retry_after_seconds="+wait)
               err=out.get("error")
               if isinstance(err,dict):
                   val=err.get("code")
