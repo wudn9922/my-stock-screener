@@ -1,4 +1,4 @@
-"""breakout_alert 手機通知（Web Push）：只在 Discord 成功後推播，且推播失敗不影響提醒。"""
+"""breakout_alert 手機通知（Web Push）：驗證 Discord 與手機獨立送出、帳號不能被改寫。"""
 import io
 import uuid
 import unittest
@@ -119,13 +119,34 @@ class WebPushTests(unittest.TestCase):
             "tag": "2330.TW:ma20",
         })
 
-    def test_no_push_when_discord_fails_and_discord_errors_still_propagate(self):
+    def test_push_survives_discord_false_or_exception_without_exposing_error(self):
+        for discord in (FakeDiscord(sent=False), FakeDiscord(error=RuntimeError("fixture-private-error"))):
+            session = FakeSession()
+            client = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
+            sent, output = self.quiet(PushingNotifier(discord, client, USER).send_breakout, **BREAKOUT)
+            self.assertTrue(sent)
+            self.assertEqual(len(session.calls), 1)
+            self.assertNotIn("fixture-private-error", output)
+
+    def test_wrong_configured_owner_cannot_receive_even_if_push_is_configured(self):
+        notifier = FakeDiscord()
+        session = FakeSession()
+        wrapped, _ = self.quiet(with_web_push, notifier, USER, session=session,
+                                environ={**ENV, "SUPABASE_USER_ID": "U" + "2" * 32})
+        self.assertIs(wrapped, notifier)
+        self.assertEqual(session.calls, [])
+
+    def test_web_push_keeps_owner_fields_and_disallows_redirects(self):
         session = FakeSession()
         client = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
-        self.assertFalse(PushingNotifier(FakeDiscord(sent=False), client, USER).send_breakout(**BREAKOUT))
-        with self.assertRaises(RuntimeError):
-            PushingNotifier(FakeDiscord(error=RuntimeError("Discord 429")), client, USER).send_breakout(**BREAKOUT)
-        self.assertEqual(session.calls, [])
+        sent, _ = self.quiet(client.notify, USER, {
+            **breakout_message(**BREAKOUT), "line_user_id": None, "action": None,
+        })
+        self.assertTrue(sent)
+        kwargs = session.calls[0][1]
+        self.assertEqual(kwargs["json"]["line_user_id"], USER)
+        self.assertEqual(kwargs["json"]["action"], "push.notify")
+        self.assertFalse(kwargs["allow_redirects"])
 
     def test_push_failures_never_break_the_alert_and_never_log_secrets(self):
         for session in (FakeSession(error=requests.Timeout("slow")), FakeSession(response=FakeResponse(503, {"ok": False})),

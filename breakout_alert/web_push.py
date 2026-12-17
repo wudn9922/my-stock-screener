@@ -1,7 +1,7 @@
 """
 Atlas 手機通知（標準 Web Push）。
 
-Discord 提醒成功後，另外請 Supabase user-settings 函式（push.notify）把同一則提醒
+不論 Discord 是否送達，皆可請 Supabase user-settings 函式（push.notify）把同一則提醒
 推播到該帳號訂閱的手機；點通知直接開啟該股票的 Atlas 圖表。
 
 - 預設送往 SUPABASE_URL 同專案的 user-settings；WEB_PUSH_NOTIFY_URL=off 可停用。推播失敗不影響原本的 Discord 提醒。
@@ -130,9 +130,10 @@ class WebPushClient:
         try:
             response = self.session.post(
                 self.notify_url,
-                json={"action": "push.notify", "line_user_id": line_user_id, **message},
+                json={**message, "action": "push.notify", "line_user_id": line_user_id},
                 headers={"Authorization": f"Bearer {self.service_key}"},
                 timeout=PUSH_TIMEOUT_SECONDS,
+                allow_redirects=False,
             )
             if response.status_code != 200:
                 print(f"⚠️ 手機通知失敗，HTTP {response.status_code}")
@@ -161,10 +162,7 @@ class WebPushClient:
 
 
 class PushingNotifier:
-    """
-    包住 DiscordNotifier：Discord 提醒成功後再推播到手機。
-    Discord 的成功／失敗與例外完全照舊回傳，推播結果不影響提醒狀態。
-    """
+    """Discord 和手機分別嘗試；一個管道送達仍算成功，不重送已送達的通知。"""
 
     def __init__(self, notifier, push_client, line_user_id):
         self._notifier = notifier
@@ -175,20 +173,24 @@ class PushingNotifier:
         return getattr(self._notifier, name)
 
     def send_breakout(self, **kwargs):
-        sent = self._notifier.send_breakout(**kwargs)
-        if sent:
-            try:
-                self._push.notify(self._line_user_id, breakout_message(**kwargs))
-            except Exception as exc:  # noqa: BLE001
-                print(f"⚠️ 手機通知內容建立失敗：{type(exc).__name__}")
-        return sent
-
-    def push_drawing_alert(self, **kwargs):
-        """drawing_alerts 在 Discord 畫線提醒成功後逐則呼叫。"""
         try:
-            self._push.notify(self._line_user_id, drawing_message(**kwargs))
+            sent = bool(self._notifier.send_breakout(**kwargs))
+        except Exception as exc:  # noqa: BLE001 - never block the independent push path
+            print(f"⚠️ Discord 提醒失敗：{type(exc).__name__}")
+            sent = False
+        push_sent = self._attempt_push(breakout_message, kwargs)
+        return sent or push_sent
+
+    def _attempt_push(self, render, kwargs):
+        try:
+            return bool(self._push.notify(self._line_user_id, render(**kwargs)))
         except Exception as exc:  # noqa: BLE001
             print(f"⚠️ 手機通知內容建立失敗：{type(exc).__name__}")
+            return False
+
+    def push_drawing_alert(self, **kwargs):
+        """Each drawing attempts its authorized mobile channel independently."""
+        return self._attempt_push(drawing_message, kwargs)
 
     def close(self):
         try:
@@ -200,7 +202,10 @@ class PushingNotifier:
 def with_web_push(notifier, line_user_id, session=None, environ=None):
     """有設定推播時回傳包裝後的 notifier，否則原樣回傳。"""
     client = WebPushClient.from_env(session=session, environ=environ)
-    if client is None or not line_user_id:
+    settings = os.environ if environ is None else environ
+    configured_owner = settings.get("SUPABASE_USER_ID", "").strip()
+    if (client is None or not isinstance(line_user_id, str) or not line_user_id.strip()
+            or (configured_owner and configured_owner != line_user_id)):
         return notifier
     print("📱 手機通知已啟用")
     return PushingNotifier(notifier, client, line_user_id)

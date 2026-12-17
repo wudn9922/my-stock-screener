@@ -511,7 +511,7 @@ class BreakoutEngine:
                 )
 
             except Exception as exc:
-                # Discord 失敗時不更新 previous_side，
+                # 提醒尚未送達時不更新 previous_side，
                 # 下次執行仍會重新嘗試提醒。
                 results.append(
                     BreakoutResult(
@@ -523,16 +523,15 @@ class BreakoutEngine:
                         action="alert_failed",
                         direction=direction,
                         message=(
-                            f"{type(exc).__name__}: "
-                            f"{exc}"
+                            type(exc).__name__
                         )
                     )
                 )
 
                 print(
                     f"❌ {ticker} MA{ma_period}"
-                    "｜Discord 提醒失敗"
-                    f"｜{type(exc).__name__}: {exc}"
+                    "｜提醒失敗"
+                    f"｜{type(exc).__name__}"
                 )
 
                 continue
@@ -547,7 +546,7 @@ class BreakoutEngine:
                         current_side=current_side,
                         action="alert_failed",
                         direction=direction,
-                        message="Discord 回傳失敗"
+                        message="所有已設定的提醒管道皆未送達"
                     )
                 )
 
@@ -576,7 +575,7 @@ class BreakoutEngine:
                     current_side=current_side,
                     action="alert_sent",
                     direction=direction,
-                    message="Discord 提醒成功"
+                    message="至少一個提醒管道已送達"
                 )
             )
 
@@ -701,8 +700,7 @@ class BreakoutEngine:
                         current_side="unknown",
                         action="processing_failed",
                         message=(
-                            f"{type(exc).__name__}: "
-                            f"{exc}"
+                            type(exc).__name__
                         )
                     )
                 )

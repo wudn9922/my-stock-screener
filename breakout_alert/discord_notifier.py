@@ -144,9 +144,13 @@ def build_other_ma_text(
 
 class DiscordNotifier:
     def __init__(self):
-        self.webhook_url = (
-            get_discord_webhook_url()
-        )
+        try:
+            self.webhook_url = get_discord_webhook_url()
+        except RuntimeError:
+            # A disabled/unconfigured channel is not a monitor startup error.
+            # Other independently configured destinations can still receive.
+            self.webhook_url = None
+            print("ℹ️ Discord 提醒未設定")
 
         self.session = requests.Session()
 
@@ -165,6 +169,9 @@ class DiscordNotifier:
         up_ratio=BREAKOUT_UP_RATIO,
         down_ratio=BREAKOUT_DOWN_RATIO
     ):
+        if not self.webhook_url:
+            return False
+
         if direction == "breakout_up":
             icon = "🚨"
             direction_text = (
@@ -272,8 +279,7 @@ class DiscordNotifier:
 
             raise RuntimeError(
                 "Discord 發送失敗，"
-                f"HTTP {response.status_code}："
-                f"{response.text[:300]}"
+                f"HTTP {response.status_code}"
             )
 
         raise RuntimeError(
@@ -288,6 +294,9 @@ class DiscordNotifier:
         content 由 drawing_alerts 組好（單則或合併多則）；
         失敗時拋出例外，由呼叫端回復狀態。
         """
+        if not self.webhook_url:
+            return False
+
         payload = {
             "content": str(content)[:1990],
             "allowed_mentions": {
@@ -340,8 +349,7 @@ class DiscordNotifier:
 
             raise RuntimeError(
                 "Discord 畫線提醒發送失敗，"
-                f"HTTP {response.status_code}："
-                f"{response.text[:300]}"
+                f"HTTP {response.status_code}"
             )
 
         raise RuntimeError(

@@ -859,12 +859,12 @@ def format_alert_block(
 
 
 def push_alert(notifier, alert):
-    """Discord 成功後的手機通知（notifier 有啟用 Web Push 時）；失敗不影響畫線提醒。"""
+    """Return whether this drawing was accepted on its independent mobile channel."""
     push = getattr(notifier, "push_drawing_alert", None)
     if not callable(push):
-        return
+        return False
     try:
-        push(
+        return bool(push(
             ticker=alert.plan.entry.ticker,
             symbol=alert.plan.entry.symbol,
             display_name=str(
@@ -875,9 +875,10 @@ def push_alert(notifier, alert):
             price=alert.plan.price,
             direction=alert.direction,
             timeframe=alert.line.timeframe
-        )
+        ))
     except Exception as exc:
         print(f"⚠️ 畫線手機通知失敗：{type(exc).__name__}")
+        return False
 
 
 def pack_alert_messages(blocks):
@@ -1436,37 +1437,24 @@ class DrawingAlertEngine:
 
         for content, indexes in pack_alert_messages(blocks):
             try:
-                sent = self.notifier.send_drawing_breakout(
-                    content
-                )
-
-                if not sent:
-                    raise RuntimeError("Discord 回傳失敗")
-
-                summary["alert_sent"] = (
-                    summary.get("alert_sent", 0)
-                    + len(indexes)
-                )
-
-                for index in indexes:
-                    alert = alerts[index]
-                    print(
-                        f"📐 {alert.plan.entry.ticker}"
-                        f"｜{alert.line.label} "
-                        f"{alert.line.level:,.2f}"
-                        f"｜{alert.direction}"
-                    )
-                    push_alert(self.notifier, alert)
-
+                discord_sent = bool(self.notifier.send_drawing_breakout(content))
             except Exception as exc:
-                summary["alert_failed"] = (
-                    summary.get("alert_failed", 0)
-                    + len(indexes)
-                )
-                failed_indexes.extend(indexes)
+                discord_sent = False
+                print(f"⚠️ Discord 畫線提醒失敗：{type(exc).__name__}")
+
+            for index in indexes:
+                alert = alerts[index]
+                push_sent = push_alert(self.notifier, alert)
+                if not (discord_sent or push_sent):
+                    summary["alert_failed"] = summary.get("alert_failed", 0) + 1
+                    failed_indexes.append(index)
+                    continue
+                summary["alert_sent"] = summary.get("alert_sent", 0) + 1
                 print(
-                    "❌ Discord 畫線提醒失敗："
-                    f"{type(exc).__name__}: {exc}"
+                    f"📐 {alert.plan.entry.ticker}"
+                    f"｜{alert.line.label} "
+                    f"{alert.line.level:,.2f}"
+                    f"｜{alert.direction}"
                 )
 
         if failed_indexes:

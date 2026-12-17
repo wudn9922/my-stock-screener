@@ -1,6 +1,7 @@
 ﻿import hmac
 import logging
 import os
+import re
 import threading
 import time
 import uuid
@@ -104,13 +105,8 @@ def run_monitor():
             }
         ), 401
 
-    request_id = (
-        request.headers.get(
-            "X-Cloud-Trace-Context",
-            ""
-        ).split("/")[0].strip()
-        or str(uuid.uuid4())
-    )
+    trace_id = request.headers.get("X-Cloud-Trace-Context", "").split("/", 1)[0].strip()
+    request_id = trace_id if re.fullmatch(r"[a-fA-F0-9]{32}", trace_id) else str(uuid.uuid4())
 
     acquired = execution_lock.acquire(
         blocking=False
@@ -141,7 +137,8 @@ def run_monitor():
     )
 
     try:
-        run_breakout_monitor()
+        result = run_breakout_monitor()
+        partial = isinstance(result, dict) and result.get("partial") is True
 
         elapsed_seconds = (
             time.monotonic()
@@ -149,14 +146,15 @@ def run_monitor():
         )
 
         logger.info(
-            "突破監控完成：%s，%.2f 秒",
+            "突破監控完成：%s，%.2f 秒，狀態 %s",
             request_id,
-            elapsed_seconds
+            elapsed_seconds,
+            "partial" if partial else "success"
         )
 
         return jsonify(
             {
-                "status": "success",
+                "status": "partial" if partial else "success",
                 "request_id": request_id,
                 "elapsed_seconds": round(
                     elapsed_seconds,
@@ -164,27 +162,23 @@ def run_monitor():
                 ),
                 "time": utc_now_string()
             }
-        ), 200
+        ), 207 if partial else 200
 
-    except Exception as exc:
+    except Exception:
         elapsed_seconds = (
             time.monotonic()
             - started_at
         )
 
-        logger.exception(
-            "突破監控失敗：%s",
-            request_id
-        )
+        # Raw upstream response bodies and signed URLs do not belong in
+        # authenticated responses or the service's status/heartbeat log.
+        logger.error("突破監控失敗：%s，狀態 500", request_id)
 
         return jsonify(
             {
                 "status": "error",
                 "request_id": request_id,
-                "error_type": (
-                    type(exc).__name__
-                ),
-                "message": str(exc)[:300],
+                "message": "突破監控執行失敗，請以請求編號查看服務狀態。",
                 "elapsed_seconds": round(
                     elapsed_seconds,
                     2

@@ -441,6 +441,17 @@ class EngineTest(unittest.TestCase):
         self.assertEqual(summary["alert_sent"], 1)
         self.assertEqual(len(self.notifier.messages), 1)
 
+    def test_phone_delivery_keeps_state_when_discord_fails_without_duplicate_run(self):
+        self.cycle(98)
+        self.cycle(101)
+        self.notifier.fail = True
+        calls = []
+        self.notifier.push_drawing_alert = lambda **kwargs: bool(calls.append(kwargs) or True)
+        self.assertEqual(self.cycle(101)["alert_sent"], 1)
+        self.assertEqual(self.store.lines("2330.TW")["h1#h"]["side"], "above")
+        self.cycle(101)
+        self.assertEqual(len(calls), 1)
+
     def test_state_read_failure_sends_nothing(self):
         self.cycle(98)
         self.cycle(101)

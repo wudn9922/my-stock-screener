@@ -243,13 +243,15 @@ def run_drawing_alerts(
             )
 
         print("==============================")
+        return summary
 
     except Exception as exc:
         print(
             "❌ Atlas 畫線提醒處理失敗"
             "（不影響均線提醒）："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
+        return {"processing_failed": 1}
 
 
 def run_moving_average_alerts(
@@ -353,6 +355,14 @@ def run_moving_average_alerts(
             "⚠️ 部分股票處理失敗，"
             "其餘股票已繼續完成"
         )
+    return action_counts
+
+
+def delivery_result(*summaries):
+    keys = ("alert_sent", "alert_failed", "processing_failed", "state_failed", "blocked")
+    totals = {key: sum((outcome or {}).get(key, 0) for outcome in summaries) for key in keys}
+    totals["partial"] = any(totals[key] for key in keys if key != "alert_sent")
+    return totals
 
 
 def main():
@@ -484,9 +494,10 @@ def main():
             due_decisions
         )
 
+        ma_outcome, drawing_outcome = {}, {}
         try:
             if due_configs:
-                run_moving_average_alerts(
+                ma_outcome = run_moving_average_alerts(
                     store=store,
                     notifier=notifier,
                     market_data_provider=(
@@ -506,13 +517,15 @@ def main():
             # 均線流程的例外照常往外拋（原本行為），
             # 但畫線提醒仍會先執行。
             if drawing_configs:
-                run_drawing_alerts(
+                drawing_outcome = run_drawing_alerts(
                     store,
                     notifier,
                     drawing_watchlist,
                     quotes,
                     due_decisions
                 )
+
+        return delivery_result(ma_outcome, drawing_outcome)
 
     finally:
         notifier.close()
