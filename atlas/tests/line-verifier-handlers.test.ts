@@ -1,3 +1,5 @@
+import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
+import { FIXTURE_ADMIN_LINE_ID } from './fixtures/adminOwner';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -6,9 +8,8 @@ import { describe, expect, it, vi } from 'vitest';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineVerifier from '../../supabase/functions/_shared/lineIdToken';
 import { LineHandoffError } from '../../supabase/functions/_shared/lineLoginHandoff';
-import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
 
-const USER = storageAccess.DEFAULT_ADMIN_LINE_ID;
+const USER = FIXTURE_ADMIN_LINE_ID;
 const ID_TOKEN = 'offline-line-id-token';
 const DEVICE_TOKEN = 'atlasdev.' + 'A'.repeat(43);
 

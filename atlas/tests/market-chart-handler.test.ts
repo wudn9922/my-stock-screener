@@ -1,3 +1,4 @@
+import { FIXTURE_ADMIN_LINE_ID } from './fixtures/adminOwner';
 import { mayUseFugleAsSecondary } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
@@ -20,7 +21,7 @@ import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
 import { MIS_NOW, MIS_TODAY, misRows, misYahoo } from './fixtures/twse-mis';
 
-const ADMIN = storageAccess.DEFAULT_ADMIN_LINE_ID;
+const ADMIN = FIXTURE_ADMIN_LINE_ID;
 const USER = 'U11111111111111111111111111111111';
 const CLOUD = 'U22222222222222222222222222222222';
 const DEVICE = 'U33333333333333333333333333333333';
@@ -114,7 +115,7 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
   class Clock extends Date { static now() { return now; } }
   const quota = fakeQuotaDatabase();
   const modes: Record<string, storageAccess.StorageMode> = { [CLOUD]: 'cloud', [DEVICE]: 'device' };
-  const env: Record<string, string> = { SUPABASE_URL: 'https://db.offline.test', SUPABASE_SERVICE_ROLE_KEY: 'service-role-fixture', LINE_LOGIN_CHANNEL_ID: '1234567890', ...options.env };
+  const env: Record<string, string> = { SUPABASE_URL: 'https://db.offline.test', SUPABASE_SERVICE_ROLE_KEY: 'service-role-fixture', LINE_LOGIN_CHANNEL_ID: '1234567890', ADMIN_LINE_USER_ID: ADMIN, ...options.env };
   const source = readFileSync(new URL('../../supabase/functions/market-chart/index.ts', import.meta.url), 'utf8')
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();

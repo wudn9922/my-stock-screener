@@ -1,3 +1,4 @@
+import { FIXTURE_ADMIN_LINE_ID } from './adminOwner';
 import { manageFugleSelfGrant } from '../../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
@@ -449,7 +450,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
         env: {
           get: (key: string) =>
             key === 'ADMIN_LINE_USER_ID'
-              ? policy.DEFAULT_ADMIN_LINE_ID
+              ? FIXTURE_ADMIN_LINE_ID
               : key === 'HOLDINGS_ENCRYPTION_KEY'
                 ? MASTER
                 : key === 'ATLAS_FIXED_PARAMETERS_ENABLED'

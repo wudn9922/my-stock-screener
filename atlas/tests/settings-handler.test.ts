@@ -1,3 +1,5 @@
+import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
+import { FIXTURE_ADMIN_LINE_ID } from './fixtures/adminOwner';
 import { manageFugleSelfGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
@@ -5,7 +7,6 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import { watchlistId, watchlistVersion } from '../../supabase/functions/user-settings/watchlists';
-import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
@@ -104,7 +105,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
       manageFugleSelfGrant,
     Deno: {
       env: {
-        get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? storageAccess.DEFAULT_ADMIN_LINE_ID : (name === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? (enabled ? '1' : '0') : name === 'ATLAS_STOCK_MA_RESET_ENABLED' ? (options.stockResetEnabled ? '1' : '0') : 'configured-test-value'),
+        get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? FIXTURE_ADMIN_LINE_ID : (name === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? (enabled ? '1' : '0') : name === 'ATLAS_STOCK_MA_RESET_ENABLED' ? (options.stockResetEnabled ? '1' : '0') : 'configured-test-value'),
       },
       serve: (callback: typeof handler) => {
         handler = callback;
@@ -129,7 +130,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     console,
     fetch: async (url: string) => {
       fetches.push(String(url));
-      return new Response(JSON.stringify({ sub: options.lineSub ?? storageAccess.DEFAULT_ADMIN_LINE_ID }), { status: 200 });
+      return new Response(JSON.stringify({ sub: options.lineSub ?? FIXTURE_ADMIN_LINE_ID }), { status: 200 });
     },
   });
   const request = async (body: Row) => {
@@ -157,7 +158,7 @@ it('returns needsLink for verified email and forbids personal reads before onboa
 });
 
 describe('user-settings per-list notification settings', () => {
-  const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+  const owner = FIXTURE_ADMIN_LINE_ID;
   const other = { line_user_id: 'U11111111111111111111111111111111', settings: { version: 1, mode: 'custom', lists: {} } };
   it('defaults to every list notifying and stores only the verified account row', async () => {
     const fixture = handlerFixture([other], 1, true, 'atlas_alert_settings');
@@ -221,7 +222,7 @@ describe('user-settings stock parameters', () => {
     const body = { action: 'watchlists.delete', id, expectedUpdatedAt: '2026-10-20T10:00:00Z' };
     const empty = handlerFixture([], 0, true, 'atlas_watchlists');
     expect((await empty.request(body)).status).toBe(200);
-    const changed = handlerFixture([{ id, line_user_id: storageAccess.DEFAULT_ADMIN_LINE_ID, updated_at: '2026-10-20T10:01:00Z' }], 1, true, 'atlas_watchlists');
+    const changed = handlerFixture([{ id, line_user_id: FIXTURE_ADMIN_LINE_ID, updated_at: '2026-10-20T10:01:00Z' }], 1, true, 'atlas_watchlists');
     expect((await changed.request(body)).status).toBe(409);
     expect(changed.rows).toHaveLength(1);
   });
@@ -242,7 +243,7 @@ describe('user-settings stock parameters', () => {
   it('stores a dormant per-ticker preference in the verified user account and updates it at the stock limit', async () => {
     const fixed = {
       id: 1,
-      line_user_id: storageAccess.DEFAULT_ADMIN_LINE_ID,
+      line_user_id: FIXTURE_ADMIN_LINE_ID,
       ticker: 'NVDA',
       group_id: 'ungrouped',
       ma1: 20,
@@ -341,7 +342,7 @@ describe('user-settings stock parameters', () => {
     expect(fixture.rows[0].group_id).toBe('ungrouped');
   });
   it('requires explicit deployment enablement for a stock MA reset and does not remove its row', async () => {
-    const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+    const owner = FIXTURE_ADMIN_LINE_ID;
     const saved = [{ id: 1, line_user_id: owner, ticker: 'NVDA', group_id: 'ungrouped', ma1: 20 }];
     const payload = { action: 'stocks.save', id: 1, ticker: 'NVDA', groupId: 'ungrouped',
       mas: [], timeframeMas: { resetDaily: true } };
@@ -356,7 +357,7 @@ describe('user-settings stock parameters', () => {
   });
 
   it('stores weekly/monthly MAs and explicit empties in timeframe_mas, keeps them when omitted and rejects invalid shapes', async () => {
-    const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+    const owner = FIXTURE_ADMIN_LINE_ID;
     const fixture = handlerFixture();
     const save = (body: Row) => fixture.request({ action: 'stocks.save', ticker: 'NVDA', groupId: 'ungrouped', ...body });
     expect((await save({ mas: [20, 60], timeframeMas: { '1W': [10, 30], '1M': [12] } })).status).toBe(200);
@@ -381,7 +382,7 @@ describe('user-settings stock parameters', () => {
     expect(fixture.rows[0]).toMatchObject({ ma1: 20, timeframe_mas: null });
   });
   it('keeps serving and saving daily MAs before the timeframe_mas column exists, without dropping weekly data silently', async () => {
-    const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
+    const owner = FIXTURE_ADMIN_LINE_ID;
     const fixture = handlerFixture([{ id: 1, line_user_id: owner, ticker: 'NVDA', group_id: 'ungrouped', ma1: 20, ma2: 0, ma3: 0, ma4: 0 }],
       1, true, 'stocks', false, { missingTimeframeColumn: true });
     expect(await fixture.request({ action: 'stocks.list' })).toMatchObject({ status: 200, body: { data: [{ id: 1, ma1: 20 }] } });

@@ -1,3 +1,4 @@
+import { FIXTURE_ADMIN_LINE_ID } from './fixtures/adminOwner';
 import { describe, expect, it, vi } from 'vitest';
 import {
   AUTH_CACHE_MAX_ENTRIES,
@@ -11,7 +12,6 @@ import {
 } from '../../supabase/functions/market-chart/access';
 import { DeviceSessionError } from '../../supabase/functions/_shared/deviceSession';
 import { LINE_VERIFY_URL, verifyLineIdTokenWith } from '../../supabase/functions/_shared/lineIdToken';
-import { DEFAULT_ADMIN_LINE_ID } from '../../supabase/functions/_shared/storageAccess';
 
 const USER = 'U11111111111111111111111111111111';
 const TOKEN = 'line-token-user-0001';
@@ -25,7 +25,7 @@ function gate(overrides: Partial<GateDependencies> = {}) {
   const getStorageMode = vi.fn(async () => 'none' as const);
   const consumeQuota = vi.fn(async () => ({ allowed: true as const }));
   const instance = createMarketChartGate({
-    resolveUser, getStorageMode, consumeQuota, adminId: DEFAULT_ADMIN_LINE_ID, now: () => now, warn: () => {}, ...overrides,
+    resolveUser, getStorageMode, consumeQuota, adminId: FIXTURE_ADMIN_LINE_ID, now: () => now, warn: () => {}, ...overrides,
   });
   return { instance, resolveUser, getStorageMode, consumeQuota, advance: (ms: number) => { now += ms; } };
 }
@@ -95,8 +95,8 @@ describe('market-chart access gate', () => {
   });
 
   it('does not consult storage or quota for the admin', async () => {
-    const g = gate({ resolveUser: async () => DEFAULT_ADMIN_LINE_ID });
-    expect(await g.instance.check(TOKEN)).toEqual({ ok: true, userId: DEFAULT_ADMIN_LINE_ID, storageMode: 'cloud', isAdmin: true });
+    const g = gate({ resolveUser: async () => FIXTURE_ADMIN_LINE_ID });
+    expect(await g.instance.check(TOKEN)).toEqual({ ok: true, userId: FIXTURE_ADMIN_LINE_ID, storageMode: 'cloud', isAdmin: true });
     expect(g.getStorageMode).not.toHaveBeenCalled();
     expect(g.consumeQuota).not.toHaveBeenCalled();
   });

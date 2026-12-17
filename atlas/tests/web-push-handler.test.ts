@@ -1,10 +1,11 @@
+import * as policy from '../../supabase/functions/_shared/storageAccess';
+import { FIXTURE_ADMIN_LINE_ID } from './fixtures/adminOwner';
 import { manageFugleSelfGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it, vi } from 'vitest';
-import * as policy from '../../supabase/functions/_shared/storageAccess';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
@@ -12,7 +13,7 @@ import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDiges
 import * as webPush from '../../supabase/functions/user-settings/webPush';
 import { base64UrlDecode, base64UrlEncode } from '../../supabase/functions/user-settings/webPushCrypto';
 
-const OWNER = policy.DEFAULT_ADMIN_LINE_ID;
+const OWNER = FIXTURE_ADMIN_LINE_ID;
 const A = 'U11111111111111111111111111111111';
 const SERVICE_KEY = 'eyJhbGciOiJIUzI1NiJ9.service-role-offline-test-key.signature';
 // A server key in the other format, held by Cloud Run but not exposed to the Edge runtime env.

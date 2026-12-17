@@ -1,15 +1,16 @@
+import * as policy from '../../supabase/functions/_shared/storageAccess';
+import { FIXTURE_ADMIN_LINE_ID } from './fixtures/adminOwner';
 import * as accountKeys from '../../supabase/functions/_shared/accountKeys';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
-import * as policy from '../../supabase/functions/_shared/storageAccess';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as monitorHandler from '../../supabase/functions/monitor-signals/handler';
 import { createMonitorHandler, MAX_SIGNALS } from '../../supabase/functions/monitor-signals/handler';
 import { projectSignal } from '../../supabase/functions/monitor-signals/contract';
-import { DEFAULT_ADMIN_LINE_ID, StorageAccessError } from '../../supabase/functions/_shared/storageAccess';
+import { StorageAccessError } from '../../supabase/functions/_shared/storageAccess';
 
 const A = 'U11111111111111111111111111111111', B = 'U22222222222222222222222222222222';
 const now = Date.parse('2026-10-28T10:00:00Z');
@@ -42,7 +43,7 @@ const request = (body: Record<string, unknown> = {}) => new Request('https://api
   method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://wudn9922.github.io' },
   body: JSON.stringify({ action: 'list', idToken: 'verified-A', ...body }),
 });
-const handler = (db: ReturnType<typeof database>) => createMonitorHandler({ database: db, adminId: DEFAULT_ADMIN_LINE_ID,
+const handler = (db: ReturnType<typeof database>) => createMonitorHandler({ database: db, adminId: FIXTURE_ADMIN_LINE_ID,
   verifyIdentity: async token => { if (token !== 'verified-A') throw new StorageAccessError(401, 'invalid token', 'TOKEN'); return A; }, now: () => now });
 
 describe('read-only Discord signal projection', () => {
@@ -111,7 +112,7 @@ describe('read-only Discord signal projection', () => {
     let serve!: (request: Request) => Promise<Response>;
     const module = { exports: {} };
     const env: Record<string, string> = { SUPABASE_URL: 'https://database.test', SUPABASE_SERVICE_ROLE_KEY: 'fake-server-key',
-      LINE_LOGIN_CHANNEL_ID: '12345', ADMIN_LINE_USER_ID: DEFAULT_ADMIN_LINE_ID };
+      LINE_LOGIN_CHANNEL_ID: '12345', ADMIN_LINE_USER_ID: FIXTURE_ADMIN_LINE_ID };
     const code = transformSync(readFileSync(new URL('../../supabase/functions/monitor-signals/index.ts', import.meta.url), 'utf8'), { loader: 'ts', format: 'cjs' }).code;
     const urls: string[] = [];
     runInNewContext(code, {
