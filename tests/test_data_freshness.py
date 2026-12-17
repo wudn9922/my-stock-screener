@@ -66,24 +66,137 @@ class ProducerHealthTest(unittest.TestCase):
 
 
 class WarrantProducerHealthTest(unittest.TestCase):
-    def test_requires_exact_hold_marker_and_never_calls_plain_green_a_recovery(self):
-        jobs = [{'name': 'refresh', 'status': 'completed', 'steps': []}]
+    NOW = clock('2026-11-06T14:00:00Z')
+    KEY = 'producer/warrants'
+    HELD = 'Warrant catalogue held (official source unavailable)'
+    PUBLISH = 'Publish the warrant-owned files'
+    OLD_SLOT = '2026-11-05T12:24:00+00:00'
+    NEW_SLOT = '2026-11-06T12:24:00+00:00'
+
+    @staticmethod
+    def run_row(run_id, day, *, event='schedule', attempt=1, created='12:25:00'):
+        return dict(id=run_id, head_branch='main', status='completed', conclusion='success',
+                    run_attempt=attempt, event=event,
+                    created_at=f'{day}T{created}Z', updated_at=f'{day}T13:00:00Z')
+
+    @staticmethod
+    def step(name, created, at='12:55:00', conclusion='success'):
+        return dict(name=name, status='completed', conclusion=conclusion,
+                    completed_at=f'{created["created_at"][:10]}T{at}Z')
+
+    @staticmethod
+    def job(row, steps, *, name='refresh'):
+        return dict(name=name, status='completed', conclusion='success',
+                    run_id=row['id'], run_attempt=row['run_attempt'], steps=steps)
+
+    def lookup(self, row):
+        return self.job(row, [self.step('External scheduled delivery opt-in', row, '12:24:05')],
+                        name='delivery-slot / lookup')
+
+    def held_jobs(self, row):
+        return [self.job(row, [self.step(self.HELD, row), self.step(self.PUBLISH, row, conclusion='skipped')])]
+
+    def published_jobs(self, row, slot=NEW_SLOT, *, publish=PUBLISH, receipt='success'):
+        return [self.job(row, [self.step(publish, row, '12:56:00'),
+                self.step('Scheduled delivery receipt ' + slot, row, '12:57:00', receipt)])]
+
+    def fixture(self, runs, by_attempt, *, total_count=None):
+        calls = []
+
         def fetch(path):
-            if '/workflows/' in path:
-                return {'workflow_runs': [{'id': 16, 'head_branch': 'main', 'updated_at': '2026-11-06T01:00:00Z', 'conclusion': 'success'}]}
-            self.assertEqual(path, 'actions/runs/16/jobs?per_page=30')
-            return {'jobs': jobs}
-        self.assertEqual(health.warrant_publication_issue(fetch, clock()), ({}, set()))
-        jobs[0]['steps'] = [
-            {'name': 'Warrant catalogue held (official source unavailable)', 'conclusion': 'success'},
-            {'name': 'Publish warrant-owned files', 'conclusion': 'skipped'},
-        ]
-        errors, checked = health.warrant_publication_issue(fetch, clock())
-        self.assertEqual(checked, {'producer/warrants'})
-        self.assertIn('保留舊主檔', errors['producer/warrants'])
-        jobs[0]['steps'][0]['conclusion'] = 'skipped'
-        jobs[0]['steps'][1]['conclusion'] = 'success'
-        self.assertEqual(health.warrant_publication_issue(fetch, clock()), ({}, {'producer/warrants'}))
+            calls.append(path)
+            if path.startswith('actions/workflows/warrant-data.yml/runs?'):
+                query = parse_qs(urlsplit(path).query)
+                self.assertEqual(query['branch'], ['main'])
+                self.assertEqual(query['status'], ['completed'])
+                self.assertTrue(query['created'][0].startswith('>='))
+                return {'total_count': len(runs) if total_count is None else total_count, 'workflow_runs': runs}
+            for (run_id, attempt), jobs in by_attempt.items():
+                if path == f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=30':
+                    return jobs if isinstance(jobs, dict) else {'total_count': len(jobs), 'jobs': jobs}
+            self.fail(f'Unexpected metadata request: {path}')
+
+        return fetch, calls
+
+    def assert_held(self, fetch):
+        issues, checked = health.warrant_publication_issue(fetch, self.NOW)
+        self.assertEqual(checked, {self.KEY})
+        self.assertIn('保留舊主檔', issues[self.KEY])
+
+    def test_shared_publish_label_matches_actual_workflow_and_new_receipt_clears_old_hold(self):
+        source = (ROOT / '.github/workflows/warrant-data.yml').read_text()
+        self.assertIn(f'name: {self.PUBLISH}\n', source)
+        self.assertIn('name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"', source)
+        self.assertEqual(health.scheduled_workflow_guard.WARRANT_PUBLISH_STEP, self.PUBLISH)
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        fetch, _ = self.fixture([older, newer], {(16, 1): self.held_jobs(older), (19, 1): self.published_jobs(newer)})
+        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
+
+    def test_recovery_rejects_legacy_publish_label_and_missing_or_skipped_receipt(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        for jobs in (self.published_jobs(newer, publish='Publish warrant-owned files'),
+                     [self.job(newer, [self.step(self.PUBLISH, newer)])],
+                     self.published_jobs(newer, receipt='skipped')):
+            with self.subTest(jobs=jobs):
+                fetch, _ = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 1): jobs})
+                self.assert_held(fetch)
+
+    def test_receipt_cannot_be_borrowed_from_another_job_in_the_same_attempt(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        refresh = [self.job(newer, [self.step(self.PUBLISH, newer)])]
+        other = self.job(newer, [self.step('Scheduled delivery receipt ' + self.NEW_SLOT, newer)], name='verify')
+        fetch, _ = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 1): [*refresh, other]})
+        self.assert_held(fetch)
+
+    def test_manual_preview_cannot_clear_hold_without_formal_opt_in_in_same_attempt(self):
+        older = self.run_row(16, '2026-11-05')
+        manual = self.run_row(19, '2026-11-06', event='workflow_dispatch', created='12:22:00')
+        jobs = self.published_jobs(manual)
+        fetch, _ = self.fixture([manual, older], {(16, 1): self.held_jobs(older), (19, 1): jobs})
+        self.assert_held(fetch)
+        fetch, _ = self.fixture([manual, older], {(16, 1): self.held_jobs(older),
+                                                 (19, 1): [self.lookup(manual), *jobs]})
+        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
+
+    def test_does_not_query_an_old_attempt_or_accept_a_mixed_attempt(self):
+        older = self.run_row(16, '2026-11-05')
+        newer = self.run_row(19, '2026-11-06', attempt=2)
+        saved = self.run_row(19, '2026-11-06')
+        jobs = self.published_jobs(newer, receipt='skipped')
+        fetch, calls = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 2): jobs,
+                                                    (19, 1): self.published_jobs(saved)})
+        self.assert_held(fetch)
+        self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
+        fetch, _ = self.fixture([newer, older], {(19, 2): self.published_jobs(saved), (16, 1): self.held_jobs(older)})
+        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+
+    def test_replayed_slot_and_out_of_order_receipt_cannot_clear_hold(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        reversed_steps = self.published_jobs(newer)
+        reversed_steps[0]['steps'][1]['completed_at'] = '2026-11-06T12:50:00Z'
+        for jobs in (self.published_jobs(newer, self.OLD_SLOT), reversed_steps):
+            fetch, _ = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 1): jobs})
+            self.assert_held(fetch)
+
+    def test_retry_of_older_slot_cannot_hide_the_later_hold(self):
+        old_retry = self.run_row(16, '2026-11-05', attempt=3)
+        old_retry['updated_at'] = '2026-11-06T13:05:00Z'
+        old_jobs = self.published_jobs(old_retry, self.OLD_SLOT)
+        old_jobs[0]['steps'][0]['completed_at'] = '2026-11-06T13:01:00Z'
+        old_jobs[0]['steps'][1]['completed_at'] = '2026-11-06T13:03:00Z'
+        new_hold = self.run_row(19, '2026-11-06')
+        fetch, _ = self.fixture([old_retry, new_hold], {(16, 3): old_jobs, (19, 1): self.held_jobs(new_hold)})
+        self.assert_held(fetch)
+
+    def test_truncated_or_incomplete_api_metadata_never_predicts_recovery(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        good, held = self.published_jobs(newer), self.held_jobs(older)
+        for fetch in (
+            self.fixture([newer, older], {(16, 1): held, (19, 1): good}, total_count=3)[0],
+            self.fixture([newer, older], {(16, 1): held, (19, 1): {'total_count': 2, 'jobs': good}})[0],
+            self.fixture([newer, older], {(16, 1): held, (19, 1): {'jobs': good}})[0],
+        ):
+            self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
 
 
 class PublishedArtifactHealthTest(unittest.TestCase):
