@@ -577,6 +577,31 @@ def _current_directory(text, today):
         return False
 
 
+_BLANK_CHECK = re.compile(r"^(?:blank[ -]checks?(?: (?:companies|corporations))?|"
+                          r"special purpose acquisition (?:companies|company|corporations|corporation))$", re.I)
+
+
+def _issuer_key(value):
+    return re.sub(r"[^a-z0-9]", "", clean_us_name(value).casefold())
+
+
+def _directory_exclusion(name, peer):
+    original = us_exclusion_reason(name)
+    # Current source names must identify the same issue. An old SPAC ticker can
+    # already belong to a different named operating company after a transaction.
+    identity = _issuer_key(name)
+    if not peer or not identity or _issuer_key(peer.get("name")) != identity:
+        return original
+    industry = peer.get("industry")
+    value = industry.strip() if isinstance(industry, str) else ""
+    if _BLANK_CHECK.fullmatch(value) or peer.get("sic") == "6770":
+        return "spac-classification" if original in (None, "spac") else original
+    if original == "spac" and value and peer.get("sector") and peer.get("marketCap") and peer.get("lastSale"):
+        if value.casefold() not in {"miscellaneous", "other", "unknown", "n/a"}:
+            return None  # corroborated operating issuer; a legacy name is not a listing type
+    return original
+
+
 def _confirmed_common(row, screener):
     # A few seasoned Nasdaq issuers carry a legacy When-Issued description.
     # Never admit a WI instrument just because its base ticker is active. Match
@@ -616,6 +641,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
         raise SourceFormatError(f"otherlisted.txt：缺少 ACT Symbol 欄，表頭為 {list(other_rows[0])[:8]}")
 
     corroborate = current_screener and _current_directory(nasdaq_text, today)
+    corroborate_other = current_screener and _current_directory(other_text, today)
     for row in nasdaq_rows:
         if row.get("Test Issue") == "Y":
             drop("test")
@@ -626,13 +652,12 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
             continue
 
         name = row.get("Security Name", "")
-        reason = us_exclusion_reason(name)
+        symbol = normalize_us_symbol(row.get("Symbol", ""))
+        reason = _directory_exclusion(name, current_screener.get(symbol) if corroborate else None)
 
         if reason and not (reason == "when-issued" and corroborate and _confirmed_common(row, current_screener)):
             drop(reason)
             continue
-
-        symbol = normalize_us_symbol(row.get("Symbol", ""))
 
         if not symbol:
             drop("symbol")
@@ -656,13 +681,12 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
             continue
 
         name = row.get("Security Name", "")
-        reason = us_exclusion_reason(name)
+        symbol = normalize_us_symbol(row.get("ACT Symbol") or row.get("CQS Symbol") or "")
+        reason = _directory_exclusion(name, current_screener.get(symbol) if corroborate_other else None)
 
         if reason:
             drop(reason)
             continue
-
-        symbol = normalize_us_symbol(row.get("ACT Symbol") or row.get("CQS Symbol") or "")
 
         if not symbol:
             drop("symbol")
@@ -717,10 +741,12 @@ def parse_nasdaq_screener(payload):
 
         market_cap = number(row.get("marketCap"))
         last_sale = number(row.get("lastsale"))
+        sic = str(row.get("sic") or row.get("sicCode") or "").strip()
         items[symbol] = {
             "name": text("name"),
             "sector": text("sector"),
             "industry": text("industry"),
+            **({"sic": sic} if re.fullmatch(r"\d{4}", sic) else {}),
             "marketCap": market_cap if market_cap and market_cap > 0 else None,
             "lastSale": last_sale if last_sale and last_sale > 0 else None,
             "country": text("country"),
