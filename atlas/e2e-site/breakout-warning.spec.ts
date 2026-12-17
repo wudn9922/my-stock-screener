@@ -216,7 +216,7 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
   }
   await expect(card.locator('.bw-score')).toContainText('提醒期已結束，目前達成率仍偏低');
   const dates = card.locator('.bw-label time, .bw-context time');
-  await expect(dates).toHaveText(['11/04', '2026-12-04']);
+  await expect(dates).toHaveText(['11/04', '2026/12/04']);
   await expect(dates.first()).toHaveAttribute('datetime', '2026-11-04');
   for (const date of await dates.all()) {
     expect(await date.evaluate(element => {
