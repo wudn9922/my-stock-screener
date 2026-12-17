@@ -49,10 +49,11 @@ class RunAuthorizationTests(unittest.TestCase):
 
     def test_partial_run_has_explicit_status_and_no_private_counts(self):
         with patch.dict(os.environ, {"RUN_TOKEN": "test-run-token"}):
-            with patch.object(monitor_app, "run_breakout_monitor", return_value={"partial": True, "private": "ignored"}):
+            with patch.object(monitor_app, "run_breakout_monitor", return_value={"partial": True, "private": "ignored", "deferred": 2}):
                 result = self.client.post("/run", headers={"X-Run-Token": "test-run-token"})
         self.assertEqual(result.status_code, 207)
         self.assertEqual(result.get_json()["status"], "partial")
+        self.assertEqual(result.get_json()["deferred_drawing_alerts"], 2)
         self.assertNotIn("private", result.get_json())
 
     def test_hard_failure_keeps_raw_upstream_message_and_untrusted_trace_out(self):

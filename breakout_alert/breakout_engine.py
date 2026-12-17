@@ -1,4 +1,5 @@
-﻿import math
+﻿from uuid import NAMESPACE_URL, uuid5
+import math
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
@@ -244,6 +245,27 @@ def build_state_metadata(
     return metadata
 
 
+BREAKOUT_DIRECTIONS = frozenset({"breakout_up", "breakout_down"})
+
+
+def session_delivery_attempts(state, session_date):
+    metadata = (state or {}).get("metadata")
+    prior = metadata.get("maDelivery") if isinstance(metadata, dict) else None
+    if not isinstance(prior, dict) or prior.get("sessionDate") != session_date:
+        return set()
+    directions = prior.get("attempted")
+    if not isinstance(directions, list):
+        return set()
+    return {key for key in directions if isinstance(key, str) and key in BREAKOUT_DIRECTIONS}
+
+
+def monitor_event_id(config, period, direction, session_date):
+    return str(uuid5(NAMESPACE_URL, ":".join(map(str, (
+        "atlas-ma-v1", config.get("line_user_id", ""), config["market"], config["group_id"],
+        config["ticker"], period, direction, session_date,
+    )))))
+
+
 class BreakoutEngine:
     def __init__(
         self,
@@ -360,6 +382,9 @@ class BreakoutEngine:
                 current_side=current_side
             )
 
+            attempted_directions = session_delivery_attempts(state, decision.session_date)
+            metadata["maDelivery"] = {"sessionDate": decision.session_date, "attempted": sorted(attempted_directions)}
+
             common_state_values = {
                 "group_id": group_id,
                 "ticker": ticker,
@@ -472,6 +497,34 @@ class BreakoutEngine:
 
                 continue
 
+            if direction in attempted_directions:
+                self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period, previous_side=previous_side,
+                    current_side=current_side, action="suppressed", direction=direction,
+                    message="此交易日已嘗試相同方向，不重複發送",
+                ))
+                continue
+
+            # Reserve the exact owner/group/security/MA/session/direction before
+            # contacting any delivery channel. A timeout can hide acceptance, so
+            # never undo an attempt within the same session.
+            event_id = monitor_event_id(config, ma_period, direction, decision.session_date)
+            attempted_directions.add(direction)
+            metadata["maDelivery"]["attempted"] = sorted(attempted_directions)
+            try:
+                self.store.upsert_alert_state(
+                    **common_state_values, previous_side=current_side, require_persisted=True,
+                )
+            except Exception as exc:
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period, previous_side=previous_side,
+                    current_side=current_side, action="state_failed", direction=direction,
+                    message="監控狀態未保存，未發送提醒",
+                ))
+                print(f"⚠️ 監控提醒未送出（先記錄狀態失敗：{type(exc).__name__}）")
+                continue
+
             display_name = (
                 quote.display_name
                 or config.get("display_name")
@@ -507,12 +560,12 @@ class BreakoutEngine:
                     ),
                     direction=direction,
                     up_ratio=up_ratio,
-                    down_ratio=down_ratio
+                    down_ratio=down_ratio,
+                    event_id=event_id,
                 )
 
             except Exception as exc:
-                # 提醒尚未送達時不更新 previous_side，
-                # 下次執行仍會重新嘗試提醒。
+                # Retain the attempted event even if the client could not read the receipt.
                 results.append(
                     BreakoutResult(
                         ticker=ticker,
@@ -552,19 +605,23 @@ class BreakoutEngine:
 
                 continue
 
-            alert_time = utc_now_string()
-
-            self.store.upsert_alert_state(
-                **common_state_values,
-                previous_side=current_side,
-                last_alert_at=alert_time,
-                last_alert_direction=direction,
-                last_alert_price=quote.price,
-                last_alert_ma_value=ma_value,
-                last_alert_volume_ratio=(
-                    analysis.volume_ratio
+            try:
+                self.store.upsert_alert_state(
+                    **common_state_values, previous_side=current_side,
+                    last_alert_at=utc_now_string(), last_alert_direction=direction,
+                    last_alert_price=quote.price, last_alert_ma_value=ma_value,
+                    last_alert_volume_ratio=analysis.volume_ratio,
                 )
-            )
+            except Exception as exc:
+                # The notification already went out. The durable reservation must
+                # not be released even if recording the receipt fails.
+                print(f"⚠️ 提醒已獲接受但無法保存回執：{type(exc).__name__}")
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period, previous_side=previous_side,
+                    current_side=current_side, action="state_failed", direction=direction,
+                    message="提醒已獲接受，回執尚未保存；本交易日不重發",
+                ))
+                continue
 
             results.append(
                 BreakoutResult(

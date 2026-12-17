@@ -361,9 +361,10 @@ def run_moving_average_alerts(
 
 
 def delivery_result(*summaries):
-    keys = ("alert_sent", "alert_failed", "processing_failed", "state_failed", "blocked")
+    failure_keys = ("alert_failed", "processing_failed", "state_failed", "blocked")
+    keys = (*failure_keys, "alert_sent", "deferred")
     totals = {key: sum((outcome or {}).get(key, 0) for outcome in summaries) for key in keys}
-    totals["partial"] = any(totals[key] for key in keys if key != "alert_sent")
+    totals["partial"] = any(totals[key] for key in failure_keys)
     return totals
 
 

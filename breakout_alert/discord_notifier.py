@@ -167,7 +167,8 @@ class DiscordNotifier:
         volume_ratio,
         direction,
         up_ratio=BREAKOUT_UP_RATIO,
-        down_ratio=BREAKOUT_DOWN_RATIO
+        down_ratio=BREAKOUT_DOWN_RATIO,
+        event_id=None,
     ):
         if not self.webhook_url:
             return False

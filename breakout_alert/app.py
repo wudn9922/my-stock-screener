@@ -139,6 +139,9 @@ def run_monitor():
     try:
         result = run_breakout_monitor()
         partial = isinstance(result, dict) and result.get("partial") is True
+        deferred = result.get("deferred", 0) if isinstance(result, dict) else 0
+        if type(deferred) is not int or deferred < 0:
+            deferred = 0
 
         elapsed_seconds = (
             time.monotonic()
@@ -156,6 +159,7 @@ def run_monitor():
             {
                 "status": "partial" if partial else "success",
                 "request_id": request_id,
+                "deferred_drawing_alerts": deferred,
                 "elapsed_seconds": round(
                     elapsed_seconds,
                     2

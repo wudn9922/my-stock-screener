@@ -5,6 +5,7 @@
   python -m unittest tests.test_breakout_alert_index_and_names -v
 """
 
+from copy import deepcopy
 import os
 import pathlib
 import shutil
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import types
 import unittest
+from uuid import UUID
 
 os.environ.setdefault("SUPABASE_URL", "https://example.supabase.co")
 os.environ.setdefault("SUPABASE_SERVICE_ROLE_KEY", "test-key")
@@ -480,6 +482,93 @@ class EngineIndexTests(unittest.TestCase):
         self.assertEqual(meta["breakout_up_ratio"], 0.003)
         self.assertEqual(meta["breakout_down_ratio"], 0.005)
         self.assertEqual(meta["display_name"], "台灣加權指數")
+
+
+class DurableFakeStore(FakeStore):
+    def __init__(self):
+        super().__init__()
+        self.row = {"ma_period": 23, "previous_side": "below"}
+        self.reject_reservation = False
+        self.reject_receipt = False
+
+    def get_states_for_stock(self, group_id, ticker):
+        return [deepcopy(self.row)]
+
+    def upsert_alert_state(self, **kwargs):
+        receipt = bool(kwargs.get("last_alert_at"))
+        if (not receipt and self.reject_reservation) or (receipt and self.reject_receipt):
+            raise OSError("fixture state write failure")
+        super().upsert_alert_state(**deepcopy(kwargs))
+        self.row.update(deepcopy(kwargs))
+
+
+class DeliveryReservationTests(unittest.TestCase):
+    def setUp(self):
+        self.store = DurableFakeStore()
+        self.attempts = []
+        self.transport_failure = False
+
+        def send_mock(**kwargs):
+            # Read the stored state from inside the mock to prove write ordering.
+            self.attempts.append((kwargs, deepcopy(self.store.row)))
+            if self.transport_failure:
+                raise TimeoutError("fixture ambiguous transport outcome")
+            return True
+
+        self.notifier = types.SimpleNamespace(send_breakout=send_mock)
+
+    def observe(self, price, session="2026-10-13"):
+        market = decision()
+        market.session_date = session
+        return BreakoutEngine(store=self.store, notifier=self.notifier).process_config(
+            config=dict(index_config(), line_user_id="mock-test-owner"),
+            quote=PriceQuote(ticker="^TWII", market="TW", price=price, source="mock", quoted_at="t"),
+            analysis=analysis(),
+            decision=market,
+        )[0]
+
+    def test_store_requires_a_persisted_row_only_for_delivery_reservation(self):
+        store = SupabaseStore()
+        store._request = lambda *args, **kwargs: []
+        row = dict(group_id="mock", ticker="^TWII", ma_period=23, market="TW",
+                   session_type="regular", previous_side="above")
+        self.assertIsNone(store.upsert_alert_state(**row))
+        with self.assertRaisesRegex(RuntimeError, "reservation was not persisted"):
+            store.upsert_alert_state(**row, require_persisted=True)
+
+    def test_existing_reservation_before_send_and_direction_reentry_after_session(self):
+        self.assertEqual(self.observe(101).action, "alert_sent")
+        self.assertEqual(self.attempts[0][1]["metadata"]["maDelivery"]["attempted"], ["breakout_up"])
+        self.assertNotIn("last_alert_at", self.attempts[0][1])
+        self.assertEqual(UUID(self.attempts[0][0]["event_id"]).version, 5)
+        self.assertEqual(self.observe(99).action, "alert_sent")
+        self.assertEqual(self.observe(101).action, "suppressed")
+        self.assertEqual(len(self.attempts), 2)
+        self.assertNotEqual(self.attempts[0][0]["event_id"], self.attempts[1][0]["event_id"])
+        self.assertEqual(self.observe(99).action, "suppressed")
+        self.assertEqual(self.observe(101, "2026-10-14").action, "alert_sent")
+        self.assertNotEqual(self.attempts[0][0]["event_id"], self.attempts[2][0]["event_id"])
+
+    def test_failed_reservation_never_calls_service_and_can_retry_next_tick(self):
+        self.store.reject_reservation = True
+        self.assertEqual(self.observe(101).action, "state_failed")
+        self.assertEqual(self.attempts, [])
+        self.assertEqual(self.store.row["previous_side"], "below")
+        self.store.reject_reservation = False
+        self.assertEqual(self.observe(101).action, "alert_sent")
+
+    def test_ambiguous_timeout_or_receipt_write_keeps_lock_for_day(self):
+        for mode in ("timeout", "receipt"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                self.transport_failure = mode == "timeout"
+                self.store.reject_receipt = mode == "receipt"
+                expected = "alert_failed" if self.transport_failure else "state_failed"
+                self.assertEqual(self.observe(101).action, expected)
+                self.transport_failure = self.store.reject_receipt = False
+                self.assertEqual(self.observe(99).action, "alert_sent")
+                self.assertEqual(self.observe(101).action, "suppressed")
+                self.assertEqual(len(self.attempts), 2)
 
 
 class NotifierTextTests(unittest.TestCase):

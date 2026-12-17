@@ -44,7 +44,7 @@ def _title(icon, ticker, display_name, action):
     return f"{icon} {ticker}{name} {action}"
 
 
-def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume_ratio, direction, **_):
+def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume_ratio, direction, event_id=None, **_):
     up = direction == "breakout_up"
     period = int(ma_period)
     price = _number(price)
@@ -59,7 +59,7 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
     if volume_ratio is not None and volume_ratio > 0:
         parts.append(f"量比 {volume_ratio:.2f}")
     return {
-        "eventId": str(uuid.uuid4()),
+        "eventId": event_id or str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, f"{'向上突破' if up else '向下跌破'} MA{period}"),
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",
         "url": push_chart_url(ticker),

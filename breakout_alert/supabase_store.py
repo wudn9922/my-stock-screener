@@ -1114,7 +1114,8 @@ class SupabaseStore:
         last_alert_price=None,
         last_alert_ma_value=None,
         last_alert_volume_ratio=None,
-        metadata=None
+        metadata=None,
+        require_persisted=False,
     ):
         payload = {
             "line_user_id": self.user_id,
@@ -1187,6 +1188,8 @@ class SupabaseStore:
         ):
             return rows[0]
 
+        if require_persisted:
+            raise RuntimeError("alert-state reservation was not persisted")
         return None
 
     def update_regular_volume_cache(
