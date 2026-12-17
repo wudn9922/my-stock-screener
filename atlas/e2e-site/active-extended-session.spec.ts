@@ -206,3 +206,20 @@ test('a guest chart refreshes only the public snapshot on the visible five-minut
   expect(snapshots).toBe(2);
   expect(protectedRequests).toBe(0);
 });
+
+test('watchlist quotes and their Taiwan timestamp are contained inside the row', async ({ page }, info) => {
+  if (info.project.name !== 'desktop-chromium') await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page, 'ANT', post);
+  await page.goto('./?page=watchlist');
+  const row = page.locator('.wb-row').first();
+  const extended = row.getByTestId('board-extended-quote');
+  await expect(extended).toContainText('132.75');
+  const price = row.locator('.wb-quote b');
+  const time = extended.locator('time');
+  await expect(time).toHaveText('12/17 08:30 台北');
+  const [shell, numbers, stamp] = await Promise.all([row.boundingBox(), price.boundingBox(), time.boundingBox()]);
+  expect(numbers!.y - shell!.y).toBeGreaterThanOrEqual(4);
+  expect(shell!.y + shell!.height - stamp!.y - stamp!.height).toBeGreaterThanOrEqual(3);
+  expect(stamp!.x + stamp!.width).toBeLessThanOrEqual(shell!.x + shell!.width);
+  expect(await page.locator('main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+});

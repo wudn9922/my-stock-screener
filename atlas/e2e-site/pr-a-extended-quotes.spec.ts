@@ -34,7 +34,7 @@ async function separate(elements: Locator[]) {
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
-for (const inline of [false, true]) test(`A3 direct extended price, in-flow details and 88px phone rows (newer batch=${inline})`, async ({ page }, info) => {
+for (const inline of [false, true]) test(`A3 direct extended price, in-flow details and a row tall enough for all quote lines (newer batch=${inline})`, async ({ page }, info) => {
   await setup(page, inline);
   let staticRequests = 0;
   await page.route('**/report/extended-quotes/AAPL.json', route => { staticRequests++; return route.fulfill({ json: snapshot }); });
@@ -72,15 +72,19 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await expect(row.getByTestId('board-extended-quote')).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
   await expect(row.locator('.wb-quote b')).toHaveText('100.00');
   await settleLayout(page);
-  const rowHeight = (await row.boundingBox())!.height;
-  if (await page.locator('.site-tabbar').isVisible()) {
-    expect(rowHeight).toBeGreaterThanOrEqual(87);
-    expect(rowHeight).toBeLessThanOrEqual(89);
-  } else {
-    expect(rowHeight).toBeLessThanOrEqual(56);
-  }
+  const shell = (await row.boundingBox())!;
+  const quote = (await row.locator('.wb-quote').boundingBox())!;
+  const extended = (await row.getByTestId('board-extended-quote').boundingBox())!;
+  const minHeight = (await page.locator('.site-tabbar').isVisible()) ? 88 : 56;
+  const verticalInset = await row.evaluate(element => {
+    const style = getComputedStyle(element);
+    return parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  });
+  expect(shell.height).toBeGreaterThanOrEqual(minHeight);
+  expect(shell.height).toBeLessThanOrEqual(Math.ceil(Math.max(minHeight, quote.height + verticalInset)) + 1);
+  expect(quote.y - shell.y).toBeGreaterThanOrEqual(3);
+  expect(shell.y + shell.height - quote.y - quote.height).toBeGreaterThanOrEqual(3);
   await separate([row.locator('.wb-name'), row.locator('.wb-spark'), row.locator('.wb-quote')]);
-  const quote = (await row.locator('.wb-quote').boundingBox())!, extended = (await row.getByTestId('board-extended-quote').boundingBox())!;
   expect(extended.x).toBeGreaterThanOrEqual(quote.x);
   expect(extended.x + extended.width).toBeLessThanOrEqual(quote.x + quote.width);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);

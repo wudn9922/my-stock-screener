@@ -2701,3 +2701,5 @@
 
 /* Today's volume ratio must never sit beside a historical candle's OHLC and volume. */
 .indicator-chips[data-historical-candle] [data-latest-volume-comparison] { display: none; }
+
+.ws-extended-login { display: block; color: var(--text-2); font-size: 11px; line-height: 1.4; }
