@@ -50,7 +50,6 @@ jobs:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     outputs:
-      events_partial: ${{ steps.upcoming.outputs.partial }}
       status_published: ${{ steps.status.outcome == 'success' && steps.publish_status.outcome == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -173,14 +172,15 @@ jobs:
       suppress_failure_notice: true
   notify-system-failure:
     needs: ["delivery-slot", "build", "deploy-nightly-status"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled() || needs.build.outputs.events_partial == 'true') }}
+    # Event-source degradation is published as a receipt and checked once by
+    # the existing daily watchdog. Actual failed/cancelled jobs still page here.
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/notify-failure.yml
     with:
-      title: "${{ github.workflow }} · ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && '執行失敗／取消' || '部分失敗' }}"
-      summary: "${{ needs.build.outputs.events_partial == 'true' && '未來 14 天事件來源不足，未發布新的事件資料。' || '' }}"
+      title: "${{ github.workflow }} · 執行失敗／取消"
       needs-json: ${{ toJSON(needs) }}
     secrets:
       DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}

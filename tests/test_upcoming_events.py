@@ -12,6 +12,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from scripts import build_upcoming_events as ue
+from scripts import check_data_freshness as health
 from scripts.output_guard import OutputRejected
 import build_events_us as eu
 import tw_stock_dividends as dividends
@@ -106,7 +107,16 @@ class UpcomingEventsTests(unittest.TestCase):
         self.assertLess(steps.index(keyed["upcoming"]), steps.index(keyed["status"]))
         self.assertLess(steps.index(keyed["status"]), steps.index(keyed["publish_status"]))
         self.assertNotIn("steps.upcoming", keyed["status"]["if"] + keyed["publish_status"]["if"])
-        self.assertIn("needs.build.outputs.events_partial", jobs["notify-system-failure"]["if"])
+        signal = jobs["notify-system-failure"]
+        self.assertIn("failure() || cancelled()", signal["if"])
+        self.assertNotIn("events_partial", signal["if"])
+        self.assertIn("suppress_failure_notice", jobs["deploy-nightly-status"]["with"])
+        watchdog = yaml.safe_load((workflows / "daily-watchdog.yml").read_text())
+        steps = watchdog["jobs"]["check"]["steps"]
+        receipt = next(step for step in steps if step.get("name", "").startswith("Upcoming events notice accepted "))
+        self.assertIn("steps.health.outputs.upcoming_notice_receipt != ''", receipt["if"])
+        self.assertIn("steps.health_notice.outputs.delivered == 'true'", receipt["if"])
+        self.assertLess(steps.index(receipt), next(i for i, step in enumerate(steps) if step.get("id") == "commit_health_state"))
         self.assertIn("Data status", pages[True]["workflow_run"]["workflows"])
         self.assertIn("needs.build.outputs.status_published", jobs["deploy-nightly-status"]["if"])
         self.assertEqual(jobs["deploy-nightly-status"]["permissions"],
@@ -232,6 +242,15 @@ class UpcomingEventsTests(unittest.TestCase):
             put("docs/report/research/alerts.json", alerts)
             result = ue.build_for_status(root, archive, checked)
             self.assertEqual(result["sourceUpdate"], {"status": "retained", "through": "2026-11-27"})
+            retained = ue.load(report)
+            calendar = ue.load(root / "docs/report/market-calendar.json")
+            issues, checked_sources = health.upcoming_events_receipt_issue(retained, result, checked, calendar)
+            self.assertEqual(issues, {})
+            self.assertNotIn("upcoming-events/TWO:notice", checked_sources)
+            self.assertEqual(health.plan(None, issues, checked_sources, checked)[1], [])
+            warning = next(r for r in inventory(root, checked)["sources"] if r["id"] == "upcoming-events")
+            self.assertIn("櫃買注意股歷史沿用至 2026-11-27", warning["reason"])
+            self.assertTrue(any(row["kind"] == "earnings" for row in retained["events"]))
             alerts["sources"]["TWO:notice"] = {"status": "ok"}
             put("docs/report/research/alerts.json", alerts)
             self.assertEqual(ue.build_for_status(root, archive, checked)["status"], "updated")
