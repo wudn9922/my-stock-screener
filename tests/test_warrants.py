@@ -160,6 +160,22 @@ class WarrantTests(unittest.TestCase):
             set_publication([{**row, "lastTradingDate": "2026-13-01"} for row in terms])
             self.assertIsNone(w.verified_previous_catalogue(output, SESSION))
 
+    def test_workflow_exposes_held_without_publishing_or_receipting(self):
+        # The monitoring consumer reads the persisted Actions step name and
+        # outcome, not a generic successful workflow conclusion or raw logs.
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/warrant-data.yml").read_text()
+        held, publish, receipt = (
+            "Warrant catalogue held (official source unavailable)",
+            "Publish the warrant-owned files",
+            "Scheduled delivery receipt",
+        )
+        marker = workflow.split(held, 1)[1].split(publish, 1)[0]
+        writer = workflow.split(publish, 1)[1].split(receipt, 1)[0]
+        receipt_step = workflow.split(receipt, 1)[1].split("notify-system-failure:", 1)[0]
+        self.assertIn("if: steps.build_warrants.outputs.retained == 'true'", marker)
+        self.assertIn("if: steps.build_warrants.outputs.retained != 'true'", writer)
+        self.assertIn("steps.publish_warrants.outcome == 'success'", receipt_step)
+
     def test_listed_otc_terms_and_early_expiry(self):
         self.assertEqual(w.parse_master([TWSE], "TWSE", SESSION)[0], "2026-11-25")
         listed = w.parse_master([TWSE], "TWSE", SESSION)[1]

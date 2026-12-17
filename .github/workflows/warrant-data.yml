@@ -71,6 +71,9 @@ jobs:
       - name: Build the warrant catalogue from official releases
         id: build_warrants
         run: python -u scripts/build_warrants.py --allow-verified-hold
+      - name: Warrant catalogue held (official source unavailable)
+        if: steps.build_warrants.outputs.retained == 'true'
+        run: echo 'Proven previous catalogue held; no fresh warrant publication or delivery receipt.'
       - name: Publish the warrant-owned files
         id: publish_warrants
         if: steps.build_warrants.outputs.retained != 'true'
