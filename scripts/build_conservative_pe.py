@@ -63,7 +63,10 @@ RUN_SECONDS = 45 * 60
 MIN_REMAINING = 180  # Do not start another stock late in the analysis window.
 MIN_REQUEST_SECONDS = 10
 REQUEST_CLEANUP_SECONDS = 15  # Preserve the buffer before the analysis deadline.
-CAPACITY_ERRORS = frozenset({"http-429", "http-503", "timeout"})
+CAPACITY_ERRORS = frozenset({"http-402", "http-429", "http-503", "timeout"})
+PROVIDER_DAY_HOLD_SECONDS = 60 * 60
+MINOR_FAILURE_LIMIT = 2
+MINOR_FAILURE_PERCENT = 10
 PROBE_COUNT = 5
 PACIFIC = ZoneInfo("America/Los_Angeles")
 ENDPOINTS = {
@@ -81,8 +84,16 @@ class Transient(Exception):
     pass
 
 
+class RssUnavailable(Transient):
+    """A verified temporary response from the public RSS endpoint."""
+
+
 class ProviderInvalid(Invalid):
     """A provider response failed with a safe diagnostic code."""
+
+
+class BoundedEvidenceFailure(ProviderInvalid):
+    """Known input mismatch whose one allowed repair hit confirmed capacity."""
 
 
 class UnresolvedEvidence(ProviderInvalid):
@@ -217,6 +228,8 @@ def news_items(session, symbol, market, name, today):
         "q": query, "hl": "zh-TW" if language else "en-US", "gl": "TW" if language else "US",
         "ceid": "TW:zh-Hant" if language else "US:en",
     }, timeout=25, allow_redirects=False)
+    if response.status_code in {408, 429, 500, 502, 503, 504}:
+        raise RssUnavailable(f"rss-http-{response.status_code}")
     if response.status_code != 200 or len(response.content) > 2_000_000:
         raise Invalid("RSS unavailable")
     root = ET.fromstring(response.content)
@@ -877,7 +890,8 @@ def groq_rate_headers(headers, current, secret):
 
 
 def upstream_request_error(error):
-    return bool(re.fullmatch(r"http-(?:5[0-9]{2}|429|408)|timeout|connection", str(error)))
+    return isinstance(error, ProviderTransient) and bool(
+        re.fullmatch(r"http-(?:5[0-9]{2}|429|408|402)|timeout|connection", str(error)))
 
 
 def load_providers(path=CONFIG, *, env=None):
@@ -1181,7 +1195,41 @@ def provider_usage(state, row, current):
     return dict(window)
 
 
+def provider_hold_scope(row):
+    # Gemini quotas are model-specific. Compatibility gateways expose a
+    # shared subscription/account across model aliases for the same key.
+    return quota_key(row) if row["type"] == "gemini" else row["secret"]
+
+
+def provider_hold_deadline(row, current, provider_wait=None):
+    local = current.astimezone(PACIFIC if row["type"] == "gemini" else UTC)
+    rollover = dt.datetime.combine(local.date() + dt.timedelta(days=1), dt.time.min, tzinfo=local.tzinfo)
+    return max(rollover.astimezone(UTC), current + dt.timedelta(seconds=provider_wait or 0))
+
+
+def parse_provider_holds(data):
+    if not isinstance(data, dict) or len(data) > 40:
+        raise Invalid("Invalid provider hold ledger")
+    holds = {}
+    for key, value in data.items():
+        try:
+            if (not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,49}(?::[a-zA-Z0-9._-]{1,80})?", key)
+                    or not isinstance(value, dict) or set(value) != {"until", "cause"}
+                    or value["cause"] not in ("http-402", "long-retry-after")):
+                raise ValueError
+            until = dt.datetime.fromisoformat(value["until"])
+            if until.utcoffset() != dt.timedelta(0):
+                raise ValueError
+            holds[key] = until
+        except (KeyError, ValueError, TypeError):
+            raise Invalid("Invalid provider hold ledger") from None
+    return holds
+
+
 def provider_available(state, row, current, prompt=None):
+    hold = state.get("providerHolds", {}).get(provider_hold_scope(row))
+    if hold and dt.datetime.fromisoformat(hold["until"]) > current:
+        return False
     usage = provider_usage(state, row, current)
     if state["providers"].get(row["id"], 0) >= row["daily_limit"] or usage["used"] >= row["daily_limit"]:
         return False
@@ -1578,6 +1626,7 @@ class Providers:
             reason, retry_after = None, None
             status = "connection"
             retryable = False
+            provider_wait = None
             rate_headers, token_reset = {}, None
             try:
                 response = self.session.post(url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
@@ -1602,10 +1651,11 @@ class Providers:
                     self.cooling.pop(provider, None)
                     break
                 reason = status
+                provider_wait = retry_seconds(response.headers.get("Retry-After"), self.current())
                 if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
                     print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
                     # Manual free fills honor the upstream wait; the daily run only cools down.
-                    self.retry_hint[provider] = retry_seconds(response.headers.get("Retry-After"), self.current())
+                    self.retry_hint[provider] = provider_wait
                 retryable = 500 <= response.status_code <= 599 or (
                     response.status_code == 408 and row["secret"] == "CLOUDFLARE_API_TOKEN")
                 if retryable:
@@ -1617,6 +1667,20 @@ class Providers:
                     self.slow_flash = True
                 print(f"provider_request provider={provider} symbol={normalize(symbol) or '-'} "
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt) or single_attempt).lower()}", flush=True)
+            if reason == "http-402" or (provider_wait is not None and provider_wait >= PROVIDER_DAY_HOLD_SECONDS):
+                held = self.state.setdefault("providerHolds", {})
+                until = provider_hold_deadline(row, self.current(), provider_wait).isoformat()
+                scope = provider_hold_scope(row)
+                prior = held.get(scope)
+                if not prior or dt.datetime.fromisoformat(prior["until"]) < dt.datetime.fromisoformat(until):
+                    held[scope] = {"until": until,
+                                   "cause": "http-402" if reason == "http-402" else "long-retry-after"}
+                self.disabled.add(provider)
+                self.publish(self.state)
+                print(f"provider_hold provider={provider} until={held[scope]['until']} cause={held[scope]['cause']}", flush=True)
+                if dynamic:
+                    self.halt_pool(provider)
+                raise self.failure(provider, reason, ProviderTransient)
             if dynamic:
                 self.halt_pool(provider)
             if project:
@@ -1801,8 +1865,11 @@ class Providers:
                             and noncapacity_requests() == before_noncapacity + 2):
                         raise UnresolvedEvidence(original, retry) from None
                     raise original from None
-                except (Transient, StopRun, RouteDeferred):
-                    # A missing repair (quota, deadline, etc.) is still a hard failure.
+                except (Transient, StopRun, RouteDeferred) as repair_error:
+                    if (isinstance(repair_error, ProviderTransient) and str(repair_error) in CAPACITY_ERRORS
+                            and noncapacity_requests() == before_noncapacity + 1):
+                        raise BoundedEvidenceFailure(str(original)) from None
+                    # A missing repair without a verified capacity receipt stays hard.
                     raise original from None
                 finally:
                     self.repair_posts += self.used.get(provider, 0) - before
@@ -2021,7 +2088,8 @@ def budget_state(path, current):
                 isinstance(h, str) and re.fullmatch(r"[0-9a-f]{64}", h) for h in hashes)
             for k, hashes in upgrades.items()):
         raise Invalid("Invalid upgrade ledger")
-    if (set(value) - {"poolHalted", "upgrades"} != set(fresh) or type(value.get("poolHalted", False)) is not bool
+    holds = parse_provider_holds(value.get("providerHolds", {}))
+    if (set(value) - {"poolHalted", "upgrades", "providerHolds"} != set(fresh) or type(value.get("poolHalted", False)) is not bool
             or not date(value["day"]) or value["day"] > day
             or not count(value["used"]) or value["used"] > DAILY_LIMIT
             or not isinstance(value["providers"], dict) or not all(isinstance(k, str) and count(v) for k, v in value["providers"].items())
@@ -2036,6 +2104,9 @@ def budget_state(path, current):
             raise Invalid("Invalid provider quota window")
     if value["day"] == day:
         return value
+    carried = {key: value["providerHolds"][key] for key, until in holds.items() if until > current}
+    if carried:
+        fresh["providerHolds"] = carried
     fresh["attempted"] = {k: v for k, v in value["attempted"].items()
                           if (current.date() - dt.date.fromisoformat(v)).days <= REFRESH_DAYS}
     if upgrades:
@@ -2152,6 +2223,8 @@ def evidence_for(public, session, sec, current):
         if str(error) == "Public company name unavailable":
             raise Skipped("Public company name unavailable") from None
         raise
+    except requests.Timeout:
+        raise RssUnavailable("rss-timeout") from None
     except (requests.RequestException, ET.ParseError):
         raise Invalid("RSS unavailable") from None
     segments = sec.segments(public, current.date())
@@ -2335,6 +2408,13 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             stop = isinstance(error, StopRun)
         except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
             status, reason = "failed", stock_failure_reason(error)
+            if isinstance(error, RssUnavailable):
+                reason = str(error)
+                counts.setdefault("bounded_followup", {})[symbol] = reason
+            elif isinstance(error, BoundedEvidenceFailure) and str(error) in EVIDENCE_REPAIR:
+                # Finite known rejection only. Schema, receipts, unauthorized
+                # routes, no provider and file/publication failures remain hard.
+                counts.setdefault("bounded_followup", {})[symbol] = reason
             if isinstance(error, UpstreamFailure):
                 counts["upstream_failed"] += 1
                 counts["capacity_failed"] += int(error.capacity_only)
@@ -2352,11 +2432,16 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
 
 def analysis_outcome(counts):
     """At most 20% of attempted stocks may defer invalid evidence; never mask hard failures."""
-    if counts["failed"] != counts.get("capacity_failed", 0):
-        return "failed"
+    reviewable = len(counts.get("bounded_followup", {}))
     deferred = len(counts.get("validation_skips", {}))
-    if deferred * 100 > VALIDATION_SKIP_PERCENT * counts.get("attempted", 0):
+    if (deferred + reviewable) * 100 > VALIDATION_SKIP_PERCENT * counts.get("attempted", 0):
         return "failed"
+    if counts["failed"] != counts.get("capacity_failed", 0):
+        if (not counts.get("written") or not reviewable or reviewable > MINOR_FAILURE_LIMIT
+                or counts["failed"] != counts.get("capacity_failed", 0) + reviewable
+                or reviewable * 100 > MINOR_FAILURE_PERCENT * counts.get("attempted", 0)):
+            return "failed"
+        return "bounded-followup"
     if deferred:
         return "validation-skip"
     return "capacity-only" if counts["failed"] else "ok"
@@ -2364,14 +2449,18 @@ def analysis_outcome(counts):
 
 def validation_skip_summary(counts):
     deferred = counts.get("validation_skips", {})
+    followup = counts.get("bounded_followup", {})
+    followup_section = ("## Known failures requiring follow-up\n\n"
+                        + "\n".join(f"- {normalize(symbol)}: {reason}" for symbol, reason in sorted(followup.items()))
+                        + "\n\n") if followup else ""
     if not deferred:
-        return ""
+        return followup_section
     lines = [f'## Evidence validation-skip: {len(deferred)}/{counts["attempted"]} attempted (limit {VALIDATION_SKIP_PERCENT}%)',
              "No rejected output was written. Deferred until a later eligible sweep.", "",
              "| Symbol | Initial rejection | Repair rejection |", "|---|---|---|"]
     for symbol, (initial, retry) in sorted(deferred.items()):
         lines.append(f"| {normalize(symbol)} | {initial} | {retry} |")
-    return "\n".join(lines) + "\n\n"
+    return "\n".join(lines) + "\n\n" + followup_section
 
 
 def probe_symbols(selected):

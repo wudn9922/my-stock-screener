@@ -130,7 +130,9 @@ class ScenarioTests(unittest.TestCase):
             if "groq.com" in args[0]:
                 return post(*args, **kwargs)
             self.assertEqual(state["providers"]["cloudflare-qwen"], 1)
-            self.assertEqual(publish.call_count, 2)
+            # The Groq hold is persisted before fallback reserves Cloudflare.
+            self.assertEqual(publish.call_count, 3)
+            self.assertEqual(state["providerHolds"]["GROQ_API_KEY"]["cause"], "long-retry-after")
             self.assertIn("/accounts/" + "a" * 32 + "/ai/v1/chat/completions", args[0])
             return model_answer("groq", json.dumps(ANSWER))
         session.post.side_effect = dispatch
