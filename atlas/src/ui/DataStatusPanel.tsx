@@ -3,6 +3,7 @@ import {
   DATA_STATUS_LABELS,
   HOLD_REASON_LABELS,
   STALE_US_LABELS,
+  SOURCE_REVISION_LABELS,
   WORKFLOW_CADENCE_LABELS,
   workflowDeliveryEvidence,
   formatWorkflowInterval,
@@ -52,6 +53,17 @@ function ArchiveStaleUS({ audit }: { audit: NonNullable<DataStatus["archiveStale
         {(Object.keys(counts) as (keyof typeof STALE_US_LABELS)[]).map(reason =>
           <li key={reason}>{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
       </ul>}
+      {audit.sourceRevision && (counts["us-source-revision"] ?? 0) > 0 && (
+        <HelpDisclosure label="來源修正暫緩細分">
+          <p>以下是上次拒收原因，不代表已查明是除息或拆併股。</p>
+          <ul className="data-status-list">
+            {(Object.entries(audit.sourceRevision.reasonCounts) as [keyof typeof SOURCE_REVISION_LABELS, number][]).map(([reason, count]) =>
+              <li key={reason}>{SOURCE_REVISION_LABELS[reason]} {count.toLocaleString("zh-TW")} 檔</li>)}
+          </ul>
+          <p>現行名單中：等待重試 {audit.sourceRevision.cooldown.toLocaleString("zh-TW")} 檔 · 已可重試 {audit.sourceRevision.due.toLocaleString("zh-TW")} 檔。
+            其中等待重試的 {audit.sourceRevision.legacyEligible.toLocaleString("zh-TW")} 檔曾被舊開高低規則擋住，可優先重新核對，不代表資料已回補。</p>
+        </HelpDisclosure>
+      )}
       <p>依封存最後日期與已完成的紐約交易日計算，不等同本輪未更新檔數。近期訊號紀錄 {audit.scanSessions}/21 日，另有 {audit.unknownIndex} 檔無法判定封存日期。</p>
     </section>
   );

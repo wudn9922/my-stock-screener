@@ -158,6 +158,7 @@ class StaleArchive(TestCase):
             self.assertEqual(observation, {
                 "version": 1, "observedAt": now.isoformat(), "count": 2, "signalOnly": 0, "unknownIndex": 0,
                 "scanSessions": 0, "reasonCounts": {"inconsistent-history": 1, "archive-adjustment-blocked": 1},
+                "sourceRevision": {"reasonCounts": {}, "cooldown": 0, "due": 0, "legacyEligible": 0},
             })
             self.assertEqual(recovery, {"GOOD": "2026-11-20", "BAD": "2026-11-20"})
             self.assertIn(

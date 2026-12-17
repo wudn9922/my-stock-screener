@@ -126,7 +126,7 @@ def minor_overlap(archived, fresh):
     return changed
 
 
-def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions):
+def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions, exact_overlap=False):
     """A final-rule preview receipt is returned only for complete, contiguous US evidence."""
     out = dict(symbol=symbol, status="hold", reason=None, changedDays=None, comparedDays=0,
                maxDifference=None, appendCount=0, receipt=None)
@@ -210,7 +210,10 @@ def evaluate_final(symbol, archived, fresh, *, split_days, completed_sessions):
         # and only the completed new sessions are appended. The receipt records it.
         if not tail:
             return hold("no-completed-new-sessions")
-        if not minor_overlap(old, src):
+        if exact_overlap:
+            if changed:
+                return hold("retained-overlap-not-identical")
+        elif not minor_overlap(old, src):
             return hold("not-a-current-minor-revision")
         receipt = {k:out[k] for k in ("symbol", "changedDays", "comparedDays","changedByField",
                                          "maxDifference", "maxUsdWitness", "maxTicksWitness")}

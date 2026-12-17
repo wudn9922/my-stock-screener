@@ -51,7 +51,7 @@ import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
 import kline_archive_hold_diagnostics as hold_diag  # noqa: E402
-from market_holds import AdjustmentHold, archive_blocks  # noqa: E402
+from market_holds import AdjustmentHold, archive_blocks, retired_guard_recheck, US_REVISION_RECHECK  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
@@ -73,6 +73,7 @@ LIST_MAX_AGE_DAYS = 14
 PROFILE_MAX_AGE_DAYS = 45
 DEFAULT_BUDGET_SECONDS = 2400
 RETAINED_HISTORY_SECONDS = 30
+LEGACY_OHL_RECHECK_LIMIT = 12
 REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
 TW_BATCH_FALLBACK_MIN = 51
@@ -796,6 +797,8 @@ class Run:
     def plan(self):
         tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
         recent_us_missing = set()
+        legacy_ohl_candidates = []
+        self.early_ohl_rechecks = set()
         if "US" in self.markets and getattr(self.args, "archive_dir", None):
             self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
@@ -834,12 +837,16 @@ class Run:
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
                 has_proof = symbol in orphan_candidates
-                if archive_dir and (has_proof or entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
+                if archive_dir and (has_proof or entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)
+                                    or (entry.get(us_revision.RECOVERY) is True
+                                        and not entry.get("archiveAdjustmentBlocked"))):
                     if us_revision.acknowledged(self.cache_dir, symbol, entry.get(us_revision.STATE_KEY),
                                                 has_proof, self.applied_us_revisions()):
                         us_revision.proof_path(self.cache_dir, symbol).unlink(missing_ok=True)
                         entry.pop(us_revision.STATE_KEY, None)
                         entry.pop(us_revision.MARK, None)
+                        if not entry.get("archiveAdjustmentBlocked"):
+                            entry.pop(us_revision.RECOVERY, None)
                     else:
                         # A pending batch is sticky until that proof (not just the
                         # same ticker's older receipt) has reached the archive.
@@ -856,6 +863,9 @@ class Run:
                         tasks["adjusted"].append(symbol)
                         if symbol in (snapshot.get("bars") or {}):
                             self.pending[symbol] = snapshot["bars"][symbol]
+                    elif (market == "US" and symbol in getattr(self, "stale_us", {})
+                          and retired_guard_recheck(entry, self.today)):
+                        legacy_ohl_candidates.append(symbol)
                     continue
                 if archive_dir and os.path.exists(receipt_path):
                     import kline_archive as archive
@@ -972,6 +982,14 @@ class Run:
             return (1, stale_date) if stale_date else (2, "")
 
         tasks["adjusted"].sort(key=adjustment_priority)
+        # Keep ordinary due jobs ahead of the optional migration check. The
+        # existing request budget and recent-US reservation still apply.
+        early = sorted(legacy_ohl_candidates, key=adjustment_priority)[:LEGACY_OHL_RECHECK_LIMIT]
+        self.early_ohl_rechecks = set(early)
+        tasks["adjusted"].extend(early)
+        if early:
+            self.stats["US.legacyOhlQueued"] = len(early)
+            self.log(f"US archive legacy OHL guard: {len(early)} bounded early rechecks queued (no hold cleared)")
         tasks["verify"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["quality"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["verify"] = tasks["verify"][:max(0, VERIFY_PER_RUN - len(tasks["quality"]))]
@@ -1137,8 +1155,23 @@ class Run:
     def adjustment_source(self, symbol, frame):
         """Return a complete observed daily source and, only if proved, an archive correction."""
         import kline_archive as archive
+        entry = self.entry(symbol)
+        us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+        pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
+        revision_held = us_equity and (entry.get(us_revision.RECOVERY) is True
+            or (entry.get("archiveAdjustmentBlocked") is True
+                and entry.get("archiveAdjustmentBlockReason") == "us-source-revision"))
+        early = symbol in getattr(self, "early_ohl_rechecks", ())
+        recovering_revision = pending or revision_held or early
+        if recovering_revision:
+            # A later missing/invalid packet may change the displayed hold code,
+            # but cannot turn a source-revision retry into an archive rewrite.
+            entry[us_revision.RECOVERY] = True
+
         retained = archive.symbol_rows(self.args.archive_dir, symbol)
         if not retained:
+            if recovering_revision:
+                raise AdjustmentHold("archive-unusable", "No retained prefix for a source-revision recovery")
             return frame, None  # nothing permanent to rewrite
         closed = self.closed_dates(market_of(symbol))
         archived = {row[0]: row for row in retained if row[0] not in closed}
@@ -1206,8 +1239,6 @@ class Run:
         # close from permanent history and the replacement from the actual transport.
         day = max((d for d in archived if d in yahoo_dates), key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
-        entry = self.entry(symbol)
-        us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
         # An unchanged overlap normally needs no revision receipt. On a stale
         # rescue, still require an identified full Yahoo packet and a continuous
         # completed tail: a filtered row must not masquerade as a healed gap.
@@ -1220,14 +1251,21 @@ class Run:
             if not required or sorted(d for d in fresh if d > tip) != required:
                 raise AdjustmentHold("incomplete-history", "Missing or incomplete US daily tail")
         minor_source = us_equity and us_revision.policy.minor_overlap(archived, fresh)
-        pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
-        if pending and not minor_source:
-            raise AdjustmentHold("us-source-revision", "Pending US source revision: current overlap no longer qualifies")
-        if minor_source:
+        exact_recheck = recovering_revision and all(fresh[d] == row for d, row in archived.items())
+        if recovering_revision and not (minor_source or exact_recheck):
+            # Neither cooldown expiry nor a Yahoo split indication authorizes
+            # historical changes in this append-only lane. An official
+            # adjustment workflow can separately provide rewrite evidence.
+            packet = frame.attrs.get(us_revision.ATTR) or {}
+            cause = ("split-in-range" if any(max(archived) < d for d in packet.get("splitDays", ()))
+                     else "close-mismatch")
+            raise AdjustmentHold("us-source-revision", f"US source revision held: {cause}")
+        if minor_source or exact_recheck:
+            version = us_revision.EXACT_PROOF if exact_recheck else us_revision.MINOR_PROOF
             accepted = archive.frame_rows(frame)
             try:
                 proof, tail = us_revision.checked_candidate(
-                    symbol, retained, frame.attrs.get(us_revision.ATTR), self.now, accepted=accepted
+                    symbol, retained, frame.attrs.get(us_revision.ATTR), self.now, accepted=accepted, version=version
                 )
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
                 retry_packet = frame.attrs.get(us_revision.REFETCH_ATTR)
@@ -1241,7 +1279,7 @@ class Run:
                     raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
                 try:
                     proof, tail = us_revision.checked_candidate(
-                        symbol, retained, retry_packet, self.now, accepted=accepted
+                        symbol, retained, retry_packet, self.now, accepted=accepted, version=version
                     )
                 except (ArithmeticError, KeyError, TypeError, ValueError):
                     raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
@@ -1306,6 +1344,15 @@ class Run:
             tracked = symbol in metrics.queued
             if tracked:
                 metrics.fetched.add(symbol)
+            early_ohl = symbol in getattr(self, "early_ohl_rechecks", ())
+            if early_ohl:
+                # Persist only attempted requests, not unserved queue positions.
+                # A transport failure leaves the earlier ordinary retry intact.
+                if not retired_guard_recheck(entry, self.today):
+                    continue
+                entry[US_REVISION_RECHECK] = self.today
+                self.save()
+                self.stats["US.legacyOhlAttempted"] += 1
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
                 errors_in_row = 0
@@ -1319,7 +1366,8 @@ class Run:
                 errors_in_row += 1
                 if tracked:
                     metrics.holds[symbol] = "fetch-error"
-                uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
+                if not early_ohl:
+                    uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                 self.stats["chart.failed"] += 1
 
                 if errors_in_row >= MAX_CONSECUTIVE_ERRORS:
@@ -1334,7 +1382,8 @@ class Run:
             if frame.empty:
                 if tracked:
                     metrics.holds[symbol] = "empty-response"
-                uc.record_failure(self.state, symbol, self.today, "Yahoo 沒有日 K")
+                if not early_ohl:
+                    uc.record_failure(self.state, symbol, self.today, "Yahoo 沒有日 K")
                 self.stats["chart.empty"] += 1
                 continue
 
@@ -1421,6 +1470,8 @@ class Run:
                         exc.reason if isinstance(exc, AdjustmentHold) else
                         "history-unavailable" if isinstance(exc, RateLimited) else "verification-required"
                     )
+                    if self.entry(symbol)["archiveAdjustmentBlockReason"] == "us-source-revision":
+                        self.entry(symbol)[us_revision.RECOVERY] = True
                     # No old details on a different/new hold without a fresh comparison.
                     entry.pop(hold_diag.KEY, None)
                     detail = hold_diag.project(getattr(exc, "diagnostic", None), entry["archiveAdjustmentBlockReason"])
@@ -1471,6 +1522,10 @@ class Run:
                 archive.json_write(us_revision.proof_path(self.cache_dir, symbol), archive_adjustment)
                 self.entry(symbol)[us_revision.STATE_KEY] = us_revision.object_id(archive_adjustment)
                 self.entry(symbol)[us_revision.MARK] = True  # only after persisting the proof
+                if early_ohl:
+                    self.stats["US.legacyOhlProofs"] += 1
+                if archive_adjustment["version"] == us_revision.EXACT_PROOF:
+                    self.stats["US.exactOverlapProofs"] += 1
                 if tracked:
                     metrics.proofs.add(symbol)
             elif archive_adjustment:
