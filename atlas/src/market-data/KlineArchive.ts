@@ -12,6 +12,7 @@ export const ARCHIVE_SOURCE = 'GitHub 永久封存';
 const PARTIAL_ARCHIVE = ' · 部分年度暫時無法讀取';
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
 const DAY = 86400;
+const ADVANCE_RECHECK_MS = 5 * 60_000;
 class ArchiveYearHashError extends Error {}
 
 export const archiveSource = (incomplete?: boolean) => ARCHIVE_SOURCE + (incomplete ? PARTIAL_ARCHIVE : '');
@@ -99,6 +100,7 @@ export function parseArchiveIndex(raw: unknown, symbol: string): ArchiveEntry | 
 export class KlineArchive {
   private readonly indexes = new Map<string, Promise<ArchiveEntry | null>>();
   private indexDay = '';
+  private readonly advanceChecks = new Map<string, number>();
   private readonly years = new Map<string, Promise<BarResult>>();
   private readonly fetcher: typeof fetch;
   private readonly now: () => number;
@@ -185,12 +187,41 @@ export class KlineArchive {
     return globalIndices.has(symbol) ? this.readDaily(symbol, range, signal) : null;
   }
 
-  private async readDaily(symbol: string, range?: MarketRange, signal?: AbortSignal): Promise<BarResult | null> {
+  /** A settled regular quote may arrive before its OHLC. Recheck the free public
+   * archive, not the paid/private feed, and accept only hash-verified daily rows. */
+  async getDailyThrough(symbolInput: string, day: string, signal?: AbortSignal): Promise<BarResult | null> {
+    const symbol = normalizeSymbol(symbolInput);
     signal?.throwIfAborted();
-    const index = this.loadIndex(symbol);
-    const entry = await index;
+    if (!validDate(day) || archiveBucket(symbol) !== 'us') return null;
+    return this.readDaily(symbol, undefined, signal, day);
+  }
+
+  private async readDaily(symbol: string, range?: MarketRange, signal?: AbortSignal, through?: string): Promise<BarResult | null> {
+    signal?.throwIfAborted();
+    let index = this.loadIndex(symbol);
+    let entry = await index;
+    let reloadYears = false;
     signal?.throwIfAborted();
     if (!entry) return null;
+    if (through && entry.lastDate < through) {
+      const now = this.now(), key = `${symbol}:${through}`;
+      const lastCheck = this.advanceChecks.get(key);
+      if (lastCheck === undefined || now - lastCheck >= ADVANCE_RECHECK_MS) {
+        this.advanceChecks.delete(key);
+        this.advanceChecks.set(key, now);
+        while (this.advanceChecks.size > 512) this.advanceChecks.delete(this.advanceChecks.keys().next().value!);
+        index = this.loadIndex(symbol, index);
+        const refreshed = await index.catch((error: unknown) => {
+          if (error instanceof Error && error.name === 'AbortError') throw error;
+          return null;
+        });
+        signal?.throwIfAborted();
+        if (refreshed && refreshed.lastDate > entry.lastDate) {
+          entry = refreshed;
+          reloadYears = true;
+        }
+      }
+    }
     // The published closure policy only covers US/TW, not overseas venues.
     const policyRequest = entry.market === 'global' ? null : loadMarketClosures(this.fetcher,this.now());
     const splitRequest = entry.market === 'tw' ? loadTwArchiveSplits(this.fetcher, this.now()) : null;
@@ -227,7 +258,7 @@ export class KlineArchive {
       if (aborted?.status === 'rejected') throw aborted.reason;
       return { requested, witnesses, closed, proofs };
     };
-    let results = await loadYears(entry);
+    let results = await loadYears(entry, reloadYears);
     if (results.requested.some(result => result.status === 'rejected' && result.reason instanceof ArchiveYearHashError)) {
       // Either side can be stale. Refresh the index once, then trust only years
       // matching it. Already verified years are reused by their hash-keyed cache.

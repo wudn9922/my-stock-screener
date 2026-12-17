@@ -1,6 +1,6 @@
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
-import { newestStockQuote, waitingForStockClose } from '../market-data/stockClosingQuote';
+import { newestStockQuote, usDailyClose, waitingForStockClose } from '../market-data/stockClosingQuote';
 import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } from '../ui/StockHeaderIdentity';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
@@ -96,7 +96,7 @@ import { PUBLIC_BASE, SCREENER_HOSTING, STATIC_HOSTING } from './HostingMode';
 import { serializeRoute } from './routes';
 import { parseLaunchParams } from './LaunchParams';
 import { legacyVolumeEnabled } from '../storage/schema';
-import { pendingIndexCandleDay } from '../market-data/indexCandleDay';
+import { pendingIndexCandleDay, usStockCandleGap } from '../market-data/indexCandleDay';
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate } from '../market-data/MarketProfile';
 import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
@@ -870,9 +870,13 @@ export function App({
     waitingForStockClose(witnessedAuction && witnessedAuction.asOf > (chosenQuote?.asOf ?? 0) ? witnessedAuction : chosenQuote ?? null, market, nowForQuote / 1000, marketCalendar.session(market, nowForQuote));
   const pendingStockClose = staleStockClose && !entryQuote;
   const showTaiwanQuoteLoading = loadingTaiwanQuote && !taiwanHeadline;
-  const headerQuote = showTaiwanQuoteLoading || pendingStockClose ? null : chosenQuote;
-  const headerChange = staleStockClose ? null : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
-  const headerChangePercent = staleStockClose ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
+  const regularOpen = inRegularSession(market, nowForQuote, 0);
+  const closedUsDaily = active && stockView === 'chart' && providerId === 'market' && !asset && !regularOpen && currentSeries && result
+    ? usDailyClose(symbol, tf, result, chosenQuote, nowForQuote / 1000) : null;
+  const pendingUsDaily = closedUsDaily && usStockCandleGap(symbol, tf, result?.bars.at(-1)?.time, chosenQuote);
+  const headerQuote = showTaiwanQuoteLoading || pendingStockClose ? null : closedUsDaily?.headline ?? chosenQuote;
+  const headerChange = staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
+  const headerChangePercent = staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
   // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
   const liveExtended = useLiveExtendedQuote(symbol, active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
@@ -1470,7 +1474,6 @@ export function App({
   const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
     ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !dataError;
-  const regularOpen = inRegularSession(market, clockNow, 0);
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
     ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
   const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
@@ -1516,9 +1519,9 @@ export function App({
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
-  const dailyTime = tf === '1D' ? currentSeries?.bars.at(-1)?.time : undefined;
+  const dailyTime = tf === '1D' && currentSeries ? result?.bars.at(-1)?.time : undefined;
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
-  const showExtendedQuote = market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
+  const showExtendedQuote = !pendingUsDaily && market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
   const compactLiveShort = staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
@@ -1603,7 +1606,7 @@ export function App({
       </div>
       <section className="ws-price-row" aria-label="報價">
         <div className="ws-price-block">
-          <div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote">
+          <div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote" title={closedUsDaily ? `紐約交易日 ${closedUsDaily.day} 收盤` : undefined}>
             <b>{formatPrice(headerPrice, asset?.precision)}</b>
             <span>
               {headerChange !== null ? `${headerChange > 0 ? '▲ ' : headerChange < 0 ? '▼ ' : ''}${formatHeaderChange(Math.abs(headerChange), market.market)} (${formatPercent(headerChangePercent)})` : ''}
@@ -1662,7 +1665,7 @@ export function App({
     >
       {mobile ? compactHeader : <header className="ws-header" inert={inertBackground} aria-hidden={inertBackground}>
         <StockHeaderSymbol chart ticker={ticker} name={companyName} market={marketLabel} onSearch={onOpenSearch} />
-        <div className="ws-price-block"><div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote">
+        <div className="ws-price-block"><div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote" title={closedUsDaily ? `紐約交易日 ${closedUsDaily.day} 收盤` : undefined}>
           <b>{formatPrice(headerPrice, asset?.precision)}</b>
           <span>
             {headerChange !== null ? `${headerChange > 0 ? '+' : ''}${formatHeaderChange(headerChange, market.market)}` : ''}
@@ -1877,7 +1880,10 @@ export function App({
           {pendingCandleDay && <p className="archive-availability" role="status" data-testid="pending-index-candle">
             報價日 {pendingCandleDay} 的日 K 尚未顯示，圖例為較早交易日。
           </p>}
-          {!pendingCandleDay && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
+          {pendingUsDaily && <p className="archive-availability" role="status" data-testid="pending-stock-candle">
+            紐約 {pendingUsDaily.quoteDay.slice(5).replace('-', '/')} 報價 {formatPrice(chosenQuote?.price ?? null)}，日 K 待同步。標頭與圖表至 {pendingUsDaily.candleDay.slice(5).replace('-', '/')}。
+          </p>}
+          {!pendingCandleDay && !pendingUsDaily && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
           <div className="chart-workspace">

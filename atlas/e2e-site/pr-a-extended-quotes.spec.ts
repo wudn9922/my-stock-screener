@@ -185,7 +185,11 @@ for (const closeSource of ['missing', 'direct', 'history'] as const) test(`NVDA 
   await page.goto('./?page=chart&symbol=NVDA');
   await quoteArrived;
   const header = page.getByTestId('extended-quotes-toggle');
-  await expect(page.getByTestId('header-quote').locator('b')).toHaveText(closeSource === 'direct' ? '138.81' : '150.57');
+  const regularClose = closeSource === 'missing' ? '150.57' : '138.81';
+  const regularDay = closeSource === 'missing' ? '2026-12-03' : '2026-12-04';
+  await expect(page.getByTestId('header-quote')).toHaveAttribute('title', `紐約交易日 ${regularDay} 收盤`);
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText(regularClose);
+  await expect(page.getByTestId('ohlc-header')).toContainText(`C ${regularClose}`);
   const percent = closeSource === 'missing' ? '' : ' -3.74%';
   await expect(header).toHaveText(`盤後 133.63${percent}（19:59 紐約）`);
   await header.click();
