@@ -90,7 +90,7 @@ export const INTRADAY_VOLUME_NOTE = '今日量為同來源 5 分 K 累計（已�
 const estimatedBars = new WeakSet<Bar>();
 
 /** Only the actual rebuilt candle has passed the source's volume checks. */
-export function hasVerifiedIntradayIndexVolume(bar: Bar | undefined): boolean {
+export function hasVerifiedIntradayIndexVolume(bar: Bar | null | undefined): boolean {
   return !!bar && estimatedBars.has(bar);
 }
 
