@@ -2108,6 +2108,25 @@ def evidence_for(public, session, sec, current):
     return public, news, segments
 
 
+def has_scenario_evidence(segments):
+    """A news summary cannot establish an affected share of earnings."""
+    return (isinstance(segments, dict) and bool(segments.get("facts"))
+            and valid_segment_facts(segments["facts"]))
+
+
+def scenario_candidates(eligible, sec, today):
+    """Filter with local audited receipts, before queueing or reserving a stock."""
+    supported = {}
+    deferred = {}
+    for symbol, company in eligible.items():
+        if has_scenario_evidence(sec.segments(company, today)):
+            supported[symbol] = company
+        else:
+            market = company["market"]
+            deferred[market] = deferred.get(market, 0) + 1
+    return supported, deferred
+
+
 def stock_failure_reason(error):
     # Never print arbitrary exceptions (HTTP clients include URLs/headers, JSON
     # errors can include model output). ProviderInvalid contains vetted codes
@@ -2172,7 +2191,7 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None,
-                    aa_thresholds=None):
+                    aa_thresholds=None, require_segments=False):
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     no_evidence = set()
@@ -2208,6 +2227,14 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         if stamp.date().isoformat() != state["day"]:
             break
         symbol = company["symbol"]
+        if require_segments and not has_scenario_evidence(sec.segments(company, stamp.date())):
+            counts["missing_segment_evidence"] = counts.get("missing_segment_evidence", 0) + 1
+            no_evidence.add(symbol)
+            counts["skipped"] += 1
+            providers.min_aa = None
+            print(f"stock_result symbol={normalize(symbol) or '-'} status=skipped "
+                  "reason=No verified segment earnings basis; scenario deferred", flush=True)
+            continue
         if old is not None:
             chosen.append(company)  # Include upgrades in coverage diagnostics.
         if providers.extra_only is not True:
@@ -2218,6 +2245,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         stop = False
         try:
             public, news, segments = evidence_for(company, session, sec, stamp)
+            if require_segments and not has_scenario_evidence(segments):
+                raise NoEvidence("No verified segment earnings basis; scenario deferred")
             path = output / (public["symbol"] + ".json")
             if old is not None:
                 reserve_upgrade(public, news, segments, providers, state, publish)
@@ -2248,6 +2277,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         except (Skipped, StopRun) as error:
             if isinstance(error, NoEvidence):
                 no_evidence.add(symbol)
+                if str(error) == "No verified segment earnings basis; scenario deferred":
+                    counts["missing_segment_evidence"] = counts.get("missing_segment_evidence", 0) + 1
             status, reason = "skipped", stock_failure_reason(error)
             stop = isinstance(error, StopRun)
         except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
@@ -2480,6 +2511,7 @@ def main():
     # complete selection for the independent mechanical stress publisher.
     eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
                 if private else selected)
+    eligible, missing_basis = scenario_candidates(eligible, sec, current.date())
     chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader)
     extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
@@ -2487,7 +2519,7 @@ def main():
         # ahead of age refresh and upgrades. Use normal evidence validation.
         missing_first = [r for r in chosen if not (OUTPUT / (r["symbol"] + ".json")).exists()]
         reserved = {r["symbol"] for r in missing_first}
-        pending = [r for s, r in selected.items() if s not in reserved
+        pending = [r for s, r in eligible.items() if s not in reserved
                    and state["attempted"].get(s) != state["day"] and not (OUTPUT / (s + ".json")).exists()]
         pending.sort(key=lambda r: (not (r["market"] == "US" and sec.segments(r, current.date())),
                                     state["attempted"].get(r["symbol"], ""), r["symbol"]))
@@ -2495,12 +2527,15 @@ def main():
         chosen = missing_first + pending
         chosen.extend(rest[:max(0, cap - state["used"] - len(chosen))])
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
-                             upgrade=selected if extra and not private else None,
-                             aa_thresholds=upgrader.thresholds if upgrader else None)
+                             upgrade=eligible if extra and not private else None,
+                             aa_thresholds=upgrader.thresholds if upgrader else None, require_segments=True)
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
+               f'Deferred before any model request (no verified segment ratio): '
+               f'TW {missing_basis.get("TW", 0)}; US {missing_basis.get("US", 0)}; '
+               f'recheck {counts.get("missing_segment_evidence", 0)}\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
                f'Free route: {pool.status} | project: {"verified" if pool.project else "not admitted"} | upgraded: {counts.get("upgraded", 0)} | '

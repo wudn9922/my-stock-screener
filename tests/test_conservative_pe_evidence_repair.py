@@ -125,7 +125,7 @@ class EvidenceRepairTests(unittest.TestCase):
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                    "GITHUB_OUTPUT": str(tmp / "outputs"), "GITHUB_STEP_SUMMARY": str(tmp / "summary")}
             sec = Mock()
-            sec.segments.return_value = None
+            sec.segments.return_value = FILING | {"metric": "operating-income"}
             with (patch.dict(os.environ, env, clear=True),
                   patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "mock"]),
                   patch.object(m, "now", return_value=NOW),

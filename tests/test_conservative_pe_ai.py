@@ -387,6 +387,7 @@ class ScenarioTests(unittest.TestCase):
                   patch.object(m, "Providers", return_value=provider),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
@@ -968,7 +969,7 @@ class SegmentBuilderTests(unittest.TestCase):
             with self.subTest(status=status), TemporaryDirectory() as directory:
                 path = Path(directory) / "segments.json"
                 old = cached_row()
-                write_cache(path, {"AAA": old, "BBB": old})
+                write_cache(path, {"BBB": old, "CCC": old})
                 session = Mock()
                 replies = []
                 for code, body in [(200, self.submissions("0000320193-26-000026")), (200, IXBRL_TOTAL),
@@ -987,7 +988,7 @@ class SegmentBuilderTests(unittest.TestCase):
                 rows = json.loads(path.read_text())["rows"]
                 self.assertEqual(rows["AAA"]["accession"], "0000320193-26-000026")
                 self.assertEqual(rows["BBB"], old)
-                self.assertNotIn("CCC", rows)
+                self.assertEqual(rows["CCC"], old)  # Unvisited rows stay untouched after the stop.
                 self.assertEqual(session.get.call_count, 4)
                 self.assertTrue(any(f"SEC HTTP {status}" in str(call) for call in log.call_args_list))
 

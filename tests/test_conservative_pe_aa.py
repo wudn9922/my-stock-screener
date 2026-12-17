@@ -382,6 +382,7 @@ class MainTests(unittest.TestCase):
                   patch("scripts.conservative_pe_catalog.read_catalog", return_value=(0, catalog_rows)),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
@@ -430,6 +431,7 @@ class MainTests(unittest.TestCase):
                   patch.object(m, "Providers", return_value=provider),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
