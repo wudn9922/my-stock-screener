@@ -204,11 +204,17 @@ export async function simulatePushBackground(page: Page) {
   });
 }
 
-export async function simulatePushResume(page: Page) {
-  await page.evaluate(() => {
+export async function simulatePushResume(page: Page, withCompetingPoll = false) {
+  await page.evaluate(async (competingPoll) => {
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
     document.dispatchEvent(new Event('visibilitychange'));
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
     document.dispatchEvent(new Event('visibilitychange'));
-  });
+    if (competingPoll) {
+      window.dispatchEvent(new Event('focus'));
+      const poll = (window as typeof window & { __pollNativeNotice?: () => Promise<void> }).__pollNativeNotice;
+      if (!poll) throw new Error('Concurrent notification poll is not ready');
+      await poll();
+    }
+  }, withCompetingPoll);
 }

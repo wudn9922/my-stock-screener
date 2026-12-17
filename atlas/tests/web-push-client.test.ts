@@ -586,6 +586,50 @@ it('foreground polling refreshes listing evidence but never routes a disappeared
   } finally { calls.mockRestore(); }
 });
 
+it('does not let a periodic foreground tick spend an unrelated wake grant', async () => {
+  const timer = vi.spyOn(globalThis, 'setInterval').mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
+  try {
+    const page = await setupPage({ ios: true });
+    await page.ready();
+    const tap = page.fixture('periodic-while-restoring', 'MSFT');
+    await page.seed({ pushes: [tap] });
+    const poll = timer.mock.calls.find(([, delay]) => delay === 30000)![0] as () => Promise<void>;
+    page.doc.visibilityState = 'hidden';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    page.doc.visibilityState = 'visible';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    // Start the independently scheduled 30-second handler before the wake callback.
+    await poll();
+    expect(page.getNotifications).not.toHaveBeenCalled();
+    expect(page.record).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', tap.url));
+    expect(page.record).toHaveBeenCalledOnce();
+  } finally { timer.mockRestore(); }
+});
+
+it('retries a stalled wake listing within the original grant and a late result cannot route twice', async () => {
+  const interval = vi.spyOn(globalThis, 'setInterval').mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
+  try {
+    const page = await setupPage({ ios: true });
+    await page.ready();
+    const tap = page.fixture('real-wake-stalled', 'AAPL');
+    await page.seed({ pushes: [tap] });
+    let finish!: (value: Notification[]) => void;
+    page.getNotifications.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    page.doc.visibilityState = 'hidden';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    page.doc.visibilityState = 'visible';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(page.getNotifications).toHaveBeenCalledTimes(1));
+    expect(page.record).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', tap.url), { timeout: 7500 });
+    finish([]);
+    const key = 'account:' + (await ownership()).recipient;
+    expect(await idb(page.factory, key)).toMatchObject({ pushes: [], handled: [{ id: tap.id }] });
+    expect(page.record).toHaveBeenCalledOnce();
+  } finally { interval.mockRestore(); }
+}, 9000);
+
 it('only a trusted native click can take the chart fallback after the worker storage deadline', async () => {
   const factory = new IDBFactory();
   const stalled = {} as IDBOpenDBRequest;

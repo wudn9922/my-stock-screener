@@ -98,7 +98,7 @@ test('fresh cold launch, focus and foreground polling do not infer a tap from an
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
   // A different recently witnessed notice disappears while actually resuming.
   await seedTapInbox(page, { pushes: [{ id: 'resume-click', symbol: 'AAPL', tf: '1D' }] });
-  await simulatePushResume(page);
+  await simulatePushResume(page, true);
   await chart(page, 'AAPL', '1D');
 });
 
