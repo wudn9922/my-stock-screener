@@ -18,7 +18,7 @@ jobs:
       inputs.confirm && github.actor == github.repository_owner &&
       github.triggering_actor == github.repository_owner }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 6
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
