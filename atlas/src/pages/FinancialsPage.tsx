@@ -1,3 +1,5 @@
+import { isKnownFund } from '../market-data/fundIdentity';
+import { loadSymbolCatalog, type SymbolCatalogEntry } from '../market-data/SymbolCatalog';
 import { MoreHorizontal } from 'lucide-react';
 import { getChartStore, initializeChartStore } from '../app/chartStore';
 import { PUBLIC_BASE } from '../app/HostingMode';
@@ -140,10 +142,24 @@ function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodK
 
 export default function FinancialsPage({ report, navigate, symbol, p, tf, view: routeView, statement: routeStatement, onExit, onManageLists, onStockView }: FinancialsPageProps) {
   const isTaiwanSymbol = !!symbol && (TAIWAN_SYMBOL_REGEX.test(symbol) || /^\d{4,6}[A-Z]?$/.test(symbol));
-  const key = financialsKey(symbol);
+  const [twDirectory, setTwDirectory] = useState<readonly SymbolCatalogEntry[] | null>(null);
+  useEffect(() => {
+    if (!isTaiwanSymbol) return;
+    const abort = new AbortController();
+    void loadSymbolCatalog(abort.signal).then(entries => {
+      if (!abort.signal.aborted) setTwDirectory(entries);
+    }, () => {
+      if (!abort.signal.aborted) setTwDirectory([]);
+    });
+    return () => abort.abort();
+  }, [isTaiwanSymbol, symbol]);
+  const issuer = twDirectory?.find(entry => entry.symbol === symbol || entry.ticker === symbol);
+  const fund = isKnownFund(issuer?.symbol ?? symbol, twDirectory ?? []);
+  const waitForIssuer = isTaiwanSymbol && twDirectory === null;
+  const key = fund ? null : financialsKey(symbol);
   // Company reports exclude 00-prefixed Taiwan funds; indices do not have a financials key.
   const showTwCompanyReports = !!key && isChipsPageSymbol(symbol) && !key.startsWith('00');
-  const showQuarterly = key !== null || isTaiwanSymbol;
+  const showQuarterly = !fund && (key !== null || isTaiwanSymbol);
   const kind: PeriodKind = p === 'a' ? 'annual' : p === 'q' || !isTaiwanSymbol ? 'quarterly' : 'annual';
   const [preferredMode, setPreferredMode] = useState(readMode);
   const mode = routeView ?? preferredMode;
@@ -163,7 +179,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     // Only the click that requested this exact symbol may bypass its provider cache.
     const refresh = pendingRetry.current === symbol;
     pendingRetry.current = null;
-    if (!symbol) return;
+    if (!symbol || fund || waitForIssuer) return;
     let active = true;
     void loadFinancials(symbol, refresh).then((result) => {
       if (active) setLoaded({ symbol, result });
@@ -171,7 +187,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     return () => {
       active = false;
     };
-  }, [symbol, attempt]);
+  }, [symbol, attempt, fund, waitForIssuer]);
 
   // A bare Taiwan code (`?symbol=2330`) is resolved through the symbol directory once.
   useEffect(() => {
@@ -204,7 +220,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
       active = false;
     };
   }, [symbol, reportName, key]);
-  const name = reportName ?? (directoryName && directoryName.symbol === symbol ? directoryName.name : null);
+  const name = issuer?.name ?? reportName ?? (directoryName && directoryName.symbol === symbol ? directoryName.name : null);
 
   const result = loaded && loaded.symbol === symbol ? loaded.result : null;
   const history = result && 'data' in result ? result.data : null;
@@ -294,6 +310,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
 
   let body;
   if (!symbol) body = <PageState kind="empty" title="選擇一檔股票" message="用上方搜尋輸入代號或名稱，或從圖表頁按「財務」開啟。" />;
+  else if (fund) body = <PageState kind="empty" title="ETF 不適用公司財報" message="ETF 不適用單一公司的財報與本益比；請由 K 線查看基金價格。" />;
   else if (!key && !/^\d{4,6}[A-Z]?$/.test(symbol))
     body = <PageState kind="empty" title="沒有個股財報" message={`${symbol} 是指數或不支援的代號，指數沒有財報。`} />;
   else if (!result)
@@ -423,7 +440,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         {symbol && key && <StockDigestBanner symbol={symbol} />}
         {body}
         {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
-        {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
+        {symbol && !fund && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={`insiders-${symbol}`} symbol={symbol} />}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}
         <footer className="page-foot fin-foot">

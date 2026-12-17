@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type Re
 import { ChartViewport } from '../ui/ChartViewport';
 import { getChartStore } from './chartStore';
 import { ChartPeHistory } from '../ui/financials/ChartPeHistory';
+import { isKnownFund } from '../market-data/fundIdentity';
 import { loadSymbolCatalog } from '../market-data/SymbolCatalog';
 
 /** Lazy route entry for the chart workspace (engine, drawings, panels and their styles). */
@@ -41,7 +42,7 @@ export default function ChartPage({ listNav, ...props }: ChartWorkspaceProps & {
     return <PageState kind="empty" title={`${symbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
       <button className="ghost-button" type="button" onClick={props.onOpenSearch}>搜尋其他代號</button>
     </PageState>;
-  const knownFund = taiwanFunds?.has(symbol) === true;
+  const knownFund = taiwanFunds?.has(symbol) === true || isKnownFund(symbol, []);
   const showPe = notFoundKey !== `${symbol}:${state.app.provider}` && props.active !== false && state.app.provider !== 'demo' && !isIndexSymbol(symbol) && !unsupportedMainlandSymbol(symbol);
   const showStockHistory = showPe && !knownFund && (!marketTaiwan || taiwanFunds !== null);
   return (

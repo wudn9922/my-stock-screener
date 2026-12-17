@@ -148,3 +148,18 @@ test('volume analysis can retry a rejected whole-market response without hiding 
   await expect(analysis.getByText('上漲縮量比例', { exact: true })).toBeVisible();
   await expect(volume.locator('.same-time-volume')).toBeVisible();
 });
+
+test('C9: 0050 shows the official ETF name and does not request a company financial statement', async ({ page }) => {
+  await fixtures(page);
+  const requests: string[] = [];
+  page.on('request', request => { if (request.url().includes('/financials/0050')) requests.push(request.url()); });
+  await page.goto('./?page=financials&symbol=0050.TW');
+  await expect(page.locator('.fin-stock-header .ws-symbol-name')).toContainText('元大');
+  await expect(page.getByRole('status').filter({ hasText: 'ETF 不適用公司財報' })).toBeVisible();
+  expect(requests).toEqual([]);
+  await page.getByRole('button', { name: 'K線', exact: true }).click();
+  await expect(page.getByTestId('active-symbol')).toHaveText(/0050/);
+  await expect(page.locator('.ws-symbol-name').filter({ hasText: '元大' }).first()).toBeVisible();
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
+  expect(requests).toEqual([]);
+});

@@ -1,3 +1,4 @@
+import { isKnownFund } from '../market-data/fundIdentity';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
 import { newestStockQuote, usDailyClose, waitingForStockClose } from '../market-data/stockClosingQuote';
@@ -383,6 +384,7 @@ export function App({
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
+  const fund = isKnownFund(symbol, catalogEntries);
   const companyName = [
     asset?.name,
     catalogEntries.find((entry) => entry.symbol === symbol)?.name,
@@ -393,11 +395,12 @@ export function App({
   const timeframeKey = `${providerId}:${symbol}`;
   const availableTimeframes = symbolTimeframes?.key === timeframeKey ? symbolTimeframes.values : providers[providerId].supportedTimeframes;
   const [, setDirectoryLoads] = useState(0);
+  const [catalogSettled, setCatalogSettled] = useState(false);
   useEffect(() => {
     const abort = new AbortController();
     void loadSymbolCatalog(abort.signal).then(setCatalogEntries).catch(() => {
       // Explicit exchange suffixes and US navigation remain usable if the directory is unavailable.
-    });
+    }).finally(() => { if (!abort.signal.aborted) setCatalogSettled(true); });
     // Company names for US symbols come from the full-market directory.
     void loadSymbolDirectory(abort.signal)
       .then(() => setDirectoryLoads((n) => n + 1))
@@ -895,7 +898,7 @@ export function App({
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
   useEffect(() => {
-    if (!state.ready || providerId === 'demo') return;
+    if (!state.ready || fund || (market.market === 'TW' && !catalogSettled) || providerId === 'demo') return;
     let live = true;
     void getStockPeFigures(symbol, headerPrice, priceDay)
       .then((figures) => {
@@ -904,7 +907,7 @@ export function App({
     return () => {
       live = false;
     };
-  }, [state.ready, symbol, headerPrice, priceDay, providerId]);
+  }, [state.ready, fund, market.market, catalogSettled, symbol, headerPrice, priceDay, providerId]);
   // A market valuation snapshot can contain an exchange P/E even without a
   // price. Don't display that placeholder while the actual candle/quote loads.
   const stockTtmReady = !!currentSeries?.bars.length && headerPrice !== null && priceDay !== null && !pendingStockClose;
@@ -1627,7 +1630,7 @@ export function App({
                     <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span></>}
               </span>
             )}
-            {!symbolNotFound && !isIndex && providerId !== 'demo' && (
+            {!symbolNotFound && !isIndex && !fund && providerId !== 'demo' && (
               <span className="ws-meta-item ws-stock-statistics">
                 <dl className="ws-valuation" data-testid="valuation">
                   <div>
@@ -1683,7 +1686,7 @@ export function App({
         {worldSnapshot}
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
-        {!symbolNotFound && !isIndex && providerId !== 'demo' && (
+        {!symbolNotFound && !isIndex && !fund && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
             <dl className="ws-valuation" data-testid="valuation">
               <div>
