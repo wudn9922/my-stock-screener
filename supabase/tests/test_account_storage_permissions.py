@@ -154,6 +154,13 @@ class _PostgresFixture(unittest.TestCase):
         )
 
 class EventDigestSqlTests(_PostgresFixture):
+    def test_cover_foreign_keys_without_exposing_digest_rows(self):
+        self.run_sql((MIGRATION.parent / "atlas_event_digest.sql").read_text())
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_foreign_key_indexes.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql(Path(__file__).with_name("event_digest_foreign_keys.sql").read_text())
+
     def test_cron_limits_opportunities_and_retains_recent_job_details(self):
         root = Path(__file__).parent
         self.run_sql((root / "event_digest_cron_fixture.sql").read_text())
