@@ -109,12 +109,10 @@ def sync():
             or body.get("accountId") != CONFIG["SINOPAC_ACCOUNT_ID"]
         ):
             raise SyncError("forbidden")
-        calendar = json.load(
-            open(os.environ.get("SINOPAC_CALENDAR_PATH", "/app/calendar.json"))
-        )
-        catalog = json.load(
-            open(os.environ.get("SINOPAC_CATALOG_PATH", "/app/catalog.json"))
-        )
+        with open(os.environ.get("SINOPAC_CALENDAR_PATH", "/app/calendar.json"), encoding="utf-8") as file:
+            calendar = json.load(file)
+        with open(os.environ.get("SINOPAC_CATALOG_PATH", "/app/catalog.json"), encoding="utf-8") as file:
+            catalog = json.load(file)
         now = datetime.now(ZoneInfo("Asia/Taipei"))
         result = synchronize(
             Repository(CONFIG["SUPABASE_URL"], CONFIG["SUPABASE_SERVICE_ROLE_KEY"]),
