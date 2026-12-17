@@ -257,3 +257,19 @@ for (const volume of [0, 9]) test(`AAPL 15m distinguishes a 13:11:56 quote from 
     await expect(page.getByText(/盤中報價觀測/)).toHaveCount(0);
   }
 });
+
+test('C7: opening a direct stock link does not fetch the default stock during route resolution', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const bySymbol: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.includes('ma-selector') || url.pathname.includes('kline-archive') || url.pathname.endsWith('/market-chart'))
+      bySymbol.push(decodeURIComponent(decodeURIComponent(url.pathname + url.search)));
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C ');
+  expect(bySymbol.some(path => /NVDA/.test(path))).toBe(true);
+  expect(bySymbol.filter(path => /2330(?:[./?&]|$)/.test(path))).toEqual([]);
+});
