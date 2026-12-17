@@ -2258,6 +2258,10 @@ def stock_failure_reason(error):
     # only: validate_answer's fixed codes or incomplete_reason's enumerations.
     if isinstance(error, ProviderInvalid):
         return str(error)
+    if isinstance(error, RssUnavailable):
+        # The manual free-fill loop needs this stable reason for its
+        # fail-fast threshold. The normal loop separately records rss-http-*.
+        return "RSS unavailable"
     if isinstance(error, StopRun):
         return "Run time or UTC day limit"
     if isinstance(error, UpstreamFailure):

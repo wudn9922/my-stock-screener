@@ -95,6 +95,7 @@ class DailyHolds(unittest.TestCase):
         sec.company_name.return_value = "Test Company"
         with self.assertRaisesRegex(m.RssUnavailable, "^rss-timeout$"):
             m.evidence_for(PUBLIC, source, sec, NOW)
+        self.assertEqual(m.stock_failure_reason(m.RssUnavailable("rss-http-503")), "RSS unavailable")
 
 
 if __name__ == "__main__":
