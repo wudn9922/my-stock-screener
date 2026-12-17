@@ -688,13 +688,33 @@ def upcoming_warning(report, now):
     """A failed event refresh is not a new trading day or a fresh event snapshot."""
     try:
         receipt = json.loads((report / "upcoming-events-status.json").read_text())
-        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused"):
+        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused", "partial"):
             return None
         checked = artifact_outcomes.utc_timestamp(receipt["checkedAt"])
         if checked > now:
             return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
+    if receipt["status"] == "partial":
+        try:
+            report_doc = json.loads((report / "upcoming-events.json").read_text())
+            source = receipt["sourceUpdate"]
+            if (receipt["reason"] != "tpex-notice"
+                    or report_doc["generatedAt"] != receipt["artifactGeneratedAt"]
+                    or report_doc["alertSourceUpdates"]["TWO:notice"] != source
+                    or artifact_outcomes.utc_timestamp(report_doc["generatedAt"]) > checked
+                    or source["status"] not in ("retained", "unavailable")):
+                return None
+            retained = source["status"] == "retained"
+            day = date.fromisoformat(source["through"]).isoformat() if retained else None
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        status = "stale"
+        reason = (f"櫃買注意股歷史沿用至 {day}；其他事件已更新。" if retained
+                  else "櫃買注意股來源未核實，本次不列；其他事件已更新。")
+        return dict(id="upcoming-events", name="未來 14 天事件（部分更新）",
+                    market="全球", dataDate=None, generatedAt=report_doc["generatedAt"],
+                    expectedDate=None, lagTradingDays=None, status=status, reason=reason)
     stamp = None
     if receipt["status"] == "kept":
         try:
