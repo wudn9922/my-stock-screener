@@ -1993,7 +1993,8 @@ export function App({
                 </ForeignFlowRegion>
               )}
               {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
-              <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart" />
+              <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart"
+                data-otc-page-scroll={tool === 'select' && !selected || undefined} />
               {active && state.ready && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
                 <Suspense fallback={null}>
                   <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}

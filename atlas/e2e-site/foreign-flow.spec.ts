@@ -609,6 +609,9 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     const before = await visibleBars();
     await setForeign(true);
     await expect.poll(async () => Math.abs((await geometry()).paneH - without.paneH)).toBeLessThanOrEqual(1);
+    // With the sticky toolbar at the dock, scroll the native chart to its
+    // footer to assert the original non-overlapping, in-flow geometry too.
+    await disclosure.scrollIntoViewIfNeeded();
     const withFlow = await geometry();
     await test.info().attach(`2745.TWO ${width}px main pane bounds`, {
       body: JSON.stringify({ disabled: without, enabled: withFlow }),
@@ -1209,4 +1212,57 @@ test('[foreign-flow] batch14 A1 6488 dated counts span the chart at both request
     previousWidth = Number(await trend.getAttribute('data-tpex-width'));
     await page.screenshot({ scale: 'css', path: info.outputPath(`pwa-atlas-b14-a-001-${width}.png`) });
   }
+});
+
+for (const symbol of ['6488.TWO', '5483.TWO']) test(`[foreign-flow] C5 ${symbol} controls stay above the dock and the time scale can scroll into view`, async ({ page }, info) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+  const spec = index.storage.markets.TWO;
+  const record = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
+  const field = (row: unknown[], name: string) => spec.shapes[String(row[0])].indexOf(name) + 1;
+  record[field(record, 'symbol')] = symbol;
+  const rowsAt = field(record, 'rows');
+  const example = record[rowsAt][1];
+  record[rowsAt] = [null, ...dailyBars(symbol).slice(-30).map(bar => {
+    const row = structuredClone(example);
+    row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+    return row;
+  })];
+  const body = JSON.stringify(record);
+  spec.records[symbol] = [2, Buffer.byteLength(body), 0];
+  await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+  await page.route('**/research/institutions/TWO.json', route => route.fulfill({ status: 206, contentType: 'application/json', body }));
+  const width = page.viewportSize()!.width;
+  if (width === 390) await page.setViewportSize({ width, height: 844 });
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  const flow = page.getByRole('region', { name: '外資買賣超' });
+  await expect(flow.locator('.foreign-pane-readout')).toContainText('張');
+  const toolbar = page.locator('.app-shell > .chart-toolbar');
+  const chart = page.getByTestId('chart');
+  const panes = chart.locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+  await expect(panes).toHaveCount(3);
+  await settleLayout(page);
+  const firstFrame = await page.screenshot({ scale: 'css', path: info.outputPath('otc-first-' + symbol + '-' + width + '.png') });
+  await info.attach('OTC first frame ' + symbol + ' at ' + width, { body: firstFrame, contentType: 'image/png' });
+  if (width <= 480) {
+    const bounds = await toolbar.evaluate(row => {
+      const dock = document.querySelector('.site-tabbar')!.getBoundingClientRect();
+      const actions = [...row.querySelectorAll<HTMLButtonElement>('button')].filter(button =>
+        ['週期 1D', '指標', '繪圖工具'].includes(button.getAttribute('aria-label') ?? button.textContent?.trim() ?? ''));
+      return {
+        count: actions.length,
+        reachable: actions.every(button => {
+          const box = button.getBoundingClientRect();
+          const front = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return box.y >= 0 && box.bottom <= dock.top + 1 && !!front && button.contains(front);
+        }),
+      };
+    });
+    expect(bounds).toEqual({ count: 3, reachable: true });
+    await flow.locator('.foreign-flow-disclosure').scrollIntoViewIfNeeded();
+    await expectForeignChartAboveDock(page);
+  }
+  const screenshot = await page.screenshot({ scale: 'css', path: info.outputPath('otc-' + symbol + '-' + width + '.png') });
+  await info.attach('OTC layout ' + symbol + ' at ' + width, { body: screenshot, contentType: 'image/png' });
 });

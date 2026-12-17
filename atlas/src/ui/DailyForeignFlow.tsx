@@ -275,7 +275,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
     : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(newest) ?? (stale ? '沿用快照' : '');
   return <>
-    <span ref={mirror} className={listed && hasValues ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'} />
+    <span ref={mirror} data-otc-flow-plot={!listed && hasValues || undefined} className={listed && hasValues ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'} />
     {listed && unpublished && <span className="listed-report-date">
       外資資料日 {newest.date.slice(5).replace('-', '/')}，最新日 K {points.at(-1)!.date.slice(5).replace('-', '/')}
     </span>}

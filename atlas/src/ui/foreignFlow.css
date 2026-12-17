@@ -50,7 +50,24 @@
   .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile):not(:has(.listed-readout)) {
     min-height: calc(var(--chart-viewport-height) + var(--foreign-legend-space, 0px) + var(--foreign-pane-space, 0px));
   }
+  /* Keep the one real control row reachable while the taller OTC plot scrolls
+   * without changing the price pane, zoom or the native allocation of ticks. */
+  .site.on-chart .app-shell:not(.chart-focus):has([data-otc-flow-plot]) > .chart-toolbar {
+    position: sticky;
+    bottom: 0;
+    z-index: 4;
+  }
+  .site.on-chart .app-shell:not(.chart-focus):has([data-otc-flow-plot]) > .workspace {
+    /* Lightweight Charts canvas overlays use z-index; keep them below controls. */
+    isolation: isolate;
+  }
+  .site.on-chart .app-shell:not(.chart-focus):has([data-otc-flow-plot]) .chart-host[data-otc-page-scroll] {
+    /* Let a vertical swipe reach the time axis while leaving horizontal pan
+     * and all drawing gestures to the chart. */
+    touch-action: pan-y;
+  }
 }
+
 @media (max-width: 600px) {
   .app-shell > .foreign-flow-mobile { order: 3; flex: 0 0 auto; }
   .foreign-flow:has(.foreign-flow-disclosure) { display: block; padding: 0; }
