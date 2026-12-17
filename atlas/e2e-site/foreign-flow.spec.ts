@@ -124,7 +124,13 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     const period = page.getByRole('button', { name: '週期 1D', exact: true });
     await expect(period).toBeInViewport();
     await period.click({ trial: true });
-    await flow.locator('.foreign-flow-disclosure').scrollIntoViewIfNeeded();
+    // The details button is hidden at some tablet widths. Scroll the entire
+    // footer region (which follows the toolbar), so the sticky toolbar has
+    // reached its in-flow position and no longer covers the native time axis.
+    await flow.scrollIntoViewIfNeeded();
+    const axis = page.getByTestId('chart').locator('.tv-lightweight-charts tr').last()
+      .locator('td:nth-child(2) canvas').last();
+    await expect(axis).toBeInViewport({ ratio: 0.8 });
     // The legend must not sit between the plot and the docked timeframe toolbar.
     await expect.poll(() => page.evaluate(() => Math.abs(
       document.querySelector('.chart-host')!.getBoundingClientRect().bottom -
