@@ -95,7 +95,7 @@ jobs:
           retention-days: 7
   notify-system-failure:
     needs: [delivery-slot, scan, notify]
-    if: ${{ always() && github.event_name == 'schedule' && failure() }}
+    if: ${{ always() && github.event_name == 'schedule' && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read
