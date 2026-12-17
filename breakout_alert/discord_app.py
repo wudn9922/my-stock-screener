@@ -320,10 +320,7 @@ def discord_interactions():
         ), 200
 
     except Exception:
-        logger.exception(
-            "量比快取查詢失敗：%s",
-            ticker
-        )
+        logger.warning("量比快取查詢暫時失敗")
 
         return build_ephemeral_response(
             "量比查詢暫時失敗，請稍後再試。"
@@ -331,7 +328,10 @@ def discord_interactions():
 
     finally:
         if query_service is not None:
-            query_service.close()
+            try:
+                query_service.close()
+            except Exception:
+                logger.warning("量比快取查詢清理暫時失敗")
 
 
 if __name__ == "__main__":

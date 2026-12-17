@@ -622,7 +622,7 @@ class BreakoutEngine:
                 print(
                     f"⚠️ {ticker}"
                     "｜正常盤量比快取失敗："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
 
         return results
@@ -686,7 +686,7 @@ class BreakoutEngine:
                     f"❌ {ticker}"
                     f"｜{config['group_id']}"
                     "｜突破處理失敗："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
 
                 all_results.append(

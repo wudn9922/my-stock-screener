@@ -549,7 +549,7 @@ def build_watchlist(
                 # 單一畫線格式錯誤不影響其他畫線
                 print(
                     f"⚠️ {symbol}｜略過格式錯誤的畫線："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
 
         if not lines:
@@ -1139,7 +1139,7 @@ class DrawingAlertEngine:
 
                 print(
                     "⚠️ 畫線狀態寫入失敗："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
 
         if fallback_plans:
@@ -1170,7 +1170,7 @@ class DrawingAlertEngine:
                 print(
                     "❌ 畫線狀態後備寫入也失敗，"
                     "這些股票本次不發提醒："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
 
         return saved
@@ -1332,7 +1332,7 @@ class DrawingAlertEngine:
         except Exception as exc:
             print(
                 "❌ 畫線狀態讀取失敗，本次不發畫線提醒："
-                f"{type(exc).__name__}: {exc}"
+                f"{type(exc).__name__}"
             )
             summary["state_failed"] = 1
 
@@ -1372,7 +1372,7 @@ class DrawingAlertEngine:
                 )
                 print(
                     f"❌ {entry.ticker}｜畫線判斷失敗："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
                 continue
 

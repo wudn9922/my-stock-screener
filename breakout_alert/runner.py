@@ -94,7 +94,7 @@ def load_drawing_watchlist_safely(store):
     except Exception as exc:
         print(
             "⚠️ Atlas 畫線載入失敗，已略過："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
 
         return None
@@ -119,7 +119,7 @@ def prune_drawing_states_safely(
     except Exception as exc:
         print(
             "⚠️ 清理畫線狀態列失敗，已略過："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
 
 
@@ -143,7 +143,7 @@ def get_due_drawing_configs(
     except Exception as exc:
         print(
             "⚠️ Atlas 畫線設定異常，已略過："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
 
         return []
@@ -168,7 +168,7 @@ def fetch_due_quotes(
             print(
                 "⚠️ 含畫線股票的報價失敗，"
                 "改為只取均線監控報價："
-                f"{type(exc).__name__}: {exc}"
+                f"{type(exc).__name__}"
             )
 
             if not due_configs:
@@ -433,7 +433,7 @@ def main():
             except Exception as exc:
                 print(
                     "⚠️ 清理孤兒狀態列失敗，已略過："
-                    f"{type(exc).__name__}: {exc}"
+                    f"{type(exc).__name__}"
                 )
             alert_configs = filter_ma_configs(monitor_configs, notification_settings)
             drawing_allowed = drawing_allowed_tickers(notification_settings, stocks, lists)
@@ -548,17 +548,17 @@ if __name__ == "__main__":
     except requests.RequestException as exc:
         print(
             "❌ 網路請求失敗："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
         sys.exit(1)
 
     except RuntimeError as exc:
-        print(f"❌ {exc}")
+        print(f"❌ 監控執行失敗：{type(exc).__name__}")
         sys.exit(1)
 
     except Exception as exc:
         print(
             "❌ 未預期錯誤："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
         sys.exit(1)

@@ -50,6 +50,17 @@ class DiscordVolumeScopeTests(unittest.TestCase):
             cache.assert_called_once_with()
             cache.return_value.close.assert_called_once_with()
 
+    def test_failed_cache_does_not_return_or_log_upstream_details(self):
+        payload = {"type": 2, "guild_id": GUILD, "member": {"user": {"id": USER}},
+                   "data": {"name": "量比", "options": [{"name": "股票代號", "value": "2330"}]}}
+        with patch.object(self.handler, "verify_discord_request", return_value=True), \
+             patch.object(self.handler, "CacheQueryService", side_effect=RuntimeError("private-fixture-note")), \
+             patch.dict(os.environ, ENV, clear=True), self.assertLogs("discord_volume_query") as observed:
+            result = self.handler.app.test_client().post("/discord/interactions", json=payload)
+        self.assertEqual(result.status_code, 200)
+        self.assertIn("暫時失敗", result.get_json()["data"]["content"])
+        self.assertNotIn("private-fixture-note", result.get_data(as_text=True) + str(observed.output))
+
     def test_discord_ping_still_works_and_invalid_signature_still_fails(self):
         client = self.handler.app.test_client()
         with patch.object(self.handler, "verify_discord_request", return_value=False):
