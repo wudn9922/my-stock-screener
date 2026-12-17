@@ -105,7 +105,7 @@ export function extendedFromChart(raw: unknown, symbol: string, retrievedAt: num
     if (time > retrievedAt || !positive(price)) continue;
     const mode = windows.find(w => time >= w.start && time < w.end)?.mode;
     if (!mode) continue;
-    if (positive(traded)) {
+    if (typeof traded === 'number' && Number.isFinite(traded) && traded > 0) {
       if (time > (value[mode]?.asOf ?? 0)) value[mode] = { price, asOf: time, source: LIVE_EXTENDED_SOURCE };
     } else if (canReference && traded === 0 && time > (references[mode]?.asOf ?? 0)) {
       const open = bars?.open?.[i], high = bars?.high?.[i], low = bars?.low?.[i];
