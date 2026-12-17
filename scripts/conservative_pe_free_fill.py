@@ -12,6 +12,7 @@ or written, and any reported charge or unexpected model stops the route.
 from __future__ import annotations
 
 import argparse
+from decimal import Decimal
 import os
 from pathlib import Path
 import re
@@ -57,6 +58,14 @@ def scheduled_route(names, mode, max_calls):
     return [ORCA_1214_ROUTE]
 
 
+def _zero_catalog_price(value):
+    if type(value) is Decimal:
+        return value.is_finite() and value == 0
+    if type(value) in (int, float):
+        return value == 0
+    return isinstance(value, str) and re.fullmatch(r"0+(?:\.0+)?", value) is not None
+
+
 def require_pinned_1214_free(session):
     # Anonymous official pricing catalog; quota_type=1 is per request.
     # A similarly named model or even ambiguous/partially reported prices are
@@ -65,7 +74,7 @@ def require_pinned_1214_free(session):
     try:
         response = session.get(ORCA_PRICING_URL, timeout=15, allow_redirects=False)
         if response.status_code == 200:
-            rows = response.json().get("data")
+            rows = response.json(parse_float=Decimal, object_pairs_hook=pe.orca_1214_json_object).get("data")
             if isinstance(rows, list):
                 matching = [row for row in rows if isinstance(row, dict)
                             and row.get("model_name") == pe.ORCA_1214_FREE_MODEL]
@@ -76,8 +85,7 @@ def require_pinned_1214_free(session):
     if (row.get("is_free_tier") is not True or type(row.get("quota_type")) is not int or row["quota_type"] != 1
             or row.get("free_base_model") != pe.ORCA_1214_FREE_MODEL.removesuffix("-free")
             or not {"model_price", "model_ratio", "completion_ratio"} <= prices
-            or any(type(row[k]) not in (int, float, str) or re.fullmatch(r"0+(?:\.0+)?", str(row[k])) is None
-                   for k in prices)):
+            or not all(_zero_catalog_price(row[k]) for k in prices)):
         raise pe.Invalid("Exact OrcaRouter 1214 zero-price catalog unavailable")
 
 

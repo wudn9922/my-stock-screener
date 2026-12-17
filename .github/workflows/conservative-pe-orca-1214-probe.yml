@@ -1,0 +1,36 @@
+name: Conservative PE OrcaRouter 1214 capability probe
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: "Use one free 1214 Max request; check settlement, never publish."
+        type: boolean
+        default: false
+permissions:
+  contents: read
+concurrency:
+  group: conservative-pe-orca-1214-capability-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      ${{ github.ref == 'refs/heads/main' && github.run_attempt == 1 &&
+      inputs.confirm && github.actor == github.repository_owner &&
+      github.triggering_actor == github.repository_owner }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install requests lxml
+      - name: "Check exact 1214 Max request (no report writes)"
+        env:
+          ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
+        run: |
+          set -o pipefail
+          python -u -m scripts.conservative_pe_orca_1214_probe --confirm-free-probe |
+            tee -a "$GITHUB_STEP_SUMMARY"
