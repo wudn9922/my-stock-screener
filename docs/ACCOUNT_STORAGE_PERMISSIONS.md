@@ -71,9 +71,11 @@ IndexedDB:   atlas-terminal-screener:account:<ACCOUNT_KEY>:<device|cloud>
 以下適用於首次部署儲存授權的專案。既有專案更新登入及搜尋時，沿用現有授權並依 [帳號部署順序](ATLAS_ACCOUNT_LOGIN.md) 操作。
 
 1. 備份資料庫並確認 `groups`、`stocks`、`chart_drawings`、`atlas_watchlists`、`breakout_alert_state` 的帳號欄位為 `line_user_id`。如有不同，先調整 migration；檢查失敗會整筆交易回滾。
-2. 核對現有管理員為 `Ua0037dbd5037b64fc76804c60520ad76`。若正式 `ADMIN_LINE_USER_ID` 有覆寫，必須同步修改 SQL 的 `atlas_storage_owner_id()`，Edge Functions、Actions `vars.ADMIN_LINE_USER_ID` 和 Cloud Run 的環境變數也須一致。不能只改瀏覽器。
-3. 在 Supabase SQL Editor 執行 [account_storage_permissions.sql](../supabase/manual/account_storage_permissions.sql)。它新增權限表／觸發器，關閉舊的匿名直接讀寫路徑，不刪除個人資料。套用後，舊版非管理員會被拒絕寫入；因此安排接續部署。
-4. 使用有授權的 Supabase CLI 執行：
+2. **先設定、後部署。** 在既有授權管理介面核對 Edge Functions 的 `ADMIN_LINE_USER_ID`、Actions 的 `vars.ADMIN_LINE_USER_ID` 與 Cloud Run 的擁有者配置一致。不要把值貼進 PR、檔案、執行記錄或回報。Edge 未配置時不授權任何管理員預設路徑；因此配置未核對前不要部署。
+3. 既有資料庫手動執行 `supabase/manual/account_storage_permissions.sql` 時，從原本的已驗證 SQL 函式原樣搬移管理員；不解析帳號資料，不自動切換管理員。若操作者提供核對值且不同，交易中止、舊授權不變。初次安裝才需在同一個可信的資料庫管理工具工作階段預先用參數化設定 `atlas.operator_storage_owner`。該參數只供首次安裝或核對，服務端不會用呼叫方傳入的值作授權。
+4. 手動部署前只記錄「Edge／Actions／Cloud Run 已核對」與 SQL `storage_owner_configured=true`，不記錄實際識別值。既有雲端／裝置／暫存的個別授權均維持原狀。
+5. 在 Supabase SQL Editor 執行 [account_storage_permissions.sql](../supabase/manual/account_storage_permissions.sql)。它新增權限表／觸發器，關閉舊的匿名直接讀寫路徑，不刪除個人資料。套用後，舊版非管理員會被拒絕寫入；因此安排接續部署。
+6. 使用有授權的 Supabase CLI 執行：
 
    ```sh
    supabase functions deploy user-settings --project-ref bxhqpfeberqbtxymghyt --no-verify-jwt
@@ -81,8 +83,8 @@ IndexedDB:   atlas-terminal-screener:account:<ACCOUNT_KEY>:<device|cloud>
    ```
 
    兩個函式都要連同 `_shared/storageAccess.ts` 部署；它們透過伺服器驗證身分，再依帳號 key 判斷授權。沿用既有 LINE Channel、Supabase server secrets；不要將 service-role key 放進前端或 Git。
-5. 保留既有 `ATLAS_FIXED_PARAMETERS_ENABLED` 與自選清單部署條件，將新的 policy 檢查一併部署到既有 Cloud Run／排程消費端。確認 `Dockerfile.discord-query` 包含新增的 policy helper。尚未更新的服務也會被 SQL 寫入觸發器攔截，但必須更新才能正確拒絕私人讀取。
-6. 經 PR 審核後依原有流程合併，執行 Atlas 建置與 Pages 發布。
+7. 保留既有 `ATLAS_FIXED_PARAMETERS_ENABLED` 與自選清單部署條件，將新的 policy 檢查一併部署到既有 Cloud Run／排程消費端。確認 `Dockerfile.discord-query` 包含新增的 policy helper。尚未更新的服務也會被 SQL 寫入觸發器攔截，但必須更新才能正確拒絕私人讀取。
+8. 經 PR 審核後依原有流程合併，執行 Atlas 建置與 Pages 發布。
 
 正式驗收：
 

@@ -42,7 +42,7 @@ import {
 } from "../scripts/refresh-watchlists.ts";
 import { fetchScreenerSymbols } from "../scripts/screener-symbols.mjs";
 
-const owner = "Ua0037dbd5037b64fc76804c60520ad76";
+const owner = "U88888888888888888888888888888888";
 const user = "U11111111111111111111111111111111";
 const id = "d93f0aa6-c873-4f97-8cf9-45a7b55b6439";
 const json = (body: unknown, status = 200) =>

@@ -11,7 +11,7 @@ import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as holdings from '../../supabase/functions/user-settings/holdings';
 
-const OWNER = policy.DEFAULT_ADMIN_LINE_ID;
+const OWNER = `U${'8'.repeat(32)}`;
 const A = 'U11111111111111111111111111111111';
 const B = 'U22222222222222222222222222222222';
 const AUTH_USER = '33333333-3333-4333-8333-333333333333';
@@ -461,7 +461,9 @@ describe('storage authorization is enforced by deployed private-data handlers', 
 
   it('validates server owner configuration and refuses invalid verified LINE subject IDs', async () => {
     expect(() => policy.adminLineId('not-an-owner-id')).toThrow('管理員帳號設定');
-    expect(policy.adminLineId(undefined)).toBe(OWNER);
+    expect(() => policy.adminLineId()).toThrow('管理員帳號設定');
+    expect(() => policy.adminLineId('')).toThrow('管理員帳號設定');
+    expect(policy.adminLineId(OWNER)).toBe(OWNER);
     for (const subject of ['U-owner', 'U' + 'A'.repeat(32), '', A + '-extra']) {
       const fixture = handler('user-settings', subject);
       expect((await fixture.request({ action: 'access.get' })).status).toBe(401);

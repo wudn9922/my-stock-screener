@@ -1,6 +1,5 @@
 import { ACCOUNT_KEY_PATTERN, LINE_USER_ID_PATTERN } from './accountKeys.ts';
 /** Server-only account storage policy. A verified account identity is required by callers. */
-export const DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76";
 
 export const STORAGE_ACCESS_TABLE = "atlas_storage_access";
 export const MAX_STORAGE_GRANTS = 2000;
@@ -53,7 +52,7 @@ export class StorageAccessError extends Error {
 }
 
 export function adminLineId(value?: string | null): string {
-  const userId = (value || DEFAULT_ADMIN_LINE_ID).trim();
+  const userId = (value ?? "").trim();
   if (!LINE_USER_ID_PATTERN.test(userId))
     throw new StorageAccessError(503, "管理員帳號設定不正確，儲存權限暫時停用。", "ACCESS_UNAVAILABLE");
   return userId;

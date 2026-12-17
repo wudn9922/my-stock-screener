@@ -15,7 +15,7 @@ import tempfile
 import time
 import unittest
 
-OWNER = "Ua0037dbd5037b64fc76804c60520ad76"
+OWNER = "U88888888888888888888888888888888"
 USER = "U11111111111111111111111111111111"
 OTHER = "U22222222222222222222222222222222"
 TABLES = (
@@ -113,7 +113,12 @@ class _PostgresFixture(unittest.TestCase):
             grant usage, select on all sequences in schema public to service_role;
         """
         cls.run_sql(fixture)
-        cls.run_sql(MIGRATION.read_text())
+        # Use synthetic bootstrap input. Production values are never required.
+        cls.run_sql(f"select set_config('atlas.operator_storage_owner','{OWNER}',false);\n" + MIGRATION.read_text())
+        cls.run_sql(MIGRATION.read_text())  # Existing verified identity is retained on rerun.
+        cls.run_sql(f"select set_config('atlas.operator_storage_owner','{OTHER}',false);\n" + MIGRATION.read_text(), success=False)
+        assert cls.run_sql("select length(public.atlas_storage_owner_id());").splitlines()[0] == "33"
+
         cls.run_sql((MIGRATION.parent / 'line_login_handoff.sql').read_text())
         # Real-PostgreSQL parse/apply guard (PL/pgSQL bodies are only compiled on a real server).
         cls.run_sql((MIGRATION.parent / 'atlas_holdings.sql').read_text())

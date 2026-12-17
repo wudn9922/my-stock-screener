@@ -1,4 +1,4 @@
--- Account storage authorization. Apply manually after reviewing the owner identity below.
+-- Account storage authorization. Review the deployment preflight; never print a real owner identity.
 -- This creates only policy metadata and enforcement; it does not move or delete user data.
 -- Deploy BOTH user-settings and chart-drawings with the shared _shared/storageAccess.ts helper.
 -- The deployed ADMIN_LINE_USER_ID and atlas_storage_owner_id() MUST identify the same owner.
@@ -18,10 +18,45 @@ alter table public.atlas_storage_access enable row level security;
 revoke all on public.atlas_storage_access from public, anon, authenticated;
 grant select, insert, update, delete on public.atlas_storage_access to service_role;
 
--- If ADMIN_LINE_USER_ID was overridden, replace this value with that exact ID before applying.
+-- Existing projects keep the exact prior database owner, never a guessed
+-- identity. Fresh bootstrap requires a validated operator-supplied value in
+-- this migration session. Application requests never read or honor this setting.
+create schema if not exists atlas_storage_configuration;
+revoke all on schema atlas_storage_configuration from public, anon, authenticated;
+grant usage on schema atlas_storage_configuration to service_role;
+create table if not exists atlas_storage_configuration.owner_identity (
+  singleton boolean primary key default true check (singleton),
+  owner_id text not null check (owner_id ~ '^[U][0-9a-f]{32}$')
+);
+alter table atlas_storage_configuration.owner_identity enable row level security;
+revoke all on atlas_storage_configuration.owner_identity from public, anon, authenticated, service_role;
+grant select on atlas_storage_configuration.owner_identity to service_role;
+
+do $owner$
+declare
+  retained text;
+  expected text := nullif(trim(current_setting('atlas.operator_storage_owner',true)), '');
+begin
+  select owner_id into retained from atlas_storage_configuration.owner_identity where singleton;
+  if retained is null and to_regprocedure('public.atlas_storage_owner_id()') is not null then
+    execute 'select public.atlas_storage_owner_id()' into retained;
+  end if;
+  if (expected is not null and expected !~ '^[U][0-9a-f]{32}$')
+     or (retained is not null and retained !~ '^[U][0-9a-f]{32}$')
+     or (retained is not null and expected is not null and retained <> expected) then
+    raise exception 'Storage owner configuration cannot be validated; previous policy unchanged';
+  end if;
+  retained := coalesce(retained, expected);
+  if retained is null then
+    raise exception 'Storage owner is not configured; supply the verified operator setting before deployment';
+  end if;
+  insert into atlas_storage_configuration.owner_identity(singleton,owner_id) values(true,retained)
+    on conflict(singleton) do nothing;
+end $owner$;
+
 create or replace function public.atlas_storage_owner_id()
-returns text language sql immutable set search_path = pg_catalog as $$
-  select 'Ua0037dbd5037b64fc76804c60520ad76'::text;
+returns text language sql stable set search_path = pg_catalog as $$
+  select coalesce((select owner_id from atlas_storage_configuration.owner_identity where singleton), '');
 $$;
 revoke all on function public.atlas_storage_owner_id() from public, anon, authenticated;
 grant execute on function public.atlas_storage_owner_id() to service_role;
@@ -114,8 +149,8 @@ $$;
 commit;
 
 -- Verification (read-only): private table privileges must be false for anon/authenticated.
-select public.atlas_storage_owner_id() as owner_must_match_edge_function_admin;
-select line_user_id, storage_mode, label, updated_at from public.atlas_storage_access;
+select public.atlas_storage_owner_id() ~ '^[U][0-9a-f]{32}$' as storage_owner_configured;
+select storage_mode, count(*) from public.atlas_storage_access group by storage_mode;
 select table_name, privilege_type, grantee from information_schema.role_table_grants
  where table_schema = 'public' and table_name in
    ('groups', 'stocks', 'chart_drawings', 'atlas_watchlists', 'breakout_alert_state', 'atlas_storage_access')

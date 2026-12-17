@@ -10,7 +10,7 @@ try:
 except ImportError as missing:  # the statement-sync workflow installs these; other suites skip
     raise unittest.SkipTest(f"statement sync test dependencies unavailable: {missing.name}") from None
 
-OWNER = "Ua0037dbd5037b64fc76804c60520ad76"
+OWNER = "U88888888888888888888888888888888"
 SECRET = "s" * 40
 ENV = {"STATEMENT_SHARED_SECRET": SECRET, "STATEMENT_OWNER_ID": OWNER, "SUPABASE_URL": "https://x.supabase.co",
        "SUPABASE_SERVICE_ROLE_KEY": "key", "STATEMENT_PDF_PASSWORDS": "other\nA123456789\n"}

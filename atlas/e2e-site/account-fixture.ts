@@ -2,7 +2,7 @@ import type { Page } from '@playwright/test';
 
 export const DEVICE_USER_ID = `U${'0'.repeat(32)}`;
 export const SECOND_USER_ID = `U${'1'.repeat(32)}`;
-export const OWNER_USER_ID = 'Ua0037dbd5037b64fc76804c60520ad76';
+export const OWNER_USER_ID = 'U88888888888888888888888888888888';
 export type TestStorageMode = 'none' | 'device' | 'cloud';
 export const accountDatabase = (userId = DEVICE_USER_ID, mode: TestStorageMode = 'device') =>
   `atlas-terminal-screener:account:${userId}:${mode}`;
