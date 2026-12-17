@@ -65,7 +65,7 @@ test('navigation/openWindow fallback cold starts through a verified opaque ID an
   await seedTapInbox(page, { taps: [{ id: 'older', symbol: 'MSFT' }, { id: 'chosen', symbol: 'NVDA', tf: '1W' }] });
   await page.goto('./#atlasPushTap=chosen');
   await chart(page, 'NVDA', '1W');
-  expect(new URL(page.url()).hash).toBe('');
+  await expect(page).toHaveURL(url => url.hash === '');
 });
 
 test('an opaque fallback navigation to a fragment can reuse the existing app document', async ({ page, browserName }) => {
@@ -75,7 +75,7 @@ test('an opaque fallback navigation to a fragment can reuse the existing app doc
   await seedTapInbox(page, { taps: [{ id: 'fragment', symbol: 'NVDA', tf: '1W' }] });
   await page.evaluate(() => { location.hash = 'atlasPushTap=fragment'; });
   await chart(page, 'NVDA', '1W');
-  expect(new URL(page.url()).hash).toBe('');
+  await expect(page).toHaveURL(url => url.hash === '');
 });
 
 test('iPhone cold starts with the scoped two-minute disappearance even without notificationclick', async ({ page, browserName }) => {

@@ -540,3 +540,17 @@ it('an unresolved getRegistration is bounded and the next foreground pull may co
     await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', tap.url));
   } finally { interval.mockRestore(); }
 });
+
+
+it('clears a late fragment from an already-consumed tap without rerouting', async () => {
+  const page = await setupPage();
+  const tap = page.fixture('late-launch');
+  await page.seed({ taps: [tap] });
+  await page.ready();
+  expect(page.record).toHaveBeenCalledTimes(1);
+  page.location.hash = 'atlasPushTap=late-launch';
+  page.life.dispatchEvent(new Event('hashchange'));
+  expect(page.location.href).toBe(tap.url);
+  expect(page.record).toHaveBeenCalledTimes(2); // Initial route and fragment-only replace.
+  expect(dispatchEvent).toHaveBeenCalledTimes(1);
+});

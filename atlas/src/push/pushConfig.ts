@@ -250,13 +250,28 @@ export function startPushNavigation(access?: NavigationAccess) {
     } };
   };
 
+  const handledHere = (id: string) => {
+    const owner = access?.current();
+    return !!owner && owner.epoch === leaseEpoch && Date.now() - (consumed.get(id) ?? -Infinity) <= TAP_TTL_MS;
+  };
+  const clearHandledHint = (id: string) => {
+    if (!handledHere(id)) return false;
+    if (windowTap === id) windowTap = undefined;
+    const url = new URL(location.href);
+    if (launchId() === id) {
+      url.hash = '';
+      history.replaceState(history.state, '', url.href);
+    }
+    return true;
+  };
+
   const open = (tap: { id: string; url: URL }, read: TapRead) => {
     if (!read.authorized()) return false;
     const nowMs = Date.now();
     for (const [id, handledAt] of consumed) if (nowMs - handledAt > TAP_TTL_MS) consumed.delete(id);
     consumed.set(tap.id, nowMs);
     // A fallback launch replaces just its opaque one-time URL; never records it in Back history.
-    const replace = windowTap === tap.id;
+    const replace = windowTap === tap.id || launchId() === tap.id;
     if (replace) windowTap = undefined;
     const now = new URL(location.href);
     const same = now.pathname === tap.url.pathname && now.searchParams.get('page') === tap.url.searchParams.get('page')
@@ -279,7 +294,7 @@ export function startPushNavigation(access?: NavigationAccess) {
       const read = await readAccess(lease);
       if (!read?.authorized()) return;
       const tap = await takeRecordedTap(read, id, windowTap === id);
-      if (tap ? open(tap, read) : read.authorized() && Date.now() - (consumed.get(id) ?? -Infinity) <= TAP_TTL_MS) event.ports[0]?.postMessage(id);
+      if (tap ? open(tap, read) : read.authorized() && handledHere(id)) event.ports[0]?.postMessage(id);
     });
   });
 
@@ -297,6 +312,7 @@ export function startPushNavigation(access?: NavigationAccess) {
       if (windowTap && Date.now() > windowTapExpires) windowTap = undefined;
       const explicit = await takeRecordedTap(read, windowTap, !!windowTap);
       if (explicit) { open(explicit, read); return; }
+      if (windowTap && clearHandledHint(windowTap)) return;
       if (!windowTap && iosHomeScreen) {
         const dismissed = await takeDismissedPush(registration, read);
         if (dismissed) open(dismissed, read);
@@ -312,7 +328,7 @@ export function startPushNavigation(access?: NavigationAccess) {
   // navigate() to a fragment can reuse the same document, especially after bfcache restore.
   if (typeof addEventListener === 'function') addEventListener('hashchange', () => {
     const hinted = launchId();
-    if (!hinted || hinted === windowTap) return;
+    if (!hinted || clearHandledHint(hinted) || hinted === windowTap) return;
     windowTap = hinted;
     windowTapExpires = Date.now() + TAP_TTL_MS;
     void pullTap();
