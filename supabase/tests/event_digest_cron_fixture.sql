@@ -1,6 +1,5 @@
 -- Mock cron catalog and metadata: a job is never scheduled or invoked here.
 create schema cron;
-set cron.timezone='UTC';
 create table cron.job(jobid bigint primary key, jobname text, username name, schedule text, command text, active boolean);
 create table cron.job_run_details(jobid bigint, end_time timestamptz);
 create function cron.alter_job(id bigint, schedule text, command text) returns void language sql

@@ -165,8 +165,15 @@ class EventDigestSqlTests(_PostgresFixture):
         root = Path(__file__).parent
         self.run_sql((root / "event_digest_cron_fixture.sql").read_text())
         migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_cron_budget.sql")
-        self.run_sql(migration.read_text())
-        self.run_sql(migration.read_text())
+        sql = migration.read_text()
+        # Every run_sql opens a new psql session. A setting executed by the
+        # fixture connection cannot satisfy the migration's real session guard.
+        guard = "Cron must already use UTC/GMT; no global setting is changed"
+        self.assertIn(guard, self.run_sql(sql, success=False))
+        self.assertIn(guard, self.run_sql("set cron.timezone='Asia/Taipei';\n" + sql, success=False))
+        self.assertEqual(self.run_sql("select schedule from cron.job where jobid=1;"), '5-59 12 * * *')
+        for timezone in ('UTC', 'GMT'):
+            self.run_sql(f"set cron.timezone='{timezone}';\n" + sql)
         self.run_sql((root / "event_digest_cron.sql").read_text())
 
     def test_retry_budget_fairness_claims_receipts_and_next_day(self):
