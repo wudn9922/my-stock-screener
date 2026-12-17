@@ -860,11 +860,13 @@ const batch18Viewports = [
   { width: 1440, height: 900 }, { width: 1194, height: 834 }, { width: 834, height: 1194 }, { width: 390, height: 844 },
 ];
 
-test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating the report date', async ({ browser, baseURL }) => {
-  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
+test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating the report date', async ({ isolatedContext, baseURL }) => {
+  const context = await isolatedContext({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
+  const page = await context.newPage();
   try {
     await mockDeviceAccount(page);
     await mockSite(page);
+    await page.clock.setFixedTime(new Date('2026-12-17T07:15:00Z'));
     const listed = '2330.TW';
     const listedDays = dailyBars(listed).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
     await page.route('**/market-chart?listedFlow=2330.TW', route => route.fulfill({ json: {
@@ -873,23 +875,39 @@ test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating
       holdings: listedDays.map(date => ({ date, count: 17489871000, pct: 67.39 })),
     } }));
     const region = page.getByRole('region', { name: '外資買賣超' });
+    const summary = region.getByTestId('listed-flow-summary');
+    const date = region.locator('.foreign-flow-details').getByText(/^資料至 /);
+    const mobileRegion = /\bforeign-flow-mobile\b/;
     await page.setViewportSize({ width: 390, height: 844 });
     await openPersonalChart(page);
-    await openForeignDetails(region);
-    const summary = region.getByTestId('listed-flow-summary');
-    await expect(summary).toContainText('持股 67.39%');
-    // Use an ordinary desktop context for 1440, not an oversized DPR-3 iPhone.
-    for (const viewport of batch18Viewports) {
+    // Crossing 600px remounts the legend in/out of a portal. A snapshot
+    // isVisible() check can target the old tree before the portal commits.
+    // Assert the real breakpoint/legend first, then open actual mobile details.
+    for (const viewport of [batch18Viewports[3]!, ...batch18Viewports]) {
       await page.setViewportSize(viewport);
-      await settleLayout(page);
-      await openForeignDetails(region);
+      const disclosure = region.locator('.foreign-flow-disclosure');
+      if (viewport.width <= 600) {
+        await expect(region).toHaveClass(mobileRegion);
+        await expect(summary).toBeAttached();
+        await expect(disclosure).toBeVisible();
+        await openForeignDetails(region);
+        await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+      } else {
+        await expect(region).not.toHaveClass(mobileRegion);
+        await expect(disclosure).toBeHidden();
+      }
       await expect(summary).toBeVisible();
+      await expect(summary).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
+      await expect(date).toHaveCount(1);
+      await expect(date).toHaveText(`資料至 ${listedDays.at(-1)} · 4 日 · 持股 67.39%（較舊）`);
+      await settleLayout(page);
+      expect((await date.boundingBox())!.height).toBeLessThanOrEqual(17);
       if (viewport.width >= 834) {
         const box = (await summary.boundingBox())!;
         expect(box.height).toBeLessThanOrEqual(17);
       }
     }
-  } finally { await page.close(); }
+  } finally { await context.close(); }
 });
 
 test('[foreign-flow] B18 K2/CH5: OTC price, flow and volume use distinct pane bounds', async ({ browser, baseURL, browserName }, info) => {
