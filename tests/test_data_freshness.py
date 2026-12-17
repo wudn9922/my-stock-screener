@@ -159,17 +159,53 @@ class WarrantProducerHealthTest(unittest.TestCase):
                                                  (19, 1): [self.lookup(manual), *jobs]})
         self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
 
-    def test_does_not_query_an_old_attempt_or_accept_a_mixed_attempt(self):
+    def test_newer_noop_attempt_does_not_erase_an_earlier_recovery_in_the_same_run(self):
         older = self.run_row(16, '2026-11-05')
-        newer = self.run_row(19, '2026-11-06', attempt=2)
-        saved = self.run_row(19, '2026-11-06')
-        jobs = self.published_jobs(newer, receipt='skipped')
-        fetch, calls = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 2): jobs,
-                                                    (19, 1): self.published_jobs(saved)})
+        newer = self.run_row(19, '2026-11-06', attempt=3)
+        middle = {**newer, 'run_attempt': 2}
+        saved = {**newer, 'run_attempt': 1}
+        for noop in ([], self.published_jobs(newer, receipt='skipped')):
+            with self.subTest(noop=noop):
+                fetch, calls = self.fixture([newer, older], {
+                    (16, 1): self.held_jobs(older), (19, 3): noop,
+                    (19, 2): self.published_jobs(middle),
+                    (19, 1): self.held_jobs(saved),
+                })
+                self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
+                self.assertEqual([line for line in calls if '/runs/19/' in line], [
+                    'actions/runs/19/attempts/3/jobs?per_page=30',
+                    'actions/runs/19/attempts/2/jobs?per_page=30',
+                ])
+
+    def test_newest_proven_hold_supersedes_same_run_publication(self):
+        newest = self.run_row(19, '2026-11-06', attempt=2)
+        earlier = {**newest, 'run_attempt': 1}
+        fetch, calls = self.fixture([newest], {
+            (19, 2): self.held_jobs(newest), (19, 1): self.published_jobs(earlier),
+        })
         self.assert_held(fetch)
         self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
-        fetch, _ = self.fixture([newer, older], {(19, 2): self.published_jobs(saved), (16, 1): self.held_jobs(older)})
-        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+
+    def test_mixed_attempt_or_damaged_metadata_does_not_fall_back_to_old_recovery(self):
+        newest = self.run_row(19, '2026-11-06', attempt=2)
+        earlier = {**newest, 'run_attempt': 1}
+        for corrupt in (self.published_jobs(earlier), {'total_count': 1, 'jobs': []}):
+            with self.subTest(corrupt=corrupt):
+                fetch, calls = self.fixture([newest], {
+                    (19, 2): corrupt, (19, 1): self.published_jobs(earlier),
+                })
+                self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+                self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
+
+    def test_attempt_scan_is_bounded_and_incomplete_scan_is_unknown(self):
+        newest = self.run_row(19, '2026-11-06', attempt=3)
+        earlier = {**newest, 'run_attempt': 1}
+        fetch, calls = self.fixture([newest], {
+            (19, 3): [], (19, 2): [], (19, 1): self.published_jobs(earlier),
+        })
+        with patch.object(health, 'WARRANT_ATTEMPT_SCAN_LIMIT', 2):
+            self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+        self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
 
     def test_replayed_slot_and_out_of_order_receipt_cannot_clear_hold(self):
         older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
