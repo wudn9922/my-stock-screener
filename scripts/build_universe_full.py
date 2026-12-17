@@ -1664,7 +1664,9 @@ class Run:
             "asOf": universe["asOf"],
             "universe": label,
             "scope": "full",
-            "note": note,
+            **({"profileTaxonomy": {"source": "TWSE / TPEx", "levels": ["industry"],
+                                    "reason": "臺灣交易所原始產業別是單一層級，sector 留空並非分類遺失。"}} if market == "TW" else {}),
+            "note": note + (" 產業分類採 TWSE／TPEx 官方單層產業別，無上層 sector。" if market == "TW" else ""),
             "counts": {
                 "listed": len(listing),
                 "rows": len(rows),
