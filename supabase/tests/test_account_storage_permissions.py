@@ -852,3 +852,26 @@ class PublicApiPrivilegesTests(_PostgresFixture):
         self.run_sql(migration.read_text())
         self.run_sql(migration.read_text())
         self.run_sql((root / "public_api_privileges.sql").read_text())
+
+
+class BreakoutPollIndexTests(_PostgresFixture):
+    def test_drop_only_plain_poll_index(self):
+        self.run_sql("""
+          alter table public.breakout_alert_state add column last_checked_at timestamptz,
+            add column market text, add column last_alert_at timestamptz,
+            add column last_regular_checked_at timestamptz;
+          create index breakout_alert_state_checked_at_idx on public.breakout_alert_state(last_checked_at);
+          create index breakout_alert_state_market_idx on public.breakout_alert_state(market);
+          create index breakout_alert_state_alert_at_idx on public.breakout_alert_state(last_alert_at);
+          create index breakout_alert_state_regular_lookup_idx on public.breakout_alert_state(line_user_id,last_regular_checked_at);
+        """)
+        root = Path(__file__).parent
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_breakout_state_poll_index.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql((root / "breakout_poll_index.sql").read_text())
+        self.run_sql("create unique index breakout_alert_state_checked_at_idx on public.breakout_alert_state(last_checked_at);")
+        self.run_sql(migration.read_text())
+        self.assertEqual(self.run_sql(
+            "select indisunique from pg_index where indexrelid='public.breakout_alert_state_checked_at_idx'::regclass;"
+        ), "t")
