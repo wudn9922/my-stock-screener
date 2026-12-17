@@ -128,7 +128,7 @@ SOURCES = (
 )
 # A finite launch boundary, not a rolling grace period for missed quarterly runs.
 SATURDAY = "schedule-us-saturday.yml"
-FIRST_SCHEDULE = {
+KNOWN_FIRST_SCHEDULE = {
     "breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc),
     # First intended report slot, even though the workflow landed later that day.
     SATURDAY: datetime(2026, 12, 12, 8, 47, tzinfo=timezone.utc),
@@ -382,6 +382,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 result["reason"] = "FRED 尚未公布較新的完整月份，沿用上次擬合。" + f"最後有效資料日 {day}，{lag_reason}"
             elif fit.get("reason") == "failed":
                 result["reason"] += "月度樣本不完整或擬合失敗，沿用上次參數。"
+            review = document.get("policyReview")
+            if isinstance(review, dict):
+                verified, due = review.get("verifiedThrough"), review.get("reviewOn")
+                def dated(value):
+                    return isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
+                if dated(verified) and dated(due) and verified < due <= today:
+                    result["status"], history_reason = "stale", "upstream-retained"
+                    result["reason"] += f"日銀政策利率需複核（上次確認 {verified}，{due} 起不應視為最新）。"
+            else:
+                result["reason"] += "日銀政策利率快照未提供複核日期，無法確認是否為最新。"
         if source.id in ("breakouts-tw", "breakouts-us"):
             result["reason"] += "每週更新一次（週六），平日沿用上次有效報表。"
         if source.id == "tw-finmind":
@@ -613,11 +623,14 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                     available = False
             try:
                 row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
-                first = FIRST_SCHEDULE.get(filename)
+                first = KNOWN_FIRST_SCHEDULE.get(filename)
                 if available and not runs and first and now < first:
-                    row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.date()}）")
+                    row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.astimezone(data_status_history.TAIPEI).date()}）")
                     row["cadence"]["status"] = "not_due"
-                elif available and filename == SATURDAY and now >= first:
+                elif available and not runs and first and now >= first and filename != SATURDAY:
+                    row["reason"] = (f"已到首次排程（{first.astimezone(data_status_history.TAIPEI):%Y-%m-%d %H:%M} 台北），"
+                                     "仍未找到執行紀錄。")
+                elif available and filename == SATURDAY and first and now >= first:
                     slot = guard.CronClock(cron).containing_slot(now)
                     created = public_run_time(runs[0].get("created_at")) if runs else None
                     if not runs or (created and parsed_time(created) < slot - guard.EARLY_DISPATCH):
