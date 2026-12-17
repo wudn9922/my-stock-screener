@@ -1,3 +1,4 @@
+import { afterChartInteraction } from '../chart/afterInteraction';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
 import { newestStockQuote, usDailyClose, waitingForStockClose } from '../market-data/stockClosingQuote';
@@ -568,16 +569,19 @@ export function App({
         setLoading(false);
         if (result.archive && (tf === '1W' || tf === '1M') && provider.getOlderBars) {
           void provider.getOlderBars(symbol, tf, result, abort.signal).then(extended => {
-            if (!live || chart.interacting) return;
-            const active = liveState.current.result ?? result;
-            if (active.archive?.status === 'split' && extended.archive?.status !== 'split') return;
-            const bars = [...extended.bars.filter(bar => bar.time < active.bars[0]!.time), ...active.bars];
-            const next = extended.archive?.status === 'split' ? extended : { ...active, bars, source: active.source + extended.source.slice(result.source.length) };
-            const settings = store.symbol(symbol);
-            chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
-              legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
-            liveState.current.result = next;
-            setResult(next); setLoadedSeries({ context: chartContext, result: next });
+            if (!live) return;
+            afterChartInteraction(() => chart.interacting, abort.signal, () => {
+              if (!live || engine.current !== chart) return;
+              const active = liveState.current.result ?? result;
+              if (active.archive?.status === 'split' && extended.archive?.status !== 'split') return;
+              const bars = [...extended.bars.filter(bar => bar.time < active.bars[0]!.time), ...active.bars];
+              const next = extended.archive?.status === 'split' ? extended : { ...active, bars, source: active.source + extended.source.slice(result.source.length) };
+              const settings = store.symbol(symbol);
+              chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
+                legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
+              liveState.current.result = next;
+              setResult(next); setLoadedSeries({ context: chartContext, result: next });
+            });
           }).catch(() => undefined);
         }
         if (!provider.getCorporateEvents) {
