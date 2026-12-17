@@ -22,6 +22,7 @@ RECEIPT = "Scheduled delivery receipt"
 EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
 SATURDAY = "schedule-us-saturday.yml"
 SATURDAY_PUSH = "Publish Saturday US report and theme rotation"
+WARRANT_PUBLISH_STEP = "Publish the warrant-owned files"
 
 
 class SaturdayUnverified(RuntimeError):
@@ -148,6 +149,7 @@ POLICIES = {
     ),), healthy_jobs=True),
     "conservative-pe-free-fill.yml": proof("fill", RECEIPT),
     "daily-watchdog.yml": proof("check", RECEIPT),
+    "startup-failure-watchdog.yml": proof("scan", RECEIPT),
     "data-status.yml": proof("build", RECEIPT),
     "dependency-audit.yml": proof("audit", "Audit Python requirements and production npm dependencies"),
     "fundamentals.yml": proof("build", RECEIPT),
@@ -172,7 +174,7 @@ POLICIES = {
         (("build", LEGACY), ("archive", "Verify, append and push only kline-archive"),
          ("archive", "Merge archive correction events into the existing main journal")),
     ), healthy_jobs=True),
-    "warrant-data.yml": proof("refresh", "Publish the warrant-owned files"),
+    "warrant-data.yml": proof("refresh", WARRANT_PUBLISH_STEP),
 }
 
 DISPATCH_SLOTS = {

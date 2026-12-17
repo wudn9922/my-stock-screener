@@ -7,6 +7,7 @@ const openNews = (page: Page) => page.getByRole('region', { name: '華爾街新�
 
 test('news digest renders text, expands screenshot and switches history', async ({ page }, info) => {
   await mockSite(page);
+  await page.clock.setFixedTime(new Date('2026-11-28T11:00:00Z'));
   const image = { source:'WSJ', file:'wsj-20261128-abc.jpg', snapshot:'2026-11-27T00:00:00Z', sentAt:'2026-11-28T00:00:00Z' };
   await page.route('**/report/news-digest.json', route => route.fulfill({json:{version:1,
     latest:{generatedAt:'2026-11-28T00:00:00Z',text:'<b>新聞原文</b>',screenshots:[image]},
@@ -48,6 +49,9 @@ test('stale news separates the Wayback capture from the last successful publicat
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="200"/>'}));
   await page.goto('./?page=markets&market=us');
   await openNews(page);
-  const caption = page.getByRole('region', { name: '華爾街新聞' }).locator('figcaption');
-  await expect(caption).toContainText(/快照 2026\/12\/7.*截圖已過期.*上次成功發布 2026\/12\/8/);
+  const card = page.getByRole('region', { name: '華爾街新聞' });
+  await expect(card.getByRole('list', { name: '暫無可用的新聞截圖' }))
+    .toContainText(/快照 2026\/12\/7.*超過 36 小時，已隱藏截圖.*上次成功發布 2026\/12\/8/);
+  await expect(card.getByRole('button', { name: /放大截圖/ })).toHaveCount(0);
+  await expect(card.getByRole('img')).toHaveCount(0);
 });

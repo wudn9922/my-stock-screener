@@ -277,6 +277,17 @@ export function parseDataStatus(value: unknown): DataStatusResult {
   slot.setUTCHours(8,47,0,0); // 16:47 Asia/Taipei
   slot.setUTCDate(slot.getUTCDate() - (slot.getUTCDay()+1)%7);
   if (slot > snapshot) slot.setUTCDate(slot.getUTCDate()-7);
+  // #741 reached main on 12/12 at 16:38:17 UTC, after that day's
+  // slot. Never reconstruct a missed delivery from a pre-launch snapshot.
+  if (slot < new Date('2026-12-19T08:47:00Z')) {
+    for (const run of parsed.data.workflows) {
+      if (run.file === "schedule-us-saturday.yml" && run.status === "late") {
+        run.status = "not_due";
+        run.reason = "尚未到首次排程（12/19）";
+      }
+    }
+    return { status: "ok", data: parsed.data };
+  }
   for (const run of parsed.data.workflows) {
     if (run.file !== "schedule-us-saturday.yml" || run.status !== "completed" || run.conclusion !== "success") continue;
     const published = run.delivery?.lastReceiptSlot ?? run.startedAt;
