@@ -24,6 +24,7 @@
     "pr-a-price-alert.spec.ts",
     "startup-watchlist.spec.ts",
     "market-details.spec.ts",
+    "mms-daily-gap.spec.ts",
     "live-quotes.spec.ts",
     "timeframe-fixed-studies.spec.ts",
     "watchlist-reasons.spec.ts",
