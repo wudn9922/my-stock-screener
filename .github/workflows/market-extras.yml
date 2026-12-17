@@ -71,7 +71,7 @@ jobs:
           esac
       - name: Publish only new display snapshots
         id: publish_quotes
-        if: steps.collect_quotes.outputs.delivery == 'complete' || steps.collect_quotes.outputs.delivery == 'partial'
+        if: steps.session.outputs.is_session == 'true' && (steps.collect_quotes.outputs.delivery == 'complete' || steps.collect_quotes.outputs.delivery == 'partial')
         env:
           DELIVERY: ${{ steps.collect_quotes.outputs.delivery }}
         run: |
@@ -81,7 +81,7 @@ jobs:
             python scripts/generated_branch.py publish marketExtras
           fi
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && steps.publish_quotes.outcome == 'success' && steps.collect_quotes.outputs.delivery == 'complete'
+        if: steps.session.outputs.is_session == 'true' && needs.delivery-slot.outputs.slot != '' && steps.publish_quotes.outcome == 'success' && steps.collect_quotes.outputs.delivery == 'complete'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "refresh"]

@@ -134,10 +134,6 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.publish("status", exclude_paths=["docs/report/latest.json"])
 
     def test_market_extras_partial_plans_only_verified_quote_and_coverage_blobs(self):
-        import requests
-        from build_market_extras import PARTIAL, collect
-        from test_market_extras import NOW, payload
-
         report = "docs/report/"
         ipo = report + "ipo-watch.json"
         quote = report + "extended-quotes/AAPL.json"
@@ -149,12 +145,19 @@ class GeneratedStorageTests(unittest.TestCase):
         self.store.restore()
         before = self.remote("generated")
 
-        def fetch(url):
-            if "/ipo/" in url:
-                raise requests.ReadTimeout()
-            return payload()
-
-        self.assertEqual(collect(self.work, fetch, NOW, limit=1, modes=('post',)), PARTIAL)
+        # The provider suite checks the live collector with an injected timeout.
+        # Here use its qualified output shape without importing any HTTP package.
+        self.write(quote, json.dumps({
+            'version': 1, 'symbol': 'AAPL', 'checkedAt': '2026-11-04T02:00:00+00:00',
+            'pre': {'status': 'unavailable'},
+            'post': {'status': 'ok', 'price': 123.45, 'asOf': '2026-11-04T00:59:53+00:00',
+                     'attemptedAt': '2026-11-04T02:00:00+00:00'},
+        }).encode())
+        self.write(status, json.dumps({
+            'version': 1, 'generatedAt': '2026-11-04T02:00:00+00:00', 'delivery': 'partial',
+            'ipo': {'state': 'retained', 'failureType': 'ReadTimeout'},
+            'quotes': {'state': 'verified', 'verifiedSlots': 1},
+        }).encode())
         self.assertEqual(Path(ipo).read_bytes(), self.body(before, ipo))
         self.assertEqual(Path(unrelated).read_bytes(), self.body(before, unrelated))
         self.write(ipo, b"failed rollback would still be excluded by the publisher")
