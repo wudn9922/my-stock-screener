@@ -1648,7 +1648,7 @@ export function App({
               </span>
             )}
           </div>
-          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+          {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} active={active} signedOut={quoteAccess.status === 'signed-out'} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
@@ -1681,7 +1681,7 @@ export function App({
           {compactLiveStatus && <small className="ws-live-time" data-testid="live-time">{compactLiveStatus}</small>}
         </div>
         {worldSnapshot}
-        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
+        {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} active={active} signedOut={quoteAccess.status === 'signed-out'} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
         {!symbolNotFound && !isIndex && providerId !== 'demo' && (
           <div className="ws-stock-statistics">

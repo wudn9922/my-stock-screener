@@ -178,6 +178,7 @@ export interface LiveExtendedWatchOptions {
   /** Receives `visibilitychange`; defaults to `document`. */
   visibilityTarget?: EventTarget;
   intervalMs?: number;
+  lastAttemptAtMs?: () => number;
   onError?: (error: unknown) => void;
 }
 
@@ -198,7 +199,7 @@ export function watchLiveExtendedQuote(symbol: string, listener: (value: LiveExt
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pending: AbortController | null = null;
-  let lastRequest = Number.NEGATIVE_INFINITY;
+  let lastRequest = options.lastAttemptAtMs?.() ?? Number.NEGATIVE_INFINITY;
   const clear = () => { if (timer) clearTimeout(timer); timer = null; };
   const schedule = (ms: number) => { clear(); if (!stopped) timer = setTimeout(() => void tick(), Math.max(0, ms)); };
   const tick = async () => {
@@ -237,5 +238,48 @@ export function watchLiveExtendedQuote(symbol: string, listener: (value: LiveExt
     pending?.abort();
     pending = null;
     target?.removeEventListener('visibilitychange', onVisibility);
+  };
+}
+
+interface SharedExtendedWatch {
+  listeners: Set<(value: LiveExtendedQuote | null) => void>;
+  attemptedAt: number;
+  value?: LiveExtendedQuote | null;
+  stop?: () => void;
+}
+const sharedExtended = new Map<string, SharedExtendedWatch>();
+
+/** Coalesce a chart/list transition and concurrent mounted views without bypassing the shared authorization gate. */
+export function subscribeLiveExtendedQuote(symbol: string, listener: (value: LiveExtendedQuote | null) => void): () => void {
+  let entry = sharedExtended.get(symbol);
+  if (!entry) {
+    entry = { listeners: new Set(), attemptedAt: -Infinity };
+    sharedExtended.set(symbol, entry);
+    if (sharedExtended.size > 80) {
+      const idle = [...sharedExtended].find(([key, row]) => key !== symbol && !row.listeners.size);
+      if (idle) sharedExtended.delete(idle[0]);
+    }
+  }
+  const shared = entry;
+  shared.listeners.add(listener);
+  if (Date.now() - shared.attemptedAt < LIVE_EXTENDED_INTERVAL_MS && shared.value !== undefined && marketProxyAccess.canRequest()) {
+    queueMicrotask(() => { if (shared.listeners.has(listener) && marketProxyAccess.canRequest()) listener(shared.value ?? null); });
+  }
+  shared.stop ??= watchLiveExtendedQuote(symbol, value => {
+    shared.value = value;
+    for (const notify of shared.listeners) notify(value);
+  }, {
+    lastAttemptAtMs: () => shared.attemptedAt,
+    fetchQuote: async (value, signal) => {
+      if (!marketProxyAccess.canRequest()) return null;
+      shared.attemptedAt = Date.now();
+      return fetchLiveExtendedQuote(value, { signal });
+    },
+  });
+  return () => {
+    shared.listeners.delete(listener);
+    if (shared.listeners.size) return;
+    shared.stop?.();
+    shared.stop = undefined;
   };
 }
