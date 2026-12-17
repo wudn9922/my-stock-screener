@@ -65,6 +65,27 @@ class ProducerHealthTest(unittest.TestCase):
         self.assertEqual(health.upcoming_events_receipt_issue(old, receipt, clock()), ({}, {'upcoming-events'}))
 
 
+class WarrantProducerHealthTest(unittest.TestCase):
+    def test_requires_exact_hold_marker_and_never_calls_plain_green_a_recovery(self):
+        jobs = [{'name': 'refresh', 'status': 'completed', 'steps': []}]
+        def fetch(path):
+            if '/workflows/' in path:
+                return {'workflow_runs': [{'id': 16, 'head_branch': 'main', 'updated_at': '2026-11-06T01:00:00Z', 'conclusion': 'success'}]}
+            self.assertEqual(path, 'actions/runs/16/jobs?per_page=30')
+            return {'jobs': jobs}
+        self.assertEqual(health.warrant_publication_issue(fetch, clock()), ({}, set()))
+        jobs[0]['steps'] = [
+            {'name': 'Warrant catalogue held (official source unavailable)', 'conclusion': 'success'},
+            {'name': 'Publish warrant-owned files', 'conclusion': 'skipped'},
+        ]
+        errors, checked = health.warrant_publication_issue(fetch, clock())
+        self.assertEqual(checked, {'producer/warrants'})
+        self.assertIn('保留舊主檔', errors['producer/warrants'])
+        jobs[0]['steps'][0]['conclusion'] = 'skipped'
+        jobs[0]['steps'][1]['conclusion'] = 'success'
+        self.assertEqual(health.warrant_publication_issue(fetch, clock()), ({}, {'producer/warrants'}))
+
+
 class SourceDateTest(unittest.TestCase):
     def test_current_data_and_one_session_lag_are_healthy(self):
         issues, checked = health.evaluate(calendar(), sources(), clock())
@@ -323,6 +344,7 @@ class DedupeRecoveryTest(unittest.TestCase):
                  patch.object(health, 'github_text', return_value=None), \
                  patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
                  patch.object(health.workflow_incidents, 'check', return_value=({}, set())), \
+                 patch.object(health, 'warrant_publication_issue', return_value=({}, set())), \
                  patch.object(health.workflow_delivery_status, 'observe_expected', return_value={}):
                 self.assertEqual(health.main(args), 0)
                 first = health.read_json(root / 'events.json')
@@ -351,6 +373,7 @@ class ExternalDeliveryNoticeTest(unittest.TestCase):
             with patch.dict(os.environ, env, clear=True), patch.object(health, 'github_json', return_value=None), \
                  patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
                  patch.object(health.workflow_incidents, 'check', return_value=({}, set())), \
+                 patch.object(health, 'warrant_publication_issue', return_value=({}, set())), \
                  patch.object(modules, 'observe_expected', return_value=observations), \
                  patch.object(health.scheduled_workflow_guard, 'github_request', return_value=lambda _: None), \
                  patch.object(modules, 'notice_already_accepted') as notified:

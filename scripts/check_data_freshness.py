@@ -209,6 +209,38 @@ def upcoming_events_receipt_issue(payload, receipt, now):
     return {}, set()
 
 
+def warrant_publication_issue(fetch, now):
+    """Read the explicit A7 hold marker, not an ambiguous green job."""
+    key = 'producer/warrants'
+    try:
+        inventory = fetch('actions/workflows/warrant-data.yml/runs?branch=main&status=completed&per_page=3')
+        rows = inventory['workflow_runs']
+        if not isinstance(rows, list) or len(rows) > 3:
+            return {}, set()
+        for run in rows:
+            if not isinstance(run, dict) or run.get('head_branch') != 'main' or type(run.get('id')) is not int:
+                return {}, set()
+            at = scheduled_workflow_guard.parse_timestamp(run['updated_at'])
+            if not now - timedelta(days=3) <= at <= now:
+                continue
+            jobs = fetch(f"actions/runs/{run['id']}/jobs?per_page=30")['jobs']
+            if not isinstance(jobs, list) or len(jobs) > 30:
+                return {}, set()
+            steps = next((job.get('steps') for job in jobs if job.get('name') == 'refresh' and job.get('status') == 'completed'), None)
+            if not isinstance(steps, list):
+                continue
+            results = {step.get('name'): step.get('conclusion') for step in steps if isinstance(step, dict)}
+            held = results.get('Warrant catalogue held (official source unavailable)') == 'success'
+            published = results.get('Publish warrant-owned files') == 'success'
+            if held and not published:
+                return {key: '權證資料：官方來源暫時無法取得，本次保留舊主檔'}, {key}
+            if published and not held:
+                return {}, {key}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        pass
+    return {}, set()
+
+
 def research_issues(calendar, world, radar, now):
     """Never infer freshness from the enclosing publication timestamp."""
     issues, checked = {}, set()
@@ -433,6 +465,9 @@ def main(argv=None):
     previous = read_json(args.state_dir / 'state.json')
     today = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
     fetch = scheduled_workflow_guard.github_request(repo, token)
+    warrant_issues, warrant_checked = warrant_publication_issue(fetch, now)
+    issues.update(warrant_issues)
+    checked.update(warrant_checked)
     incident_errors, incident_checked = workflow_incidents.check(fetch, repo, now)
     issues.update(incident_errors)
     checked.update(incident_checked)
