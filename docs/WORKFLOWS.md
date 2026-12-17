@@ -23,6 +23,7 @@
 | [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe、Taiwan Theme Rotation、Taiwan Chips、Research public data、US SEC insider purchases、Refresh nightly market indicators 完成；cron `35 0 * * *`、`35 10 * * *`、`35 15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單；同一分鐘完成的上游工作合併檢查。既有定期產業輪動比較與選股歷史快照保留。 | 是 |
 | [`generated-pages.yml`](../.github/workflows/generated-pages.yml) | Deploy assembled Pages | 核心每日管線 | push `main` 或 `generated`（無路徑篩選）；手動；`workflow_call`；`workflow_run`：[下列上游完成](#pages-組裝的上游) | 組裝 `main` 與 `generated` 的內容並部署 GitHub Pages。 | 是 |
 | [`daily-watchdog.yml`](../.github/workflows/daily-watchdog.yml) | Daily Report Watchdog | 核心每日管線 | cron `23 17 * * *`（每日 01:23，UTC 隔日）；手動 | 檢查上一期每日報告與已收盤市場資料的日期，發送未更新或恢復通知。 | 是 |
+| [`startup-failure-watchdog.yml`](../.github/workflows/startup-failure-watchdog.yml) | Workflow startup failure watchdog | 系統監控 | cron `43 */3 * * *`（每三小時） | 列出主分支尚未進入任何 job 的啟動失敗，按 workflow 與版本驗證通知回執。 | 否（直接呼叫 action） |
 
 ### 排程新鮮度
 
@@ -123,7 +124,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Saturday US Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、Refresh nightly market indicators、TW Margin Temperature、Dependency vulnerability audit。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Workflow startup failure watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Saturday US Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、Refresh nightly market indicators、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 
