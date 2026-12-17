@@ -348,7 +348,7 @@ export async function handlePushAction(action: string, lineUserId: string, body:
   if (!ACCOUNT_KEY_PATTERN.test(lineUserId)) throw new WebPushError(401, '帳號驗證失敗。');
   if (action.startsWith('push.inbox.')) {
     const operation = action.slice('push.inbox.'.length);
-    if (!['save','status','unread','read','claim','shown'].includes(operation)
+    if (!['save','status','unread','read','readAll','claim','shown'].includes(operation)
         || (operation === 'save' && typeof body.enabled !== 'boolean')
         || (['shown','read'].includes(operation) && !UUID.test(String(body.eventId)))
         || (operation === 'shown' && !UUID.test(String(body.ticket))))
