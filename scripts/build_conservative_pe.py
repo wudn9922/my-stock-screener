@@ -115,6 +115,10 @@ class Skipped(Exception):
     """No usable recent public evidence, not a provider failure."""
 
 
+class MissingCompanyName(Skipped):
+    """The validated directory/issuer receipt has no usable name."""
+
+
 class NoEvidence(Skipped):
     """The stock has no applicable evidence, before provider-specific trimming."""
 
@@ -220,6 +224,8 @@ def news_items(session, symbol, market, name, today):
     if response.status_code != 200 or len(response.content) > 2_000_000:
         raise Invalid("RSS unavailable")
     root = ET.fromstring(response.content)
+    if root.tag != "rss" or root.find("channel") is None:
+        raise Invalid("RSS unavailable")
     found = {}
     for item in root.findall("./channel/item"):
         url, title = item.findtext("link", ""), item.findtext("title", "").strip()
@@ -2091,14 +2097,14 @@ def evidence_for(public, session, sec, current):
     try:
         name = sec.company_name(public)
     except (Invalid, KeyError):
-        raise Skipped("Public company name unavailable") from None
+        raise MissingCompanyName("Public company name unavailable") from None
     public = dict(public, companyName=name)
     try:
         news = news_items(session, public["symbol"], public["market"], name, current.date())
     except Invalid as error:
         # A malformed/failed upstream response is not the same as a valid empty RSS.
         if str(error) == "Public company name unavailable":
-            raise Skipped("Public company name unavailable") from None
+            raise MissingCompanyName("Public company name unavailable") from None
         raise
     except (requests.RequestException, ET.ParseError):
         raise Invalid("RSS unavailable") from None
@@ -2106,6 +2112,28 @@ def evidence_for(public, session, sec, current):
     if not news and not (segments and segments["facts"] and segments.get("riskFactors")):
         raise NoEvidence("No recent public evidence")
     return public, news, segments
+
+
+def load_input_holds(current):
+    from scripts.conservative_pe_input_holds import CACHE, InputHolds
+    return InputHolds(CACHE if os.environ.get("PE_INPUT_HOLDS") == "1" else None, current.date())
+
+
+def public_evidence_with_hold(company, session, sec, current, holds):
+    if holds is None:
+        return evidence_for(company, session, sec, current)
+    symbol = company["symbol"]
+    try:
+        evidence = evidence_for(company, session, sec, current)
+    except MissingCompanyName:
+        holds.remember(symbol, "missing-name", current.date())
+        raise
+    except NoEvidence as error:
+        if str(error) == "No recent public evidence":
+            holds.remember(symbol, "empty-public-evidence", current.date())
+        raise
+    holds.clear(symbol, current.date())
+    return evidence
 
 
 def stock_failure_reason(error):
@@ -2172,7 +2200,7 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None,
-                    aa_thresholds=None):
+                    aa_thresholds=None, input_holds=None):
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     no_evidence = set()
@@ -2217,7 +2245,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         counts["attempted"] += 1
         stop = False
         try:
-            public, news, segments = evidence_for(company, session, sec, stamp)
+            public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds)
             path = output / (public["symbol"] + ".json")
             if old is not None:
                 reserve_upgrade(public, news, segments, providers, state, publish)
@@ -2480,6 +2508,10 @@ def main():
     # complete selection for the independent mechanical stress publisher.
     eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
                 if private else selected)
+    input_holds = load_input_holds(current)
+    deferred = {symbol: hold for symbol, company in eligible.items()
+                if (hold := input_holds.active(company, current.date(), sec))}
+    eligible = {symbol: company for symbol, company in eligible.items() if symbol not in deferred}
     chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader)
     extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
@@ -2487,7 +2519,7 @@ def main():
         # ahead of age refresh and upgrades. Use normal evidence validation.
         missing_first = [r for r in chosen if not (OUTPUT / (r["symbol"] + ".json")).exists()]
         reserved = {r["symbol"] for r in missing_first}
-        pending = [r for s, r in selected.items() if s not in reserved
+        pending = [r for s, r in eligible.items() if s not in reserved
                    and state["attempted"].get(s) != state["day"] and not (OUTPUT / (s + ".json")).exists()]
         pending.sort(key=lambda r: (not (r["market"] == "US" and sec.segments(r, current.date())),
                                     state["attempted"].get(r["symbol"], ""), r["symbol"]))
@@ -2495,12 +2527,13 @@ def main():
         chosen = missing_first + pending
         chosen.extend(rest[:max(0, cap - state["used"] - len(chosen))])
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
-                             upgrade=selected if extra and not private else None,
-                             aa_thresholds=upgrader.thresholds if upgrader else None)
+                             upgrade=eligible if extra and not private else None,
+                             aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds)
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
+               f'Public evidence recheck deferred for {len(deferred)} stocks (3 days at most).\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
                f'Free route: {pool.status} | project: {"verified" if pool.project else "not admitted"} | upgraded: {counts.get("upgraded", 0)} | '

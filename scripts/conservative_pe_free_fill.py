@@ -256,7 +256,11 @@ def main(argv=None):
     scored, lower = ember.registry_route(book, name, ROUTES[name][1], effort, current)
     providers = make_providers(session, env, name, args.max_calls, deadline)
     flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
-    chosen = policy.plan(selected, pe.OUTPUT, scored, book, current, **flags, has_segments=has_segments)
+    input_holds = pe.load_input_holds(current)
+    deferred = {symbol: hold for symbol, company in selected.items()
+                if (hold := input_holds.active(company, current.date(), sec))}
+    eligible = {symbol: company for symbol, company in selected.items() if symbol not in deferred}
+    chosen = policy.plan(eligible, pe.OUTPUT, scored, book, current, **flags, has_segments=has_segments)
     route = next(iter(providers.rows))
 
     def pause(seconds):
@@ -267,7 +271,7 @@ def main(argv=None):
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                           quota_left=lambda: free_left(providers, route), sleep=pause,
                                           rss_stop=RSS_STOP, effort=effort,
-                                          still=ember.checker(scored, book), lower=lower)
+                                          still=ember.checker(scored, book), lower=lower, input_holds=input_holds)
     stop_reason = stop_text(stop_reason, providers, route)
     left = policy.remaining(selected, pe.OUTPUT, scored, book, pe.now())
     content = ("## Conservative PE free fill\n"
@@ -275,6 +279,7 @@ def main(argv=None):
                f"timeout: {TIMEOUT_SECONDS}s | requests this run: {sum(providers.used.values())}/{args.max_calls}\n\n"
                + policy.policy_line(scored, book, **flags)
                + f"Stopped: {stop_reason}\n\n"
+               + f"Public evidence recheck deferred for {len(deferred)} stocks (3 days at most).\n\n"
                + policy.category_summary(chosen, counts, left)
                + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n"
