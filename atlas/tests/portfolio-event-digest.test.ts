@@ -170,8 +170,12 @@ describe('private portfolio events digest', () => {
     const h = harness();
     const owners = Array.from({ length: 16 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`);
     h.deps.due = async () => owners;
-    const slow = Promise.withResolvers<void>();
-    const tail = Promise.withResolvers<void>();
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(done => { resolve = done; });
+      return { promise, resolve };
+    };
+    const slow = deferred(), tail = deferred();
     h.deps.owned = vi.fn(async owner => {
       if (owner === owners[0]) await slow.promise;
       if (owner === owners[15]) tail.resolve();
