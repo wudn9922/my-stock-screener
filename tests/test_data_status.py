@@ -636,6 +636,27 @@ class DataStatusTests(unittest.TestCase):
             self.assertTrue(all(r["status"] == "missing" for r in report["sources"] if r["path"] == "@archive"))
             self.assertEqual(sum(report["summary"].values()), len(SOURCES))
 
+    def test_stale_archive_snapshot_reconciles_before_publication(self):
+        audit = {"version": 1, "observedAt": "2026-12-17T03:00:00Z", "count": 436, "signalOnly": 4,
+                 "unknownIndex": 3, "scanSessions": 19, "ignored": "private",
+                 "reasonCounts": {"us-source-revision": 413, "unknown": 6, "insufficient-budget": 7,
+                                  "nonpositive-or-nonfinite-price": 2, "incomplete-history": 7,
+                                  "nonpositive-or-nonfinite-price; alpaca:no-bar": 1}}
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "docs/report"
+            path.mkdir(parents=True)
+            def snapshot(**kwargs):
+                us = {"scope": "full", "archiveStaleUS": {**audit, **kwargs}}
+                (path / "universe.json").write_text(json.dumps({"markets": {"US": us}}))
+                return build(folder, now("2026-12-17T04:00:00Z"))["archiveStaleUS"]
+
+            self.assertEqual(snapshot()["reasonCounts"], audit["reasonCounts"])
+            self.assertNotIn("ignored", snapshot())
+            for invalid in ({"count": 435}, {"signalOnly": 437}, {"unknownIndex": False},
+                            {"observedAt": "2026-12-18T03:00:00Z"}, {"scanSessions": 22},
+                            {"reasonCounts": {"private": 436}}):
+                self.assertIsNone(snapshot(**invalid))
+
     def test_archive_blocks_publish_only_listed_symbols_and_allowlisted_reasons(self):
         fixture = {
             "2317.TW": {"archiveAdjustmentBlocked": True, "archiveAdjustmentBlockReason": "incomplete-history",

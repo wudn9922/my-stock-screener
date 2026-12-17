@@ -90,6 +90,21 @@ const heldInput = z.object({
   (change === null || (change.delta === count - change.previousCount &&
     Date.parse(change.previousObservedAt) < Date.parse(observedAt))),
 );
+export const STALE_US_LABELS = {
+  ...HOLD_REASON_LABELS,
+  "nonpositive-or-nonfinite-price": "曾拒收非正或缺漏價格",
+  "nonpositive-or-nonfinite-price; alpaca:no-bar": "曾拒收價格且備援無資料",
+  "archive-adjustment-blocked": "封存調整待核對",
+  unknown: "尚無足夠紀錄判斷",
+} as const;
+const staleUS = z.object({
+  observedAt: timestamp, count: holdCount, signalOnly: holdCount, unknownIndex: holdCount,
+  scanSessions: holdCount.max(21),
+  reasonCounts: z.partialRecord(z.enum(Object.keys(STALE_US_LABELS) as (keyof typeof STALE_US_LABELS)[]), holdCount),
+}).refine(({ count, signalOnly, reasonCounts }) =>
+  signalOnly <= count && Object.values(reasonCounts).every(n => n > 0) &&
+  Object.values(reasonCounts).reduce((total, n) => total + n, 0) === count,
+);
 const optionalHeldInput = heldInput.nullable().optional().catch(null);
 const knownCadence = z.object({
   cron: z.array(z.string().regex(/^[0-9*,/ -]+$/).max(60)).min(1).max(12),
@@ -150,6 +165,7 @@ const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
   archiveHealth: archiveHealthSchema.optional().catch(undefined),
+  archiveStaleUS: staleUS.nullish().catch(null),
   artifactOutcomes: z.object({ stockDigest: digestOutcome.nullable().catch(null) }).optional().catch(undefined),
   sources: z
     .array(

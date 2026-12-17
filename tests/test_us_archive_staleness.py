@@ -152,7 +152,14 @@ class StaleArchive(TestCase):
                     ("BAD", "private-error-detail"),
                 ]
             }
-            self.assertEqual(report(tmp, set(entries), entries, {}, now, logs.append, tmp), 2)
+            observation, recovery = {}, {}
+            self.assertEqual(report(tmp, set(entries), entries, {}, now, logs.append, tmp,
+                                    observation=observation, recovery=recovery), 2)
+            self.assertEqual(observation, {
+                "version": 1, "observedAt": now.isoformat(), "count": 2, "signalOnly": 0, "unknownIndex": 0,
+                "scanSessions": 0, "reasonCounts": {"inconsistent-history": 1, "archive-adjustment-blocked": 1},
+            })
+            self.assertEqual(recovery, {"GOOD": "2026-11-20", "BAD": "2026-11-20"})
             self.assertIn(
                 "symbol=GOOD lastDate=2026-11-20 sessions=4 reason=inconsistent-history",
                 "\n".join(logs),

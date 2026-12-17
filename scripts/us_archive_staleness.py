@@ -1,6 +1,7 @@
-"""Read-only audit of the checked-out archive against the active US listing, not the screener output."""
+"""Read-only audit of the checked-out US archive against active listings and recent signals."""
 
 from bisect import bisect_right
+from collections import Counter
 from datetime import date, timedelta
 import json
 import re
@@ -129,7 +130,8 @@ def inspect(archive_dir, roster, entries, journal, now, scan_members=()):
     return sorted(overdue, key=lambda r: (-r[2], r[0])), unknown
 
 
-def report(archive_dir, roster, entries, journal, now, log, report_dir):
+def report(archive_dir, roster, entries, journal, now, log, report_dir, *, observation=None, recovery=None):
+    present, total = 0, 21
     try:
         members, present, total = recent_scan_members(report_dir, now)
         if present != total:
@@ -138,13 +140,30 @@ def report(archive_dir, roster, entries, journal, now, log, report_dir):
         members = set()
         log("Archive freshness: daily-scan evidence unavailable; inspecting listed symbols")
     overdue, unknown = inspect(archive_dir, roster, entries, journal, now, members)
+    if observation is not None:
+        observation.update({
+            "version": 1, "observedAt": now.isoformat(), "count": len(overdue),
+            "reasonCounts": dict(sorted(Counter(r[4] for r in overdue).items())),
+            "signalOnly": sum(symbol not in roster for symbol, *_ in overdue),
+            "unknownIndex": len(unknown), "scanSessions": present,
+        })
+    if recovery is not None:
+        recovery.update((symbol, day) for symbol, day, *_ in overdue if symbol in roster)
     if overdue:
         log(
             f"::warning::{len(overdue)} listed/recent-signal US archives stale >{THRESHOLD} completed XNYS sessions at checkout"
         )
     for symbol, last, age, lower_bound, reason in overdue:
+        cache = entries.get(symbol) or {}
+        # Never print private error strings. A journal rejection is historical
+        # evidence, not a diagnosis of today's market price or listing status.
+        phase = ("recent-signal-only" if symbol not in roster else
+                 "adjustment-held" if cache.get("archiveAdjustmentBlocked") else
+                 "cooldown" if str(cache.get("retryAfter") or "") > now.date().isoformat() else
+                 "cache-ahead" if str(cache.get("last") or "") > last else
+                 "no-cache" if not cache.get("last") else "recheck")
         log(
-            f"archive_stale symbol={symbol} lastDate={last} sessions={'≥' if lower_bound else ''}{age} reason={reason} listed={symbol in roster}"
+            f"archive_stale symbol={symbol} lastDate={last} sessions={'≥' if lower_bound else ''}{age} reason={reason} listed={symbol in roster} state={phase}"
         )
     if unknown:
         log(f"Archive lastDate unavailable ({len(unknown)} monitored US symbols): {','.join(unknown)}")

@@ -56,6 +56,20 @@ export const statusFixture = {
   ],
 };
 describe("data status contract", () => {
+  it("reconciles US stale archive counts and isolates invalid audit data", () => {
+    const audit = { observedAt: statusFixture.generatedAt, count: 7, signalOnly: 1, unknownIndex: 3,
+      scanSessions: 19, reasonCounts: { "us-source-revision": 5, unknown: 2 } };
+    const read = (value: unknown) => {
+      const result = parseDataStatus({ ...statusFixture, archiveStaleUS: value });
+      if (result.status !== "ok") throw new Error("unrelated inventory must stay available");
+      return result.data.archiveStaleUS;
+    };
+    expect(read(audit)).toEqual(audit);
+    for (const patch of [{ count: 6 }, { signalOnly: 8 }, { scanSessions: 22 }, { reasonCounts: { private: 7 } }])
+      expect(read({ ...audit, ...patch })).toBeNull();
+    expect(read(undefined)).toBeUndefined();
+  });
+
   it("accepts old status JSON and distinguishes missing, unknown and unconfigured external delivery", () => {
     const old = parseDataStatus(statusFixture);
     expect(old.status).toBe("ok");

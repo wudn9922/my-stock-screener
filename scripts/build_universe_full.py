@@ -316,7 +316,7 @@ def us_parts_missing(items):
     return None
 
 
-def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems):
+def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None):
     """NasdaqTrader → Nasdaq screener → 上次名單。回傳 (items, source, excluded counts)。"""
     excluded = {}
     nasdaq, error_a = fetch_text(NASDAQ_LISTED_URL)
@@ -324,7 +324,7 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems):
 
     if nasdaq is not None and other is not None:
         try:
-            items = src.parse_us_listed(nasdaq, other, excluded)
+            items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today)
         except src.SourceFormatError as exc:
             items, error_a = {}, str(exc)
 
@@ -447,6 +447,8 @@ class Run:
         self.markets = [market for market in ("TW", "US") if market in args.markets]
         self.listing = {}
         self.list_info = {}
+        self.stale_us = {}
+        self.stale_us_observation = {}
         self.snapshots = {}
         self.twse_lag = None
         self.twse_fallback = {}
@@ -612,6 +614,7 @@ class Run:
             items, source, excluded = load_us_list(
                 lambda url: self.fetch_text(url, label=url.rsplit("/", 1)[-1]),
                 lambda url: screener, self.lists_cache, self.today, self.log, self.warnings,
+                current_screener=screener,  # never the cached profiles fallback
             )
 
             if source in ("nasdaqtrader", "nasdaq screener"):
@@ -866,6 +869,19 @@ class Run:
                     os.remove(receipt_path)
                     os.remove(receipt_path.removesuffix(".json") + ".csv")
 
+                # A fresh listing can return after a long absence. An old archive
+                # can also have no active hold (e.g. a rejected v7 snapshot).
+                # Do not let an invalid snapshot's early continue or the verify
+                # budget starve these. Recheck one complete Yahoo packet on the
+                # ordinary adjusted lane, never clear cooldown or append a quote.
+                # Bootstrap marks a copied stale CSV "verified" today; only
+                # archiveAdjustmentChecked proves an actual full source check.
+                if (market == "US" and archive_dir and symbol in getattr(self, "stale_us", {})
+                        and uc.can_retry(entry, self.today) and entry.get("archiveAdjustmentChecked") != self.today):
+                    tasks["adjusted"].append(symbol)
+                    self.stats["US.staleRechecks"] += 1
+                    continue
+
                 if market == "US" and symbol in suspect_us:
                     # Give known outliers the ordinary chart evidence path first;
                     # its rate, time, archive proof and cooldown limits still apply.
@@ -945,10 +961,17 @@ class Run:
 
         # Only already-eligible entries reach this queue. Work oldest observed
         # blocks first, preserving market/cap order on ties and for new requests.
-        tasks["adjusted"].sort(key=lambda symbol: (
-            block_age.parsed_stamp(self.entry(symbol).get(block_age.BLOCKED_AT))
-            if self.entry(symbol).get("archiveAdjustmentBlocked") else None
-        ) or self.now)
+        def adjustment_priority(symbol):
+            # Existing holds keep their order. Proven stale dates sort ahead
+            # of new adjustments instead of being lost at the budget boundary.
+            entry = self.entry(symbol)
+            started = block_age.parsed_stamp(entry.get(block_age.BLOCKED_AT)) if entry.get("archiveAdjustmentBlocked") else None
+            stale_date = getattr(self, "stale_us", {}).get(symbol)
+            if started:
+                return (0, started)
+            return (1, stale_date) if stale_date else (2, "")
+
+        tasks["adjusted"].sort(key=adjustment_priority)
         tasks["verify"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["quality"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["verify"] = tasks["verify"][:max(0, VERIFY_PER_RUN - len(tasks["quality"]))]
@@ -1185,6 +1208,17 @@ class Run:
         old, new = float(archived[day][4]), float(fresh[day][4])
         entry = self.entry(symbol)
         us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+        # An unchanged overlap normally needs no revision receipt. On a stale
+        # rescue, still require an identified full Yahoo packet and a continuous
+        # completed tail: a filtered row must not masquerade as a healed gap.
+        if us_equity and symbol in getattr(self, "stale_us", {}):
+            packet = frame.attrs.get(us_revision.ATTR)
+            if not packet:
+                raise AdjustmentHold("verification-required", "Missing named US daily source")
+            tip = max(archived)
+            required = [d for d in us_revision.completed(tip, self.now) if d > tip]
+            if not required or sorted(d for d in fresh if d > tip) != required:
+                raise AdjustmentHold("incomplete-history", "Missing or incomplete US daily tail")
         minor_source = us_equity and us_revision.policy.minor_overlap(archived, fresh)
         pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
         if pending and not minor_source:
@@ -1253,7 +1287,8 @@ class Run:
             # Leave the tail of the budget to ordinary updates. Starting another
             # blocked history check here would create a new cooldown for no fault
             # of the source, pushing the oldest names back for up to two weeks.
-            if (reason == "adjusted" and entry.get("archiveAdjustmentBlocked")
+            if (reason == "adjusted"
+                    and (entry.get("archiveAdjustmentBlocked") or symbol in getattr(self, "stale_us", {}))
                     and self.time_left() < RETAINED_HISTORY_SECONDS):
                 if symbol in metrics.queued:
                     metrics.time_deferred.add(symbol)
@@ -1569,6 +1604,7 @@ class Run:
                   if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
         return {
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
+            **({"archiveStaleUS": self.stale_us_observation} if market == "US" and getattr(self, "stale_us_observation", None) else {}),
             "benchmark": universe["benchmark"],
             "asOf": universe["asOf"],
             "universe": label,
@@ -1776,7 +1812,8 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
             try:
                 job.stats["archive.staleUS"] = report(
                     args.archive_dir, job.listing["US"], job.state["symbols"],
-                    kline.read_log(), job.now, job.log, args.report_dir)
+                    kline.read_log(), job.now, job.log, args.report_dir,
+                    observation=job.stale_us_observation, recovery=job.stale_us)
             except (ImportError, OSError, ValueError) as exc:
                 job.log(f"::warning::US archive freshness unavailable ({type(exc).__name__})")
         job.connect_yahoo()

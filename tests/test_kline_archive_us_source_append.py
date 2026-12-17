@@ -103,6 +103,52 @@ class USSourceRevisionIntegration(_ArchiveCase):
         self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["added"], 0)
         self.assertEqual(ka.json_read(self.archive / ka.LOG, {})["events"], [event])
 
+    def test_due_stale_stock_without_active_hold_rechecks_and_publishes_verified_tail(self):
+        job, symbol = self.job, self.symbol
+        entry = job.entry(symbol)
+        entry.pop("archiveAdjustmentBlocked")
+        entry.update(verified=job.today, seededFromArchive=True)
+        job.stale_us = {symbol: self.days[1], "GONE": self.days[0]}
+        entry["retryAfter"] = "2027-01-01"
+        self.assertEqual(job.plan(), [])
+        self.assertEqual(entry["retryAfter"], "2027-01-01")
+        entry["retryAfter"] = job.today
+        queue = job.plan()
+        self.assertEqual(queue, [(symbol, "full", "adjusted")])
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(queue)
+        self.assertNotIn("retryAfter", entry)
+        self.assertEqual(job.plan(), [(symbol, "full", "adjusted")])  # proof sticky until archive receipt
+        plan = ka.stage_cache(self.cache, self.archive, self.payload, NOW)
+        self.assertFalse(plan["skipped"])
+        self.assertIn("revisionProofId", plan["symbols"][0])
+        self.assertEqual(ka.apply_operations(self.archive, self.payload, now=NOW)["added"], 1)
+        self.assertEqual(ka.symbol_rows(self.archive, symbol)[:-1], self.prior)
+        self.assertEqual(ka.symbol_rows(self.archive, symbol)[-1][0], self.days[-1])
+
+    def test_stale_recheck_requires_named_packet_and_complete_tail_even_if_old_rows_match(self):
+        job, symbol = self.job, self.symbol
+        job.stale_us = {symbol: self.days[1]}
+        entry = job.entry(symbol)
+        entry.pop("archiveAdjustmentBlocked")
+        quote = self.q["indicators"]["quote"][0]
+        quote["close"][0] = 0.9401
+        quote["volume"][0] = 100
+        self.q["meta"]["currency"] = "EUR"
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(job.plan())
+        self.assertEqual(entry["archiveAdjustmentBlockReason"], "verification-required")
+        self.q["meta"]["currency"] = "USD"
+        self.q["timestamp"].pop()
+        for column in quote.values():
+            column.pop()
+        job.now = job.now.replace(day=26)
+        job.today = job.now.date().isoformat()
+        with patch.object(job.net, "chart", return_value=self.payload_data):
+            job.execute(job.plan())
+        self.assertEqual(entry["archiveAdjustmentBlockReason"], "incomplete-history")
+        self.assertEqual(ka.symbol_rows(self.archive, symbol), self.prior)
+
     def test_raw_required_invalid_volume_holds_and_logs_only_safe_detail(self):
         log = Mock()
         self.job.log = log

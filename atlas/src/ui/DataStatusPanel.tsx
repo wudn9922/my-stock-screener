@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import {
   DATA_STATUS_LABELS,
   HOLD_REASON_LABELS,
+  STALE_US_LABELS,
   WORKFLOW_CADENCE_LABELS,
   workflowDeliveryEvidence,
   formatWorkflowInterval,
@@ -39,6 +40,22 @@ const heldLabels = {
   archiveUS: "美股 K 線封存調整暫停",
   financialCurrency: "美股財報幣別變更待確認或保留",
 } as const;
+
+function ArchiveStaleUS({ audit }: { audit: NonNullable<DataStatus["archiveStaleUS"]> }) {
+  const counts = audit.reasonCounts;
+  return (
+    <section className="console-card" aria-label="美股封存落後原因">
+      <h3>美股封存落後超過 3 個交易日</h3>
+      <p>收集前共 <b>{audit.count.toLocaleString("zh-TW")} 檔</b> · 檢查時間 {taipei(audit.observedAt)}（台北）</p>
+      <p>現行名單 {(audit.count - audit.signalOnly).toLocaleString("zh-TW")} 檔，另有近期訊號 {audit.signalOnly} 檔不在名單內，不計入全市場分母。</p>
+      {audit.count > 0 && <ul className="data-status-list">
+        {(Object.keys(counts) as (keyof typeof STALE_US_LABELS)[]).map(reason =>
+          <li key={reason}>{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
+      </ul>}
+      <p>依封存最後日期與已完成的紐約交易日計算，不等同本輪未更新檔數。近期訊號紀錄 {audit.scanSessions}/21 日，另有 {audit.unknownIndex} 檔無法判定封存日期。</p>
+    </section>
+  );
+}
 
 function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
   return (
@@ -152,6 +169,7 @@ export function DataStatusPanel() {
         </button>
       </div>
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
+      {data.archiveStaleUS && <ArchiveStaleUS audit={data.archiveStaleUS} />}
       <HeldInputs holds={data.heldInputs} />
       {data.artifactOutcomes && <DigestOutcome outcome={data.artifactOutcomes.stockDigest} />}
       {groupDataStatus(data.sources)
