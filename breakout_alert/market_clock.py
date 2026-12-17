@@ -485,6 +485,29 @@ def get_market_decisions(
     }
 
 
+def completed_market_sessions(now_utc=None, markets=("TW", "US")):
+    """A rule list may use only the expected, completed regular session."""
+    now = normalize_utc_datetime(now_utc)
+    result = {}
+    calendars = {"TW": (TW_CALENDAR_NAME, TAIPEI_TIMEZONE),
+                 "US": (US_CALENDAR_NAME, NEW_YORK_TIMEZONE)}
+    for market in markets:
+        if market not in calendars:
+            continue
+        calendar_name, local_timezone = calendars[market]
+        try:
+            calendar = get_exchange_calendar(calendar_name)
+            today = now.astimezone(local_timezone).date()
+            day = calendar.date_to_session(pd.Timestamp(today), direction="previous")
+            if calendar.session_close(day).to_pydatetime() > now:
+                day = calendar.previous_session(day)
+            result[market] = day.date().isoformat()
+        except (RuntimeError, ValueError, KeyError) as exc:
+            # No guess from browser date or weekday when the calendar is unavailable.
+            print(f"⚠️ 規則清單略過未知的已收盤資料日：{market}／{type(exc).__name__}")
+    return result
+
+
 def get_due_markets(
     now_utc=None
 ):

@@ -1,4 +1,5 @@
 ﻿import sys
+from datetime import datetime, timezone
 
 import requests
 
@@ -9,6 +10,7 @@ from breakout_alert.discord_notifier import (
     DiscordNotifier,
 )
 from breakout_alert.market_clock import (
+    completed_market_sessions,
     get_market_decisions,
 )
 from breakout_alert.market_data_provider import (
@@ -366,7 +368,8 @@ def delivery_result(*summaries):
 
 
 def main():
-    decisions = get_market_decisions()
+    now = datetime.now(timezone.utc)
+    decisions = get_market_decisions(now)
 
     print("===== 市場時段判斷 =====")
 
@@ -401,6 +404,7 @@ def main():
         try:
             # 清單通知設定每次執行只讀一次；讀不到時沿用「所有清單都通知」
             notification_settings = store.get_list_notification_settings()
+            store.rule_session_dates = completed_market_sessions(now)
             monitor_configs = store.get_monitor_configs(
                 notification_settings=notification_settings
             )
@@ -414,7 +418,7 @@ def main():
         if unified is not None and getattr(store, "watchlist_rows_complete", False):
             allowed = v2_allowed_tickers(
                 unified, stocks, lists,
-                {market: decision.session_date for market, decision in due_decisions.items()},
+                store.rule_session_dates, owner=store.user_id,
             )
             alert_configs = v2_ma_configs(
                 allowed["ma"], stocks, store.user_id, monitor_configs, notification_settings,

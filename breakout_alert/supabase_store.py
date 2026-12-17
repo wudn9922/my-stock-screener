@@ -279,6 +279,18 @@ def fixed_parameter_map(stocks, user_id):
     return result
 
 
+def rule_watchlist_snapshot(definition, session_dates):
+    """Select the unique exact completed trading date in an owner-scoped list."""
+    day = session_dates.get(definition.get("market"))
+    history = definition.get("history")
+    if not day or not isinstance(history, list):
+        return None
+    matches = [row for row in history if isinstance(row, dict) and row.get("date") == day]
+    if len(matches) != 1 or not isinstance(matches[0].get("members"), list):
+        return None
+    return matches[0]["members"]
+
+
 class SupabaseStore:
     # index_configs 本次是否成功載入；
     # 失敗時不能把大盤指數的狀態列當成孤兒清掉。
@@ -288,6 +300,7 @@ class SupabaseStore:
     watchlist_rows = ()
     watchlist_rows_complete = False
     unified_notification_lists = None
+    rule_session_dates = None
 
     def __init__(self):
         self.rest_url = (
@@ -729,6 +742,7 @@ class SupabaseStore:
             )
             configs = []
             complete = True
+            unavailable_rules = 0
             for row in rows:
                 if not isinstance(row, dict) or row.get("line_user_id") != self.user_id:
                     complete = False
@@ -763,21 +777,12 @@ class SupabaseStore:
                         continue
                     members = [{"symbol": ticker} for ticker in symbols]
                 elif definition.get("kind") == "rules":
-                    history = definition.get("history") or []
-                    if not isinstance(history, list) or not history or not isinstance(history[-1], dict):
+                    members = rule_watchlist_snapshot(definition, self.rule_session_dates or {})
+                    if members is None:
+                        # No trustworthy membership => do not build alerts or prune its baseline.
                         complete = False
+                        unavailable_rules += 1
                         continue
-                    latest = history[-1]
-                    try:
-                        data_day = datetime.strptime(str(latest.get("date")), "%Y-%m-%d").date()
-                        age = (datetime.now(timezone.utc).date() - data_day).days
-                    except (TypeError, ValueError):
-                        complete = False
-                        continue
-                    if age < -1 or age > 7:
-                        complete = False
-                        continue
-                    members = latest.get("members")
                 else:
                     complete = False
                     continue
@@ -803,6 +808,8 @@ class SupabaseStore:
                         "ticker": normalize_ticker(ticker, market), "market": market,
                         "ma_list": (fixed_parameters or {}).get(parameter_ticker_key(ticker), sorted(periods)), "is_dynamic_group": True,
                     })
+            if unavailable_rules:
+                print(f"ℹ️ {unavailable_rules} 份規則清單缺有效的最近已收盤快照；保留其監控基準。")
             self.watchlists_loaded = complete
             return configs
         except Exception as exc:

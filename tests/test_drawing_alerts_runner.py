@@ -32,7 +32,8 @@ def setUpModule():
     for name in STUBBED + ("breakout_alert.runner",):
         _saved_modules[name] = sys.modules.pop(name, None)
     clock = types.ModuleType("breakout_alert.market_clock")
-    clock.get_market_decisions = lambda: {}
+    clock.get_market_decisions = lambda now=None: {}
+    clock.completed_market_sessions = lambda now=None: {"TW": "2026-10-08", "US": "2026-10-08"}
     price = types.ModuleType("breakout_alert.price_provider")
     price.PriceProvider = object
     market_data = types.ModuleType("breakout_alert.market_data_provider")
@@ -165,7 +166,7 @@ class World:
                 world.closed.append("notifier")
 
         self.patches = {
-            "get_market_decisions": lambda: {"TW": decision("TW"), "US": decision("US", False)},
+            "get_market_decisions": lambda now=None: {"TW": decision("TW"), "US": decision("US", False)},
             "SupabaseStore": Store,
             "PriceProvider": Prices,
             "MarketDataProvider": MarketData,
