@@ -18,11 +18,12 @@ from zoneinfo import ZoneInfo
 
 if __package__:
     from . import research_freshness as research
-    from . import scheduled_workflow_guard, workflow_delivery_status
+    from . import scheduled_workflow_guard, workflow_delivery_status, workflow_incidents
 else:
     import research_freshness as research
     import scheduled_workflow_guard
     import workflow_delivery_status
+    import workflow_incidents
 
 try:
     from scripts import jsonio
@@ -432,6 +433,9 @@ def main(argv=None):
     previous = read_json(args.state_dir / 'state.json')
     today = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
     fetch = scheduled_workflow_guard.github_request(repo, token)
+    incident_errors, incident_checked = workflow_incidents.check(fetch, repo, now)
+    issues.update(incident_errors)
+    checked.update(incident_checked)
     observations = workflow_delivery_status.observe_expected(fetch, now)
     delivery_issue = external_delivery_issue(observations)
     if delivery_issue:

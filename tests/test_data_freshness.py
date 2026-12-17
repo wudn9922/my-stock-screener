@@ -322,6 +322,7 @@ class DedupeRecoveryTest(unittest.TestCase):
             with patch.dict(os.environ, env), patch.object(health, 'github_json', side_effect=fetch), \
                  patch.object(health, 'github_text', return_value=None), \
                  patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
+                 patch.object(health.workflow_incidents, 'check', return_value=({}, set())), \
                  patch.object(health.workflow_delivery_status, 'observe_expected', return_value={}):
                 self.assertEqual(health.main(args), 0)
                 first = health.read_json(root / 'events.json')
@@ -349,6 +350,7 @@ class ExternalDeliveryNoticeTest(unittest.TestCase):
             modules = health.workflow_delivery_status
             with patch.dict(os.environ, env, clear=True), patch.object(health, 'github_json', return_value=None), \
                  patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
+                 patch.object(health.workflow_incidents, 'check', return_value=({}, set())), \
                  patch.object(modules, 'observe_expected', return_value=observations), \
                  patch.object(health.scheduled_workflow_guard, 'github_request', return_value=lambda _: None), \
                  patch.object(modules, 'notice_already_accepted') as notified:
