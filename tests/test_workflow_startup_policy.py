@@ -27,25 +27,20 @@ class StartupFailureTests(unittest.TestCase):
         self.assertEqual(verdict, {"notify": True, "reason": "startup-failure"})
         self.assertEqual(POLICY.decide({"conclusion": "startup_failure"}, []), verdict)
 
-    def test_only_trusted_startup_failure_is_routed_and_accepted_receipt_uploaded(self):
-        fallback = yaml.safe_load(
-            (ROOT / ".github/workflows/failure-notice-fallback.yml").read_text()
-        )
-        job = fallback["jobs"]["fallback"]
-        for condition in ("startup_failure", "default_branch", "pull_request_target",
-                          "head_repository.full_name == github.repository"):
-            self.assertIn(condition, job["if"])
-        self.assertIn("workflow_id", fallback["concurrency"]["group"])
-        self.assertIn("head_sha", fallback["concurrency"]["group"])
-        self.assertFalse(fallback["concurrency"]["cancel-in-progress"])
-        receipt = next(step for step in job["steps"] if step.get("id") == "receipt")
-        script = receipt["with"]["script"]
-        for guard in ("getWorkflowRun", "sender.path", "repo.default_branch", "repo.id"):
-            self.assertIn(guard, script)
-        notice = next(step for step in job["steps"] if step.get("id") == "notice")
-        self.assertIn("steps.receipt.outputs.delivered == 'false'", notice["if"])
+    def test_scheduled_watchdog_is_the_only_startup_sender_and_uses_accepted_receipts(self):
+        base = ROOT / ".github/workflows"
+        fallback = yaml.safe_load((base / "failure-notice-fallback.yml").read_text())
+        self.assertNotIn("startup_failure", fallback["jobs"]["fallback"]["if"])
+        watch = yaml.safe_load((base / "startup-failure-watchdog.yml").read_text())
+        self.assertIn("schedule", watch[True])  # PyYAML 1.1 reads 'on' as a bool
+        self.assertEqual(watch["permissions"], {"actions": "read", "contents": "read"})
+        self.assertFalse(watch["concurrency"]["cancel-in-progress"])
+        self.assertIn("refs/heads/main", watch["jobs"]["scan"]["if"])
+        self.assertIn("needs.scan.outputs.send", watch["jobs"]["notify"]["if"])
+        steps = watch["jobs"]["notify"]["steps"]
+        notice = next(step for step in steps if step.get("id") == "notice")
         self.assertIn("工作流程未啟動", notice["with"]["title"])
-        self.assertIn("steps.notice.outputs.delivered == 'true'", job["steps"][-1]["if"])
+        self.assertIn("steps.notice.outputs.delivered == 'true'", steps[-1]["if"])
 
 
 class ReusablePermissionsTests(unittest.TestCase):

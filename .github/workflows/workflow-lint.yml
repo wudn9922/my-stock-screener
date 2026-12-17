@@ -34,3 +34,4 @@ jobs:
           python -m pip install --quiet 'PyYAML==6.0.2'
           python scripts/check_local_workflow_permissions.py
           python -m unittest tests.test_workflow_startup_policy
+          node --test .github/actions/notify-failure/startup_watchdog.test.js
