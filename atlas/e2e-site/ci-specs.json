@@ -18,6 +18,7 @@
     "pr-a-live-clock.spec.ts",
     "pr-a-quote-status.spec.ts",
     "pr-a-extended-quotes.spec.ts",
+    "active-extended-session.spec.ts",
     "pr-a-legacy-location.spec.ts",
     "pr-a-price-alert.spec.ts",
     "startup-watchlist.spec.ts",
