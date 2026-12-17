@@ -89,6 +89,12 @@ export const INTRADAY_VOLUME_NOTE = '今日量為同來源 5 分 K 累計（已�
 /** Daily bars whose volume this module wrote; only those may be overwritten by a newer estimate. */
 const estimatedBars = new WeakSet<Bar>();
 
+/** Only the actual rebuilt candle has passed the source's volume checks. */
+export function hasVerifiedIntradayIndexVolume(bar: Bar | undefined): boolean {
+  return !!bar && estimatedBars.has(bar);
+}
+
+
 /**
  * Puts a verified estimate on today's daily bar when the source left its volume zero or unknown (or it
  * is an earlier estimate). Returns the same object when nothing changes, so callers can compare by identity.

@@ -1936,7 +1936,7 @@ export function App({
                         key={i.id}
                         data-indicator-id={i.id}
                       >
-                        <span className="indicator-name" style={{ color: i.color }}>
+                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' || undefined} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
@@ -1961,7 +1961,7 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name">{chartVolumeLabel}</span>
+                      <span className="indicator-name" data-indicator-volume-label>{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span>MA20</span>
