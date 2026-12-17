@@ -131,6 +131,83 @@ def evaluate(calendar, sources, now):
     return issues, checked
 
 
+def producer_coverage_issues(calendar, read, now):
+    """Observe producer evidence without changing gates or publishing new data.
+
+    A retained snapshot has its old numerator, not the failed attempt's
+    numerator. Treat those as distinct rather than reporting an old pass.
+    """
+    issues, checked = {}, set()
+    for source, label in (('breadth', '全市場寬度'), ('warnings', '多頭末期警示'), ('breakouts', '全市場進場成功率')):
+        doc = read.get(source)
+        markets = doc.get('markets') if isinstance(doc, dict) else None
+        for market in ('TW', 'US'):
+            key = f'coverage/{source}/{market}'
+            row = markets.get(market.lower()) if isinstance(markets, dict) else None
+            if not isinstance(row, dict) or row.get('scope') != 'full':
+                continue  # Unknown/old schema is never evidence of recovery.
+            observed = iso_day(row.get('asOf'))
+            update = row.get('update')
+            mode = update.get('status') if isinstance(update, dict) else None
+            if mode in {'retained', 'unavailable'}:
+                checked.add(key)
+                action = '覆蓋不足，沿用' if mode == 'retained' else '本次無法更新，最後資料日'
+                issues[key] = f'{label} {market}：{action} {observed or "未知"}'
+                continue
+            if source == 'breadth':
+                segment = (row.get('segments') or {}).get('all') if isinstance(row.get('segments'), dict) else None
+                valid = segment.get('count') if isinstance(segment, dict) else None
+            else:
+                valid = row.get('evaluated')
+            listed = row.get('universeCount')
+            if type(valid) is not int or type(listed) is not int or not 0 <= valid <= listed or listed < 1:
+                continue
+            checked.add(key)
+            if valid * 10 < listed * 9:  # Same exact 90% floor as producers; never change the denominator.
+                issues[key] = f'{label} {market}：有效日線 {valid:,}/{listed:,}，未達 90%'
+                continue
+            if observed is None:
+                issues[key] = f'{label} {market}：缺少有效資料日'
+                continue
+            try:
+                dates = completed_sessions(calendar, market, now)
+            except ValueError:
+                checked.discard(key)
+                continue
+            if observed > dates[-1]:
+                issues[key] = f'{label} {market}：資料日超過最近已收盤交易日'
+            elif source == 'breadth' and sum(day > observed for day in dates) > 1:
+                issues[key] = f'{label} {market}：資料日 {observed}，應至 {dates[-1]}'
+    return issues, checked
+
+
+def upcoming_events_receipt_issue(payload, receipt, now):
+    key = 'upcoming-events'
+    if not (isinstance(payload, dict) and payload.get('version') == 1 and isinstance(payload.get('events'), list)):
+        return {key: '即將到來事件：資料尚未取得'}, {key}
+    try:
+        built = scheduled_workflow_guard.parse_timestamp(payload['generatedAt'])
+    except (ValueError, TypeError, KeyError):
+        return {key: '即將到來事件：資料時間無法確認'}, {key}
+    if now - built > timedelta(hours=36) or built > now:
+        return {key: '即將到來事件：公開資料時間已過期或無法確認'}, {key}
+    if not isinstance(receipt, dict) or receipt.get('version') != 1:
+        return {}, set()  # No receipt cannot prove a failed producer recovered.
+    try:
+        checked_at = scheduled_workflow_guard.parse_timestamp(receipt['checkedAt'])
+    except (ValueError, TypeError, KeyError):
+        return {}, set()
+    if not built <= checked_at <= now:
+        return {}, set()
+    mode = receipt.get('status')
+    if mode in {'kept', 'refused'}:
+        action = '沿用舊資料' if mode == 'kept' else '本次未發布'
+        return {key: f'即將到來事件：來源驗證未通過，{action}'}, {key}
+    if mode == 'updated' and receipt.get('artifactGeneratedAt') == payload.get('generatedAt'):
+        return {}, {key}
+    return {}, set()
+
+
 def research_issues(calendar, world, radar, now):
     """Never infer freshness from the enclosing publication timestamp."""
     issues, checked = {}, set()
@@ -326,6 +403,16 @@ def main(argv=None):
     calendar = github_json(repo, ref, 'docs/report/market-calendar.json', token)
     sources = {name: github_json(repo, branch or ref, path, token) for name, (branch, path, _) in DATASETS.items()}
     issues, checked = evaluate(calendar, sources, now)
+    sources['breadth'] = github_json(repo, ref, 'docs/report/breadth.json', token)
+    coverage_errors, coverage_checked = producer_coverage_issues(calendar, sources, now)
+    issues.update(coverage_errors)
+    checked.update(coverage_checked)
+    event_issues, event_checked = upcoming_events_receipt_issue(
+        github_json(repo, ref, 'docs/report/upcoming-events.json', token),
+        github_json(repo, ref, 'docs/report/upcoming-events-status.json', token), now,
+    )
+    issues.update(event_issues)
+    checked.update(event_checked)
     world = github_json(repo, ref, "docs/report/" + research.WORLD_PATH, token)
     radar = github_json(repo, ref, "docs/report/" + research.RADAR_PATH, token)
     research_errors, research_checked = research_issues(calendar, world, radar, now)

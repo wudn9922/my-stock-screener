@@ -34,6 +34,37 @@ def sources(day='2026-11-05'):
             for name, (_, _, markets) in health.DATASETS.items()}
 
 
+class ProducerHealthTest(unittest.TestCase):
+    def test_full_coverage_floor_retention_and_missing_data_do_not_claim_recovery(self):
+        data = {'breadth': {'markets': {
+            'tw': {'scope': 'full', 'asOf': '2026-11-05', 'universeCount': 100, 'segments': {'all': {'count': 90}}},
+            'us': {'scope': 'full', 'asOf': '2026-11-05', 'universeCount': 100, 'segments': {'all': {'count': 89}}},
+        }}}
+        issues, checked = health.producer_coverage_issues(calendar(), data, clock())
+        self.assertEqual(checked, {'coverage/breadth/TW', 'coverage/breadth/US'})
+        self.assertEqual(set(issues), {'coverage/breadth/US'})
+        self.assertIn('89/100', issues['coverage/breadth/US'])
+        row = data['breadth']['markets']['us']
+        row['segments']['all']['count'] = 92  # This is the prior successful file.
+        row['update'] = {'status': 'retained', 'reason': 'fixture not safe to echo'}
+        issues, _ = health.producer_coverage_issues(calendar(), data, clock())
+        self.assertIn('沿用 2026-11-05', issues['coverage/breadth/US'])
+        self.assertNotIn('92', str(issues))
+        self.assertNotIn('fixture', str(issues))
+        row['scope'] = 'partial'
+        self.assertNotIn('coverage/breadth/US', health.producer_coverage_issues(calendar(), data, clock())[1])
+
+    def test_failed_event_producer_does_not_call_retained_data_current(self):
+        old = {'version': 1, 'generatedAt': '2026-11-05T10:00:00Z', 'events': []}
+        receipt = {'version': 1, 'status': 'kept', 'checkedAt': '2026-11-06T01:00:00Z'}
+        issue, checked = health.upcoming_events_receipt_issue(old, receipt, clock())
+        self.assertEqual(checked, {'upcoming-events'})
+        self.assertIn('沿用舊資料', issue['upcoming-events'])
+        self.assertEqual(health.upcoming_events_receipt_issue(old, None, clock()), ({}, set()))
+        receipt.update(status='updated', artifactGeneratedAt=old['generatedAt'])
+        self.assertEqual(health.upcoming_events_receipt_issue(old, receipt, clock()), ({}, {'upcoming-events'}))
+
+
 class SourceDateTest(unittest.TestCase):
     def test_current_data_and_one_session_lag_are_healthy(self):
         issues, checked = health.evaluate(calendar(), sources(), clock())
@@ -270,6 +301,10 @@ class DedupeRecoveryTest(unittest.TestCase):
         data = sources('2026-11-02')
         by_path = {path: data[name] for name, (_, path, _) in health.DATASETS.items()}
         by_path['docs/report/market-calendar.json'] = calendar()
+        by_path['docs/report/breadth.json'] = None  # Older fixture does not expose typed coverage.
+        by_path['docs/report/upcoming-events.json'] = {'version': 1, 'events': [], 'generatedAt': '2026-11-05T10:00:00Z'}
+        by_path['docs/report/upcoming-events-status.json'] = {'version': 1, 'status': 'updated',
+            'checkedAt': '2026-11-05T10:00:00Z', 'artifactGeneratedAt': '2026-11-05T10:00:00Z'}
         current = {"status": "ok", "asOf": "2026-11-05"}
         by_path['docs/report/research/world-assets.json'] = {'series': dict.fromkeys(health.research.ASSET_NAMES, current)}
         by_path['docs/report/research/sec-radar.json'] = current
