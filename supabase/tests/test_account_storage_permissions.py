@@ -154,6 +154,14 @@ class _PostgresFixture(unittest.TestCase):
         )
 
 class EventDigestSqlTests(_PostgresFixture):
+    def test_cron_limits_opportunities_and_retains_recent_job_details(self):
+        root = Path(__file__).parent
+        self.run_sql((root / "event_digest_cron_fixture.sql").read_text())
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_cron_budget.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql((root / "event_digest_cron.sql").read_text())
+
     def test_retry_budget_fairness_claims_receipts_and_next_day(self):
         self.grant("cloud", USER)
         self.grant("cloud", OTHER)
