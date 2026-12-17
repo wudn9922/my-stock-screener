@@ -81,6 +81,7 @@ from build_valuation_us import finite_number, read_json, write_atomic
 import tw_capital_reductions as capital_reductions
 import tw_splits
 import tw_stock_dividends as stock_dividends
+from us_history_freshness import domestic_quarter_stale, quarter_observation
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from scripts.output_guard import finite, require, retain_keys, unique_keys
@@ -643,7 +644,8 @@ def financials_blocks(document, today):
         restate_splits(annual, splits, anchors, dated)
         q_pair, y_pair = tw_pair(splits, True), tw_pair(splits, False)
     recompute_derived_q4(document, quarterly, annual, splits)
-    q = yoy_series(quarterly, True, QUARTER_SLOTS, events, today, STALE_QUARTER_DAYS, q_pair)
+    q = (None if domestic_quarter_stale(document, today)
+         else yoy_series(quarterly, True, QUARTER_SLOTS, events, today, STALE_QUARTER_DAYS, q_pair))
     y = yoy_series(annual, False, YEAR_SLOTS, events, today, STALE_ANNUAL_DAYS, y_pair)
     if q is None and y is None:
         return None
@@ -806,6 +808,15 @@ def build_document(files, now, extra=None):
     for key, entries in (extra or {}).items():
         candidates.setdefault(key, []).extend(entries)
     for key, document in files:
+        if isinstance(document, dict) and domestic_quarter_stale(document, today):
+            # A parallel frames entry is not a fresh reference if it repeats
+            # the stale quarter. A genuinely newer SEC point can still compete.
+            stale_end, _ = quarter_observation(document)
+            if stale_end:
+                candidates[key] = [
+                    (level, None if q and q["end"] <= stale_end else q, y)
+                    for level, q, y in candidates.get(key, [])
+                ]
         blocks = financials_blocks(document, today)
         if blocks is not None:
             candidates.setdefault(key, []).append(blocks)

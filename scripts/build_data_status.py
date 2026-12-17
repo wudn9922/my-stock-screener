@@ -112,6 +112,9 @@ SOURCES = (
            kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_observation=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
+    Source("us-sec-market-rotation", "美股全市場財報輪替", "US", "financials/index.json",
+           "usSecMarketRotation.checkedOn", 1, 4, calendar="XNYS", publish_minutes=8 * 60,
+           generated_field=""),
     Source("us-insider-buys", "美股內部人買進（SEC Form 4）", "US", "insider-buys-us.json", "asOf",
            1, 3, calendar="XNYS", publish_minutes=18 * 60),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
@@ -745,6 +748,15 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         if workflow and workflow.get("conclusion") in ("failure", "timed_out"):
             insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"
                                   "請查看下方工作流程的失敗步驟；失敗不代表本期沒有申報。")
+    rotation = by_id.get("us-sec-market-rotation")
+    report_index, _ = loaded.get("financials/index.json", (None, None))
+    market_refresh = report_index.get("usSecMarketRotation") if isinstance(report_index, dict) else None
+    if rotation and isinstance(market_refresh, dict):
+        requested, updated, held = (market_refresh.get(key) for key in ("requested", "updated", "held"))
+        if all(type(n) is int and n >= 0 for n in (requested, updated, held)):
+            rotation["reason"] += f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，{held:,} 檔過期或未取得。"
+        if (held or market_refresh.get("status") in {"source-hold", "no-contact"}) and rotation["status"] == "ok":
+            rotation["status"] = "late"
     warning = by_id.get("breakout-warning-us")
     archive_us = by_id.get("archive-us")
     if warning and warning["status"] in ("late", "stale") and archive_us and archive_us["status"] != "missing":

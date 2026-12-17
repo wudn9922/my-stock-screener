@@ -129,7 +129,7 @@ def evidence(facts, parsed, kind, row, fy, fq, today):
     return dict(cik=parsed.cik, accession=accession, filed=filed, start=start, end=end, form=form)
 
 
-def repair(doc, key, cik, end, facts, now):
+def repair(doc, key, cik, end, facts, now, *, append_only=False):
     """Preserve stored rows/overlays verbatim except proven empty SEC EPS cells."""
     if not eligible(doc, key) or not facts:
         return None
@@ -138,11 +138,15 @@ def repair(doc, key, cik, end, facts, now):
     if parsed.skip or parsed.cik != cik or "foreign-filer" in parsed.issues:
         return None
     current = {kind: {p["end"]: p for p in getattr(parsed, kind)} for kind in ("annual", "quarterly")}
+    if append_only:
+        end = max(current["quarterly"], default=None)
+        if end is None:
+            return None
     result = deepcopy(doc)
     today = now.date().isoformat()
     last_split = max((day for day, _ in stored["events"]), default="")
     changed = set()
-    for kind, i in holes(doc):
+    for kind, i in () if append_only else holes(doc):
         series = result[kind]
         prior = stored[kind][i]
         extra = prior["extra"]
@@ -174,7 +178,7 @@ def repair(doc, key, cik, end, facts, now):
     if (new and prior and max(current["quarterly"]) == end and anchor >= last_split
             and previous["src"] == "sec" and q["fq"][-1] in (1, 2, 4)
             and 80 <= fin.days_between(anchor, end) <= 100
-            and near_month_end(end)
+            and (append_only or near_month_end(end))
             and all(previous["values"].get(k) is not None and previous["values"][k] == prior["values"].get(k)
                     for k in ("revenue", "netIncome", "epsDiluted", "dilutedShares"))
             and not fin.share_jump([[previous, new]])):
