@@ -17,7 +17,6 @@ from group_config import (
     load_configs_from_supabase,
     get_sorted_custom_group_keys,
 )
-from line_messaging import send_line_messages_combined
 from ticker_lists import get_tw_tickers, get_us_tickers
 from market_scan import (
     scan_candidate_dates,
@@ -44,6 +43,7 @@ from report_json import build_report_payload, write_report_json
 from report_universe import build_report_universe, write_report_universe, write_tpex_otc_series
 from custom_groups import process_group_for_data_dict
 from scripts.report_run_status import reset_status, record_failure
+from scripts.report_line_delivery import stage_daily
 
 
 def report_day():
@@ -51,10 +51,6 @@ def report_day():
 
 
 def main():
-    access_token = os.environ.get(
-        "LINE_ACCESS_TOKEN"
-    )
-
     # LINE Messaging API 推播使用者 ID
     line_push_user_id = os.environ.get(
         "LINE_USER_ID"
@@ -557,12 +553,6 @@ def main():
             )
         )
 
-    send_line_messages_combined(
-        pending_line_messages,
-        access_token,
-        line_push_user_id
-    )
-
     # -----------------------------------------------------------------
     # Atlas 報告 JSON（docs/report/latest.json）
     # 失敗記錄到 run-only 狀態，發布後由 workflow 回報，不影響 LINE 或其他輸出
@@ -627,6 +617,11 @@ def main():
             "❌ Atlas 報告 JSON 產生失敗："
             f"{type(exc).__name__}: {exc}"
         )
+    else:
+        try:
+            stage_daily(today_str, pending_line_messages)
+        except (TypeError, ValueError, OSError) as exc:
+            record_failure("LINE daily staging", exc)
 
     if report_universes is not None:
         try:
