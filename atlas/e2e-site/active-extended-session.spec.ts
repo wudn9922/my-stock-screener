@@ -214,12 +214,35 @@ test('watchlist quotes and their Taiwan timestamp are contained inside the row',
   const row = page.locator('.wb-row').first();
   const extended = row.getByTestId('board-extended-quote');
   await expect(extended).toContainText('132.75');
-  const price = row.locator('.wb-quote b');
+  const quote = row.locator('.wb-quote');
+  const date = quote.locator('.wb-quote-date');
+  const change = quote.locator('.wb-change');
   const time = extended.locator('time');
+  await expect(date).toHaveText('日線 12/16');
+  await expect(change).toContainText('%');
   await expect(time).toHaveText('12/17 08:30 台北');
-  const [shell, numbers, stamp] = await Promise.all([row.boundingBox(), price.boundingBox(), time.boundingBox()]);
-  expect(numbers!.y - shell!.y).toBeGreaterThanOrEqual(4);
-  expect(shell!.y + shell!.height - stamp!.y - stamp!.height).toBeGreaterThanOrEqual(3);
-  expect(stamp!.x + stamp!.width).toBeLessThanOrEqual(shell!.x + shell!.width);
-  expect(await page.locator('main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const rects = await row.evaluate(el => {
+    const selectors = [
+      '.wb-quote', '.wb-quote > b', '.wb-quote-date', '.wb-change',
+      '.wb-extended-value', '.wb-extended-time',
+    ];
+    const shell = el.getBoundingClientRect();
+    return selectors.map(selector => {
+      const child = el.querySelector(selector)!.getBoundingClientRect();
+      return {
+        selector, top: child.top - shell.top, bottom: shell.bottom - child.bottom,
+        left: child.left - shell.left, right: shell.right - child.right,
+      };
+    });
+  });
+  for (const { selector, top, bottom, left, right } of rects) {
+    expect(top, selector + ' top inset').toBeGreaterThanOrEqual(3);
+    expect(bottom, selector + ' bottom inset').toBeGreaterThanOrEqual(3);
+    expect(left, selector + ' left inset').toBeGreaterThanOrEqual(0);
+    expect(right, selector + ' right inset').toBeGreaterThanOrEqual(0);
+  }
+  const regularPrice = rects.find(item => item.selector === '.wb-quote > b')!;
+  expect(regularPrice.top).toBeGreaterThanOrEqual(4);
+  expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
 });
