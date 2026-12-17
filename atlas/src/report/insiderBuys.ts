@@ -12,7 +12,7 @@ const purchases = z.object({
   row.lastDate === row.insiders.reduce((latest, owner) => owner.lastDate > latest ? owner.lastDate : latest, '') &&
   (!row.clusterBuy || row.insiderCount >= 3));
 const report = z.object({
-  version: z.literal(1), source: z.literal('SEC Form 4'), asOf: date, stocks: z.record(symbol, purchases),
+  version: z.literal(1), source: z.literal('SEC Form 4'), asOf: date, incomplete: z.literal(true).optional(), stocks: z.record(symbol, purchases),
 }).refine(file => Object.values(file.stocks).every(row => row.lastDate <= file.asOf));
 
 export type InsiderBuys = z.infer<typeof report>;

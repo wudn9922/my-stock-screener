@@ -27,6 +27,9 @@ describe('SEC insider buys', () => {
     expect(serializeFilters(removeFilter(state, 'insiderCluster'))).toBe('');
     expect(applyFilters(items, state, { market: 'US', insiderBuys: file }).map(row => row.symbol)).toEqual(['BRK.B']);
     expect(applyFilters(items, state, { market: 'US', insiderBuys: null })).toEqual([]);
+    const partial = parseInsiderBuys({ ...report, incomplete: true });
+    expect(partial?.incomplete).toBe(true);
+    expect(applyFilters(items, state, { market: 'US', insiderBuys: partial })).toEqual([]);
     expect(applyFilters(items, state, { market: 'TW', insiderBuys: file })).toEqual([]);
   });
 });

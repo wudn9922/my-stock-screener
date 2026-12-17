@@ -63,11 +63,11 @@ jobs:
           path: .cache/sec-insiders-v1.sqlite3
           key: sec-insiders-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Publish only the US insider report
-        if: steps.collect.outputs.complete == 'true'
+        if: steps.collect.outputs.publishable == 'true'
         id: publish
         run: python scripts/generated_branch.py publish insiderBuysUs
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && steps.publish.outcome == 'success'
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish.outcome == 'success' && steps.collect.outputs.complete == 'true'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: [delivery-slot, collect]
