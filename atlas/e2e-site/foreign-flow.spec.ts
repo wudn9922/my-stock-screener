@@ -119,6 +119,12 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(flow).toContainText('75 日');
   const readout = flow.locator('.foreign-flow-value');
   if (isMobile && await page.locator('.site-tabbar').isVisible()) {
+    // The real control stays reachable before scrolling. Then reveal the
+    // native axis to check adjacency at the toolbar's in-flow position.
+    const period = page.getByRole('button', { name: '週期 1D', exact: true });
+    await expect(period).toBeInViewport();
+    await period.click({ trial: true });
+    await flow.locator('.foreign-flow-disclosure').scrollIntoViewIfNeeded();
     // The legend must not sit between the plot and the docked timeframe toolbar.
     await expect.poll(() => page.evaluate(() => Math.abs(
       document.querySelector('.chart-host')!.getBoundingClientRect().bottom -
