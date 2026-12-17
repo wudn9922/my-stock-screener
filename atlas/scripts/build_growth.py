@@ -81,6 +81,7 @@ from build_valuation_us import finite_number, read_json, write_atomic
 import tw_capital_reductions as capital_reductions
 import tw_splits
 import tw_stock_dividends as stock_dividends
+from financial_basis_review import checks as basis_checks, comparison_section
 from us_fiscal_basis import select_statement_periods
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
@@ -634,8 +635,8 @@ def financials_blocks(document, today):
     events = split_events(document)
     quarter_source, _ = select_statement_periods(document, "quarterly")
     annual_source, _ = select_statement_periods(document, "annual")
-    quarterly = read_periods(quarter_source, True, document.get("market"))
-    annual = read_periods(annual_source, False, document.get("market"))
+    quarterly = read_periods(comparison_section(quarter_source), True, document.get("market"))
+    annual = read_periods(comparison_section(annual_source), False, document.get("market"))
     restate_for_stock_dividends(document, quarterly + annual)
     q_pair = y_pair = splits = None
     if document.get("market") == "TW":
@@ -820,6 +821,30 @@ def build_document(files, now, extra=None):
                     (level, None if q and q["end"] <= stale_end else q, y)
                     for level, q, y in candidates.get(key, [])
                 ]
+        if isinstance(document, dict) and candidates.get(key):
+            blocked = {
+                side: [(end, field) for _, end, _, field, _, _, hold in basis_checks(document.get(kind) or {}) if hold]
+                for side, kind in (("q", "quarterly"), ("y", "annual"))
+            }
+
+            def screen_side(block, findings):
+                if not block:
+                    return block
+                fields = {field for end, field in findings if block["end"] == end}
+                if not fields:
+                    return block
+                # Older slots can be reviewed by date at the source. Never
+                # publish a held newest pair via an alternate unverified block.
+                patched = dict(block)
+                for metric, skip in (("rev", "revenue" in fields), ("eps", bool(fields & {"epsDiluted", "epsBasic"}))):
+                    if skip and patched[metric]:
+                        patched[metric] = [None, *patched[metric][1:]]
+                        if metric == "eps":
+                            patched["mask"] &= ~1
+                return patched
+
+            candidates[key] = [(level, screen_side(q, blocked["q"]), screen_side(y, blocked["y"]))
+                               for level, q, y in candidates[key]]
         blocks = financials_blocks(document, today)
         if blocks is not None:
             candidates.setdefault(key, []).append(blocks)

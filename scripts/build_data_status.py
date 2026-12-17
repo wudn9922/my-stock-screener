@@ -112,6 +112,8 @@ SOURCES = (
            kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_observation=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
+    Source("financial-basis-review", "財報數值一致性檢核", "無", "financials/index.json",
+           "financialBasisDiagnostics.checkedOn", 1, 4, "weekly", generated_field=""),
     Source("us-sec-market-rotation", "美股全市場財報輪替", "US", "financials/index.json",
            "usSecMarketRotation.checkedOn", 1, 4, calendar="XNYS", publish_minutes=8 * 60,
            generated_field=""),
@@ -757,6 +759,14 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
             rotation["reason"] += f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，{held:,} 檔過期或未取得。"
         if (held or market_refresh.get("status") in {"source-hold", "no-contact"}) and rotation["status"] == "ok":
             rotation["status"] = "late"
+    basis_row = by_id.get("financial-basis-review")
+    basis = report_index.get("financialBasisDiagnostics") if isinstance(report_index, dict) else None
+    if basis_row and isinstance(basis, dict):
+        counts = (basis.get("counts") or {}).get("annual") or {}
+        ratio, held = (counts.get(key, 0) for key in ("epsRatioReview", "heldForComparison"))
+        if all(type(n) is int and n >= 0 for n in (ratio, held)):
+            basis_row["reason"] += (f"年度資料有 {held:,} 筆不採為比較基準，"
+                                    f"{ratio:,} 筆稀釋 EPS 與淨利換算值差逾兩倍，列待核對；原報表未改寫。")
     warning = by_id.get("breakout-warning-us")
     archive_us = by_id.get("archive-us")
     if warning and warning["status"] in ("late", "stale") and archive_us and archive_us["status"] != "missing":

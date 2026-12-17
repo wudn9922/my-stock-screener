@@ -112,6 +112,11 @@ jobs:
         working-directory: atlas
         run: python -u scripts/build_growth.py
 
+      - name: Record financial consistency review without changing statements
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
+        working-directory: atlas
+        run: python -u scripts/financial_basis_review.py
+
       - name: Publish owned outputs to generated and durable records to main
         if: (always()) && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish financials
