@@ -150,3 +150,21 @@ test('C8: the Taiwan index legend distinguishes source units from TPEx shares', 
     await info.attach(symbol + '-volume-scope.png', { body: await page.screenshot(), contentType: 'image/png' });
   }
 });
+
+test('C13: a TPEx stock with explicit no-trade history keeps its last traded reference', async ({ page }, info) => {
+  const symbol = '4804.TWO';
+  await page.clock.setFixedTime(new Date('2026-12-17T14:00:00+08:00'));
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await archives(page, [symbol], () => ['2026-04-13', '2026-12-14', '2026-12-15', '2026-12-16'].map((day, index) => {
+    const close = index ? 3.27 : 3.6;
+    return { time: Date.parse(day + 'T01:00:00Z') / 1000, open: close, high: close, low: close,
+      close, volume: index ? 0 : 9000 };
+  }));
+  await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('3.60');
+  await expect(page.getByRole('link', { name: '櫃買中心停止買賣公告' })).toHaveAttribute('href', /11502024351/);
+  await expect(page.getByText('曾公告停止買賣', { exact: false }).first()).toContainText('2026/04/13');
+  await info.attach('suspension-chart.png', { body: await page.screenshot(), contentType: 'image/png' });
+});

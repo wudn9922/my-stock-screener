@@ -1,3 +1,4 @@
+import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import {
   HistogramSeries,
   LineSeries,
@@ -44,6 +45,7 @@ export class IndicatorEngine {
   // Keep plotting the actual MA on the candle scale, without letting a remote
   // line dictate the candle range when several licensed panes share the screen.
   candlesOnlyScale = false;
+  private noTradeTail = false;
   private series = new Map<string, SeriesEntry>();
   readonly registry = new IndicatorRegistry();
 
@@ -63,6 +65,7 @@ export class IndicatorEngine {
     timeframe: Timeframe,
     dataRevision: number,
   ) {
+    this.noTradeTail = !!taiwanTradingStatus(instances[0]?.symbol ?? '', timeframe, bars);
     const active = instances.filter((i) => !i.scope.timeframe || i.scope.timeframe === timeframe);
     const ids = new Set(active.map((i) => i.id));
     for (const [id, entry] of this.series) {
@@ -88,7 +91,7 @@ export class IndicatorEngine {
           kind: 'Line',
           type: instance.type,
           api: this.chart.addSeries(LineSeries, {
-            autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => this.candlesOnlyScale ? null : original(),
+            autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => this.candlesOnlyScale || this.noTradeTail ? null : original(),
             lineWidth: instance.lineWidth,
             priceLineVisible: false,
             lastValueVisible: false,
