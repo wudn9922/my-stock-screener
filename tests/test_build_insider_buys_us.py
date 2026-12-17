@@ -355,7 +355,8 @@ class ProducerTest(unittest.TestCase):
         client = Client("Test Contact fixture@example.invalid", opener=open_fake, clock=lambda: now, sleep=sleep)
         for _ in range(5):
             self.assertEqual(client.get(ARCHIVES + "fixture"), b"{}")
-        self.assertEqual([round(t, 1) for t in started], [0.0, 0.3, 0.6, 0.9, 1.2])
+        # The A6 shared SEC cadence is stricter than the old 0.3s.
+        self.assertEqual([round(t, 1) for t in started], [0.0, 0.7, 1.4, 2.1, 2.8])
         with self.assertRaises(SourceError):
             client.get("https://offhost.example.test/")
 
@@ -390,6 +391,25 @@ class TransportTest(unittest.TestCase):
             return answer
 
         return Client("private-identity", opener=opener, sleep=advance, clock=lambda: self.now, wall_clock=lambda: 0)
+
+    def test_shared_radar_cooldown_stops_cross_job_archive_requests(self):
+        from build_sec_radar import Cooldown, SecHttp
+        from sec_edgar_throttle import ArchivesThrottle
+
+        with TemporaryDirectory() as directory:
+            cooldown = Path(directory) / "sec-cooldown.json"
+            with patch.dict("os.environ", {"SEC_EDGAR_THROTTLE_FILE": str(cooldown),
+                                          "SEC_USER_AGENT": "Test contact@example.invalid"}):
+                denied = self.client(http_error(429, "3600"))
+                with self.assertRaises(SourceError):
+                    denied.get(self.url)
+                self.assertEqual(ArchivesThrottle(cooldown, clock=lambda: 0).until(), 3600)
+                radar = SecHttp({}, opener=lambda *_a, **_kw: self.fail("must not call SEC"))
+                radar.throttle = ArchivesThrottle(cooldown, clock=lambda: 1000)
+                with self.assertRaisesRegex(Cooldown, "shared EDGAR"):
+                    radar.get(self.url)
+                self.assertFalse(ArchivesThrottle(cooldown, clock=lambda: 3601).active())
+                self.assertNotIn("contact", cooldown.read_text())
 
     def test_only_filing_404_is_typed_as_missing_document(self):
         from build_insider_buys_us import FilingNotFound
@@ -486,7 +506,7 @@ class TransportTest(unittest.TestCase):
                 client = self.client(fault, response(), response())
                 self.assertEqual(client.get(self.url), b"ok")
                 self.assertEqual(client.get(self.url), b"ok")
-                self.assertEqual([call[0] for call in self.calls], [0, 1, 1.3])
+                self.assertEqual([call[0] for call in self.calls], [0, 1, 1.7])
                 self.assertEqual(client.requests, 3)
 
     def test_eof_and_interrupted_transport_recover_once_or_retain_the_report(self):

@@ -36,13 +36,14 @@ from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from sec_client import MIN_INTERVAL, UserAgentError, resolve_user_agent, sec_request
+from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS as SHARED_SEC_GAP, identified_agent
 
 
 ARCHIVES = "https://www.sec.gov/Archives/"
 DAILY_INDEX = ARCHIVES + "edgar/daily-index/"
 CACHE_PATH = ROOT / ".cache/sec-insiders-v1.sqlite3"
 REPORT_PATH = ROOT / "docs/report/insider-buys-us.json"
-REQUEST_GAP_SECONDS = max(0.30, MIN_INTERVAL)  # serial, <= 3.34/sec to leave room for other EDGAR jobs
+REQUEST_GAP_SECONDS = max(SHARED_SEC_GAP, MIN_INTERVAL)  # serial, ~1.43/sec
 REQUEST_MAX_BYTES = 32 * 1024 * 1024
 REQUEST_BUDGET = 6500
 TIME_BUDGET_SECONDS = 36 * 60
@@ -153,8 +154,11 @@ class Client:
         self.deadline = self.clock() + TIME_BUDGET_SECONDS
         self.last = float("-inf")
         self.requests = 0
+        self.throttle = ArchivesThrottle(clock=wall_clock)
 
     def _attempt(self, url, wait):
+        if self.throttle.active():
+            raise CollectionPending("SEC shared EDGAR cooldown active")
         delay = max(wait, REQUEST_GAP_SECONDS - (self.clock() - self.last))
         pause = "Form 4 collection paused at the local request/time budget"
         if self.requests >= REQUEST_BUDGET or self.clock() + delay >= self.deadline:
@@ -193,6 +197,8 @@ class Client:
                         raise RequestFault("oversized-response")
                 return raw
         except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                self.throttle.record(exc.headers)
             # No retry for redirects, denied access, or rate limits.
             wait = retry_wait(exc.headers, self.wall_clock) if exc.code in RETRYABLE_HTTP else None
             exc.close()
@@ -451,8 +457,10 @@ def main(argv=None):
     complete = publishable = False
     try:
         client = Client(os.environ.get("SEC_USER_AGENT", ""))
-        if not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", client.user_agent):
-            raise SourceError("SEC_USER_AGENT must include a contact email")
+        try:
+            identified_agent(client.user_agent)
+        except ValueError as exc:
+            raise SourceError(str(exc)) from None
         result = build(client=client, cache=args.cache, universe=args.universe, report=args.report,
                        as_of=previous_edgar_date(datetime.now(NEW_YORK)))
         print(f"SEC Form 4 through {result['asOf']}: {len(result['stocks'])} equities with purchases, {client.requests} EDGAR requests")
