@@ -107,7 +107,8 @@ test('owner SinoPac status, manual sync, error and read-only imported portfolio'
   await panel.getByRole('button', { name: '同步', exact: true }).click();
   await expect(panel.getByRole('alert')).toHaveText('永豐資料無法完整辨識，未更新持股');
   await expect(panel.getByRole('status')).toHaveText('永豐資料無法完整辨識，未更新持股');
-  await expect(panel.getByText('原因：股數缺少或格式不正確')).toBeVisible();
+  await expect(panel.getByText(/原因：股數缺少或格式不正確/)).toContainText('不必重建金鑰');
+  await expect(panel).toContainText('最近同步嘗試：');
   expect(synced).toBe(3);
   if (info.project.name === 'mobile-chromium') {
     expect(page.viewportSize()?.width).toBe(390);
