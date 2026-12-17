@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { listedTailRange } from '../src/chart/ChartPreferences';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { IChartApi, ISeriesApi } from 'lightweight-charts';
 import { reserveForeignFlowSpace, retainForeignTimeWindow } from '../src/ui/mobileForeignFlow';
@@ -136,4 +137,16 @@ it('only adds chart overflow on short phones, with first-paint space reserved fo
   expect(reserve?.[1]).toBe('(max-width: 480px) and (height < 900px)');
   const shellStyles = readFileSync(new URL('../src/ui/shell.css', import.meta.url), 'utf8');
   expect(shellStyles).toContain('--chart-viewport-height: calc(100dvh - var(--safe-top) - var(--tabbar) - var(--safe-bottom));');
+});
+
+it('reclaims only a majority-empty initial listed viewport, keeping zoom, historical views and active pans', () => {
+  const saved = { from: 585, to: 619 };
+  const repaired = listedTailRange(saved, saved, 600)!;
+  expect(repaired.to - repaired.from).toBeCloseTo(34);
+  expect(repaired.to - 599).toBeCloseTo(4.08);
+  expect(listedTailRange(saved, { from: 588, to: 622 }, 600)).toBeUndefined();
+  expect(listedTailRange({ ...saved, anchor: { time: 1, index: 585 } }, saved, 600)).toBeUndefined();
+  for (const range of [{ from: 550, to: 605 }, { from: 200, to: 240 }, { from: 610, to: 640 }]) {
+    expect(listedTailRange(range, range, 600)).toBeUndefined();
+  }
 });

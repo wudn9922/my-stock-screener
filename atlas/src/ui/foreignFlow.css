@@ -43,11 +43,11 @@
 }
 
 
-/* On short, compact phones retain a scrollable, full-size price pane. On
+/* On short, compact OTC phones retain a scrollable, full-size price pane. On
  * wider or taller screens the native panes share the measured site-main height:
  * the bottom tabs and their safe-area padding are already outside it. */
 @media (max-width: 480px) and (height < 900px) {
-  .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile) {
+  .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile):not(:has(.listed-readout)) {
     min-height: calc(var(--chart-viewport-height) + var(--foreign-legend-space, 0px) + var(--foreign-pane-space, 0px));
   }
 }
@@ -89,3 +89,56 @@
 }
 
 .foreign-listed-summary { display: inline-flex; flex-wrap: wrap; gap: 2px 5px; align-items: baseline; }
+
+/* The crosshair updates this row in place; its height stays fixed so it cannot
+   move the candle under the pointer. Keep the posted date distinct from prices. */
+.listed-readout {
+  display: block;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+  height: 18px;
+  line-height: 18px;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.listed-report-date { color: var(--warn); white-space: nowrap; }
+@media (max-width: 600px) {
+  .foreign-flow-mobile:has(.listed-readout) .foreign-flow-details[data-expanded="true"] {
+    max-height: min(120px, 20dvh);
+    overflow-y: auto;
+  }
+  .foreign-flow-mobile :is(.listed-readout, .listed-report-date) { padding-inline: 8px; }
+}
+@media (max-width: 1099px) {
+  .app-shell:has(.listed-readout) .chart-overlay:not([data-index-day]) {
+    display: grid;
+    grid-template: 'ohlc' auto 'indicators' auto / minmax(0, 1fr);
+    height: auto;
+    flex-basis: auto;
+  }
+  .app-shell:has(.listed-readout) .chart-overlay:not([data-index-day]) .indicator-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    height: auto;
+    max-height: 66px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    padding-block: 2px;
+  }
+}
+
+@media (min-width: 1100px) {
+  .app-shell:has(.listed-readout) .chart-overlay {
+    height: auto;
+    flex-basis: auto;
+    min-height: 40px;
+  }
+  .app-shell:has(.listed-readout) .chart-overlay .indicator-chips {
+    flex-wrap: wrap;
+    row-gap: 2px;
+    max-height: 76px;
+    overflow-y: auto;
+  }
+}

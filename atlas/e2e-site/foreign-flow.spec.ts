@@ -805,14 +805,14 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect(summary).toContainText('資料至 ' + dates[3] + ' · 3 日 · 持股 3.20%');
   await expect(region.locator('.foreign-flow-details').getByText(/資料至/)).toHaveCount(1);
   const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
-  await expect(panes).toHaveCount(2);
+  await expect(panes).toHaveCount(3); // price, paired flow/holding, separate volume
   const flow = region.locator('.foreign-flow-value');
   await expect(flow).toHaveText(dates[3] + ' · +3,289 張');
   await expect(region.getByRole('button', { name: '總持股趨勢' })).toHaveAttribute('aria-pressed', 'true');
   const total = region.getByLabel('外資總持股（張）');
   await expect(total).toHaveText(dates[3] + ' · 80,103 張');
   await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[3]!.slice(5).replace('-', '/')} 外資 +3,289 張 · 持股 80,103 張（3.20%）`);
-  await expect(panes).toHaveCount(2);
+  await expect(panes).toHaveCount(3); // price, paired flow/holding, separate volume
   for (const [i, amount] of [[2, '0 張'], [1, '無資料'], [0, '-1,100 張']] as const) {
     await total.press('ArrowLeft');
     await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 張');
