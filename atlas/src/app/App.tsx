@@ -241,20 +241,29 @@ export function App({
   onBack,
 }: ChartWorkspaceProps = {}) {
   const { store, mobile, preferences, cloud, state, symbol, s, tf, providerId } = useChartWorkspaceState(chartRuntime);
+  const appliedRequest = useRef(0);
+  const pendingRequest = useRef<number | null>(null);
+  if (!request) pendingRequest.current = null;
+  else if (appliedRequest.current !== request.id) pendingRequest.current = request.id;
+  const [resolvedRequest, setResolvedRequest] = useState<number | null>(null);
+  // An explicit route owns the initial load, even when symbol/timeframe
+  // resolution is asynchronous. Do not prefetch the saved/default stock.
+  const symbolReady = state.ready && (!request || resolvedRequest === request.id);
+
   const visibleChart = useRef(false);
   visibleChart.current = active && view === 'chart';
   const intradayClock = useRef<{ key: string; lastAttempt: number } | null>(null);
   const chartContext = `${symbol}:${tf}:${providerId}`;
-  const parameters = useStockParameters(state.ready && providerId !== 'demo' && !symbol.startsWith('^'));
+  const parameters = useStockParameters(symbolReady && providerId !== 'demo' && !symbol.startsWith('^'));
   const savedListStore = watchlistStore();
   const { document: savedLists } = useSyncExternalStore(savedListStore.subscribe, savedListStore.getSnapshot);
   const [listPickerOpen, setListPickerOpen] = useState(false);
   const closeListPicker = useCallback(() => setListPickerOpen(false), []);
   const parameter = stockParameterRows(parameters.stocks, symbol)[0];
   // 1D/1W/1M chart SMAs and the stock's shared MA parameters stay equal (two-way, auto-saved).
-  useStockMaSync(store, symbol, s, parameters.stocks, state.ready && providerId !== 'demo' && parameters.ready);
+  useStockMaSync(store, symbol, s, parameters.stocks, symbolReady && providerId !== 'demo' && parameters.ready);
   // Index charts follow index_configs (one shared set; only the administrator edits it).
-  useIndexMaSync(store, symbol, s, state.ready && providerId !== 'demo');
+  useIndexMaSync(store, symbol, s, symbolReady && providerId !== 'demo');
   const activeIndicators = useMemo(
     () => s.indicators.filter((indicator) => indicator.scope.timeframe === tf),
     [s.indicators, tf],
@@ -405,7 +414,7 @@ export function App({
     return () => abort.abort();
   }, []);
   useEffect(() => {
-    if (!state.ready) return;
+    if (!symbolReady) return;
     const abort = new AbortController();
     const provider: MarketDataProvider = providers[providerId];
     setSymbolTimeframes(null);
@@ -418,7 +427,7 @@ export function App({
       });
     }
     return () => abort.abort();
-  }, [state.ready, symbol, providerId, timeframeKey, reloadToken]);
+  }, [symbolReady, symbol, providerId, timeframeKey, reloadToken]);
   const storedTab = state.app.workspace.rightTab;
   const right = state.app.workspace.rightOpen,
     rightTab: DockTab = watchlistDock ? 'watchlist' : storedTab === 'financials' ? 'indicators' : storedTab;
@@ -511,7 +520,7 @@ export function App({
   }, [colorConvention]);
   useEffect(() => {
     const chart = engine.current;
-    if (!state.ready || !chart) return;
+    if (!symbolReady || !chart) return;
     const abort = new AbortController();
     let live = true;
     chart.clear();
@@ -626,10 +635,10 @@ export function App({
       abort.abort();
       chart.flushView();
     };
-  }, [state.ready, symbol, tf, providerId, reloadToken, loadHistory, chartContext, onSymbolNotFound]);
+  }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext, onSymbolNotFound]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
-    if (!state.ready) return;
+    if (!symbolReady) return;
     const abort = new AbortController();
     void providers[providerId]
       .getQuote(symbol, abort.signal)
@@ -638,13 +647,13 @@ export function App({
       })
       .catch(() => undefined);
     return () => abort.abort();
-  }, [state.ready, symbol, providerId, reloadToken]);
+  }, [symbolReady, symbol, providerId, reloadToken]);
   // Reuse the subscribed daily rows; mounting the ratio must not restart polling after an early close.
   const [fullDaily, setFullDaily] = useState<LiveDaily>();
   // Live refresh of the open chart: a fresh price right away, then once a minute during the session.
   // Taiwan's quote can arrive before archive history, and is independent of the selected bar interval.
   const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
-  const useTaiwanQuoteFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
+  const useTaiwanQuoteFeed = active && symbolReady && providerId === 'market' && !!defaultMarketProxyUrl()
     && getMarketProfile(symbol).market === 'TW' && isLiveSymbol(symbol);
   const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; intradayPrint?: Quote; listedFlow?: true; failed?: true } | null>(null);
   useEffect(() => {
@@ -667,7 +676,7 @@ export function App({
   // Intraday charts refresh their own candles once a minute but carry no daily quote, so the header price
   // stayed at the price read when the page opened while the candles moved on. Keep it on the shared
   // once-a-minute daily feed (the 1D/1W/1M chart already does this in its live refresh; Taiwan uses its own feed).
-  const intradayHeaderFeed = active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
+  const intradayHeaderFeed = active && symbolReady && providerId === 'market' && !!defaultMarketProxyUrl()
     && tf !== '1D' && tf !== '1W' && tf !== '1M' && getMarketProfile(symbol).market !== 'TW' && isLiveSymbol(symbol);
   useEffect(() => {
     if (!intradayHeaderFeed) return;
@@ -688,7 +697,7 @@ export function App({
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
   // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    active && state.ready && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume, intradayVisible);
+    active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume, intradayVisible);
   const [volumeComparison, setVolumeComparison] = useState<{ bars: BarResult; symbol: string; value: SameTimeVolume }>();
   useEffect(() => {
     if (!volumeBars) return;
@@ -719,7 +728,7 @@ export function App({
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
   indexVolumeRef.current = indexVolume;
-  const liveChart = active && (tf === '1D' || tf === '1W' || tf === '1M' || intradayVisible) && state.ready && providerId === 'market' && !!result
+  const liveChart = active && (tf === '1D' || tf === '1W' || tf === '1M' || intradayVisible) && symbolReady && providerId === 'market' && !!result
     && (result.archive || result.source.startsWith(EDGE_YAHOO_SOURCE) || getMarketProfile(symbol).market === 'TW') && isLiveSymbol(symbol);
   useEffect(() => {
     if (!liveChart) return;
@@ -879,7 +888,7 @@ export function App({
   const headerChangePercent = staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
   // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
-  const liveExtended = useLiveExtendedQuote(symbol, active && state.ready && providerId === 'market' && !!defaultMarketProxyUrl()
+  const liveExtended = useLiveExtendedQuote(symbol, active && symbolReady && providerId === 'market' && !!defaultMarketProxyUrl()
     && market.market === 'US' && !isIndex && !asset && isLiveSymbol(symbol) && quoteAccess.status === 'ready');
   const reflectPostPrice = useCallback((price: number | null) => {
     engine.current?.setPostPrice(symbol, currentSeries && active && stockView === 'chart' ? price : null);
@@ -895,7 +904,7 @@ export function App({
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
   useEffect(() => {
-    if (!state.ready || providerId === 'demo') return;
+    if (!symbolReady || providerId === 'demo') return;
     let live = true;
     void getStockPeFigures(symbol, headerPrice, priceDay)
       .then((figures) => {
@@ -904,7 +913,7 @@ export function App({
     return () => {
       live = false;
     };
-  }, [state.ready, symbol, headerPrice, priceDay, providerId]);
+  }, [symbolReady, symbol, headerPrice, priceDay, providerId]);
   // A market valuation snapshot can contain an exchange P/E even without a
   // price. Don't display that placeholder while the actual candle/quote loads.
   const stockTtmReady = !!currentSeries?.bars.length && headerPrice !== null && priceDay !== null && !pendingStockClose;
@@ -1019,10 +1028,6 @@ export function App({
     store.updateSymbol(symbol, current => ({ ...current, preferences: { ...current.preferences, timeframe } }));
   };
   // Apply each site navigation (search, report lists, deep links) once, after the store is ready.
-  const appliedRequest = useRef(0);
-  const pendingRequest = useRef<number | null>(null);
-  if (!request) pendingRequest.current = null;
-  else if (appliedRequest.current !== request.id) pendingRequest.current = request.id;
   useEffect(() => {
     if (!state.ready || !request || appliedRequest.current === request.id) return;
     appliedRequest.current = request.id;
@@ -1082,19 +1087,22 @@ export function App({
         if (launch.ignoredTimeframe) message = `網址週期 ${launch.ignoredTimeframe} 無效，已忽略。`;
         if (message) setNotice(message);
       } finally {
-        if (stillPending()) pendingRequest.current = null;
+        if (stillPending()) {
+          pendingRequest.current = null;
+          setResolvedRequest(request.id);
+        }
       }
     })();
     // switchSymbol is recreated each render; each request id is applied once.
   }, [state.ready, request]);
   // Keep the page URL in step with the workspace (no new history entry).
   useEffect(() => {
-    if (!state.ready || !active || pendingRequest.current) return;
+    if (!symbolReady || !active || pendingRequest.current) return;
     // Applying a chart request in the preceding effect can change the store
     // before this render's symbol/timeframe have caught up.
     if (store.getSnapshot().app.activeSymbol !== symbol || store.symbol(symbol).preferences.timeframe !== tf) return;
     onStateChange?.(symbol, tf);
-  }, [state.ready, active, symbol, tf, onStateChange, store]);
+  }, [symbolReady, active, symbol, tf, onStateChange, store]);
   const chooseTool = (next: ActiveTool) => {
     engine.current?.controller?.setTool(next);
     setTool(next);
@@ -1572,7 +1580,7 @@ export function App({
                     <RefreshCw size={18} aria-hidden="true" />重新整理行情
                   </button>
                 )}
-                {!symbolNotFound && !isIndex && providerId !== 'demo' && (
+                {symbolReady && !symbolNotFound && !isIndex && providerId !== 'demo' && (
                   <>
                     {!stockViews && (
                       <StockStatsMenu inline label="價量" testId="volume-analysis-toggle">
@@ -1580,7 +1588,7 @@ export function App({
                       </StockStatsMenu>
                     )}
                     <StockStatsMenu inline label="建議均線" testId="ma-recommendation-toggle">
-                      {(maOpen) => <><MaRecommendation active={open && maOpen} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
+                      {(maOpen) => <><MaRecommendation active={symbolReady && open && maOpen} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
                         <p className="stock-view-hint">套用後關閉選單即可在圖上看到均線。</p>
                         {!stockViews && <Suspense fallback={<p>載入官方公告…</p>}><StockResearch key={`official-${symbol}`} symbol={symbol} mode="official" /></Suspense>}</>}
                     </StockStatsMenu>
@@ -1703,7 +1711,7 @@ export function App({
             </StockStatsMenu>
           </div>
         )}
-        {!symbolNotFound && !isIndex && providerId !== 'demo' && (
+        {symbolReady && !symbolNotFound && !isIndex && providerId !== 'demo' && (
           <div className="ws-stock-controls stock-page-controls">
             {onOpenFinancials && (
               <StockTabs
@@ -1715,7 +1723,7 @@ export function App({
                     <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
                   </StockStatsMenu>}
                 <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle" tabStyle>
-                  {open => <><MaRecommendation active={open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
+                  {open => <><MaRecommendation active={symbolReady && open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
                   <p className="stock-view-hint">套用後切回「K線」即可在圖上看到均線。</p>
                   {!stockViews && <Suspense fallback={<p>載入官方公告…</p>}><StockResearch key={`official-${symbol}`} symbol={symbol} mode="official" /></Suspense>}</>}
                 </StockStatsMenu>
@@ -1728,7 +1736,7 @@ export function App({
                 <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
               </StockStatsMenu>
               <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle">
-                {open => <><MaRecommendation active={open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
+                {open => <><MaRecommendation active={symbolReady && open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
                 <Suspense fallback={<p>載入官方公告…</p>}><StockResearch key={`official-${symbol}`} symbol={symbol} mode="official" /></Suspense></>}
               </StockStatsMenu></>}
             </div>}
@@ -1773,7 +1781,7 @@ export function App({
       {extendedOpen && market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <section id="extended-quote-details" className="ws-extended-details" role="region" aria-label="盤前盤後報價">
         <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active />
       </section>}
-      {stockViews && visitedViews.has('volume') && (
+      {symbolReady && stockViews && visitedViews.has('volume') && (
         <section className="stock-view" aria-label="價量" hidden={stockView !== 'volume'} inert={inertBackground} aria-hidden={inertBackground}>
           <div className="stock-view-card">
             <h2>價量分析</h2>
@@ -1783,7 +1791,7 @@ export function App({
           </div>
         </section>
       )}
-      {stockViews && visitedViews.has('research') && (
+      {symbolReady && stockViews && visitedViews.has('research') && (
         <section className="stock-view" aria-label="研究" hidden={stockView !== 'research'} inert={inertBackground} aria-hidden={inertBackground}>
           {!asset && !isIndex && stockView === 'research' && <div className="stock-view-card">
             <Suspense fallback={<p>載入進場計算器…</p>}><EntrySimulator key={symbol + ':' + providerId} symbol={symbol}

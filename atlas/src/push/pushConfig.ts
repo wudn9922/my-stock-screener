@@ -1,4 +1,5 @@
-/** Build-time Web Push configuration and notification-tap routing (kept tiny: loaded at startup). */
+/** Build-time Web Push configuration and account-scoped notification navigation. */
+import { parseLaunchParams } from '../app/LaunchParams';
 import { installPlatform } from '../pwa/install';
 
 const PUBLIC_KEY_PATTERN = /^B[A-Za-z0-9_-]{86}$/;
@@ -12,221 +13,337 @@ export const webPushEnabled = () => WEB_PUSH_PUBLIC_KEY !== '';
 const base = () => new URL(import.meta.env?.BASE_URL || '/', location.origin);
 export const pushScope = () => new URL('push/', base()).href;
 export const pushScript = () => new URL('push-sw.js', base()).href;
-/** At most one worker update check per foreground return within this window. */
 const WORKER_REFRESH_MS = 10 * 60 * 1000;
-/** When a foregrounded app asks the push worker for a pending tap. */
 const TAP_PULL_DELAYS_MS = [0, 500, 1500, 3000, 6000, 10000];
-
-/** Same store as public/push-sw.js: a tap record { url, at } and recent coexisting pushes { id, url, at, listed }. */
 const TAP_DB = 'atlas-push-tap';
 const TAP_STORE = 'tap';
-const TAP_KEY = 'latest';
-const PUSH_KEY = 'push';
-const TAP_TTL_MS = 60 * 1000;
-/** How long a shown notification can still count as tapped once it disappears. */
-const PUSH_TTL_MS = 2 * 60 * 1000;
-/** How often a visible iOS Home Screen app checks for a tapped notification. */
+const TAP_TTL_MS = 120000;
+const PUSH_RETENTION_MS = 24 * 60 * 60 * 1000;
+const FRESH_WITNESS_MS = 120000;
+const WITNESS_WRITE_MS = 30000;
+const OPEN_LIMIT_MS = 2000;
+const PULL_LIMIT_MS = 5000;
 const PUSH_POLL_MS = 2000;
-/** The same chart reported again within this window (a tap record after a disappeared notification) is one tap. */
-const TAKE_REPEAT_MS = 15 * 1000;
+const PUSH_ID = /^[A-Za-z0-9-]{1,80}$/;
 
-type Stored = { id?: unknown; url?: unknown; at?: unknown; listed?: unknown };
+type Timed = { id: string; at: number };
+type Tap = Timed & { url: string };
+type Shown = Tap & { listed: boolean; seenAt?: number };
+type Inbox = { taps?: Tap[]; pushes?: Shown[]; handled?: Timed[] };
 
-/** Run requests in one store transaction; resolves with `run`'s result once it commits, else `fallback`. */
-function tapStore<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => () => T, fallback: T): Promise<T> {
-  return new Promise((resolve) => {
-    if (typeof indexedDB === 'undefined') { resolve(fallback); return; }
-    let request: IDBOpenDBRequest;
-    try { request = indexedDB.open(TAP_DB, 1); } catch { resolve(fallback); return; }
-    request.onupgradeneeded = () => request.result.createObjectStore(TAP_STORE);
-    request.onerror = () => resolve(fallback);
-    request.onsuccess = () => {
-      const db = request.result;
-      try {
-        const transaction = db.transaction(TAP_STORE, mode);
-        const result = run(transaction.objectStore(TAP_STORE));
-        transaction.oncomplete = () => { db.close(); resolve(result()); };
-        transaction.onerror = transaction.onabort = () => { db.close(); resolve(fallback); };
-      } catch {
-        db.close();
-        resolve(fallback);
-      }
-    };
-  });
+/** Matches the encrypted Edge payload; no raw account identifier is put in web storage or URLs. */
+export async function pushRoutingScope(userId: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`atlas-push-route-v1:${userId}`)));
+  return btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 }
 
-/** The record's URL when it is well formed and younger than `ttl` (allowing small clock skew). */
-function freshURL(record: Stored | null, now: number, ttl: number): string | null {
-  const age = record && typeof record.at === 'number' ? now - record.at : NaN;
-  return record && typeof record.url === 'string' && age >= -5000 && age <= ttl ? record.url : null;
-}
-
-/** Read and delete the recorded tap in one transaction; a stale or malformed record yields null. */
-export function takeRecordedTap(now = () => Date.now()): Promise<string | null> {
-  return tapStore('readwrite', (store) => {
-    let record: Stored | null = null;
-    const read = store.get(TAP_KEY);
-    read.onsuccess = () => {
-      record = (read.result as Stored | undefined) ?? null;
-      if (record) store.delete(TAP_KEY);
-    };
-    return () => freshURL(record, now(), TAP_TTL_MS);
-  }, null);
+function validRecord(entry: Timed, at: number, ttl: number) {
+  return typeof entry?.id === 'string' && PUSH_ID.test(entry.id) && Number.isFinite(entry.at)
+    && at - entry.at >= -5000 && at - entry.at <= ttl;
 }
 
 /**
- * iOS can bring the Home Screen app forward from a notification without firing notificationclick (a tap while
- * Atlas is open, or just after leaving it). A notification the worker saw listed that is gone within two minutes
- * was tapped (a banner swiped away moves to Notification Center and stays listed), so take its chart URL once.
+ * Resumed WebKit can leave an IndexedDB open or transaction pending forever.
+ * Expiration/abort disarms the callbacks, closes late connections and aborts
+ * in-progress writes so a timed-out generation cannot take another tap.
  */
-export async function takeDismissedPush(
-  registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, now = () => Date.now(),
-): Promise<string | null> {
-  const rows = await tapStore('readonly', (store) => {
-    let rows: Stored[] = [];
-    const read = store.get(PUSH_KEY);
-    read.onsuccess = () => { rows = pushRows(read.result); };
-    return () => rows;
-  }, [] as Stored[]);
-  if (!rows.length) return null;
-  const at = now();
-  const valid = rows.filter(row => freshURL(row, at, PUSH_TTL_MS) && typeof row.id === 'string' && row.listed === true);
-  const expired = rows.filter(row => !freshURL(row, at, PUSH_TTL_MS));
-  let missing: Stored[] = [];
-  if (valid.length) {
-    let shown: Notification[];
-    try { shown = await registration.getNotifications(); } catch { return null; }
-    const shownIds = new Set(shown.map(notification => (notification.data as { pushId?: unknown } | null)?.pushId));
-    missing = valid.filter(record => !shownIds.has(record.id));
-  }
-  if (!missing.length && !expired.length) return null;
-  // Multiple simultaneous disappearances (e.g. Clear All) do not identify a chart.
-  const candidate = missing.length === 1 ? missing[0] : null;
-  const discard = new Set([...missing, ...expired].map(row => row.id));
-  return tapStore('readwrite', (store) => {
-    let url: string | null = null;
-    const read = store.get(PUSH_KEY);
-    read.onsuccess = () => {
-      const current = pushRows(read.result);
-      if (candidate && current.some(row => row.id === candidate.id)) url = freshURL(candidate, now(), PUSH_TTL_MS);
-      const keep = current.filter(row => !discard.has(row.id));
-      if (keep.length === current.length) return;
-      if (keep.length) store.put({ ...keep[0], previous: keep.slice(1) }, PUSH_KEY);
-      else store.delete(PUSH_KEY);
+function tapStore<T>(mode: IDBTransactionMode, lease: TapRead, run: (inbox: Inbox, save: (value: Inbox) => void) => T, fallback: T): Promise<T> {
+  return new Promise(resolve => {
+    if (typeof indexedDB === 'undefined' || !lease.authorized() || lease.signal?.aborted) { resolve(fallback); return; }
+    let request: IDBOpenDBRequest;
+    try { request = indexedDB.open(TAP_DB, 1); } catch { resolve(fallback); return; }
+    let finished = false;
+    let db: IDBDatabase | undefined;
+    let transaction: IDBTransaction | undefined;
+    const close = (value: T) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      lease.signal?.removeEventListener('abort', cancel);
+      db?.close();
+      resolve(value);
     };
-    return () => url;
-  }, null as string | null);
+    const cancel = () => {
+      if (finished) return;
+      try { transaction?.abort(); } catch { /* Already closed. */ }
+      close(fallback);
+    };
+    const openDeadline = Date.now() + OPEN_LIMIT_MS;
+    const timer = setTimeout(cancel, OPEN_LIMIT_MS);
+    lease.signal?.addEventListener('abort', cancel, { once: true });
+    request.onupgradeneeded = () => {
+      if (finished || !lease.authorized() || Date.now() >= openDeadline) { request.transaction?.abort(); return; }
+      request.result.createObjectStore(TAP_STORE);
+    };
+    request.onerror = request.onblocked = cancel;
+    request.onsuccess = () => {
+      db = request.result;
+      if (finished) { db.close(); return; }
+      if (!lease.authorized() || Date.now() >= openDeadline) { cancel(); return; }
+      clearTimeout(timer);
+      try {
+        let result = fallback;
+        transaction = db.transaction(TAP_STORE, mode);
+        const store = transaction.objectStore(TAP_STORE);
+        const key = 'account:' + lease.recipient;
+        const read = store.get(key);
+        read.onsuccess = () => {
+          if (finished || !lease.authorized()) { cancel(); return; }
+          result = run(read.result ?? {}, value => {
+            if (!finished && lease.authorized()) store.put(value, key);
+          });
+        };
+        transaction.oncomplete = () => close(lease.authorized() ? result : fallback);
+        transaction.onerror = transaction.onabort = cancel;
+      } catch { cancel(); }
+    };
+  });
 }
 
-/** Legacy workers wrote one record; new workers keep a small list of coexisting notifications. */
-function pushRows(value: (Stored & { previous?: Stored[] }) | undefined): Stored[] {
-  if (!value) return [];
-  const { previous, ...latest } = value;
-  return [latest, ...(Array.isArray(previous) ? previous : [])];
+/** URL validation is deliberately independent of route fallback/Liff unwrapping. */
+export function notificationUrl(value: unknown, root: URL): URL | null {
+  if (typeof value !== 'string') return null;
+  let url: URL;
+  try { url = new URL(value, root); } catch { return null; }
+  if (url.origin !== root.origin || url.pathname !== root.pathname || url.username || url.password) return null;
+  if (!url.search) return new URL(root); // An explicitly tapped test notification opens the app root.
+  // The existing account event digest navigates to its recipient's own watchlist.
+  if (url.searchParams.get('page') === 'watchlist') return new URL('?page=watchlist', root);
+  if (url.searchParams.get('page') !== 'chart') return null;
+  const launch = parseLaunchParams(url.search);
+  if (!launch?.symbol || launch.error || launch.ignoredTimeframe) return null;
+  const target = new URL(root);
+  target.searchParams.set('page', 'chart');
+  target.searchParams.set('symbol', launch.symbol);
+  if (launch.timeframe) target.searchParams.set('tf', launch.timeframe);
+  return target;
 }
 
-/** Capture taps at startup and defer URL changes until LINE has consumed any OAuth return. */
-export function startPushNavigation() {
-  if (!webPushEnabled() || !('serviceWorker' in navigator)) return () => {};
+interface TapRead {
+  recipient: string;
+  /** Rechecked inside the write transaction as well as before routing. */
+  authorized: () => boolean;
+  root: URL;
+  signal?: AbortSignal;
+  now?: () => number;
+}
+
+/** Consume the same ID at most once, even when both the iOS guess and explicit SW message arrive. */
+export function takeRecordedTap(read: TapRead, id?: string, fromWindowLaunch = false) {
+  return tapStore('readwrite', read, (inbox, save) => {
+    const at = read.now?.() ?? Date.now();
+    const live = (inbox.taps ?? []).filter(row => validRecord(row, at, TAP_TTL_MS));
+    const handled = (inbox.handled ?? []).filter(row => validRecord(row, at, PUSH_RETENTION_MS));
+    const candidate = live.find(row => (!id || row.id === id) && !handled.some(done => done.id === row.id));
+    const url = candidate && notificationUrl(candidate.url, read.root);
+    // A fallback launch explicitly chooses one ID. Later polls must not reopen already
+    // queued clicks older than the user's chosen launch. A genuinely newer tap is retained.
+    const retired = url && candidate ? live.filter(row =>
+      row.id === candidate.id || fromWindowLaunch && row.at <= candidate.at) : [];
+    const retiredIds = new Set(retired.map(row => row.id));
+    const taps = live.filter(row => row.id !== candidate?.id && !retiredIds.has(row.id));
+    if (taps.length !== (inbox.taps ?? []).length) save({
+      ...inbox, taps, handled: [...retired.map(row => ({ id: row.id, at })), ...handled],
+    });
+    return url && candidate ? { id: candidate.id, url } : null;
+  }, null);
+}
+
+export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, read: TapRead) {
+  const rows = await tapStore('readonly', read, inbox => inbox.pushes ?? [], []);
+  if (!rows.length || !read.authorized()) return null;
+  const at = read.now?.() ?? Date.now();
+  const valid = rows.filter(row => validRecord(row, at, PUSH_RETENTION_MS) && notificationUrl(row.url, read.root));
+  let listed = new Set<unknown>();
+  if (valid.length) {
+    try {
+      const shown = await registration.getNotifications();
+      listed = new Set(shown.map(notification => (notification.data as { pushId?: unknown } | null)?.pushId));
+    } catch { return null; } // Error/timeout is not an empty notification tray.
+  }
+  // A listed notification can be retained all day, but infer a tap only after the same
+  // registration actually saw that ID recently. Clear All, expiry, and non-listing stay ambiguous.
+  const missing = valid.filter(row => row.listed && !listed.has(row.id));
+  const witnessAge = missing.length === 1 ? at - (missing[0].seenAt ?? missing[0].at) : Infinity;
+  const disappeared = witnessAge >= -5000 && witnessAge <= FRESH_WITNESS_MS ? missing[0] : undefined;
+  const discard = new Set([...missing, ...rows.filter(row => !validRecord(row, at, PUSH_RETENTION_MS))].map(row => row.id));
+  const witness = new Set(valid.filter(row => listed.has(row.id) && (!row.listed || at - (row.seenAt ?? row.at) >= WITNESS_WRITE_MS))
+    .map(row => row.id));
+  if (!discard.size && !witness.size) return null;
+  // After the async system listing, recheck ownership, deadline and the same stored ID.
+  return tapStore('readwrite', read, (inbox, save) => {
+    const current = inbox.pushes ?? [];
+    const handled = (inbox.handled ?? []).filter(row => validRecord(row, at, PUSH_RETENTION_MS));
+    const candidate = disappeared && !handled.some(row => row.id === disappeared.id)
+      && current.find(row => row.id === disappeared.id && row.listed && validRecord(row, at, PUSH_RETENTION_MS));
+    const url = candidate && notificationUrl(candidate.url, read.root);
+    const pushes = current.filter(row => !discard.has(row.id))
+      .map(row => witness.has(row.id) ? { ...row, listed: true, seenAt: at } : row);
+    if (pushes.length !== current.length || witness.size) save({
+      ...inbox, pushes, handled: url && candidate ? [{ id: candidate.id, at }, ...handled] : handled,
+    });
+    return url && candidate ? { id: candidate.id, url } : null;
+  }, null);
+}
+
+interface PullGeneration {
+  signal: AbortSignal;
+  current: () => boolean;
+}
+
+/** Check wall time as well as the timer: WebKit may resume already-queued callbacks before its deadline task. */
+function runBounded(run: (lease: PullGeneration) => Promise<void>) {
+  const generation = new AbortController();
+  const expires = Date.now() + PULL_LIMIT_MS;
+  const lease = { signal: generation.signal, current: () => !generation.signal.aborted && Date.now() < expires };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<void>(resolve => {
+    timer = setTimeout(() => { generation.abort(); resolve(); }, PULL_LIMIT_MS);
+  });
+  return Promise.race([run(lease), deadline])
+    .catch(() => {}).finally(() => { clearTimeout(timer); generation.abort(); });
+}
+
+interface NavigationAccess {
+  current: () => { userId: string; epoch: number } | null;
+  subscribe: (callback: () => void) => unknown;
+}
+
+/** Never rewrite OAuth URLs before the startup entry gives the go-ahead. */
+export function startPushNavigation(access?: NavigationAccess) {
+  if (!webPushEnabled() || !('serviceWorker' in navigator)) return () => Promise.resolve();
+  const workers = navigator.serviceWorker;
   const root = base();
   const script = pushScript();
+  const launchId = () => {
+    // Fragments are never sent to the server or access logs.
+    const id = new URLSearchParams(new URL(location.href).hash.slice(1)).get('atlasPushTap');
+    return id && PUSH_ID.test(id) ? id : undefined;
+  };
+  let windowTap = launchId();
+  let windowTapExpires = Date.now() + TAP_TTL_MS;
   let ready = false;
-  let pending: URL | null = null;
-  // Same page and parameters in any order: a window opened at the tap URL does not get a duplicate entry.
-  const target = (url: URL) => {
-    const params = new URLSearchParams(url.search);
-    params.sort();
-    return `${url.origin}${url.pathname}?${params}`;
-  };
-  const open = (url: URL) => {
-    if (target(new URL(location.href)) === target(url)) return;
-    history.pushState(null, '', url.href);
-    dispatchEvent(new PopStateEvent('popstate'));
-  };
-  /** Accept an Atlas URL from the push worker; returns it when valid. */
-  const accept = (value: unknown): URL | null => {
-    if (typeof value !== 'string') return null;
-    let url: URL;
-    try { url = new URL(value, root); } catch { return null; }
-    if (url.origin !== root.origin || !url.pathname.startsWith(root.pathname)) return null;
-    if (ready) open(url);
-    else pending = url;
-    return url;
-  };
-  navigator.serviceWorker.addEventListener('message', (event: MessageEvent) => {
-    const source = event.source as ServiceWorker | null;
-    const data = event.data as { type?: string; url?: string } | null;
-    if (data?.type !== 'atlas-push-open' || source?.scriptURL !== script) return;
-    const url = accept(data.url);
-    if (url) event.ports[0]?.postMessage(url.href);
-  });
-  // Take a tap the push worker recorded (iOS delivers no worker message to a resumed Home Screen app), and on
-  // iOS a notification that disappeared. Only a device with a push registration reads the store, so guests never
-  // create it (ADR-016). Both paths can report the same tap: route the same chart once.
+  let pulling: Promise<void> | null = null;
+  let cachedScope: { userId: string; value: Promise<string> } | undefined;
+  let leaseEpoch: number | undefined;
+  let consumed = new Map<string, number>();
+  let poll: ReturnType<typeof setInterval> | undefined;
   const browser = navigator as Navigator & { standalone?: boolean };
-  // Some installed WebKit apps report their display mode without the legacy navigator flag.
-  // Restrict that fallback to iOS/iPadOS: a desktop/Android PWA must not infer taps from dismissals.
   const iosHomeScreen = browser.standalone === true
     || (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches
       && installPlatform(browser) === 'ios');
-  let taken: { key: string; at: number } | null = null;
-  const take = (value: string | null) => {
-    if (!value) return;
-    let key: string;
-    try { key = target(new URL(value, root)); } catch { return; }
-    if (taken?.key === key && Date.now() - taken.at < TAKE_REPEAT_MS) return;
-    if (accept(value)) taken = { key, at: Date.now() };
+  const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+
+  const readAccess = async (lease: PullGeneration): Promise<TapRead | null> => {
+    const owner = access?.current();
+    if (!ready || !owner || !visible() || !lease.current()) return null;
+    if (leaseEpoch !== owner.epoch) {
+      leaseEpoch = owner.epoch;
+      consumed = new Map();
+    }
+    if (cachedScope?.userId !== owner.userId)
+      cachedScope = { userId: owner.userId, value: pushRoutingScope(owner.userId) };
+    const recipient = await cachedScope.value;
+    return { recipient, root, signal: lease.signal, authorized: () => {
+      const current = access?.current();
+      return lease.current() && visible() && current?.userId === owner.userId && current.epoch === owner.epoch;
+    } };
   };
-  let pulling = false;
+
+  const open = (tap: { id: string; url: URL }, read: TapRead) => {
+    if (!read.authorized()) return false;
+    const nowMs = Date.now();
+    for (const [id, handledAt] of consumed) if (nowMs - handledAt > TAP_TTL_MS) consumed.delete(id);
+    consumed.set(tap.id, nowMs);
+    // A fallback launch replaces just its opaque one-time URL; never records it in Back history.
+    const replace = windowTap === tap.id;
+    if (replace) windowTap = undefined;
+    const now = new URL(location.href);
+    const same = now.pathname === tap.url.pathname && now.searchParams.get('page') === tap.url.searchParams.get('page')
+      && now.searchParams.get('symbol') === tap.url.searchParams.get('symbol')
+      && now.searchParams.get('tf') === tap.url.searchParams.get('tf')
+      && !now.searchParams.has('view');
+    if (same && !replace) return true;
+    if (replace) history.replaceState(null, '', tap.url.href);
+    else history.pushState(null, '', tap.url.href);
+    dispatchEvent(new PopStateEvent('popstate'));
+    return true;
+  };
+
+  workers.addEventListener('message', (event: MessageEvent) => {
+    const source = event.source as ServiceWorker | null;
+    const data = event.data as { type?: string; tapId?: string } | null;
+    if (source?.scriptURL !== script || data?.type !== 'atlas-push-open' || typeof data.tapId !== 'string' || !PUSH_ID.test(data.tapId)) return;
+    const id = data.tapId;
+    void runBounded(async lease => {
+      const read = await readAccess(lease);
+      if (!read?.authorized()) return;
+      const tap = await takeRecordedTap(read, id, windowTap === id);
+      if (tap ? open(tap, read) : read.authorized() && Date.now() - (consumed.get(id) ?? -Infinity) <= TAP_TTL_MS) event.ports[0]?.postMessage(id);
+    });
+  });
+
+  const registrationForTap = async () => {
+    const registration = await workers.getRegistration?.(pushScope());
+    return registration?.scope === pushScope() ? registration : undefined;
+  };
   const pullTap = () => {
-    if (pulling) return;
-    pulling = true;
-    Promise.resolve(navigator.serviceWorker?.getRegistration?.(pushScope())).then(async (registration) => {
-      if (!registration) return;
-      const explicit = await takeRecordedTap();
-      take(explicit);
-      if (!explicit && iosHomeScreen) take(await takeDismissedPush(registration));
-    }).catch(() => {}).finally(() => { pulling = false; });
+    if (!ready || !visible() || !access?.current()) return Promise.resolve();
+    pulling ??= runBounded(async lease => {
+      const registration = await registrationForTap();
+      if (!registration || !lease.current()) return;
+      const read = await readAccess(lease);
+      if (!read) return;
+      if (windowTap && Date.now() > windowTapExpires) windowTap = undefined;
+      const explicit = await takeRecordedTap(read, windowTap, !!windowTap);
+      if (explicit) { open(explicit, read); return; }
+      if (!windowTap && iosHomeScreen) {
+        const dismissed = await takeDismissedPush(registration, read);
+        if (dismissed) open(dismissed, read);
+      }
+    }).finally(() => { pulling = null; });
+    return pulling;
   };
-  // iOS gives a page that stays open no event for a notification tap: check while the Home Screen app is visible.
-  let poll: ReturnType<typeof setInterval> | undefined;
   const watch = () => {
-    if (!iosHomeScreen || !ready || typeof document === 'undefined') return;
-    const visible = document.visibilityState === 'visible';
-    if (visible && poll === undefined) poll = setInterval(pullTap, PUSH_POLL_MS);
-    if (!visible && poll !== undefined) { clearInterval(poll); poll = undefined; }
+    const active = iosHomeScreen && ready && visible() && !!access?.current();
+    if (active && poll === undefined) poll = setInterval(pullTap, PUSH_POLL_MS);
+    if (!active && poll !== undefined) { clearInterval(poll); poll = undefined; }
   };
-  navigator.serviceWorker.startMessages?.();
-  // The push worker's scope (push/) is never navigated to, so the browser rarely checks it for updates on its own.
-  // Ask at start and when the app returns to the foreground (iOS resumes a Home Screen app without restarting it),
-  // so a deployed fix to notification taps reaches devices that enabled push earlier.
-  const refreshWorker = () => {
-    navigator.serviceWorker?.getRegistration?.(pushScope()).then((registration) => registration?.update()).catch(() => {});
-  };
+  // navigate() to a fragment can reuse the same document, especially after bfcache restore.
+  if (typeof addEventListener === 'function') addEventListener('hashchange', () => {
+    const hinted = launchId();
+    if (!hinted || hinted === windowTap) return;
+    windowTap = hinted;
+    windowTapExpires = Date.now() + TAP_TTL_MS;
+    void pullTap();
+  });
+  workers.startMessages?.();
+  const refreshWorker = () => { void runBounded(async lease => {
+    const registration = await registrationForTap();
+    if (lease.current()) await registration?.update();
+  }); };
   refreshWorker();
   let refreshedAt = Date.now();
   if (typeof document !== 'undefined') {
     const foreground = () => {
       watch();
-      if (document.visibilityState !== 'visible') return;
-      // The tap handler may still be running (or run late) when the app comes forward: ask again for a while.
+      if (!visible()) return;
+      // notificationclick may still be in flight while iOS resumes the page.
       for (const delay of TAP_PULL_DELAYS_MS) setTimeout(pullTap, delay);
       if (Date.now() - refreshedAt < WORKER_REFRESH_MS) return;
       refreshedAt = Date.now();
       refreshWorker();
     };
     document.addEventListener('visibilitychange', foreground);
-    // A Home Screen app may be focused/restored without changing its reported visibility.
     if (iosHomeScreen && typeof addEventListener === 'function') {
       addEventListener('focus', foreground);
       addEventListener('pageshow', foreground);
     }
   }
+  access?.subscribe(() => { watch(); void pullTap(); });
   return () => {
     ready = true;
-    if (pending) open(pending);
-    pending = null;
-    pullTap();
     watch();
+    return pullTap();
   };
 }
