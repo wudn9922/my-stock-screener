@@ -137,6 +137,14 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "cloudflare-qwen")
         self.assertEqual(state["providers"]["groq-qwen"], 1)
 
+    def test_market_narrative_translates_internal_tokens_without_rewriting_citations(self):
+        raw = ANSWER | {"evidence": "（segments 為 null）參考 riskFactors，故將 affectedEarningsRatio 設為 null。"}
+        validated = m.validate_answer(json.dumps(raw), NEWS, SEGMENTS)
+        self.assertEqual(validated["evidence"], "（沒有可核對的分部資料）參考 財報揭露的風險因素，故無法估計盈餘減損比例。")
+        self.assertEqual(validated["segment"]["excerpt"], ANSWER["segmentEvidence"])
+        self.assertEqual(validated["news"], NEWS)
+        self.assertEqual(validated["affectedEarningsRatio"], .3)
+
     def test_invalid_answer_never_reasks_and_thought_is_excluded(self):
         for raw in ("not JSON", json.dumps(dict(ANSWER, segmentEvidence="fabricated"))):
             session = Mock()

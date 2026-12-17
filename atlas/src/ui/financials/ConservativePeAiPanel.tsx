@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fetchScenario, sameScenarioBaseline, scenarioIsCurrent, scenarioPe, type Scenario, type ScenarioBaseline } from '../../fundamentals/conservativePeAi';
+import { fetchScenario, naturalizeScenarioNarrative, sameScenarioBaseline, scenarioIsCurrent, scenarioPe, type Scenario, type ScenarioBaseline } from '../../fundamentals/conservativePeAi';
 
 export function ConservativePeAiPanel({ symbol, baseline, price }: {
   symbol: string; baseline: ScenarioBaseline | null; price: { value: number; currency: string } | null;
@@ -32,7 +32,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
     {!sameBasis && <p className="fin-warn">財報基期或股數基準已更新，待重新分析後估值。</p>}
     <p>基期 EPS {data.baseline.currency} {data.baseline.eps.toFixed(4)}（{data.baseline.basis === 'ttm' ? '近四季' : '年度'}，{data.baseline.end}）
       {data.affectedEarningsRatio !== null && ` · 假設盈餘損失 ${(data.affectedEarningsRatio * 100).toFixed(1)}%`}</p>
-    <p>市場擔憂：{data.concern}</p><p>估計依據：{data.evidence}</p>
+    <p>市場擔憂：{naturalizeScenarioNarrative(data.concern)}</p><p>估計依據：{naturalizeScenarioNarrative(data.evidence)}</p>
     <p>信心：{{ low: '低', medium: '中', high: '高' }[data.confidence]}</p>
     {data.segment ? <details><summary>{{ 'operating-income': '財報分部營業利益', 'pre-tax-income': '財報分部稅前利益',
       'net-income': '財報分部淨利', 'issuer-reported-profit': '財報公司定義的分部利益' }[data.segment.metric]}</summary>

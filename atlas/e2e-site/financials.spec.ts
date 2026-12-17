@@ -1283,7 +1283,7 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
     version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
     baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
     scenarioEps: 7, affectedEarningsRatio: 0.3, concern: '新機換機需求疲弱，可能壓縮相關市場的獲利。',
-    evidence: '依測試財報的分部營業利益與公開新聞標題，假設合併盈餘減少三成。',
+    evidence: '依測試財報的 segments 與公開新聞標題，affectedEarningsRatio 假設為三成。',
     confidence: 'medium', provider: 'gemini-hydrogen', model: 'gemini-4-hydrogen',
     news: [{ url: 'https://news.google.com/rss/articles/example', date: '2026-11-25', title: 'Apple earnings — scenario fixture' }],
     segment: { url: 'https://www.sec.gov/Archives/edgar/test.htm', date: '2026-02-05', periodEnd: '2025-12-31',
@@ -1299,9 +1299,11 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
   await expect(panel).toContainText('基期 EPS USD 10.0000（年度，2025-12-31）');
   await expect(panel).toContainText('假設盈餘損失 30.0%');
+  await expect(panel).toContainText('依測試財報的 分部資料 與公開新聞標題，盈餘減損比例 假設為三成。');
+  await expect(panel).not.toContainText(/segments|affectedEarningsRatio/);
   await expect(panel).toContainText('AI 分析 2026-11-27 · 分析模型：gemini-4-hydrogen（gemini-hydrogen）');
   await panel.getByText('財報分部營業利益', { exact: true }).click();
-  await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toBeVisible();
+  await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toHaveAttribute('href', report.segment.url);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   if (info.project.name.includes('webkit') && process.env.ATLAS_CONSERVATIVE_PE_AI_SCREENSHOT === '1') {
     await card.getByRole('heading', { name: '方法二：市場擔憂情境' }).evaluate(element => element.scrollIntoView({ block: 'start' }));

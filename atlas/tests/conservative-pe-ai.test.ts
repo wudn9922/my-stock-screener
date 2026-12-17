@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { conservativePeScenarioBaseline, scenarioIsCurrent, scenarioPe, scenarioSchema } from '../src/fundamentals/conservativePeAi';
+import { conservativePeScenarioBaseline, naturalizeScenarioNarrative, scenarioIsCurrent, scenarioPe, scenarioSchema } from '../src/fundamentals/conservativePeAi';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import financials from './fixtures/financials/us-full.json';
 
@@ -16,6 +16,15 @@ const sample = {
 const price = { value: 70, currency: 'USD' };
 
 describe('scenario PE', () => {
+  it('explains internal scenario fields without changing the source or estimate', () => {
+    const data = scenarioSchema.parse({ ...sample, evidence: '（segments 為 null）參考 riskFactors，故將 affectedEarningsRatio 設為 null。' });
+    expect(naturalizeScenarioNarrative(data.evidence))
+      .toBe('（沒有可核對的分部資料）參考 財報揭露的風險因素，故無法估計盈餘減損比例。');
+    expect(data.segment).toEqual(sample.segment);
+    expect(data.news).toEqual(sample.news);
+    expect(data.scenarioEps).toBe(7);
+  });
+
   it('reads provenance only from each report, including older reports with no model record', () => {
     expect(scenarioSchema.parse({ ...sample, model: 'vendor/sample:free', provider: 'openrouter-free', modelRevision: 'revision-1', modelEffort: 'high' }))
       .toMatchObject({ model: 'vendor/sample:free', provider: 'openrouter-free', modelRevision: 'revision-1', modelEffort: 'high' });

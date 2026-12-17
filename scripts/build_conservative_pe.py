@@ -767,6 +767,23 @@ def segment_coverage(companies, sec, today):
     return f"US stocks attempted with usable segment data: {covered}/{len(us)}"
 
 
+INTERNAL_NARRATIVE = {
+    "segments": "分部資料", "riskFactors": "財報揭露的風險因素",
+    "affectedEarningsRatio": "盈餘減損比例", "scenarioEps": "情境 EPS",
+    "segmentEvidence": "分部資料依據", "riskEvidence": "引用的風險因素",
+}
+INTERNAL_NARRATIVE_TOKENS = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(INTERNAL_NARRATIVE) + r")(?![A-Za-z0-9_])")
+
+
+def naturalize_scenario_narrative(value):
+    # Leave citations untouched: their literal text is checked against the
+    # filing/news inputs. Only the model's plain-language commentary changes.
+    result = re.sub(r"\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?", "沒有可核對的分部資料", value)
+    result = re.sub(r"(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?",
+                    "無法估計盈餘減損比例", result)
+    return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
+
+
 def validate_answer(raw, news, segments):
     try:
         answer = json.loads(raw)
@@ -823,7 +840,8 @@ def validate_answer(raw, news, segments):
             confidence = "medium"
     else:
         ratio = None
-    return dict(concern=answer["concern"], evidence=answer["evidence"], affectedEarningsRatio=ratio,
+    return dict(concern=naturalize_scenario_narrative(answer["concern"]),
+                evidence=naturalize_scenario_narrative(answer["evidence"]), affectedEarningsRatio=ratio,
                 confidence=confidence, news=list(selected.values()), segment=segment, riskEvidence=risk)
 
 

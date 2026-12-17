@@ -44,6 +44,20 @@ export function conservativePeScenarioBaseline(history: FinancialHistory): Scena
   return baseline.success ? baseline.data : null;
 }
 
+const internalNarrativeLabels = {
+  segments: '分部資料', riskFactors: '財報揭露的風險因素', affectedEarningsRatio: '盈餘減損比例',
+  scenarioEps: '情境 EPS', segmentEvidence: '分部資料依據', riskEvidence: '引用的風險因素',
+};
+const internalNarrativeKeys = new RegExp(`(?<![A-Za-z0-9_])(${Object.keys(internalNarrativeLabels).join('|')})(?![A-Za-z0-9_])`, 'g');
+
+/** Compatibility for already-published model commentary, not filing citations. */
+export function naturalizeScenarioNarrative(text: string): string {
+  return text
+    .replace(/\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?/g, '沒有可核對的分部資料')
+    .replace(/(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?/g, '無法估計盈餘減損比例')
+    .replace(internalNarrativeKeys, key => internalNarrativeLabels[key as keyof typeof internalNarrativeLabels]!);
+}
+
 const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']);
 // Keep in sync with the report writer. Apply to legacy scenarios too.
 const FILING_ONLY_MAX_SHARE = 0.5;
