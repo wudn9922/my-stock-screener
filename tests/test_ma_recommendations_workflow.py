@@ -1,5 +1,6 @@
 """Offline execution checks for the MA workflow's trial and publishing modes."""
 import ast
+import base64
 import os
 from pathlib import Path
 import subprocess
@@ -87,7 +88,7 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
         self.assertIn("(inputs.limit || '') == ''", jobs["publish"]["if"])
         checkout = STEPS["Checkout ma-selector"]["with"]
         self.assertEqual(checkout["repository"], "wudn9922/ma-selector")
-        self.assertEqual(checkout["ref"], "bc2e113be01c761480d57d3a88541dd465cc6169")
+        self.assertEqual(checkout["ref"], "cdcdace4c47c3e60c635b1c24693c6416b5ea8fd")
         for step in [STEPS["Checkout main"], STEPS["Checkout ma-selector"], PUBLISH["Checkout trusted Atlas publisher"]]:
             self.assertEqual(step["with"]["persist-credentials"], "false")
         self.assertNotIn("ma_selector_ref", DOC["on"]["workflow_dispatch"]["inputs"])
@@ -100,6 +101,39 @@ class MaRecommendationsWorkflowTests(unittest.TestCase):
         self.assertIn("needs.build.outputs.bundle", PUBLISH["Download data only (no builder code)"]["with"]["artifact-ids"])
         self.assertEqual({name for name, step in PUBLISH.items() if "ATLAS_MA_PUSH_TOKEN" in step.get("env", {})},
                          {"Publish owned outputs to generated", "Commit and Push changes"})
+
+    def test_publisher_masks_the_derived_header_before_configuring_git(self):
+        token = "OFFLINE_MASK_FIXTURE_NOT_A_CREDENTIAL"
+        encoded = base64.b64encode(f"x-access-token:{token}".encode()).decode()
+        source = ROOT / ".github/scripts/atlas-ma-push-auth.sh"
+        result = subprocess.run(
+            ["bash", "-ex", "-o", "pipefail", "-c", textwrap.dedent("""
+                . "$1"
+                test -z "${ATLAS_MA_PUSH_TOKEN+x}"
+                test "$GIT_CONFIG_COUNT" = 1
+                test "$GIT_CONFIG_KEY_0" = http.https://github.com/.extraheader
+                test "$GIT_CONFIG_VALUE_0" = "AUTHORIZATION: basic $2"
+                printf 'configured\n'
+            """), "test", str(source), encoded],
+            env={"PATH": os.environ["PATH"], "ATLAS_MA_PUSH_TOKEN": token},
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0)
+        self.assertTrue(result.stdout.splitlines() == [f"::add-mask::{encoded}", "configured"],
+                        "Only the encoded value's special masking command may precede setup completion")
+        self.assertTrue(token not in result.stdout and token not in result.stderr and encoded not in result.stderr,
+                        "Raw or transformed credentials must not be echoed or traced")
+        script = source.read_text(encoding="utf-8")
+        self.assertLess(script.index("printf '::add-mask::"), script.index("export GIT_CONFIG_VALUE_0"))
+
+    def test_publisher_rejects_a_missing_token_without_writing_a_mask(self):
+        result = subprocess.run(
+            ["bash", "-ex", "-o", "pipefail", "-c", '. "$1"', "test",
+             str(ROOT / ".github/scripts/atlas-ma-push-auth.sh")],
+            env={"PATH": os.environ["PATH"]}, capture_output=True, text=True, check=False,
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
 
     def test_staging_accepts_only_validated_owned_json_and_explicit_pruning(self):
         with tempfile.TemporaryDirectory() as folder:

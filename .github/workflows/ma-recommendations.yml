@@ -91,7 +91,7 @@ jobs:
         with:
           repository: wudn9922/ma-selector
           # Verified main revision with the --shard / --no-prune interface.
-          ref: bc2e113be01c761480d57d3a88541dd465cc6169
+          ref: cdcdace4c47c3e60c635b1c24693c6416b5ea8fd
           persist-credentials: false
           path: _ma-selector
 
