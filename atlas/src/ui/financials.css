@@ -1299,12 +1299,29 @@
 .fin-head-tools .fin-other-queries > summary { font-size: .8rem; min-height: 40px; }
 .fin-yoy-overflow { font-size: 10px; font-weight: 700; fill: currentColor; paint-order: stroke; stroke: var(--panel, #101a28); stroke-width: 2px; }
 
-/* Phones: the renamed 其他財報查詢 button, data-quality badge and both period/display
-   switches must share one row, so the header keeps its three rows. */
+/* Give the two period/display groups their full width at all mobile sizes.
+   The secondary control labels may wrap inside their own 40px controls;
+   font fallback or a narrow phone must not wrap the toolbar itself. */
 @media (max-width: 767px) {
-  .fin-head-row { gap: 6px; }
-  .fin-head-tools { gap: 2px; }
+  .fin-head-row { flex-wrap: nowrap; gap: 4px; padding-inline: 8px; }
+  .fin-head-row > .segmented { flex: none; }
+  .fin-head-tools { gap: 2px; flex: 0 1 auto; min-width: 0; }
+  .fin-head-tools .fin-other-queries,
+  .fin-head-tools .fin-quality { min-inline-size: 0; flex: 0 1 50%; }
   .fin-head-tools .fin-quality,
-  .fin-head-tools .fin-other-queries > summary { font-size: .75rem; }
-  .fin-head-tools .fin-other-queries > summary { gap: 3px; }
+  .fin-head-tools .fin-other-queries > summary {
+    font-size: .75rem;
+    line-height: 1.15;
+    overflow-wrap: anywhere;
+    text-align: start;
+  }
+  .fin-head-tools .fin-other-queries > summary { gap: 3px; width: auto; }
+  .fin-head-tools .fin-quality svg,
+  .fin-head-tools .fin-other-queries > summary::before { flex: none; }
+}
+@media (max-width: 359px) {
+  .fin-head-row { padding-inline: 4px; gap: 2px; }
+  .fin-head-tools .fin-quality { padding-inline: 2px; }
+  .fin-head-tools .fin-quality svg,
+  .fin-head-tools .fin-other-queries > summary::before { display: none; }
 }
