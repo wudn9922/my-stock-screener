@@ -1117,7 +1117,7 @@ class SupabaseStore:
             list
         ) else []
 
-    def upsert_alert_state(
+    def _alert_state_payload(
         self,
         *,
         group_id,
@@ -1185,6 +1185,10 @@ class SupabaseStore:
             if value is not None:
                 payload[key] = value
 
+        return payload
+
+    def upsert_alert_state(self, **state):
+        payload = self._alert_state_payload(**state)
         rows = self._request(
             "POST",
             "breakout_alert_state",
@@ -1212,6 +1216,43 @@ class SupabaseStore:
             return rows[0]
 
         return None
+
+    def upsert_alert_baselines(self, states):
+        """A bounded batch of initialized/unchanged rows, never delivery receipts."""
+        if not states:
+            return
+        if any(key.startswith("last_alert_") for state in states for key in state):
+            raise ValueError("Alert delivery states must be written separately")
+        payloads = [self._alert_state_payload(**state) for state in states]
+        owners = {(row["line_user_id"], row["group_id"], row["ticker"]) for row in payloads}
+        periods = {row["ma_period"] for row in payloads}
+        if len(payloads) > 16 or len(owners) != 1 or len(periods) != len(payloads):
+            # Do not batch unrelated keys or repeated rows. Legacy order applies.
+            for state in states:
+                self.upsert_alert_state(**state)
+            return
+        try:
+            self._request(
+                "POST", "breakout_alert_state",
+                params={"on_conflict": "line_user_id,group_id,ticker,ma_period"},
+                json_body=payloads,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+        except SupabaseRequestError as exc:
+            # Only an explicit bad-row/conflict rejection proves the batch did
+            # not commit. Do not silently retry denial, a timeout or a 5xx.
+            if exc.status_code not in (400, 409):
+                raise
+            rejected = False
+            for state in states:
+                try:
+                    self.upsert_alert_state(**state)
+                except SupabaseRequestError as item:
+                    if item.status_code not in (400, 409):
+                        raise
+                    rejected = True
+            if rejected:
+                raise SupabaseRequestError("A neutral monitor baseline was rejected", status_code=400) from None
 
     def update_regular_volume_cache(
         self,
