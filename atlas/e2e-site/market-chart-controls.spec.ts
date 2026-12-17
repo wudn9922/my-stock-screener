@@ -280,3 +280,21 @@ test('C11: familiar US names and the 0050 name stay inside the stock header', as
     }
   }
 });
+
+
+test('C11: the Taiwan lot-sized MA20 readout fits a narrow stock chart', async ({ page }, info) => {
+  const compact = page.viewportSize()!.width <= 600;
+  if (compact) await page.setViewportSize({ width: 390, height: 844 });
+  await mockSite(page);
+  for (const symbol of ['2308.TW', '0050.TW']) {
+    await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+    const average = page.locator('[data-volume-average]:visible');
+    await expect(average).toHaveText(/[\d,]+ 張/);
+    const clipped = await average.evaluate(element => element.getBoundingClientRect().right -
+      element.closest('.indicator-chips')!.getBoundingClientRect().right);
+    expect(clipped, symbol).toBeLessThanOrEqual(1);
+    const file = info.outputPath(symbol + '-daily-volume-ma20.png');
+    await page.screenshot({ path: file, scale: 'css' });
+    await info.attach(symbol + '-daily-volume-ma20.png', { path: file, contentType: 'image/png' });
+  }
+});

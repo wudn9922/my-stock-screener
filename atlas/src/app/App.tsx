@@ -1897,7 +1897,7 @@ export function App({
           </p>}
           <div className="chart-workspace">
             <div className="chart-stage">
-              <div className="chart-overlay" data-share-day={chartVolumeUnit === '股' && tf === '1D' || undefined} data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
+              <div className="chart-overlay" data-share-day={chartVolumeUnit === '股' && tf === '1D' || undefined} data-lot-day={chartVolumeUnit === '張' && market.market === 'TW' && !isIndex && tf === '1D' || undefined} data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
                 {!mobile && (
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>
