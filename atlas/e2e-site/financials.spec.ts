@@ -1274,6 +1274,40 @@ test('conservative PE names the five-year growth rule and lists both unmet condi
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
+test('AI conservative PE keeps a source-linked unquantified narrative when the estimate exceeds evidence', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const filingUrl = 'https://www.sec.gov/Archives/edgar/example-10k.htm';
+  const report = {
+    version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
+    baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
+    scenarioEps: 7, affectedEarningsRatio: 0.3, concern: '主要客戶砍單可能降低整體盈餘。',
+    evidence: '官方年報列出 19% [Q1] 的營收占比，假設需求下降。',
+    confidence: 'high', news: [], segment: null,
+    quantitativeCitations: [{ id: 'Q1', kind: 'customer', source: 'official-filing', url: filingUrl, date: '2026-02-05',
+      period: '2025-12-31', excerpt: 'The issuer reported 19% of total revenue from a major customer.', number: '19%',
+      cap: 0.15, corroborates: false }],
+  };
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  const panel = card.getByRole('region', { name: '市場擔憂情境' });
+  await expect(panel).toContainText('未量化');
+  await expect(panel).toContainText(report.concern);
+  await expect(panel).toContainText('信心：低');
+  await expect(panel).not.toContainText('假設盈餘損失');
+  await expect(panel).not.toContainText('情境本益比');
+  await panel.getByText('可核對的量化來源', { exact: true }).click();
+  const link = panel.getByRole('link', { name: '2025-12-31 官方申報文件' });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', filingUrl);
+  await expect(panel).toContainText('公布日 2026-02-05');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+});
+
 test('AI conservative PE uses the financial period and suppresses a stale scenario at 390px', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));

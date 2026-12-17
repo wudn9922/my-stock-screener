@@ -26,7 +26,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
   const pe = scenarioPe(price, data, baseline);
   return <section aria-label="市場擔憂情境" style={{ overflowWrap: 'anywhere' }}>
     <p>AI 分析 {data.generatedAt.slice(0, 10)} · <strong>分析模型：{data.model ?? '未記錄'}</strong>{data.provider && `（${data.provider}）`}</p>
-    {data.scenarioEps === null ? <p>分部盈餘證據不足，暫無情境估值。</p> : <p>
+    {data.scenarioEps === null ? <p>未量化：可核對的證據不足以支持盈餘損失比例。</p> : <p>
       情境本益比 {pe === null ? '暫無' : pe.toFixed(2) + ' 倍'} · 估計 EPS {data.scenarioEps.toFixed(4)}
     </p>}
     {!sameBasis && <p className="fin-warn">財報基期或股數基準已更新，待重新分析後估值。</p>}
@@ -37,8 +37,17 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
     {data.segment ? <details><summary>{{ 'operating-income': '財報分部營業利益', 'pre-tax-income': '財報分部稅前利益',
       'net-income': '財報分部淨利', 'issuer-reported-profit': '財報公司定義的分部利益' }[data.segment.metric]}</summary>
       <a href={data.segment.url} target="_blank" rel="noreferrer">{data.segment.periodEnd} 財報</a><p>{data.segment.excerpt}</p></details>
-      : <p className="fin-warn">缺少已核對的分部盈餘證據；僅低信心情境。</p>}
+      : null}
     {data.riskEvidence && <p><strong>引用的風險因素：</strong>{data.riskEvidence}</p>}
+    {data.quantitativeCitations && data.quantitativeCitations.length > 0 && <details><summary>可核對的量化來源</summary><ul>
+      {data.quantitativeCitations.map(item => <li key={item.id}>
+        <a href={item.url} target="_blank" rel="noreferrer">{item.period ?? item.date} {({
+          'official-filing': '官方申報文件', 'official-issuer-release': '公司營收公告', 'official-monthly': '官方月營收',
+          'official-quarterly': '官方季報累計營收', article: '新聞正文',
+        })[item.source]}</a>{item.period && ` · ${item.source === 'official-monthly' || item.source === 'official-quarterly'
+          ? '查詢日' : '公布日'} ${item.date}`}：{item.excerpt}
+      </li>)}
+    </ul></details>}
     {data.news.length > 0 && <details><summary>新聞來源（標題）</summary><ul>{data.news.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.date} {item.title}</a></li>)}</ul></details>}
     <p>以基期 EPS × (1 − 盈餘損失比例) 計算，再使用上方可比較的收盤價除以情境 EPS；非保證最低盈餘。</p>
   </section>;

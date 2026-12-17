@@ -48,6 +48,34 @@ const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income'
 // Keep in sync with the report writer. Apply to legacy scenarios too.
 const FILING_ONLY_MAX_SHARE = 0.5;
 
+const quantitativeCitationSchema = z.object({
+  id: z.string().regex(/^Q[1-8]$/),
+  kind: z.enum(['segment', 'product', 'customer', 'revenue-proxy']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-monthly', 'official-quarterly', 'article']),
+  url: https, date,
+  excerpt: z.string().min(1).max(2000),
+  number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
+  cap: z.number().positive().max(1),
+  period: z.string().regex(/^[0-9]{4}-(?:0[1-9]|1[0-2])(?:-[0-9]{2})?$|^[0-9]{4}Q[1-4]$/).nullable(),
+  corroborates: z.boolean(),
+}).strict();
+type QuantitativeCitation = z.infer<typeof quantitativeCitationSchema>;
+
+function containsNumber(text: string, number: string): boolean {
+  const literal = number.replaceAll('.', '\\.');
+  return new RegExp(`(?:^|[^0-9.,%％])${literal}(?![0-9,%％]|\\.[0-9])`).test(text);
+}
+
+function eligibleCitation(row: QuantitativeCitation, generatedDay: string): boolean {
+  const age = daysBetween(generatedDay, row.date);
+  return age >= 0 && age <= (row.source === 'article' ? 30 : row.source === 'official-issuer-release' ? 90 : 540)
+    && containsNumber(row.excerpt, row.number)
+    && (row.kind !== 'customer' || row.cap <= 0.15)
+    && (row.kind !== 'revenue-proxy' || row.cap <= 0.10)
+    && (!row.corroborates || row.source === 'article' && row.kind === 'revenue-proxy');
+}
+
+
 export const scenarioSchema = z.object({
   version: z.literal(1),
   promptVersion: z.number().int().positive().optional(),
@@ -66,6 +94,7 @@ export const scenarioSchema = z.object({
   modelRevision: z.string().min(1).optional(),
   modelEffort: z.string().min(1).optional(),
   news: z.array(z.object({ url: https, date, title: z.string().min(1).max(300) })).max(20),
+  quantitativeCitations: z.array(quantitativeCitationSchema).max(8).optional(),
   segment: z.object({ url: https, date, periodEnd: date,
     metric: segmentMetric,
     excerpt: z.string().min(1).max(2000), maxRatio: z.number().positive().max(1) }).nullable(),
@@ -76,12 +105,31 @@ export const scenarioSchema = z.object({
   if (value.segment && (value.segment.date > generatedDay || value.segment.date < value.segment.periodEnd
       || Math.abs(daysBetween(value.baseline.annualEnd, value.segment.periodEnd)) > 7
       || daysBetween(generatedDay, value.segment.periodEnd) > 540)) return false;
+  if (value.quantitativeCitations !== undefined) return true; // Validation of new estimates sanitizes numbers, not prose.
   if (!value.news.length && (!value.riskEvidence || !value.segment || value.confidence !== 'low')) return false;
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
     return value.scenarioEps === null && value.affectedEarningsRatio === null && value.confidence === 'low';
   return value.segment !== null && value.confidence !== 'high'
     && value.affectedEarningsRatio <= value.segment.maxRatio * (value.news.length ? 1 : FILING_ONLY_MAX_SHARE)
     && Math.abs(value.scenarioEps - value.baseline.eps * (1 - value.affectedEarningsRatio)) <= 1e-8;
+}).transform(value => {
+  if (value.quantitativeCitations === undefined) return value; // Historical reports keep their original guard.
+  const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
+  const citations = value.quantitativeCitations.filter(row => eligibleCitation(row, generatedDay));
+  const ratio = value.affectedEarningsRatio;
+  const eps = value.scenarioEps;
+  const admitted = ratio !== null && eps !== null && citations.length > 0
+    && citations.length === value.quantitativeCitations.length
+    && new Set(citations.map(row => row.id)).size === citations.length
+    && citations.every(row => ratio <= row.cap && value.evidence.includes(`[${row.id}]`)
+      && containsNumber(value.evidence, row.number) && (row.kind !== 'segment'
+        || row.excerpt === value.segment?.excerpt && row.url === value.segment?.url && row.date === value.segment?.date))
+    && (value.segment === null || ratio <= value.segment.maxRatio)
+    && Math.abs(eps - value.baseline.eps * (1 - ratio)) <= 1e-8;
+  return { ...value, quantitativeCitations: citations, affectedEarningsRatio: admitted ? ratio : null,
+    scenarioEps: admitted ? eps : null,
+    confidence: admitted && value.confidence !== 'low' && citations.some(row => row.corroborates)
+      ? 'medium' as const : 'low' as const };
 });
 
 export type Scenario = z.infer<typeof scenarioSchema>;

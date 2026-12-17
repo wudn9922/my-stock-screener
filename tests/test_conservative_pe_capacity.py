@@ -31,7 +31,7 @@ class CapacityTests(unittest.TestCase):
             ([ok, ok, ok, response(503), requests.Timeout("private"), response(503)], "capacity-only"),
             ([ok, ok, ok, response(503), requests.ConnectionError("private"), response(503)], "failed"),
             ([ok, ok, response(503), response(503), response(503),
-              model_answer("gemini", json.dumps(dict(ANSWER, news=[])))], "failed"),
+              model_answer("gemini", json.dumps(dict(ANSWER, evidence=None)))], "failed"),
         ):
             with self.subTest(expected=expected), TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
                 tmp = Path(directory)

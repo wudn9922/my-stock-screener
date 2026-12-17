@@ -1,0 +1,156 @@
+"""Offline public inputs and writer contract; no model/RSS/issuer connections."""
+from datetime import date, datetime, timedelta, timezone
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from scripts import build_conservative_pe as pe, conservative_pe_quantitative as q
+from test_conservative_pe_ai import BASELINE, NEWS, PUBLIC, model_answer
+
+
+NOW = datetime(2026, 12, 17, 18, 30, tzinfo=timezone.utc)
+HEADLINE = NEWS[0] | {"date": "2026-12-15", "title": "TEST reported a revenue change of 12%"}
+TSMC = PUBLIC | {"symbol": "2330.TW", "market": "TW", "companyName": "台積電",
+                 "baseline": BASELINE | {"currency": "TWD", "shareBasis": "tw-restated"}}
+DELTA = TSMC | {"symbol": "2308.TW", "companyName": "台達電"}
+
+
+def response_for(ratio, number=None, *, news=(), source="Q1", evidence=None):
+    return json.dumps(dict(concern="風險說明仍保留", affectedEarningsRatio=ratio, confidence="high",
+                           evidence=evidence if evidence is not None else f"假設縮減規模；引用 [{source}] 的 {number}。",
+                           news=[{"url": row["url"], "date": row["date"]} for row in news],
+                           segmentEvidence=None, riskEvidence=None,
+                           quantitativeEvidence=[] if number is None else [{"id": source, "number": number}]))
+
+
+class QuantitativeReports(unittest.TestCase):
+    def validate(self, public, facts, ratio, number, *, news=(), **details):
+        prompt, actual, included = pe.build_prompt(public, q.EvidenceNews(news, facts), None)
+        return pe.validate_answer(response_for(ratio, number, news=news, **details), actual, included), prompt
+
+    def test_verified_taiwan_exact_issuer_releases_carry_terms_and_publication_dates(self):
+        tsmc = q.curated_issuer_receipts(TSMC, NOW.date())
+        delta = q.curated_issuer_receipts(DELTA, NOW.date())
+        self.assertEqual([(row["number"], row["cap"], row["date"]) for row in tsmc],
+                         [("19%", .15, "2026-04-16"), ("17%", .15, "2026-04-16")])
+        self.assertEqual([(row["number"], row["cap"], row["date"], row["period"]) for row in delta],
+                         [("34%", .34, "2026-12-09", "2026-11"), ("53%", .53, "2026-12-09", "2026-11")])
+        self.assertFalse(q.curated_issuer_receipts(DELTA, date(2026, 12, 8)))
+        self.assertFalse(q.curated_issuer_receipts(DELTA, date(2027, 3, 1)))
+        self.assertFalse(q.curated_issuer_receipts(TSMC | {"symbol": "2330.TWO"}, NOW.date()))
+        self.assertFalse(q.curated_issuer_receipts(TSMC | {"market": "US"}, NOW.date()))
+        # Delta FY2025 audited note 14(3)(4), page 111, in NT$1,000. These
+        # exact figures are a reference calculation, not a released-today
+        # input: Feb 25 is authorization, not a verified PDF publication day.
+        numerator, denominator = 181_995_608, 554_885_168
+        self.assertAlmostEqual(numerator / denominator, .327988, places=6)
+        self.assertTrue(all(row["period"] != "2025-12-31" for row in delta))
+
+    def test_only_headline_date_ids_and_synthetic_quantitative_citations_do_not_release_ratio(self):
+        for number in ("12%", "2026", "2330", None):
+            with self.subTest(number=number):
+                result, _ = self.validate(PUBLIC, [], .9, number, news=[HEADLINE])
+                self.assertEqual((result["affectedEarningsRatio"], result["confidence"]), (None, "low"))
+                self.assertEqual(result["concern"], "風險說明仍保留")
+                self.assertEqual(result["quantitativeCitations"], [])
+
+    def test_customer_cap_and_product_cap_preserve_only_valid_estimates(self):
+        for company, literal, good, bad in ((TSMC, "19%", .15, .150001), (DELTA, "34%", .34, .340001)):
+            with self.subTest(symbol=company["symbol"]):
+                facts = q.curated_issuer_receipts(company, NOW.date())
+                score, _ = self.validate(company, facts, good, literal)
+                self.assertEqual(score["affectedEarningsRatio"], good)
+                self.assertEqual(score["confidence"], "low")
+                too_high, _ = self.validate(company, facts, bad, literal)
+                self.assertIsNone(too_high["affectedEarningsRatio"])
+                self.assertEqual(too_high["concern"], score["concern"])
+                self.assertEqual(too_high["quantitativeCitations"], score["quantitativeCitations"])
+                invented, _ = self.validate(company, facts, .03, "4%", evidence="假設是 34% [Q1]")
+                self.assertEqual((invented["affectedEarningsRatio"], invented["quantitativeCitations"]), (None, []))
+                mismatched, _ = self.validate(company, facts, .03, literal, source="Q2")
+                self.assertIsNone(mismatched["affectedEarningsRatio"])
+                missing, _ = self.validate(company, facts, .03, literal, evidence="假設但沒有括號或原數")
+                self.assertIsNone(missing["affectedEarningsRatio"])
+
+    def test_raw_publisher_body_can_corroborate_medium_not_title_or_other_issuer(self):
+        real = {"url": "https://publisher.example.org/articles/checked", "date": "2026-12-16",
+                "title": "Test news on current operations", "kind": "article",
+                "body": "Test Inc. revenue declined 8% on 2026-12-15 as orders fell. Management confirmed the decline."}
+        statements = q.prose_receipts(PUBLIC, [real], NOW.date())
+        self.assertEqual([(row["source"], row["number"], row["cap"]) for row in statements],
+                         [("article", "8%", 0.08)])
+        positive, _ = self.validate(PUBLIC, statements, .04, "8%")
+        self.assertEqual((positive["affectedEarningsRatio"], positive["confidence"]), (.04, "medium"))
+        for replacement in ({"date": "2026-11-01"}, {"date": "2026-12-18"},
+                            {"url": "https://news.google.com/rss/articles/redirect"},
+                            {"url": "https://p.example.org@127.0.0.1/finance"},
+                            {"title": real["body"]}, {"body": "Test Inc. launched the 2026 unit in plant number 53."},
+                            {"body": "Test Inc. is on the watchlist. Competing Rival revenue declined 8% yesterday."},
+                            {"body": "Test Inc. helped a rival whose revenue declined 8% on 2026-12-15."},
+                            {"body": "Test Inc. revenue declined 8% on 2025-12-15 as orders fell."},
+                            {"body": "Test Inc. revenue declined 8% on 2026-12-18 as orders fell."},
+                            {"body": "Test Inc. revenue declined 8% as orders fell."}):
+            self.assertFalse(q.prose_receipts(PUBLIC, [real | replacement], NOW.date()), replacement)
+
+    def test_monthly_and_same_ytd_quarter_proxies_are_dated_but_not_earnings(self):
+        with TemporaryDirectory() as folder:
+            report = Path(folder)
+            (report / "fundamentals").mkdir()
+            row = {"month": "2026-11", "reported": True, "revenue": 940, "priorYearRevenue": 1000}
+            (report / "tw-monthly-revenue.json").write_text(json.dumps({
+                "version": 1, "unit": "TWD", "generatedAt": "2026-12-09T00:00:00Z",
+                "asOf": "2026-11", "items": {"2308.TW": {"rows": [row]}},
+            }))
+            (report / "fundamentals/tw.json").write_text(json.dumps({
+                "version": 1, "units": "rev, ni: NT$ thousand; eps: NT$; year-to-date",
+                "fields": ["rev"], "seasons": ["2025Q3", "2026Q3"], "data": {"2308": [[100], [80]]},
+                "fetch": {"2025Q3": {"sii": {"src": "mops", "at": "2025-11-16"}},
+                          "2026Q3": {"sii": {"src": "mops", "at": "2026-11-16"}}},
+            }))
+            rows = q.taiwan_receipts(DELTA, NOW.date(), report=report)
+            self.assertEqual(len(rows), 2)
+            self.assertAlmostEqual(rows[0]["cap"], .06)
+            self.assertEqual((rows[0]["period"], rows[1]["period"], rows[1]["cap"]), ("2026-11", "2026Q3", .10))
+            self.assertIn("累計", rows[1]["excerpt"])
+            self.assertFalse(any(row["corroborates"] for row in rows))
+
+    def test_real_provider_validation_and_writer_with_taiwan_25_day_replacement(self):
+        state = pe.empty_budget(NOW)
+        ledger = Mock()
+        session = Mock()
+        curated = q.curated_issuer_receipts(DELTA, NOW.date())
+        session.post.return_value = model_answer("gemini", response_for(.20, "34%"))
+        row = next(row for row in pe.load_providers() if row["id"] == "gemini-flash")
+        provider = pe.Providers(session, {"GEMINI_API_KEY": "offline fixture"}, state=state,
+                                publish=ledger, current=lambda: NOW, sleep=Mock(), config=[row])
+        sec = Mock()
+        sec.segments.return_value = None
+        with TemporaryDirectory() as folder, patch.object(pe, "evidence_for",
+                return_value=(DELTA, q.EvidenceNews([], curated), None)):
+            output = Path(folder)
+            path = output / "2308.TW.json"
+            initial = pe.plan_reports({"2308.TW": DELTA}, state, 2, output, NOW, sec=sec)
+            counts = pe.refresh_reports(initial, output, state, Mock(), sec, provider, ledger, current=lambda: NOW)
+            self.assertEqual(counts["written"], 1)
+            report = json.loads(path.read_text())
+            self.assertEqual(report["affectedEarningsRatio"], .20)
+            self.assertEqual(report["scenarioEps"], 8)
+            self.assertEqual(report["confidence"], "low")
+            self.assertEqual(report["quantitativeCitations"][0]["date"], "2026-12-09")
+            self.assertIsNone(report["segment"])
+            # In the owner fill lane, a 25-day-old unaffiliated TW report is
+            # a stale candidate. Valid published EPS is not mutated by that queue.
+            from scripts import conservative_pe_replacement as replacement
+            book = replacement.load()
+            own_route = replacement.Route("own", report["model"], None, None)
+            self.assertIsNone(replacement.classify(path, own_route, book, NOW + timedelta(days=24)))
+            self.assertEqual(replacement.classify(path, own_route, book, NOW + timedelta(days=25))[0], "stale")
+            self.assertEqual(json.loads(path.read_text()), report)
+            session.post.assert_called_once()
+            session.get.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

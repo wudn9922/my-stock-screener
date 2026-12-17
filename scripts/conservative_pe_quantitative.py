@@ -1,0 +1,319 @@
+"""Server-built public evidence for downside ratios, independent of provider claims."""
+from calendar import monthrange
+from datetime import date, datetime
+from pathlib import Path
+import json
+import math
+import re
+import unicodedata
+from urllib.parse import urlsplit
+
+ROOT = Path(__file__).resolve().parents[1] / "docs/report"
+ISSUER_WITNESSES = ROOT.parents[1] / "config/conservative-pe-issuer-evidence.json"
+MAX_FACTS = 8
+CUSTOMER_CAP = .15
+REVENUE_CAP = .10
+OFFICIAL_HOSTS = {"www.sec.gov", "mops.twse.com.tw", "mopsov.twse.com.tw", "openapi.twse.com.tw", "www.tpex.org.tw"}
+PERCENT = r"(?P<number>[0-9]{1,3}(?:\.[0-9]{1,4})?[%％])"
+EXPOSURE = re.compile(
+    r"(?P<subject>product(?: line)?|business segment|division|region|major customer|customer)"
+    r"[^.!?;。；]{0,56}?\b(?:accounts? for|accounted for|represents?|represented|contributed|made up)\s+"
+    + PERCENT + r"\s+of\s+(?:the (?:company's|group's) )?(?:consolidated|total)\s+"
+    r"(?:net )?(?:revenue|sales|earnings|income|profit)\b", re.I,
+)
+EXPOSURE_ZH = re.compile(
+    r"(?P<subject>主要客戶|客戶|產品線|產品|部門|地區)[^。；！？]{0,28}?(?:占|佔)(?:公司)?(?:合併|整體|總)"
+    r"(?:營業收入|營收|淨利|獲利|銷售額)(?:的|比為|約)?\s*" + PERCENT,
+)
+DECLINE = re.compile(
+    r"(?:\b(?:revenue|sales|orders?|capacity|profits?|earnings|price guidance|guidance)\b[^.!?;。；]{0,35}?"
+    r"\b(?:fell|down|declined|cut|dropped|decreased|reduced)\s+(?:by\s+)?|"
+    r"(?:營收|營業收入|訂單|產能|獲利|盈餘|財測)[^。；！？]{0,18}?(?:下降|減少|下滑|衰退|下修|減幅)\s*)"
+    + PERCENT, re.I,
+)
+MONEY = re.compile(r"(?<!\d)(\d[\d,]{0,28}(?:\.\d{1,4})?)\s+(?:USD|TWD|EUR|JPY|GBP|CAD|CHF|CNY|KRW|AUD)\b")
+PASSAGE_DATE = re.compile(r"(?<![\d-])([0-9]{4})-(0[1-9]|1[0-2])(?:-([0-9]{2}))?(?![\d-])")
+HOST = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+
+
+class EvidenceNews(list):
+    def __init__(self, rows, quantitative=()):
+        super().__init__(rows)
+        self.quantitative = list(quantitative)
+
+
+def iso_day(value):
+    try:
+        day = date.fromisoformat(value)
+        return day if day.isoformat() == value else None
+    except (TypeError, ValueError):
+        return None
+
+
+def public_url(value):
+    if not isinstance(value, str) or not 1 <= len(value) <= 4096 or not value.isascii():
+        return None
+    if re.search(r"[\x00-\x20\\]", value):
+        return None
+    try:
+        url = urlsplit(value)
+        host = url.hostname or ""
+        if (url.scheme != "https" or url.username is not None or url.password is not None
+                or url.port not in (None, 443) or not HOST.fullmatch(host)
+                or not re.search(r"[A-Za-z]", host.rsplit(".", 1)[-1])
+                or host.endswith((".local", ".internal", ".localhost")) or (url.path in ("", "/") and not url.query)):
+            return None
+        return host
+    except ValueError:
+        return None
+
+
+def contextual_number(text, number):
+    """Exact visible literal, not 5% as a substring of 15% or part of an identifier."""
+    if not isinstance(text, str) or not isinstance(number, str) or not number:
+        return False
+    return re.search(r"(?<![0-9.,%％])" + re.escape(number) + r"(?![0-9,%％]|\.[0-9])", text) is not None
+
+
+def source_row(kind, source, url, day, quote, number, cap, *, period=None, corroborates=False):
+    return {"kind": kind, "source": source, "url": url, "date": day,
+            "excerpt": quote, "number": number, "cap": cap, "period": period,
+            "corroborates": corroborates}
+
+
+def read_json(path):
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) and data.get("version") == 1 else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def curated_issuer_receipts(public, today, *, path=ISSUER_WITNESSES):
+    """Reviewed public rows by exact issuer, real publication date and time basis."""
+    if public.get("market") != "TW":
+        return []
+    trusted = {"2330.TW": "www.sec.gov", "2308.TW": "www.deltaww.com"}
+    symbol = public.get("symbol")
+    if symbol not in trusted:
+        return []
+    data = read_json(path)
+    issuers = data.get("issuers")
+    selected = issuers.get(symbol, []) if isinstance(issuers, dict) else []
+    if not isinstance(selected, list):
+        return []
+    output = []
+    for row in selected[:6]:
+        if not isinstance(row, dict):
+            continue
+        kind, source, url, published, period, number, excerpt = (
+            row.get(k) for k in ("kind", "source", "url", "date", "period", "number", "excerpt"))
+        allowed_source = ("official-filing" if symbol == "2330.TW" else "official-issuer-release")
+        if (public_url(url) != trusted[symbol] or source != allowed_source or kind not in ("customer", "product")
+                or not isinstance(excerpt, str) or len(excerpt) > 160 or not isinstance(number, str)
+                or not re.fullmatch(PERCENT, number) or not contextual_number(excerpt, number)):
+            continue
+        day, end = iso_day(published), iso_day(period)
+        if source == "official-issuer-release" and isinstance(period, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}", period):
+            first = iso_day(period + "-01")
+            end = first.replace(day=monthrange(first.year, first.month)[1]) if first else None
+        if not day or not end or not end <= day <= today:
+            continue
+        if (today - end).days > (540 if source == "official-filing" else 90):
+            continue
+        share = float(number[:-1]) / 100
+        if 0 < share <= 1:
+            output.append(source_row(kind, source, url, published, excerpt, number,
+                                     min(share, CUSTOMER_CAP) if kind == "customer" else share, period=period))
+    return output
+
+
+def operating_drop(current, prior):
+    if not all(type(v) in (int, float) and 0 < v < 2**53 and math.isfinite(v) for v in (current, prior)):
+        return None
+    change = (prior - current) / prior
+    return min(REVENUE_CAP, change) if change > 0 else None
+
+
+def taiwan_receipts(public, today, *, report=ROOT):
+    """Only existing official snapshots. Dates are cache observations, not filing dates."""
+    code, _, venue = public.get("symbol", "").partition(".")
+    if public.get("market") != "TW" or not code.isdigit() or venue not in ("TW", "TWO"):
+        return []
+    month = read_json(report / "tw-monthly-revenue.json")
+    results = []
+    latest = month.get("asOf")
+    try:
+        observed = datetime.fromisoformat(month["generatedAt"]).date()
+        first = date.fromisoformat(latest + "-01")
+        end = first.replace(day=monthrange(first.year, first.month)[1])
+        row = next(r for r in month["items"][public["symbol"]]["rows"]
+                   if r.get("month") == latest and r.get("reported") is True)
+        if (month.get("unit") == "TWD" and end <= observed <= today
+                and (today - end).days <= 90 and (today - observed).days <= 45):
+            this, last = row["revenue"], row["priorYearRevenue"]
+            if cap := operating_drop(this, last):
+                url = ("https://openapi.twse.com.tw/v1/opendata/t187ap05_L" if venue == "TW" else
+                       "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O")
+                results.append(source_row("revenue-proxy", "official-monthly", url, observed.isoformat(),
+                                          f"當月營收 {this:,.0f} TWD；去年同月 {last:,.0f} TWD",
+                                          f"{this:,.0f}", cap, period=latest))
+    except (KeyError, TypeError, ValueError, StopIteration, AttributeError):
+        pass
+    quarters = read_json(report / "fundamentals/tw.json")
+    try:
+        if quarters.get("units") != "rev, ni: NT$ thousand; eps: NT$; year-to-date":
+            return results
+        seasons = quarters["seasons"]
+        entries = quarters["data"][code]
+        market = "sii" if venue == "TW" else "otc"
+        for current in reversed(seasons):
+            if not re.fullmatch(r"[0-9]{4}Q[1-4]", current):
+                continue
+            year, qtr = int(current[:4]), int(current[-1])
+            same = f"{year - 1}Q{qtr}"
+            if same not in seasons:
+                continue
+            document = quarters["fetch"][current][market]
+            previous = quarters["fetch"][same][market]
+            observed = iso_day(document.get("at"))
+            old_observed = iso_day(previous.get("at"))
+            period = date(year, 3 * qtr, monthrange(year, 3 * qtr)[1])
+            if (document.get("src") != "mops" or previous.get("src") != "mops" or not observed or not old_observed
+                    or not period <= observed <= today or not date(year - 1, 3 * qtr, monthrange(year - 1, 3 * qtr)[1]) <= old_observed <= today
+                    or (today - period).days > 230):
+                continue
+            this = entries[seasons.index(current)][quarters["fields"].index("rev")]
+            last = entries[seasons.index(same)][quarters["fields"].index("rev")]
+            if cap := operating_drop(this, last):
+                results.append(source_row("revenue-proxy", "official-quarterly",
+                                          "https://mops.twse.com.tw/mops/web/t163sb04", observed.isoformat(),
+                                          f"本年前 {qtr} 季累計營收 {this:,.0f} 千元；去年同期 {last:,.0f} 千元",
+                                          f"{this:,.0f}", cap, period=current))
+            break  # Do not fall back to an older decline when the latest comparison advances.
+    except (KeyError, TypeError, ValueError, AttributeError, IndexError):
+        pass
+    return results
+
+
+def issuer_before_metric(text, public):
+    """Bind a metric to the exact issuer immediately before it, not to a nearby mention."""
+    exact = (public.get("companyName") or "").strip()
+    if not exact:
+        return False
+    if not exact.isascii():
+        suffix = r"(?:股份有限公司|有限公司)"
+        name = re.sub(suffix + "$", "", exact)
+        return len(name) >= 2 and re.search(re.escape(name) + suffix + r"?\s*(?:的|公告|公布|表示)?\s*$", text) is not None
+    suffix = r"(?:[, ]+(?:inc|corp|corporation|plc|limited|ltd)\.?)?"
+    name = re.sub(r"(?i)[ ,.]+(?:inc|corp|corporation|plc|limited|ltd)\.?$", "", exact)
+    return len(name) >= 3 and re.search(r"(?<!\w)" + re.escape(name) + suffix
+                                       + r"(?:['’]s)?\s*(?:(?:reported|said)\s+(?:that\s+)?)?$",
+                                       text, re.I) is not None
+
+def passage_period(text, reference, maximum_age):
+    # A new article can summarize years-old business statistics. Require a
+    # dated period in the same issuer-specific measurement, not the web date.
+    matches = list(PASSAGE_DATE.finditer(text))
+    if len(matches) != 1:
+        return None
+    match, = matches
+    try:
+        year, month = map(int, match.groups()[:2])
+        day = int(match[3]) if match[3] is not None else monthrange(year, month)[1]
+        end = date(year, month, day)
+    except ValueError:
+        return None
+    return match[0] if 0 <= (reference - end).days <= maximum_age else None
+
+
+def prose_receipts(public, retrieved, today):
+    """Take exact short passages from a dated direct document, never headline metadata."""
+    results = []
+    for item in list(retrieved or ())[:6]:
+        if not isinstance(item, dict):
+            continue
+        body, url, source = (item.get(k) for k in ("body", "url", "kind"))
+        host = public_url(url)
+        day = iso_day(item.get("date"))
+        if not day or not host or source not in ("article", "official-filing") or not isinstance(body, str):
+            continue
+        if (source == "official-filing" and host not in OFFICIAL_HOSTS
+                or source == "article" and host in {"news.google.com", "www.google.com"}
+                or not 0 <= (today - day).days <= (540 if source == "official-filing" else 30)):
+            continue
+        title = item.get("title")
+        text = "".join(ch for ch in body[:3000] if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf"))
+        if (not isinstance(title, str) or not 0 < len(title) <= 300
+                or len(" ".join(text.split())) < 30
+                or " ".join(text.split()).casefold() == " ".join(title.split()).casefold()):
+            continue
+        for line in re.split(r"(?<=[。！？!?])|(?<=\.)\s+(?=[A-Z0-9])|[\r\n]+", text):
+            excerpt = " ".join(line.split())
+            # The attested paragraph must identify the issuer itself; a story
+            # mentioning the issuer elsewhere cannot lend a competitor's ratio.
+            for parser in (EXPOSURE, EXPOSURE_ZH, DECLINE):
+                match = parser.search(excerpt)
+                if not match or not issuer_before_metric(excerpt[:match.start()], public):
+                    continue
+                measurement = excerpt[:match.end() + 42]
+                recent = source == "article"
+                period = passage_period(measurement, day, 45 if recent else 540)
+                if period is None:
+                    continue
+                number = match["number"]
+                share = float(number[:-1]) / 100
+                if not 0 < share <= 1:
+                    continue
+                kind = "revenue-proxy" if parser is DECLINE else (
+                    "customer" if match["subject"].casefold() in ("customer", "major customer", "客戶", "主要客戶")
+                    else "product")
+                cap = min(share, CUSTOMER_CAP) if kind == "customer" else min(share, REVENUE_CAP) if kind == "revenue-proxy" else share
+                # Keep a narrowly scoped literal, not the full article. Do not
+                # clip out the number/units or scope identified by the regex.
+                short = measurement
+                if len(short) <= 160 and len(short.split()) <= 25:
+                    results.append(source_row(kind, source, url, day.isoformat(), short, number, cap,
+                                              period=period, corroborates=recent and kind == "revenue-proxy"))
+    return results
+
+
+def prompt_facts(news, segments):
+    facts = []
+    if segments and public_url(segments.get("url")) in OFFICIAL_HOSTS and iso_day(segments.get("date")):
+        for excerpt, share in segments.get("facts", {}).items():
+            amount = MONEY.search(excerpt)
+            if amount and type(share) in (float, int) and 0 < share <= 1:
+                facts.append(source_row("segment", "official-filing", segments["url"], segments["date"],
+                                        excerpt, amount[1], share, period=segments.get("periodEnd")))
+    # Give product/customer evidence space even when many SEC segments exist.
+    supplied = list(getattr(news, "quantitative", ()))
+    combined = [*facts[:3], *supplied, *facts[3:]]
+    seen, distinct = set(), []
+    for row in combined:
+        identity = (row["kind"], row["url"], row["date"], row["excerpt"])
+        if identity not in seen:
+            seen.add(identity)
+            distinct.append(dict(row, id=f"Q{len(distinct) + 1}"))
+    return distinct[:MAX_FACTS]
+
+
+def cited_facts(references, facts, evidence, ratio, segment_excerpt):
+    """Invalid numbers/caps affect the estimate only, never authorize a citation."""
+    if not isinstance(references, list) or len(references) > MAX_FACTS:
+        return [], False
+    known = {row["id"]: row for row in facts}
+    selected = {}
+    for ref in references:
+        if not (isinstance(ref, dict) and ref.keys() == {"id", "number"} and isinstance(ref["id"], str)):
+            return [], False
+        row = known.get(ref["id"])
+        if (row is None or row["number"] != ref["number"]
+                or not contextual_number(row["excerpt"], row["number"])
+                or f"[{row['id']}]" not in evidence or not contextual_number(evidence, row["number"])
+                or row["kind"] == "segment" and row["excerpt"] != segment_excerpt):
+            return [], False
+        selected[row["id"]] = row
+    rows = list(selected.values())
+    valid = bool(rows) and type(ratio) in (int, float) and 0 <= ratio <= 1 and math.isfinite(ratio)
+    return rows, valid and ratio <= min(row["cap"] for row in rows)

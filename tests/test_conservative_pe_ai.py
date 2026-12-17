@@ -20,10 +20,13 @@ NOW = dt.datetime(2026, 11, 27, tzinfo=dt.timezone.utc)
 BASELINE = dict(eps=10, basis="annual", end="2025-12-31", annualEnd="2025-12-31",
                 currency="USD", shareBasis="us-reported", adrRatio=None)
 NEWS = [{"url": "https://news.google.com/rss/articles/a", "date": "2026-11-25", "title": "Test stock news"}]
+SEGMENT_EXCERPT = "Segment operating income: 40 USD; consolidated 100 USD"
 SEGMENTS = dict(url="https://www.sec.gov/Archives/edgar/test.htm", date="2026-02-05",
-                periodEnd="2025-12-31", facts={"Segment operating income": 0.4})
-ANSWER = dict(concern="風險", evidence="假設", affectedEarningsRatio=0.3, confidence="high",
-              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence="Segment operating income", riskEvidence=None)
+                periodEnd="2025-12-31", facts={SEGMENT_EXCERPT: 0.4})
+ANSWER = dict(concern="風險", evidence="假設該部門的營業利益下滑；財報分部原數 40 [Q1]。",
+              affectedEarningsRatio=0.3, confidence="high",
+              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence=SEGMENT_EXCERPT,
+              riskEvidence=None, quantitativeEvidence=[{"id": "Q1", "number": "40"}])
 PUBLIC = dict(symbol="TEST", market="US", companyName="Test Inc.", baseline=BASELINE)
 
 
@@ -53,7 +56,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_verified_citations_and_confidence(self):
         result = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
-        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["confidence"], "low")
         self.assertEqual(result["segment"]["maxRatio"], 0.4)
         self.assertEqual(result["affectedEarningsRatio"], 0.3)
 
@@ -65,11 +68,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertIsNone(result["segment"])
 
     def test_hallucinated_unbounded_or_unverified_evidence_is_rejected(self):
-        for changes in ({"affectedEarningsRatio": True}, {"affectedEarningsRatio": 0.41},
-                        {"news": [{"url": "https://invented.example/", "date": "2026-11-25"}]},
+        for changes in ({"news": [{"url": "https://invented.example/", "date": "2026-11-25"}]},
                         {"segmentEvidence": "invented"}, {"evidence": "https://invented.example/"}):
             with self.subTest(changes=changes), self.assertRaises(m.Invalid):
                 m.validate_answer(json.dumps(dict(ANSWER, **changes)), NEWS, SEGMENTS)
+        for ratio in (True, 0.41, float("nan")):
+            with self.subTest(ratio=ratio):
+                result = m.validate_answer(json.dumps(dict(ANSWER, affectedEarningsRatio=ratio)), NEWS, SEGMENTS)
+                self.assertIsNone(result["affectedEarningsRatio"])
+                self.assertEqual(result["concern"], ANSWER["concern"])
 
     def provider(self, session, env=None, state=None, publish=None, config=None):
         return m.Providers(session, env if env is not None else {
@@ -259,7 +266,7 @@ class ScenarioTests(unittest.TestCase):
             result = m.probe({"TEST": PUBLIC}, Mock(), sec, provider, current=lambda: NOW)
         write.assert_not_called()
         publish.assert_not_called()
-        self.assertIn("0.3 / medium", result)
+        self.assertIn("0.3 / low", result)
         self.assertEqual(session.post.call_count, 4)
         bodies = [c.kwargs["json"] for c in session.post.call_args_list]
         prompts = [b["contents"][0]["parts"][0]["text"] if "contents" in b else b["messages"][0]["content"] for b in bodies]
@@ -308,13 +315,11 @@ class ScenarioTests(unittest.TestCase):
         for change, reason in (
             ({"concern": private + " https://example.com"}, "concern-text"),
             ({"evidence": None}, "evidence-text"),
-            ({"affectedEarningsRatio": True}, "ratio"),
             ({"confidence": private}, "confidence"),
-            ({"news": []}, "news-count"),
+            ({"news": [], "segmentEvidence": None, "quantitativeEvidence": []}, "news-count"),
             ({"news": [{"url": private}]}, "citation-schema"),
             ({"news": [{"url": "https://example.com", "date": NEWS[0]["date"]}]}, "citation-not-in-input"),
             ({"segmentEvidence": private}, "segment-not-in-input"),
-            ({"affectedEarningsRatio": 0.41}, "ratio-exceeds-segment"),
         ):
             cases.append(("groq", model_answer("groq", json.dumps(dict(ANSWER, **change))), "validation:" + reason))
         for family, outcome, reason in cases:
@@ -329,13 +334,14 @@ class ScenarioTests(unittest.TestCase):
                               ("gemini-hydrogen" if family == "gemini" else "groq-qwen")]
                     provider = self.provider(session, {config[0]["secret"]: secret}, config=config)
                     key = config[0]["id"]
-                    with patch.object(m, "evidence_for", return_value=(public, NEWS, SEGMENTS)):
+                    verified = None if reason == "validation:news-count" else SEGMENTS
+                    with patch.object(m, "evidence_for", return_value=(public, NEWS, verified)):
                         if mode == "probe":
                             content = m.probe({"TEST": public}, Mock(), Mock(), provider, current=lambda: NOW)
                             self.assertIn(f"| TEST | {reason} |", content)
                         else:
                             with self.assertRaises((m.Invalid, m.Transient)):
-                                provider.analyze(public, NEWS, SEGMENTS)
+                                provider.analyze(public, NEWS, verified)
                             content = m.provider_failure_summary(provider)
                             self.assertIn(f"| {key} | {reason} | {attempts} |", content)
                     self.assertEqual(provider.failures, {key: {reason: attempts}})

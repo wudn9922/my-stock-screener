@@ -319,7 +319,7 @@ class ProviderAccountingTests(unittest.TestCase):
         chosen = [dict(PUBLIC, symbol=s) for s in ("AAA", "BBB", "CCC", "DDD", "EEE")]
         for actionable in (0, 2, 3):
             with self.subTest(actionable=actionable), TemporaryDirectory() as directory:
-                bad_answer = model_answer("groq", json.dumps(dict(ANSWER, news=[])))
+                bad_answer = model_answer("groq", json.dumps(dict(ANSWER, evidence=None)))
                 session = Mock()
                 session.post.side_effect = [bad_answer] * actionable + [response(429)] * (5 - actionable)
                 provider, _, _ = self.providers(session, ["groq-qwen"])

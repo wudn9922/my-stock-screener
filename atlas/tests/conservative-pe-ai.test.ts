@@ -54,6 +54,23 @@ describe('scenario PE', () => {
     expect(scenarioPe(price, narrative, narrative.baseline, current)).toBeNull();
   });
 
+  it('retains the new low-confidence narrative and verifiable source when a cap fails', () => {
+    const source = { id: 'Q1', kind: 'customer', source: 'official-filing', url: 'https://www.sec.gov/Archives/exhibit.htm',
+      date: '2026-04-16', period: '2025-12-31', excerpt: 'Customer A made up 19% of consolidated revenue.', number: '19%',
+      cap: 0.15, corroborates: false };
+    const base = { ...sample, segment: null, news: [], evidence: '依 [Q1] 19% 營收占比，假設合併盈餘受影響。',
+      confidence: 'high', quantitativeCitations: [source] };
+    const admitted = scenarioSchema.parse({ ...base, scenarioEps: 8.5, affectedEarningsRatio: 0.15 });
+    expect(admitted).toMatchObject({ scenarioEps: 8.5, confidence: 'low', quantitativeCitations: [source] });
+    const withheld = scenarioSchema.parse(base);
+    expect(withheld).toMatchObject({ scenarioEps: null, affectedEarningsRatio: null, concern: sample.concern,
+      evidence: base.evidence, confidence: 'low', quantitativeCitations: [source] });
+    expect(scenarioSchema.parse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001,
+      quantitativeCitations: [{ ...source, number: '9%' }] })).toMatchObject({ scenarioEps: null, quantitativeCitations: [] });
+    expect(scenarioSchema.parse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001,
+      evidence: '引用 [Q1] 119%，然後做假設。' })).toMatchObject({ scenarioEps: null });
+  });
+
   it('hides legacy filing-only estimates above half the cited segment ceiling', () => {
     const filing = { ...sample, promptVersion: 2, news: [], confidence: 'low', riskEvidence: 'The issuer identified a downside risk.' };
     expect(scenarioSchema.safeParse(filing).success).toBe(false);
