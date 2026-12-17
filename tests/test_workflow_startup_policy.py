@@ -37,6 +37,9 @@ class StartupFailureTests(unittest.TestCase):
         self.assertFalse(watch["concurrency"]["cancel-in-progress"])
         self.assertIn("refs/heads/main", watch["jobs"]["scan"]["if"])
         self.assertIn("needs.scan.outputs.send", watch["jobs"]["notify"]["if"])
+        self.assertIn("github.event_name == 'schedule'", watch["jobs"]["notify"]["if"])
+        self.assertFalse(watch[True]["workflow_dispatch"]["inputs"]["delivery"]["default"])
+        self.assertEqual(watch["jobs"]["scan"]["needs"], "delivery-slot")
         steps = watch["jobs"]["notify"]["steps"]
         notice = next(step for step in steps if step.get("id") == "notice")
         self.assertIn("工作流程未啟動", notice["with"]["title"])

@@ -4,6 +4,12 @@ name: Workflow startup failure watchdog
 on:
   schedule:
     - cron: '43 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Inspect the current scheduled slot; manual runs do not send'
+        type: boolean
+        default: false
 permissions:
   contents: read
   actions: read
@@ -11,8 +17,20 @@ concurrency:
   group: startup-failure-watchdog
   cancel-in-progress: false
 jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: startup-failure-watchdog.yml
   scan:
-    if: github.ref == 'refs/heads/main'
+    needs: delivery-slot
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          (needs.delivery-slot.result == 'skipped' ||
+           (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
@@ -34,9 +52,12 @@ jobs:
             } catch {
               core.setFailed('無法列出預設分支的工作流程啟動失敗，未送出通知。');
             }
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.scan.outcome == 'success'
+        run: echo 'Verified startup failure inventory was scanned'
   notify:
     needs: scan
-    if: needs.scan.outputs.send == 'true'
+    if: github.event_name == 'schedule' && needs.scan.outputs.send == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 8
     strategy:
@@ -72,3 +93,17 @@ jobs:
           path: startup-notice.txt
           if-no-files-found: error
           retention-days: 7
+  notify-system-failure:
+    needs: [delivery-slot, scan, notify]
+    if: ${{ always() && github.event_name == 'schedule' && failure() }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: "Workflow startup failure watchdog · 執行失敗"
+      needs-json: ${{ toJSON(needs) }}
+    secrets:
+      DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
