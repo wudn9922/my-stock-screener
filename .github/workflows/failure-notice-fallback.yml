@@ -45,13 +45,19 @@ on:
 permissions:
   contents: read
   actions: read
+# The same invalid commit can generate several no-job startup failures. Serialize
+# the receipt check for that workflow/commit without cancelling an active sender.
+concurrency:
+  group: failure-fallback-${{ github.event.workflow_run.conclusion == 'startup_failure' && format('{0}-{1}', github.event.workflow_run.workflow_id, github.event.workflow_run.head_sha) || github.event.workflow_run.id }}
+  cancel-in-progress: false
 jobs:
   fallback:
     if: >-
       github.event.workflow_run.head_repository.full_name == github.repository &&
       github.event.workflow_run.event != 'pull_request' &&
       github.event.workflow_run.event != 'pull_request_target' &&
-      contains(fromJSON('["failure","cancelled","timed_out"]'), github.event.workflow_run.conclusion)
+      (contains(fromJSON('["failure","cancelled","timed_out"]'), github.event.workflow_run.conclusion) ||
+       (github.event.workflow_run.conclusion == 'startup_failure' && github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-latest
     continue-on-error: true
     timeout-minutes: 10
@@ -62,29 +68,63 @@ jobs:
         with:
           ref: main
           persist-credentials: false
-      - name: Check the original run-only delivery receipt
+      - name: Check the original run receipt or the startup failure receipt
         id: receipt
         continue-on-error: true
         uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
         with:
           script: |
             try {
+              const run = context.payload.workflow_run;
+              if (run.conclusion === 'startup_failure') {
+                if (!Number.isSafeInteger(run.workflow_id) || !/^[a-f0-9]{40}$/.test(run.head_sha)) {
+                  core.warning('缺少排程啟動失敗的可驗證識別。');
+                  core.setOutput('delivered', 'unknown');
+                  return;
+                }
+                const name = `system-startup-notice-${run.workflow_id}-${run.head_sha}`;
+                core.setOutput('startup_receipt', name);
+                const {data} = await github.rest.actions.listArtifacts({...context.repo, name, per_page: 100});
+                if (!Array.isArray(data.artifacts) || data.total_count > data.artifacts.length) {
+                  core.setOutput('delivered', 'unknown');
+                  return;
+                }
+                const repo = context.payload.repository;
+                const candidates = data.artifacts.filter(item =>
+                  !item.expired && item.name === name && item.workflow_run?.head_repository_id === repo.id &&
+                  item.workflow_run?.repository_id === repo.id &&
+                  item.workflow_run?.head_branch === repo.default_branch);
+                for (const item of candidates) {
+                  const {data: sender} = await github.rest.actions.getWorkflowRun({
+                    ...context.repo, run_id: item.workflow_run.id,
+                  });
+                  if (sender.event === 'workflow_run' && sender.path === '.github/workflows/failure-notice-fallback.yml' &&
+                      sender.head_repository?.id === repo.id && sender.head_branch === repo.default_branch) {
+                    core.setOutput('delivered', 'true');
+                    return;
+                  }
+                }
+                core.setOutput('delivered', 'false');
+                return;
+              }
               const artifacts = await github.paginate(github.rest.actions.listWorkflowRunArtifacts, {
                 ...context.repo, run_id: context.payload.workflow_run.id, per_page: 100,
               });
               core.setOutput('delivered', String(artifacts.some(item =>
                 !item.expired && item.name === `system-failure-notice-${context.payload.workflow_run.id}`)));
             } catch {
-              core.warning('無法檢查原執行通知回執；嘗試故障備援。');
-              core.setOutput('delivered', 'false');
+              const startup = context.payload.workflow_run.conclusion === 'startup_failure';
+              core.warning(startup ? '無法確認啟動失敗回執；暫不重複送出。' : '無法檢查原執行通知回執；嘗試故障備援。');
+              core.setOutput('delivered', startup ? 'unknown' : 'false');
             }
       - name: Send only if no earlier delivery was recorded
-        if: always() && steps.source.outcome == 'success' && steps.receipt.outputs.delivered != 'true'
+        if: always() && steps.source.outcome == 'success' && steps.receipt.outputs.delivered == 'false'
+        id: notice
         continue-on-error: true
         uses: ./.github/actions/notify-failure
         with:
-          title: ${{ github.event.workflow_run.name }} · 執行失敗／取消
-          summary: 原執行未留下已送達回執，依失敗 job／step metadata 補送。
+          title: ${{ github.event.workflow_run.name }} · ${{ github.event.workflow_run.conclusion == 'startup_failure' && '工作流程未啟動' || '執行失敗／取消' }}
+          summary: ${{ github.event.workflow_run.conclusion == 'startup_failure' && 'GitHub 在任何工作啟動前拒絕這次執行。請檢查工作流程語法、重用工作流程的權限，以及執行頁的註解。' || '原執行未留下已送達回執，依失敗 job／step metadata 補送。' }}
           run-url: ${{ github.event.workflow_run.html_url }}
           workflow: ${{ github.event.workflow_run.name }}
           event: ${{ github.event.workflow_run.event }}
@@ -94,3 +134,14 @@ jobs:
           github-token: ${{ github.token }}
           check-superseded: 'true'
           run-conclusion: ${{ github.event.workflow_run.conclusion }}
+      - name: Record accepted startup notice
+        if: steps.receipt.outputs.startup_receipt != '' && steps.notice.outputs.delivered == 'true'
+        run: printf 'accepted\n' > startup-notice.txt
+      - name: Save a workflow-and-head startup failure receipt
+        if: steps.receipt.outputs.startup_receipt != '' && steps.notice.outputs.delivered == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ steps.receipt.outputs.startup_receipt }}
+          path: startup-notice.txt
+          if-no-files-found: error
+          retention-days: 7
