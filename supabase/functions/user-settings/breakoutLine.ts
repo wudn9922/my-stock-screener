@@ -1,4 +1,4 @@
-import type { SupabaseClient } from '@supabase/supabase-js';
+import type { PolicyDatabase } from '../_shared/storageAccess.ts';
 import { LINE_USER_ID_PATTERN } from '../_shared/accountKeys.ts';
 import { resolveLineRecipient } from '../_shared/accountIdentity.ts';
 import { ALERT_SETTINGS_DEFAULT, type AlertSettings } from './alertSettings.ts';
@@ -27,21 +27,30 @@ const stateOf = (value: unknown): LineState => {
   }
   return { state: 'off', revision: '' };
 };
+interface PreferenceQuery {
+  select(columns: string): PreferenceQuery;
+  eq(column: string, value: string): PreferenceQuery;
+  update(value: Record<string, unknown>): PreferenceQuery;
+  insert(value: Record<string, unknown>): PreferenceQuery;
+  maybeSingle(): PromiseLike<{ data: unknown; error: { code?: string } | null }>;
+}
+const table = (db: PolicyDatabase) => db.from(TABLE) as PreferenceQuery;
+
 const unavailable = () => new WebPushError(503, 'LINE 突破提醒設定暫時無法使用。', 'breakout_line');
 const conflict = () => new WebPushError(409, '通知設定已有更新，請重新載入後再試。', 'breakout_line_conflict');
 
-export function breakoutLineStore(db: SupabaseClient): Store {
+export function breakoutLineStore(db: PolicyDatabase): Store {
   return {
     async read(owner) {
-      const { data, error } = await db.from(TABLE).select('settings,updated_at').eq('line_user_id', owner).maybeSingle();
+      const { data, error } = await table(db).select('settings,updated_at').eq('line_user_id', owner).maybeSingle();
       if (error) throw unavailable();
       return data as Stored | null;
     },
     async write(owner, original, settings) {
       // Compare-and-set prevents a delayed transport failure or another device
       // from overwriting a newer preference or unrelated per-list choices.
-      const request = original ? db.from(TABLE).update({ settings }).eq('line_user_id', owner).eq('updated_at', original.updated_at)
-        : db.from(TABLE).insert({ line_user_id: owner, settings });
+      const request = original ? table(db).update({ settings }).eq('line_user_id', owner).eq('updated_at', original.updated_at)
+        : table(db).insert({ line_user_id: owner, settings });
       const { data, error } = await request.select('settings,updated_at').maybeSingle();
       if (error?.code === '23505') return null;
       if (error) throw unavailable();
@@ -122,7 +131,7 @@ export async function sendBreakoutLineBatch(
   }
 }
 
-export function notifyBreakoutLine(db: SupabaseClient, owner: string, message: PushMessage, token: string, fetcher: typeof fetch) {
+export function notifyBreakoutLine(db: PolicyDatabase, owner: string, message: PushMessage, token: string, fetcher: typeof fetch) {
   return sendBreakoutLineBatch(breakoutLineStore(db), owner, () => resolveLineRecipient(db, owner), token, fetcher,
     message.eventId, [message]);
 }
