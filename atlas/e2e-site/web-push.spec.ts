@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page, type Route } from '@playwright/test';
 import { accessEnvelope, DEVICE_USER_ID, mockEmptyCloudDrawings } from './account-fixture';
-import { isCompactConsole } from './console-nav';
+import { isCompactConsole, openConsoleSection } from './console-nav';
 import { buildReport, mockSite } from './mocks';
 
 const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
@@ -82,13 +82,20 @@ async function cloudAccount(page: Page, subscribed: boolean) {
 }
 
 async function openPanel(page: Page) {
-  await page.goto('./?page=console&view=notifications');
+  if (isCompactConsole(page)) {
+    await page.goto('./?page=console&view=notifications');
+  } else {
+    await page.goto('./?page=console');
+    await openConsoleSection(page,'display');
+  }
   const panel = page.getByRole('region', { name: '手機通知', exact: true });
   await expect(panel).toBeVisible();
   return panel;
 }
 
-test.beforeEach(({ page }) => { test.skip(!isCompactConsole(page), '手機通知 is a 我的 sub-view on phones'); });
+test.beforeEach(({ page }, info) => {
+  test.skip(!isCompactConsole(page) && !info.tags.includes('@inbox-all-widths'), '手機通知 is a 我的 sub-view on phones');
+});
 
 test('iPhone Safari shows the Home Screen steps instead of a toggle that cannot work', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, push: false });
@@ -468,7 +475,7 @@ test('leaving inbox settings prevents a late save from refreshing the next view'
   await expect(panel.getByRole('alert')).toHaveCount(0);
 });
 
-test('foreground inbox keeps a painted reminder unread until the user opens its chart', async ({ page }) => {
+test('foreground inbox keeps a painted reminder unread until the user opens its chart', { tag: '@inbox-all-widths' }, async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true, subscribed: true });
   await mockSite(page, { report: buildReport(20) });
   await cloudAccount(page, true);
@@ -606,7 +613,7 @@ test('two tabs take one offer and switching accounts removes the displayed remin
 });
 
 
-test('inbox mark read and read-all use the verified owner session', async ({ page }) => {
+test('inbox mark read and read-all use the verified owner session', { tag: '@inbox-all-widths' }, async ({ page }) => {
   const state = await mockInbox(page, false);
   state.notices = [unreadNotice, { ...unreadNotice, eventId: '00000000-0000-4000-8000-000000000042', title: '另一則未讀提醒' }];
   await openPanel(page);
