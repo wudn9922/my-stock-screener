@@ -63,7 +63,7 @@ export async function writeListAlertSettings(store: Store, owner: string, value:
   const row = await store.read(owner);
   const existingLineState = stateOf(row?.settings[COLUMN]);
   // Keep the server-controlled field even for older clients that send V1 only.
-  const saved = await store.write(owner, row, { ...value, [COLUMN]: existingLineState });
+  const saved = await store.write(owner, row, existingLineState.revision ? { ...value, [COLUMN]: existingLineState } : value);
   if (!saved) throw conflict();
   return { settings: value, updated_at: saved.updated_at };
 }

@@ -10,6 +10,8 @@ import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff'
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as alertSettings from '../../supabase/functions/user-settings/alertSettings';
+import * as breakoutLine from '../../supabase/functions/user-settings/breakoutLine';
+import * as webPush from '../../supabase/functions/user-settings/webPush';
 
 type Row = Record<string, unknown>;
 /** Exercise the deployed handler's validation and ownership predicates with an offline database. */
@@ -46,6 +48,11 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
       },
       update: (next: Row) => {
         mode = 'update';
+        value = next;
+        return query;
+      },
+      insert: (next: Row) => {
+        mode = 'upsert'; // No duplicate key in the test's new-owner row.
         value = next;
         return query;
       },
@@ -119,6 +126,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     watchlistId,
     watchlistVersion,
     ...alertSettings,
+    ...breakoutLine, ...webPush,
     ...storageAccess,
     ...lineHandoff,
     ...accountIdentity, ...deviceSession,
