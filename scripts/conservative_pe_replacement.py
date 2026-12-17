@@ -34,6 +34,7 @@ STALE_DAYS = 25  # Owner's choice (2026-12-16): replace reports not refreshed fo
 # Owner's choice (2026-12-16): mix score gap and age. 0.4 points a day makes a 25-day-old
 # report weigh the same as a 10-point score gap.
 AGE_WEIGHT = 0.4
+ORCA_1214_MIN_SCORE_GAP = 3  # Applies only to score-based replacements on the exact 1214 alias.
 KINDS = ("missing", "lower-score", "stale")
 LABELS = {"missing": ("Missing", "filled", "still missing"),
           "lower-score": ("Lower score", "replaced", "still lower score"),
@@ -252,7 +253,12 @@ def classify(path, current_route, book, current, *, lower=True, stale=True):
         return None
     value = report_score(book, report)
     gap = current_route.score - value if current_route.score is not None and value is not None else 0
-    if lower and gap > 0:
+    enough_gain = (
+        gap >= ORCA_1214_MIN_SCORE_GAP
+        if current_route.name == "orca-v41-1214" and current_route.model == pe.ORCA_1214_FREE_MODEL
+        else gap > 0
+    )
+    if lower and enough_gain:
         kind = "lower-score"
     elif stale and is_stale:
         kind = "stale"
