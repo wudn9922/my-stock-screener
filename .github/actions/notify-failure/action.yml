@@ -26,7 +26,7 @@ inputs:
     description: Existing LINE failure fallback token
     default: ''
   line-user-id:
-    description: Existing LINE failure fallback recipient
+    description: Dedicated LINE user ID (SYSTEM_FAILURE_LINE_USER_ID); malformed or missing means no LINE fallback
     default: ''
   github-token:
     description: Optional actions-read token for failed job and step metadata

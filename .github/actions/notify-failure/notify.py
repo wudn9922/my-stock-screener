@@ -25,6 +25,7 @@ def clean(value, secrets=(), limit=1000):
     for secret in sorted((s for s in secrets if s), key=len, reverse=True):
         text = text.replace(secret, '[redacted]')
     text = re.sub(r'https?://\S+', '[link omitted]', text)
+    text = re.sub(r'(?<![A-Za-z0-9])U[0-9a-f]{32}(?![A-Za-z0-9])', '[redacted]', text)
     text = re.sub(r'(?i)(?:bearer\s+|(?:token|secret|api[_-]?key|signature)\s*[=:]\s*)\S+', '[redacted]', text)
     return ''.join(c for c in text if c in '\n\t' or ord(c) >= 32)[:limit]
 
@@ -147,7 +148,7 @@ def notify(env, opener=None, now=None):
         discord_allowed = False
     if discord_allowed and post(webhook, {'embeds': [embed], 'allowed_mentions': {'parse': []}}, {}, opener):
         return True
-    if line_token and line_user:
+    if line_token and re.fullmatch(r"U[0-9a-f]{32}", line_user):
         text = f'{title}\nWorkflow：{workflow}\n觸發：{event}\n{detail}\n{run_url}\n{taipei}'
         if post('https://api.line.me/v2/bot/message/push', {'to': line_user, 'messages': [{'type': 'text', 'text': text}]},
                 {'Authorization': f'Bearer {line_token}'}, opener):

@@ -26,3 +26,5 @@ python -m unittest discover -s tests -p test_data_freshness.py -v
 python -m unittest discover -s tests -p test_cancelled_notification_policy.py -v
 actionlint
 ```
+
+System failure notices use only the dedicated `SYSTEM_FAILURE_LINE_USER_ID` configuration. Prefer a secret on callers that pass it explicitly; an owner-approved repository variable under the same name provides compatibility for existing reusable callers that cannot yet pass the dedicated secret. The previous normal report recipient is never used. Before rollout, verify the dedicated configuration is present wherever LINE backup is expected; if unset or malformed only Discord remains available.

@@ -130,4 +130,4 @@ jobs:
     secrets:
       DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
       LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
-      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+      SYSTEM_FAILURE_LINE_USER_ID: ${{ secrets.SYSTEM_FAILURE_LINE_USER_ID }}

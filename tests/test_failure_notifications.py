@@ -18,7 +18,7 @@ spec = importlib.util.spec_from_file_location('failure_notify', ACTION / 'notify
 notify = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(notify)
 WEBHOOK = 'https://discord.com/api/webhooks/111/PRIVATE-WEBHOOK-TOKEN'
-TOKEN, RECIPIENT = 'PRIVATE-LINE-TOKEN', 'PRIVATE-LINE-RECIPIENT'
+TOKEN, RECIPIENT = 'PRIVATE-LINE-TOKEN', 'U' + '1' * 32
 RUN = 'https://github.com/wudn9922/my-stock-screener/actions/runs/12345'
 CHILD = r'''
 import json,os,runpy,sys
@@ -96,6 +96,12 @@ class CompositeDeliveryTest(unittest.TestCase):
         result, output, _ = self.execute('discord-fail')
         self.assertEqual(result['calls'], ['discord', 'line'])
         self.assertIn('delivered=true', output)
+
+    def test_malformed_failure_recipient_does_not_send_line(self):
+        result, output, raw = self.execute('discord-fail', NOTICE_LINE_USER='invalid-offline-recipient')
+        self.assertEqual(result['calls'], ['discord'])
+        self.assertIn('delivered=false', output)
+        self.assertNotIn('invalid-offline-recipient', raw)
 
     def test_both_failed_only_warn_and_exit_zero(self):
         result, output, raw = self.execute('both-fail')
@@ -248,6 +254,21 @@ class WorkflowCoverageTest(unittest.TestCase):
             step = next(s for s in steps if s.get('name') == name)
             self.assertEqual(step['env']['LINE_ACCESS_TOKEN'], '${{ secrets.LINE_ACCESS_TOKEN }}')
         self.assertFalse(any(s.get('name') == 'Notify LINE on failure' for s in steps))
+
+    def test_system_line_receipts_never_use_the_normal_recipient(self):
+        base = ROOT / '.github/workflows'
+        common = yaml.load((base / 'notify-failure.yml').read_text(), Loader=yaml.BaseLoader)
+        sender = next(step for step in common['jobs']['notify']['steps'] if step.get('id') == 'notice')
+        self.assertEqual(sender['with']['line-user-id'],
+                         '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}')
+        for file in ['daily-watchdog.yml', 'startup-failure-watchdog.yml', 'failure-notice-fallback.yml']:
+            doc = yaml.load((base / file).read_text(), Loader=yaml.BaseLoader)
+            senders = [step for job in doc['jobs'].values() for step in job.get('steps', [])
+                       if 'line-user-id' in step.get('with', {})]
+            self.assertTrue(senders, file)
+            for step in senders:
+                self.assertEqual(step['with']['line-user-id'],
+                         '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}')
 
     def test_cancelled_run_fallback_uses_trusted_main_and_skips_reviews_and_sent_receipts(self):
         path = ROOT / '.github/workflows/failure-notice-fallback.yml'

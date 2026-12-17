@@ -16,7 +16,10 @@ on:
         required: false
       LINE_ACCESS_TOKEN:
         required: false
+      SYSTEM_FAILURE_LINE_USER_ID:
+        required: false
       LINE_USER_ID:
+        # Legacy callers can still start, but the shared helper never uses this recipient.
         required: false
 permissions:
   contents: read
@@ -54,7 +57,7 @@ jobs:
           event: ${{ github.event_name }}
           discord-webhook: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
           line-access-token: ${{ secrets.LINE_ACCESS_TOKEN }}
-          line-user-id: ${{ secrets.LINE_USER_ID }}
+          line-user-id: ${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}
           github-token: ${{ github.token }}
           check-superseded: 'true'
           run-conclusion: ${{ steps.cancellation.outputs.conclusion }}
