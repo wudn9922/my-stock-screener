@@ -12,9 +12,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
+    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON, SCHEDULES, parse_cron
 else:
-    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
+    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON, SCHEDULES, parse_cron
 
 UTC = timezone.utc
 EARLY_DISPATCH = timedelta(minutes=3)
@@ -196,7 +196,10 @@ def clock_for(workflow, *, external=False):
         return CronClock(("0 0 1 * *",))
     crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
     if external and workflow == "research-data.yml":
-        crons = tuple(cron for cron in crons if cron != RESEARCH_BTC_ONLY_CRON)
+        # Native-only specialist jobs must not turn a delayed external
+        # research delivery into an unrelated SEC or BTC run.
+        native_only = {RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON}
+        crons = tuple(cron for cron in crons if cron not in native_only)
     return CronClock(crons)
 
 

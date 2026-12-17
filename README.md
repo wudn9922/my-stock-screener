@@ -61,7 +61,8 @@ gcloud scheduler jobs create http daily-stock-screener \
 | `ma-recommendations.yml` | 每月 2 日與 3 日的備援共用一次月批次 |
 | `breadth-calibration.yml`、`daily-watchdog.yml`、`dependency-audit.yml`、`generated-squash.yml` | 對應各自 GitHub cron |
 | `margin-temperature.yml`、`market-calendar.yml`、`tw-chips.yml`、`universe-full.yml`、`warrant-data.yml` | 對應各自 GitHub cron |
-| `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml`、`research-data.yml` | 每個 GitHub cron 時點各有交付；研究按時段沿用台股或美股配方 |
+| `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml` | 每個 GitHub cron 時點各有交付 |
+| `research-data.yml` | 原台股、美股配方照常；週二至週六 17:23 台北的 SEC 8-K 雷達、週日及週一 13:23 台北的 BTC 更新只由 GitHub cron 觸發，不配置外部觸發 |
 
 除上表例外外，建議安排於 [該 workflow 的 GitHub cron](docs/WORKFLOWS.md) 後 5～15 分鐘觸發，最遲 45 分鐘內，避免跨入下一個時段。工作開始排隊的時間用來辨識時段，之後等待 runner 不改變歸屬。 明確加入的外部觸發若早於下一個時段最多 3 分鐘，歸入下一個時段；GitHub cron 和人工維護不變。正式交付只用預設生產參數；強制重跑、日期、補抓、其他市場或試跑等維護模式請用 `delivery=false`。API 查不到執行狀態時，正式交付不發布。
 
