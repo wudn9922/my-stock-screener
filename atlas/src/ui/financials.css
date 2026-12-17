@@ -78,9 +78,32 @@
   .fin-stock-header .fin-head-tools { order: 1; }
 }
 @media (max-width: 1099px) {
-  .fin-stock-header .fin-head-main { display: flex; }
-  .fin-stock-header .fin-header-quote { padding: 0 12px 5px; }
-  .fin-quote-figures strong { font-size: 26px; }
+  /* The dated quote shares the tabs' existing row. It must not push the
+     report controls into a fourth row on an iPhone. */
+  .ws-header.fin-stock-header:has(.fin-header-quote) {
+    display: grid;
+    grid-template: 'title title' 50px 'views quote' minmax(44px, auto) / minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 4px;
+    padding-block-end: 0;
+  }
+  .fin-stock-header .fin-head-main { grid-area: title; }
+  .fin-stock-header .ws-stock-controls {
+    grid-area: views;
+    margin: 0;
+    padding: 0 0 0 8px;
+    border: 0;
+  }
+  .fin-stock-header .fin-header-quote {
+    grid-area: quote;
+    justify-items: end;
+    gap: 1px;
+    padding: 0 10px 0 0;
+    line-height: 1.14;
+  }
+  .fin-header-quote small { font-size: 10px; white-space: nowrap; }
+  .fin-quote-figures { gap: 4px; white-space: nowrap; font-size: 11px; }
+  .fin-quote-figures strong { font-size: 17px; }
   .fin-stock-header .fin-head-tools { margin-left: 0; }
 }
 .fin-outbound-row {

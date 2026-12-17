@@ -181,6 +181,14 @@ test('C4: a directly opened financials page has a regular quote and one row of s
     const evidence = await page.screenshot({ path: info.outputPath('fin-header-' + width + '.png'), scale: 'css' });
     await info.attach('financials header at ' + width + 'px', { body: evidence, contentType: 'image/png' });
   }
+  if (width === 390) {
+    const head = await page.locator('.fin-head').boundingBox();
+    const quote = await price.boundingBox();
+    const tabs = await page.getByRole('navigation', { name: '個股頁面' }).boundingBox();
+    expect(head!.height).toBeLessThanOrEqual(149);
+    expect(quote!.y).toBeLessThan(tabs!.y + tabs!.height);
+    expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(quote!.x);
+  }
   const [star, share, menu] = await Promise.all([
     actions.getByTestId('list-star').boundingBox(),
     actions.getByRole('button', { name: '分享個股連結' }).boundingBox(),
