@@ -164,9 +164,10 @@ jobs:
         working-directory: atlas
         run: python -u scripts/build_growth.py
 
-      - name: Build Taiwan monthly revenue (TWSE / TPEx)
+      - id: taiwan_monthly_revenue
+        name: Build Taiwan monthly revenue (TWSE / TPEx)
         if: contains(inputs.markets || 'TW,US', 'TW')
-        run: python -u scripts/build_tw_monthly_revenue.py
+        run: python -u scripts/build_tw_monthly_revenue.py --keep-verified-previous
 
       - name: Publish owned outputs to generated and durable records to main
         id: publish_generated
@@ -183,6 +184,7 @@ jobs:
           [ -d docs/report/financials ] && git add -A docs/report/financials
           [ -f docs/report/growth.json ] && git add docs/report/growth.json
           if [ -f docs/report/tw-monthly-revenue.json ]; then git add -f docs/report/tw-monthly-revenue.json; fi
+          if [ -f docs/report/tw-monthly-revenue-status.json ]; then git add -f docs/report/tw-monthly-revenue-status.json; fi
           if [ -f docs/report/fundamentals/tw-mops-backfill.json ]; then git add -f docs/report/fundamentals/tw-mops-backfill.json; fi
           if git diff --cached --quiet; then
             echo "No changes to commit"
@@ -212,12 +214,17 @@ jobs:
           steps = json.loads(os.environ['NOTIFY_STEP_RESULTS'])
           names = json.loads(os.environ['NOTIFY_STEP_NAMES'])
           failed = [label for key, label in names.items() if steps.get(key, {}).get('outcome') == 'failure']
+          revenue = steps.get('taiwan_monthly_revenue', {})
+          if revenue.get('outputs', {}).get('outcome') == 'held':
+              failed.append('上櫃月營收沿用上次已驗證快照，本次未發布新月營收')
+          elif revenue.get('outcome') == 'failure':
+              failed.append('Taiwan monthly revenue (TWSE / TPEx)')
           with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
               stream.write('has_partial=' + str(bool(failed)).lower() + '\n')
               stream.write('summary=' + json.dumps(failed, ensure_ascii=False) + '\n')
           PY
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') && steps.notice_soft_01.outputs.mops_transport_ok == 'true' && steps.notice_soft_06.outcome == 'success'
+        if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') && steps.notice_soft_01.outputs.mops_transport_ok == 'true' && steps.notice_soft_06.outcome == 'success' && steps.taiwan_monthly_revenue.outputs.outcome == 'published'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "build"]

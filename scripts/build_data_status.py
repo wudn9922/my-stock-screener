@@ -18,7 +18,8 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import artifact_outcomes, data_status_history, market_holds, workflow_cadence, workflow_delivery_status
+    from . import (artifact_outcomes, data_status_history, market_holds, monthly_revenue_outcome,
+                   workflow_cadence, workflow_delivery_status)
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
     from .universe_eligibility_policy import STALE_TRADING_DAYS
@@ -26,6 +27,7 @@ else:
     import artifact_outcomes
     import data_status_history
     import market_holds
+    import monthly_revenue_outcome
     import research_freshness as research
     import scheduled_workflow_guard as guard
     import workflow_cadence
@@ -757,6 +759,18 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     events_warning = upcoming_warning(Path(root) / "docs/report", now)
     if events_warning:
         sources.append(events_warning)
+    if hold := monthly_revenue_outcome.verified_hold(Path(root) / "docs/report", now):
+        tz = data_status_history.TAIPEI
+        observed = parsed_time(hold["checkedAt"]).astimezone(tz)
+        current = now.astimezone(tz)
+        expected = monthly_revenue_outcome.previous_calendar_month(current, tz=tz)
+        status = "stale" if current.day >= 16 and hold["month"] < expected else "retained"
+        sources.append(dict(id="tw-monthly-revenue-held", name="上櫃月營收沿用",
+                            market="TW", dataDate=None, generatedAt=hold["generatedAt"],
+                            expectedDate=None, lagTradingDays=None, status=status,
+                            reason=f"資料月 {hold['month']}。{observed:%m/%d %H:%M} 台北查核："
+                                   "上櫃來源暫時無法取得，上市與上櫃月營收仍保留上次可驗證的整份快照，"
+                                   "這不是新的月營收交付。"))
     by_id = {row["id"]: row for row in sources}
     insider = by_id.get("us-insider-buys")
     if insider and insider["status"] == "missing":
