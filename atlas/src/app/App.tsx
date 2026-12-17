@@ -1929,6 +1929,7 @@ export function App({
                   )}
                   {tf === '1D' && !unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
                     <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
+                      latestIndexBar={isIndex ? result?.bars.at(-1) : undefined}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
                   {chartIndicators.map((i) => {

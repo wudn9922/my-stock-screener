@@ -101,7 +101,18 @@ test('a live ^TWII bar without source volume takes the verified 5m volume', asyn
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,800 張');
   await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('成交量');
   await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
-  await expect(page.getByTestId('same-time-volume')).toBeVisible();
+  const comparison = page.getByTestId('same-time-volume');
+  await expect(comparison).toBeVisible();
+  await expect(comparison).toHaveAttribute('title', /累計 1,800 張，.*同時段 [\d,]+ 張/);
+  await expect(comparison).not.toHaveAttribute('title', /單位/);
+});
+
+test('an unreconstructed ^TWII daily source quantity and its tooltip do not guess shares or lots', async ({ page }) => {
+  await chart(page, '^TWII', twii(100_000), 4_723_000);
+  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('4,723,000 單位');
+  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('來源量（口徑待確認）');
+  await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /累計 1,800,000 單位，.*同時段 [\d,]+ 單位/);
+  await expect(page.getByTestId('same-time-volume')).not.toHaveAttribute('title', /[股張]/);
 });
 
 test('a live ^TWII bar says so when no same-unit intraday volume exists, with no ratio', async ({ page }) => {
