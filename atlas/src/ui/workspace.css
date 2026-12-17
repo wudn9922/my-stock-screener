@@ -2213,8 +2213,8 @@
 @media (min-width: 1100px) and (max-width: 1439px) {
   .ws-header > .ws-symbol,
   .ws-header > .ws-stock-statistics { flex-shrink: 0; }
-  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 120px; }
-  .ws-header > .ws-price-block { min-width: 240px; }
+  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 164px; }
+  .ws-header > .ws-price-block { min-width: 210px; }
 }
 @media (min-width: 1100px) {
   /* Long timestamps can reach the search icon even at 1440px. */
@@ -2223,11 +2223,11 @@
 @media (min-width: 1100px) and (max-width: 1279px) {
   /* The shared workspace and stock header can load in separate lazy CSS chunks. */
   .app-shell > .ws-header { gap: 8px; }
-  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 90px; }
+  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 140px; }
 }
 /* Below 1180px the refresh button keeps only its icon (its name stays in aria-label and title). */
 @media (min-width: 1100px) and (max-width: 1179px) {
-  .ws-header > .ws-price-block { min-width: 228px; }
+  .ws-header > .ws-price-block { min-width: 184px; }
   .ws-header-actions .ws-refresh-button { width: 40px; gap: 0; padding: 0; justify-content: center; font-size: 0; }
 }
 

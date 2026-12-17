@@ -3,7 +3,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Locator } from '@playwright/test';
 import { mockMarketLogin } from './account-fixture';
 import { archives, clock } from './archive-fixture';
-import { buildReport, mockSite, yahooChart } from './mocks';
+import { buildReport, directory, mockSite, yahooChart } from './mocks';
 import { openStockMenu } from '../e2e/site-helpers';
 
 async function paintedSeries(chart: Locator) {
@@ -255,5 +255,28 @@ for (const volume of [0, 9]) test(`AAPL 15m distinguishes a 13:11:56 quote from 
   } else {
     await expect(page.getByText(/最後一筆（非 15 分鐘格點，未確認為 K 棒）.*02:11:56/)).toBeVisible();
     await expect(page.getByText(/盤中報價觀測/)).toHaveCount(0);
+  }
+});
+
+
+test('C11: familiar US names and the 0050 name stay inside the stock header', async ({ page }, info) => {
+  await mockSite(page);
+  await page.route('**/my-stock-screener/atlas/symbols/directory.json', route => route.fulfill({ json: { ...directory,
+    items: [...directory.items, ['MMS', 'Maximus Inc.', 'NYSE'], ['ANT', 'ANT Group Holdings', 'NASDAQ'], ['0050.TW', '元大台灣50', 'TWSE']],
+  } }));
+  for (const symbol of ['AAPL', 'NVDA', 'MMS', 'ANT', '0050.TW']) {
+    await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+    const name = page.locator('.ws-header .ws-symbol-name:visible');
+    await expect(name, symbol).toBeVisible();
+    await expect(name, symbol).not.toBeEmpty();
+    const fit = await name.evaluate(el => ({ actual: el.scrollWidth, visible: el.clientWidth, text: el.textContent }));
+    if (symbol === 'AAPL' || symbol === '0050.TW') expect(fit.visible).toBeGreaterThanOrEqual(fit.actual - 1);
+    else expect(fit.visible, fit.text ?? symbol).toBeGreaterThanOrEqual(45);
+    if (symbol === 'ANT') {
+      await expect(page.locator('.ws-quote')).not.toContainText(/·\s*$/);
+    }
+    if (symbol === 'AAPL' || symbol === '0050.TW') {
+      await info.attach(symbol + '-stock-header.png', { body: await page.screenshot(), contentType: 'image/png' });
+    }
   }
 });

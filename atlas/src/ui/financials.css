@@ -165,9 +165,7 @@
 .fin-tile-sub {
   font-size: 11px;
   color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
 }
 
 /* -- Notes */
@@ -1078,9 +1076,8 @@
 .fin-quarter-label {
   font-size: 11px;
   color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .fin-quarter-value {
   font-size: clamp(15px, 4.2vw, 18px);
