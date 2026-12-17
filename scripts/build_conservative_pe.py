@@ -1200,10 +1200,23 @@ def provider_usage(state, row, current):
     return dict(window)
 
 
-def provider_hold_scope(row):
-    # Gemini quotas are model-specific. Compatibility gateways expose a
-    # shared subscription/account across model aliases for the same key.
-    return quota_key(row) if row["type"] == "gemini" else row["secret"]
+def provider_hold_scope(row, *, account=False):
+    return row["secret"] if account else quota_key(row)
+
+
+def confirmed_account_quota_402(row, response):
+    # An HTTP status or error message alone does not establish account scope.
+    # OrcaRouter distinguishes gateway-owned workspace quota exhaustion from
+    # free-model capacity and upstream errors: https://docs.orcarouter.ai/operations/errors
+    if (response.status_code != 402 or row["secret"] != ORCA_SECRET or row["base_url"] != ORCA_BASE
+            or response.url != ORCA_BASE + "/chat/completions"):
+        return False
+    try:
+        error = response.json(object_pairs_hook=orca_1214_json_object).get("error")
+    except (ValueError, AttributeError):
+        return False
+    return (isinstance(error, dict) and error.get("type") == "orcarouter_api_error"
+            and error.get("code") == "insufficient_user_quota")
 
 
 def provider_hold_deadline(row, current, provider_wait=None):
@@ -1218,7 +1231,10 @@ def parse_provider_holds(data):
     holds = {}
     for key, value in data.items():
         try:
-            if (not isinstance(key, str) or not re.fullmatch(r"[A-Z][A-Z0-9_]{0,49}(?::[a-zA-Z0-9._-]{1,80})?", key)
+            # Keep the existing credential-only keys; exact model keys can
+            # include vendor/path names, Cloudflare's @cf, and the :free suffix.
+            if (not isinstance(key, str) or not re.fullmatch(
+                    r"[A-Z][A-Z0-9_]{0,49}(?::[@A-Za-z0-9][A-Za-z0-9._/@-]{0,199}(?::free)?)?", key)
                     or not isinstance(value, dict) or set(value) != {"until", "cause"}
                     or value["cause"] not in ("http-402", "long-retry-after")):
                 raise ValueError
@@ -1232,9 +1248,11 @@ def parse_provider_holds(data):
 
 
 def provider_available(state, row, current, prompt=None):
-    hold = state.get("providerHolds", {}).get(provider_hold_scope(row))
-    if hold and dt.datetime.fromisoformat(hold["until"]) > current:
-        return False
+    holds = state.get("providerHolds", {})
+    for account in (False, True):
+        hold = holds.get(provider_hold_scope(row, account=account))
+        if hold and dt.datetime.fromisoformat(hold["until"]) > current:
+            return False
     usage = provider_usage(state, row, current)
     if state["providers"].get(row["id"], 0) >= row["daily_limit"] or usage["used"] >= row["daily_limit"]:
         return False
@@ -1680,7 +1698,12 @@ class Providers:
             if reason == "http-402" or (provider_wait is not None and provider_wait >= PROVIDER_DAY_HOLD_SECONDS):
                 held = self.state.setdefault("providerHolds", {})
                 until = provider_hold_deadline(row, self.current(), provider_wait).isoformat()
-                scope = provider_hold_scope(row)
+                if reason == "http-402":
+                    account_hold = confirmed_account_quota_402(row, response)
+                else:
+                    # Preserve the existing scope for lengthy Retry-After.
+                    account_hold = row["type"] != "gemini"
+                scope = provider_hold_scope(row, account=account_hold)
                 prior = held.get(scope)
                 if not prior or dt.datetime.fromisoformat(prior["until"]) < dt.datetime.fromisoformat(until):
                     held[scope] = {"until": until,
@@ -1688,7 +1711,9 @@ class Providers:
                 self.disabled.add(provider)
                 self.publish(self.state)
                 print(f"provider_hold provider={provider} until={held[scope]['until']} cause={held[scope]['cause']}", flush=True)
-                if dynamic:
+                # A 402 already blocks this model. Don't let the pool flag
+                # turn a model-scoped rejection into an account-wide pause.
+                if dynamic and (reason != "http-402" or account_hold):
                     self.halt_pool(provider)
                 raise self.failure(provider, reason, ProviderTransient)
             if dynamic:

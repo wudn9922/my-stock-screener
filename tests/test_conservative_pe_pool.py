@@ -215,6 +215,20 @@ class PrivateFreePool(unittest.TestCase):
         self.assertEqual(p.available(), [])
         self.assertEqual(self.session.post.call_count, 2)
 
+    def test_unknown_402_holds_reviewed_model_without_halting_entire_pool(self):
+        p = self.provider()
+        row = p.rows[ROUTER]
+        self.session.post.return_value = Mock(status_code=402, headers={})
+        with self.assertRaisesRegex(m.ProviderTransient, "^http-402$"):
+            p.call(ROUTER, "fixture")
+        self.session.post.assert_called_once()
+        self.assertNotIn(ROUTER, p.available())
+        self.assertNotIn("poolHalted", p.state)
+        self.assertEqual(set(p.state["providerHolds"]), {m.quota_key(row)})
+        constraints = self.session.post.call_args.kwargs["json"]["provider"]
+        self.assertFalse(constraints["allow_fallbacks"])
+        self.assertEqual(constraints["max_price"], dict(prompt=0, completion=0, request=0))
+
     def test_incomplete_or_mismatched_receipt_never_admitted(self):
         for path, key, value in (
             ("", "model", "alias"), ("", "provider", "example"), ("usage", "cost", None),

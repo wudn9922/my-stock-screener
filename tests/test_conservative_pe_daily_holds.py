@@ -50,6 +50,77 @@ class DailyHolds(unittest.TestCase):
         self.assertFalse(m.provider_available(provider.state, row | {"model": "alternate-id"}, NOW))
         self.assertEqual(provider.state["providerHolds"]["GROQ_API_KEY"]["cause"], "long-retry-after")
 
+    def test_402_holds_only_exact_model_without_gateway_account_exhaustion_proof(self):
+        account = {"type": "orcarouter_api_error", "code": "insufficient_user_quota"}
+        request_url = m.ORCA_BASE + "/chat/completions"
+        cases = [
+            (None, request_url, False),
+            ({"message": "The entire account has run out of credits"}, request_url, False),
+            (account | {"code": "free_quota_exhausted"}, request_url, False),
+            (account | {"type": "upstream_error"}, request_url, False),
+            (account, "https://other.example/v1/chat/completions", False),
+            (account, request_url, True),
+        ]
+        for error, url, should_hold_account in cases:
+            with self.subTest(error=error, url=url), TemporaryDirectory() as folder:
+                session, publish = Mock(), Mock()
+                row = m.aa_orcarouter_provider("vendor/test-free")
+                reply = response(402, payload={"error": error}, headers={"Retry-After": "7200"})
+                reply.url = url
+                session.post.return_value = reply
+                start = NOW + timedelta(hours=23)
+                provider = m.Providers(session, {m.ORCA_SECRET: "fixture"}, config=[row], current=lambda start=start: start,
+                                       clock=lambda: 0, sleep=Mock(), publish=publish)
+                with self.assertRaisesRegex(m.ProviderTransient, "^http-402$"):
+                    provider.call(row["id"], "fixture")
+                session.post.assert_called_once()
+                self.assertFalse(session.post.call_args.kwargs["allow_redirects"])
+                path = Path(folder) / "budget.json"
+                path.write_text(json.dumps(publish.call_args.args[0]))
+                self.assertEqual(m.provider_usage(provider.state, row, start)["attempts"], 1)
+                next_day = start + timedelta(minutes=90)
+                state = m.budget_state(path, next_day)
+                key = m.ORCA_SECRET if should_hold_account else m.quota_key(row)
+                self.assertEqual(state["providerHolds"], {key: {
+                    "until": (start + timedelta(hours=2)).isoformat(), "cause": "http-402"}})
+                self.assertFalse(m.provider_available(state, row | {"id": "alias"}, next_day))
+                self.assertEqual(m.provider_available(state, row | {"id": "other", "model": "vendor/other-free"}, next_day),
+                                 not should_hold_account)
+                self.assertTrue(m.provider_available(state, configured("groq-qwen")[0], next_day))
+                self.assertTrue(m.provider_available(state, row, start + timedelta(hours=2)))
+
+    def test_duplicate_or_malformed_402_payload_does_not_prove_account_scope(self):
+        row = m.aa_orcarouter_provider("vendor/test-free")
+        for body in (b"not json", b"[]", b'{"error":{"type":"orcarouter_api_error",'
+                     b'"code":"free_quota_exhausted","code":"insufficient_user_quota"}}'):
+            reply = requests.Response()
+            reply.status_code = 402
+            reply.url = m.ORCA_BASE + "/chat/completions"
+            reply._content = body
+            with self.subTest(body=body):
+                self.assertFalse(m.confirmed_account_quota_402(row, reply))
+
+    def test_hold_ledger_accepts_exact_routed_model_keys_and_preserves_legacy_account_holds(self):
+        rows = [m.aa_openrouter_provider("meta/muse-ember-1.1:free", 20),
+                configured("cloudflare-qwen")[0], m.aa_orcarouter_provider(m.ORCA_1214_FREE_MODEL),
+                m.aa_orcarouter_provider("a" * 64 + "/" + "b" * 128 + "-free")]
+        m.check_aa_orcarouter(rows[-1])
+        keys = [m.quota_key(row) for row in rows] + ["GROQ_API_KEY"]
+        until = (NOW + timedelta(days=1)).isoformat()
+        holds = {key: {"until": until, "cause": "http-402"} for key in keys}
+        self.assertEqual(set(m.parse_provider_holds(holds)), set(keys))
+        for ambiguous in ("KEY:vendor/model:paid", "KEY:vendor/model:free:free", "KEY:vendor model", "KEY:vendor/model\n"):
+            with self.subTest(ambiguous=ambiguous), self.assertRaises(m.Invalid):
+                m.parse_provider_holds({ambiguous: holds[keys[0]]})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "budget.json"
+            path.write_text(json.dumps(m.empty_budget(NOW) | {"providerHolds": holds}))
+            later = NOW + timedelta(minutes=1)
+            state = m.budget_state(path, later)
+            for row in rows + configured("groq-qwen"):
+                self.assertFalse(m.provider_available(state, row, later))
+            self.assertTrue(m.provider_available(state, rows[0] | {"model": "meta/different:free"}, later))
+
     def test_connection_and_payment_do_not_collapse_into_known_capacities(self):
         self.assertIn("http-402", m.CAPACITY_ERRORS)
         self.assertFalse(m.upstream_request_error(ValueError("http-402")))
