@@ -24,7 +24,9 @@ test('LINE breakout reminders default off; only the signed-in account can enable
     }
     const output = body.action === 'push.breakoutLine.status' || body.action === 'push.breakoutLine.save'
       ? { available: true, enabled, suspended: false }
-      : body.action === 'push.status' ? { configured: false, devices: [], limit: 10 } : {};
+      : body.action === 'push.status' ? { configured: false, devices: [], limit: 10 }
+        : body.action === 'push.inbox.status' ? { enabled: false }
+          : body.action === 'push.eventDigest.status' ? { available: true, enabled: false } : [];
     return route.fulfill({ json: { ok: true, data: output } });
   });
   await page.goto('./?page=console&view=notifications');
