@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 
 import requests
 import os
@@ -9,7 +9,7 @@ from breakout_alert.config import (
     get_supabase_service_key,
     get_supabase_user_id,
 )
-from breakout_alert.account_permissions import require_cloud_storage
+from breakout_alert.account_permissions import CloudStorageDenied, require_cloud_storage
 
 
 GROUP_NAME_TO_KEY = {
@@ -1063,6 +1063,37 @@ class SupabaseStore:
         group_id,
         ticker
     ):
+        group_id, ticker = str(group_id), str(ticker)
+        # One service-only RPC checks the same owner policy in the database and
+        # reads all needed MA rows atomically. Do not use a TTL for revoked grants.
+        if not getattr(self, "_legacy_monitor_read", False):
+            response = self.session.post(
+                f"{self.rest_url}/rpc/atlas_monitor_read_states",
+                json={"owner_key": self.user_id, "stock_group": group_id, "stock_symbol": ticker},
+                timeout=25,
+            )
+            try:
+                data = response.json()
+            except (ValueError, TypeError):
+                data = None
+            code = data.get("code") if isinstance(data, dict) else None
+            if response.status_code < 400:
+                rows = data.get("rows") if isinstance(data, dict) else None
+                if not isinstance(rows, list) or any(
+                    not isinstance(row, dict) or row.get("line_user_id") != self.user_id
+                    or str(row.get("group_id")) != group_id or row.get("ticker") != ticker
+                    for row in rows
+                ):
+                    raise SupabaseRequestError("Invalid monitor state result")
+                return rows
+            if response.status_code in (401, 403) or code == "42501":
+                raise CloudStorageDenied("Monitor storage permission not granted")
+            if response.status_code != 404 or code not in {"PGRST202", "42883"}:
+                raise SupabaseRequestError("Monitor state RPC unavailable", status_code=response.status_code)
+            # Deployable in either order. Only a known missing migration can
+            # fall back, and the older _request still checks permission every time.
+            self._legacy_monitor_read = True
+
         rows = self._request(
             "GET",
             "breakout_alert_state",
