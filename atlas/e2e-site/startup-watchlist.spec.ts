@@ -212,3 +212,20 @@ test('[b14-b] a missing startup helper cannot cover a successfully loaded app', 
   await page.getByRole('button', { name: '我的清單', exact: true }).click();
   await expect(page.getByRole('button', { name: '我的清單', exact: true })).toHaveAttribute('aria-pressed', 'true');
 });
+
+test('C16: the initial market route does not request unrelated settings and data chunks', async ({ page }, info) => {
+  await mockSite(page);
+  const scripts: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (path.includes('/assets/') && path.endsWith('.js')) scripts.push(path);
+  });
+  await page.goto('./?page=markets&market=tw');
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
+  await expect(page.locator('.index-card').first()).toBeVisible();
+  expect(scripts.some(path => /\/MarketsPage-/.test(path))).toBe(true);
+  expect(scripts.filter(path => /\/(?:StorageAdminPanel|RatesView|rates|GrowthProvider|Inbox|LegacyImportCard)-/.test(path))).toEqual([]);
+  await info.attach('market-route-lazy-chunks.json', {
+    body: JSON.stringify(scripts, null, 2), contentType: 'application/json',
+  });
+});

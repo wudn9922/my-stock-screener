@@ -5,7 +5,7 @@ import { assetSnapshotDates, currentTaiwanFxReference } from '../src/pages/world
 import { dailyReportPublicationLabel } from '../src/report/dataStatus';
 import { japanMonthlyFitNotice } from '../src/report/bondResearch';
 import { previousReportDateText } from '../src/ui/PreviousReportDate';
-import { copyAccountKey, maskedAccountKey } from '../src/ui/StorageAdminPanel';
+import { copyAccountKey, maskedAccountKey } from '../src/ui/StorageModeNotice';
 import { extendVolumeWithSettledDay, isCompleteResearchDay } from '../src/pages/researchClosingData';
 import type { LiveDaily } from '../src/market-data/LiveQuotes';
 import type { BarResult } from '../src/market-data/MarketDataProvider';

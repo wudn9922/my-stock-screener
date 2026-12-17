@@ -10,7 +10,7 @@ import { deviceLabel, pushSupport } from '../src/push/webPush';
 const IPHONE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
 const ANDROID = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
 const KEY = 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocInmYWAmS6TlzAC8wEqKK6PBru3jl7A8';
-afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
+afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 const host = (userAgent: string, options: { standalone?: boolean; push?: boolean; worker?: boolean; touch?: number } = {}) => ({
   navigator: { userAgent, platform: '', maxTouchPoints: options.touch ?? 5, standalone: options.standalone, ...(options.worker === false ? {} : { serviceWorker: {} }) } as unknown as Navigator,
@@ -358,7 +358,7 @@ it('only the iOS Home Screen app guesses taps from disappeared notifications', a
 });
 
 /** Run public/push-sw.js against a fake worker global. */
-function worker(windows: { url: string; focus?: () => Promise<unknown>; postMessage?: (m: unknown, ports: MessagePort[]) => void; navigate?: (url: string) => Promise<unknown> }[] = [], indexedDB: IDBFactory = new IDBFactory()) {
+function worker(windows: { url: string; focus?: () => Promise<unknown>; postMessage?: (m: unknown, ports: MessagePort[]) => void; navigate?: (url: string) => Promise<unknown> }[] = [], indexedDB: IDBFactory = new IDBFactory(), timeouts?: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'>) {
   const listeners: Record<string, (event: unknown) => void> = {};
   const shown: { title: string; options: Record<string, unknown> }[] = [];
   const opened: string[] = [];
@@ -375,7 +375,7 @@ function worker(windows: { url: string; focus?: () => Promise<unknown>; postMess
   };
   // Keep the fake worker's acknowledgement timeout short.
   const fastTimeout = (callback: () => void, ms: number) => setTimeout(callback, Math.min(ms, 20));
-  runInNewContext(readFileSync(new URL('../public/push-sw.js', import.meta.url), 'utf8'), { self, URL, Date, Number, String, MessageChannel, setTimeout: fastTimeout, clearTimeout, indexedDB });
+  runInNewContext(readFileSync(new URL('../public/push-sw.js', import.meta.url), 'utf8'), { self, URL, Date, Number, String, MessageChannel, setTimeout: timeouts?.setTimeout ?? fastTimeout, clearTimeout: timeouts?.clearTimeout ?? clearTimeout, indexedDB });
   const dispatch = async (type: string, event: Record<string, unknown>) => {
     let pending: Promise<unknown> = Promise.resolve();
     listeners[type]({ ...event, waitUntil: (promise: Promise<unknown>) => { pending = promise; } });
@@ -527,6 +527,25 @@ describe('push-only worker', () => {
     expect(posted).toEqual([{ type: 'atlas-push-open', url }]);
     expect(navigate).not.toHaveBeenCalled();
     expect(sw.opened).toEqual([]);
+  });
+
+  it('keeps the actual acknowledgement deadline before navigating', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const url = 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&symbol=2330.TW&tf=1D';
+    let sent!: () => void;
+    const posted = new Promise<void>(resolve => { sent = resolve; });
+    const navigate = vi.fn(async () => ({ focus: async () => undefined }));
+    const sw = worker([{
+      url: 'https://wudn9922.github.io/my-stock-screener/atlas/', navigate,
+      focus: vi.fn(async () => undefined), postMessage: (_, [port]) => { port.close(); sent(); },
+    }], new IDBFactory(), { setTimeout, clearTimeout });
+    const dispatched = sw.dispatch('notificationclick', { notification: { close: vi.fn(), data: { url } } });
+    await posted;
+    await vi.advanceTimersByTimeAsync(749);
+    expect(navigate).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await dispatched;
+    expect(navigate).toHaveBeenCalledWith(url);
   });
 
   it('falls back to the stock URL when an existing page does not acknowledge the tap', async () => {

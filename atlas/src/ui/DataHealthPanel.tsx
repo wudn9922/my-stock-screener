@@ -3,8 +3,6 @@ import { dataHealth, healthAge, type HealthEntry } from '../report/dataHealth';
 import type { ReportState } from '../report/useReport';
 import { loadUniverse } from '../report/universe';
 import { loadThemes } from '../report/themes';
-import { growthItemCountForMarket, growthSourceStatus, loadMarketGrowth } from '../fundamentals/GrowthProvider';
-import { fetchRates } from '../report/rates';
 import { formatDateTime } from './format';
 import './research.css';
 
@@ -67,6 +65,7 @@ export function DataHealthPanel({ report }: { report: ReportState }) {
         id: `growth-${market}`,
         label: `${market === 'TW' ? '台股' : '美股'}成長指標`,
         run: async (): Promise<HealthEntry> => {
+          const { growthItemCountForMarket, growthSourceStatus, loadMarketGrowth } = await import('../fundamentals/GrowthProvider');
           const result = await loadMarketGrowth(market, true);
           const status = growthSourceStatus();
           return {
@@ -85,6 +84,7 @@ export function DataHealthPanel({ report }: { report: ReportState }) {
         id: 'rates',
         label: '美債與利率',
         run: async (): Promise<HealthEntry> => {
+          const { fetchRates } = await import('../report/rates');
           const result = await fetchRates();
           return result.status === 'ok'
             ? {
