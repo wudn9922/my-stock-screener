@@ -158,8 +158,13 @@ describe("public market-symbol output excludes private accounts", () => {
     SUPABASE_URL: "https://offline.invalid",
     SUPABASE_SERVICE_ROLE_KEY: "offline-test-only",
     SUPABASE_USER_ID: owner,
+    ADMIN_LINE_USER_ID: owner,
   };
   it("rejects an unset or nonowner account before any request", async () => {
+    for (const configuredOwner of ["", "malformed-offline-owner"])
+      await expect(
+        fetchScreenerSymbols({ ...env, ADMIN_LINE_USER_ID: configuredOwner }, h.fetch),
+      ).rejects.toThrow("administrator");
     for (const userId of ["", "U-test", user])
       await expect(
         fetchScreenerSymbols({ ...env, SUPABASE_USER_ID: userId }, h.fetch),

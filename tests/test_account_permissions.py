@@ -11,7 +11,6 @@ from unittest.mock import Mock, patch
 import requests
 
 from breakout_alert.account_permissions import (
-    DEFAULT_ADMIN_LINE_ID,
     CloudStorageDenied,
     is_public_report_owner,
     require_cloud_storage,
@@ -21,6 +20,7 @@ from breakout_alert.supabase_store import SupabaseStore
 
 USER = "U11111111111111111111111111111111"
 OTHER = "U22222222222222222222222222222222"
+FIXTURE_ADMIN_ID = "U" + "c" * 32
 REST = "https://offline.invalid/rest/v1"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -43,12 +43,12 @@ def main_functions(*names, source_path="main.py", **namespace):
 
 class StorageConsentTests(unittest.TestCase):
     def setUp(self):
-        owner = patch.dict(os.environ, {"ADMIN_LINE_USER_ID": DEFAULT_ADMIN_LINE_ID})
+        owner = patch.dict(os.environ, {"ADMIN_LINE_USER_ID": FIXTURE_ADMIN_ID})
         owner.start()
         self.addCleanup(owner.stop)
 
     def test_default_owner_only_and_no_automatic_enrollment(self):
-        for user, expected in [(DEFAULT_ADMIN_LINE_ID, "cloud"), (USER, "none")]:
+        for user, expected in [(FIXTURE_ADMIN_ID, "cloud"), (USER, "none")]:
             with self.subTest(user=user):
                 request = Mock(return_value=response([]))
                 self.assertEqual(storage_mode(user, REST, request=request), expected)
@@ -63,8 +63,20 @@ class StorageConsentTests(unittest.TestCase):
                     timeout=15,
                 )
 
+    def test_unset_or_invalid_owner_never_gets_implicit_admin_access(self):
+        for configured in ("", "malformed-fixture"):
+            with patch.dict(os.environ, {"ADMIN_LINE_USER_ID": configured}):
+                self.assertFalse(is_public_report_owner(FIXTURE_ADMIN_ID))
+                self.assertEqual(storage_mode(FIXTURE_ADMIN_ID, REST,
+                                              request=Mock(return_value=response([]))), "none")
+        # Explicit consent is not administrator authorization and stays unchanged.
+        with patch.dict(os.environ, {"ADMIN_LINE_USER_ID": ""}):
+            explicit = response([{"line_user_id": USER, "storage_mode": "cloud"}])
+            self.assertEqual(storage_mode(USER, REST, request=Mock(return_value=explicit)), "cloud")
+            self.assertFalse(is_public_report_owner(USER))
+
     def test_explicit_policy_overrides_owner_default(self):
-        for user in [USER, DEFAULT_ADMIN_LINE_ID]:
+        for user in [USER, FIXTURE_ADMIN_ID]:
             for mode in ["none", "device", "cloud"]:
                 with self.subTest(user=user, mode=mode):
                     request = Mock(
@@ -78,7 +90,7 @@ class StorageConsentTests(unittest.TestCase):
         for code in ["42P01", "PGRST205"]:
             request = Mock(return_value=response({"code": code}, 404))
             self.assertEqual(
-                storage_mode(DEFAULT_ADMIN_LINE_ID, REST, request=request), "cloud"
+                storage_mode(FIXTURE_ADMIN_ID, REST, request=request), "cloud"
             )
             self.assertEqual(storage_mode(USER, REST, request=request), "none")
 
@@ -101,7 +113,7 @@ class StorageConsentTests(unittest.TestCase):
         for status in [401, 403, 429, 500]:
             self.assertEqual(
                 storage_mode(
-                    DEFAULT_ADMIN_LINE_ID,
+                    FIXTURE_ADMIN_ID,
                     REST,
                     request=Mock(return_value=response({}, status)),
                 ),
@@ -114,7 +126,7 @@ class StorageConsentTests(unittest.TestCase):
         ]:
             self.assertEqual(
                 storage_mode(
-                    DEFAULT_ADMIN_LINE_ID, REST, request=Mock(side_effect=error)
+                    FIXTURE_ADMIN_ID, REST, request=Mock(side_effect=error)
                 ),
                 "none",
             )
@@ -151,7 +163,7 @@ class StorageConsentTests(unittest.TestCase):
     def test_configured_owner_is_exact_and_valid(self):
         with patch.dict(os.environ, {"ADMIN_LINE_USER_ID": USER}):
             self.assertTrue(is_public_report_owner(USER))
-            self.assertFalse(is_public_report_owner(DEFAULT_ADMIN_LINE_ID))
+            self.assertFalse(is_public_report_owner(FIXTURE_ADMIN_ID))
             self.assertFalse(is_public_report_owner(USER + "\n"))
         with patch.dict(os.environ, {"ADMIN_LINE_USER_ID": "not-a-line-id"}):
             self.assertFalse(is_public_report_owner("not-a-line-id"))
@@ -207,7 +219,7 @@ class ScheduledStoreConsentTests(unittest.TestCase):
 
 class PublicReportingPrivacyTests(unittest.TestCase):
     def setUp(self):
-        owner = patch.dict(os.environ, {"ADMIN_LINE_USER_ID": DEFAULT_ADMIN_LINE_ID})
+        owner = patch.dict(os.environ, {"ADMIN_LINE_USER_ID": FIXTURE_ADMIN_ID})
         owner.start()
         self.addCleanup(owner.stop)
 
@@ -245,7 +257,7 @@ class PublicReportingPrivacyTests(unittest.TestCase):
                 write_json_atomic=write,
                 validate_report=validate_report,
             )["write_report_json"]
-            writer(payload, source_user_id=DEFAULT_ADMIN_LINE_ID)
+            writer(payload, source_user_id=FIXTURE_ADMIN_ID)
             write.assert_called_once()
             self.assertEqual(
                 json.loads((Path(directory) / "latest.json").read_text()),
@@ -262,7 +274,7 @@ class PublicReportingPrivacyTests(unittest.TestCase):
         )["main"]
         with patch.dict(
             os.environ,
-            {"LINE_USER_ID": DEFAULT_ADMIN_LINE_ID, "SUPABASE_USER_ID": USER},
+            {"LINE_USER_ID": FIXTURE_ADMIN_ID, "SUPABASE_USER_ID": USER},
         ):
             main()
         loader.assert_not_called()

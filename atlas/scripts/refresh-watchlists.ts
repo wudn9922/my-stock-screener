@@ -22,7 +22,6 @@ import { ValuationProvider } from "../src/fundamentals/ValuationProvider";
 import { getScreenerPeFigures } from "../src/fundamentals/peFigures";
 import { loadPeRiverFile } from "../src/fundamentals/peRiverRank";
 
-const DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76";
 const LINE_ID = /^U[0-9a-f]{32}$/;
 
 /** A scheduled collector has the same storage consent as the interactive API. */
@@ -198,7 +197,7 @@ export async function refreshSavedWatchlists() {
     });
     const mode = collectorStorageMode(
       user,
-      process.env.ADMIN_LINE_USER_ID?.trim() || DEFAULT_ADMIN_LINE_ID,
+      process.env.ADMIN_LINE_USER_ID?.trim() ?? "",
       response.status,
       await response.json(),
     );

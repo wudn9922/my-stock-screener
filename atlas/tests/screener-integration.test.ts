@@ -272,6 +272,8 @@ describe('screener-symbols normalization', () => {
     expect(supabaseHeaders('eyJhbGci.x.y')).toMatchObject({ apikey: 'eyJhbGci.x.y', Authorization: 'Bearer eyJhbGci.x.y' });
   });
 
+  const fixtureAdmin = 'U' + 'a'.repeat(32);
+
   it('reads stocks (filtered by user) and index_configs', async () => {
     const urls: string[] = [];
     const fetchImpl = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
@@ -280,25 +282,25 @@ describe('screener-symbols normalization', () => {
       if (String(url).includes('/atlas_storage_access?')) return new Response('[]');
       if (String(url).includes('/stocks?'))
         return new Response(JSON.stringify([
-          { ticker: '2330', line_user_id: 'Ua0037dbd5037b64fc76804c60520ad76' },
-          { ticker: 'brk.b', line_user_id: 'Ua0037dbd5037b64fc76804c60520ad76' },
+          { ticker: '2330', line_user_id: fixtureAdmin },
+          { ticker: 'brk.b', line_user_id: fixtureAdmin },
           { ticker: 'TSLA', line_user_id: 'U11111111111111111111111111111111' },
-          { ticker: '???', line_user_id: 'Ua0037dbd5037b64fc76804c60520ad76' },
+          { ticker: '???', line_user_id: fixtureAdmin },
         ]));
       return new Response(JSON.stringify([{ ticker: '^TWII' }, { ticker: '^SOX', enabled: false }]));
     });
     const symbols = await fetchScreenerSymbols(
-      { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_ANON_KEY: 'sb_publishable_k', SUPABASE_USER_ID: 'Ua0037dbd5037b64fc76804c60520ad76' },
+      { SUPABASE_URL: 'https://x.supabase.co', SUPABASE_ANON_KEY: 'sb_publishable_k', SUPABASE_USER_ID: fixtureAdmin, ADMIN_LINE_USER_ID: fixtureAdmin },
       fetchImpl as unknown as typeof fetch,
       () => undefined,
     );
     expect(symbols).toEqual(['2330.TW', 'BRK-B', '^TWII']);
     expect(urls.find(url => url.includes('/stocks?'))).toContain('https://x.supabase.co/rest/v1/stocks?');
-    expect(urls.find(url => url.includes('/stocks?'))).toContain('line_user_id=eq.Ua0037dbd5037b64fc76804c60520ad76');
+    expect(urls.find(url => url.includes('/stocks?'))).toContain('line_user_id=eq.' + fixtureAdmin);
   });
 
   it('fails without writing when Supabase errors or returns no stocks', async () => {
-    const env = { SUPABASE_URL: 'https://x.supabase.co/rest/v1', SUPABASE_SERVICE_ROLE_KEY: 'eyJk', SUPABASE_USER_ID: 'Ua0037dbd5037b64fc76804c60520ad76' };
+    const env = { SUPABASE_URL: 'https://x.supabase.co/rest/v1', SUPABASE_SERVICE_ROLE_KEY: 'eyJk', SUPABASE_USER_ID: fixtureAdmin, ADMIN_LINE_USER_ID: fixtureAdmin };
     await expect(
       fetchScreenerSymbols(env, vi.fn(async (url: string | URL | Request) => String(url).includes('/atlas_storage_access?') ? new Response('[]') : new Response('denied', { status: 401 })) as unknown as typeof fetch, () => undefined),
     ).rejects.toThrow('HTTP 401');

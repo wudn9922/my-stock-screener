@@ -700,7 +700,7 @@ class NewsDedupTest(unittest.TestCase):
 
 class NewsDigestTest(unittest.TestCase):
     def test_public_news_uses_daily_source_before_line_only_enrichment(self):
-        from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID as owner
+        owner = "U" + "c" * 32
         import yaml
         workflow = yaml.safe_load((Path(ROOT) / ".github/workflows/schedule.yml").read_text())
         steps = {row["name"]: row for row in workflow["jobs"]["build"]["steps"] if "name" in row}
@@ -733,8 +733,8 @@ class NewsDigestTest(unittest.TestCase):
                     self.assertNotIn("private", path.read_text())
 
     def test_public_report_history_images_and_empty_retention(self):
-        from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID
-        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"ADMIN_LINE_USER_ID": DEFAULT_ADMIN_LINE_ID}):
+        fixture_admin_id = "U" + "c" * 32
+        with tempfile.TemporaryDirectory() as folder, mock.patch.dict(os.environ, {"ADMIN_LINE_USER_ID": fixture_admin_id}):
             root = Path(folder)
             news = root / "news"
             news.mkdir()
@@ -745,7 +745,7 @@ class NewsDigestTest(unittest.TestCase):
             item = {"name": "WSJ", "publish_path": str(image), "url": "https://example.invalid/image.jpg", "snapshot": now.isoformat()}
             state = {"sources": {"WSJ": {"file": str(image), "sentAt": now.isoformat()}}}
             def save(text, **kwargs):
-                return dify_report.save_news_digest(text, [item], source_user_id=DEFAULT_ADMIN_LINE_ID, path=path,
+                return dify_report.save_news_digest(text, [item], source_user_id=fixture_admin_id, path=path,
                     news_dir=news, state=state, **kwargs)
             self.assertTrue(save("📰 Barron's：今日無新聞（網站擋下截圖）\n\n摘要\n\n📈 Atlas 圖表\nhttps://example.invalid", now=now))
             first = json.loads(path.read_text())["latest"]

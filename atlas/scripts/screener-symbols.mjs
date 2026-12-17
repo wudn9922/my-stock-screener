@@ -2,7 +2,7 @@
 // Supabase tables `stocks` and `index_configs`. Node built-ins only (global fetch).
 //
 // Env: SUPABASE_URL (with or without /rest/v1), SUPABASE_SERVICE_ROLE_KEY or SUPABASE_ANON_KEY,
-//      SUPABASE_USER_ID (must be the public report owner), optional ADMIN_LINE_USER_ID.
+//      SUPABASE_USER_ID (must be the public report owner), required ADMIN_LINE_USER_ID.
 // On any failure, or when Supabase returns no usable symbol, exits non-zero and leaves the
 // existing market-symbols.json untouched.
 import { readFile, rename, writeFile } from "node:fs/promises";
@@ -27,7 +27,6 @@ export const DEFAULT_INDEX_TICKERS = [
 const PAGE_SIZE = 1000;
 const MAX_PAGES = 50;
 const LINE_ID = /^U[0-9a-f]{32}$/;
-const DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76";
 
 /**
  * Same rules as the screener's normalize_custom_ticker, plus `.TW` for bare digit codes:
@@ -116,7 +115,7 @@ export async function fetchScreenerSymbols(
     );
   const headers = supabaseHeaders(key);
   const userId = String(env.SUPABASE_USER_ID ?? "").trim();
-  const owner = String(env.ADMIN_LINE_USER_ID || DEFAULT_ADMIN_LINE_ID).trim();
+  const owner = String(env.ADMIN_LINE_USER_ID ?? "").trim();
   // The output is committed to GitHub, so even another cloud-authorized user's
   // private stock selection must never enter this public allowlist.
   if (!LINE_ID.test(userId) || !LINE_ID.test(owner) || userId !== owner)

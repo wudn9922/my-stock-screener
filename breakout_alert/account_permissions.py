@@ -9,7 +9,6 @@ import re
 
 import requests
 
-DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76"
 LINE_USER_ID = re.compile(r"U[0-9a-f]{32}\Z")
 ACCOUNT_KEY = re.compile(r"[UE][0-9a-f]{32}\Z")
 STORAGE_MODES = frozenset({"none", "device", "cloud"})
@@ -21,7 +20,8 @@ class CloudStorageDenied(PermissionError):
 
 
 def admin_user_id():
-    return os.environ.get("ADMIN_LINE_USER_ID", "").strip() or DEFAULT_ADMIN_LINE_ID
+    owner = os.environ.get("ADMIN_LINE_USER_ID", "").strip()
+    return owner if LINE_USER_ID.fullmatch(owner) else ""
 
 
 def is_public_report_owner(user_id):

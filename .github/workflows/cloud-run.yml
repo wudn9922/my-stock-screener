@@ -51,7 +51,7 @@ jobs:
       REGION: ${{ vars.GCP_REGION }}
       SERVICE: ${{ vars[matrix.service_var] }}
       IMAGE: ${{ vars[matrix.image_var] }}
-      ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID || 'Ua0037dbd5037b64fc76804c60520ad76' }}
+      ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID }}
     steps:
       - name: Check configuration
         id: config
