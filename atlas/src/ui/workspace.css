@@ -2217,8 +2217,13 @@
   .ws-header > .ws-price-block { min-width: 210px; }
 }
 @media (min-width: 1100px) {
-  /* Long timestamps can reach the search icon even at 1440px. */
+  /* Reserve the actual width of the valuation controls. Shrinking this box
+     does not shrink the EPS labels; it otherwise pushes Help onto K線. */
+  .app-shell > .ws-header > .ws-stock-statistics { flex: none; }
+  /* Long timestamps reflow inside the smaller quote column rather than
+     covering the valuation controls or a stock tab. */
   .ws-header > .ws-price-block > .ws-quote { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
+  .ws-header > .ws-price-block > .ws-extended-line { max-width: 100%; white-space: normal; }
 }
 @media (min-width: 1100px) and (max-width: 1279px) {
   /* The shared workspace and stock header can load in separate lazy CSS chunks. */
