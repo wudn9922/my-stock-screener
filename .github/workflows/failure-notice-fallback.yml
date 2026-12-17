@@ -77,8 +77,10 @@ jobs:
             } catch {
               core.warning('無法檢查原執行通知回執；嘗試故障備援。');
               core.setOutput('delivered', 'false');
+              core.setOutput('receipt_unavailable', 'true');
             }
       - name: Send only if no earlier delivery was recorded
+        id: send_fallback
         if: always() && steps.source.outcome == 'success' && steps.receipt.outputs.delivered != 'true'
         continue-on-error: true
         uses: ./.github/actions/notify-failure
@@ -94,3 +96,16 @@ jobs:
           github-token: ${{ github.token }}
           check-superseded: 'true'
           run-conclusion: ${{ github.event.workflow_run.conclusion }}
+      - name: Summarize fallback errors
+        if: >-
+          always() && (steps.source.outcome == 'failure' ||
+          steps.receipt.outcome == 'failure' || steps.receipt.outputs.receipt_unavailable == 'true' ||
+          steps.send_fallback.outcome == 'failure')
+        env:
+          CHECKOUT: ${{ steps.source.outcome }}
+          RECEIPT: ${{ steps.receipt.outcome }}
+          LOOKUP_UNAVAILABLE: ${{ steps.receipt.outputs.receipt_unavailable }}
+          SEND: ${{ steps.send_fallback.outcome }}
+        run: |
+          printf '⚠️ Failure-notice fallback needs attention: checkout=%s, receipt=%s, lookup unavailable=%s, delivery=%s.\n' \
+            "$CHECKOUT" "$RECEIPT" "${LOOKUP_UNAVAILABLE:-false}" "$SEND" >> "$GITHUB_STEP_SUMMARY"
