@@ -32,7 +32,7 @@ jobs:
           (needs.delivery-slot.result == 'skipped' ||
            (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     outputs:
       send: ${{ steps.scan.outputs.send }}
       matrix: ${{ steps.scan.outputs.matrix }}
