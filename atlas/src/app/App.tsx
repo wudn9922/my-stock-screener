@@ -1,3 +1,4 @@
+import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
 import { newestStockQuote, usDailyClose, waitingForStockClose } from '../market-data/stockClosingQuote';
@@ -388,7 +389,7 @@ export function App({
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
-  const chartVolumeLabel = '成交量';
+  const chartVolumeLabel = symbol === '^TWII' ? '來源量（口徑待確認）' : '成交量';
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -884,8 +885,9 @@ export function App({
     ? usDailyClose(symbol, tf, result, chosenQuote, nowForQuote / 1000) : null;
   const pendingUsDaily = closedUsDaily && usStockCandleGap(symbol, tf, result?.bars.at(-1)?.time, chosenQuote);
   const headerQuote = showTaiwanQuoteLoading || pendingStockClose ? null : closedUsDaily?.headline ?? chosenQuote;
-  const headerChange = staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
-  const headerChangePercent = staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
+  const inactiveTaiwan = providerId !== 'demo' && currentSeries ? taiwanTradingStatus(symbol, tf, currentSeries.bars) : null;
+  const headerChange = inactiveTaiwan || staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.change : headerQuote?.change ?? null;
+  const headerChangePercent = inactiveTaiwan || staleStockClose || closedUsDaily?.hasPrevious === false ? null : taiwanHeadline ? taiwanHeadline.changePercent : headerQuote?.changePercent ?? null;
   // Live US pre/post-market price of the open stock chart: Yahoo delayed data, polled once a minute only
   // in New York's extended windows while the tab is visible (signed in, Edge proxy; never TW/index/world/Demo).
   const liveExtended = useLiveExtendedQuote(symbol, active && symbolReady && providerId === 'market' && !!defaultMarketProxyUrl()
@@ -898,9 +900,9 @@ export function App({
   const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
     <small className="ws-world-snapshot" data-testid="world-quote-stamp">{worldQuoteStamp(asset.sourceSymbol, headerQuote.researchSession)}</small>
   ) : null;
-  const headerPrice = pendingStockClose ? null : taiwanHeadline?.price ?? headerQuote?.price ?? null;
+  const headerPrice = inactiveTaiwan ? inactiveTaiwan.reference : pendingStockClose ? null : taiwanHeadline?.price ?? headerQuote?.price ?? null;
   const valuationDay = headerPrice !== null && (taiwanHeadline ? taiwanHeadline.tradeQuote?.asOf ?? currentSeries?.bars.at(-1)?.time ?? headerQuote?.asOf : headerQuote?.asOf);
-  const priceDay = valuationDay ? calendarDate(valuationDay, market) : null;
+  const priceDay = inactiveTaiwan ? inactiveTaiwan.lastTradedDay : valuationDay ? calendarDate(valuationDay, market) : null;
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
   useEffect(() => {
@@ -1524,7 +1526,10 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const publishedQuote = taiwanHeadline?.tradeQuote ?? headerQuote;
-  const compactLiveStatus = pendingStockClose ? null : staleStockClose && headerQuote
+  const compactLiveStatus = inactiveTaiwan
+    ? [inactiveTaiwan.notice ? '曾公告停止買賣' : '近期無成交', inactiveTaiwan.lastTradedDay
+      ? '最後成交 ' + formatDateTime(inactiveTaiwan.lastTradedDay, false) : '歷史參考價'].join(' · ')
+    : pendingStockClose ? null : staleStockClose && headerQuote
     ? `今日收盤尚未取得 · 舊報價 ${formatDateTime(headerQuote.asOf)}` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
     ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : quoteStatus(symbol, publishedQuote, undefined, clockNow)
     : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null);
@@ -1535,7 +1540,7 @@ export function App({
   const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const showExtendedQuote = !pendingUsDaily && market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
-  const compactLiveShort = staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
+  const compactLiveShort = !inactiveTaiwan && staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     // Give the zone the space of 更新於 in the compact row. The full status remains accessible.
@@ -1889,6 +1894,9 @@ export function App({
       <div className="workspace" inert={inertBackground} aria-hidden={inertBackground}>
         <div className="main-workspace">
           {active && <StockMaSyncNotice symbol={symbol} timeframe={tf} />}
+          {inactiveTaiwan?.notice && <p className="archive-availability" role="status">
+            近期日線由來源標記無成交，不當成新收盤價。<a href={inactiveTaiwan.notice.url} rel="noopener noreferrer" target="_blank">櫃買中心停止買賣公告</a>
+          </p>}
           {pendingCandleDay && <p className="archive-availability" role="status" data-testid="pending-index-candle">
             報價日 {pendingCandleDay} 的日 K 尚未顯示，圖例為較早交易日。
           </p>}
@@ -1936,7 +1944,7 @@ export function App({
                         key={i.id}
                         data-indicator-id={i.id}
                       >
-                        <span className="indicator-name" style={{ color: i.color }}>
+                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' || undefined} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
@@ -1961,7 +1969,7 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name">{chartVolumeLabel}</span>
+                      <span className="indicator-name" data-indicator-volume-label>{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span>MA20</span>

@@ -10,6 +10,7 @@ import {
   Minus,
 } from 'lucide-react';
 import { IconButton } from './IconButton';
+import { drawingAnchorDate } from './chartDates';
 import { drawingLabel, drawingPrice } from './drawingLabel';
 import type { Drawing } from '../drawing/DrawingModel';
 export function DrawingPanel({
@@ -48,7 +49,7 @@ export function DrawingPanel({
               {drawingLabel(drawings, d)}
               <small>
                 {d.type === 'vertical'
-                  ? new Date(d.points[0].time * 1000).toLocaleDateString('zh-TW')
+                  ? drawingAnchorDate(d.symbol, d.points[0])
                   : drawingPrice(d.symbol, d.points[0].price)}
                 {d.points.length > 1 ? ` → ${drawingPrice(d.symbol, d.points[1].price)}` : ''}
               </small>
