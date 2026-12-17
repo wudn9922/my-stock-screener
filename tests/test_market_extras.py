@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 import requests
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
-from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies, ipo_watch_rows, merge_ipos
+from build_market_extras import CORE_QUOTES, active_index_roster, collect, quote_queue, extended_quote, ipo_companies, ipo_watch_rows, merge_ipos
 
 NOW = datetime(2026, 11, 4, 2, tzinfo=timezone.utc)
 def payload(mode='post'):
@@ -16,6 +16,77 @@ def calendar(**sections):
     return {'data': {'filed': {'rows': []}, 'upcoming': {'upcomingTable': {'rows': []}}, 'priced': {'rows': []}, **sections}}
 
 class MarketExtrasTests(unittest.TestCase):
+    def test_sp500_source_requires_full_roster_and_keeps_verified_recent_membership(self):
+        members = [f'SP{i:03d}' for i in range(500)]
+        self.assertEqual(active_index_roster({}, NOW, lambda: members), (members, NOW.isoformat()))
+        legacy = {'sp500Roster': members, 'sp500CheckedAt': (NOW - timedelta(days=2)).isoformat()}
+        self.assertEqual(active_index_roster(legacy, NOW, lambda: ['AAPL', 'MSFT', 'NVDA']),
+                         (members, legacy['sp500CheckedAt']))
+        invalid = dict(legacy, sp500CheckedAt=(NOW - timedelta(days=8)).isoformat())
+        self.assertEqual(active_index_roster(invalid, NOW, lambda: ['AAPL']), ([], None))
+
+    def test_retained_slot_only_collects_eligible_former_no_active_or_ipo_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            quotes = dest / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            stamp = (NOW - timedelta(days=2)).isoformat()
+            (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': ['ANT']}))
+            (dest / 'universe.json').write_text(json.dumps({
+                'version': 1, 'fields': ['symbol'], 'markets': {'US': {'rows': [['CEG'], ['GOOG']]}}
+            }))
+            for symbol in ['CEG', 'GOOG', 'DELISTED']:
+                (quotes / f'{symbol}.json').write_text(json.dumps({
+                    'version': 1, 'symbol': symbol, 'checkedAt': stamp,
+                    'lastActiveAttemptAt': stamp,
+                    'pre': {'attemptedAt': stamp}, 'post': {'price': 123, 'asOf': stamp, 'attemptedAt': stamp}
+                }))
+            attempted = []
+
+            def get(url):
+                self.assertNotIn('/ipo/', url)
+                attempted.append(url.split('/quote/')[1].split('/')[0])
+                return payload('pre' if url.endswith('=pre') else 'post')
+
+            def run(when, budget=150):
+                attempted.clear()
+                self.assertEqual(collect(root, get, when, limit=1, budget=budget, cohort='retained'), 0)
+                return list(attempted)
+
+            self.assertEqual(run(NOW, budget=0), [])
+            self.assertEqual(run(NOW), ['CEG', 'CEG'])
+            self.assertEqual(run(NOW + timedelta(hours=1)), ['GOOG', 'GOOG'])
+            self.assertEqual(json.loads((quotes / 'CEG.json').read_text())['lastActiveAttemptAt'], stamp)
+            status = json.loads((dest / 'extended-quotes-status.json').read_text())
+            self.assertEqual((status['cohort'], status['slotsAttempted'], status['maxUnattemptedHours']), ('retained', 2, 48))
+
+    def test_scheduled_post_slot_does_not_request_pre_or_downgrade_last_pre_trade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report/extended-quotes'
+            dest.mkdir(parents=True)
+            path = dest / 'AAPL.json'
+            pre = {'status': 'ok', 'price': 105, 'asOf': '2026-11-03T14:10:00+00:00',
+                   'attemptedAt': '2026-11-03T14:20:00+00:00'}
+            path.write_text(json.dumps({'version': 1, 'symbol': 'AAPL', 'pre': pre, 'post': {'status': 'unavailable'}}))
+
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                self.assertTrue(url.endswith('markettype=post'))
+                return payload()
+
+            self.assertEqual(collect(root, get, NOW, limit=1, modes=('post',)), 0)
+            doc = json.loads(path.read_text())
+            self.assertEqual(doc['pre'], pre)
+            self.assertEqual(doc['post']['price'], 123.45)
+
+    def test_high_use_roster_is_not_displaced_by_an_unattempted_sp500_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            names = [s for s, *_ in quote_queue(Path(tmp), ['AA', 'AB', 'ANT'], 9, NOW, priority=['ANT'])]
+            self.assertEqual(names, [*CORE_QUOTES, 'ANT', 'AA'])
+
     def test_december_12_calendar_disclosures_and_retirement(self):
         # Deal IDs, listing fields and dates from the 2026-12-12 01:47 UTC snapshot.
         rows = [
@@ -357,6 +428,27 @@ class MarketExtrasTests(unittest.TestCase):
         self.assertEqual(value['price'], 123.45)
         self.assertEqual(value['asOf'], '2026-11-04T00:59:53+00:00')
         self.assertEqual(extended_quote(payload('pre'), 'AAPL', 'post', NOW)['status'], 'unavailable')
+    def test_early_close_accepts_actual_post_and_keeps_new_york_date_after_utc_midnight(self):
+        now = datetime(2026, 11, 28, 1, 5, tzinfo=timezone.utc)
+        early = {'version': 1, 'validFrom': '2026-11-25', 'validTo': '2026-11-28', 'markets': {
+            'US': {'timezone': 'America/New_York', 'sessions': {'2026-11-27': {
+                'open': int(datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc).timestamp()),
+                'close': int(datetime(2026, 11, 27, 18, tzinfo=timezone.utc).timestamp()), 'earlyClose': True,
+            }}},
+        }}
+        raw = payload('post')
+        for clock, expected in [('12:59:00', 'unavailable'), ('13:00:00', 'ok'), ('16:59:00', 'ok'), ('17:00:00', 'unavailable')]:
+            with self.subTest(clock=clock):
+                raw['data']['lastUpdateInfo'] = ['Data last updated Nov 27, 2026 05:00 PM ET.']
+                raw['data']['tradeDetailTable']['rows'][0]['time'] = clock
+                val = extended_quote(raw, 'ANT', 'post', now, early)
+                self.assertEqual(val['status'], expected)
+                if expected == 'ok':
+                    self.assertTrue(val['asOf'].startswith('2026-11-27'))
+        raw['data']['lastUpdateInfo'] = ['Data last updated Nov 26, 2026 08:00 PM ET.']
+        raw['data']['tradeDetailTable']['rows'][0]['time'] = '19:30:00'
+        self.assertEqual(extended_quote(raw, 'ANT', 'post', now, early)['status'], 'unavailable')
+
     def test_ipo_extended_windows_exclude_regular_open_and_after_hours_end(self):
         for mode, time, expected in [('pre', '04:00:00', 'ok'), ('pre', '09:30:00', 'unavailable'),
                                      ('post', '16:00:00', 'ok'), ('post', '20:00:00', 'unavailable')]:

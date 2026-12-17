@@ -188,6 +188,13 @@ FUNDAMENTALS_BACKUP_CRON = "37 19 * * *"
 FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
 
 
+def native_only_cron(workflow, cron):
+    return (workflow, cron) in {
+        ("research-data.yml", RESEARCH_BTC_ONLY_CRON),
+        ("market-extras.yml", "17 3 * * 2-6"),
+    }
+
+
 def clock_for(workflow, *, external=False):
     if workflow == "schedule.yml":
         return DAILY
@@ -195,8 +202,8 @@ def clock_for(workflow, *, external=False):
         # The 2nd and 3rd are primary/fallback for one monthly shard.
         return CronClock(("0 0 1 * *",))
     crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
-    if external and workflow == "research-data.yml":
-        crons = tuple(cron for cron in crons if cron != RESEARCH_BTC_ONLY_CRON)
+    if external:
+        crons = tuple(cron for cron in crons if not native_only_cron(workflow, cron))
     return CronClock(crons)
 
 

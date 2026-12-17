@@ -4,6 +4,8 @@ on:
     # Delayed public snapshots: US premarket, after close, and completed after-hours (DST aware in source).
     # Preserve the trigger's own slot if GitHub queues it after a later window.
     - cron: '41 1 * * 2-6'
+    # A slower lane after New York's extended session; does not displace active/LINE/S&P slots.
+    - cron: '17 3 * * 2-6'
     - cron: '41 12 * * 1-5'
     - cron: '41 13 * * 1-5'
     - cron: '41 21 * * 1-5'
@@ -44,7 +46,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install requests 'exchange-calendars==4.13.2'
+      - run: pip install requests lxml 'exchange-calendars==4.13.2'
       - name: Check US session date before public source requests
         id: session
         run: python scripts/build_market_calendar.py --is-session US --github-output "$GITHUB_OUTPUT"
@@ -53,7 +55,19 @@ jobs:
         run: python scripts/generated_branch.py restore
       - name: Refresh public IPO and extended quote snapshots
         if: steps.session.outputs.is_session == 'true'
-        run: python scripts/build_market_extras.py
+        env:
+          SLOT_CRON: ${{ needs.delivery-slot.outputs.cron }}
+        run: |
+          case "$SLOT_CRON" in
+            '17 3 * * 2-6')
+              python scripts/build_market_extras.py --cohort retained --limit 120 ;;
+            '41 12 * * 1-5'|'41 13 * * 1-5')
+              python scripts/build_market_extras.py --mode pre ;;
+            '41 21 * * 1-5'|'41 22 * * 1-5'|'41 1 * * 2-6')
+              python scripts/build_market_extras.py --mode post ;;
+            *)
+              python scripts/build_market_extras.py ;;
+          esac
       - name: Publish only new display snapshots
         id: publish_quotes
         if: steps.session.outputs.is_session == 'true'
