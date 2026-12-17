@@ -840,10 +840,6 @@ class AccountSearchSqlTests(_PostgresFixture):
         self.assertIn("Invalid account query", invalid)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class PublicApiPrivilegesTests(_PostgresFixture):
     def test_future_defaults_and_existing_acl_without_revoking_service(self):
         root = Path(__file__).parent
@@ -875,3 +871,6 @@ class BreakoutPollIndexTests(_PostgresFixture):
         self.assertEqual(self.run_sql(
             "select indisunique from pg_index where indexrelid='public.breakout_alert_state_checked_at_idx'::regclass;"
         ), "t")
+
+if __name__ == "__main__":
+    unittest.main()
