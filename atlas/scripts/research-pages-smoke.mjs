@@ -1,7 +1,7 @@
 // Serve the actual Pages build + repository report directory first; see docs/RESEARCH_ACCEPTANCE.md.
 // Report and Pages bytes stay real and local. Optional backend reads have explicit offline fixtures.
 import { chromium, webkit, devices } from "playwright";
-import { openSecCoverageForResearch, openVolumeForResearch } from "./research-disclosure-ready.mjs";
+import { openVolumeForResearch } from "./research-disclosure-ready.mjs";
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -159,7 +159,14 @@ for (const [name, type, settings] of [
           .waitFor();
       } else {
         await page.getByTestId("stock-tab-research").click();
-        await openSecCoverageForResearch(page);
+        const sec = page.getByRole("region", { name: "研究", exact: true }).locator("details.data-research").filter({
+          has: page.locator(":scope > summary", { hasText: "SEC 8-K" }),
+        });
+        await sec.locator(":scope > summary").click();
+        await sec
+          .locator("summary", { hasText: /^查詢覆蓋與申報類型$/ })
+          .click();
+        await sec.getByText(/CIK 對應/).waitFor();
       }
     }
     const overflow = await page.evaluate(() =>

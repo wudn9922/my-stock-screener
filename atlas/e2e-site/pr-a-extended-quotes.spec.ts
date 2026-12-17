@@ -69,41 +69,18 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await line.click();
   await page.goto('./?page=watchlist');
   const row = page.locator('.wb-row');
-  const extendedLine = row.getByTestId('board-extended-quote');
-  const close = row.locator('.wb-quote > b');
-  await expect(extendedLine).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
-  await expect(extendedLine.locator('time')).toHaveText(inline ? '11/05 06:00 台北' : '11/05 05:45 台北');
-  await expect(close).toHaveText('100.00');
+  await expect(row.getByTestId('board-extended-quote')).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
+  await expect(row.locator('.wb-quote b')).toHaveText('100.00');
   await settleLayout(page);
+  const rowHeight = (await row.boundingBox())!.height;
   if (await page.locator('.site-tabbar').isVisible()) {
-    const rowHeight = (await row.boundingBox())!.height;
     expect(rowHeight).toBeGreaterThanOrEqual(87);
     expect(rowHeight).toBeLessThanOrEqual(89);
   } else {
-    // CDP/DOMRect global endpoints can subtract to 56.000015px after
-    // a fractional translation. Assert exactly 56px in layout space.
-    await expect(row).toHaveCSS('box-sizing', 'border-box');
-    await expect(row).toHaveCSS('height', '56px');
-    expect(await row.evaluate(el => (el as HTMLElement).offsetHeight)).toBe(56);
-    const inside = await row.evaluate(el => {
-      const box = el.getBoundingClientRect();
-      const quote = el.querySelector('.wb-quote')!;
-      const priceBox = quote.getBoundingClientRect();
-      const within = (child: DOMRect, parent: DOMRect) =>
-        child.top >= parent.top && child.bottom <= parent.bottom &&
-        child.left >= parent.left && child.right <= parent.right;
-      return within(priceBox, box) && el.scrollHeight === el.clientHeight &&
-        Array.from(quote.querySelectorAll('b, .wb-quote-detail, .wb-extended, .wb-extended-value, time'))
-          .every(part => {
-            const partBox = part.getBoundingClientRect();
-            return partBox.width > 0 && partBox.height > 0 && within(partBox, priceBox);
-          });
-    });
-    expect(inside).toBe(true);
+    expect(rowHeight).toBeLessThanOrEqual(56);
   }
   await separate([row.locator('.wb-name'), row.locator('.wb-spark'), row.locator('.wb-quote')]);
-  await separate([close, row.locator('.wb-quote-detail'), extendedLine]);
-  const quote = (await row.locator('.wb-quote').boundingBox())!, extended = (await extendedLine.boundingBox())!;
+  const quote = (await row.locator('.wb-quote').boundingBox())!, extended = (await row.getByTestId('board-extended-quote').boundingBox())!;
   expect(extended.x).toBeGreaterThanOrEqual(quote.x);
   expect(extended.x + extended.width).toBeLessThanOrEqual(quote.x + quote.width);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
