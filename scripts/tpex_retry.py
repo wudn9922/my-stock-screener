@@ -16,14 +16,16 @@ def transient(error, *, extra=()):
 
 def tpex_read(read, url, *, wait=sleep, delays=(2, 5), extra=(), allow_twse=False):
     allowed = ("www.tpex.org.tw", "openapi.twse.com.tw") if allow_twse else ("www.tpex.org.tw",)
-    if urlsplit(url).hostname not in allowed:
+    host = urlsplit(url).hostname
+    if host not in allowed:
         return read(url)
+    label = "TWSE" if host == "openapi.twse.com.tw" else "TPEx"
     for attempt in range(len(delays)+1):
         try:
             return read(url)
         except Exception as exc:
             if not transient(exc, extra=extra) or attempt == len(delays):
                 raise
-            print(f"::warning::TPEx public read interrupted ({type(exc).__name__}); "
+            print(f"::warning::{label} public read interrupted ({type(exc).__name__}); "
                   f"retry {attempt+1}/{len(delays)} in {delays[attempt]} seconds")
             wait(delays[attempt])

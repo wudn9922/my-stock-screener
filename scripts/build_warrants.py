@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import socket
 import ssl
+from subprocess import CalledProcessError
 import sys
 from tempfile import TemporaryDirectory
 from time import sleep
@@ -27,9 +28,11 @@ from lxml import etree
 from lxml import html as lxml_html
 
 if __package__:
+    from .generated_branch import git
     from .output_guard import require, retain_keys, unique_keys
     from .tpex_retry import tpex_read, transient
 else:
+    from generated_branch import git
     from output_guard import require, retain_keys, unique_keys
     from tpex_retry import tpex_read, transient
 
@@ -54,6 +57,8 @@ INDEX_NAMES = {"臺股指數": "^TWII", "台股指數": "^TWII", "櫃買指數":
 MISSING = {"", "-", "--"}
 OUTPUT = Path("docs/report/warrants")
 DIRECTORY = Path("atlas/public/symbols/taiwan.json")
+MIN_WARRANTS = 1000
+HOLD_MAX_AGE_DAYS = 7
 
 
 @dataclass(frozen=True)
@@ -470,44 +475,112 @@ def publish_documents(output, contents, as_of, through, listed=None):
     return retired
 
 
+def official_warrant_release(url, market, stage):
+    try:
+        return json.loads(tpex_read(fetch, url, wait=sleep, allow_twse=True))
+    except OSError as exc:
+        if transient(exc):
+            # The stage labels are set by the caller, not by a response.
+            print(f"::warning::{market} warrant {stage} unavailable ({type(exc).__name__}); "
+                  "existing catalogue files unchanged; no publication or delivery receipt", file=sys.stderr)
+        raise
+
+
 def fetch_official_catalogue(through):
     as_of, warrants = {}, []
     for market, url in MASTERS.items():
-        as_of[market], rows = parse_master(json.loads(tpex_read(fetch, url, wait=sleep, allow_twse=True)), market, through)
-        if len(rows) < 1000:
+        raw = official_warrant_release(url, market, "master")
+        as_of[market], rows = parse_master(raw, market, through)
+        if len(rows) < MIN_WARRANTS:
             raise ValueError(f"{market} master shrank to {len(rows)} current warrants")
         warrants.extend(rows)
-    _, issues = release(json.loads(tpex_read(fetch, ISSUE_URL, wait=sleep)), "Date", "Code", through)
+    _, issues = release(official_warrant_release(ISSUE_URL, "TPEx", "new listings"), "Date", "Code", through)
     return as_of, warrants, issues
 
 
-def load_official_or_retain(output, through):
+def verified_previous_catalogue(output, through):
+    """Validate the exact restoration of a prior warrant-owned publication.
+
+    The generated branch can be squashed, so missing provenance is not proof
+    of freshness. In that case the outage remains a failure, with no writes.
+    """
+    if output != OUTPUT or output.is_symlink():
+        return None
     try:
-        return fetch_official_catalogue(through)
-    except OSError as exc:
-        # A verified prior national catalogue remains untouched; cold starts
-        # and bad input/schema/authorization failures must still report failure.
-        if not transient(exc):
-            raise
-        latest = {market: through.isoformat() for market in MASTERS}
-        if set(key[0] for key in read_previous(output, latest)) != set(MASTERS):
-            raise
-        print(f"::warning::Official warrant inputs unavailable ({type(exc).__name__}); existing catalogue retained")
+        git_dir = Path(git("rev-parse", "--absolute-git-dir").decode().strip())
+        state = json.loads((git_dir / "generated-state.json").read_text())
+        anchor = state["generated"]
+        if not re.fullmatch(r"[0-9a-f]{40}", anchor) or state["main"] != git("rev-parse", "HEAD").decode().strip():
+            return None
+        commit, subject, stamp = git("log", "-1", "--format=%H%n%s%n%ct", anchor, "--", output.as_posix()).decode().splitlines()
+        published = datetime.fromtimestamp(int(stamp), ZoneInfo("Asia/Taipei")).date()
+        if subject != "Regenerate warrants outputs" or not 0 <= (through - published).days <= HOLD_MAX_AGE_DAYS:
+            return None
+        entries = {}
+        for item in git("ls-tree", "-rz", commit, "--", output.as_posix()).split(b"\0"):
+            if not item:
+                continue
+            meta, filename = item.decode().split("\t", 1)
+            mode, kind, blob = meta.split()
+            path = Path(filename)
+            if mode != "100644" or kind != "blob" or path.parent != output or not SYMBOL.fullmatch(path.stem):
+                return None
+            entries[path] = blob
+        paths = sorted(output.glob("*.json"))
+        if not paths or set(entries) != set(paths) or any(not p.is_file() or p.is_symlink() for p in paths):
+            return None
+        requests = "".join(path.as_posix() + "\n" for path in paths).encode()
+        observed = git("hash-object", "--no-filters", "--stdin-paths", data=requests).decode().splitlines()
+        if observed != [entries[p] for p in paths]:
+            return None
+        seen, active = set(), defaultdict(int)
+        for path in paths:
+            doc = json.loads(path.read_text())
+            if doc["version"] != 1 or doc["underlying"] != path.stem or set(doc["asOf"]) != set(MASTERS):
+                return None
+            for raw in doc["asOf"].values():
+                day = date.fromisoformat(raw)
+                if day.isoformat() != raw or day > published or not 0 <= (through - day).days <= HOLD_MAX_AGE_DAYS:
+                    return None
+            if not isinstance(doc["warrants"], list) or not doc["warrants"]:
+                return None
+            for row in doc["warrants"]:
+                market, code = row["market"], row["code"]
+                key = market, code
+                last, expiry = (date.fromisoformat(row[k]) for k in ("lastTradingDate", "expiryDate"))
+                suffix = "TW" if market == "TWSE" else "TWO"
+                if (market not in MASTERS or not CODE.fullmatch(code) or key in seen
+                        or row["symbol"] != f"{code}.{suffix}" or row["type"] not in ("call", "put")
+                        or not isinstance(row["name"], str) or not row["name"].strip()
+                        or last > expiry or last.isoformat() != row["lastTradingDate"]
+                        or expiry.isoformat() != row["expiryDate"]):
+                    return None
+                seen.add(key)
+                if last >= through:
+                    active[market] += 1
+        return commit[:12] if all(active[m] >= MIN_WARRANTS for m in MASTERS) else None
+    except (CalledProcessError, OSError, KeyError, TypeError, ValueError, OverflowError):
         return None
 
 
-def main():
+def main(argv=None):
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--output", type=Path, default=OUTPUT)
-    args = cli.parse_args()
+    cli.add_argument("--allow-verified-hold", action="store_true",
+                     help="Mark a temporary source outage held only for a proven prior publication")
+    args = cli.parse_args(argv)
     through = datetime.now(ZoneInfo("Asia/Taipei")).date()
-    releases = load_official_or_retain(args.output, through)
-    if releases is None:
-        if os.environ.get("GITHUB_OUTPUT"):
-            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-                output.write("retained=true\n")
+    try:
+        as_of, warrants, issues = fetch_official_catalogue(through)
+    except OSError as exc:
+        receipt = (verified_previous_catalogue(args.output, through)
+                   if args.allow_verified_hold and os.environ.get("GITHUB_OUTPUT") and transient(exc) else None)
+        if receipt is None:
+            raise
+        print(f"::warning::Previous published warrant catalogue held ({receipt}); not a fresh delivery")
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write("retained=true\n")
         return
-    as_of, warrants, issues = releases
     underlyings = Underlyings(json.loads(DIRECTORY.read_text()))
     wanted = {normalize_name(row.underlying_name) for row in warrants}
     for url, (suffix, code_key, name_key) in DIRECTORIES.items():

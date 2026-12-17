@@ -70,7 +70,7 @@ jobs:
         run: python scripts/generated_branch.py restore
       - name: Build the warrant catalogue from official releases
         id: build_warrants
-        run: python -u scripts/build_warrants.py
+        run: python -u scripts/build_warrants.py --allow-verified-hold
       - name: Publish the warrant-owned files
         id: publish_warrants
         if: steps.build_warrants.outputs.retained != 'true'
@@ -87,7 +87,7 @@ jobs:
     uses: ./.github/workflows/notify-failure.yml
     with:
       title: "${{ github.workflow }} · ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && '執行失敗／取消' || '部分失敗' }}"
-      summary: "${{ needs.refresh.outputs.retained == 'true' && '交易所權證主檔暫時無法取得，沿用前次資料；本次不產交付收據。' || '' }}"
+      summary: "${{ needs.refresh.outputs.retained == 'true' && '官方權證來源暫不可用；保留經驗證的上次公布版本，不發布及不計正式交付。' || '' }}"
       needs-json: ${{ toJSON(needs) }}
     secrets:
       DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
