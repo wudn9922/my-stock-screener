@@ -256,6 +256,37 @@ test('financial controls stay compact and the header scrolls away from the figur
   const bounds = await head.boundingBox();
   // On phones the title, stock tabs and period controls occupy three rows, raising the measured maximum to 149 px.
   expect(bounds!.height).toBeLessThanOrEqual(149);
+  if (page.viewportSize()!.width <= 767) {
+    const original = page.viewportSize()!;
+    const toolbar = head.locator('.fin-head-row');
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: original.height });
+      // Larger glyph widths reproduce the flex-wrap problem independently of
+      // which CJK fallback font the current WebKit runner ships.
+      await page.evaluate(() => document.documentElement.style.fontSize = '20px');
+      await settleLayout(page);
+      const geometry = await toolbar.evaluate(row => {
+        const bounds = row.getBoundingClientRect();
+        const controls = [...row.querySelectorAll(':scope > .segmented, .fin-quality, .fin-other-queries > summary')];
+        return {
+          rowHeight: bounds.height,
+          headHeight: row.closest('.fin-head')!.getBoundingClientRect().height,
+          allInside: controls.every(control => {
+            const box = control.getBoundingClientRect();
+            return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right &&
+              box.top >= bounds.top && box.bottom <= bounds.bottom &&
+              control.scrollHeight <= control.clientHeight;
+          }),
+        };
+      });
+      expect(geometry.rowHeight).toBeLessThanOrEqual(52);
+      expect(geometry.headHeight).toBeLessThanOrEqual(149);
+      expect(geometry.allInside).toBe(true);
+    }
+    await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+    await page.setViewportSize(original);
+    await settleLayout(page);
+  }
   await expect(page.locator('.fin-other-queries')).not.toHaveAttribute('open');
   await expect(page.locator('.fin-notes')).not.toHaveAttribute('open');
   const explanation = page.locator('.fin-card[data-group="growth"] .fin-detail > .fin-explanation');
