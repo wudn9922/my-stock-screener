@@ -532,14 +532,15 @@ test("quarterly calibration before its first tick is not a failed or missing run
 
 test("a missed Saturday publication appears in health totals, not as an unknown run", async ({ page }) => {
   await mockSite(page);
+  await page.clock.setFixedTime(new Date("2026-12-20T10:00:00Z"));
   const run = {
     file: "schedule-us-saturday.yml", name: "週六美股報告", status: "late",
     conclusion: null, startedAt: null, updatedAt: null,
     url: "https://github.com/wudn9922/my-stock-screener/actions/workflows/schedule-us-saturday.yml",
-    reason: "2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）",
+    reason: "2026-12-19 08:47 UTC 時段逾期／未執行（預覽不算交付）",
   };
   await page.route("**/report/data-status.json", route =>
-    route.fulfill({ json: { ...payload, sources: [sources[0]], workflows: [run] } }));
+    route.fulfill({ json: { ...payload, generatedAt: "2026-12-20T09:30:00Z", sources: [sources[0]], workflows: [run] } }));
   await page.goto("./?page=console");
   await openConsoleSection(page, "status");
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });

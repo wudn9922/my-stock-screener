@@ -11,6 +11,8 @@ import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff'
 import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDigest';
 import * as webPush from '../../supabase/functions/user-settings/webPush';
 import { base64UrlDecode, base64UrlEncode } from '../../supabase/functions/user-settings/webPushCrypto';
+import * as pushCrypto from '../../supabase/functions/user-settings/webPushCrypto';
+import { pushRoutingScope } from '../src/push/pushConfig';
 
 const OWNER = policy.DEFAULT_ADMIN_LINE_ID;
 const A = 'U11111111111111111111111111111111';
@@ -232,6 +234,25 @@ describe('push.notify server-to-server authentication', () => {
 });
 
 describe('push delivery', () => {
+  it('encrypts the authorized recipient scope, not a provided scope or raw identity', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }] });
+    const B = 'U' + '2'.repeat(32);
+    offline.devices.push({ id: 'recipient-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/fixture-a', ...UA },
+      { id: 'recipient-b', account: B, endpoint: 'https://fcm.googleapis.com/fcm/send/fixture-b', ...UA });
+    const encrypt = vi.spyOn(pushCrypto, 'encryptPushPayload');
+    try {
+      const callerScope = await pushRoutingScope(B);
+      expect(await offline.request(notify({ routingScope: callerScope }), bearer()))
+        .toMatchObject({ status: 200, body: { data: { devices: 1, sent: 1 } } });
+      expect(encrypt).toHaveBeenCalledTimes(1);
+      const plaintext = new TextDecoder().decode(encrypt.mock.calls[0][0]);
+      expect(JSON.parse(plaintext)).toMatchObject({ url: CHART, routingScope: await pushRoutingScope(A) });
+      expect(plaintext).not.toContain(A);
+      expect(plaintext).not.toContain(callerScope);
+      expect(offline.sent.map(row => row.url)).toEqual(['https://fcm.googleapis.com/fcm/send/fixture-a']);
+    } finally { encrypt.mockRestore(); }
+  });
+
   it('reuses the VAPID JWT across sends to the same service and refreshes it before expiry', async () => {
     const offline = fixture({ env: { WEB_PUSH_SUBJECT: 'mailto:cache-test@example.invalid' } });
     const message = { title: 'test', url: CHART, tag: 'test' };

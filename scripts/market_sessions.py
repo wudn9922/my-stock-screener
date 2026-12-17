@@ -42,6 +42,19 @@ def exchange_sessions(market, start, end):
     return frozenset(calendar.sessions.strftime('%Y-%m-%d'))
 
 
+def latest_completed_session(market, now, *, settle_minutes=0):
+    """Regular exchange close, including official holidays/early closes."""
+    import exchange_calendars as xcals
+
+    now = pd.Timestamp(now)
+    if now.tzinfo is None:
+        raise ValueError("A timezone-aware session clock is required")
+    ready = now - pd.Timedelta(minutes=settle_minutes)
+    calendar = xcals.get_calendar(CALENDARS[market], start=ready.normalize().tz_localize(None)-pd.Timedelta(days=14),
+                                 end=ready.normalize().tz_localize(None)+pd.Timedelta(days=1))
+    return max(day.strftime("%Y-%m-%d") for day in calendar.sessions if calendar.session_close(day) <= ready)
+
+
 def _emergency_proof(row, min_symbols=2):
     if not isinstance(row, dict):
         return False
