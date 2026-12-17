@@ -20,10 +20,6 @@ on:
         description: 'Opt in to the normal scheduled recipe and its delivery slot'
         type: boolean
         default: false
-      ma_selector_ref:
-        description: 'ma-selector 的分支／commit（預設 main）'
-        required: false
-        default: 'main'
       limit:
         description: '只跑前 N 檔（試跑，不發布；空白＝全部）'
         required: false
@@ -43,7 +39,7 @@ env:
   MA_TRIAL: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.limit != '' }}
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: ma-recommendations
@@ -58,20 +54,25 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: ma-recommendations.yml
-      compatible-inputs: ${{ inputs.limit == '' && (inputs.ma_selector_ref || 'main') == 'main' && (inputs.shard || 'auto') == 'auto' && (inputs.max_missing || '1500') == '1500' }}
+      compatible-inputs: ${{ inputs.limit == '' && (inputs.shard || 'auto') == 'auto' && (inputs.max_missing || '1500') == '1500' }}
   build:
     needs: delivery-slot
     if: >-
-      ${{ !cancelled() &&
+      ${{ !cancelled() && (github.ref == 'refs/heads/main' || inputs.limit != '') &&
           (needs.delivery-slot.result == 'skipped' ||
            (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 150
+    permissions:
+      contents: read
+    outputs:
+      bundle: ${{ steps.upload_ma.outputs.artifact-id }}
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
+          persist-credentials: false
 
       - name: Restore generated inputs
         id: generated_restore
@@ -89,7 +90,9 @@ jobs:
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           repository: wudn9922/ma-selector
-          ref: ${{ github.event.inputs.ma_selector_ref || 'main' }}
+          # Verified main revision with the --shard / --no-prune interface.
+          ref: bc2e113be01c761480d57d3a88541dd465cc6169
+          persist-credentials: false
           path: _ma-selector
 
       - name: Set up Python
@@ -180,19 +183,63 @@ jobs:
           for f in d['failed'][:30]: print(f"- {f['ticker']}：{f['reason']}")
           EOF
 
-      - name: Remove ma-selector checkout
-        if: always()
-        run: rm -rf _ma-selector
+      - name: Upload recommendation JSON for the isolated publisher
+        id: upload_ma
+        if: env.MA_TRIAL != 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ma-recommendations-${{ github.run_id }}-${{ github.run_attempt }}
+          path: docs/report/ma-selector/*.json
+          if-no-files-found: error
+          retention-days: 1
+
+  publish:
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (inputs.limit || '') == '' && needs.build.result == 'success' && needs.build.outputs.bundle != '' }}
+    needs: [delivery-slot, build]
+    # A manual non-trial delivery has no scheduled slot. Build may succeed with the
+    # slot job skipped, but still must supply a validated artifact.
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout trusted Atlas publisher
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Restore generated inputs
+        id: generated_restore
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        run: python scripts/generated_branch.py restore
+
+      - name: Download data only (no builder code)
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          artifact-ids: ${{ needs.build.outputs.bundle }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/ma-recommendations
+
+      - name: Verify and install recommendation data
+        run: python scripts/stage_ma_recommendations.py "$RUNNER_TEMP/ma-recommendations"
 
       - name: Publish owned outputs to generated
         id: publish_generated
-        if: env.MA_TRIAL != 'true' && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
-        run: python scripts/generated_branch.py publish ma
+        if: vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+        env:
+          ATLAS_MA_PUSH_TOKEN: ${{ github.token }}
+        run: |
+          . .github/scripts/atlas-ma-push-auth.sh
+          python scripts/generated_branch.py publish ma
 
       - name: Commit and Push changes
         id: publish_legacy
-        if: env.MA_TRIAL != 'true' && vars.GENERATED_BRANCH_MODE != '1'
+        if: vars.GENERATED_BRANCH_MODE != '1'
+        env:
+          ATLAS_MA_PUSH_TOKEN: ${{ github.token }}
         run: |
+          . .github/scripts/atlas-ma-push-auth.sh
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git add -A docs/report/ma-selector
@@ -203,8 +250,8 @@ jobs:
           git commit -q -m "Auto-update MA recommendations"
           # 每日報告與其他 workflow 也會推送到 main，失敗時重新 rebase 後重試
           for attempt in 1 2 3; do
-            git pull --rebase
-            if git push; then
+            git pull --rebase origin main
+            if git push origin HEAD:main; then
               exit 0
             fi
             echo "推送失敗（第 ${attempt} 次），稍後重試"
@@ -217,7 +264,7 @@ jobs:
               (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') }}
         run: echo "Monthly MA delivery finished"
   notify-system-failure:
-    needs: ["delivery-slot", "build"]
+    needs: ["delivery-slot", "build", "publish"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read
