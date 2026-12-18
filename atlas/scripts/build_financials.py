@@ -1263,7 +1263,8 @@ def fiscal_label_eligible_ends(annual, quarterly):
     return eligible
 
 
-def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_quarter_ends=None, *, prefer_sec=False):
+def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_quarter_ends=None, *,
+                         prefer_sec=False, transition=None):
     """Assign annual FYs and quarterly FY/FQs, using each actual annual end as the anchor.
 
     A quarter belongs to the first annual end on or after it, provided that end is within 371 days.
@@ -1286,7 +1287,9 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
                 confirmed.append(anchor)
     anchors = sorted(confirmed if prefer_sec and confirmed else anchors)
 
-    if not anchors:
+    transition_end = parse_day(transition["end"]) if prefer_sec and transition else None
+    first_full_end = transition["firstFullYearEnd"] if transition_end else None
+    if not anchors and not transition_end:
         for item in quarterly:
             if fallback_end_month is None:
                 item["fy"], item["fq"] = effective(item["end"]).year, None
@@ -1299,10 +1302,21 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
 
     eligible = None if eligible_quarter_ends is None else set(eligible_quarter_ends)
     for item in quarterly:
-        if eligible is not None and item.get("end") not in eligible:
-            continue
         end = row_actual_end(item) if prefer_sec else item["end"]
         quarter_day = parse_day(end)
+        if transition_end and quarter_day > transition_end and not any(
+                transition_end < anchor[0] <= quarter_day for anchor in confirmed):
+            # Apply only after the filed stub. Do not invent a four-quarter
+            # structure, annual earnings, or a Q4 for the stub itself.
+            later = sorted(anchor for anchor in confirmed if quarter_day <= anchor[0] <= parse_day(first_full_end))
+            basis = (effective(later[0][1]).month if later else parse_day(first_full_end).month)
+            item["fy"], item["fq"] = fiscal_quarter(end, basis)
+            continue
+        if eligible is not None and item.get("end") not in eligible:
+            continue
+        if not anchors:
+            item["fy"], item["fq"] = effective(end).year, None
+            continue
         effective_quarter = effective(end)
         owner = next(
             (anchor for anchor in anchors
@@ -1577,6 +1591,16 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     renamed = {"annual": {}, "quarterly": {}}
     filled = []
     annual, revised_a = merge_section(stored["annual"], new_annual, "annual", today_iso, renamed["annual"], filled)
+    if market == "US" and previous:
+        from sec_quarter_aliases import without_yahoo_aliases
+
+        labels = previous.get("quarterly") or {}
+        ends = labels.get("end") or []
+        fy, fq = labels.get("fy") or [], labels.get("fq") or []
+        if len(fy) == len(fq) == len(ends):
+            new_quarterly = list(without_yahoo_aliases(
+                key, stored["quarterly"], dict(zip(ends, zip(fy, fq, strict=True), strict=True)), new_quarterly,
+            ))
     quarterly, revised_q = merge_section(
         stored["quarterly"], new_quarterly, "quarterly", today_iso, renamed["quarterly"], filled
     )
@@ -1597,15 +1621,17 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     adjusted = repair_split_eps([annual, quarterly], events) > 0 or adjusted
     adjusted = split_adjusted(adjusted, stored["adjusted"], annual + quarterly)
 
-    from us_fiscal_basis import authoritative_fy_end_month
+    from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
 
-    end_month = ((authoritative_fy_end_month(annual) if market == "US" else None)
+    transition = fiscal_transition(key, today_iso) if market == "US" else None
+    end_month = ((authoritative_fy_end_month(annual, transition) if market == "US" else None)
                  or fy_end_month([p["end"] for p in annual]))
     if end_month is None and market == "TW":
         end_month = 12     # Taiwan companies report on the calendar year
     eligible_ends = fiscal_label_eligible_ends(annual, quarterly) if market == "US" else None
     assign_fiscal_labels(
-        annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends, prefer_sec=market == "US",
+        annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends,
+        prefer_sec=market == "US", transition=transition,
     )
 
     revisions = merge_revisions(stored["revisions"], revised_a + revised_q, annual, quarterly, renamed)
@@ -1650,6 +1676,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     }
     for name, value in stored["other"].items():
         document.setdefault(name, value)
+    if transition:
+        document["fiscalCalendarFiling"] = transition
     # Other historical 8-K receipts keep their own semantics. A single-field receipt
     # stops describing the active series if the field was superseded or its period changed.
     receipts = document.get("q4EpsSources")
@@ -2132,13 +2160,13 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         if parse_day(checked):
             items[key]["incomeCheckedAt"] = checked
     if sec is not None and not stats["stopped"] and clock() < deadline:
-        from latest_quarter_income import missing_receipted_operating_income, supplement
+        from latest_quarter_income import incomplete_receipted_quarter, supplement
         from sec_client import FetchError, SecForbidden, TooManyFailures
 
         due = [key for key in listed if key in documents and key not in observations
                and documents[key].get("symbol") == key and documents[key].get("currency") == "USD"
                and (partial_quarter_due(documents[key], today, items[key].get("incomeCheckedAt", "1970-01-01"))
-                    or (missing_receipted_operating_income(documents[key])
+                    or (incomplete_receipted_quarter(documents[key])
                         and (end := parse_day(documents[key]["quarterly"]["end"][-1])) is not None
                         and 0 <= (today - end).days <= REPORT_DUE_DAYS
                         and (today - (parse_day(items[key].get("incomeCheckedAt")) or date(1970, 1, 1))).days

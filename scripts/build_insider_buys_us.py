@@ -2,11 +2,13 @@
 """Publish a complete rolling 90-calendar-day report using official Form 4 only.
 
 An Actions-local SQLite cache retains immutable parsed accessions and per-day
-indexes. Partial collection may resume, but never publishes a partial report.
+indexes. Partial collection may resume. Bounded document defects can publish a clearly
+labeled first report only; incompleteness never replaces an existing report.
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from email.utils import parsedate_to_datetime
@@ -34,13 +36,14 @@ from sec_daily_index import company_rows
 
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from sec_client import MIN_INTERVAL, UserAgentError, resolve_user_agent, sec_request
+from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS as SHARED_SEC_GAP, identified_agent
 
 
 ARCHIVES = "https://www.sec.gov/Archives/"
 DAILY_INDEX = ARCHIVES + "edgar/daily-index/"
 CACHE_PATH = ROOT / ".cache/sec-insiders-v1.sqlite3"
 REPORT_PATH = ROOT / "docs/report/insider-buys-us.json"
-REQUEST_GAP_SECONDS = max(0.30, MIN_INTERVAL)  # serial, <= 3.34/sec to leave room for other EDGAR jobs
+REQUEST_GAP_SECONDS = max(SHARED_SEC_GAP, MIN_INTERVAL)  # serial, ~1.43/sec
 REQUEST_MAX_BYTES = 32 * 1024 * 1024
 REQUEST_BUDGET = 6500
 TIME_BUDGET_SECONDS = 36 * 60
@@ -50,6 +53,8 @@ RETRYABLE_HTTP = {408, 500, 502, 503, 504}
 NEW_YORK = ZoneInfo("America/New_York")
 _INDEX_NAME = re.compile(r"(form|company)\.(\d{8})\.idx$")
 EMPTY_INVENTORY_LIMIT = 3
+MAX_BAD_FILINGS = 5
+MAX_BAD_FILING_RATE = 0.01
 
 
 class SourceError(RuntimeError):
@@ -58,6 +63,10 @@ class SourceError(RuntimeError):
 
 class InventoryUnavailable(SourceError):
     """The directory alone failed; daily files remain eligible for normal paced reads."""
+
+
+class FilingNotFound(SourceError):
+    """An exact, indexed EDGAR filing returned 404 (not an index failure)."""
 
 
 class CollectionPending(SourceError):
@@ -145,8 +154,11 @@ class Client:
         self.deadline = self.clock() + TIME_BUDGET_SECONDS
         self.last = float("-inf")
         self.requests = 0
+        self.throttle = ArchivesThrottle(clock=wall_clock)
 
     def _attempt(self, url, wait):
+        if self.throttle.active():
+            raise CollectionPending("SEC shared EDGAR cooldown active")
         delay = max(wait, REQUEST_GAP_SECONDS - (self.clock() - self.last))
         pause = "Form 4 collection paused at the local request/time budget"
         if self.requests >= REQUEST_BUDGET or self.clock() + delay >= self.deadline:
@@ -185,6 +197,8 @@ class Client:
                         raise RequestFault("oversized-response")
                 return raw
         except urllib.error.HTTPError as exc:
+            if exc.code in (403, 429):
+                self.throttle.record(exc.headers)
             # No retry for redirects, denied access, or rate limits.
             wait = retry_wait(exc.headers, self.wall_clock) if exc.code in RETRYABLE_HTTP else None
             exc.close()
@@ -209,6 +223,8 @@ class Client:
                     recoverable = not failure.server_wait and (
                         failure.reason in {"HTTP 404", "invalid-request-or-response"} or failure.wait is not None)
                     error = InventoryUnavailable if category == "quarter-index" and recoverable else SourceError
+                    if category == "filing" and failure.reason == "HTTP 404" and not failure.server_wait:
+                        error = FilingNotFound
                     raise error(f"{diagnostic}{suffix}; previous report retained") from None
                 wait = failure.wait
                 print(f"{diagnostic}; one bounded retry allowed", file=sys.stderr)
@@ -343,6 +359,7 @@ def build(*, client, cache, universe, report, as_of):
     # Retain enough index dates to match an eligible original to a late amendment.
     cache.parent.mkdir(parents=True, exist_ok=True)
     filings = {}
+    failures = Counter()
     audit = DateAudit(lambda warning: print(f"EDGAR {warning}", file=sys.stderr))
     with closing(sqlite3.connect(cache)) as db:
         _store(db)
@@ -368,7 +385,23 @@ def build(*, client, cache, universe, report, as_of):
                     payload = json.loads(cached[0]) if cached[0] is not None else None
                 else:
                     before = audit.skipped.total()
-                    payload = parse_filing(client.get(ARCHIVES + record["path"]), record, audit=audit)
+                    raw = None
+                    try:
+                        raw = client.get(ARCHIVES + record["path"])
+                        payload = parse_filing(raw, record, audit=audit)
+                    except (FilingNotFound, FormError) as exc:
+                        reason = "notFound" if isinstance(exc, FilingNotFound) else "malformed"
+                        failures[reason] += 1
+                        print(f"EDGAR filing skipped accession={accession} reason={reason}", file=sys.stderr)
+                        if failures.total() > MAX_BAD_FILINGS:
+                            raise SourceError("EDGAR bad filing limit exceeded; previous report retained") from None
+                        if record["form"] == "4/A":
+                            # Without a verified issuer an amendment could invalidate any original.
+                            if raw is None:
+                                raise SourceError("EDGAR unavailable amendment identity; previous report retained") from None
+                            audit.uncertain_amendments.add((amendment_issuer(raw), None))
+                        filings[accession] = None
+                        continue
                     # 4/A matters even if it corrects a P to a non-purchase. An
                     # original without a purchase must also remain matchable.
                     # Never cache date-quarantined data as a clean receipt.
@@ -395,10 +428,19 @@ def build(*, client, cache, universe, report, as_of):
         valid = [doc for doc in valid if (doc["issuer"], None) not in audit.uncertain_amendments
                  and (doc["issuer"], date.fromisoformat(doc["original"] or doc["filed"])) not in audit.uncertain_amendments]
     stocks = aggregate(valid, symbols, as_of)
-    if audit.skipped and not stocks:
-        raise FormError("no verifiable purchases after date quarantine; previous report retained")
+    incomplete = bool(failures or audit.skipped)
+    if failures.total() > max(1, int(MAX_BAD_FILING_RATE * len(filings))):
+        raise SourceError("EDGAR bad filing fraction exceeded; previous report retained")
+    if incomplete and not stocks:
+        raise FormError("no verifiable purchases after filing quarantine; previous report retained")
+    if incomplete and previous:
+        raise CollectionPending("EDGAR incomplete filing coverage; existing report retained")
     result = {"version": 1, "source": "SEC Form 4", "sourceUrl": DAILY_INDEX,
               "asOf": as_of.isoformat(), "generatedAt": stamp(), "stocks": stocks}
+    if incomplete:
+        result["incomplete"] = True
+    if failures:
+        result["filingsSkipped"] = dict(failures)
     if audit.skipped:
         result["invalidDatesSkipped"] = dict(audit.skipped)
     write(report, result)
@@ -412,15 +454,20 @@ def main(argv=None):
     parser.add_argument("--report", type=Path, default=REPORT_PATH)
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args(argv)
-    complete = False
+    complete = publishable = False
     try:
         client = Client(os.environ.get("SEC_USER_AGENT", ""))
-        if not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", client.user_agent):
-            raise SourceError("SEC_USER_AGENT must include a contact email")
+        try:
+            identified_agent(client.user_agent)
+        except ValueError as exc:
+            raise SourceError(str(exc)) from None
         result = build(client=client, cache=args.cache, universe=args.universe, report=args.report,
                        as_of=previous_edgar_date(datetime.now(NEW_YORK)))
         print(f"SEC Form 4 through {result['asOf']}: {len(result['stocks'])} equities with purchases, {client.requests} EDGAR requests")
-        complete = True
+        publishable = True
+        complete = not result.get("incomplete", False)
+        if not complete:
+            print("::warning::Publishing first SEC Form 4 report with incomplete filing coverage")
     except CollectionPending as exc:
         print(f"::warning::{exc}; prior published report unchanged")
     except (SourceError, FormError) as exc:
@@ -429,6 +476,7 @@ def main(argv=None):
     if args.github_output:
         with args.github_output.open("a", encoding="utf-8") as stream:
             print(f"complete={str(complete).lower()}", file=stream)
+            print(f"publishable={str(publishable).lower()}", file=stream)
     return 0
 
 

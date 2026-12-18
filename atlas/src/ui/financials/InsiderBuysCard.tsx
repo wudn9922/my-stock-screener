@@ -18,13 +18,14 @@ export function InsiderBuysCard({ symbol }: { symbol: string }) {
       <span className="chip-source">SEC Form 4 · {report.asOf}</span>
     </header>
     <div className="chip-body">
+      {report.incomplete && <p>部分申報尚未取得，資料不完整；未列出不代表沒有買進。</p>}
       {row ? <>
         <p>近 90 天：{row.insiderCount} 組申報內部人，合計 {amount(row.totalAmount)}；最近一筆 {row.lastDate}。</p>
         {row.clusterBuy && <p className="fin-chip">近 30 天內部人集體買進</p>}
         <ul>{row.insiders.map((insider, index) =>
           <li key={index}>{insider.name}（{insider.title}）：{amount(insider.amount)} · {insider.lastDate}</li>
         )}</ul>
-      </> : <p>近 90 天未查到符合條件的買進。</p>}
+      </> : !report.incomplete && <p>近 90 天未查到符合條件的買進。</p>}
       <FinancialNote className="chip-def" label="內部人買進口徑">
         <p>按申報列的股數乘以成交價；只計 SEC Form 4 交易代碼 P，不含已標記的 10b5-1 計畫交易。30 天至少三組獨立內部人即標為集體買進；聯名申報算一組，不重複計算金額。不是投資建議。</p>
       </FinancialNote>

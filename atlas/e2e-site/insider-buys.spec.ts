@@ -84,3 +84,17 @@ test('failed insider report is hidden on stock financials, diagnosed in data sta
   await page.goto('./?page=financials&symbol=AAPL');
   await expect(card).toContainText('合計 US$1,202');
 });
+
+test('partial first SEC report shows coverage warning instead of a negative finding', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/report/insider-buys-us.json', route => route.fulfill({
+    json: { ...report, incomplete: true, stocks: { AAPL: report.stocks.AAPL } },
+  }));
+  const card = page.getByRole('article', { name: '美股內部人買進' });
+  await page.goto('./?page=financials&symbol=AAPL');
+  await expect(card).toContainText('部分申報尚未取得');
+  await expect(card).toContainText('合計 US$1,202');
+  await page.goto('./?page=financials&symbol=NVDA');
+  await expect(card).toContainText('未列出不代表沒有買進');
+  await expect(card.getByText('近 90 天未查到符合條件的買進。')).toHaveCount(0);
+});
