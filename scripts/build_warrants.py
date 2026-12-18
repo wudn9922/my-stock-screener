@@ -29,10 +29,12 @@ from lxml import html as lxml_html
 
 if __package__:
     from .generated_branch import git
+    from .jsonio import write_json_atomic
     from .output_guard import require, retain_keys, unique_keys
     from .tpex_retry import tpex_read, transient
 else:
     from generated_branch import git
+    from jsonio import write_json_atomic
     from output_guard import require, retain_keys, unique_keys
     from tpex_retry import tpex_read, transient
 
@@ -56,6 +58,9 @@ KINDS = {"認購": "call", "認售": "put"}
 INDEX_NAMES = {"臺股指數": "^TWII", "台股指數": "^TWII", "櫃買指數": "^TWOII"}
 MISSING = {"", "-", "--"}
 OUTPUT = Path("docs/report/warrants")
+PUBLICATION_STATE = Path(".cache/warrant-publication-state.json")
+PUBLICATION_SUBJECT = "Regenerate warrants outputs"
+SQUASH_SUBJECT = "Daily generated snapshot (current tree unchanged)"
 DIRECTORY = Path("atlas/public/symbols/taiwan.json")
 MIN_WARRANTS = 1000
 HOLD_MAX_AGE_DAYS = 7
@@ -498,12 +503,129 @@ def fetch_official_catalogue(through):
     return as_of, warrants, issues
 
 
-def verified_previous_catalogue(output, through):
-    """Validate the exact restoration of a prior warrant-owned publication.
+def _git_rows(revision, path):
+    for item in git("ls-tree", "-rz", revision, "--", path.as_posix()).split(b"\0"):
+        if item:
+            meta, filename = item.decode().split("\t", 1)
+            mode, kind, blob = meta.split()
+            yield mode, kind, blob, Path(filename)
 
-    The generated branch can be squashed, so missing provenance is not proof
-    of freshness. In that case the outage remains a failure, with no writes.
-    """
+
+def _git_hashes(paths):
+    requests = "".join(path.as_posix() + "\n" for path in paths).encode()
+    return git("hash-object", "--no-filters", "--stdin-paths", data=requests).decode().splitlines()
+
+
+def _warrant_paths(output):
+    paths = sorted(output.iterdir())
+    if (not paths or any(p.suffix != ".json" or not SYMBOL.fullmatch(p.stem) or not p.is_file()
+                         or p.is_symlink() or p.stat().st_mode & 0o111 for p in paths)):
+        raise ValueError("Invalid generated warrant paths")
+    return paths
+
+
+def _catalogue_is_holdable(paths, published, through, source_days):
+    seen, active = set(), defaultdict(int)
+    newest = {}
+    for path in paths:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        if (not isinstance(doc, dict) or type(doc.get("version")) is not int or doc["version"] != 1
+                or doc.get("underlying") != path.stem or not isinstance(doc.get("asOf"), dict)
+                or set(doc["asOf"]) != set(MASTERS)
+                or not isinstance(doc.get("warrants"), list) or not doc["warrants"]):
+            return False
+        for market, raw in doc["asOf"].items():
+            day = date.fromisoformat(raw)
+            if day.isoformat() != raw or day > published or not 0 <= (through - day).days <= HOLD_MAX_AGE_DAYS:
+                return False
+            newest[market] = max(raw, newest.get(market, raw))
+        for row in doc["warrants"]:
+            market, code = row["market"], row["code"]
+            key = market, code
+            last, expiry = (date.fromisoformat(row[k]) for k in ("lastTradingDate", "expiryDate"))
+            suffix = "TW" if market == "TWSE" else "TWO"
+            if (market not in MASTERS or not CODE.fullmatch(code) or key in seen
+                    or row["symbol"] != f"{code}.{suffix}" or row["type"] not in ("call", "put")
+                    or not isinstance(row["name"], str) or not row["name"].strip()
+                    or last > expiry or last.isoformat() != row["lastTradingDate"]
+                    or expiry.isoformat() != row["expiryDate"]):
+                return False
+            seen.add(key)
+            if last >= through:
+                active[market] += 1
+    return (source_days is None or source_days == newest) and all(active[m] >= MIN_WARRANTS for m in MASTERS)
+
+
+def _write_publication_state(output, as_of, through):
+    """Checkpoint the Git tree of the catalogue just built from official releases."""
+    paths = _warrant_paths(output)
+    if not _catalogue_is_holdable(paths, through, through, as_of):
+        # Normal publication still follows its independent coverage guard;
+        # a catalogue ineligible for outage fallback cannot earn fresh proof.
+        print("::warning::Warrant catalogue not eligible for a new verified hold checkpoint")
+        return
+    # Git's canonical, flat subtree bytes. This computes an object ID without
+    # writing Git objects or hashing filtered versions of the catalogue files.
+    tree_bytes = b"".join(b"100644 " + path.name.encode("ascii") + b"\0" + bytes.fromhex(blob)
+                          for path, blob in zip(paths, _git_hashes(paths), strict=True))
+    tree = git("hash-object", "-t", "tree", "--stdin", data=tree_bytes).decode().strip()
+    write_json_atomic(PUBLICATION_STATE, {
+        "version": 1,
+        "owner": "warrants",
+        "workflow": "warrant-data.yml",
+        "sources": {**MASTERS, "TPExListings": ISSUE_URL},
+        "sourceDays": as_of,
+        "verifiedDay": through.isoformat(),
+        "catalogueTree": tree,
+    }, compact=True, ensure_ascii=True, sort_keys=True, newline=True)
+
+
+def _last_owned_change(anchor, path):
+    raw = git("log", "-1", "--format=%H%x00%s%x00%ct%x00%P", anchor, "--", path.as_posix())
+    commit, subject, stamp, parents = raw.decode().rstrip("\n").split("\0")
+    return commit, subject, datetime.fromtimestamp(int(stamp), ZoneInfo("Asia/Taipei")).date(), parents
+
+
+def _held_publication(anchor, output, through):
+    state_rows = list(_git_rows(anchor, PUBLICATION_STATE))
+    if not state_rows:
+        # A pre-checkpoint release can still be verified through its original
+        # publication commit. A squash by itself never creates this evidence.
+        commit, subject, published, _ = _last_owned_change(anchor, output)
+        if subject != PUBLICATION_SUBJECT or not 0 <= (through - published).days <= HOLD_MAX_AGE_DAYS:
+            raise ValueError("No warrant publication to verify")
+        return commit, published, None, commit[:12]
+    [(mode, kind, blob, path)] = state_rows
+    if (mode, kind, path) != ("100644", "blob", PUBLICATION_STATE):
+        raise ValueError("Unexpected warrant publication state path")
+    _, subject, published, parents = _last_owned_change(anchor, PUBLICATION_STATE)
+    if subject != PUBLICATION_SUBJECT and not (subject == SQUASH_SUBJECT and not parents):
+        raise ValueError("Warrant publication state was not written by the warrant owner")
+    if not 0 < int(git("cat-file", "-s", blob)) <= 4096:
+        raise ValueError("Invalid warrant publication state size")
+    raw = git("cat-file", "blob", blob)
+    proof = json.loads(raw)
+    # Exact canonical JSON also rules out duplicate keys and alternate schemas.
+    canonical = json.dumps(proof, ensure_ascii=True, separators=(",", ":"), sort_keys=True, allow_nan=False) + "\n"
+    if (raw != canonical.encode() or set(proof) != {"version", "owner", "workflow", "sources", "sourceDays", "verifiedDay", "catalogueTree"}
+            or type(proof["version"]) is not int or proof["version"] != 1
+            or proof["owner"] != "warrants" or proof["workflow"] != "warrant-data.yml"
+            or proof["sources"] != {**MASTERS, "TPExListings": ISSUE_URL}):
+        raise ValueError("Invalid warrant publication state")
+    checked = date.fromisoformat(proof["verifiedDay"])
+    days = proof["sourceDays"]
+    if (checked.isoformat() != proof["verifiedDay"] or not checked <= published <= through
+            or not 0 <= (through - checked).days <= HOLD_MAX_AGE_DAYS
+            or not isinstance(days, dict) or set(days) != set(MASTERS)):
+        raise ValueError("Warrant publication state date cannot be verified")
+    tree = git("rev-parse", f"{anchor}:{output.as_posix()}").decode().strip()
+    if proof["catalogueTree"] != tree:
+        raise ValueError("Warrant publication state does not match the restored tree")
+    return anchor, checked, days, f"tree:{tree[:12]}"
+
+
+def verified_previous_catalogue(output, through):
+    """Validate a prior publication, including before/after a genuine tree-only squash."""
     if output != OUTPUT or output.is_symlink():
         return None
     try:
@@ -512,53 +634,18 @@ def verified_previous_catalogue(output, through):
         anchor = state["generated"]
         if not re.fullmatch(r"[0-9a-f]{40}", anchor) or state["main"] != git("rev-parse", "HEAD").decode().strip():
             return None
-        commit, subject, stamp = git("log", "-1", "--format=%H%n%s%n%ct", anchor, "--", output.as_posix()).decode().splitlines()
-        published = datetime.fromtimestamp(int(stamp), ZoneInfo("Asia/Taipei")).date()
-        if subject != "Regenerate warrants outputs" or not 0 <= (through - published).days <= HOLD_MAX_AGE_DAYS:
-            return None
+        commit, published, source_days, receipt = _held_publication(anchor, output, through)
         entries = {}
-        for item in git("ls-tree", "-rz", commit, "--", output.as_posix()).split(b"\0"):
-            if not item:
-                continue
-            meta, filename = item.decode().split("\t", 1)
-            mode, kind, blob = meta.split()
-            path = Path(filename)
+        for mode, kind, blob, path in _git_rows(commit, output):
             if mode != "100644" or kind != "blob" or path.parent != output or not SYMBOL.fullmatch(path.stem):
                 return None
             entries[path] = blob
-        paths = sorted(output.glob("*.json"))
-        if not paths or set(entries) != set(paths) or any(not p.is_file() or p.is_symlink() for p in paths):
+        paths = _warrant_paths(output)
+        if set(entries) != set(paths):
             return None
-        requests = "".join(path.as_posix() + "\n" for path in paths).encode()
-        observed = git("hash-object", "--no-filters", "--stdin-paths", data=requests).decode().splitlines()
-        if observed != [entries[p] for p in paths]:
+        if _git_hashes(paths) != [entries[p] for p in paths]:
             return None
-        seen, active = set(), defaultdict(int)
-        for path in paths:
-            doc = json.loads(path.read_text())
-            if doc["version"] != 1 or doc["underlying"] != path.stem or set(doc["asOf"]) != set(MASTERS):
-                return None
-            for raw in doc["asOf"].values():
-                day = date.fromisoformat(raw)
-                if day.isoformat() != raw or day > published or not 0 <= (through - day).days <= HOLD_MAX_AGE_DAYS:
-                    return None
-            if not isinstance(doc["warrants"], list) or not doc["warrants"]:
-                return None
-            for row in doc["warrants"]:
-                market, code = row["market"], row["code"]
-                key = market, code
-                last, expiry = (date.fromisoformat(row[k]) for k in ("lastTradingDate", "expiryDate"))
-                suffix = "TW" if market == "TWSE" else "TWO"
-                if (market not in MASTERS or not CODE.fullmatch(code) or key in seen
-                        or row["symbol"] != f"{code}.{suffix}" or row["type"] not in ("call", "put")
-                        or not isinstance(row["name"], str) or not row["name"].strip()
-                        or last > expiry or last.isoformat() != row["lastTradingDate"]
-                        or expiry.isoformat() != row["expiryDate"]):
-                    return None
-                seen.add(key)
-                if last >= through:
-                    active[market] += 1
-        return commit[:12] if all(active[m] >= MIN_WARRANTS for m in MASTERS) else None
+        return receipt if _catalogue_is_holdable(paths, published, through, source_days) else None
     except (CalledProcessError, OSError, KeyError, TypeError, ValueError, OverflowError):
         return None
 
@@ -640,6 +727,9 @@ def main(argv=None):
     contents, missing = documents(warrants, as_of, through, issues, underlyings, issuers, previous, details, skipped)
     print(f'Unmapped warrant counts {as_of}: ' + str({market: skipped[market] for market in MASTERS}), flush=True)
     retired = publish_documents(args.output, contents, as_of, through, {(row.market, row.code) for row in warrants})
+    if (args.output == OUTPUT and args.allow_verified_hold and os.environ.get("GITHUB_OUTPUT")
+            and os.environ.get("GENERATED_BRANCH_MODE") == "1"):
+        _write_publication_state(args.output, as_of, through)
     print(f"Warrant files retired after validating term coverage: {len(retired)}", flush=True)
     rows = [row for doc in contents.values() for row in doc["warrants"]]
     print(f"Published {len(rows)} warrants across {len(contents)} underlyings. Missing issuer: "
