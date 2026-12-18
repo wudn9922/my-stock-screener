@@ -18,6 +18,7 @@ SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.join(ROOT, "tests")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
+from test_sec_quarter_aliases import QuarterAliasTests  # noqa: F401 (run in Atlas financials CI)
 
 import build_financials as fin  # noqa: E402
 import financials_synth as synth  # noqa: E402
@@ -1896,3 +1897,28 @@ class LatestQuarterIncomeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FiledFiscalTransitionTests(unittest.TestCase):
+    def test_ferg_10kt_anchors_next_full_year_not_yahoo_or_stub_duration(self):
+        from build_financials import assign_fiscal_labels, period
+        from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
+        prior = period("2025-07-31", {"revenue": 30}, "sec")
+        stub = period("2025-12-31", {"revenue": 13}, "yahoo")
+        annual = [prior, stub]
+        quarters = [period(end, {}) for end in ("2025-07-31", "2026-03-31", "2026-06-30", "2026-09-30", "2026-12-31")]
+        assign_fiscal_labels(annual, quarters, prefer_sec=True)
+        self.assertEqual((quarters[3]["fy"], quarters[3]["fq"]), (2027, 1))
+        self.assertIsNone(fiscal_transition("FERG", "2026-02-26"))
+        self.assertIsNone(fiscal_transition("OTHER", "2026-12-18"))
+        receipt = fiscal_transition("FERG", "2026-12-18")
+        self.assertEqual(receipt["form"], "10-KT")
+        self.assertEqual(authoritative_fy_end_month(annual), 7)
+        self.assertEqual(authoritative_fy_end_month(annual, receipt), 12)
+        # Existing quarters outside the mismatch detector also qualify.
+        assign_fiscal_labels(annual, quarters, eligible_quarter_ends=set(), prefer_sec=True, transition=receipt)
+        self.assertEqual([(q["fy"], q["fq"]) for q in quarters], [(2025, 4), (2026, 1), (2026, 2), (2026, 3), (2026, 4)])
+        self.assertEqual(stub["src"], "yahoo")
+        self.assertEqual(stub["values"], {"revenue": 13})
+        later = period("2026-12-31", {"revenue": 31}, "sec")
+        self.assertEqual(authoritative_fy_end_month([*annual, later], receipt), 12)
