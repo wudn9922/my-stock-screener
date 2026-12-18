@@ -1,6 +1,6 @@
 ﻿import math
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo
 
@@ -61,9 +61,14 @@ class PriceQuote:
     display_name: str = ""
     session_type: str = ""
     metadata: dict | None = None
+    # Monitor-only observation; never replaces or gets serialized with the
+    # exchange's own quoted_at.
+    _batch_received_at: datetime | None = field(default=None, repr=False, compare=False)
 
     def to_dict(self):
-        return asdict(self)
+        payload = asdict(self)
+        del payload["_batch_received_at"]
+        return payload
 
 
 def safe_float(value, default=None):
@@ -516,6 +521,9 @@ class PriceProvider:
                     group_by="column",
                     timeout=20
                 )
+                # Observe this response before parsing rows or waiting for any
+                # later batch, fast_info, or display-name enrichment.
+                batch_received_at = self._clock()
 
             except Exception as exc:
                 print(
@@ -600,7 +608,8 @@ class PriceProvider:
                                 latest_volume
                             ),
                             **({"provider_delay_minutes": TW_YAHOO_DELAY_MINUTES} if market == "TW" else {}),
-                        }
+                        },
+                        _batch_received_at=batch_received_at,
                     )
 
                 except Exception as exc:
@@ -881,17 +890,18 @@ class PriceProvider:
                 regular_window = None
                 if market == "TW":
                     regular_window = get_exchange_session_times(TW_CALENDAR_NAME, decision_at.date(), TAIPEI)
-                market_quotes = self.get_market_quotes(market_tickers, market, decision.session_type)
-                received_at = self._clock()
-                if not received_at.tzinfo or received_at < decision_at:
-                    continue
-                received_at = received_at.astimezone(decision_at.tzinfo)
-                # Keep the exchange-stamped trade, not our fetch time. A price can
-                # trade after scheduling but never after we receive the answer.
-                market_quotes = {
-                    ticker: quote for ticker, quote in market_quotes.items()
-                    if valid_monitor_trade(quote, received_at, decision.session_date, regular_window=regular_window)
-                }
+                candidates = self.get_market_quotes(market_tickers, market, decision.session_type)
+                checked_at = self._clock()
+                market_quotes = {}
+                for ticker, quote in candidates.items():
+                    # Missing Yahoo response evidence must never fall back to
+                    # a later market-wide completion time.
+                    received_at = quote._batch_received_at if quote.source == "yahoo_1m" else checked_at
+                    if received_at is None or received_at.utcoffset() is None or received_at < decision_at:
+                        continue
+                    received_at = received_at.astimezone(decision_at.tzinfo)
+                    if valid_monitor_trade(quote, received_at, decision.session_date, regular_window=regular_window):
+                        market_quotes[ticker] = quote
 
             all_quotes.update(
                 market_quotes
