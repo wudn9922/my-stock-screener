@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { fetchScenario, sameScenarioBaseline, scenarioIsCurrent, scenarioPe, type Scenario, type ScenarioBaseline } from '../../fundamentals/conservativePeAi';
+import { fetchScenario, ScenarioCitationUnavailable, sameScenarioBaseline, scenarioIsCurrent, scenarioPe, type Scenario, type ScenarioBaseline } from '../../fundamentals/conservativePeAi';
 
 function citationDayLabel(source: string): string {
   if (source === 'official-monthly') return '查詢日（台北）';
@@ -10,21 +10,26 @@ function citationDayLabel(source: string): string {
 export function ConservativePeAiPanel({ symbol, baseline, price }: {
   symbol: string; baseline: ScenarioBaseline | null; price: { value: number; currency: string } | null;
 }) {
-  const [loaded, setLoaded] = useState<{ symbol: string; data: Scenario | null; error?: boolean } | null>(null);
+  const [loaded, setLoaded] = useState<{ symbol: string; data: Scenario | null; error?: 'citation' | 'unavailable' } | null>(null);
   const eligible = baseline !== null;
   useEffect(() => {
     if (!eligible) return;
     const controller = new AbortController();
     void fetchScenario(symbol, controller.signal).then(data => {
       if (!controller.signal.aborted) setLoaded({ symbol, data });
-    }).catch(() => {
-      if (!controller.signal.aborted) setLoaded({ symbol, data: null, error: true });
+    }).catch(error => {
+      if (!controller.signal.aborted) setLoaded({
+        symbol, data: null, error: error instanceof ScenarioCitationUnavailable ? 'citation' : 'unavailable',
+      });
     });
     return () => controller.abort();
   }, [symbol, eligible]);
   if (!baseline) return <p>未取得符合盈餘穩定與股數基準的財報。</p>;
   if (loaded?.symbol !== symbol) return <p>載入市場擔憂情境…</p>;
-  if (!loaded.data) return <p>{loaded.error ? '目前沒有能核對來源的情境報告，請等下次更新。' : '尚未產生'}</p>;
+  if (!loaded.data) {
+    if (loaded.error === 'citation') return <p>目前沒有能核對來源的情境報告，請等下次更新。</p>;
+    return <p>{loaded.error === 'unavailable' ? '尚未產生（資料暫時無法取得）' : '尚未產生'}</p>;
+  }
   const data = loaded.data;
   const current = scenarioIsCurrent(data);
   if (!current) return <p>AI 分析已逾期，等待重新分析。</p>;

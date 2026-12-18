@@ -48,6 +48,11 @@ export function conservativePeScenarioBaseline(history: FinancialHistory): Scena
 const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']);
 // Keep in sync with the report writer. Apply to legacy scenarios too.
 const FILING_ONLY_MAX_SHARE = 0.5;
+const missingClickableSource = {
+  code: 'custom' as const,
+  message: 'No verified clickable scenario source',
+  params: { reason: 'missing-clickable-source' },
+};
 const officialCorroboration = {
   'official-monthly': ['https://openapi.twse.com.tw/v1/opendata/t187ap05_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O'],
   'official-quarterly': ['https://mops.twse.com.tw/mops/web/t163sb04'],
@@ -156,15 +161,18 @@ export const scenarioSchema = z.object({
       || taipeiDay(item.publishedAt) !== item.date || daysBetween(taipei, item.date) >= 90
       || !value.symbol.endsWith(item.url.endsWith('18415') ? '.TW' : '.TWO'))) return false;
   if (value.quantitativeCitations !== undefined) return true; // Validation of new estimates sanitizes numbers, not prose.
-  if (!value.news.length && !value.riskSource
-      && (!value.riskEvidence || !value.segment || !secFilingLink(value.segment.url) || value.confidence !== 'low')) return false;
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
     return value.scenarioEps === null && value.affectedEarningsRatio === null && value.confidence === 'low';
   return value.segment !== null && value.confidence !== 'high'
     && value.affectedEarningsRatio <= value.segment.maxRatio * (value.news.length ? 1 : FILING_ONLY_MAX_SHARE)
     && Math.abs(value.scenarioEps - value.baseline.eps * (1 - value.affectedEarningsRatio)) <= 1e-8;
+}).superRefine((value, ctx) => {
+  if (value.quantitativeCitations === undefined && !value.news.length && !value.riskSource
+    && (!value.riskEvidence || !value.segment || !secFilingLink(value.segment.url) || value.confidence !== 'low')) {
+    ctx.addIssue(missingClickableSource);
+  }
 }).transform((value, ctx) => {
-  if (value.quantitativeCitations === undefined) return value; // Historical reports keep their original guard.
+  if (value.quantitativeCitations === undefined) return value; // Historical reports keep their original caps.
   const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
   const idCounts = new Map<string, number>();
   for (const row of value.quantitativeCitations) idCounts.set(row.id, (idCounts.get(row.id) ?? 0) + 1);
@@ -181,7 +189,7 @@ export const scenarioSchema = z.object({
       && annualFilingLink(row.url, row.source, value.symbol, value.baseline.annualEnd);
   });
   if (!value.news.length && !value.riskSource && !citations.length) {
-    ctx.addIssue({ code: 'custom', message: 'No verified clickable scenario source' });
+    ctx.addIssue(missingClickableSource);
     return z.NEVER;
   }
   const segment = value.segment;
@@ -221,6 +229,10 @@ export function scenarioPe(price: { value: number; currency: string } | null, sc
     && scenario.scenarioEps !== null && scenario.scenarioEps > 0 && Number.isFinite(price.value / scenario.scenarioEps)
     ? price.value / scenario.scenarioEps : null;
 }
+export class ScenarioCitationUnavailable extends Error {
+  constructor() { super('No verified clickable scenario source'); }
+}
+
 export async function fetchScenario(symbol: string, signal: AbortSignal): Promise<Scenario | null> {
   const key = financialsKey(symbol);
   if (!key) return null;
@@ -228,9 +240,14 @@ export async function fetchScenario(symbol: string, signal: AbortSignal): Promis
   const response = await fetch(url, { signal, cache: 'no-cache' });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Scenario unavailable');
-  const value = scenarioSchema.parse(await response.json());
-  if (value.symbol !== key) throw new Error('Symbol mismatch');
-  return value;
+  const result = scenarioSchema.safeParse(await response.json());
+  if (!result.success) {
+    if (result.error.issues.some(issue => issue.code === 'custom'
+      && issue.params?.reason === missingClickableSource.params.reason)) throw new ScenarioCitationUnavailable();
+    throw result.error;
+  }
+  if (result.data.symbol !== key) throw new Error('Symbol mismatch');
+  return result.data;
 }
 
 const stressSegment = z.object({

@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { conservativePeScenarioBaseline, scenarioIsCurrent, scenarioPe, scenarioSchema } from '../src/fundamentals/conservativePeAi';
+import { describe, expect, it, vi } from 'vitest';
+import { conservativePeScenarioBaseline, fetchScenario, ScenarioCitationUnavailable, scenarioIsCurrent, scenarioPe, scenarioSchema } from '../src/fundamentals/conservativePeAi';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import financials from './fixtures/financials/us-full.json';
 
@@ -125,14 +125,45 @@ describe('scenario PE', () => {
   it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
     const base = { ...sample, news: [], segment: null, scenarioEps: null,
       affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };
-    expect(scenarioSchema.safeParse(base).success).toBe(false);
-    expect(scenarioSchema.safeParse({ ...base, quantitativeCitations: [] }).success).toBe(false);
+    for (const value of [base, { ...base, quantitativeCitations: [] }]) {
+      expect(scenarioSchema.safeParse(value)).toMatchObject({
+        success: false, error: { issues: [{ params: { reason: 'missing-clickable-source' } }] },
+      });
+    }
+    // The source is an actual SEC archive URL, but the legacy scenario exceeds its half cap.
+    const sourcedOverCap = scenarioSchema.safeParse({ ...base, segment: sample.segment, scenarioEps: 7,
+      affectedEarningsRatio: .3 });
+    expect(sourcedOverCap.success).toBe(false);
+    if (!sourcedOverCap.success) expect(sourcedOverCap.error.issues).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ params: { reason: 'missing-clickable-source' } }),
+    ]));
     const riskSource = { source: 'official-sec-filing', url: sample.segment.url, date: sample.segment.date,
       periodEnd: sample.segment.periodEnd };
     expect(scenarioSchema.parse({ ...base, riskSource, quantitativeCitations: [] }).riskSource).toEqual(riskSource);
     expect(scenarioSchema.safeParse({ ...base, riskSource: { ...riskSource, url: 'https://example.net/filing.htm' },
       quantitativeCitations: [] }).success).toBe(false);
     expect(scenarioSchema.parse({ ...base, news: sample.news, quantitativeCitations: [] }).riskEvidence).toBeNull();
+  });
+
+  it('reports missing evidence separately from a sourced invalid response, HTTP errors and 404', async () => {
+    const without = { ...sample, scenarioEps: null, affectedEarningsRatio: null, confidence: 'low',
+      news: [], segment: null, quantitativeCitations: [] };
+    const overCap = { ...sample, riskEvidence: 'A filing risk.', news: [], confidence: 'low' };
+    const signal = new AbortController().signal;
+    const response = vi.fn()
+      .mockResolvedValueOnce(Response.json(without))
+      .mockResolvedValueOnce(Response.json(overCap))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', response);
+    try {
+      await expect(fetchScenario('TEST', signal)).rejects.toBeInstanceOf(ScenarioCitationUnavailable);
+      await expect(fetchScenario('TEST', signal)).rejects.not.toBeInstanceOf(ScenarioCitationUnavailable);
+      await expect(fetchScenario('TEST', signal)).rejects.toThrow('Scenario unavailable');
+      await expect(fetchScenario('TEST', signal)).resolves.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('binds an exact normalized amount to its own uppercase marker, period and currency', () => {

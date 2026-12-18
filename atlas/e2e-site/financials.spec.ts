@@ -1516,6 +1516,10 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await expect(scenario).toContainText('信心：低');
   await expect(scenario).toContainText('假設盈餘損失 20.0%');
   await expect(scenario.getByText('新聞來源（標題）')).toHaveCount(0);
+  await scenario.getByText('財報分部營業利益', { exact: true }).click();
+  const legacyFiling = scenario.getByRole('link', { name: '2025-12-31 財報' });
+  await expect(legacyFiling).toBeVisible();
+  await expect(legacyFiling).toHaveAttribute('href', segment.url);
   const stress = card.locator('[aria-label="機械壓力測試"]');
   await expect(stress).toContainText('機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%');
   const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
@@ -1527,6 +1531,7 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await page.reload();
   await openFold(card);
   await expect(card).toContainText('尚未產生（資料暫時無法取得）');
+  await expect(card).not.toContainText('目前沒有能核對來源的情境報告');
   await expect(scenario).toHaveCount(0);
   await expect(stress).toBeVisible();
   expect(stressRequests).toBe(2);
