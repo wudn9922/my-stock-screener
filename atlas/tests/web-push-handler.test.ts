@@ -10,6 +10,7 @@ import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
 import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDigest';
 import * as webPush from '../../supabase/functions/user-settings/webPush';
+import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
 import { base64UrlDecode, base64UrlEncode } from '../../supabase/functions/user-settings/webPushCrypto';
 import * as pushCrypto from '../../supabase/functions/user-settings/webPushCrypto';
 import { pushRoutingScope } from '../src/push/pushConfig';
@@ -30,13 +31,14 @@ const ENV: Record<string, string> = {
 };
 
 /** An offline stand-in for public.atlas_web_push plus the storage-policy table and the push services. */
-function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string> } = {}) {
+function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string>; lineResponse?: (key: string) => Response; lostReservation?: boolean } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
   const sent: { url: string; headers: Record<string, string>; body: Uint8Array }[] = [];
   const logs: unknown[][] = [];
   const probes: string[] = [];
+  const lineCalls: { key: string; to: string }[] = [];
   const db = {
     from: (table: string) => {
       const query = {
@@ -46,6 +48,15 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
       return query;
     },
     rpc: async (name: string, parameters: Row) => {
+      if (name === 'atlas_notification_inbox') {
+        if (options.lostReservation) {
+          if (parameters.operation === 'offer') return { data: true, error: null };
+          expect(parameters.operation).toBe('reservePush');
+          return { data: null, error: new Error('fixture unavailable') };
+        }
+        expect(parameters.operation).toBe('offer');
+        return { data: null, error: null }; // Explicitly disabled, not an unavailable reservation.
+      }
       expect(name).toBe('atlas_web_push');
       const { operation, account, payload } = parameters as { operation: string; account: string; payload: Row };
       rpcCalls.push({ operation, account, payload });
@@ -76,12 +87,21 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       manageFugleSelfGrant,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
+    sendLinePushResult,
     Deno: { env: { get: (name: string) => env[name] }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => db,
     // LINE verification for browser actions; every other fetch is a push service.
-    fetch: async (input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith('https://api.line.me/')
-      ? new Response(JSON.stringify({ sub: A }), { status: 200 })
-      : pushFetch(input, init),
+
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === 'https://api.line.me/v2/bot/message/push') {
+        const key = new Headers(init?.headers).get('X-Line-Retry-Key') ?? '';
+        lineCalls.push({ key, to: JSON.parse(String(init?.body)).to });
+        if (!options.lineResponse) throw new Error('Unexpected LINE call');
+        return options.lineResponse(key);
+      }
+      return String(input).startsWith('https://api.line.me/')
+        ? new Response(JSON.stringify({ sub: A }), { status: 200 }) : pushFetch(input, init);
+    },
     Request, Response, URLSearchParams, TextEncoder, crypto, btoa, atob, setTimeout, clearTimeout, AbortController,
     console: { error: (...args: unknown[]) => { logs.push(args); } },
   });
@@ -89,7 +109,7 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
     const response = await serve(new Request('https://offline.invalid/', { method: 'POST', headers, body: JSON.stringify(body) }));
     return { status: response.status, body: await response.json() };
   };
-  return { devices, rpcCalls, sent, logs, probes, deps, request };
+  return { devices, rpcCalls, sent, logs, probes, deps, request, lineCalls };
 }
 
 const subscription = (endpoint = 'https://fcm.googleapis.com/fcm/send/abc') => ({ endpoint, keys: UA });
@@ -230,6 +250,76 @@ describe('push.notify server-to-server authentication', () => {
     revoked.devices.push({ id: 'd', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/ok', ...UA });
     expect((await revoked.request(notify(), bearer())).body.data).toMatchObject({ sent: 0, skipped: 'storage' });
     expect(revoked.sent).toHaveLength(0);
+  });
+
+
+  it('counts only genuinely accepted LINE with zero subscriptions and scopes retries to the recipient', async () => {
+    const eventId = 'faa01234-ff00-5000-aaaa-bb1234567890';
+    const settings = (account: string) => ({
+      grants: [{ line_user_id: account, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+    });
+    const accepted = new Set<string>();
+    let dropReceipt = false;
+    const offline = fixture({ ...settings(A), lineResponse: (key) => {
+      if (accepted.has(key)) return new Response(null, { status: 409,
+        headers: dropReceipt ? undefined : { 'x-line-accepted-request-id': 'fixture-acceptance' } });
+      accepted.add(key);
+      return new Response(null, { status: 200 });
+    } });
+    const request = () => offline.request(notify({ stableDelivery: true, eventId }), bearer());
+    expect((await request()).body.data).toMatchObject({ sent: 0, devices: 0, line: 'accepted', deliveryUnknown: false });
+    expect((await request()).body.data.line).toBe('accepted');
+    expect(accepted.size).toBe(1);
+    expect(offline.lineCalls[0]).toEqual(offline.lineCalls[1]);
+    expect(offline.lineCalls[0].key).not.toBe(eventId);
+    dropReceipt = true;
+    expect((await request()).body.data.line).toBe('failed');
+    const other = 'U22222222222222222222222222222222';
+    const otherUser = fixture({ ...settings(other), lineResponse: () => new Response(null, { status: 200 }) });
+    const otherResult = await otherUser.request(notify({ line_user_id: other, stableDelivery: true, eventId }), bearer());
+    expect(otherResult.body.data.line).toBe('accepted');
+    expect(otherUser.lineCalls[0].to).toBe(other);
+    expect(otherUser.lineCalls[0].key).not.toBe(offline.lineCalls[0].key);
+    const linked = 'E33333333333333333333333333333333';
+    const previousLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: A, updated_at: '2026-12-15T00:00:00Z' }],
+      lineResponse: () => new Response(null, { status: 200 }) });
+    const nextLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: other, updated_at: '2026-12-16T23:01:00Z' }],
+      lineResponse: () => new Response(null, { status: 200 }) });
+    const linkedEvent = { line_user_id: linked, stableDelivery: true, eventId, sessionStartAt: '2026-12-16T16:00:00.000Z' };
+    await previousLink.request(notify(linkedEvent), bearer());
+    expect(previousLink.lineCalls[0].to).toBe(A);
+    expect((await nextLink.request(notify(linkedEvent), bearer())).body.data.line).toBe('no-target');
+    expect((await nextLink.request(notify({ ...linkedEvent, sessionStartAt: undefined }), bearer())).body.data.line).toBe('no-target');
+    expect(nextLink.lineCalls).toHaveLength(0);
+    await nextLink.request(notify({ ...linkedEvent, eventId: 'faa01234-ff00-5001-aaaa-bb1234567890',
+      sessionStartAt: '2026-12-17T16:00:00.000Z' }), bearer());
+    expect(nextLink.lineCalls[0].to).toBe(other);
+    expect(previousLink.lineCalls[0].key).not.toBe(nextLink.lineCalls[0].key);
+    expect((await offline.request(notify({ stableDelivery: true, eventId: 'invalid' }), bearer())).status).toBe(400);
+    expect(offline.lineCalls).toHaveLength(3);
+    expect(offline.sent).toHaveLength(0);
+  });
+
+  it('labels a post-send provider error as unconfirmed rather than a proven rejection', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }], status: 500 });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/uncertain', ...UA });
+    const { body } = await offline.request(notify({ stableDelivery: true, eventId: 'faa01234-ff00-5000-aaaa-bb1234567890' }), bearer());
+    expect(body.data).toMatchObject({ devices: 1, sent: 0, line: 'not-configured', deliveryUnknown: true });
+    expect(offline.sent).toHaveLength(1);
+  });
+
+  it('does not send an unreserved device push when the inbox reservation is unavailable', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      lostReservation: true,
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+      lineResponse: () => new Response(null, { status: 200 }),
+    });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/uncertain', ...UA });
+    const { body } = await offline.request(notify({ stableDelivery: true, eventId: 'faa01234-ff00-5000-aaaa-bb1234567890' }), bearer());
+    expect(body.data).toMatchObject({ sent: 0, line: 'accepted', deliveryUnknown: true });
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(1);
   });
 
   it('answers 503 without sending when the VAPID secrets are missing', async () => {

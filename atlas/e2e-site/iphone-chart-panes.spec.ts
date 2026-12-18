@@ -36,7 +36,9 @@ function quote(symbol: string, interval: string) {
   return raw;
 }
 
-async function fixtures(page: Page) {
+async function fixtures(page: Page, { delayedFlow = false, wideHoldings = false } = {}) {
+  const flowDates = delayedFlow ? tail.slice(0, -1) : tail;
+  const holdingShares = (i: number) => (1059 + i) * (wideHoldings ? 10_000 : 1_000);
   await page.clock.setFixedTime(new Date(lastDay + 'T06:00:00Z'));
   await mockDeviceAccount(page);
   await mockSite(page);
@@ -49,6 +51,7 @@ async function fixtures(page: Page) {
         if (!x && !y && w >= this.canvas.width && h >= this.canvas.height && this.canvas.closest('.chart-host')) {
           delete this.canvas.dataset.chartText;
           delete this.canvas.dataset.chartPositions;
+          delete this.canvas.dataset.chartGlyphs;
         }
         return base.call(this, x, y, w, h);
       };
@@ -60,6 +63,15 @@ async function fixtures(page: Page) {
         const positions = this.canvas.dataset.chartPositions?.split('|') ?? [];
         text.push(args[0]);
         positions.push(String(args[2]));
+        const metrics = this.measureText(args[0]);
+        const transform = this.getTransform();
+        const first = transform.transformPoint(new DOMPoint(args[1] - metrics.actualBoundingBoxLeft,
+          args[2] - metrics.actualBoundingBoxAscent));
+        const last = transform.transformPoint(new DOMPoint(args[1] + metrics.actualBoundingBoxRight,
+          args[2] + metrics.actualBoundingBoxDescent));
+        const glyphs = JSON.parse(this.canvas.dataset.chartGlyphs ?? '[]');
+        glyphs.push({ text: args[0], left: first.x, top: first.y, right: last.x, bottom: last.y });
+        this.canvas.dataset.chartGlyphs = JSON.stringify(glyphs.slice(-80));
         this.canvas.dataset.chartText = text.slice(-80).join('|');
         this.canvas.dataset.chartPositions = positions.slice(-80).join('|');
       }
@@ -80,8 +92,8 @@ async function fixtures(page: Page) {
     const listed = query.get('listedFlow');
     if (listed && symbols.some(s => s === listed && s.endsWith('.TW'))) {
       return route.fulfill({ json: { symbol: listed, status: 'ok',
-        flow: tail.map((date, i) => ({ date, net: (i % 9 - 5) * 1000 })),
-        holdings: tail.map((date, i) => ({ date, count: (1059 + i) * 1000, pct: 15.11 })),
+        flow: flowDates.map((date, i) => ({ date, net: (i % 9 - 5) * 1000 })),
+        holdings: tail.map((date, i) => ({ date, count: holdingShares(i), pct: 15.11 })),
       } });
     }
     if (target && [...symbols, '^TWII', '2330.TW'].some(s => s === target)) {
@@ -96,7 +108,7 @@ async function fixtures(page: Page) {
   const rowsIndex = field(record, 'rows');
   const example = record[rowsIndex][1];
   record[field(record, 'symbol')] = '2745.TWO';
-  record[rowsIndex] = [null, ...tail.map((day, i) => {
+  record[rowsIndex] = [null, ...flowDates.map((day, i) => {
     const row = structuredClone(example);
     row[field(row, 'date')] = day;
     const flow = row[field(row, 'foreignExDealer')];
@@ -115,7 +127,7 @@ async function fixtures(page: Page) {
   await page.route('**/report/tw-chips.json', route => route.fulfill({ json: {
     version: 1, axes: { foreignShares: tail }, sources: { tpexShares: { status: 'ok' } },
     stocks: { '2745.TWO': { foreign: { pct: 15.11, asOf: lastDay },
-      foreignShares: { count: 1158000, asOf: lastDay, series: tail.map((_, i) => (1059 + i) * 1000) } } },
+      foreignShares: { count: holdingShares(tail.length - 1), asOf: lastDay, series: tail.map((_, i) => holdingShares(i)) } } },
   } }));
   await page.route('**/report/financials/*.json', route => {
     const symbol = new URL(route.request().url()).pathname.split('/').at(-1)!.replace('.json', '');
@@ -146,6 +158,52 @@ async function touch(canvas: Locator, x: number, y: number, ending = false) {
 }
 
 const plotRows = (page: Page) => page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+
+async function expectClearOverlay(page: Page, foreignOn: boolean) {
+  const logo = page.getByTestId('chart').locator('#tv-attr-logo');
+  await expect(logo).toBeVisible();
+  await expect(logo).toHaveAttribute('href', /^https:\/\/www\.tradingview\.com\//);
+  const bounds = await page.getByTestId('chart').evaluate((host, showInfo) => {
+    type Bounds = { left: number; top: number; right: number; bottom: number };
+    const rect = (el: Element) => el.getBoundingClientRect();
+    const inside = (item: Bounds, limit: Bounds, x = true, y = true) =>
+      (!x || (item.left >= limit.left - 1 && item.right <= limit.right + 1)) &&
+      (!y || (item.top >= limit.top - 1 && item.bottom <= limit.bottom + 1));
+    const clips = (element: Element) => {
+      const b = rect(element);
+      if (!b.width || !b.height || !inside(b, { left: 0, top: 0, right: innerWidth, bottom: innerHeight })) return true;
+      const clipsOverflow = /^(auto|scroll|clip|hidden)$/;
+      for (let parent = element.parentElement; parent; parent = parent.parentElement) {
+        const css = getComputedStyle(parent);
+        if (!inside(b, rect(parent), clipsOverflow.test(css.overflowX), clipsOverflow.test(css.overflowY))) return true;
+      }
+      return false;
+    };
+    const glyphs = (selector: string) => [...host.querySelectorAll<HTMLCanvasElement>(selector)].flatMap(canvas => {
+      const b = rect(canvas);
+      if (!canvas.width || !canvas.height) return [];
+      return (JSON.parse(canvas.dataset.chartGlyphs ?? '[]') as (Bounds & {text: string})[]).map(g => ({
+        text: g.text, left: b.x + g.left * b.width / canvas.width, right: b.x + g.right * b.width / canvas.width,
+        top: b.y + g.top * b.height / canvas.height, bottom: b.y + g.bottom * b.height / canvas.height,
+      }));
+    });
+    const rows = '.tv-lightweight-charts tr:not(:last-child)';
+    const units = glyphs(`${rows} td:first-child canvas, ${rows} td:last-child canvas`)
+      .filter(g => /^-?[\d,.]+x?$/.test(g.text));
+    const intersect = (a: Bounds, b: Bounds) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
+    const credit = host.querySelector('#tv-attr-logo')!;
+    const attributionOverlaps = units.filter(g => intersect(g, rect(credit))).map(g => g.text);
+    const info = showInfo ? host.closest('.app-shell')!.querySelector('.foreign-flow-disclosure') : null;
+    const legend = glyphs('[data-atlas-pane="foreign"] td:nth-child(2) canvas')
+      .filter(g => /外資|持股|^ · $/.test(g.text));
+    const infoOverlaps = info ? [...units, ...legend].filter(g => intersect(g, rect(info))).map(g => g.text) : [];
+    return { ticks: units.length, legend: legend.length, attributionClipped: clips(credit), attributionOverlaps,
+      infoClipped: showInfo && (!info || clips(info)), infoOverlaps };
+  }, foreignOn);
+  expect(bounds.ticks).toBeGreaterThan(0);
+  if (foreignOn) expect(bounds.legend).toBeGreaterThan(0);
+  expect(bounds).toMatchObject({attributionClipped:false, attributionOverlaps:[], infoClipped:false, infoOverlaps:[]});
+}
 
 for (const symbol of symbols) {
   test('iPhone native indicator panes, dock and synchronized date: ' + symbol, async ({ page }, info) => {
@@ -208,14 +266,15 @@ for (const symbol of symbols) {
       expect(bounds.dock.bottom).toBeLessThanOrEqual(bounds.navTop + 1);
       for (const name of ['週期 1D', '指標', '繪圖工具']) await expect(toolbar.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: .99 });
       if (foreignOn) {
-        await expect(flow).toContainText('12/11 外資');
-        await expect.poll(() => paint('foreign', 'plot')).toContain('12/11 外資');
+        await expect(flow).toContainText('2026/12/11 外資');
+        await expect.poll(() => paint('foreign', 'plot')).toContain('2026/12/11 外資');
         await expect.poll(() => paint('foreign', 'right')).toMatch(/(?:^|\|)[\d,]+(?:\||$)/);
       }
       if (peOn) {
-        await expect.poll(() => paint('pe', 'plot')).toMatch(/本益比 \d\.\d · 2026-12-11/);
+        await expect.poll(() => paint('pe', 'plot')).toMatch(/本益比 \d\.\d · 2026\/12\/11/);
         await expect.poll(() => paint('pe', 'right')).toMatch(/(?:^|\|)\d+(?:\.\d)?(?:\||$)/);
       }
+      await expectClearOverlay(page, foreignOn);
       if ((symbol === '2364.TW' && !foreignOn && peOn) || (symbol !== '2364.TW' && foreignOn && !peOn)) {
         await page.screenshot({ path: info.outputPath('pwa-iphone-native-panes-' + symbol + '.png'), scale: 'device' });
       }
@@ -249,10 +308,10 @@ for (const symbol of symbols) {
     await expect(pe).not.toHaveText(peHome!);
     const chosen = /^2026\/(\d{2})\/(\d{2})/.exec((await latest.textContent())!)!;
     expect(chosen).not.toBeNull();
-    await expect(flow).toContainText(chosen[1] + '/' + chosen[2] + ' 外資');
-    await expect(pe).toContainText('2026-' + chosen[1] + '-' + chosen[2]);
-    await expect.poll(() => paint('foreign', 'plot')).toContain(chosen[1] + '/' + chosen[2] + ' 外資');
-    await expect.poll(() => paint('pe', 'plot')).toContain('2026-' + chosen[1] + '-' + chosen[2]);
+    await expect(flow).toContainText(chosen[0] + ' 外資');
+    await expect(pe).toContainText(chosen[0]);
+    await expect.poll(() => paint('foreign', 'plot')).toContain(chosen[0] + ' 外資');
+    await expect.poll(() => paint('pe', 'plot')).toContain(chosen[0]);
     await expect.poll(() => board.locator('tr:last-child td:nth-child(2) canvas').last().getAttribute('data-chart-text'))
       .toContain(chosen[0]);
     // The cursor layer cannot obscure the current-price badge.
@@ -328,7 +387,7 @@ test('iPhone foreign scale changes cleanly from a mounted wider chart', async ({
   await page.setViewportSize({ width: 390, height: 844 });
   await settleLayout(page);
   await expect(canvas).toHaveAttribute('data-resize-probe', 'mounted');
-  await expect(legend).toContainText('12/11 外資 -5 張 · 持股 1,158 張');
+  await expect(legend).toContainText('2026/12/11 外資 -5 張 · 持股 1,158 張');
   await expect.poll(holdingsScale).toBe(true);
   const logs = await right();
   await test.info().attach('right ticks after mounted 580 → 390', { body: JSON.stringify(logs), contentType: 'application/json' });
@@ -338,12 +397,18 @@ test('iPhone foreign scale changes cleanly from a mounted wider chart', async ({
     const nav = document.querySelector('.site-tabbar')!.getBoundingClientRect();
     return { left: plot.left, right: plot.right, dock: dock.bottom, nav: nav.top };
   });
+  // A holdings scale also exists in the wide layout. Wait for the mounted
+  // canvas and dock to reach the narrow layout before snapshotting their bounds.
+  await expect.poll(async () => {
+    const { left, right, dock, nav } = await size();
+    return { atPhoneEdge: left <= 2 && right <= 391, widePlot: right - left > 300, aboveNav: dock <= nav + 1 };
+  }).toEqual({ atPhoneEdge: true, widePlot: true, aboveNav: true });
   const start = await size();
   const controls = page.getByRole('button', { name: /外資明細/ });
   const toggle = page.getByRole('button', { name: '總持股趨勢' });
   await controls.tap();
   await toggle.tap();
-  await expect(legend).toHaveText('12/11 外資 -5 張');
+  await expect(legend).toHaveText('2026/12/11 外資 -5 張');
   await expect.poll(netScale).toBe(true);
   expect(await size()).toEqual(start);
   await toggle.tap();
@@ -354,3 +419,27 @@ test('iPhone foreign scale changes cleanly from a mounted wider chart', async ({
   expect(start.right - start.left).toBeGreaterThan(300);
   expect(start.dock).toBeLessThanOrEqual(start.nav + 1);
 });
+
+for (const symbol of symbols) {
+  test('iPhone foreign data date and long scale labels do not collide: ' + symbol, async ({ page }, info) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await fixtures(page, {delayedFlow:true, wideHoldings:true});
+    await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+    await expect(page.getByTestId('ohlc-header')).toContainText('2026/12/11 · O ');
+    await openPanel(page, 'indicators');
+    await page.getByRole('checkbox', { name: foreign }).setChecked(true);
+    await page.getByRole('checkbox', { name: historicalPe }).setChecked(true);
+    await closePanel(page);
+    await expect(plotRows(page)).toHaveCount(4);
+    await expect(page.getByTestId('pe-history-pane')).toContainText('2026/12/11');
+    await expect(page.locator('.foreign-pane-readout')).toContainText('資料日 2026/12/10 外資');
+    await expect.poll(() => page.locator('[data-atlas-pane="foreign"] td:nth-child(2) canvas').evaluateAll(nodes =>
+      nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toContain('資料日 2026/12/10 外資');
+    await expect.poll(() => page.locator('[data-atlas-pane="foreign"] td:last-child canvas').evaluateAll(nodes =>
+      nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toMatch(/(?:^|\|)\d{2},\d{3}(?:\||$)/);
+    await expect(page.getByRole('button', { name: /外資明細/ })).toHaveAttribute('title', symbol.endsWith('.TW') ? attribution : /櫃買中心/);
+    await settleLayout(page);
+    await expectClearOverlay(page, true);
+    await page.screenshot({ path: info.outputPath('pwa-iphone-overlay-after-' + symbol + '.png'), scale: 'device' });
+  });
+}

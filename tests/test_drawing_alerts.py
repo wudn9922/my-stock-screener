@@ -422,6 +422,36 @@ class EngineTest(unittest.TestCase):
             self.cycle(101.5)
         self.assertEqual(len(self.notifier.messages), 1)
 
+    def test_unconfirmed_phone_drawing_is_not_repeated_after_discord_failed_or_unset(self):
+        from unittest.mock import Mock
+        import requests
+        from breakout_alert.web_push import PushingNotifier, WebPushClient, event_identity
+
+        for failure in ("timeout", "legacy-0/0"):
+            with self.subTest(failure=failure):
+                self.store = FakeStore()
+                discord, http = Mock(), Mock()
+                if failure == "timeout":
+                    discord.send_drawing_breakout.side_effect = RuntimeError("fixture Discord exception")
+                    http.post.side_effect = requests.ReadTimeout("fixture Edge receipt lost")
+                else:
+                    discord.send_drawing_breakout.return_value = False
+                    http.post.return_value.status_code = 200
+                    http.post.return_value.json.return_value = {"ok": True, "data": {"sent": 0, "devices": 0}}
+                owner = "U" + "1" * 32
+                push = WebPushClient("https://fixture.supabase.co/settings", "offline-key", session=http)
+                self.engine = da.DrawingAlertEngine(self.store, PushingNotifier(discord, push, owner))
+                self.cycle(98)
+                self.cycle(101)
+                summary = self.cycle(101.2)
+                self.assertEqual(summary["alert_unconfirmed"], 1)
+                self.assertEqual(summary.get("alert_sent", 0), 0)
+                self.assertEqual(self.cycle(101.5).get("alert_sent", 0), 0)
+                discord.send_drawing_breakout.assert_called_once()
+                http.post.assert_called_once()
+                self.assertEqual(http.post.call_args.kwargs["json"]["eventId"],
+                                 event_identity(owner, "2330.TW", "drawing", "1D:h1#h", "breakout_up", "2026-10-09"))
+
     def test_no_write_when_nothing_changed(self):
         self.cycle(98)
         self.cycle(97)

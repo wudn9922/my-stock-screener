@@ -207,7 +207,19 @@ def repair(doc, key, cik, end, facts, now, *, append_only=False):
             and not fin.share_jump([[previous, new]])):
         fy, fq = q["fy"][-1] + int(q["fq"][-1] == 4), q["fq"][-1] % 4 + 1
         receipt = evidence(facts, parsed, "quarterly", new, fy, fq, today)
-        if receipt and fin.days_between(anchor, receipt["start"]) == 1:
+        from sec_quarter_aliases import alias_evidence
+
+        # An exact SEC end or a Yahoo month-end alias already in the file is
+        # not new history. Do not silently discard/rewrite an existing row here.
+        # Keep the standalone 10-Q evidence and succession guards as before.
+        already_stored = any(
+            existing == end or alias_evidence(
+                key, {**new, "extra": {**new["extra"], "epsFiling": receipt}}, stored["quarterly"][i],
+                (fy, fq), (q["fy"][i], q["fq"][i]),
+            )
+            for i, existing in enumerate(q["end"])
+        ) if receipt else False
+        if receipt and not already_stored and fin.days_between(anchor, receipt["start"]) == 1:
             n = len(q["end"])
             values = q["values"]
             for name in set(values) | set(new["values"]):

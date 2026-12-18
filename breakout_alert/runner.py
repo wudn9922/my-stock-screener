@@ -331,6 +331,7 @@ def run_moving_average_alerts(
         "提醒失敗："
         f"{action_counts.get('alert_failed', 0)}"
     )
+    print(f"通知未確認：{action_counts.get('alert_unconfirmed', 0)}")
     print(
         "資料略過："
         f"{action_counts.get('skipped', 0)}"
@@ -361,7 +362,7 @@ def run_moving_average_alerts(
 
 
 def delivery_result(*summaries):
-    keys = ("alert_sent", "alert_failed", "processing_failed", "state_failed", "blocked")
+    keys = ("alert_sent", "alert_failed", "processing_failed", "state_failed", "blocked", "alert_unconfirmed")
     totals = {key: sum((outcome or {}).get(key, 0) for outcome in summaries) for key in keys}
     totals["partial"] = any(totals[key] for key in keys if key != "alert_sent")
     return totals
@@ -404,7 +405,7 @@ def main():
         try:
             # 清單通知設定每次執行只讀一次；讀不到時沿用「所有清單都通知」
             notification_settings = store.get_list_notification_settings()
-            store.rule_session_dates = completed_market_sessions(now)
+            store.rule_session_dates = completed_market_sessions(now, include_rule_history=True)
             monitor_configs = store.get_monitor_configs(
                 notification_settings=notification_settings
             )
@@ -436,7 +437,7 @@ def main():
                     f"{type(exc).__name__}: {exc}"
                 )
             alert_configs = filter_ma_configs(monitor_configs, notification_settings)
-            drawing_allowed = drawing_allowed_tickers(notification_settings, stocks, lists)
+            drawing_allowed = drawing_allowed_tickers(notification_settings, stocks, lists, store.rule_session_dates)
 
         due_configs = [
             config

@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from breakout_alert.market_clock import completed_market_sessions, US_CALENDAR_NAME
+from breakout_alert.supabase_store import rule_watchlist_snapshot
 
 
 class CompletedRuleSessionTests(unittest.TestCase):
@@ -28,6 +29,22 @@ class CompletedRuleSessionTests(unittest.TestCase):
             with self.subTest(stamp=stamp):
                 self.assertEqual(completed_market_sessions(datetime.fromisoformat(stamp), ["US"]),
                                  {"US": expected})
+
+    def test_post_close_accepts_latest_previous_snapshot_without_lookahead(self):
+        completed = completed_market_sessions(
+            datetime.fromisoformat("2026-12-17T05:35:00+00:00"), ["TW"], include_rule_history=True)
+        days = completed["TW"]
+        self.assertEqual(days[:2], ("2026-12-17", "2026-12-16"))
+        self.assertEqual(len(days), 8)
+        self.assertNotIn("2026-12-13", days)  # Sunday is not charged as a missing session.
+        previous = {"date": days[1], "members": [{"symbol": "2330.TW"}]}
+        rows = [{"date": "2026-12-18", "members": [{"symbol": "2317.TW"}]}, previous]
+        self.assertEqual(rule_watchlist_snapshot({"market": "TW", "history": rows}, completed), previous["members"])
+        self.assertEqual(rule_watchlist_snapshot({"market": "TW", "history": [rows[0], previous, previous]}, completed), None)
+        self.assertEqual(rule_watchlist_snapshot({"market": "TW", "history": [
+            {"date": days[-1], "members": [{"symbol": "6488.TWO"}]}]}, completed), [{"symbol": "6488.TWO"}])
+        self.assertIsNone(rule_watchlist_snapshot({"market": "TW", "history": [
+            {"date": "2026-12-06", "members": [{"symbol": "6488.TWO"}]}]}, completed))
 
     def test_unknown_market_calendar_never_guesses_from_browser_date(self):
         stamp = datetime.fromisoformat("2026-12-17T01:30:00+00:00")

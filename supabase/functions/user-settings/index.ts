@@ -1,7 +1,7 @@
 import { requireDigestTrigger, runEventDigest } from './eventDigest.ts';
 import { eventDigestStore, eventPreference } from './eventDigestStore.ts';
 import { findStorageAccounts } from './adminAccountSearch.ts';
-import { sendLinePush } from "./linePush.ts";
+import { sendLinePushResult } from "./linePush.ts";
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
 import { handleSinopac } from './sinopac.ts';
 import { handleStatement } from './statement.ts';
@@ -324,7 +324,8 @@ Deno.serve(async (request: Request) => {
         const lineToken = Deno.env.get("ATLAS_LINE_CHANNEL_ACCESS_TOKEN");
         return handlePushNotify(request, body, dependencies,
           (accountKey) => requireCloudStorage(database, accountKey, adminId),
-          lineToken ? (accountKey, message) => sendLinePush(database, accountKey, message, lineToken, fetch) : undefined);
+          lineToken ? (accountKey, message, stableEventId, sessionStartAt) => sendLinePushResult(database, accountKey, message,
+             lineToken, fetch, stableEventId ? { stableEventId, sessionStartAt } : undefined) : undefined);
       });
     }
 

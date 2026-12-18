@@ -8,17 +8,38 @@ Atlas 手機通知（標準 Web Push）。
 - 驗證用 Cloud Run 已有的 SUPABASE_SERVICE_ROLE_KEY，不需要新的密鑰。
 - 推播失敗只記錄類型／HTTP 狀態，不記錄金鑰、網址參數或價格，也不會中斷提醒流程。
 """
+import json
 import math
 import os
 import re
 import uuid
+from datetime import date, datetime, time, timezone
+from enum import IntEnum
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import requests
 from breakout_alert.atlas_links import atlas_chart_url
 
-PUSH_TIMEOUT_SECONDS = 5
+# Edge offers to the inbox for three seconds before its eight-second device deadline.
+PUSH_TIMEOUT_SECONDS = 15
 TAG_UNSAFE = re.compile(r"[^A-Za-z0-9._:^=-]")
+
+
+class Delivery(IntEnum):
+    FAILED = 0
+    ACCEPTED = 1
+    UNCONFIRMED = 2
+
+
+def event_identity(owner, ticker, kind, rule, direction, session_date):
+    """One opaque UUID per account, rule, direction and exchange trading day."""
+    if not all(isinstance(value, str) and value for value in (owner, ticker, rule, session_date)):
+        raise ValueError("Missing alert identity")
+    if direction not in {"breakout_up", "breakout_down"} or date.fromisoformat(session_date).isoformat() != session_date:
+        raise ValueError("Invalid alert identity")
+    parts = ["atlas-mobile-alert-v1", owner, ticker.upper(), kind, rule, direction, session_date]
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(parts, separators=(",", ":"), ensure_ascii=True)))
 
 
 def push_chart_url(symbol, timeframe="1D"):
@@ -59,7 +80,6 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
     if volume_ratio is not None and volume_ratio > 0:
         parts.append(f"量比 {volume_ratio:.2f}")
     return {
-        "eventId": str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, f"{'向上突破' if up else '向下跌破'} MA{period}"),
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",
         "url": push_chart_url(ticker),
@@ -82,7 +102,6 @@ def drawing_message(*, ticker, symbol, display_name, label, level, price, direct
         body.append(text)
     body.append(f"週期 {timeframe}")
     return {
-        "eventId": str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, action),
         "body": "｜".join(body),
         "url": push_chart_url(symbol or ticker, timeframe),
@@ -126,7 +145,7 @@ class WebPushClient:
         return cls(notify_url, service_key, session=session)
 
     def notify(self, line_user_id, message):
-        """送出一則推播；任何錯誤都只記錄並回傳 False。"""
+        """Distinguish a definite rejection from a possible delivery."""
         try:
             response = self.session.post(
                 self.notify_url,
@@ -136,23 +155,37 @@ class WebPushClient:
                 allow_redirects=False,
             )
             if response.status_code != 200:
-                print(f"⚠️ 手機通知失敗，HTTP {response.status_code}")
-                return False
+                print(f"⚠️ 手機通知回覆：HTTP {response.status_code}")
+                return Delivery.FAILED if response.status_code in {400, 401, 403, 404, 422, 429} else Delivery.UNCONFIRMED
             envelope = response.json() or {}
             data = envelope.get("data") or {}
-            sent = data.get("sent", 0)
-            devices = data.get("devices", 0)
-            if type(sent) is not int or type(devices) is not int or not 0 <= sent <= devices:
-                print("⚠️ 手機通知失敗：通知服務回覆格式不正確")
-                return False
-            if not envelope.get("ok") or not sent:
+            sent = data.get("sent")
+            devices = data.get("devices")
+            if (envelope.get("ok") is not True or type(sent) is not int or type(devices) is not int
+                    or not 0 <= sent <= devices):
+                print("⚠️ 手機通知未確認：通知服務回覆格式不正確")
+                return Delivery.UNCONFIRMED
+            line = data.get("line")
+            if sent or line == "accepted":
+                print(f"📱 手機通知：{sent}/{devices} 台裝置的推播服務接受"
+                      + ("；LINE 已接受" if line == "accepted" else ""))
+                return Delivery.ACCEPTED
+            if data.get("skipped") == "storage":
+                return Delivery.FAILED
+            # Old Edge versions omit LINE status, including already accepted LINE on 0/0.
+            if (data.get("deliveryUnknown") is False
+                    and line in ("not-configured", "no-target", "retryable", "failed")):
                 print(f"⚠️ 手機通知失敗：{sent}/{devices} 台裝置的推播服務接受")
-                return False
-            print(f"📱 手機通知：{sent}/{devices} 台裝置的推播服務接受")
-            return True
+                return Delivery.FAILED
+            print(f"⚠️ 手機通知未確認：{sent}/{devices} 台裝置的推播服務接受")
+            return Delivery.UNCONFIRMED
+        except requests.ConnectTimeout:
+            # requests documents connect timeouts as safe to retry.
+            print("⚠️ 手機通知未連線：ConnectTimeout")
+            return Delivery.FAILED
         except Exception as exc:  # noqa: BLE001 - push must never break the alert loop
-            print(f"⚠️ 手機通知失敗：{type(exc).__name__}")
-            return False
+            print(f"⚠️ 手機通知未確認：{type(exc).__name__}")
+            return Delivery.UNCONFIRMED
 
     def close(self):
         try:
@@ -172,25 +205,32 @@ class PushingNotifier:
     def __getattr__(self, name):
         return getattr(self._notifier, name)
 
-    def send_breakout(self, **kwargs):
+    def send_breakout(self, *, session_date, session_market, **kwargs):
         try:
             sent = bool(self._notifier.send_breakout(**kwargs))
         except Exception as exc:  # noqa: BLE001 - never block the independent push path
             print(f"⚠️ Discord 提醒失敗：{type(exc).__name__}")
             sent = False
-        push_sent = self._attempt_push(breakout_message, kwargs)
-        return sent or push_sent
+        push_sent = self._attempt_push(
+            breakout_message, kwargs, "ma", f"sma:1D:{kwargs['ma_period']}", session_date, session_market)
+        return Delivery.ACCEPTED if sent else push_sent
 
-    def _attempt_push(self, render, kwargs):
+    def _attempt_push(self, render, kwargs, kind, rule, session_date, session_market):
         try:
-            return bool(self._push.notify(self._line_user_id, render(**kwargs)))
+            event = event_identity(self._line_user_id, kwargs["ticker"], kind, rule, kwargs["direction"], session_date)
+            region = {"TW": "Asia/Taipei", "US": "America/New_York"}[session_market]
+            day_start = datetime.combine(date.fromisoformat(session_date), time.min, tzinfo=ZoneInfo(region))
+            session_start = day_start.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+            message = {**render(**kwargs), "eventId": event, "stableDelivery": True, "sessionStartAt": session_start}
         except Exception as exc:  # noqa: BLE001
             print(f"⚠️ 手機通知內容建立失敗：{type(exc).__name__}")
-            return False
+            return Delivery.FAILED
+        return self._push.notify(self._line_user_id, message)
 
-    def push_drawing_alert(self, **kwargs):
-        """Each drawing attempts its authorized mobile channel independently."""
-        return self._attempt_push(drawing_message, kwargs)
+    def push_drawing_alert(self, *, drawing_key, session_date, session_market, **kwargs):
+        """Drawing IDs distinguish multiple boundaries at the same price."""
+        rule = f"{kwargs['timeframe']}:{drawing_key}" if drawing_key else ""
+        return self._attempt_push(drawing_message, kwargs, "drawing", rule, session_date, session_market)
 
     def close(self):
         try:

@@ -113,13 +113,16 @@ def filter_ma_configs(configs, settings):
     return result
 
 
-def watchlist_symbols(definition):
+def watchlist_symbols(definition, session_dates=None):
     """Members of a synced watchlist: manual symbols, or a rule list's latest result."""
     if not isinstance(definition, dict):
         return []
     if definition.get("kind") == "manual":
         symbols = definition.get("symbols")
         return [s for s in symbols if isinstance(s, str)] if isinstance(symbols, list) else []
+    if session_dates is not None:
+        members = rule_watchlist_snapshot(definition, session_dates)
+        return [m.get("symbol") for m in members or [] if isinstance(m, dict) and isinstance(m.get("symbol"), str)]
     history = definition.get("history")
     if not isinstance(history, list) or not history or not isinstance(history[-1], dict):
         return []
@@ -129,7 +132,7 @@ def watchlist_symbols(definition):
     return [m.get("symbol") for m in members if isinstance(m, dict) and isinstance(m.get("symbol"), str)]
 
 
-def drawing_allowed_tickers(settings, stocks, watchlist_rows):
+def drawing_allowed_tickers(settings, stocks, watchlist_rows, session_dates=None):
     """Normalized tickers whose drawing alerts may notify; None means every drawing."""
     if settings.all_lists:
         return None
@@ -147,7 +150,7 @@ def drawing_allowed_tickers(settings, stocks, watchlist_rows):
             continue
         list_id = str(row.get("id") or "").lower()
         if settings.enabled(f"watchlist:{list_id}", "drawing"):
-            allowed.update(parameter_ticker_key(symbol) for symbol in watchlist_symbols(row.get("definition")))
+            allowed.update(parameter_ticker_key(symbol) for symbol in watchlist_symbols(row.get("definition"), session_dates))
     return allowed
 
 

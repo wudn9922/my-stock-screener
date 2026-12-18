@@ -10,6 +10,8 @@ import requests
 from breakout_alert import drawing_alerts
 from breakout_alert.web_push import (
     PUSH_TIMEOUT_SECONDS,
+    Delivery,
+    event_identity,
     PushingNotifier,
     WebPushClient,
     breakout_message,
@@ -27,7 +29,7 @@ ENV = {
 }
 BREAKOUT = dict(
     ticker="2330.TW", display_name="台積電", group_name="台股權值", ma_period=20, ma_value=1000,
-    ma_values={"20": 1000}, price=1050, volume_ratio=1.35, direction="breakout_up",
+    ma_values={"20": 1000}, price=1050, volume_ratio=1.35, direction="breakout_up", session_date="2026-12-17", session_market="TW",
 )
 
 
@@ -105,12 +107,17 @@ class WebPushTests(unittest.TestCase):
         url, kwargs = session.calls[0]
         self.assertEqual(url, ENV["WEB_PUSH_NOTIFY_URL"])
         self.assertEqual(kwargs["headers"], {"Authorization": f"Bearer {SECRET}"})
-        self.assertLessEqual(kwargs["timeout"], 5)
+        self.assertGreaterEqual(kwargs["timeout"], 15)
         self.assertEqual(kwargs["timeout"], PUSH_TIMEOUT_SECONDS)
         event_id = kwargs["json"]["eventId"]
-        self.assertEqual(uuid.UUID(event_id).version, 4)
+        self.assertEqual(uuid.UUID(event_id).version, 5)
+        for date, expected in (("2026-12-17", "2026-12-17T05:00:00.000Z"), ("2026-07-17", "2026-07-17T04:00:00.000Z")):
+            self.quiet(notifier.send_breakout, **{**BREAKOUT, "ticker": "NVDA", "session_market": "US", "session_date": date})
+            self.assertEqual(session.calls[-1][1]["json"]["sessionStartAt"], expected)
         self.assertEqual(kwargs["json"], {
             "eventId": event_id,
+            "stableDelivery": True,
+            "sessionStartAt": "2026-12-16T16:00:00.000Z",
             "action": "push.notify",
             "line_user_id": USER,
             "title": "🚨 2330.TW 台積電 向上突破 MA20",
@@ -154,7 +161,8 @@ class WebPushTests(unittest.TestCase):
             notifier = PushingNotifier(FakeDiscord(), WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER)
             sent, output = self.quiet(notifier.send_breakout, **BREAKOUT)
             self.assertTrue(sent)
-            self.assertIn("手機通知失敗", output)
+            self.assertIn("手機通知", output)
+            self.assertNotIn("推播服務接受", output)
             self.assertNotIn(SECRET, output)
             self.assertNotIn("1,050", output)
 
@@ -170,20 +178,26 @@ class WebPushTests(unittest.TestCase):
         self.assertEqual(line["url"], "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=4H&symbol=NVDA")
         self.assertEqual(line["tag"], "NVDA:line")
 
-    def test_no_device_delivery_is_a_failure_even_with_http_200(self):
+    def test_legacy_0_sent_is_unconfirmed_but_explicit_no_delivery_can_retry(self):
         for devices in (0, 1):
             session = FakeSession(response=FakeResponse(200, {"ok": True, "data": {"devices": devices, "sent": 0}}))
             client = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
             sent, output = self.quiet(client.notify, USER, breakout_message(**BREAKOUT))
-            self.assertFalse(sent)
-            self.assertIn(f"手機通知失敗：0/{devices}", output)
+            self.assertIs(sent, Delivery.UNCONFIRMED)
+            self.assertIn(f"手機通知未確認：0/{devices}", output)
+        for line, outcome in (("accepted", Delivery.ACCEPTED), ("no-target", Delivery.FAILED)):
+            response = FakeResponse(data={"ok": True, "data": {"devices": 0, "sent": 0,
+                                                               "line": line, "deliveryUnknown": False}})
+            client = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=FakeSession(response=response))
+            self.assertIs(self.quiet(client.notify, USER, breakout_message(**BREAKOUT))[0], outcome)
 
     def test_drawing_alert_hook_pushes_each_sent_line(self):
         session = FakeSession()
         notifier = PushingNotifier(FakeDiscord(), WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER)
         alert = SimpleNamespace(
-            plan=SimpleNamespace(entry=SimpleNamespace(ticker="2330.TW", symbol="2330.TW"), quote=SimpleNamespace(display_name="台積電"), price=1050),
-            line=SimpleNamespace(label="趨勢線", level=1000, timeframe="1W"),
+            plan=SimpleNamespace(entry=SimpleNamespace(ticker="2330.TW", symbol="2330.TW", market="TW"), quote=SimpleNamespace(display_name="台積電"), price=1050,
+                                 decision=SimpleNamespace(session_date="2026-12-17")),
+            line=SimpleNamespace(key="synthetic-line#0", label="趨勢線", level=1000, timeframe="1W"),
             direction="breakout_down",
         )
         self.quiet(drawing_alerts.push_alert, notifier, alert)
@@ -192,6 +206,68 @@ class WebPushTests(unittest.TestCase):
         self.assertIn("tf=1W", payload["url"])
         # A plain Discord notifier has no push hook: nothing happens.
         drawing_alerts.push_alert(FakeDiscord(), alert)
+
+    def test_event_identity_is_scoped_by_recipient_rule_direction_and_market_day(self):
+        base = [USER, "2330.TW", "ma", "20", "breakout_up", "2026-12-17"]
+        reference = event_identity(*base)
+        self.assertNotIn(USER, reference)
+        self.assertEqual(reference, event_identity(*list(base)))
+        for index, value in enumerate(("U" + "2" * 32, "2317.TW", "drawing", "50", "breakout_down", "2026-12-18")):
+            candidate = list(base)
+            candidate[index] = value
+            self.assertNotEqual(reference, event_identity(*candidate))
+
+    def test_ma_monitor_durable_claim_blocks_second_round_after_timeout_or_legacy_0_0(self):
+        from breakout_alert.breakout_engine import BreakoutEngine
+        from breakout_alert.market_clock import get_market_decisions
+        from datetime import datetime
+
+        class State:
+            def __init__(self, drop_final):
+                self.row = {"ma_period": 20, "previous_side": "below"}
+                self.drop_final = drop_final
+
+            def get_states_for_stock(self, *_):
+                return [self.row]
+
+            def upsert_alert_state(self, **state):
+                if self.drop_final and state.get("last_alert_at"):
+                    raise RuntimeError("fixture refuses final receipt")
+                self.row = {**self.row, **state}
+
+        config = {"ticker": "2330.TW", "group_id": "fixture", "group_name": "fixture",
+                  "market": "TW", "ma_list": [20]}
+        quote = SimpleNamespace(price=1050, display_name="", source="fixture", quoted_at="")
+        analysis = SimpleNamespace(ma_values={"20": 1000}, volume_ratio=None, current_cumulative_volume=None,
+                                   previous_cumulative_volume=None, current_session_date="2026-12-17",
+                                   previous_session_date="2026-12-16", volume_source=None, volume_cutoff_minute=None)
+        decision = get_market_decisions(datetime.fromisoformat("2026-12-17T06:00:00+00:00"))["TW"]
+        for failure, drop_final in (("timeout", False), ("legacy", False), ("final-write", True)):
+            with self.subTest(failure=failure):
+                if failure == "timeout":
+                    session = FakeSession(error=requests.ReadTimeout("private fixture"))
+                    discord = FakeDiscord(error=RuntimeError("fixture Discord down"))
+                elif failure == "legacy":
+                    session = FakeSession(response=FakeResponse(data={"ok": True, "data": {"devices": 0, "sent": 0}}))
+                    discord = FakeDiscord(sent=False)
+                else:
+                    session, discord = FakeSession(), FakeDiscord(sent=False)
+                push = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
+                state = State(drop_final)
+                engine = BreakoutEngine(state, PushingNotifier(discord, push, USER))
+                def step(engine=engine):
+                    return self.quiet(engine.process_config, config=config, quote=quote, analysis=analysis, decision=decision)[0][0]
+                if drop_final:
+                    with self.assertRaisesRegex(RuntimeError, "final receipt"):
+                        step()
+                else:
+                    self.assertEqual(step().action, "alert_unconfirmed")
+                self.assertEqual(step().action, "unchanged")
+                self.assertEqual(discord.calls, 1)
+                self.assertEqual(len(session.calls), 1)
+                self.assertEqual(session.calls[0][1]["json"]["eventId"],
+                                 event_identity(USER, "2330.TW", "ma", "sma:1D:20", "breakout_up", "2026-12-17"))
+                self.assertNotIn("last_alert_at", state.row)
 
     def test_close_closes_both(self):
         session, discord = FakeSession(), FakeDiscord()

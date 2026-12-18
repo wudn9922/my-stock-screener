@@ -2,6 +2,8 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
+from breakout_alert.web_push import Delivery, PushingNotifier
+
 
 # 向上突破需高於均線 1%
 BREAKOUT_UP_RATIO = 0.01
@@ -373,6 +375,13 @@ class BreakoutEngine:
                 current_side=current_side
             )
 
+            prior_metadata = (state or {}).get("metadata")
+            prior_claims = prior_metadata.get("mobileDeliverySessions") if isinstance(prior_metadata, dict) else None
+            mobile_claims = {direction: prior_claims[direction] for direction in ("breakout_up", "breakout_down")
+                             if isinstance(prior_claims, dict) and isinstance(prior_claims.get(direction), str)}
+            if mobile_claims:
+                metadata["mobileDeliverySessions"] = mobile_claims
+
             common_state_values = {
                 "group_id": group_id,
                 "ticker": ticker,
@@ -494,22 +503,27 @@ class BreakoutEngine:
                 or ""
             )
 
+            # Keep a lost mobile receipt or failed final database write from
+            # repeating a transport attempt. Claim the crossing before delivery.
+            claimed = isinstance(self.notifier, PushingNotifier)
+            if claimed:
+                if mobile_claims.get(direction) == decision.session_date:
+                    save_baseline(**common_state_values, previous_side=current_side)
+                    results.append(BreakoutResult(
+                        ticker=ticker, group_id=group_id, ma_period=ma_period,
+                        previous_side=previous_side, current_side=current_side,
+                        action="unchanged", direction=direction, message="此方向本交易日已處理",
+                    ))
+                    continue
+                metadata["mobileDeliverySessions"] = {**mobile_claims, direction: decision.session_date}
+                self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
+
+            failure_message = "所有已設定的提醒管道皆未送達"
             try:
-                configured_ma_values = {}
-
-                for configured_ma in config["ma_list"]:
-                    configured_ma = int(
-                        configured_ma
-                    )
-
-                    configured_ma_values[
-                        str(configured_ma)
-                    ] = (
-                        analysis.ma_values.get(
-                            str(configured_ma)
-                        )
-                    )
-
+                configured_ma_values = {
+                    str(int(period)): analysis.ma_values.get(str(int(period)))
+                    for period in config["ma_list"]
+                }
                 sent = self.notifier.send_breakout(
                     ticker=ticker,
                     display_name=display_name,
@@ -518,54 +532,38 @@ class BreakoutEngine:
                     ma_value=ma_value,
                     ma_values=configured_ma_values,
                     price=quote.price,
-                    volume_ratio=(
-                        analysis.volume_ratio
-                    ),
+                    volume_ratio=analysis.volume_ratio,
                     direction=direction,
                     up_ratio=up_ratio,
-                    down_ratio=down_ratio
+                    down_ratio=down_ratio,
+                    **({"session_date": decision.session_date, "session_market": market} if claimed else {}),
                 )
-
             except Exception as exc:
-                # 提醒尚未送達時不更新 previous_side，
-                # 下次執行仍會重新嘗試提醒。
-                results.append(
-                    BreakoutResult(
-                        ticker=ticker,
-                        group_id=group_id,
-                        ma_period=ma_period,
-                        previous_side=previous_side,
-                        current_side=current_side,
-                        action="alert_failed",
-                        direction=direction,
-                        message=(
-                            type(exc).__name__
-                        )
-                    )
-                )
+                failure_message = type(exc).__name__
+                sent = Delivery.UNCONFIRMED if claimed else Delivery.FAILED
+                print(f"⚠️ 通知狀態：{failure_message}")
 
-                print(
-                    f"❌ {ticker} MA{ma_period}"
-                    "｜提醒失敗"
-                    f"｜{type(exc).__name__}"
-                )
-
+            if sent is Delivery.UNCONFIRMED:
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period,
+                    previous_side=previous_side, current_side=current_side,
+                    action="alert_unconfirmed", direction=direction,
+                    message="通知已嘗試但未確認；本次跨越不重送",
+                ))
                 continue
 
             if not sent:
-                results.append(
-                    BreakoutResult(
-                        ticker=ticker,
-                        group_id=group_id,
-                        ma_period=ma_period,
-                        previous_side=previous_side,
-                        current_side=current_side,
-                        action="alert_failed",
-                        direction=direction,
-                        message="所有已設定的提醒管道皆未送達"
-                    )
-                )
-
+                if claimed:
+                    if mobile_claims:
+                        metadata["mobileDeliverySessions"] = mobile_claims
+                    else:
+                        metadata.pop("mobileDeliverySessions", None)
+                    self.store.upsert_alert_state(**common_state_values, previous_side=previous_side)
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period,
+                    previous_side=previous_side, current_side=current_side,
+                    action="alert_failed", direction=direction, message=failure_message,
+                ))
                 continue
 
             alert_time = utc_now_string()

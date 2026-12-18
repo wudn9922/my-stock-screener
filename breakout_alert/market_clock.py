@@ -12,6 +12,7 @@ NEW_YORK_TIMEZONE = ZoneInfo("America/New_York")
 
 TW_CALENDAR_NAME = "XTAI"
 US_CALENDAR_NAME = "XNYS"
+RULE_LIST_MAX_SESSION_AGE = 7
 
 TW_REGULAR_OPEN = time(9, 0)
 TW_REGULAR_CLOSE = time(13, 30)
@@ -498,8 +499,8 @@ def get_market_decisions(
     }
 
 
-def completed_market_sessions(now_utc=None, markets=("TW", "US")):
-    """A rule list may use only the expected, completed regular session."""
+def completed_market_sessions(now_utc=None, markets=("TW", "US"), *, include_rule_history=False):
+    """Expected completed exchange session, optionally with seven earlier sessions."""
     now = normalize_utc_datetime(now_utc)
     result = {}
     calendars = {"TW": (TW_CALENDAR_NAME, TAIPEI_TIMEZONE),
@@ -514,7 +515,14 @@ def completed_market_sessions(now_utc=None, markets=("TW", "US")):
             day = calendar.date_to_session(pd.Timestamp(today), direction="previous")
             if calendar.session_close(day).to_pydatetime() > now:
                 day = calendar.previous_session(day)
-            result[market] = day.date().isoformat()
+            if not include_rule_history:
+                result[market] = day.date().isoformat()
+                continue
+            accepted = [day.date().isoformat()]
+            for _ in range(RULE_LIST_MAX_SESSION_AGE):
+                day = calendar.previous_session(day)
+                accepted.append(day.date().isoformat())
+            result[market] = tuple(accepted)
         except (RuntimeError, ValueError, KeyError) as exc:
             # No guess from browser date or weekday when the calendar is unavailable.
             print(f"⚠️ 規則清單略過未知的已收盤資料日：{market}／{type(exc).__name__}")

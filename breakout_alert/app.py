@@ -164,7 +164,7 @@ def run_monitor():
             }
         ), 207 if partial else 200
 
-    except Exception:
+    except Exception as exc:
         elapsed_seconds = (
             time.monotonic()
             - started_at
@@ -172,7 +172,7 @@ def run_monitor():
 
         # Raw upstream response bodies and signed URLs do not belong in
         # authenticated responses or the service's status/heartbeat log.
-        logger.error("突破監控失敗：%s，狀態 500", request_id)
+        logger.error("突破監控失敗：%s，狀態 500，類型 %s", request_id, type(exc).__name__)
 
         return jsonify(
             {
