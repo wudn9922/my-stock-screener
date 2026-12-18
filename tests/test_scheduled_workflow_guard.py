@@ -564,6 +564,28 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertEqual(external.containing_slot(now), stamp("2026-12-05T05:23:00Z"))
         self.assertEqual(guard.cron_for_slot(workflow, stamp("2026-12-07T05:23:00Z")), "23 5 * * 0,1")
 
+    def test_native_sec_research_slot_requires_its_own_receipt(self):
+        workflow = "research-data.yml"
+        slot = "2026-12-04T09:23:00Z"
+        when = "2026-12-04T09:51:00Z"
+        clock = guard.clock_for(workflow)
+        self.assertEqual(clock.containing_slot(stamp(when)), stamp(slot))
+        self.assertEqual(guard.cron_for_slot(workflow, stamp(slot)), guard.RESEARCH_SEC_ONLY_CRON)
+        self.assertEqual(
+            guard.clock_for(workflow, external=True).containing_slot(stamp(when)),
+            stamp("2026-12-04T05:23:00Z"),
+        )
+        previous = run(9, slot)
+        for receipt_slot, outcome in (("2026-12-04T05:23:00Z", None), (slot, 9)):
+            with self.subTest(receipt_slot=receipt_slot):
+                proof = receipt(receipt_slot, name="publish", completed_at=when)
+                resolved = self.decide(
+                    when, [previous], {"actions/runs/9/attempts/1/jobs": [proof]},
+                    workflow=workflow, clock=clock, publication=guard.POLICIES[workflow],
+                    event_schedule=guard.RESEARCH_SEC_ONLY_CRON,
+                )
+                self.assertEqual(resolved, (stamp(slot), outcome))
+
     def test_later_intra_day_slots_do_not_suppress_a_delayed_earlier_slot(self):
         cases = {
             "conservative-pe-ai.yml": ("2026-12-04T03:17:00Z", "2026-12-04T15:43:00Z"),

@@ -12,9 +12,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
+    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON, SCHEDULES, parse_cron
 else:
-    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
+    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON, SCHEDULES, parse_cron
 
 UTC = timezone.utc
 EARLY_DISPATCH = timedelta(minutes=3)
@@ -218,6 +218,7 @@ FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
 def native_only_cron(workflow, cron):
     return (workflow, cron) in {
         ("research-data.yml", RESEARCH_BTC_ONLY_CRON),
+        ("research-data.yml", RESEARCH_SEC_ONLY_CRON),
         ("market-extras.yml", "17 3 * * 2-6"),
     }
 

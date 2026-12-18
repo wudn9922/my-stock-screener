@@ -33,6 +33,9 @@ jobs:
   collect:
     needs: delivery-slot
     if: ${{ !cancelled() && github.ref == 'refs/heads/main' && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
+    concurrency:
+      group: sec-edgar-archives-collect
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -51,11 +54,24 @@ jobs:
           path: .cache/sec-insiders-v1.sqlite3
           key: sec-insiders-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: sec-insiders-v1-${{ runner.os }}-
+      - name: Restore shared EDGAR cooldown
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/sec-edgar-cooldown.json
+          key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-insider
+          restore-keys: sec-edgar-cooldown-v1-
       - name: Collect bounded SEC Form 4 purchases
         id: collect
         env:
+          SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/build_insider_buys_us.py --github-output "$GITHUB_OUTPUT"
+      - name: Save shared EDGAR cooldown
+        if: ${{ !cancelled() && hashFiles('.cache/sec-edgar-cooldown.json') != '' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/sec-edgar-cooldown.json
+          key: sec-edgar-cooldown-v1-${{ github.run_id }}-${{ github.run_attempt }}-insider
       - name: Save completed filing receipts for the next run
         if: ${{ !cancelled() && hashFiles('.cache/sec-insiders-v1.sqlite3') != '' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -63,11 +79,11 @@ jobs:
           path: .cache/sec-insiders-v1.sqlite3
           key: sec-insiders-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Publish only the US insider report
-        if: steps.collect.outputs.complete == 'true'
+        if: steps.collect.outputs.publishable == 'true'
         id: publish
         run: python scripts/generated_branch.py publish insiderBuysUs
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
-        if: needs.delivery-slot.outputs.slot != '' && steps.publish.outcome == 'success'
+        if: needs.delivery-slot.outputs.slot != '' && steps.publish.outcome == 'success' && steps.collect.outputs.complete == 'true'
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: [delivery-slot, collect]

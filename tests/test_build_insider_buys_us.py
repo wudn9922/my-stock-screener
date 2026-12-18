@@ -75,7 +75,8 @@ class ProducerTest(unittest.TestCase):
                  patch("build_insider_buys_us.Client", return_value=sec):
                 self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe", str(universe),
                                        "--github-output", str(root / "out")]), 0)
-            self.assertEqual((root / "out").read_text(), "complete=true\n")
+            self.assertEqual((root / "out").read_text(), "complete=false\npublishable=true\n")
+            self.assertTrue(json.loads(report.read_text())["incomplete"])
             result = json.loads(report.read_text())
             self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 735)
             self.assertEqual(result["invalidDatesSkipped"], {"index.dateFiled": 1, "xml.transactionDate/value": 1})
@@ -87,6 +88,73 @@ class ProducerTest(unittest.TestCase):
             clean = build(client=sec, cache=cache, universe=universe, report=report, as_of=DAY)
             self.assertEqual(clean["stocks"]["EXMP"]["totalAmount"], 1785)
             self.assertNotIn("invalidDatesSkipped", clean)
+
+    def test_xml_schema_dates_preserve_the_filed_calendar_day(self):
+        from insider_form4 import FormError, parse_date, parse_filing
+
+        for raw in ("2026-11-24-05:00", "2026-11-24Z", "2026-11-24+14:00"):
+            self.assertEqual(parse_date(raw, ownership_xml=True), date(2026, 11, 24))
+            with self.assertRaises(FormError):
+                parse_date(raw)  # daily index remains strict
+        for invalid in ("2026-11-24+14:01", "2026-11-24+20:00", "2026-11-24T00:00:00Z", "2026-02-30Z"):
+            with self.assertRaises(FormError):
+                parse_date(invalid, ownership_xml=True)
+        raw = FORM.read_bytes().replace(b"2026-11-24", b"2026-11-24-05:00")
+        filing = parse_filing(raw, {"filed": DAY.isoformat(), "form": "4", "accession": "0001090001-26-000001"})
+        self.assertEqual(filing["period"], "2026-11-24")
+        self.assertEqual(filing["trades"][0]["date"], "2026-11-24")
+
+    def test_document_only_defects_are_bounded_never_cached_and_visibly_incomplete(self):
+        from build_insider_buys_us import FilingNotFound
+
+        class Documents(FakeSec):
+            defect_type = "missing"
+            failures = 1
+
+            def get(self, url):
+                if url.endswith("form.20261127.idx"):
+                    return INDEX + b"".join(INDEX.splitlines()[-1].replace(b"000001", f"{i:06d}".encode()) + b"\n"
+                                            for i in range(2, 2 + self.failures))
+                if url.startswith(ARCHIVES + "edgar/data/") and not url.endswith("000001.txt"):
+                    if self.defect_type != "clean":
+                        self.queried.append(url)
+                    if self.defect_type == "missing":
+                        raise FilingNotFound("EDGAR filing: HTTP 404")
+                    if self.defect_type == "transport":
+                        raise SourceError("EDGAR filing: HTTP 429")
+                    if self.defect_type == "malformed":
+                        return b"<invalid/>"
+                return super().get(url)
+
+        for kind in ("missing", "malformed", "transport"):
+            with self.subTest(kind=kind), TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+                root = Path(directory)
+                universe, report, cache = (root / name for name in ("universe.json", "report.json", "cache.sqlite"))
+                universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+                client = Documents()
+                client.defect_type = kind
+                args = dict(client=client, cache=cache, universe=universe, report=report, as_of=DAY)
+                if kind == "transport":
+                    with self.assertRaises(SourceError):
+                        build(**args)
+                    self.assertFalse(report.exists())
+                    continue
+                self.assertTrue(build(**args)["incomplete"])
+                prior = report.read_bytes()
+                with self.assertRaises(CollectionPending):
+                    build(**args)
+                self.assertEqual(report.read_bytes(), prior)
+                client.defect_type = "clean"
+                self.assertNotIn("incomplete", build(**args))
+                self.assertGreaterEqual(sum(path.endswith("000002.txt") for path in client.queried), 2)
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            universe = root / "universe.json"
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            client = Documents()
+            client.failures = 6
+            with self.assertRaisesRegex(SourceError, "limit exceeded"):
+                build(client=client, cache=root / "cache.sqlite", universe=universe, report=root / "report.json", as_of=DAY)
 
     def test_bad_company_date_does_not_relax_radar_or_identity_checks(self):
         from build_insider_buys_us import _parse_company
@@ -287,7 +355,8 @@ class ProducerTest(unittest.TestCase):
         client = Client("Test Contact fixture@example.invalid", opener=open_fake, clock=lambda: now, sleep=sleep)
         for _ in range(5):
             self.assertEqual(client.get(ARCHIVES + "fixture"), b"{}")
-        self.assertEqual([round(t, 1) for t in started], [0.0, 0.3, 0.6, 0.9, 1.2])
+        # The A6 shared SEC cadence is stricter than the old 0.3s.
+        self.assertEqual([round(t, 1) for t in started], [0.0, 0.7, 1.4, 2.1, 2.8])
         with self.assertRaises(SourceError):
             client.get("https://offhost.example.test/")
 
@@ -322,6 +391,37 @@ class TransportTest(unittest.TestCase):
             return answer
 
         return Client("private-identity", opener=opener, sleep=advance, clock=lambda: self.now, wall_clock=lambda: 0)
+
+    def test_shared_radar_cooldown_stops_cross_job_archive_requests(self):
+        from build_sec_radar import Cooldown, SecHttp
+        from sec_edgar_throttle import ArchivesThrottle
+
+        with TemporaryDirectory() as directory:
+            cooldown = Path(directory) / "sec-cooldown.json"
+            with patch.dict("os.environ", {"SEC_EDGAR_THROTTLE_FILE": str(cooldown),
+                                          "SEC_USER_AGENT": "Test contact@example.invalid"}):
+                denied = self.client(http_error(429, "3600"))
+                with self.assertRaises(SourceError):
+                    denied.get(self.url)
+                self.assertEqual(ArchivesThrottle(cooldown, clock=lambda: 0).until(), 3600)
+                radar = SecHttp({}, opener=lambda *_a, **_kw: self.fail("must not call SEC"))
+                radar.throttle = ArchivesThrottle(cooldown, clock=lambda: 1000)
+                with self.assertRaisesRegex(Cooldown, "shared EDGAR"):
+                    radar.get(self.url)
+                self.assertFalse(ArchivesThrottle(cooldown, clock=lambda: 3601).active())
+                self.assertNotIn("contact", cooldown.read_text())
+
+    def test_only_filing_404_is_typed_as_missing_document(self):
+        from build_insider_buys_us import FilingNotFound
+
+        for path, kind in ((ARCHIVES + "edgar/data/1090001/0001090001-26-000002.txt", FilingNotFound),
+                           (self.url.replace("index.json", "form.20261127.idx"), SourceError)):
+            with self.assertRaises(kind) as error:
+                self.client(http_error(404)).get(path)
+            self.assertIs(type(error.exception), kind)
+        with self.assertRaises(SourceError) as error:
+            self.client(http_error(404, "30")).get(ARCHIVES + "edgar/data/1090001/0001090001-26-000002.txt")
+        self.assertIs(type(error.exception), SourceError)
 
     def test_contact_and_shared_request_decoding(self):
         with patch.dict("os.environ", {"SEC_USER_AGENT": "no-email"}), redirect_stderr(io.StringIO()) as log:
@@ -390,7 +490,7 @@ class TransportTest(unittest.TestCase):
                      "contact@example.invalid", opener=open_fake, sleep=lambda _: None)):
                 self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe", str(universe),
                                        "--github-output", str(root / "out")]), 0)
-            self.assertEqual((root / "out").read_text(), "complete=true\n")
+            self.assertEqual((root / "out").read_text(), "complete=true\npublishable=true\n")
             result = json.loads(report.read_text())
             self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 1785)
             self.assertEqual(result["asOf"], DAY.isoformat())
@@ -406,7 +506,7 @@ class TransportTest(unittest.TestCase):
                 client = self.client(fault, response(), response())
                 self.assertEqual(client.get(self.url), b"ok")
                 self.assertEqual(client.get(self.url), b"ok")
-                self.assertEqual([call[0] for call in self.calls], [0, 1, 1.3])
+                self.assertEqual([call[0] for call in self.calls], [0, 1, 1.7])
                 self.assertEqual(client.requests, 3)
 
     def test_eof_and_interrupted_transport_recover_once_or_retain_the_report(self):

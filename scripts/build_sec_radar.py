@@ -29,6 +29,7 @@ from sec_daily_index import company_rows
 sys.path.insert(0, str(ROOT / "atlas/scripts"))
 from seed_financials_sec import parse_ticker_map, TICKERS_URL
 from sec_client import MIN_INTERVAL, resolve_user_agent, sec_request
+from sec_edgar_throttle import ArchivesThrottle, REQUEST_GAP_SECONDS, identified_agent
 
 ITEMS = {
     "1.01": ("agreement", "重大正式協議"),
@@ -82,19 +83,21 @@ class SecHttp:
                 "SEC_USER_AGENT is required; no fallback identity is permitted"
             )
         self.agent = resolve_user_agent(os.environ)
-        if not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", self.agent):
-            raise ValueError("SEC_USER_AGENT must include a contact email")
+        self.agent = identified_agent(self.agent)
+        self.throttle = ArchivesThrottle()
         self.successful = 0
         self.retries = 0
         self.deadline = None
 
     def get(self, url):
+        if self.throttle.active():
+            raise Cooldown("SEC shared EDGAR cooldown active")
         if self.state.get("cooldownUntil", 0) > time.time():
             raise Cooldown(
                 "SEC cooldown active; retry after " + str(self.state["cooldownUntil"])
             )
         while True:
-            self.sleep(max(0, max(MIN_INTERVAL, 0.7) - (time.monotonic() - self.last)))
+            self.sleep(max(0, max(MIN_INTERVAL, REQUEST_GAP_SECONDS) - (time.monotonic() - self.last)))
             self.last = time.monotonic()
             req = sec_request(url, self.agent, "application/json,text/html,text/plain")
             try:
@@ -120,6 +123,10 @@ class SecHttp:
                     except (OSError, HTTPException):
                         limited = True
                 exc.close()
+                if self.throttle.path:
+                    wait = self.throttle.record(exc.headers)
+                    self.state["cooldownUntil"] = time.time() + wait
+                    raise Cooldown(f"SEC HTTP {exc.code}; persisted {wait}s shared cooldown") from None
                 wait = cooldown_seconds(exc, self.retries, limited)
                 self.state["cooldownUntil"] = time.time() + wait
                 # No identity rotation, no in-run retry on explicit rate

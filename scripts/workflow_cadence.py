@@ -9,6 +9,7 @@ from functools import lru_cache
 # Saturday and Sunday UTC close one day later at 00:00; research's
 # regular Tuesday–Saturday run already handles every other UTC close.
 RESEARCH_BTC_ONLY_CRON = "23 5 * * 0,1"
+RESEARCH_SEC_ONLY_CRON = "23 9 * * 2-6"
 
 # Keep configured GitHub schedules (not workload start times or ad-hoc dispatches).
 # The test compares this inventory against every checked-in workflow on each PR;
@@ -27,7 +28,7 @@ SCHEDULES = {
     "margin-temperature.yml": ("融資溫度", ("30 14 * * 1-5",)),
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
     "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "17 3 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
-    "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_BTC_ONLY_CRON)),
+    "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_SEC_ONLY_CRON, RESEARCH_BTC_ONLY_CRON)),
     "refresh-us-rates.yml": ("美國利率", ("13 1 * * 1-5",)),
     "schedule.yml": ("每日報告", ("47 8 * * 0-5",)),
     "schedule-us-saturday.yml": ("週六美股報告", ("47 8 * * 6",)),
