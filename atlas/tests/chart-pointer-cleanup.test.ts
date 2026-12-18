@@ -21,12 +21,17 @@ vi.mock('lightweight-charts', () => {
     LineSeries: 'LineSeries',
     ColorType: { Solid: 'solid' },
     CrosshairMode: { Normal: 0 },
-    createChart: () => ({
+    createChart: (target: HTMLElement) => ({
+      chartElement: () => target,
       addSeries: () => series(),
       applyOptions: vi.fn(),
       removeSeries: vi.fn(),
       subscribeCrosshairMove: vi.fn(),
       unsubscribeCrosshairMove: vi.fn(),
+      subscribeClick: vi.fn(),
+      unsubscribeClick: vi.fn(),
+      subscribeDblClick: vi.fn(),
+      unsubscribeDblClick: vi.fn(),
       timeScale,
       remove: vi.fn(),
     }),
@@ -59,6 +64,8 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
   const host = new EventTarget() as HTMLElement;
+  const add = vi.spyOn(host, 'addEventListener');
+  const remove = vi.spyOn(host, 'removeEventListener');
   const header = { textContent: '', style: {} } as unknown as HTMLElement;
   const sourceLabel = { textContent: '', title: '' } as unknown as HTMLElement;
   const chart = new ChartEngine(host, header, sourceLabel, {
@@ -97,6 +104,13 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   expect(attached).toBeDefined();
   chart.destroy();
   expect(chart.candles.detachPrimitive).toHaveBeenCalledWith(attached[0]);
+  for (const kind of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
+    const registrations = add.mock.calls.filter(([event]) => event === kind);
+    expect(registrations).toHaveLength(2); // native selection and compatibility mouse guard
+    for (const [, listener] of registrations) expect(remove).toHaveBeenCalledWith(kind, listener, true);
+  }
+  expect(chart.chart.unsubscribeClick).toHaveBeenCalledWith(vi.mocked(chart.chart.subscribeClick).mock.calls[0]![0]);
+  expect(chart.chart.unsubscribeDblClick).toHaveBeenCalledWith(vi.mocked(chart.chart.subscribeDblClick).mock.calls[0]![0]);
   host.dispatchEvent(pointerEvent('pointerdown', 9, 1));
   host.dispatchEvent(pointerEvent('pointermove', 9, 1));
   windowTarget.dispatchEvent(pointerEvent('pointerup', 9, 0));

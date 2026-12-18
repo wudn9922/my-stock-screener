@@ -2704,7 +2704,6 @@
 
 @media (max-width: 480px) {
   .app-shell:not(.chart-focus) > .chart-toolbar {
-    height: 48px;
     padding-inline: 6px;
     gap: 4px;
   }

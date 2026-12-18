@@ -33,7 +33,13 @@ it('uses actual last-bar MA values, reuses each line and removes hidden, wrong-p
   expect(candles.createPriceLine).toHaveBeenCalledExactlyOnceWith({ price: 98.25, color: '#abc', axisLabelVisible: true, lineVisible: false, title: '' });
   expect(indicators.valueAt).not.toHaveBeenCalledWith('v', 30);
   engine.syncIndicators([{ ...entry, color: '#def' }], [{ time: 30 }], '1D');
-  expect(line.applyOptions).toHaveBeenCalledWith({ price: 98.25, color: '#def' });
+  expect(line.applyOptions).toHaveBeenCalledWith({ price: 98.25, color: '#def', axisLabelVisible: true });
+  engine.symbol = '2330.TW';
+  engine.compactPhone = { matches: true };
+  engine.syncIndicators([{ ...entry, symbol: '2330.TW', color: '#def' }], [{ time: 30 }], '1D');
+  expect(line.applyOptions).toHaveBeenLastCalledWith({ price: 98.25, color: '#def', axisLabelVisible: false });
+  engine.symbol = 'AAPL';
+  engine.compactPhone = { matches: false };
   engine.syncIndicators([{ ...entry, visible: false }], [{ time: 30 }], '1D');
   expect(candles.removePriceLine).toHaveBeenCalledWith(line);
   expect(engine.maAxisLines.size).toBe(0);
