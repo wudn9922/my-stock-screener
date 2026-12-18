@@ -96,6 +96,7 @@
     "share-stock.spec.ts",
     "csp-browser.spec.ts",
     "web-push.spec.ts",
+    "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts"
   ],
@@ -119,6 +120,10 @@
         "desktop-chromium"
       ],
       "reason": "Checks statements and provenance on desktop and explicitly resizes to a phone."
+    },
+    "iphone-chart-panes.spec.ts": {
+      "projects": ["iphone-webkit"],
+      "reason": "Retina iPhone chart pane placement, touch readouts, date/units and phone screenshots."
     },
     "same-time-volume.spec.ts": {
       "projects": [

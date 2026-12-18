@@ -1,10 +1,12 @@
 import { palette } from '../../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type MouseEventParams, type Time, type UTCTimestamp } from 'lightweight-charts';
+import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp } from 'lightweight-charts';
 import { peObservationTime, pePaneSegments, pePaneStrokes, tradedPeCandles } from '../../chart/PePaneData';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
 import { peAtPrices } from '../../fundamentals/peRiver';
 import type { BarResult } from '../../market-data/MarketDataProvider';
+import { chartReadoutSession } from '../foreignSessionSelection';
+import { useCompactForeignFlow } from '../mobileForeignFlow';
 import { getMarketProfile } from '../../market-data/MarketProfile';
 
 const TITLES = { '1D': '歷史本益比 · 日收盤（倍）', '1W': '歷史本益比 · 週收盤（倍）' } as const;
@@ -42,6 +44,7 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     ? pePaneSegments(series.points, timeframe, getMarketProfile(symbol))
     : [], [series, timeframe, symbol]);
   const hasData = segments.length > 0;
+  const compact = useCompactForeignFlow();
   const paneRef = useRef<{
     watermark: ReturnType<typeof createTextWatermark<Time>>;
     trend: ISeriesApi<'Line'>;
@@ -50,10 +53,11 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
   useLayoutEffect(() => {
     if (!hasData) return;
     const pane = chart.addPane();
-    const common = { color: COLOR, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false };
+    const common = { color: COLOR, priceScaleId: 'right', priceLineVisible: false,
+      lastValueVisible: false, crosshairMarkerVisible: false,
+      priceFormat: { type: 'price' as const, precision: 1, minMove: 0.1 } };
     const trend = chart.addSeries(LineSeries, { ...common, lineWidth: 2, pointMarkersVisible: false }, pane.paneIndex());
     const dots = chart.addSeries(LineSeries, { ...common, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2 }, pane.paneIndex());
-    pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.30);
     trend.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.12 } });
     const watermark = createTextWatermark(pane, { horzAlign: 'left', vertAlign: 'top', lines: [] });
     paneRef.current = { watermark, trend, dots };
@@ -65,6 +69,12 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     };
   }, [chart, hasData]);
   useLayoutEffect(() => {
+    const pane = paneRef.current?.trend.getPane();
+    // Phones share their fixed viewport with foreign flow and independent
+    // volume. Keep price the clear majority without remounting any pane.
+    pane?.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (compact ? 0.26 : 0.30));
+  }, [chart, compact, hasData]);
+  useLayoutEffect(() => {
     const state = paneRef.current;
     if (!state) return;
     const { line, isolated } = pePaneStrokes(segments);
@@ -73,22 +83,21 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     const points = segments.flat();
     const byTime = new Map(points.map(point => [point.time, point]));
     let lastValue = '';
-    const render = (event?: MouseEventParams) => {
-      const point = typeof event?.time === 'number' ? byTime.get(event.time) : points.at(-1);
+    const session = chartReadoutSession(chart);
+    const render = () => {
+      const time = session.get();
+      const point = time === undefined ? points.at(-1) : byTime.get(time);
       const value = point ? `${point.label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
       if (value === lastValue) return;
       lastValue = value;
-      state.watermark.applyOptions({ lines: [{ text: title, fontSize: 11, color: COLOR }, { text: value, fontSize: 11, color: COLOR }] });
+      // Keep the label next to the relevant plot instead of growing an extra row.
+      state.watermark.applyOptions({ lines: [
+        { text: title, fontSize: 11, color: COLOR },
+        { text: point ? '本益比 ' + point.value.toFixed(1) + ' · ' + point.label : '本益比 無資料', fontSize: 11, color: COLOR },
+      ] });
       if (readout.current) readout.current.textContent = value;
     };
-    const showAt = (event: MouseEventParams) => render(event);
-    render();
-    chart.subscribeCrosshairMove(showAt);
-    chart.subscribeClick(showAt);
-    return () => {
-      chart.unsubscribeCrosshairMove(showAt);
-      chart.unsubscribeClick(showAt);
-    };
+    return session.subscribe(render);
   }, [chart, segments, title]);
   if (hasData) return <span className="sr-only" data-testid="pe-history-pane">{title} <span ref={readout} /></span>;
   const error = failed || (financials && financials.status !== 'ok' && financials.status !== 'missing');

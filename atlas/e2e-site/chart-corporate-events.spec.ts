@@ -49,16 +49,23 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   await page.goto("./?page=chart&symbol=2330.TW&tf=1D");
   const rail = page.getByRole("group", { name: "除息與分割事件時間軸" });
   await expect(rail.getByRole("button").first()).toBeVisible();
-  for (
-    let i = 0;
-    i < 8 && !(await rail.locator("[data-density=full]").count());
-    i++
-  )
-    await zoom(page, "放大圖表");
-  await expect(rail.locator("[data-density=full] i").first()).toHaveCSS(
-    "width",
-    "8px",
-  );
+  const compact = (page.viewportSize()?.width ?? 1440) <= 480;
+  if (compact) {
+    await expect(rail).toHaveAttribute("data-compact", "");
+    await expect(rail.locator("[data-density=dot] i").first()).toHaveCSS("width", "5px");
+    await expect(rail.locator("[data-density=full]")).toHaveCount(0);
+  } else {
+    for (
+      let i = 0;
+      i < 8 && !(await rail.locator("[data-density=full]").count());
+      i++
+    )
+      await zoom(page, "放大圖表");
+    await expect(rail.locator("[data-density=full] i").first()).toHaveCSS(
+      "width",
+      "8px",
+    );
+  }
   for (
     let i = 0;
     i < 16 &&
@@ -71,7 +78,7 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   const denseGroup = rail
     .locator('button[data-density=dot][aria-label*="；"]')
     .first();
-  await expect(denseGroup.locator("i")).toHaveCSS("width", "4px");
+  await expect(denseGroup.locator("i")).toHaveCSS("width", compact ? "5px" : "4px");
   await rail.evaluate((el) => {
     el.addEventListener(
       "click",
@@ -107,9 +114,14 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   await group.press("Escape");
   await expect(rail.getByRole("status")).toBeHidden();
   const barBox = (await page.getByTestId("chart").boundingBox())!;
-  expect((await group.boundingBox())!.y).toBeGreaterThanOrEqual(
-    barBox.y + barBox.height - 1,
-  );
+  const markerBox = (await group.boundingBox())!;
+  if (compact) {
+    const axis = (await page.getByTestId("chart").locator(".tv-lightweight-charts tr").last().boundingBox())!;
+    expect(markerBox.y).toBeGreaterThanOrEqual(axis.y - 2);
+    expect(markerBox.y + markerBox.height).toBeLessThanOrEqual(axis.y + axis.height + 1);
+  } else {
+    expect(markerBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
+  }
   const boxes = await rail.getByRole("button").evaluateAll((els) =>
     els
       .map((e) => e.getBoundingClientRect())
@@ -119,15 +131,21 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   boxes
     .slice(1)
     .forEach((b, i) => expect(b[0]!).toBeGreaterThan(boxes[i]![1]!));
-  for (
-    let i = 0;
-    i < 16 && !(await rail.locator("[data-density=full]").count());
-    i++
-  )
+  if (compact) {
     await zoom(page, "放大圖表");
-  await expect(rail.locator("[data-density=full]").first()).toContainText(
-    /除息 \d+\.76/,
-  );
+    await expect(rail.locator("[data-density=full]")).toHaveCount(0);
+    await expect(rail.getByRole("button").first()).toHaveAccessibleName(/除息 \d+\.76/);
+  } else {
+    for (
+      let i = 0;
+      i < 16 && !(await rail.locator("[data-density=full]").count());
+      i++
+    )
+      await zoom(page, "放大圖表");
+    await expect(rail.locator("[data-density=full]").first()).toContainText(
+      /除息 \d+\.76/,
+    );
+  }
 });
 
 test("five years of frequent distributions stay readable on the weekly chart with the original ex-dates", async ({

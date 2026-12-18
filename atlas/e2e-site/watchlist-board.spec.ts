@@ -263,7 +263,8 @@ test('upcoming events retain the last successful report on 503 after reopening a
     return response === 'fail' ? route.fulfill({ status: 503, body: 'unavailable' }) : route.fulfill({ json: {
       version: 1, generatedAt: response === 'old' ? oldTime : newTime,
       coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0, retainedAlertHistories: response === 'old' ? 1 : 0 },
-      ...(response === 'old' ? { retainedAlertHistoryThrough: '2026-12-07' } : {}),
+      ...(response === 'old' ? { retainedAlertHistoryThrough: '2026-12-07' }
+        : { alertSourceUpdates: { 'TWO:notice': { status: 'unavailable' } } }),
       events: events(response === 'old' ? '上次有效測試事件' : '重新取得測試事件'), moves: {},
     } });
   });
@@ -310,6 +311,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await expect(timestamp(oldTime)).toHaveCount(0);
   await expect(card).not.toContainText('事件來源未通過檢查，沿用上次成功的事件檔');
   await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toHaveCount(0);
+  await expect(card.getByText('櫃買注意股來源未核實，本次不列；其他事件已更新。')).toBeVisible();
   await expect(failure).toHaveCount(0);
   await expect(card.getByRole('button', { name: '重試更新事件' })).toHaveCount(0);
   expect(requests).toBe(4);

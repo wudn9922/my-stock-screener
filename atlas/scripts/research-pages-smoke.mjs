@@ -1,7 +1,7 @@
 // Serve the actual Pages build + repository report directory first; see docs/RESEARCH_ACCEPTANCE.md.
 // Report and Pages bytes stay real and local. Optional backend reads have explicit offline fixtures.
 import { chromium, webkit, devices } from "playwright";
-import { openVolumeForResearch } from "./research-disclosure-ready.mjs";
+import { openSecCoverageForResearch, openVolumeForResearch } from "./research-disclosure-ready.mjs";
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
 import { writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
@@ -132,7 +132,9 @@ for (const [name, type, settings] of [
         if (values[0] !== expected(latest.up_vol_up_ratio_60) || values[1] !== expected(latest.down_vol_down_ratio_60) ||
             values[2] !== `${expected(latest.avg60)}／${expected(latest.median756)}`)
           throw new Error("Warning ratios differ from the real generated calculation");
-        if (!(await volume.locator(".mw-score time").innerText()).includes(raw.markets.tw.asOf))
+        const day = volume.locator(".mw-score time");
+        if (await day.getAttribute("datetime") !== raw.markets.tw.asOf ||
+            !(await day.innerText()).includes(raw.markets.tw.asOf.replaceAll("-", "/")))
           throw new Error("Market warning source date was lost");
         indexVolume.push({ symbol: "^TWII", asOf: raw.markets.tw.asOf, ratios: values });
       }
@@ -159,14 +161,7 @@ for (const [name, type, settings] of [
           .waitFor();
       } else {
         await page.getByTestId("stock-tab-research").click();
-        const sec = page.getByRole("region", { name: "研究", exact: true }).locator("details.data-research").filter({
-          has: page.locator(":scope > summary", { hasText: "SEC 8-K" }),
-        });
-        await sec.locator(":scope > summary").click();
-        await sec
-          .locator("summary", { hasText: /^查詢覆蓋與申報類型$/ })
-          .click();
-        await sec.getByText(/CIK 對應/).waitFor();
+        await openSecCoverageForResearch(page);
       }
     }
     const overflow = await page.evaluate(() =>

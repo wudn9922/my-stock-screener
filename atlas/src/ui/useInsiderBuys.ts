@@ -6,7 +6,7 @@ export function useInsiderBuys(enabled: boolean, attempt: number) {
   useEffect(() => {
     if (!enabled) return;
     let active = true;
-    void loadInsiderBuys().then(file => { if (active) setResult({ attempt, file }); });
+    void loadInsiderBuys(attempt > 0).then(file => { if (active) setResult({ attempt, file }); });
     return () => { active = false; };
   }, [enabled, attempt]);
   return enabled && result?.attempt === attempt ? result.file : undefined;
