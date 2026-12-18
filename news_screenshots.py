@@ -37,6 +37,8 @@ NEWS_FAILURE_DETAILS = {
     "archive-too-old": "近期存檔已過期",
     "archive-unavailable": "沒有可用存檔",
     "access-denied": "擷取遭來源拒絕",
+    "replay-no-resource": "找不到可回放的頁面",
+    "replay-rate-limited": "回放來源暫時限制請求",
     "replay-url": "無法驗證存檔網址",
     "connection-reset": "連線重設",
     "timeout": "連線逾時",
@@ -284,9 +286,14 @@ def _navigation_failure(reason):
         return "archive-too-old"
     if "Wayback 沒有" in reason or "Wayback 最近存檔不可用" in reason:
         return "archive-unavailable"
-    if "防機器人驗證頁" in reason:
-        if re.search(r"防機器人驗證頁：HTTP 5\d\d\b", reason):
-            return "capture-failed"  # An HTTP server error does not establish a bot refusal.
+    http = re.fullmatch(r"(?:回放請求失敗|網站回傳防機器人驗證頁)：HTTP ([45]\d{2})", reason)
+    if http:
+        return {
+            "401": "access-denied", "403": "access-denied",
+            "404": "replay-no-resource", "410": "replay-no-resource",
+            "429": "replay-rate-limited",
+        }.get(http[1], "capture-failed")
+    if reason in {"網站回傳防機器人驗證頁：出現驗證用 iframe", "網站回傳防機器人驗證頁：頁面出現 Verification Required"}:
         return "access-denied"
     if "Wayback 回放網址不符" in reason:
         return "replay-url"
@@ -554,9 +561,12 @@ def capture_and_upload_screenshots(state=None):
                     # 等候網頁主要內容及延遲載入區塊
                     page.wait_for_timeout(6000)
 
-                    # 被防機器人擋下時不要截圖，避免把驗證頁送給 Dify 與 LINE
+                    # Reject HTTP errors without asserting that the response is a challenge.
+                    # Never capture either an error response or a verified bot challenge.
+                    status = getattr(response, "status", None)
+                    if status is not None and status >= 400:
+                        raise RuntimeError(f"回放請求失敗：HTTP {status}")
                     blocked_reason = detect_blocked_page(page, response)
-
                     if blocked_reason:
                         raise RuntimeError(
                             f"網站回傳防機器人驗證頁：{blocked_reason}"

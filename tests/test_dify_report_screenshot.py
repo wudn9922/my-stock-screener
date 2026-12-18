@@ -470,6 +470,36 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertEqual([row["name"] for row in captured], ["WSJ"])
         self.assertIn("早於上次", failed[0]["reason"])
 
+    def test_http_status_from_actual_capture_distinguishes_refusal_missing_and_rate_limit(self):
+        cases = (
+            (401, "", "access-denied", "擷取遭來源拒絕"),
+            (403, "", "access-denied", "擷取遭來源拒絕"),
+            (404, "", "replay-no-resource", "找不到可回放的頁面"),
+            (410, "", "replay-no-resource", "找不到可回放的頁面"),
+            (429, "", "replay-rate-limited", "回放來源暫時限制請求"),
+            (503, "", "capture-failed", "擷取失敗"),
+            (200, "Verification Required", "access-denied", "擷取遭來源拒絕"),
+        )
+        now = datetime(2026, 12, 18, 10, tzinfo=timezone.utc)
+        old_snapshot = "2026-12-07T12:00:00+00:00"
+        for status, content, code, label in cases:
+            with self.subTest(status=status, content=content):
+                state = {"sources": {"WSJ": {"snapshot": old_snapshot}}}
+                for attempt in range(1, 8):
+                    page = FakePage([FakeFrame(content)], status=status)
+                    captured, failures, publish = self.capture(page, state)
+                    self.assertEqual((captured, len(failures), len(page.goto_urls)), ([], 2, 2))
+                    self.assertEqual(page.screenshots, [])
+                    publish.assert_not_called()
+                    send, notices = news_screenshots.prepare_news_items(captured, failures, now, state)
+                    self.assertEqual(send, [])
+                    self.assertEqual(state["sources"]["WSJ"]["snapshot"], old_snapshot)
+                    notice = next(item for item in notices if item["name"] == "WSJ")
+                    self.assertEqual((notice["failureCode"], notice["streak"]), (code, attempt))
+                    detail = f"（{label}）" if attempt == 1 else f"（{label}，已連續 7 次）" if attempt == 7 else ""
+                    self.assertEqual(dify_report.no_news_lines([notice]),
+                                     f"📰 WSJ：未取得新截圖{detail}；原站 https://www.wsj.com/")
+
     def test_unscrollable_page_is_rejected(self):
         page = FakePage([FakeFrame("Top stories")], scroll_y=0)
         captured, failures, _ = self.capture(page)
