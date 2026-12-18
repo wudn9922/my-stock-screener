@@ -122,7 +122,7 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install --quiet pandas requests 'curl_cffi>=0.7,<1' 'exchange-calendars>=4.5,<5.0'
+        run: pip install -c requirements.txt --quiet pandas requests 'curl_cffi>=0.7,<1' exchange-calendars
 
       # 最近一次保存的日 K 快取（key 每次不同，restore-keys 取最新的一份）
       - name: Restore daily-bar cache
@@ -264,7 +264,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         run: |
-          pip install --quiet yfinance 'exchange-calendars>=4.5,<5.0'
+          pip install -c requirements.txt -c requirements/market-workflows.txt --quiet yfinance exchange-calendars
           python -u -m scripts.breadth_signals.daily \
             --calibration docs/report/breadth-us-calibration.json \
             --history docs/report/breadth-us-history.csv \
@@ -282,7 +282,7 @@ jobs:
         continue-on-error: true
         timeout-minutes: 8
         run: |
-          pip install --quiet 'exchange-calendars>=4.5,<5.0' yfinance
+          pip install -c requirements.txt -c requirements/market-workflows.txt --quiet exchange-calendars yfinance
           python -u scripts/build_market_warnings.py --cache-dir .cache/universe-full --archive-dir .cache/kline-archive
 
       - id: notice_soft_07
@@ -406,7 +406,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: pip install --quiet pandas requests 'exchange-calendars>=4.5,<5.0'
+      - run: pip install -c requirements.txt --quiet pandas requests exchange-calendars
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: kline-archive

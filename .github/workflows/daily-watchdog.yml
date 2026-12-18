@@ -74,6 +74,9 @@ jobs:
       - name: External delivery notice accepted ${{ steps.health.outputs.delivery_notice_day }}
         if: steps.health.outputs.delivery_notice_day != '' && steps.health_notice.outputs.delivered == 'true'
         run: echo 'The combined external delivery notice was accepted.'
+      - name: Upcoming events notice accepted ${{ steps.health.outputs.upcoming_notice_receipt }}
+        if: steps.health.outputs.upcoming_notice_receipt != '' && steps.health_notice.outputs.delivered == 'true'
+        run: echo 'The upcoming-event notices in the grouped alert were accepted.'
       - name: Commit notice state only after delivery or a healthy no-notice check
         id: commit_health_state
         continue-on-error: true

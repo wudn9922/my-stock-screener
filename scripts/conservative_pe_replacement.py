@@ -198,10 +198,19 @@ def report_score(book, report):
     model, effort = report.get("model"), report.get("modelEffort")
     if not isinstance(model, str) or not model:
         return None
+    if model in (pe.ORCA_1214_FREE_MODEL, pe.ORCA_1214_UPSTREAM_MODEL):
+        entry = book.routes.get("orca-v41-1214")
+        if (entry is None or report.get("provider") != pe.ORCA_ROUTE
+                or report.get("modelRevision") != "1214" or entry.version != "1214"
+                or entry.model != pe.ORCA_1214_FREE_MODEL):
+            return None
+        return max((level.score for level in entry.levels
+                    if level.effort == effort and level.score is not None), default=None)
     if isinstance(effort, str) and effort.strip():
         wanted = effort.strip().lower()
         levels = [level.score for entry in book.routes.values() for level in entry.levels
-                  if level.effort == wanted and level.score is not None and _listed(model, {entry.model: 0})]
+                  if entry.id != "orca-v41-1214" and level.effort == wanted and level.score is not None
+                  and _listed(model, {entry.model: 0})]
         if levels:
             return max(levels)
     if effort == UNVERIFIED_EFFORT:
@@ -231,6 +240,9 @@ def generated(report):
 def own(report, current_route):
     if current_route.provider is not None and report.get("provider") == current_route.provider:
         return True
+    if current_route.name == "orca-v41-1214" and current_route.model == pe.ORCA_1214_FREE_MODEL:
+        return report.get("provider") == pe.ORCA_ROUTE and report.get("model") in (
+            pe.ORCA_1214_FREE_MODEL, pe.ORCA_1214_UPSTREAM_MODEL)
     key = aa.normalize(report.get("model"))
     return bool(key) and key == aa.normalize(current_route.model)
 

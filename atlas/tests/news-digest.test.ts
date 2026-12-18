@@ -1,3 +1,4 @@
+import { newsSnapshotDisplay } from '../src/report/newsDigest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fetchNewsDigest, parseNewsDigest, publicNewsImages, staleSnapshot } from '../src/report/newsDigest';
 const image = { source:'WSJ', file:'wsj-20261128-abc.jpg', snapshot:'2026-11-27T00:00:00Z', sentAt:'2026-11-28T00:00:00Z' };
@@ -60,4 +61,15 @@ describe('news digest', () => {
     await expect(fetchNewsDigest(controller.signal)).rejects.toThrow();
     expect(fetcher).toHaveBeenCalledTimes(3);
   });
+});
+
+it('only loads current images with verifiable recent capture times', () => {
+  const now = Date.parse('2026-12-17T11:30:00Z');
+  const image = { source: 'WSJ', file: 'wsj.jpg', sentAt: '2026-12-17T11:29:00Z',
+    snapshot: new Date(now - 36 * 3600000).toISOString() };
+  expect(newsSnapshotDisplay(image, now)).toBe('image');
+  expect(newsSnapshotDisplay(image, now + 1)).toBe('expired');
+  expect(newsSnapshotDisplay({ ...image, snapshot: null }, now)).toBe('unknown');
+  expect(newsSnapshotDisplay({ ...image, snapshot: '2026-12-17T12:00:00Z' }, now)).toBe('unknown');
+  expect(newsSnapshotDisplay(image, now + 1, true)).toBe('image');
 });

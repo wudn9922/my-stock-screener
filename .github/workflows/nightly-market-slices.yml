@@ -39,16 +39,23 @@ jobs:
         if: steps.window.outputs.eligible == 'true'
         id: session
         run: python -m scripts.nightly_market_slices session
-      - name: Get the public dataset from the exact successful upstream attempt
+      - name: Verify that the exact universe attempt produced nightly inputs
         if: steps.session.outputs.open == 'true'
+        id: inputs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python -m scripts.nightly_market_slices upstream
+      - name: Get the public dataset from the exact successful upstream attempt
+        if: steps.inputs.outputs.artifact_id != ''
+        id: download
         uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
         with:
-          name: nightly-market-inputs-${{ github.event.workflow_run.id }}-${{ github.event.workflow_run.run_attempt }}
+          artifact-ids: ${{ steps.inputs.outputs.artifact_id }}
           path: ${{ runner.temp }}/nightly-market-inputs
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}
       - name: Rebuild the published Taiwan indicators and RS percentile
-        if: steps.session.outputs.open == 'true'
+        if: steps.download.outcome == 'success'
         id: slices
         run: |
           pip install 'pandas>=2.2,<4'

@@ -7,9 +7,9 @@ Only expected source errors are retained; programmer errors fail the job.
 from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import time
-from urllib.error import URLError
 from urllib.parse import parse_qs, urlsplit
 from research_io import (
     ROOT,
@@ -32,6 +32,7 @@ from research_metrics import (
 )
 from research_sources import parse_alerts, parse_flows, parse_market_turnover
 from research_store import MarketStore
+from tpex_retry import tpex_read, transient
 
 FLOW_URLS = {
     "TW": "https://www.twse.com.tw/rwd/zh/fund/T86?date={ymd}&selectType=ALLBUT0999&response=json",
@@ -356,8 +357,6 @@ def volume(args):
                 continue
             rows = price_rows(paths[symbol])
             # Existing CSV caches are completed-session history. Do not include today's row before close.
-            from zoneinfo import ZoneInfo
-
             now = datetime.now(
                 ZoneInfo("Asia/Taipei" if market == "TW" else "America/New_York")
             )
@@ -430,14 +429,14 @@ def volume(args):
     )
 
 
-def retained_tpex_disposal_history(old, rows, previous_events, as_of):
+def retained_tpex_history(kind, old, rows, previous_events, as_of):
     """Allow one short, bridged gap in the official history feed, not an empty feed."""
     if not old or old.get("status") not in ("ok", "stale") or not rows:
         return None
     try:
         url = urlsplit(old["historyUrl"])
         if (url.scheme, url.netloc, url.path) != (
-            "https", "www.tpex.org.tw", "/www/zh-tw/bulletin/disposal",
+            "https", "www.tpex.org.tw", f"/www/zh-tw/bulletin/{'attention' if kind == 'notice' else 'disposal'}",
         ):
             return None
         query = parse_qs(url.query)
@@ -445,7 +444,8 @@ def retained_tpex_disposal_history(old, rows, previous_events, as_of):
         through = date.fromisoformat(query["endDate"][0].replace("/", "-"))
         row_days = [date.fromisoformat(r["date"]) for r in rows]
         latest = max(row_days)
-        periods = [(date.fromisoformat(r["start"]), date.fromisoformat(r["end"])) for r in rows]
+        periods = ([(date.fromisoformat(r["start"]), date.fromisoformat(r["end"])) for r in rows]
+                   if kind == "disposal" else [])
     except (KeyError, ValueError, TypeError):
         return None
     if (old.get("historyFrom") != start.isoformat() or start >= through
@@ -461,20 +461,7 @@ def retained_tpex_disposal_history(old, rows, previous_events, as_of):
 
 
 def alert_history(http, market, kind, url):
-    try:
-        raw = http.json(url)
-    except SourceError as exc:
-        # urllib wraps a connect-time reset; a reset while reading can be direct.
-        # Never retry HTTP errors, format failures or the other official feeds.
-        cause = exc.__cause__
-        if isinstance(cause, URLError):
-            cause = cause.reason
-        if ((market, kind) != ("TWO", "notice") or exc.status is not None
-                or not isinstance(cause, ConnectionResetError)):
-            raise
-        print("::warning::TPEx attention history connection reset; retrying once in 2 seconds")
-        time.sleep(2)
-        raw = http.json(url)
+    raw = tpex_read(http.json, url, wait=time.sleep, delays=(2,)) if market == "TWO" else http.json(url)
     rows = parse_alerts(raw, market, kind, url, stamp())
     if (market, kind) == ("TWO", "notice") and not rows:
         # The daily OpenAPI response alone cannot prove 95 days of history.
@@ -484,6 +471,9 @@ def alert_history(http, market, kind, url):
 
 def alerts(args):
     http = Http(delay=1)
+    tpex = Http(delay=1, timeout=50)
+    # Both source families contribute to the original public audit trail.
+    tpex.receipts = http.receipts
     previous = read(args.out / "alerts.json", {})
     events = {r["id"]: r for r in previous.get("events", [])}
     previous_event_ids = set(events)
@@ -495,7 +485,7 @@ def alerts(args):
         try:
             latest_error = None
             try:
-                raw = http.json(url)
+                raw = tpex_read(tpex.json, url, wait=time.sleep, delays=(2,)) if market == "TWO" else http.json(url)
                 rows = parse_alerts(raw, market, kind, url, stamp())
             except SourceError as exc:
                 # The separate official history endpoint remains usable during OpenAPI maintenance.
@@ -514,13 +504,26 @@ def alerts(args):
             else:
                 history_url = f'https://www.twse.com.tw/announcement/{"notice" if kind == "notice" else "punish"}?startDate={begin:%Y%m%d}&endDate={args.as_of:%Y%m%d}&response=json'
             try:
-                history_rows = alert_history(http, market, kind, history_url)
-            except SourceError:
-                if key == "TWO:disposal" and latest_error is None:
-                    retained_history = retained_tpex_disposal_history(
-                        old, rows, previous_event_ids, args.as_of
-                    )
-                raise
+                history_rows = alert_history(tpex if market == "TWO" else http, market, kind, history_url)
+            except SourceError as exc:
+                if market == "TWO" and latest_error is None:
+                    retained_history = retained_tpex_history(kind, old, rows, previous_event_ids, args.as_of)
+                if key != "TWO:notice" or not retained_history or not transient(exc):
+                    raise
+                # The retained dated official window overlaps the fresh dated
+                # OpenAPI rows. On a transport outage fetch only the missing
+                # dates, not a second 95-day query. A schema error never retries.
+                short_start = date.fromisoformat(retained_history["through"])
+                short_url = history_url.replace(f"startDate={begin:%Y/%m/%d}", f"startDate={short_start:%Y/%m/%d}")
+                if short_start >= args.as_of:
+                    raise
+                history_rows = alert_history(tpex, market, kind, short_url)
+                if not all(short_start.isoformat() <= row["date"] <= args.as_of.isoformat() for row in history_rows):
+                    raise SourceError("TPEx shortened history exceeded the requested range") from exc
+                # Only guarantee the narrower coverage for the next fallback
+                # proof; the existing prior events are not discarded.
+                begin, history_url = short_start, short_url
+                print("TPEx notice history recovered using a bounded overlap window")
             latest_ids = {r["id"] for r in rows}
             for r in history_rows:
                 # Re-ingest official history corrections; this run's latest feed retains priority.
@@ -548,7 +551,7 @@ def alerts(args):
             sources[key].pop("latestWithRetainedHistory", None)
             if retained_history:
                 sources[key]["latestWithRetainedHistory"] = retained_history
-                print("::warning::TPEx disposal history unavailable; current official feed "
+                print(f"::warning::TPEx {kind} history unavailable; current official feed "
                       "overlaps retained history through " + retained_history["through"])
     # Keep historical notices; snapshot size bounded to 400 calendar days. Dispositions are
     # retained even beyond scheduled end: suspensions can extend them, never infer "released".
@@ -582,7 +585,9 @@ def main():
     p.add_argument("--market", choices=["all", "TW", "US"], default="all")
     p.add_argument("--days", type=int, default=95)
     p.add_argument("--budget", type=int, default=600)
-    p.add_argument("--as-of", type=date.fromisoformat, default=date.today())
+    p.add_argument(
+        "--as-of", type=date.fromisoformat, default=datetime.now(ZoneInfo("Asia/Taipei")).date()
+    )
     args = p.parse_args()
     globals()[args.module](args)
 

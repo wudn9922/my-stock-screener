@@ -22,6 +22,8 @@ RECEIPT = "Scheduled delivery receipt"
 EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
 SATURDAY = "schedule-us-saturday.yml"
 SATURDAY_PUSH = "Publish Saturday US report and theme rotation"
+WARRANT_PUBLISH_STEP = "Publish the warrant-owned files"
+WARRANT_HELD_STEP = "Warrant catalogue held (official source unavailable)"
 
 
 class SaturdayUnverified(RuntimeError):
@@ -56,8 +58,16 @@ class Publication:
     # must succeed in the same attempt for multi-output owners.
     alternatives: tuple[tuple[tuple[str, str], ...], ...]
     healthy_jobs: bool = False
+    # Prior versions may have published in a different job. Historical receipts
+    # still guard a late or rerun contender in the same slot.
+    historical_alternatives: tuple[tuple[tuple[str, str], ...], ...] = ()
+
+    @property
+    def receipt_jobs(self):
+        return {recipe[-1][0] for recipe in (*self.alternatives, *self.historical_alternatives)}
 
     def present(self, jobs, since, *, receipt_slots, external=False):
+        evidence = (*self.alternatives, *self.historical_alternatives)
         attempts = {}
         opted_in = set()
         receipt_jobs = {}
@@ -95,14 +105,14 @@ class Publication:
             # manual MA/MOPS runs to produce a receipt with the same name; only
             # the new explicit opt-in marker may validate a dispatch receipt.
             return any(attempt in opted_in and (alternative[-1][0], RECEIPT) in steps
-                       for attempt, steps in attempts.items() for alternative in self.alternatives)
+                       for attempt, steps in attempts.items() for alternative in evidence)
         # Keep old scheduled publications as evidence only if the same final
         # job did not have a receipt step. Otherwise never fall back to its
         # generic publish step after a wrong-slot or skipped receipt.
         return any(set(alternative) <= steps
                    and (alternative[-1][0] not in receipt_jobs.get(attempt, ())
                         or (alternative[-1][0], RECEIPT) in steps)
-                   for attempt, steps in attempts.items() for alternative in self.alternatives)
+                   for attempt, steps in attempts.items() for alternative in evidence)
 
 
 # The backup's 08:47 UTC and cron-job.org's 09:00 UTC belong to the same
@@ -153,7 +163,10 @@ POLICIES = {
     "dependency-audit.yml": proof("audit", "Audit Python requirements and production npm dependencies"),
     "fundamentals.yml": proof("build", RECEIPT),
     "generated-squash.yml": proof("squash", "Replace generated history with exactly the same current tree"),
-    "ma-recommendations.yml": proof("build", RECEIPT),
+    "ma-recommendations.yml": Publication(
+        ((("publish", RECEIPT),),),
+        historical_alternatives=((("build", RECEIPT),),),
+    ),
     "insider-buys-us.yml": proof("collect", "Publish only the US insider report"),
     "margin-temperature.yml": proof("update", "Commit updated snapshots"),
     "market-calendar.yml": proof("calendar", "Publish only the calendar owner"),
@@ -173,7 +186,7 @@ POLICIES = {
         (("build", LEGACY), ("archive", "Verify, append and push only kline-archive"),
          ("archive", "Merge archive correction events into the existing main journal")),
     ), healthy_jobs=True),
-    "warrant-data.yml": proof("refresh", "Publish the warrant-owned files"),
+    "warrant-data.yml": proof("refresh", WARRANT_PUBLISH_STEP),
 }
 
 DISPATCH_SLOTS = {
@@ -189,6 +202,13 @@ FUNDAMENTALS_BACKUP_CRON = "37 19 * * *"
 FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
 
 
+def native_only_cron(workflow, cron):
+    return (workflow, cron) in {
+        ("research-data.yml", RESEARCH_BTC_ONLY_CRON),
+        ("market-extras.yml", "17 3 * * 2-6"),
+    }
+
+
 def clock_for(workflow, *, external=False):
     if workflow == "schedule.yml":
         return DAILY
@@ -196,8 +216,8 @@ def clock_for(workflow, *, external=False):
         # The 2nd and 3rd are primary/fallback for one monthly shard.
         return CronClock(("0 0 1 * *",))
     crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
-    if external and workflow == "research-data.yml":
-        crons = tuple(cron for cron in crons if cron != RESEARCH_BTC_ONLY_CRON)
+    if external:
+        crons = tuple(cron for cron in crons if not native_only_cron(workflow, cron))
     return CronClock(crons)
 
 

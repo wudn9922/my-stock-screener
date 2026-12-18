@@ -285,7 +285,7 @@ class WorkflowCoverageTest(unittest.TestCase):
         checkout = job['steps'][0]
         self.assertEqual(checkout['with']['ref'], 'main')
         self.assertEqual(checkout['with']['persist-credentials'], 'false')
-        sender = job['steps'][-1]
+        sender = next(step for step in job['steps'] if step.get('id') == 'send_fallback')
         self.assertIn("receipt.outputs.delivered != 'true'", sender['if'])
         self.assertEqual(sender['with']['discord-webhook'], '${{ secrets.DISCORD_WEBHOOK_URL1 }}')
         self.assertEqual(job['continue-on-error'], 'true')
