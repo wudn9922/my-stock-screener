@@ -300,3 +300,56 @@ test('iPhone index-to-stock switch restores stock volume units; Taiwan 5m label 
   await page.goto('./?page=chart&symbol=1618.TW&tf=5m');
   await expect(page.getByTestId('ohlc-header')).toContainText('2026/12/11 13:25 · O ');
 });
+
+test('iPhone foreign scale changes cleanly from a mounted wider chart', async ({ page }) => {
+  await page.setViewportSize({ width: 580, height: 844 });
+  await fixtures(page);
+  await page.goto('./?page=chart&symbol=2745.TWO&tf=1D');
+  const board = page.getByTestId('chart');
+  const legend = page.locator('.foreign-pane-readout');
+  const pane = plotRows(page).filter({ has: page.locator('canvas[data-chart-text*=" 外資"]') });
+  const right = () => pane.locator('td:last-child canvas').first().evaluate(el => {
+    const labels = (el as HTMLCanvasElement).dataset.chartText?.split('|') ?? [];
+    return labels.filter(s => /^-?\d[\d,]*$/.test(s)).map(s => Number(s.replaceAll(',', '')));
+  });
+  const holdingsScale = async () => {
+    const ticks = await right();
+    return ticks.length > 0 && ticks.every(n => n > 900 && n < 1_300);
+  };
+  const netScale = async () => {
+    const ticks = await right();
+    return ticks.length > 0 && ticks.every(n => Math.abs(n) < 30);
+  };
+  await expect(legend).toContainText('持股 1,158 張');
+  await expect.poll(holdingsScale).toBe(true);
+  const canvas = pane.locator('td:nth-child(2) canvas').first();
+  await canvas.evaluate(el => (el as HTMLCanvasElement).dataset.resizeProbe = 'mounted');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settleLayout(page);
+  await expect(canvas).toHaveAttribute('data-resize-probe', 'mounted');
+  await expect(legend).toContainText('12/11 外資 -5 張 · 持股 1,158 張');
+  await expect.poll(holdingsScale).toBe(true);
+  const logs = await right();
+  await test.info().attach('right ticks after mounted 580 → 390', { body: JSON.stringify(logs), contentType: 'application/json' });
+  const size = () => board.evaluate(host => {
+    const plot = host.querySelector('.tv-lightweight-charts tr td:nth-child(2) canvas')!.getBoundingClientRect();
+    const dock = document.querySelector('.chart-toolbar')!.getBoundingClientRect();
+    const nav = document.querySelector('.site-tabbar')!.getBoundingClientRect();
+    return { left: plot.left, right: plot.right, dock: dock.bottom, nav: nav.top };
+  });
+  const start = await size();
+  const controls = page.getByRole('button', { name: /外資明細/ });
+  const toggle = page.getByRole('button', { name: '總持股趨勢' });
+  await controls.tap();
+  await toggle.tap();
+  await expect(legend).toHaveText('12/11 外資 -5 張');
+  await expect.poll(netScale).toBe(true);
+  expect(await size()).toEqual(start);
+  await toggle.tap();
+  await expect(legend).toContainText('持股 1,158 張');
+  await expect.poll(holdingsScale).toBe(true);
+  expect(await size()).toEqual(start);
+  expect(start.left).toBeLessThanOrEqual(2);
+  expect(start.right - start.left).toBeGreaterThan(300);
+  expect(start.dock).toBeLessThanOrEqual(start.nav + 1);
+});

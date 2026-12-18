@@ -234,9 +234,6 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed ? 0.19 : 0.27));
     // The phone gets the same in-pane caption for both listed and OTC stocks.
-    series.priceScale().applyOptions(market === '櫃買'
-      ? { entireTextOnly: true, ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5, scaleMargins: { top: 0.24, bottom: 0.08 } }
-      : { entireTextOnly: true, scaleMargins: { top: 0.12, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; },
       () => !listed || isCompactForeignFlow());
@@ -265,14 +262,6 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       if (mirror.current) mirror.current.textContent = '';
     };
   }, [chart, hasValues, paint, market, listed]);
-  useLayoutEffect(() => {
-    if (!histogram.current) return;
-    // On compact phones only the right axis is visible. Holdings claim it when
-    // available; otherwise the net histogram retains its own visible scale.
-    histogram.current.applyOptions({ priceScaleId: compact ? 'right' : listed && narrow ? 'listed-net' : 'left' });
-    histogram.current.priceScale().applyOptions({ entireTextOnly: true,
-      scaleMargins: { top: compact ? 0.28 : listed ? 0.12 : 0.24, bottom: 0.12 } });
-  }, [listed, hasValues, narrow, compact, chart]);
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({
