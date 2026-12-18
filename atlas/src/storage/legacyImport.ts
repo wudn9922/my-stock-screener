@@ -55,7 +55,10 @@ class LegacyImportController {
   private marker(entry: Entry, status: 'imported' | 'dismissed') {
     this.assertCurrent(entry);
     const userId = accessState.getSnapshot().userId!;
-    localStorage.setItem(legacyImportMarkerKey(userId), JSON.stringify({ version: 1, status, completedAt: new Date().toISOString() }));
+    try {
+      localStorage.setItem(legacyImportMarkerKey(userId), JSON.stringify({ version: 1, status, completedAt: new Date().toISOString() }));
+      return true;
+    } catch { return false; }
   }
   ensure = async () => {
     const requestedContext = getStorageContextKey();
@@ -71,7 +74,9 @@ class LegacyImportController {
     this.publish(entry, { status: 'checking', error: null });
     try {
       this.assertCurrent(entry);
-      const rawMarker = localStorage.getItem(legacyImportMarkerKey(accessState.getSnapshot().userId!));
+      let rawMarker: string | null;
+      try { rawMarker = localStorage.getItem(legacyImportMarkerKey(accessState.getSnapshot().userId!)); }
+      catch { throw new Error('瀏覽器無法讀取舊版匯入紀錄；原資料未變更。'); }
       if (rawMarker) {
         let marker: { version?: unknown; status?: unknown } | null = null;
         try { marker = JSON.parse(rawMarker); } catch { /* Invalid decision records do not hide recoverable data. */ }
@@ -144,7 +149,9 @@ class LegacyImportController {
         added += result.added; conflicts += result.conflicts;
         warnings.push(...result.warnings);
       }
-      this.marker(entry, 'imported');
+      // The data may already have been copied. Don't report a failed import
+      // (and invite duplicate work) if only its separate browser marker failed.
+      if (!this.marker(entry, 'imported')) warnings.push('已匯入，但瀏覽器無法記住這次決定。');
       this.publish(entry, { status: 'imported', added, conflicts, warnings });
     } catch (error) {
       this.publish(entry, { status: 'error', error: error instanceof Error ? error.message : '匯入失敗；可重新檢查並重試，舊版資料未變更。' });
@@ -157,7 +164,7 @@ class LegacyImportController {
     const entry = this.entry;
     if (entry.snapshot.status !== 'available') return;
     try {
-      this.marker(entry, 'dismissed');
+      if (!this.marker(entry, 'dismissed')) throw new Error('瀏覽器無法記錄稍後匯入；原資料未變更。');
       this.publish(entry, { status: 'dismissed' });
     } catch (error) {
       this.publish(entry, { status: 'error', error: error instanceof Error ? error.message : '無法記錄稍後匯入。' });
@@ -172,7 +179,8 @@ class LegacyImportController {
     if (entry.snapshot.status === 'checking') return entry.checking;
     try {
       this.assertCurrent(entry);
-      localStorage.removeItem(legacyImportMarkerKey(accessState.getSnapshot().userId!));
+      try { localStorage.removeItem(legacyImportMarkerKey(accessState.getSnapshot().userId!)); }
+      catch { throw new Error('瀏覽器無法重設舊版匯入紀錄；原資料未變更。'); }
       entry.chart = null; entry.browser = null; entry.checking = undefined;
       this.publish(entry, blank());
       await this.ensure();

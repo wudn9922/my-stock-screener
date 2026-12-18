@@ -616,18 +616,24 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
   const legend = page.getByRole('group', { name: '2454.TW 圖例' });
   const readout = legend.getByTestId('ohlc-header');
   await expect(readout).toContainText('+15.00 (+1.22%)');
+  await expect(readout).toContainText('2026/12/07 09:05');
   await expect(legend.locator('.indicator-chips')).toBeVisible();
   await settleLayout(page);
   // DOM text alone passes even when the signed change is behind an ellipsis.
-  const clipped = await readout.evaluate(el => {
+  const geometry = await readout.evaluate(el => {
     const range = document.createRange();
     range.selectNodeContents(el);
     const bounds = el.getBoundingClientRect();
     const overlay = el.parentElement!.getBoundingClientRect();
-    return [...range.getClientRects()].some(r => r.left < bounds.left - 1 || r.right > bounds.right + 1 ||
-      r.top < overlay.top - 1 || r.bottom > overlay.bottom + 1);
+    const lines = [...range.getClientRects()];
+    return {
+      readoutWidth: bounds.width, overlayWidth: overlay.width, overlayHeight: overlay.height,
+      lineCount: lines.length,
+      clipped: lines.some(r => r.left < bounds.left - 1 || r.right > bounds.right + 1 ||
+        r.top < overlay.top - 1 || r.bottom > overlay.bottom + 1),
+    };
   });
-  expect(clipped).toBe(false);
+  expect(geometry.clipped, JSON.stringify(geometry)).toBe(false);
   if ((page.viewportSize()?.width ?? Infinity) <= 390) {
     // The legend must not grow a separate indicator row at the expense of the plot.
     expect((await legend.boundingBox())!.height).toBeLessThanOrEqual(24);
