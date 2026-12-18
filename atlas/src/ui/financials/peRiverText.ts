@@ -38,7 +38,7 @@ export function excludedText(model: PeRiverModel): string {
 export function delayText(market: 'US' | 'TW'): string {
   if (market === 'TW')
     return `為避免前視偏誤，EPS 在期末後 ${PUBLISH_DELAY_DAYS.TW.quarter} 天（第二季 ${PUBLISH_DELAY_DAYS.TW.secondQuarter} 天、第四季與年度 ${PUBLISH_DELAY_DAYS.TW.yearEnd} 天，皆為法定公布期限）才納入。`;
-  return `為避免前視偏誤，EPS 在期末後 ${PUBLISH_DELAY_DAYS.US.quarter} 天才納入；第四季與年度依申報日或期末後 ${PUBLISH_DELAY_DAYS.US.yearEnd} 天（取較晚者）納入，缺少申報日期時改用 90 天。`;
+  return `依已驗證的 SEC 申報時間納入；只有申報日期時，自美東次日起納入。未核實申報時點的普通季度仍等期末後 ${PUBLISH_DELAY_DAYS.US.quarter} 天、第四季與年度 90 天；特定較舊第四季與年度補值維持 ${PUBLISH_DELAY_DAYS.US.yearEnd} 天保護。無法核對交易所收盤時間時，不使用該日或該週才公布的數字。`;
 }
 
 export function shortWarning(model: PeRiverModel): string | null {

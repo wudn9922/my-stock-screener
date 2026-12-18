@@ -804,9 +804,6 @@
   .themes-cards {
     display: none;
   }
-  .list-sort {
-    display: none;
-  }
 }
 @media (max-width: 767px) {
   .themes-controls .segmented:first-child {

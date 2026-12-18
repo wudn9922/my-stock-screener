@@ -65,6 +65,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
   }, [stockParameters.context]);
   const save = (event: FormEvent) => {
     event.preventDefault();
+    if (!canSaveStock) return;
     void run(async () => {
       if (existingForTicker) {
         setEditGroup(stockParameterRows(stocks, ticker).find(row => row.group_id !== FIXED_STOCK_GROUP)?.group_id ?? groupId);
@@ -83,6 +84,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
     [FIXED_STOCK_GROUP]: '無分組（保留個股均線）',
     ...Object.fromEntries(groups.map((group) => [`custom_${group.id}`, group.name])),
   };
+  const canSaveStock = !busy && ready && ticker.trim().length > 0;
   const rowsForTicker = stockParameterRows(stocks, ticker);
   const existingForTicker = rowsForTicker.some(isVisibleStockParameterRow) ? rowsForTicker[0] : undefined;
   const uniqueStocks = stockParameterConsoleRows(stocks);
@@ -140,7 +142,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
             placeholder="20, 50, 200"
           />
         </label>
-        <button type="submit" className="primary-button" disabled={busy || !ready}>
+        <button type="submit" className="primary-button" disabled={!canSaveStock}>
           {existingForTicker ? '編輯已有參數' : '新增股票參數'}
         </button>
       </form>
@@ -228,7 +230,7 @@ export function ParameterConsole({ part = 'all', stockParameters }: {
             ))}
           </tbody>
         </table>
-        {ready && !filteredStocks.length && <p className="muted">沒有符合搜尋與組別的股票。</p>}
+        {ready && !filteredStocks.length && <p className="muted">{uniqueStocks.length ? '沒有符合搜尋與組別的股票。' : '還沒有個股均線參數。'}</p>}
       </div>
       {dialog && (
         <ConsoleDialog

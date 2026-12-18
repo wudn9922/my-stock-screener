@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { openStockMenu, searchSymbol } from '../e2e/site-helpers';
+import { openPanel, openStockMenu, searchSymbol } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
 import { mockSite } from './mocks';
 
@@ -295,4 +295,74 @@ test('source details do not reuse the previous chart while the new instrument is
   } finally { release(); }
   await expect(page.getByTestId('source-label')).toContainText('GitHub 永久封存');
   await expect(page.getByText('載入此圖表的行情資料…')).toHaveCount(0);
+});
+
+test('[chart-resume] B17 IP1 an open tablet chart panel becomes the same desktop dock on rotation', async ({ page }, info) => {
+  await page.setViewportSize({ width: 834, height: 1194 });
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'alerts');
+  const sheet = page.getByRole('dialog', { name: '價格提醒面板' });
+  await expect(sheet).toBeVisible();
+  const chart = await page.getByTestId('chart').elementHandle();
+  await page.setViewportSize({ width: 1194, height: 834 });
+  await settleLayout(page);
+  await info.attach('landscape diagnosis', { body: JSON.stringify(await page.evaluate(() => ({
+    sheet: !!document.querySelector('.sheet-backdrop'),
+    panel: document.querySelector('.details-panel')?.getAttribute('aria-label') ?? null,
+    inert: document.querySelector('.workspace')?.hasAttribute('inert') ?? null,
+    chart: document.querySelector('[data-testid="chart"]')?.getBoundingClientRect().toJSON() ?? null,
+  }))), contentType: 'application/json' });
+  await expect(page.locator('.sheet-backdrop')).toHaveCount(0);
+  await expect(page.getByRole('complementary', { name: '價格提醒', exact: true })).toBeVisible();
+  await expect(page.getByTestId('chart')).toBeVisible();
+  expect(await page.getByTestId('chart').evaluate(node => node.closest('[inert]'))).toBeNull();
+  expect(await chart!.evaluate(node => node === document.querySelector('[data-testid="chart"]'))).toBe(true);
+});
+
+test('[chart-resume] B17 IP3 portrait tablet panel tabs never block the chart toolbar', async ({ page }, info) => {
+  await page.setViewportSize({ width: 834, height: 1194 });
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'watchlist');
+  const sheet = page.getByRole('dialog', { name: /面板/ });
+  await expect(sheet).toBeVisible();
+  await settleLayout(page);
+  const geometry = await sheet.evaluate(dialog => {
+    const box = (node: Element) => node.getBoundingClientRect().toJSON();
+    return { sheet: box(dialog), toolbar: box(document.querySelector('.chart-toolbar')!),
+      tabs: [...dialog.querySelectorAll('[role=tab]')].map(box) };
+  });
+  await info.attach('portrait toolbar and tabs', { body: JSON.stringify(geometry), contentType: 'application/json' });
+  expect(geometry.sheet.bottom).toBeLessThanOrEqual(geometry.toolbar.top + 1);
+  for (const tab of geometry.tabs) {
+    expect(tab.left).toBeGreaterThanOrEqual(geometry.sheet.left);
+    expect(tab.right).toBeLessThanOrEqual(geometry.sheet.right + 1);
+  }
+  await sheet.getByRole('tab', { name: '價格提醒', exact: true }).click();
+  await expect(sheet.getByRole('tab', { name: '價格提醒', exact: true })).toHaveAttribute('aria-selected', 'true');
+});
+
+test('[chart-resume] B17 IP4 the narrow desktop dock leaves all indicator values visible', async ({ page }, info) => {
+  await page.setViewportSize({ width: 1194, height: 834 });
+  await signedOutChart(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const legend = page.getByTestId('ohlc-header');
+  await expect(legend).toContainText('O ');
+  await openPanel(page, 'indicators');
+  const panel = page.getByRole('complementary', { name: '指標', exact: true });
+  for (const period of [11, 22, 44, 89]) {
+    const row = panel.getByRole('spinbutton', { name: 'SMA 週期' });
+    await row.fill(String(period));
+    await panel.getByRole('button', { name: '新增 SMA', exact: true }).click();
+  }
+  const chips = page.locator('.chart-overlay .indicator-chips');
+  await expect(chips).toContainText('SMA 89');
+  await settleLayout(page);
+  const overflow = await chips.evaluate(node => node.scrollWidth - node.clientWidth);
+  await info.attach('landscape legend overflow', { body: String(overflow), contentType: 'text/plain' });
+  expect(overflow).toBeLessThanOrEqual(1);
+  await expect(legend).toBeVisible();
 });
