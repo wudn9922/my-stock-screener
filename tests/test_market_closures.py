@@ -56,7 +56,7 @@ class ClosureRulesTest(unittest.TestCase):
     def test_calendar_dependency_is_installed_before_the_scan_and_archive_contracts(self):
         workflow=(ROOT/'.github/workflows/universe-full.yml').read_text()
         before=workflow.split('- name: Build market closure evidence from read-only archive',1)[0]
-        self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
+        self.assertRegex(before, r"pip install [^\n]*-c requirements\.txt[^\n]*exchange-calendars")
         atlas=yaml.safe_load((ROOT/'.github/workflows/atlas-review.yml').read_text())
         steps=atlas['jobs']['full-market-report']['steps']
         fixture=[i for i, step in enumerate(steps) if 'scripts/ci_full_market_fixture.py' in step.get('run', '')]
@@ -66,7 +66,7 @@ class ClosureRulesTest(unittest.TestCase):
         self.assertTrue(before, 'the fixture must have earlier setup steps')
         self.assertTrue(any(step.get('run') == 'pip install -c requirements.txt numpy pandas exchange-calendars'
                             for step in before))
-        self.assertIn('exchange-calendars>=4.5,<5.0', (ROOT/'requirements.txt').read_text().splitlines())
+        self.assertIn('exchange-calendars==4.13.2', (ROOT/'requirements.txt').read_text().splitlines())
         self.assertEqual(steps[fixture_index]['run'],
                          'python scripts/ci_full_market_fixture.py --output "$RUNNER_TEMP/full-market-fixture"')
         self.assertNotIn('if', steps[fixture_index])
@@ -81,8 +81,10 @@ class ClosureRulesTest(unittest.TestCase):
         before=review.split('- name: Offline append, correction, retention, resume and Git retry contracts',1)[0]
         self.assertIn('group: archive-review',before)
         self.assertIn('-r archive-yahoo.txt', (ROOT/'requirements/archive-review.txt').read_text().splitlines())
-        self.assertIn('exchange-calendars>=4.5,<5.0',
-                      (ROOT/'requirements/archive-yahoo.txt').read_text().splitlines())
+        archive_profile = (ROOT / "requirements/archive-yahoo.txt").read_text().splitlines()
+        self.assertIn("-c ../requirements.txt", archive_profile)
+        self.assertIn("exchange-calendars", archive_profile)
+        self.assertIn("exchange-calendars==4.13.2", (ROOT / "requirements.txt").read_text().splitlines())
 
     def test_calendar_session_with_only_official_tpex_bar_is_missing_data_not_closed(self):
         self.assertIn('2021-04-06',ms.exchange_sessions('tw','2021-04-01','2021-04-07'))

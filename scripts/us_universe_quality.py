@@ -45,7 +45,7 @@ def steady_path(closes, sessions=63):
             if type(value) is not bool and isinstance(value, (int, float)) and math.isfinite(value)]
     if len(tail) < 2 or min(tail) <= 0:
         return False
-    return not any(LIMITS["changePct"]((now / before - 1) * 100) for before, now in zip(tail, tail[1:]))
+    return not any(LIMITS["changePct"]((now / before - 1) * 100) for before, now in zip(tail, tail[1:], strict=False))
 
 
 def guard(records, assign_rank, rank_field, vouched=()):

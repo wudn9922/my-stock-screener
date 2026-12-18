@@ -1,3 +1,4 @@
+import { afterChartInteraction } from '../chart/afterInteraction';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
@@ -578,16 +579,19 @@ export function App({
         setLoading(false);
         if (result.archive && (tf === '1W' || tf === '1M') && provider.getOlderBars) {
           void provider.getOlderBars(symbol, tf, result, abort.signal).then(extended => {
-            if (!live || chart.interacting) return;
-            const active = liveState.current.result ?? result;
-            if (active.archive?.status === 'split' && extended.archive?.status !== 'split') return;
-            const bars = [...extended.bars.filter(bar => bar.time < active.bars[0]!.time), ...active.bars];
-            const next = extended.archive?.status === 'split' ? extended : { ...active, bars, source: active.source + extended.source.slice(result.source.length) };
-            const settings = store.symbol(symbol);
-            chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
-              legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
-            liveState.current.result = next;
-            setResult(next); setLoadedSeries({ context: chartContext, result: next });
+            if (!live) return;
+            afterChartInteraction(() => chart.interacting, abort.signal, () => {
+              if (!live || engine.current !== chart) return;
+              const active = liveState.current.result ?? result;
+              if (active.archive?.status === 'split' && extended.archive?.status !== 'split') return;
+              const bars = [...extended.bars.filter(bar => bar.time < active.bars[0]!.time), ...active.bars];
+              const next = extended.archive?.status === 'split' ? extended : { ...active, bars, source: active.source + extended.source.slice(result.source.length) };
+              const settings = store.symbol(symbol);
+              chart.reloadLive(next, settings.drawings, chartEngineIndicators(settings, tf), settings.preferences.views[tf],
+                legacyVolumeFor(symbol, settings.preferences, tf), worldAssetFor(symbol)?.calendar);
+              liveState.current.result = next;
+              setResult(next); setLoadedSeries({ context: chartContext, result: next });
+            });
           }).catch(() => undefined);
         }
         if (!provider.getCorporateEvents) {
@@ -1543,6 +1547,7 @@ export function App({
   const compactLiveShort = !inactiveTaiwan && staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
+    .replace(/\s+·\s*$/, '')
     // Give the zone the space of 更新於 in the compact row. The full status remains accessible.
     .replace(/^更新於 (\d{2}:\d{2}:\d{2} 台北)$/, '$1')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
@@ -1908,7 +1913,7 @@ export function App({
           </p>}
           <div className="chart-workspace">
             <div className="chart-stage">
-              <div className="chart-overlay" data-share-day={chartVolumeUnit === '股' && tf === '1D' || undefined} data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
+              <div className="chart-overlay" data-share-day={chartVolumeUnit === '股' && tf === '1D' || undefined} data-lot-day={chartVolumeUnit === '張' && market.market === 'TW' && !isIndex && tf === '1D' || undefined} data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined} role="group" aria-label={`${symbol} 圖例`}>
                 {!mobile && (
                   <div className="chart-heading">
                     <b>{displayTicker(symbol)}</b>
