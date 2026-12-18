@@ -461,7 +461,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await expect(control).not.toBeChecked();
   await control.check();
   await closePanel(page);
-  await expect(valuation).toContainText(/日收盤.*\d{4}-\d{2}-\d{2} · \d+\.\d+ 倍/);
+  await expect(valuation).toContainText(/日收盤.*\d{4}\/\d{2}\/\d{2} · \d+\.\d+ 倍/);
   await expectDailyOtcPanes(panes, true, true);
   await settleLayout(page);
   const chartBox = (await chart.boundingBox())!;
@@ -505,7 +505,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await openPanel(page, 'indicators');
   await control.check();
   await closePanel(page);
-  await expect(valuation).toContainText(/週收盤.*\d{4}-\d{2}-\d{2} 當週 · \d+\.\d+ 倍/);
+  await expect(valuation).toContainText(/週收盤.*\d{4}\/\d{2}\/\d{2} 當週 · \d+\.\d+ 倍/);
   await expect(panes).toHaveCount(2);
   for (const timeframe of ['1M', '5m']) {
     await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
