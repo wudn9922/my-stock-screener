@@ -171,3 +171,22 @@ it("does not use an older volume-conflicted day when the verified TW comparator 
   expect(sameTimeVolume({ ...bars, volumeConflictDates: ["2026-12-07"] }, "2454.TW", now, calendar))
     .toMatchObject({ status: "unavailable", volumeUnverified: true, reason: expect.stringContaining("2026-12-07 分 K") });
 });
+
+
+
+it("refuses a later full-day comparison rather than taking after-hours bars from the previous half-day", async () => {
+  const previousOpen = t("2026-11-27T14:30:00Z"), nextOpen = t("2026-11-30T14:30:00Z");
+  const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+  await calendar.ensure(nextOpen * 1000);
+  const previous = session("2026-11-27T14:30:00Z", 43, 100);
+  const last = previous.at(-1)!;
+  expect(last.time).toBe(previousOpen + 42 * 300);
+  expect(calendar.sessionForDate("US", "2026-11-27")?.close).toBe(last.time);
+  last.volume = 8_000;
+  const next = session("2026-11-30T14:30:00Z", 43, 100);
+  const at = nextOpen + 43 * 300;
+  expect(sameTimeVolume(result([...previous, ...next], at), "NVDA", at, calendar))
+    .toMatchObject({ status: "unavailable", reason: expect.stringContaining("提早收盤") });
+  expect(sameTimeVolume(result([...previous, ...next.slice(0, -1)], at), "NVDA", at, calendar))
+    .toMatchObject({ status: "ok", currentVolume: 4_200, previousVolume: 4_200, cutoff: "13:00" });
+});

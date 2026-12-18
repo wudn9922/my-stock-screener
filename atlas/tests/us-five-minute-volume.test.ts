@@ -4,6 +4,8 @@ import { carryYahooVolumeBound } from '../src/market-data/YahooVolumeCarry';
 import { describe, expect, it } from 'vitest';
 import { normalizeYahooResponse } from '../src/market-data/YahooNormalizer';
 import { sameTimeVolume } from '../src/market-data/SameTimeVolume';
+import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
+import calendarFixture from './fixtures/market-calendar.json';
 
 const start = Date.parse('2026-12-08T14:30:00Z') / 1000;
 const now = start + 4 * 3600 + 60;
@@ -11,11 +13,11 @@ const meta = { symbol: 'NVDA', instrumentType: 'EQUITY', currency: 'USD', dataGr
   exchangeTimezoneName: 'America/New_York', regularMarketTime: now, regularMarketVolume: 144_253_361,
   currentTradingPeriod: { regular: { start, end: start + 390 * 60 } } };
 type Row = [number, number];
-function check(rows: Row[], overrides: Record<string, unknown> = {}, retrieved = now) {
+function check(rows: Row[], overrides: Record<string, unknown> = {}, retrieved = now, calendar?: Parameters<typeof normalizeYahooResponse>[4]) {
   const p = rows.map(() => 100);
   return normalizeYahooResponse({ chart: { result: [{ meta: { ...meta, ...overrides },
     timestamp: rows.map(([time]) => time), indicators: { quote: [{ open: p, close: p, high: p, low: p,
-      volume: rows.map(([, volume]) => volume) }] } }] } }, retrieved, '5m', 'NVDA');
+      volume: rows.map(([, volume]) => volume) }] } }] } }, retrieved, '5m', 'NVDA', calendar);
 }
 
 describe('US equity native five-minute session volume', () => {
@@ -135,4 +137,54 @@ it('recovers a warm same-date contradiction only with complete exact-cutoff agre
   expect(sameTimeVolume(updated, 'NVDA', now)).toMatchObject({
     status: 'ok', ratio: 1.5, currentVolume: 150, previousVolume: 100, cutoff: '09:45',
   });
+});
+
+
+it('reconciles only regular shares at a verified half-day close and keeps after-hours bars raw', async () => {
+  const open = Date.parse('2026-11-27T14:30:00Z') / 1000;
+  const close = open + 42 * 300;
+  const priorOpen = Date.parse('2026-11-25T14:30:00Z') / 1000;
+  const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+  await calendar.ensure(close * 1000);
+  expect(calendar.sessionForDate('US', '2026-11-27')).toEqual({ open, close, earlyClose: true });
+  expect(calendar.sessionForDate('US', '2026-11-25')?.earlyClose).toBe(false);
+  const buckets = (t: number, n: number) => Array.from({ length: n }, (_, i): Row => [t + i * 300, 100]);
+  const rawBars = [...buckets(priorOpen, 43), ...buckets(open, 42), [close, 8000] satisfies Row];
+  // Deliberately inaccurate Yahoo close; the exchange calendar is authoritative.
+  const read = (stamp: number, cap: number, official?: MarketCalendarStore) => check(rawBars, {
+    regularMarketTime: stamp, regularMarketVolume: cap,
+    currentTradingPeriod: { regular: { start: open, end: open + 390 * 60 } },
+  }, close + 300, official);
+
+  const prior = read(close, 4_000, calendar);
+  expect(prior.volumeConflictDates).toEqual(['2026-11-27']);
+  const late = read(close + 300, 12_200, calendar);
+  expect(late.yahooVolumeReconciled).toBeUndefined();
+  expect(carryYahooVolumeBound('NVDA', late, prior, calendar).volumeConflictDates).toEqual(['2026-11-27']);
+  // Simulate a normalizer that ran before the official calendar was available.
+  const lateFallback = read(close + 300, 12_200, new MarketCalendarStore());
+  expect(lateFallback.yahooVolumeReconciled?.asOf).toBe(close + 300);
+  expect(carryYahooVolumeBound('NVDA', lateFallback, prior, calendar).volumeConflictDates).toEqual(['2026-11-27']);
+
+  const good = read(close, 4_200, calendar);
+  expect(good.yahooVolumeReconciled).toMatchObject({ asOf: close, shares: 4_200 });
+  const unlocked = carryYahooVolumeBound('NVDA', good, prior, calendar);
+  expect(unlocked.volumeConflictDates).toBeUndefined();
+  expect(unlocked.bars).toEqual(good.bars);
+  expect(unlocked.bars.at(-1)).toMatchObject({ time: close, volume: 8_000 });
+  for (const schedule of [calendar, new MarketCalendarStore()]) {
+    expect(sameTimeVolume(unlocked, 'NVDA', close + 300, schedule))
+      .toMatchObject({ status: 'ok', ratio: 1, cutoff: '13:00', currentVolume: 4_200, previousVolume: 4_200 });
+  }
+});
+
+it('never uses a straddling 5m bucket to certify an irregular close', () => {
+  const close = start + 42 * 300 + 120;
+  const rows: Row[] = Array.from({ length: 43 }, (_, i) => [start + i * 300, i === 42 ? 8_000 : 100]);
+  const caps = { regularMarketVolume: 12_200, regularMarketTime: close,
+    currentTradingPeriod: { regular: { start, end: close } } };
+  const result = check(rows, caps, start + 43 * 300);
+  expect(result.yahooVolumeReconciled).toBeUndefined();
+  expect(result.bars.at(-1)).toMatchObject({ time: start + 42 * 300, volume: 8_000 });
+  expect(result.yahooVolumeSession).toEqual({ date: '2026-12-08', start, end: close });
 });

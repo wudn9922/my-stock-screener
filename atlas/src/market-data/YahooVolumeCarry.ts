@@ -1,4 +1,5 @@
 import type { Bar, BarResult } from './MarketDataProvider';
+import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { yahooOrigin } from './YahooSource';
 import { US_SYMBOL_REGEX } from './MarketProfile';
 
@@ -17,7 +18,8 @@ function priceRevision(old: Bar, fresh: Bar): 'same' | 'small' | 'different' {
 /** Warm cache only. A later Yahoo response has no independent total for earlier sessions.
  * Retain an observed bound only while observed quantities in the same buckets still contradict it. Never
  * guess an outlier, attach evidence to a new price/volume basis, or rewrite raw bars. */
-export function carryYahooVolumeBound(symbol: string, fresh: BarResult, prior?: BarResult): BarResult {
+export function carryYahooVolumeBound(symbol: string, fresh: BarResult, prior?: BarResult,
+  calendar: Pick<MarketCalendarStore, 'sessionForDate'> = marketCalendar): BarResult {
   if (!Array.isArray(prior?.yahooVolumeBounds) || !US_SYMBOL_REGEX.test(symbol)
     || fresh.market?.market !== 'US' || prior.market?.market !== 'US'
     || fresh.session !== 'regular' || prior.session !== 'regular'
@@ -31,11 +33,18 @@ export function carryYahooVolumeBound(symbol: string, fresh: BarResult, prior?: 
       || !Number.isSafeInteger(w.start) || !Number.isSafeInteger(w.asOf) || w.asOf < w.start
       || w.asOf - w.start > 390 * 60 || w.asOf > (fresh.asOf ?? 0)
       || !Number.isSafeInteger(w.shares) || w.shares <= 0) continue;
+    const official = calendar.sessionForDate('US', w.date);
+    if (official === null || (official && official.open !== w.start)) continue;
+    const end = Math.min(official?.close ?? Infinity, w.start + 390 * 60,
+      ...[prior.yahooVolumeSession, fresh.yahooVolumeSession].flatMap(session =>
+        session?.date === w.date && session.start === w.start ? [session.end] : []));
+    // Do not carry a bound whose source clock is outside the known regular session.
+    if (w.asOf > end) continue;
     const confirmation = fresh.yahooVolumeReconciled;
     // A bigger cumulative number alone can be a different clock/scope. Only
     // a checked, complete regular-session prefix can supersede that session.
     if (confirmation?.symbol === symbol && confirmation.date === w.date && confirmation.start === w.start
-      && confirmation.asOf >= w.asOf && confirmation.asOf <= (fresh.asOf ?? 0)
+      && confirmation.asOf >= w.asOf && confirmation.asOf <= Math.min(end, fresh.asOf ?? 0)
       && (confirmation.asOf - w.start) % 300 === 0 && confirmation.shares >= w.shares) continue;
     let unchangedShares = 0, priceOnlyShares = 0;
     for (const b of fresh.bars) {
