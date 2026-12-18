@@ -192,17 +192,18 @@ function Comparison({
   const period = from === dates.at(-2) && to === dates.at(-1)
     ? (formatDateTime(Date.now() / 1000, false) === formatDateTime(to, false) ? "今天" : to.slice(5).replace("-", "/"))
     : `${from.slice(5)} → ${to.slice(5)}`;
+  const unchanged = !!result && !issue && enteredCount === 0 && leftCount === 0;
   return <>
     {selected && explain(issue || (!result ? "讀取名單變化中…" : selected.asOf !== to
       ? `此列資料日與比較日 ${to} 不同，不套用歷史進出原因。`
       : row ? `${from} → ${to} · ${CHANGE_LABELS[row.kind]}。${row.reason}`
         : "兩日快照無法確認此列的變化。"))}
     <button type="button" className="screener-delta" aria-expanded={open} aria-controls={disclosureId}
-      aria-label={result && !issue ? `${period} 新進入 ${enteredCount} 檔、離開 ${leftCount} 檔` : undefined}
+      aria-label={result && !issue && !unchanged ? `${period} 新進入 ${enteredCount} 檔、離開 ${leftCount} 檔` : undefined}
       onClick={() => {
       if (disclosure.current) disclosure.current.open = !disclosure.current.open;
     }}>
-      {issue ? "名單變化暫無法比較" : !result ? "載入名單變化…" :
+      {issue ? "名單變化暫無法比較" : !result ? "載入名單變化…" : unchanged ? `${period} 名單無變化` :
         <>{period} <span className="delta-entered">新進入 {enteredCount} 檔</span>、<span className="delta-left">離開 {leftCount} 檔</span></>}
     </button>
     <details id={disclosureId} ref={disclosure} className="research-disclosure screener-changes"

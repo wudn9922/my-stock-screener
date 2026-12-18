@@ -105,8 +105,12 @@
 .delta-entered { position: relative; }
 .delta-entered::after { position: absolute; inset-inline-start: 0; top: 50%; transform: rotate(90deg); }
 @media (max-width: 1099px) {
-  /* The footer already reserves the fixed dock; do not reserve it again
-     between the results and the adjacent historical comparison. */
-  .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; padding-bottom: 0; }
+  /* The footer already reserves the fixed dock. */
+  .screener-page .screener-body:has(+ .screener-delta) { padding-bottom: 0; }
   .screener-page > .screener-delta + .screener-changes { margin-top: 6px; }
+}
+@media (max-width: 600px) {
+  /* Only phones use page scrolling. A tablet's virtual list still fills
+     the space up to its action dock when the comparison button is shown. */
+  .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; }
 }
