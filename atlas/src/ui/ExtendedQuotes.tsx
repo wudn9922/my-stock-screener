@@ -14,8 +14,12 @@ import type { Quote } from "../market-data/MarketDataProvider";
 import { postAxisUntil } from '../chart/PostMarketAxis';
 import { visibleExtendedUntil } from '../market-data/extendedHeadline';
 import { marketCalendar } from '../market-data/MarketCalendar';
+import { getMarketProfile } from '../market-data/MarketProfile';
 import { extendedWindowAt, nextExtendedSnapshotWake } from '../market-data/liveExtendedQuotes';
 import { formatDateTime, formatPercent, formatPrice } from "./format";
+
+const US = getMarketProfile();
+const CALENDAR_RECHECK_MS = 60_000;
 /** A direct, signed-out chart may never start the live feed that normally warms the calendar. */
 function useExtendedCalendar(active: boolean) {
   const [, calendarLoaded] = useState(0);
@@ -49,8 +53,18 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
       stopTimer();
       if (!mounted || document.hidden) return;
       const now = Date.now();
-      const at = nextExtendedSnapshotWake(now, EXTENDED_SNAPSHOT_INTERVAL_MS);
-      if (at !== null) timer = setTimeout(() => refresh(false), Math.max(1, at - now));
+      const nextSnapshot = nextExtendedSnapshotWake(now, EXTENDED_SNAPSHOT_INTERVAL_MS);
+      const missingCalendar = marketCalendar.session(US, now) === undefined;
+      // Without today's calendar, 16:00 is only a fallback. Recheck the shared calendar
+      // (which deduplicates requests and backs off), not the quote, before that fallback.
+      // A confirmed holiday is null, not undefined: never probe it as a trading session.
+      const at = missingCalendar ? Math.min(nextSnapshot ?? Infinity, now + CALENDAR_RECHECK_MS) : nextSnapshot;
+      if (at !== null) timer = setTimeout(() => {
+        if (!mounted || document.hidden) return;
+        const clock = Date.now();
+        if (marketCalendar.session(US, clock) !== undefined) refresh(false);
+        else void marketCalendar.ensure(clock).then(() => refresh(false));
+      }, Math.max(1, at - now));
     };
     const refresh = (force: boolean) => {
       stopTimer();
