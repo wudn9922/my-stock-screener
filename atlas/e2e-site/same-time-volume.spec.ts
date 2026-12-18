@@ -244,6 +244,38 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await expect(page.getByRole('region', {name:'前一交易日同時間量比'})).toContainText('2026-12-08 分 K 加總與同場累計不符');
 });
 
+test('NVDA recovers a cached same-day volume conflict after the provider matches the exact regular cutoff', async ({ page }) => {
+  await mockDeviceAccount(page);
+  const start = Date.parse('2026-12-08T14:30:00Z') / 1000;
+  await page.clock.setFixedTime(new Date((start + 920) * 1000));
+  await mockSite(page);
+  await mockCalendar(page);
+  let reconciled = false;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'NVDA' || params.get('interval') !== '5m') return route.fallback();
+    const payload = fiveMinute('NVDA', [
+      { date: '2026-12-07', buckets: 4, volume: () => 1000 },
+      { date: '2026-12-08', buckets: reconciled ? 4 : 3, volume: () => 1500 },
+    ]);
+    Object.assign(payload.chart.result[0]!.meta, { currency: 'USD', exchangeTimezoneName: 'America/New_York',
+      instrumentType: 'EQUITY', dataGranularity: '5m', regularMarketTime: start + (reconciled ? 1200 : 900),
+      regularMarketVolume: reconciled ? 6000 : 4000, currentTradingPeriod: { regular: { start, end: start + 390 * 60 } } });
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+
+  reconciled = true;
+  await page.clock.setFixedTime(new Date((start + 1220) * 1000));
+  await page.reload();
+  await expect(page.getByTestId('same-time-volume')).toContainText('1.50×');
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('1.50');
+});
+
 test('background tabs do not request further same-time volume bars', async ({ page }) => {
   const requests = await chart(page, '2330.TW', [
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },

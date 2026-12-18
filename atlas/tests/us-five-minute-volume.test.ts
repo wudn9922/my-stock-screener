@@ -98,3 +98,41 @@ it('keeps a witnessed volume contradiction through a one-cent price-only correct
   const largeRevision = {...nextDay, bars:nextDay.bars.map(b => b.time === spikeTime ? {...b, high:b.high + 0.02} : b)};
   expect(carryYahooVolumeBound('NVDA', largeRevision, previousSession)).toBe(largeRevision);
 });
+
+
+it('recovers a warm same-date contradiction only with complete exact-cutoff agreement', async () => {
+  const oldRead = check([[start, 75], [start + 300, 30]], { regularMarketTime: start + 600, regularMarketVolume: 100 });
+  expect(oldRead.volumeConflictDates).toEqual(['2026-12-08']);
+  const now = start + 910;
+  const buckets: Row[] = [[start - 86400, 50], [start - 86100, 25], [start - 85800, 25],
+    [start, 75], [start + 300, 30], [start + 600, 45]];
+  const good = check(buckets, { regularMarketTime: start + 900, regularMarketVolume: 150 }, now);
+  expect(good.yahooVolumeReconciled).toEqual({ symbol: 'NVDA', date: '2026-12-08', start, asOf: start + 900, shares: 150 });
+  let reading = oldRead;
+  const cache = new CachedMarketDataProvider({ id: 'yahoo', supportedTimeframes: ['5m'],
+    getBars: async () => reading, getQuote: async () => { throw Error('no quote expected'); } },
+  { ttlMs: 0, dbName: 'volume-exact-cutoff-recovery' });
+  await cache.getBars('NVDA', '5m');
+
+  const cases: [string, Row[], number, number, number][] = [
+    ['source clock in a still forming candle', buckets, start + 905, 150, now],
+    ['more shares is not evidence of exact cutoff', buckets, start + 900, 151, now],
+    ['a gap even if the supplied values sum to metadata', buckets.slice(0, -1), start + 900, 105, now],
+    ['duplicate raw timestamp', [...buckets, buckets.at(-1)!], start + 900, 150, now],
+    ['a completed candle later than the matched cutoff', [...buckets, [start + 900, 70]], start + 900, 150, start + 1200],
+  ];
+  for (const [label, rows, stamp, cap, asOf] of cases) {
+    reading = check(rows, { regularMarketTime: stamp, regularMarketVolume: cap }, asOf);
+    expect(reading.yahooVolumeReconciled, label).toBeUndefined();
+    const held = await cache.refreshBars('NVDA', '5m');
+    expect(held.volumeConflictDates, label).toEqual(['2026-12-08']);
+  }
+
+  reading = good;
+  const updated = await cache.refreshBars('NVDA', '5m');
+  expect(updated.volumeConflictDates).toBeUndefined();
+  expect(updated.bars).toStrictEqual(good.bars);
+  expect(sameTimeVolume(updated, 'NVDA', now)).toMatchObject({
+    status: 'ok', ratio: 1.5, currentVolume: 150, previousVolume: 100, cutoff: '09:45',
+  });
+});

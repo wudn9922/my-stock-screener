@@ -92,6 +92,8 @@ export interface YahooVolumeBound {
 }
 export interface BarResult {
   yahooVolumeBounds?: YahooVolumeBound[];
+  /** A continuous regular 5m prefix matched the same Yahoo session total at an exact cutoff. */
+  yahooVolumeReconciled?: YahooVolumeBound;
   /** Server-authorized provenance of the visible Taiwan intraday chart. Never persisted on disk. */
   realtime?: import('./twRealtimeStatus').RealtimeStatus;
   indexObservation?: IndexObservation;

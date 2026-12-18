@@ -31,6 +31,12 @@ export function carryYahooVolumeBound(symbol: string, fresh: BarResult, prior?: 
       || !Number.isSafeInteger(w.start) || !Number.isSafeInteger(w.asOf) || w.asOf < w.start
       || w.asOf - w.start > 390 * 60 || w.asOf > (fresh.asOf ?? 0)
       || !Number.isSafeInteger(w.shares) || w.shares <= 0) continue;
+    const confirmation = fresh.yahooVolumeReconciled;
+    // A bigger cumulative number alone can be a different clock/scope. Only
+    // a checked, complete regular-session prefix can supersede that session.
+    if (confirmation?.symbol === symbol && confirmation.date === w.date && confirmation.start === w.start
+      && confirmation.asOf >= w.asOf && confirmation.asOf <= (fresh.asOf ?? 0)
+      && (confirmation.asOf - w.start) % 300 === 0 && confirmation.shares >= w.shares) continue;
     let unchangedShares = 0, priceOnlyShares = 0;
     for (const b of fresh.bars) {
       if (b.time < w.start || b.time + 300 > w.asOf || (b.time - w.start) % 300 !== 0) continue;

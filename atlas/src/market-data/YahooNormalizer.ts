@@ -138,25 +138,38 @@ function maximumTimestamp(times: readonly number[]): number {
   return times.reduce((max, time) => Math.max(max, time), 0);
 }
 
-/** A lower bound from completed US regular-session buckets may disprove comparability,
- * never prove which feed/bar is wrong. Missing or stale-scope evidence changes nothing. */
-function conflictingUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly Bar[],
-  asOf: number, market: MarketProfile): YahooVolumeBound | undefined {
+/** Keep the lower-bound rejection; equality can only recover a mark after a complete,
+ * exact shared cutoff. The quote's clock by itself does not timestamp the volume. */
+function checkUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly Bar[], rawTimes: readonly number[],
+  missingVolumeAt: ReadonlySet<number>, asOf: number, market: MarketProfile):
+  { conflict?: YahooVolumeBound; reconciled?: YahooVolumeBound } {
   if (!meta || market.market !== 'US' || !US_SYMBOL_REGEX.test(meta.symbol)
     || meta.exchangeTimezoneName !== market.timezone || meta.currency !== 'USD'
-    || !['EQUITY', 'ETF'].includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return;
+    || !['EQUITY', 'ETF'].includes(meta.instrumentType ?? '') || meta.dataGranularity !== '5m') return {};
   const period = meta.currentTradingPeriod?.regular, stamp = meta.regularMarketTime, cap = meta.regularMarketVolume;
-  if (!period || !stamp || cap === undefined || stamp > asOf || stamp < period.start || stamp > period.end) return;
+  if (!period || !stamp || cap === undefined || stamp > asOf || stamp < period.start || stamp > period.end) return {};
   const date = sessionDate(period.start, market);
   if (period.start !== marketDateTime(date, market.sessionOpenMinutes, market)
-    || period.end <= period.start || period.end > marketDateTime(date, market.sessionCloseMinutes, market)) return;
-  let completedShares = 0;
+    || period.end <= period.start || period.end > marketDateTime(date, market.sessionCloseMinutes, market)) return {};
+  const witness = { symbol: meta.symbol, date, start: period.start, asOf: stamp, shares: cap };
+  let completedShares = 0, count = 0;
+  let complete = stamp > period.start && (stamp - period.start) % 300 === 0;
+  const timestamps = new Set<number>();
+  for (const t of rawTimes) {
+    if (t < period.start || t >= period.end || t + 300 > asOf) continue;
+    if (timestamps.has(t) || t + 300 > stamp || (t - period.start) % 300 !== 0) complete = false;
+    timestamps.add(t);
+  }
   for (const bar of bars) {
     if (bar.time < period.start || bar.time + 300 > stamp || (bar.time - period.start) % 300 !== 0
       || !Number.isSafeInteger(bar.volume) || bar.volume < 0) continue;
+    if (missingVolumeAt.has(bar.time) || bar.volumeUnknown) complete = false;
     completedShares += bar.volume;
-    if (completedShares > cap) return { symbol: meta.symbol, date, start: period.start, asOf: stamp, shares: cap };
+    count++;
+    if (completedShares > cap) return { conflict: witness };
   }
+  return complete && count === (stamp - period.start) / 300 && completedShares === cap
+    ? { reconciled: witness } : {};
 }
 
 /** Unofficial response structure stays entirely inside the provider boundary. */
@@ -369,7 +382,8 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       }
     }
   }
-  const usConflict = timeframe === '5m' ? conflictingUsVolumeBound(meta, bars, asOf, market) : undefined;
+  const { conflict: usConflict, reconciled: usReconciled } = timeframe === '5m'
+    ? checkUsVolumeBound(meta, bars, result.timestamp, missingVolumeAt, asOf, market) : {};
   if (usConflict) volumeConflictDates.push(usConflict.date);
   const sessionCloseObservations = bars
     .filter(bar => sessionCloseEligibility.get(bar.time))
@@ -446,6 +460,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     bars,
     ...provenance,
     ...(usConflict ? { yahooVolumeBounds: [usConflict] } : {}),
+    ...(usReconciled ? { yahooVolumeReconciled: usReconciled } : {}),
     ...(volumeConflictDates.length ? { volumeConflictDates } : {}),
     ...(missingVolumeAt.size ? { missingVolumeAt: [...missingVolumeAt] } : {}),
     source: [source, ...(hasSessionCloseObservations ? [SESSION_CLOSE_SOURCE_QUALIFIER] : []),
