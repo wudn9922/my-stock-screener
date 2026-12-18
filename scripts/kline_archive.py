@@ -346,6 +346,7 @@ class _ConflictBatch:
     def __init__(self, root):
         self.path = Path(root) / CONFLICTS
         self.entries, self.dirty = {}, False
+        self.new_dates = Counter()
         state = json_read(self.path, {"version": 2, "conflicts": {}})
         if state["version"] == 1:
             print(f"K-line apply: compact legacy conflicts start entries={len(state['conflicts'])}", flush=True)
@@ -354,6 +355,7 @@ class _ConflictBatch:
                 if index % 10000 == 0:
                     print(f"K-line apply: compact legacy conflicts {index}/{len(state['conflicts'])}", flush=True)
             self.dirty = True
+            self.new_dates.clear()  # Migration is not an observation in this replay.
         elif state["version"] == 2:
             self.entries = state["conflicts"]
         else:
@@ -374,6 +376,7 @@ class _ConflictBatch:
         if not bits & mask:
             entry["dateBits"][year] = format(bits | mask, "x")
             entry["count"] += 1
+            self.new_dates[reason] += 1
             entry["firstDate"] = min(entry["firstDate"], row[0])
             entry["lastDate"] = max(entry["lastDate"], row[0])
             self.dirty = True
@@ -1109,7 +1112,8 @@ def apply_operations(archive, payload, main_log=None, now=None, rebuild_manifest
             # without making each observation a full-file read/write.
             with timed("apply.conflicts_flush"):
                 audit.conflicts.commit()
-            print(f"K-line apply: conflictSummaries={len(audit.conflicts.entries)}", flush=True)
+            print(f"K-line apply: conflictSummaries={len(audit.conflicts.entries)} "
+                  f"newConflictDatesByReason={dict(sorted(audit.conflicts.new_dates.items()))}", flush=True)
     if rebuild_manifest:
         with timed("apply.manifest"):
             update_manifest(archive)
@@ -1175,10 +1179,12 @@ def _apply_operations(archive, payload, now, audit):
     print(f"K-line timing: apply.{label}.validate: {time.perf_counter() - started:.3f}s", flush=True)
     audit.watched.update(item["symbol"] for item, _ in prepared if item.get("correction"))
     totals = {"added": 0, "corrected": 0, "conflicts": 0, "blocked": 0}
+    inherited_conflicts = 0
     if plan.get("baseline"):
         # Retain already-accepted bars BEFORE rolling eviction / unlisted pruning,
         # then apply the latest source and any proven correction. No old date is lost.
         baseline = _apply_operations(archive, payload / "baseline", now, audit)
+        inherited_conflicts = baseline["conflicts"]
         for key in totals:
             totals[key] += baseline[key]
     started = time.perf_counter()
@@ -1236,6 +1242,10 @@ def _apply_operations(archive, payload, now, audit):
                 totals[key] += result[key]
         if index % 250 == 0 or index == len(prepared):
             print(f"K-line apply: {label} merge {index}/{len(prepared)} duplicateOperations={skipped} counts={totals} elapsed={time.perf_counter() - started:.3f}s", flush=True)
+    # Counts are mismatching row/operation observations, not blocked stocks or
+    # newly recorded symbol/dates. Separate prior layers retained by this plan.
+    print(f"K-line apply: {label} conflict rows in this layer={totals['conflicts'] - inherited_conflicts} "
+          f"inherited rows={inherited_conflicts} blocked operations (cumulative)={totals['blocked']}", flush=True)
     print(f"K-line timing: apply.{label}.merge: {time.perf_counter() - started:.3f}s", flush=True)
     if "progress" in plan:
         # The serialized publisher is the sole progress writer. Never remove old entries.

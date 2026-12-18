@@ -79,3 +79,140 @@ test('a missing old deployment bundle offers reload into the new deployment and 
   await expect(page.locator('.research-world-tabs')).toBeVisible();
   await expect(fallback).toHaveCount(0);
 });
+
+for (const stillBroken of [false, true]) {
+  test(`expired chart chunks reload the same symbol and timeframe only once (new build broken: ${stillBroken})`, async ({ page }) => {
+    await fixtures(page);
+    // Keep the same absent archive, before speculative connections can leave a
+    // torn-down document. The normal network guard still blocks all else.
+    await page.addInitScript(() => {
+      const originalFetch = window.fetch.bind(window);
+      window.fetch = (input, init) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        if (url.startsWith('https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/')) {
+          return Promise.resolve(new Response(null, { status: 404 }));
+        }
+        return originalFetch(input, init);
+      };
+    });
+    const oldEntry = 'index-OLDTEST1.js';
+    const newEntry = 'index-NEWTEST1.js';
+    const latestEntry = 'index-NEWTEST2.js';
+    const latestChart = 'ChartPage-NEWTEST2.js';
+    const oldFinancials = 'FinancialsPage-OLDTEST1.js';
+    const newFinancials = 'FinancialsPage-NEWTEST2.js';
+    let publishedEntry = stillBroken ? latestEntry : newEntry;
+    let servedEntry = newEntry;
+    let consumedReleaseSeen = false;
+    if (stillBroken) {
+      await page.exposeFunction('atlasTestReadConsumedRelease', () => { consumedReleaseSeen = true; });
+      await page.addInitScript(() => {
+        const get = Storage.prototype.getItem;
+        Storage.prototype.getItem = function (key) {
+          const value = get.call(this, key);
+          if (this === sessionStorage && key.startsWith('atlas:screener:expired-build-reload:release:') && value === '1') {
+            void (window as Window & { atlasTestReadConsumedRelease?: () => Promise<void> }).atlasTestReadConsumedRelease?.();
+          }
+          return value;
+        };
+      });
+    }
+    const oldChart = 'ChartPage-OLDTEST1.js';
+    const newChart = 'ChartPage-NEWTEST1.js';
+    let actualEntry = '';
+    let actualChart = '';
+    let actualFinancials = '';
+    // Vite preload and the dynamic import can both request the same URL.
+    const chartVisits = new Set<string>();
+    const navigations: string[] = [];
+    const probes: Array<{ url: string; referrer: string | null }> = [];
+    const headers = (url: string) => ({ url: new URL('asset-generations.json', url).href, referrer: null });
+    await page.route('**/asset-generations.json', async route => {
+      probes.push({ url: route.request().url(), referrer: route.request().headers().referer ?? null });
+      await route.fulfill({ json: { version: 1, generations: [[publishedEntry, publishedEntry === latestEntry && !stillBroken ? newFinancials : newChart]] } });
+    });
+    await page.route(url => url.pathname.endsWith('/atlas/') && url.searchParams.has('page'), async route => {
+      navigations.push(route.request().url());
+      const response = await route.fetch();
+      const html = await response.text();
+      const entry = /src="([^"]*\/assets\/index-[\w-]+\.js)"/.exec(html)?.[1];
+      if (!entry) throw new Error('Could not locate the production entry script');
+      actualEntry = entry;
+      const alias = navigations.length > 1 ? servedEntry : oldEntry;
+      await route.fulfill({ response, body: html.replace(entry, entry.replace(/[^/]+$/, alias)) });
+    });
+    await page.route(url => [oldEntry, newEntry, latestEntry].some(entry => url.pathname.endsWith('/' + entry)), async route => {
+      const response = await route.fetch({ url: new URL(actualEntry, route.request().url()).href });
+      const requestEntry = new URL(route.request().url()).pathname.split('/').pop();
+      const alias = requestEntry === latestEntry ? latestChart : requestEntry === newEntry ? newChart : oldChart;
+      const body = (await response.text())
+        .replace(/ChartPage-[\w-]+\.js/g, match => { actualChart = match; return alias; })
+        .replace(/FinancialsPage-[\w-]+\.js/g, match => {
+          actualFinancials = match;
+          return requestEntry === latestEntry ? newFinancials : oldFinancials;
+        });
+      await route.fulfill({ response, body });
+    });
+    await page.route(url => [oldChart, newChart, latestChart].some(chart => url.pathname.endsWith('/' + chart)), async route => {
+      const alias = new URL(route.request().url()).pathname.split('/').pop()!;
+      chartVisits.add(navigations.length + ':' + alias);
+      if (alias === oldChart || (alias === newChart && stillBroken)) await route.fulfill({ status: 404, body: 'fixture: expired chart bundle' });
+      else await route.fulfill({ response: await route.fetch({ url: new URL(actualChart, route.request().url()).href }) });
+    });
+    await page.route(url => [oldFinancials, newFinancials].some(asset => url.pathname.endsWith('/' + asset)), async route => {
+      const alias = new URL(route.request().url()).pathname.split('/').pop()!;
+      chartVisits.add(navigations.length + ':' + alias);
+      if (alias === oldFinancials) await route.fulfill({ status: 404, body: 'fixture: expired financials bundle' });
+      else await route.fulfill({ response: await route.fetch({ url: new URL(actualFinancials, route.request().url()).href }) });
+    });
+    await page.goto('./?page=markets&market=tw');
+    await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
+    // Deliver the already-resolved chart target into the open tab through its
+    // normal history listener (no real push, no auth/token fixtures needed).
+    const target = await page.evaluate(() => {
+      history.replaceState(history.state, '', '?page=chart&symbol=2330.TW&tf=1W#mock-opaque-handoff');
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      return location.href;
+    });
+    await expect.poll(() => navigations.length).toBe(2);
+    await expect.poll(() => [...chartVisits]).toEqual(['1:' + oldChart, '2:' + newChart]);
+    const reloadedTarget = new URL(target);
+    reloadedTarget.hash = ''; // HTTP requests never transmit a fragment.
+    expect(navigations[1]).toBe(reloadedTarget.href);
+    await expect(page).toHaveURL(target);
+    if (stillBroken) {
+      await expect(page.getByRole('alert').filter({ hasText: '此頁暫時無法開啟' })
+        .getByRole('button', { name: '重新載入', exact: true })).toBeVisible();
+    } else {
+      await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
+      await expect(page.locator('canvas').first()).toBeVisible();
+    }
+    if (stillBroken) {
+      // A different stale entry was served, but the release manifest is unchanged.
+      // Let the second proof request finish, then require exactly one navigation.
+      await expect.poll(() => consumedReleaseSeen).toBe(true);
+      expect(probes).toEqual([headers(navigations[0]), headers(navigations[0])]);
+      expect(navigations).toHaveLength(2);
+      return;
+    }
+    expect(probes).toEqual([headers(navigations[0])]);
+    expect(navigations).toHaveLength(2);
+
+    // Leave the same B document and chart open. C publishes, then the user
+    // opens a different lazy route that B never loaded, so a cache hit of the
+    // successfully loaded chart can't hide the new expired-module failure.
+    publishedEntry = servedEntry = latestEntry;
+    const nextTarget = await page.evaluate(() => {
+      history.replaceState(history.state, '', '?page=financials&symbol=2317.TW&tf=1M#second-opaque-handoff');
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      return location.href;
+    });
+    await expect.poll(() => navigations.length).toBe(3);
+    await expect.poll(() => [...chartVisits]).toEqual(['1:' + oldChart, '2:' + newChart, '2:' + oldFinancials, '3:' + newFinancials]);
+    await expect(page).toHaveURL(nextTarget);
+    await expect(page.locator('.site')).toHaveAttribute('data-page', 'financials');
+    await expect(page.getByRole('button', { name: '切換股票（目前 2317.TW）' })).toBeVisible();
+    expect(probes).toEqual([headers(navigations[0]), headers(navigations[1])]);
+    expect(navigations).toHaveLength(3);
+  });
+}

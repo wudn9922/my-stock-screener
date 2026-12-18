@@ -60,8 +60,13 @@ gcloud scheduler jobs create http daily-stock-screener \
 | `fundamentals.yml` | 台灣 01:23／04:23 外部觸發各自獨立；同夜 04:23 已有成功交付收據時，延遲的 03:37 GitHub 備援會略過 |
 | `ma-recommendations.yml` | 每月 2 日與 3 日的備援共用一次月批次 |
 | `breadth-calibration.yml`、`daily-watchdog.yml`、`dependency-audit.yml`、`generated-squash.yml` | 對應各自 GitHub cron |
-| `margin-temperature.yml`、`market-calendar.yml`、`tw-chips.yml`、`universe-full.yml`、`warrant-data.yml` | 對應各自 GitHub cron |
+| `margin-temperature.yml`、`tw-chips.yml`、`universe-full.yml`、`warrant-data.yml` | 對應各自 GitHub cron |
+| `refresh-us-rates.yml` | 週一至週五 09:18 台北，與原 09:13 的 GitHub 時段共用收據 |
+| `market-calendar.yml` | 每天 08:25 台北，與原 08:20 的 GitHub 時段共用收據 |
+| `insider-buys-us.yml` | 週二至週六 16:13 台北，與原 GitHub 時段共用收據；若已設定，不再新增同一筆 |
 | `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml`、`research-data.yml` | 每個 GitHub cron 時點各有交付；研究按時段沿用台股或美股配方 |
+
+上述利率、行事曆與內部人買進，資料狀態只依實際外部觸發與正式交付收據回報；尚未觀察到外部觸發不算逾期。HTTP 204 只表示 GitHub 接到請求，不代表資料已發布。
 
 除上表例外外，建議安排於 [該 workflow 的 GitHub cron](docs/WORKFLOWS.md) 後 5～15 分鐘觸發，最遲 45 分鐘內，避免跨入下一個時段。工作開始排隊的時間用來辨識時段，之後等待 runner 不改變歸屬。 明確加入的外部觸發若早於下一個時段最多 3 分鐘，歸入下一個時段；GitHub cron 和人工維護不變。正式交付只用預設生產參數；強制重跑、日期、補抓、其他市場或試跑等維護模式請用 `delivery=false`。API 查不到執行狀態時，正式交付不發布。
 

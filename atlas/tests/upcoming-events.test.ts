@@ -49,6 +49,12 @@ describe('upcoming events', () => {
     expect(upcomingEventsSchema.parse({ ...revised, retainedAlertHistoryThrough: '2026-12-07' }))
       .toMatchObject({ retainedAlertHistoryThrough: '2026-12-07' });
     expect(upcomingEventsSchema.safeParse({ ...revised, retainedAlertHistoryThrough: '2026-02-30' }).success).toBe(false);
+    expect(upcomingEventsSchema.parse({ ...base, alertSourceUpdates: { 'TWO:notice': {
+      status: 'retained', through: '2026-12-07',
+    } } }).alertSourceUpdates?.['TWO:notice']).toEqual({ status: 'retained', through: '2026-12-07' });
+    expect(upcomingEventsSchema.parse({ ...base, alertSourceUpdates: { 'TWO:notice': {
+      status: 'unavailable',
+    } } }).alertSourceUpdates?.['TWO:notice']).toEqual({ status: 'unavailable' });
   });
   it('rejects invalid dates and inconsistent sample metrics', () => {
     const doc = { version: 1, generatedAt: '2026-11-28T02:00:00Z',

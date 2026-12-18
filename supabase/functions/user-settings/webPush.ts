@@ -109,7 +109,7 @@ export function validateAtlasUrl(value: unknown): string {
 
 const clip = (value: unknown, max: number) => String(value ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, max);
 
-export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
+export function buildPayload(message: Partial<PushMessage>, nowMs: number, routingScope?: string) {
   const title = clip(message.title, 100);
   const body = clip(message.body, 400);
   if (!title) throw new WebPushError(400, '通知標題不可空白。');
@@ -117,9 +117,10 @@ export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
   const tag = String(message.tag ?? '');
   // Reject missing/empty tags before generating or sending a Topic.
   if (!TAG.test(tag)) throw new WebPushError(400, '通知分類格式不正確。');
-  const payload = encoder.encode(JSON.stringify({ title, body, url, tag, ts: nowMs }));
+  const inboxMessage = { title, body, url, tag, ts: nowMs };
+  const payload = encoder.encode(JSON.stringify({ ...inboxMessage, routingScope }));
   if (payload.length > MAX_PAYLOAD_BYTES) throw new WebPushError(413, '通知內容過長。');
-  return { payload, tag };
+  return { payload, tag, inboxMessage };
 }
 
 /** RFC 8030 §5.4: 24 hash bytes give exactly 32 unpadded base64url characters. */
@@ -287,12 +288,16 @@ async function inbox(deps: PushDeps, account: string, operation: string, payload
 
 /** Send one message to every device of one account and record the outcome per device. */
 export async function sendToUser(deps: PushDeps, lineUserId: string, message: Partial<PushMessage>) {
-  const { payload, tag } = buildPayload(message, deps.now?.() ?? Date.now());
+  const sentAt = deps.now?.() ?? Date.now();
+  // Check the actual encrypted-input bytes before sending or creating any inbox/reservation side effects.
+  // The proof stays out of the inbox and is derived from the authorized recipient, not the caller's body.
+  const routingScope = base64UrlEncode(await digest(`atlas-push-route-v1:${lineUserId}`));
+  const { payload, tag, inboxMessage } = buildPayload(message, sentAt, routingScope);
   const eventId = message.eventId;
   let offered = false;
   if (eventId && UUID.test(eventId)) {
     try {
-      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: JSON.parse(new TextDecoder().decode(payload)) }, 750) === true;
+      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: inboxMessage }, 750) === true;
     } catch { /* Unavailable inbox leaves existing delivery eligible. */ }
   }
   // Preserve legacy preflight, including its not-configured result.

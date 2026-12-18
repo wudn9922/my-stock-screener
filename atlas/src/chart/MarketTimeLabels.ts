@@ -8,6 +8,22 @@ function asDate(time: Time): Date {
   return new Date(Date.UTC(time.year, time.month - 1, time.day));
 }
 
+const taipeiDate = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const taipeiClock = new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+});
+
+/** Explicit formatting instead of allowing browser locale to choose the order. */
+export function taipeiChartLabel(time: Time, timeframe: Timeframe): string {
+  const date = asDate(time);
+  const parts = taipeiDate.formatToParts(date);
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find(part => part.type === type)?.value ?? '';
+  const day = get('year') + '/' + get('month') + '/' + get('day');
+  return ['1D', '1W', '1M'].includes(timeframe) ? day : day + ' ' + taipeiClock.format(date);
+}
+
 // Market cards store TW/US daily bars on UTC calendar dates. Keep day ticks
 // unambiguous when the chart selects one instead of a nearby month boundary.
 export function marketIndexTick(time: Time, type: TickMarkType): string | null {
@@ -39,7 +55,11 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): 
     new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }),
   ];
   return {
-    localization: { timeFormatter: (time: Time) => full.format(asDate(time)) + (intraday ? ' 台北' : '') },
+    localization: {
+      locale: market.market === 'TW' ? 'zh-TW' : 'en-US',
+      timeFormatter: (time: Time) => market.market === 'TW'
+        ? taipeiChartLabel(time, timeframe) : full.format(asDate(time)) + (intraday ? ' 台北' : ''),
+    },
     timeScale: {
       timeVisible: intraday,
       tickMarkFormatter: (time: Time, type: TickMarkType) => formats[type].format(asDate(time)),
