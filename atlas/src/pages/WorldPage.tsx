@@ -485,6 +485,9 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
       <div className="page-head world-page-head">
         <div>
           <h2 className="page-title world-view-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
+          {rates && report.status === 'ok' && report.report.reportDate && (
+            <p className="page-sub">每日報告日 <time dateTime={report.report.reportDate}>{formatDateTime(report.report.reportDate, false)}</time> · 美債觀測日另列</p>
+          )}
           {view === 'indices' && report.status === 'ok' && (
             <PageFooterNote><p className="page-sub">
               報告日 {formatDateTime(report.report.reportDate, false)} · 延遲行情

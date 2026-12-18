@@ -21,6 +21,14 @@ describe('breakout regimes', () => {
     expect(html).toContain('弱勢：樣本不足');
     expect(html).not.toContain('15.8%');
   });
+  it('groups four-digit regime sample sizes without changing the decision count', () => {
+    const stats: RegimeStats = { strong: bucket(2430, 1215), medium: bucket(0, 0), weak: bucket(2300, 1150), unclassifiedN: 0 };
+    const html = renderToStaticMarkup(<RegimeSummary stats={stats} current="weak" rule="hold5" minSample={20} days={5} />);
+    expect(html).toContain('強勢：5 日觀察成功率 50.0%（樣本 2,430）');
+    expect(html).toContain('弱勢：5 日觀察成功率 50.0%（樣本 2,300）');
+    expect(html).toContain('至資料日中位報酬 4.25%（樣本 2,300）');
+  });
+
   it('keeps historical snapshots readable and ignores a regime report that double-counts signals', () => {
     const raw = JSON.parse(readFileSync(new URL('./fixtures/breakouts/breakouts.sample.json', import.meta.url), 'utf8'));
     const parse = () => {

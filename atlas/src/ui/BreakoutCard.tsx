@@ -182,8 +182,12 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   }, [activeDate, latest?.url]);
   const result = activeDate === 'latest' ? latest : archived?.asOf === activeDate ? archived.result : null;
   const data = result?.status === 'ok' ? result.data.markets[market] : undefined;
-  const newest = latest?.status === 'ok' ? latest.data.generatedAt : null;
-  const latestLabel = newest ? formatDateTime(newest, false).slice(-5) : null;
+  const newest = latest?.status === 'ok' ? latest.data : null;
+  const newestDataDay = newest?.markets[market]?.asOf;
+  const newestTestDay = newest?.generatedAt;
+  const latestLabel = newestDataDay && newestTestDay
+    ? `${formatDateTime(newestDataDay, false).slice(-5)} 資料（${formatDateTime(newestTestDay, false).slice(-5)} 測試）`
+    : '最新一次';
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
   return <section className="card breakout-card" aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
@@ -193,7 +197,7 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
       <p className="bo-note">每週更新一次（週六）；平日顯示上次完成的計算結果。</p>
       <div className="bo-history">
         <label>測試紀錄<select aria-label="突破條件測試日期" value={activeDate} onChange={event => setSelectedDate(event.target.value)}>
-          <option value="latest">最新一次{latestLabel ? `（${latestLabel}）` : ''}</option>
+          <option value="latest">{latestLabel}</option>
           {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.asOf, false)} 保存結果</option>)}
         </select></label>
         {result?.status === 'ok' && result.data.generatedAt ? <small>測試時間 {formatDateTime(result.data.generatedAt)}</small> : null}
