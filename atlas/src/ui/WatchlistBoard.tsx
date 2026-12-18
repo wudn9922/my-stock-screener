@@ -199,7 +199,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const profile = getMarketProfile(row.symbol);
   const supportsExtended = profile.market === 'US' && !isIndexSymbol(row.symbol) && !worldAssetFor(row.symbol) && isLiveSymbol(row.symbol);
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
-  const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl());
+  const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl(), 'board');
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
   const quote = hidingOldDaily ? null : cachedQuote;

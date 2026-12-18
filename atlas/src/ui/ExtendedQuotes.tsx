@@ -14,7 +14,7 @@ import type { Quote } from "../market-data/MarketDataProvider";
 import { postAxisUntil } from '../chart/PostMarketAxis';
 import { visibleExtendedUntil } from '../market-data/extendedHeadline';
 import { marketCalendar } from '../market-data/MarketCalendar';
-import { extendedWindowAt } from '../market-data/liveExtendedQuotes';
+import { extendedWindowAt, nextExtendedSnapshotWake } from '../market-data/liveExtendedQuotes';
 import { formatDateTime, formatPercent, formatPrice } from "./format";
 /** A direct, signed-out chart may never start the live feed that normally warms the calendar. */
 function useExtendedCalendar(active: boolean) {
@@ -41,11 +41,22 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   useEffect(() => {
     if (!active) return;
     let version = 0;
+    let mounted = true;
+    let initial = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const stopTimer = () => { clearTimeout(timer); timer = undefined; };
+    const schedule = () => {
+      stopTimer();
+      if (!mounted || document.hidden) return;
+      const now = Date.now();
+      const at = nextExtendedSnapshotWake(now, EXTENDED_SNAPSHOT_INTERVAL_MS);
+      if (at !== null) timer = setTimeout(() => refresh(false), Math.max(1, at - now));
+    };
     const refresh = (force: boolean) => {
       stopTimer();
-      if (document.hidden) return;
+      if (!mounted || document.hidden) return;
+      if (!initial && !force && !extendedWindowAt(Date.now() / 1000)) { schedule(); return; }
+      initial = false; // Load retained history once on entry; never poll outside New York extended hours.
       const request = ++version;
       void loadExtendedSnapshot(symbol, force).then(
         data => { if (request === version) setState({ symbol, data }); },
@@ -55,9 +66,11 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
             error: error instanceof Error && /尚未收錄|HTTP/.test(error.message) ? error.message : '延長時段快照連線失敗或格式無效' }));
         },
       );
-      timer = setTimeout(() => refresh(false), EXTENDED_SNAPSHOT_INTERVAL_MS);
+      schedule();
     };
     refresh(attempt > 0);
+    // Recompute early-close openings with the validated calendar rather than relying on a fallback timer.
+    void marketCalendar.ensure(Date.now()).then(() => { if (mounted) schedule(); });
     // A focused/resumed view shares the same five-minute cache; a hidden tab sends nothing.
     const resume = () => refresh(false);
     window.addEventListener('focus', resume);
@@ -65,6 +78,7 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
     document.addEventListener('visibilitychange', resume);
     const stopForced = onExtendedRefresh(symbol, () => refresh(true));
     return () => {
+      mounted = false;
       version++;
       stopTimer();
       stopForced();

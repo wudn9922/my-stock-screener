@@ -57,6 +57,20 @@ export function extendedWindowAt(time: number, calendar: SessionCalendar = marke
   return extendedWindowsFor(sessionDate(time, US), calendar).find((window) => time >= window.start && time < window.end) ?? null;
 }
 
+/** Future time to check the public snapshot. Outside a window there is only a wake at the next opening. */
+export function nextExtendedSnapshotWake(now: number, intervalMs: number, calendar: SessionCalendar = marketCalendar): number | null {
+  if (!Number.isFinite(now)) return null;
+  const current = extendedWindowAt(now / 1000, calendar);
+  if (current) return Math.min(now + intervalMs, current.end * 1000);
+  const day = Date.parse(sessionDate(now / 1000, US) + 'T12:00:00Z');
+  for (let i = 0; i <= 7; i++) {
+    const date = new Date(day + i * 86400_000).toISOString().slice(0, 10);
+    const next = extendedWindowsFor(date, calendar).find(window => window.start * 1000 > now);
+    if (next) return next.start * 1000;
+  }
+  return null;
+}
+
 const series = z.array(z.number().finite().nullable().catch(null)).catch([]);
 const chartSchema = z.object({
   chart: z.object({
@@ -146,6 +160,20 @@ export interface LiveExtendedFetchOptions {
   signal?: AbortSignal;
 }
 
+export class LiveExtendedResponseError extends Error {
+  constructor(readonly status: number, readonly retryAt: number) {
+    super(`盤前盤後即時價格載入失敗（HTTP ${status}）`);
+    this.name = 'LiveExtendedResponseError';
+  }
+}
+
+function responseRetryAt(response: Response, now: number): number {
+  const header = response.headers.get('Retry-After');
+  if (!header) return 0;
+  if (/^\d+$/.test(header)) return now + Number(header) * 1000;
+  return Date.parse(header) || 0;
+}
+
 /** One `market-chart` request through the shared login/quota gate; throws on any failure. */
 export async function fetchLiveExtendedQuote(symbol: string, options: LiveExtendedFetchOptions = {}): Promise<LiveExtendedQuote | null> {
   const proxyUrl = (options.proxyUrl ?? defaultMarketProxyUrl()).trim();
@@ -161,7 +189,7 @@ export async function fetchLiveExtendedQuote(symbol: string, options: LiveExtend
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
-    if (!response.ok) throw new Error(`盤前盤後即時價格載入失敗（HTTP ${response.status}）`);
+    if (!response.ok) throw new LiveExtendedResponseError(response.status, responseRetryAt(response, (options.now ?? Date.now)()));
     const raw: unknown = await response.json();
     return extendedFromChart(raw, symbol, (options.now ?? Date.now)() / 1000, options.calendar);
   } finally {
@@ -238,48 +266,5 @@ export function watchLiveExtendedQuote(symbol: string, listener: (value: LiveExt
     pending?.abort();
     pending = null;
     target?.removeEventListener('visibilitychange', onVisibility);
-  };
-}
-
-interface SharedExtendedWatch {
-  listeners: Set<(value: LiveExtendedQuote | null) => void>;
-  attemptedAt: number;
-  value?: LiveExtendedQuote | null;
-  stop?: () => void;
-}
-const sharedExtended = new Map<string, SharedExtendedWatch>();
-
-/** Coalesce a chart/list transition and concurrent mounted views without bypassing the shared authorization gate. */
-export function subscribeLiveExtendedQuote(symbol: string, listener: (value: LiveExtendedQuote | null) => void): () => void {
-  let entry = sharedExtended.get(symbol);
-  if (!entry) {
-    entry = { listeners: new Set(), attemptedAt: -Infinity };
-    sharedExtended.set(symbol, entry);
-    if (sharedExtended.size > 80) {
-      const idle = [...sharedExtended].find(([key, row]) => key !== symbol && !row.listeners.size);
-      if (idle) sharedExtended.delete(idle[0]);
-    }
-  }
-  const shared = entry;
-  shared.listeners.add(listener);
-  if (Date.now() - shared.attemptedAt < LIVE_EXTENDED_INTERVAL_MS && shared.value !== undefined && marketProxyAccess.canRequest()) {
-    queueMicrotask(() => { if (shared.listeners.has(listener) && marketProxyAccess.canRequest()) listener(shared.value ?? null); });
-  }
-  shared.stop ??= watchLiveExtendedQuote(symbol, value => {
-    shared.value = value;
-    for (const notify of shared.listeners) notify(value);
-  }, {
-    lastAttemptAtMs: () => shared.attemptedAt,
-    fetchQuote: async (value, signal) => {
-      if (!marketProxyAccess.canRequest()) return null;
-      shared.attemptedAt = Date.now();
-      return fetchLiveExtendedQuote(value, { signal });
-    },
-  });
-  return () => {
-    shared.listeners.delete(listener);
-    if (shared.listeners.size) return;
-    shared.stop?.();
-    shared.stop = undefined;
   };
 }

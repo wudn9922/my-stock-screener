@@ -170,6 +170,9 @@ test('the visible watchlist receives distinct post trades across UTC midnight wi
   await expect.poll(() => regularBatch).toBeGreaterThan(0);
   const initial = regularBatch;
   await page.clock.fastForward(61_000);
+  await expect(extended).toContainText('盤後 132.75');
+  expect(polls).toEqual(['ANT']);
+  await page.clock.fastForward(240_000);
   await expect(extended).toContainText('盤後 133.38');
   await expect(extended).toHaveAttribute('title', /19:00紐約/);
   expect(polls).toEqual(['ANT', 'ANT']);
@@ -272,4 +275,57 @@ test('watchlist quotes and their Taiwan timestamp are contained inside the row',
   const regularPrice = rects.find(item => item.selector === '.wb-quote > b')!;
   expect(regularPrice.top).toBeGreaterThanOrEqual(4);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+});
+
+
+test('visible LINE watchlist rows share one protected extended request per tick', async ({ page }) => {
+  const at = '2026-12-17T00:15:30Z';
+  const tickers = ['ANT', 'NVDA', 'AAPL', 'MSFT', 'META'];
+  await setup(page, 'ANT', at);
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: at, sentAt: at, symbols: tickers },
+  }));
+  const polls: string[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') return route.fallback();
+    const symbol = params.get('symbol')!;
+    polls.push(symbol);
+    const value = yahooChart(symbol, '1m'), row = value.chart.result[0]!;
+    row.timestamp = [Math.floor(Date.parse(at) / 1000) - 30];
+    row.indicators.quote = [{ open: [132.75], high: [132.75], low: [132.75], close: [132.75], volume: [20] }];
+    return route.fulfill({ json: value });
+  });
+  await page.goto('./?page=watchlist');
+  const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
+  await expect(rows).toHaveCount(5);
+  await expect.poll(() => polls).toEqual(['ANT']);
+  await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
+  await page.clock.fastForward(30_000);
+  expect(polls).toEqual(['ANT']);
+  await page.clock.fastForward(31_000);
+  await expect.poll(() => polls.length).toBe(2);
+  expect(polls[1]).not.toBe('ANT');
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => polls.length).toBe(3);
+  expect(new Set(polls).size).toBe(3);
+});
+
+test('visible public snapshots do not poll after the New York extended session ends', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-17T00:56:00Z') });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  let snapshots = 0, protectedRequests = 0;
+  await page.route('**/market-chart**', route => { protectedRequests++; return route.fulfill({ status: 401 }); });
+  await page.route('**/report/extended-quotes/ANT.json', route => {
+    snapshots++;
+    return route.fulfill({ json: { version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-17T00:55:00Z',
+      pre: { status: 'unavailable' }, post: { status: 'ok', price: 133.38, asOf: '2026-12-17T00:54:00Z' } } });
+  });
+  await page.goto('./?page=chart&symbol=ANT');
+  await expect(page.getByTestId('extended-quotes-toggle')).toContainText('盤後快照 133.38');
+  expect(snapshots).toBe(1);
+  await page.clock.fastForward(16 * 60_000);
+  expect(snapshots).toBe(1);
+  expect(protectedRequests).toBe(0);
 });
