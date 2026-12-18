@@ -1,18 +1,19 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExtendedQuotePolls, WATCHLIST_SYMBOL_INTERVAL_MS, WatchlistExtendedBudget } from '../src/market-data/extendedQuotePolls';
+import { type CalendarSession } from '../src/market-data/MarketCalendar';
 import { LIVE_EXTENDED_INTERVAL_MS as minute, LiveExtendedResponseError, nextExtendedSnapshotWake, type LiveExtendedQuote } from '../src/market-data/liveExtendedQuotes';
 
 const pre = Date.parse('2026-12-16T12:35:30Z');
 const ok = (symbol: string): LiveExtendedQuote => ({ symbol, retrievedAt: Date.now() / 1000, pre: { price: 100, asOf: Date.now() / 1000 - 10 } });
 
-function setup() {
+function setup(start = pre, sessionForDate: (_market: 'TW' | 'US', _date: string) => CalendarSession | null | undefined = () => undefined) {
   vi.useFakeTimers();
-  vi.setSystemTime(pre);
+  vi.setSystemTime(start);
   let shown = true;
   let scope = 'first';
   const target = new EventTarget();
   const access = new EventTarget();
-  const calendar = { sessionForDate: () => undefined, ensure: vi.fn(async () => undefined) };
+  const calendar = { sessionForDate, ensure: vi.fn(async () => undefined) };
   const fetchQuote = vi.fn(async (symbol: string, _signal: AbortSignal) => ok(symbol));
   const shared = new ExtendedQuotePolls({
     fetchQuote, calendar, now: Date.now,
@@ -53,6 +54,65 @@ describe('shared US watchlist extended-session budget', () => {
     stops.forEach(stop => stop());
   });
 
+  it('keeps at least 40 postmarket attempts after a long, fully populated premarket; regular sends none', async () => {
+    const start = Date.parse('2026-12-16T09:00:00Z'); // 04:00 New York
+    const open = Date.parse('2026-12-16T14:30:00Z');
+    const close = Date.parse('2026-12-16T21:00:00Z');
+    const { shared, fetchQuote } = setup(start);
+    const attemptedAt: number[] = [];
+    fetchQuote.mockImplementation(async symbol => { attemptedAt.push(Date.now()); return ok(symbol); });
+    const off = Array.from({ length: 40 }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
+    await vi.advanceTimersByTimeAsync(close - start + 60 * minute);
+    expect(attemptedAt.filter(t => t < open)).toHaveLength(120);
+    expect(attemptedAt.filter(t => t >= open && t < close)).toHaveLength(0);
+    const post = attemptedAt.filter(t => t >= close);
+    expect(post).toHaveLength(40);
+    expect(post[0]).toBe(close);
+    expect(attemptedAt).toHaveLength(160);
+    off.forEach(stop => stop());
+  });
+
+  it('still starts today’s early-close postmarket while all of the preceding postmarket is inside the hard 24h budget', async () => {
+    const previousClose = Date.parse('2026-12-16T21:00:00Z'); // previous 16:00 ET
+    const todayOpen = Date.parse('2026-12-17T14:30:00Z');
+    const todayClose = Date.parse('2026-12-17T18:00:00Z'); // today's 13:00 ET close (calendar fixture)
+    const { shared, fetchQuote } = setup(previousClose, (_market, date) => date === '2026-12-17'
+      ? { open: todayOpen / 1000, close: todayClose / 1000, earlyClose: true }
+      : undefined);
+    const attemptedAt: number[] = [];
+    fetchQuote.mockImplementation(async symbol => { attemptedAt.push(Date.now()); return ok(symbol); });
+    const off = Array.from({ length: 40 }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
+    await vi.advanceTimersByTimeAsync(todayClose - previousClose + 60 * minute);
+    const earlier = attemptedAt.filter(t => t < todayOpen);
+    const today = attemptedAt.filter(t => t >= todayClose);
+    expect(earlier).toHaveLength(160);
+    expect(attemptedAt.filter(t => t >= todayOpen && t < todayClose)).toHaveLength(0);
+    expect(today[0]).toBe(todayClose);
+    expect(today).toHaveLength(40);
+    expect(attemptedAt).toHaveLength(200);
+    expect(attemptedAt.at(-1)! - attemptedAt[0]!).toBeLessThan(24 * 60 * minute);
+    off.forEach(stop => stop());
+  });
+
+  it('picks up an early close after a regular-hours calendar outage without requesting quotes during regular hours', async () => {
+    const regular = Date.parse('2026-12-17T16:00:00Z');
+    const close = Date.parse('2026-12-17T18:00:00Z');
+    let loaded = false;
+    const { shared, fetchQuote, calendar } = setup(regular, (_market, date) => loaded && date === '2026-12-17'
+      ? { open: Date.parse('2026-12-17T14:30:00Z') / 1000, close: close / 1000, earlyClose: true }
+      : undefined);
+    const off = shared.subscribe('ANT', 'board', vi.fn());
+    await vi.advanceTimersByTimeAsync(60 * minute);
+    expect(calendar.ensure).toHaveBeenCalled();
+    expect(fetchQuote).not.toHaveBeenCalled();
+    loaded = true;
+    await vi.advanceTimersByTimeAsync(60 * minute - 1);
+    expect(fetchQuote).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchQuote).toHaveBeenCalledTimes(1);
+    off();
+  });
+
   it('always spaces the same row by five minutes even on remount and counts aborted attempts', async () => {
     const {shared, fetchQuote, show} = setup();
     let stop = shared.subscribe('ANT', 'board', vi.fn());
@@ -76,7 +136,8 @@ describe('shared US watchlist extended-session budget', () => {
     const first = pre;
     for (let step = 0; step < 27 * 60; step++) {
       const now = first + step * minute;
-      if (budget.reserve(now)) attempts.push(now);
+      const postDay = step < 60 ? '2026-12-16' : step >= 22 * 60 && step < 23 * 60 ? '2026-12-17' : undefined;
+      if (budget.reserve(now, postDay)) attempts.push(now);
       expect(attempts.filter(t => now - t < 10 * minute).length).toBeLessThanOrEqual(8);
       expect(attempts.filter(t => now - t < 60 * minute).length).toBeLessThanOrEqual(40);
       expect(attempts.filter(t => now - t < 24 * 60 * minute).length).toBeLessThanOrEqual(200);

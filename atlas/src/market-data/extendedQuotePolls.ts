@@ -1,36 +1,52 @@
 import { accessState } from '../auth/access';
 import { extendedWindowAt, fetchLiveExtendedQuote, LiveExtendedResponseError, LIVE_EXTENDED_INTERVAL_MS, watchLiveExtendedQuote, type LiveExtendedQuote } from './liveExtendedQuotes';
 import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
+import { getMarketProfile, sessionDate } from './MarketProfile';
 import { marketProxyAccess, isMarketQuotaError } from './marketProxyAccess';
 
 const MINUTE = LIVE_EXTENDED_INTERVAL_MS;
 export const WATCHLIST_SYMBOL_INTERVAL_MS = 5 * MINUTE;
+const DAY = 24 * 60 * MINUTE;
+const DAILY_CAP = 200;
+const POST_RESERVE = 40;
+// A rolling 24 hours can overlap today's and the previous New York postmarket. Keep space
+// for both reserves: premarket and additional postmarket attempts share the remaining 120.
+const COMMON_DAILY_CAP = DAILY_CAP - 2 * POST_RESERVE;
 const BUDGETS = [
   { window: MINUTE, cap: 1 },
   { window: 10 * MINUTE, cap: 8 },
   { window: 60 * MINUTE, cap: 40 },
-  { window: 24 * 60 * MINUTE, cap: 200 },
+  { window: DAY, cap: DAILY_CAP },
 ] as const;
+const US = getMarketProfile();
 
 /** Page-session budget, independent of rows/mounts and deliberately much smaller than the server quota. */
 export class WatchlistExtendedBudget {
-  private starts: number[] = [];
+  private starts: { at: number; reservedForPost?: string }[] = [];
 
-  next(now: number): number {
-    const day = BUDGETS.at(-1)!.window;
-    this.starts = this.starts.filter(time => time > now - day);
+  private hasPostReserve(postDay?: string): boolean {
+    return postDay !== undefined
+      && this.starts.filter(attempt => attempt.reservedForPost === postDay).length < POST_RESERVE;
+  }
+
+  next(now: number, postDay?: string): number {
+    this.starts = this.starts.filter(({ at }) => at > now - DAY);
     let earliest = now;
     for (const { window, cap } of BUDGETS) {
-      const active = this.starts.filter(time => time > now - window);
-      if (active.length >= cap) earliest = Math.max(earliest, active.at(-cap)! + window);
+      const active = this.starts.filter(({ at }) => at > now - window);
+      if (active.length >= cap) earliest = Math.max(earliest, active.at(-cap)!.at + window);
+    }
+    if (!this.hasPostReserve(postDay)) {
+      const common = this.starts.filter(attempt => attempt.reservedForPost === undefined);
+      if (common.length >= COMMON_DAILY_CAP) earliest = Math.max(earliest, common.at(-COMMON_DAILY_CAP)!.at + DAY);
     }
     return earliest;
   }
 
-  reserve(now: number): boolean {
-    if (this.next(now) > now) return false;
-    this.starts.push(now);
-    this.starts.sort((a, b) => a - b);
+  reserve(now: number, postDay?: string): boolean {
+    if (this.next(now, postDay) > now) return false;
+    this.starts.push({ at: now, reservedForPost: this.hasPostReserve(postDay) ? postDay : undefined });
+    this.starts.sort((a, b) => a.at - b.at);
     return true;
   }
 }
@@ -195,9 +211,16 @@ export class ExtendedQuotePolls {
       await calendar.ensure(now()).catch(() => undefined);
       const requestScope = scope(), at = now();
       if (!requestScope || !this.hasBoard() || !visible() || !canRequest()) return;
-      if (!extendedWindowAt(at / 1000, calendar)) { this.scheduleBoard(MINUTE); return; }
-      const budgetAt = Math.max(this.boardPausedUntil, this.budget.next(at));
-      if (budgetAt > at) { this.scheduleBoard(budgetAt - at); return; }
+      const window = extendedWindowAt(at / 1000, calendar);
+      // Keep the calendar retry cadence when the feed initially fell back to normal hours.
+      // A recovered calendar may move the next opening earlier without a quote request until then.
+      if (!window) { this.scheduleBoard(MINUTE); return; }
+      // Re-evaluate at every session boundary; a premarket budget sleep must not reach past
+      // the same day's postmarket opening. The existing backoff still applies across windows.
+      const wakeBy = (when: number) => this.scheduleBoard(Math.min(when, window.end * 1000) - now());
+      const postDay = window.mode === 'post' ? sessionDate(at / 1000, US) : undefined;
+      const budgetAt = Math.max(this.boardPausedUntil, this.budget.next(at, postDay));
+      if (budgetAt > at) { wakeBy(budgetAt); return; }
       let chosen: [string, Entry] | undefined;
       let earliest = at + MINUTE;
       for (const [key, entry] of this.entries) {
@@ -207,8 +230,8 @@ export class ExtendedQuotePolls {
           earliest = Math.min(earliest, last + WATCHLIST_SYMBOL_INTERVAL_MS);
         } else if (!chosen || last < this.lastAttempt(chosen[0])) chosen = [key, entry];
       }
-      if (!chosen) { this.scheduleBoard(earliest - at); return; }
-      if (!this.budget.reserve(at)) { this.scheduleBoard(MINUTE); return; }
+      if (!chosen) { wakeBy(earliest); return; }
+      if (!this.budget.reserve(at, postDay)) { wakeBy(at + MINUTE); return; }
       const controller = new AbortController();
       this.boardRequest = { controller, scope: requestScope };
       try {
@@ -227,7 +250,7 @@ export class ExtendedQuotePolls {
       } finally {
         this.boardRequest = undefined;
       }
-      this.scheduleBoard(Math.max(at + MINUTE, this.budget.next(now()), this.boardPausedUntil) - now());
+      wakeBy(Math.max(at + MINUTE, this.budget.next(now(), postDay), this.boardPausedUntil));
     } finally {
       this.checking = false;
       this.cleanupBoardEnvironment();
