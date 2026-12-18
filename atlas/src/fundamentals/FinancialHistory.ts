@@ -106,6 +106,8 @@ export interface FinancialSeries {
   fy: (number | null)[];
   /** Fiscal quarter as written by the builder; all null for annual periods. */
   fq: (number | null)[];
+  /** This row was supplemented from a directly matched SEC 10-Q, not a complete import. */
+  secQuarterSupplement?: boolean[];
   /** Where each period came from. Older files without a source default to Yahoo. */
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
@@ -294,6 +296,8 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const qualities = arrayOf(block.epsQuality);
   const secEnds = Array.isArray(block.secEnd) ? block.secEnd : null;
   const fieldSources = Array.isArray(block.fieldSrc) ? block.fieldSrc : null;
+  const incomeFilings = kind === 'quarterly' && Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
+    ? block.secIncomeFiling : null;
   const rawValues = recordOf(block.values);
   const columns = RAW_FIELDS.map((field) => arrayOf(rawValues[field]));
   const byEnd = new Map<string, number>();
@@ -322,6 +326,14 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     const quarter = finiteOrNull(fq[index]);
     out.fq.push(kind === 'quarterly' && quarter !== null && [1, 2, 3, 4].includes(quarter) ? quarter : null);
     const source = src[index];
+    if (incomeFilings) {
+      const receipt = recordOf(incomeFilings[index]);
+      const filed = validDate(receipt.filed), fiscalEnd = validDate(secEnds?.[index]);
+      (out.secQuarterSupplement ??= []).push(source === 'sec' && receipt.form === '10-Q' &&
+        typeof receipt.cik === 'string' && /^\d{10}$/.test(receipt.cik) &&
+        typeof receipt.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(receipt.accession) &&
+        Boolean(fiscalEnd && filed && fiscalEnd <= filed));
+    }
     out.src.push(source === 'sec' || source === 'finmind' || source === 'mops' ? source : 'yahoo');
     (out.epsQuality ??= []).push(parseQuality(qualities[index]));
     RAW_FIELDS.forEach((field, column) => {
