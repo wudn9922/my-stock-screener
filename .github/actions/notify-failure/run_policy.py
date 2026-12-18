@@ -34,6 +34,8 @@ def decide(run, jobs, candidates=(), hint='', results=()):
     """Pure decision, also used to replay public historical run metadata offline."""
     conclusions = [job.get('conclusion') for job in jobs]
     step_conclusions = [step.get('conclusion') for job in jobs for step in (job.get('steps') or [])]
+    if 'startup_failure' in (run.get('conclusion'), hint):
+        return dict(notify=True, reason='startup-failure')
     if 'timed_out' in [run.get('conclusion'), hint, *results, *conclusions, *step_conclusions]:
         return dict(notify=True, reason='timed-out')
     if 'failure' in [*results, *conclusions]:
@@ -85,7 +87,7 @@ class RunMetadata:
 def cancellation_decision(run_url, token, opener, hint='', needs=None):
     """API uncertainty never suppresses a notice. Never returns raw errors/data."""
     results = [row.get('result') for row in (needs or {}).values() if isinstance(row, dict)]
-    if 'failure' in results or 'timed_out' in results or hint in ('failure', 'timed_out'):
+    if 'failure' in results or 'timed_out' in results or hint in ('failure', 'timed_out', 'startup_failure'):
         return decide({'conclusion': hint}, [], hint=hint, results=results)
     try:
         if not token:

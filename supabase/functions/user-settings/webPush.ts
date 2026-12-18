@@ -109,7 +109,7 @@ export function validateAtlasUrl(value: unknown): string {
 
 const clip = (value: unknown, max: number) => String(value ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, max);
 
-export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
+export function buildPayload(message: Partial<PushMessage>, nowMs: number, routingScope?: string) {
   const title = clip(message.title, 100);
   const body = clip(message.body, 400);
   if (!title) throw new WebPushError(400, '通知標題不可空白。');
@@ -117,7 +117,7 @@ export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
   const tag = String(message.tag ?? '');
   // Reject missing/empty tags before generating or sending a Topic.
   if (!TAG.test(tag)) throw new WebPushError(400, '通知分類格式不正確。');
-  const payload = encoder.encode(JSON.stringify({ title, body, url, tag, ts: nowMs }));
+  const payload = encoder.encode(JSON.stringify({ title, body, url, tag, ts: nowMs, routingScope }));
   if (payload.length > MAX_PAYLOAD_BYTES) throw new WebPushError(413, '通知內容過長。');
   return { payload, tag };
 }
@@ -287,7 +287,8 @@ async function inbox(deps: PushDeps, account: string, operation: string, payload
 
 /** Send one message to every device of one account and record the outcome per device. */
 export async function sendToUser(deps: PushDeps, lineUserId: string, message: Partial<PushMessage>) {
-  const { payload, tag } = buildPayload(message, deps.now?.() ?? Date.now());
+  const sentAt = deps.now?.() ?? Date.now();
+  const { payload, tag } = buildPayload(message, sentAt);
   const eventId = message.eventId;
   let offered = false;
   if (eventId && UUID.test(eventId)) {
@@ -320,7 +321,11 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   const keys = legacyKeys ?? await vapid(deps.env);
   const topic = await topicFor(tag);
   const tagClass = tagForLog(tag);
-  const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, payload, topic, tagClass)));
+  // Account proof is inside the encrypted push only: no raw account ID, URL parameter,
+  // topic, log or inbox record. Do not derive it from untrusted request content.
+  const routingScope = base64UrlEncode(await digest(`atlas-push-route-v1:${lineUserId}`));
+  const deliveryPayload = buildPayload(message, sentAt, routingScope).payload;
+  const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, deliveryPayload, topic, tagClass)));
   const ids = (kind: Outcome) => list.filter((_, index) => outcomes[index] === kind).map((target) => target.id);
   const report = { ok: ids('ok'), gone: ids('gone'), failed: ids('failed') };
   if (offered && report.ok.length) {

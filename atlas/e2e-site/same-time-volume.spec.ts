@@ -99,6 +99,7 @@ const twii = (today: number): Session[] => [
 test('a live ^TWII bar without source volume takes the verified 5m volume', async ({ page }) => {
   await chart(page, '^TWII', twii(100_000), 0);
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,800 張');
+  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('成交量');
   await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
   await expect(page.getByTestId('same-time-volume')).toBeVisible();
 });

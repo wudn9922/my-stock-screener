@@ -18,6 +18,7 @@ SCHEDULES = {
     "conservative-pe-ai.yml": ("保守本益比 AI", ("17 3 * * *", "43 15 * * *")),
     "conservative-pe-free-fill.yml": ("保守本益比免費補值", ("37 * * * *",)),
     "daily-watchdog.yml": ("每日報告健康檢查", ("23 17 * * *",)),
+    "startup-failure-watchdog.yml": ("排程啟動失敗監控", ("43 */3 * * *",)),
     "data-status.yml": ("資料狀態", ("35 0 * * *", "35 10 * * *", "35 15 * * *")),
     "dependency-audit.yml": ("依賴項稽核", ("20 3 * * 0",)),
     "fundamentals.yml": ("官方財報", ("37 19 * * *",)),

@@ -27,7 +27,9 @@ EXTERNALLY_EXPECTED = frozenset({
 })
 
 
-OPTIONAL_EXTERNAL = frozenset({"insider-buys-us.yml"})
+# Do not subscribe users to missing-delivery alerts just because a workflow
+# supports an external dispatch. The inventory requires an opted-in run first.
+OPTIONAL_EXTERNAL = frozenset({"insider-buys-us.yml", "refresh-us-rates.yml", "market-calendar.yml"})
 
 
 def matured_slots(filename, now, *, track_optional=False):

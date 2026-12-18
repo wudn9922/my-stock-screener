@@ -535,7 +535,12 @@ test('80-day key reminder and expired-key error preserve confirmed holdings and 
   await expect(panel(page).getByRole('article')).toHaveCount(3);
   expect(f.documents.get(MEXC_USER)).toEqual(saved);
   expect([...f.connections.values()][0]!.syncedAt).toBe(previous.syncedAt);
-  await expect(mexc(page)).toContainText('上次同步');
+  await expect(mexc(page)).toContainText('上次同步成功');
+  await expect(mexc(page)).toContainText('自動同步已暫停');
+  await expect(mexc(page).getByRole('button', { name: /^同步餘額/ })).toBeDisabled();
+  await mexc(page).getByRole('button', { name: '更換 API 金鑰' }).click();
+  await expect(mexc(page).getByRole('form', { name: '連接 MEXC API' })).toBeVisible();
+  await expect(mexc(page).getByLabel('MEXC Secret Key', { exact: true })).toHaveValue('');
   await mexc(page).getByRole('alert').scrollIntoViewIfNeeded();
   expect(await page.locator('#main').evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(
     0,
