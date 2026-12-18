@@ -26,6 +26,7 @@ jobs:
   initialize:
     if: github.ref == 'refs/heads/main' && inputs.operation == 'initialize'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write
     steps:

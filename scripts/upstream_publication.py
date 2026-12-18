@@ -19,6 +19,10 @@ else:
     from scheduled_workflow_guard import github_request, paginate
 
 PUBLISHERS = {
+    "Financial Statement History": (
+        "Publish owned outputs to generated and durable records to main",
+        "Commit and Push changes",
+    ),
     "Daily Stock Screener": (
         "Publish owned outputs to generated and durable records to main",
         "Commit and Push changes",
@@ -37,12 +41,17 @@ def main(argv=None):
     parser.add_argument("--workflow", required=True, choices=sorted(PUBLISHERS))
     parser.add_argument("--run-id", required=True, type=int)
     parser.add_argument("--attempt", required=True, type=int)
+    parser.add_argument("--require-verification", action="store_true")
     args = parser.parse_args(argv)
     try:
         fetch = github_request(os.environ["GITHUB_REPOSITORY"], os.environ.get("GH_TOKEN"))
         jobs = list(paginate(fetch, f"actions/runs/{args.run_id}/attempts/{args.attempt}/jobs", "jobs"))
         result = published(jobs, PUBLISHERS[args.workflow])
-    except Exception as error:  # Keep the previous chained behavior when Actions is unreadable.
+    except Exception as error:
+        if args.require_verification:
+            print(f"::error::Cannot verify upstream publication ({type(error).__name__}).")
+            return 1
+        # Existing daily-report followers retain their previous fallback.
         print(f"::warning::Cannot read upstream publication ({type(error).__name__}); continuing.")
         result = True
     if not result:
