@@ -577,7 +577,7 @@ class PublishScreenshotsTest(unittest.TestCase):
 
 
 class NewsDedupTest(unittest.TestCase):
-    """每天送出的圖另存不覆寫的檔名；相同或失敗的來源只寫「今日無新聞」。"""
+    """截圖缺少或重複時顯示實際狀態，不誤稱沒有新聞。"""
 
     NOW = datetime(2026, 11, 6, 9, 30, tzinfo=timezone.utc)
 
@@ -618,15 +618,20 @@ class NewsDedupTest(unittest.TestCase):
         send, no_news = self.prepare([dict(first)], [], state, self.NOW + timedelta(days=1))
         self.assertEqual(send, [])
         self.assertEqual(no_news, [{"name": "WSJ", "reason": "same", "streak": 0}])
-        self.assertEqual(dify_report.no_news_lines(no_news), "📰 WSJ：今日無新聞")
+        self.assertEqual(dify_report.no_news_lines(no_news),
+                         "📰 WSJ：截圖與上次相同，未重送；原站 https://www.wsj.com/")
 
     def test_failed_transport_does_not_publish_raw_errors_or_advance_snapshot(self):
         old = {"snapshot": "2026-11-05T11:00:00Z", "sentAt": "2026-11-05T13:00:00Z"}
         state = {"sources": {"Barron's": dict(old)}}
-        self.prepare([], [{"name": "Barron's", "reason": "NS_ERROR_NET_RESET private-detail"}], state)
+        send, no_news = self.prepare([], [{"name": "Barron's", "reason": "NS_ERROR_NET_RESET private-detail"}], state)
+        self.assertEqual(send, [])
         self.assertNotIn("private-detail", json.dumps(state))
         self.assertEqual(state["sources"]["Barron's"], {**old, "lastFailure": self.NOW.isoformat(),
                                                        "failureCode": "connection-reset", "failStreak": 1})
+        message = dify_report.no_news_lines(no_news)
+        self.assertEqual(message, "📰 Barron's：未取得新截圖（連線重設）；原站 https://www.barrons.com/")
+        self.assertNotIn("private-detail", message)
 
     def test_changed_image_is_sent_with_a_new_name_and_old_file_kept(self):
         state = {"version": 1, "sources": {}}
@@ -642,17 +647,31 @@ class NewsDedupTest(unittest.TestCase):
         state = {"version": 1, "sources": {}}
         lines = []
         for day in range(1, 9):
-            _, no_news = self.prepare([], [{"name": "Barron's", "reason": "401"}], state,
+            _, no_news = self.prepare([], [{"name": "Barron's", "reason": "網站回傳防機器人驗證頁：HTTP 401"}], state,
                                       self.NOW + timedelta(days=day))
             lines.append(dify_report.no_news_lines(no_news))
-        self.assertIn("網站擋下截圖", lines[0])
+        self.assertIn("擷取遭來源拒絕", lines[0])
         self.assertNotIn("連續", lines[0])
-        self.assertTrue(all(line == "📰 Barron's：今日無新聞" for line in lines[1:6] + lines[7:]))
-        self.assertIn("已連續 7 天", lines[6])
+        self.assertTrue(all(line == "📰 Barron's：未取得新截圖；原站 https://www.barrons.com/"
+                            for line in lines[1:6] + lines[7:]))
+        self.assertIn("已連續 7 次", lines[6])
         # 恢復成功後連續失敗歸零
         item = {"name": "Barron's", "path": self.shot("barrons", b"back"), "url": None}
         self.prepare([item], [], state)
         self.assertEqual(state["sources"]["Barron's"]["failStreak"], 0)
+
+    def test_timeout_and_expiry_do_not_claim_news_absence_or_a_block(self):
+        for raw, detail in (("Page.goto: Timeout exceeded", "連線逾時"),
+                            ("Wayback 回放時間超出範圍", "近期存檔已過期"),
+                            ("網站回傳防機器人驗證頁：HTTP 503", "擷取失敗"),
+                            ("私有輸出和網址 https://example.invalid/secret", "擷取失敗")):
+            with self.subTest(raw=raw):
+                send, notices = self.prepare([], [{"name": "WSJ", "reason": raw}], {"sources": {}})
+                self.assertEqual(send, [])
+                line = dify_report.no_news_lines(notices)
+                self.assertEqual(line, f"📰 WSJ：未取得新截圖（{detail}）；原站 https://www.wsj.com/")
+                for forbidden in ("今日無新聞", "遭來源拒絕", raw, "example.invalid"):
+                    self.assertNotIn(forbidden, line)
 
     def test_prune_keeps_recent_and_unrelated_files(self):
         os.makedirs(self.news)
@@ -699,6 +718,32 @@ class NewsDedupTest(unittest.TestCase):
 
 
 class NewsDigestTest(unittest.TestCase):
+    def test_real_line_message_for_unavailable_news_never_attaches_old_archive(self):
+        notices = [{"name": "WSJ", "reason": "failed", "streak": 1, "failureCode": "connection-reset"},
+                   {"name": "Barron's", "reason": "failed", "streak": 1, "failureCode": "timeout"}]
+        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), \
+             mock.patch("dify_config.LINE_USER_ID", "fixture-recipient"), \
+             mock.patch("dify_config.LINE_ACCESS_TOKEN", "fixture-token"), \
+             mock.patch("news_screenshots.capture_prepare_and_publish", return_value=([], notices)), \
+             mock.patch("trending_stocks.fetch_yahoo_realtime_trending", return_value="NVDA"), \
+             mock.patch("us_rates_report.fetch_us_rates_report", return_value=""), \
+             mock.patch("dify_client.run_dify_workflow") as vision, \
+             mock.patch("report_line_messages.push_line_messages", return_value=FakeResponse()) as line:
+            digest = Path("docs/report/news-digest.json")
+            digest.parent.mkdir(parents=True)
+            previous = b'{"latest":{"screenshots":[{"file":"old.jpg"}]}}'
+            digest.write_bytes(previous)
+            runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
+            line.assert_called_once()
+            vision.assert_not_called()
+            messages = line.call_args.args[0]
+            self.assertEqual([m["type"] for m in messages], ["text"])
+            self.assertIn("WSJ：未取得新截圖（連線重設）；原站 https://www.wsj.com/", messages[0]["text"])
+            self.assertIn("Barron's：未取得新截圖（連線逾時）；原站 https://www.barrons.com/", messages[0]["text"])
+            self.assertNotIn("old.jpg", messages[0]["text"])
+            self.assertNotIn("今日無新聞", messages[0]["text"])
+            self.assertEqual(digest.read_bytes(), previous)
+
     def test_public_news_uses_daily_source_before_line_only_enrichment(self):
         from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID as owner
         import yaml

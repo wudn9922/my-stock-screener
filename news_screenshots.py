@@ -31,8 +31,17 @@ JPEG_QUALITY = 85
 NEWS_DIR = "docs/news"
 NEWS_STATE_PATH = "docs/news/state.json"
 NEWS_RETENTION_DAYS = int(os.environ.get("NEWS_RETENTION_DAYS", "30"))
-# 同一來源連續失敗時，只在第 1 天和第 7 天說明原因，其餘只寫「今日無新聞」
-NEWS_FAILURE_NOTICE_DAYS = (1, 7)
+# 同一來源連續失敗時，只在第 1 次和第 7 次補充診斷。
+NEWS_FAILURE_NOTICE_ATTEMPTS = (1, 7)
+NEWS_FAILURE_DETAILS = {
+    "archive-too-old": "近期存檔已過期",
+    "archive-unavailable": "沒有可用存檔",
+    "access-denied": "擷取遭來源拒絕",
+    "replay-url": "無法驗證存檔網址",
+    "connection-reset": "連線重設",
+    "timeout": "連線逾時",
+}
+NEWS_PUBLISHER_HOMES = {"WSJ": "https://www.wsj.com/", "Barron's": "https://www.barrons.com/"}
 NEWS_FILE_PATTERN = re.compile(r"^(?P<key>[a-z0-9]+)-(?P<date>\d{8})-(?P<digest>[0-9a-f]{12})\.jpg$")
 
 # 防機器人驗證頁的特徵文字與 iframe 網址
@@ -276,6 +285,8 @@ def _navigation_failure(reason):
     if "Wayback 沒有" in reason or "Wayback 最近存檔不可用" in reason:
         return "archive-unavailable"
     if "防機器人驗證頁" in reason:
+        if re.search(r"防機器人驗證頁：HTTP 5\d\d\b", reason):
+            return "capture-failed"  # An HTTP server error does not establish a bot refusal.
         return "access-denied"
     if "Wayback 回放網址不符" in reason:
         return "replay-url"
@@ -347,8 +358,8 @@ def prepare_news_items(captured_items, failures, now, state, news_dir=NEWS_DIR):
     """
     決定今天哪些截圖要送出，並把要送出的圖另存成不會被覆寫的檔名。
 
-    - 與上次送出的圖完全相同（SHA-256）→ 不送、不給 Dify，改列「今日無新聞」。
-    - 截圖失敗 → 累計連續失敗天數，列「今日無新聞」。
+    - 與上次送出的圖完全相同（SHA-256）→ 不送、不給 Dify，標示截圖未變。
+    - 截圖失敗 → 累計連續失敗次數，標示未取得新截圖。
     回傳 (send_items, no_news)；no_news = [{"name", "reason", "streak"}]。
     state 會就地更新，呼叫端在發佈前寫回。
     """
@@ -379,22 +390,24 @@ def prepare_news_items(captured_items, failures, now, state, news_dir=NEWS_DIR):
         entry["failStreak"] = int(entry.get("failStreak") or 0) + 1
         entry["lastFailure"] = now.isoformat()
         entry["failureCode"] = _navigation_failure(failure["reason"])
-        no_news.append({"name": failure["name"], "reason": "failed", "streak": entry["failStreak"]})
+        no_news.append({"name": failure["name"], "reason": "failed", "streak": entry["failStreak"],
+                        "failureCode": entry["failureCode"]})
 
     return send_items, no_news
 
 
 def no_news_lines(no_news):
-    """每個沒有新圖的來源一行；連續失敗只在第 1、7 天補充原因。"""
+    """報告擷取結果而不是推測編輯部有無新聞；不附用已保留的舊圖。"""
     lines = []
     for item in no_news:
-        line = f"📰 {item['name']}：今日無新聞"
-        if item["reason"] == "failed" and item["streak"] in NEWS_FAILURE_NOTICE_DAYS:
-            line += (
-                "（網站擋下截圖"
-                + (f"，已連續 {item['streak']} 天" if item["streak"] > 1 else "")
-                + "；之後只顯示今日無新聞）"
-            )
+        label = "截圖與上次相同，未重送" if item["reason"] == "same" else "未取得新截圖"
+        line = f"📰 {item['name']}：{label}"
+        if item["reason"] == "failed" and item["streak"] in NEWS_FAILURE_NOTICE_ATTEMPTS:
+            detail = NEWS_FAILURE_DETAILS.get(item.get("failureCode"), "擷取失敗")
+            count = f"，已連續 {item['streak']} 次" if item["streak"] > 1 else ""
+            line += f"（{detail}{count}）"
+        if home := NEWS_PUBLISHER_HOMES.get(item["name"]):
+            line += f"；原站 {home}"
         lines.append(line)
     return "\n".join(lines)
 
