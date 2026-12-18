@@ -73,6 +73,9 @@ class ConflictTests(unittest.TestCase):
         self.assertIn("merge 80/80", progress.getvalue())
         self.assertIn("duplicateOperations=80", progress.getvalue())
         self.assertIn("K-line timing: apply.conflicts_flush", progress.getvalue())
+        self.assertIn("baseline conflict rows in this layer=25600 inherited rows=0", progress.getvalue())
+        self.assertIn("payload conflict rows in this layer=0 inherited rows=25600", progress.getvalue())
+        self.assertIn("newConflictDatesByReason={'existing-row-disagrees': 25600}", progress.getvalue())
         state = ka.json_read(self.archive / ka.CONFLICTS, {})
         self.assertEqual(state["version"], 2)
         self.assertEqual(len(state["conflicts"]), 80)
@@ -81,8 +84,11 @@ class ConflictTests(unittest.TestCase):
         for symbol in symbols:
             self.assertEqual(ka.symbol_rows(self.archive, symbol), old + [bar("2026-10-26")])
         before = (self.archive / ka.CONFLICTS).read_bytes()
-        with patch.object(ka, "json_write", side_effect=write):
-            ka.apply_operations(self.archive, self.payload, now=NOW, rebuild_manifest=False)
+        replay_log = io.StringIO()
+        with patch.object(ka, "json_write", side_effect=write), patch("sys.stdout", replay_log):
+            replay = ka.apply_operations(self.archive, self.payload, now=NOW, rebuild_manifest=False)
+        self.assertEqual(replay["conflicts"], result["conflicts"])
+        self.assertIn("newConflictDatesByReason={}", replay_log.getvalue())
         self.assertEqual(len(writes), 1)
         self.assertEqual((self.archive / ka.CONFLICTS).read_bytes(), before)
 
@@ -93,6 +99,7 @@ class ConflictTests(unittest.TestCase):
                                 reason="existing-row-disagrees", firstObservedAt="2026-10-23T00:00:00Z"))
         ka.json_write(self.archive / ka.CONFLICTS, dict(version=1, conflicts={str(i): e for i, e in enumerate(entries)}))
         batch = ka._ConflictBatch(self.archive)
+        self.assertEqual(batch.new_dates, {})  # Migration is not a new mismatch.
         batch.commit()
         state = ka.json_read(self.archive / ka.CONFLICTS, {})
         self.assertEqual(len(state["conflicts"]), 1)

@@ -7,7 +7,12 @@ let message: string | null = null;
 
 export function noteEmailLineLink(authUserId: string) {
   message = null;
-  sessionStorage.setItem(LINK_KEY, JSON.stringify({ authUserId, expiresAt: Date.now() + 10 * 60_000 }));
+  try {
+    sessionStorage.setItem(LINK_KEY, JSON.stringify({ authUserId, expiresAt: Date.now() + 10 * 60_000 }));
+  } catch {
+    // Without the original account intent the callback must not link anything.
+    throw new Error('此瀏覽器無法暫存 LINE 連結驗證；尚未開始連結。請允許網站資料後再試。');
+  }
 }
 
 export function clearEmailLineLink() {

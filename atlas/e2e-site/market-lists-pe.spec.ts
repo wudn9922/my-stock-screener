@@ -361,6 +361,8 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('ETF 持有一籃子資產');
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '查看下方本益比圖表' })).toHaveCount(0);
   expect(financialSymbols).not.toContain('0050.TW.json');
 
