@@ -438,7 +438,7 @@ class StablePublication(unittest.TestCase):
         )
         trigger = wf.get("on", wf.get(True))
         self.assertEqual(
-            [v["cron"] for v in trigger["schedule"]], ["23 11 * * 1-5", "23 5 * * 2-6", "23 5 * * 0,1"]
+            [v["cron"] for v in trigger["schedule"]], ["23 11 * * 1-5", "23 5 * * 2-6", "23 9 * * 2-6", "23 5 * * 0,1"]
         )
         # Execute the read-only plan for each configured window, without running any collector.
         import json
@@ -451,8 +451,11 @@ class StablePublication(unittest.TestCase):
                 plan = dict(line.split("=", 1) for line in output.read_text().splitlines())
                 if schedule["cron"] == "23 5 * * 0,1":
                     self.assertEqual(json.loads(plan["modules"]), ["btc"])
+                elif schedule["cron"] == "23 9 * * 2-6":
+                    self.assertEqual(json.loads(plan["modules"]), ["sec"])
                 else:
                     self.assertIn("world", json.loads(plan["modules"]), schedule["cron"])
+                    self.assertNotIn("sec", json.loads(plan["modules"]), schedule["cron"])
         self.assertEqual(wf["permissions"], {"contents": "read"})
         self.assertEqual(
             [
@@ -475,3 +478,21 @@ class StablePublication(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SecScheduledLaneTest(unittest.TestCase):
+    def test_only_intended_daily_after_edgar_index_slot_selects_sec(self):
+        import os
+        import subprocess
+        from tempfile import TemporaryDirectory
+
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/research-data.yml").read_text()
+        body = workflow[workflow.index('          if [ "$SCHEDULE"'):workflow.index("  institutional:")]
+        with TemporaryDirectory() as directory:
+            dest = Path(directory) / "output"
+            for schedule, expected in (("", False), ("23 5 * * 2-6", False), ("23 11 * * 1-5", False),
+                                       ("23 5 * * 0,1", False), ("23 9 * * 2-6", True)):
+                dest.write_text("")
+                subprocess.run(["bash", "-c", body], check=True,
+                               env={**os.environ, "SCHEDULE": schedule, "GITHUB_OUTPUT": str(dest)})
+                self.assertEqual('"sec"' in dest.read_text(), expected, schedule)
