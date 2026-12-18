@@ -221,10 +221,13 @@ test('saved 20-day test dates show their own original results and return to the 
     contentType: 'application/json', body: JSON.stringify(archive),
   }));
   await page.route('**/my-stock-screener/report/breakouts-archive/2026-08-30.json', route => route.fulfill({ status: 404, body: 'not found' }));
+  const latest = JSON.parse(body);
+  latest.generatedAt = '2026-10-09T16:00:00Z'; // Taipei 10/10; the last market candle is 10/09.
+  await page.route('**/my-stock-screener/report/breakouts.json', route => route.fulfill({ json: latest }));
   await page.goto('./?page=markets&market=tw');
   const dates = card(page).getByRole('combobox', { name: '突破條件測試日期' });
   await expect(dates.locator('option')).toHaveCount(3);
-  await expect(dates.locator('option[value=latest]')).toHaveText(/最新一次（\d{2}\/\d{2}）/);
+  await expect(dates.locator('option[value=latest]')).toHaveText('10/09 資料（10/10 測試）');
   await expect(row(page).locator('.bo-win')).toContainText('50.0%');
   await dates.selectOption('2026-09-19');
   await expect(card(page).locator('.bo-asof')).toHaveText('週報資料日 2026/09/19');

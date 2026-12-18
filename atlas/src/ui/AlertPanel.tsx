@@ -2,6 +2,7 @@ import { drawingLabel, drawingPrice } from './drawingLabel';
 import { barDateText } from './barDateText';
 import { alertPriceError, validAlertPrice } from '../alerts/alertPrice';
 import { HelpDisclosure } from './HelpDisclosure';
+import { formatPrice } from './format';
 import { useId, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import type { Drawing } from '../drawing/DrawingModel';
@@ -28,6 +29,7 @@ export function AlertPanel({
   drawings,
   anchor,
   currentPrice,
+  precision,
 }: {
   store: AppStore;
   symbol: string;
@@ -35,6 +37,7 @@ export function AlertPanel({
   drawings: Drawing[];
   anchor?: PriceAlertAnchor;
   currentPrice?: number | null;
+  precision?: number;
 }) {
   const dateText = (value: number | null) => value === null ? '尚未' : barDateText(value, symbol, timeframe);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -47,6 +50,12 @@ export function AlertPanel({
   const [level, setLevel] = useState('');
   const [levelEdited, setLevelEdited] = useState(false);
   const levelErrorId = useId();
+  const hintId = useId();
+  const listHeadingId = useId();
+  const shownPrice = validAlertPrice(currentPrice ?? undefined) ? formatPrice(currentPrice, precision) : '';
+  // Number inputs require an ungrouped decimal; use exactly the digits in the chart header.
+  const suggestedLevel = shownPrice.replaceAll(',', '');
+  const canUseSuggested = validAlertPrice(Number(suggestedLevel));
   const levelValue = Number(level);
   const invalidLevel = kind === 'level' && !validAlertPrice(levelValue);
   const showLevelError = invalidLevel && levelEdited;
@@ -143,13 +152,20 @@ export function AlertPanel({
             <label>
               價格
               <input aria-label="提醒價格" type="number" step="any" min="0" value={level} required
-                placeholder={currentPrice != null && validAlertPrice(currentPrice) ? String(currentPrice) : undefined}
-                aria-invalid={showLevelError} aria-describedby={showLevelError ? levelErrorId : undefined}
+                placeholder={canUseSuggested ? suggestedLevel : undefined}
+                aria-invalid={showLevelError}
+                aria-describedby={showLevelError ? levelErrorId : canUseSuggested ? hintId : undefined}
                 ref={node => { node?.setCustomValidity(invalidLevel ? alertPriceError : ''); }}
                 onChange={(event) => { setLevelEdited(true); setLevel(event.target.value); }}
                 onBlur={() => setLevelEdited(true)} />
               {showLevelError && <small id={levelErrorId} className="research-error" role="alert">{alertPriceError}</small>}
             </label>
+            {canUseSuggested && <div>
+              <p id={hintId} className="small muted">請輸入提醒價格，或帶入目前價格。</p>
+              <button type="button" className="ghost-button" onClick={() => { setLevel(suggestedLevel); setLevelEdited(false); }}>
+                使用目前價格 {shownPrice}
+              </button>
+            </div>}
             <label>
               觸發方向
               <select aria-label="觸發方向" value={direction} onChange={(event) => setDirection(event.target.value as AlertDirection)}>
@@ -194,32 +210,36 @@ export function AlertPanel({
       {error && <p className="research-error" role="alert">{error}</p>}
       {discordNotice && <p className="small" role="status">{discordNotice}</p>}
       <div className="alert-list" aria-live="polite">
-        {[true,false].map(price => <div key={String(price)}>
-        <h3>{price ? `${symbol} 的價格提醒` : `${timeframe} 的均線／畫線提醒`}</h3>
-        {alerts.filter(alert => (alert.kind === 'level') === price).map((alert) => (
-          <article className="alert-card" key={alert.id}>
-            <div className="alert-card-heading">
-              <b>{alert.kind === 'level' ? `價格${{ above: '向上穿越', below: '向下穿越', cross: '穿越' }[alert.direction]} ${alert.level}` : alert.kind === 'ma' ? `穿越 ${alert.maType} ${alert.period}` : '穿越畫線'}</b>
-              <span>{alert.enabled ? '啟用中' : '已停用'}</span>
-            </div>
-            {alert.kind === 'drawing' && <p className="small muted">參考：{(() => { const ref = alertDrawings.find((drawing) => drawing.id === alert.drawingId); return ref ? drawingLabel(drawings, ref) : '已不存在'; })()} · {drawingPrice(symbol, alert.referencePrice)}</p>}
-            {alert.invalidReason && <p className="research-error" role="status">已失效：{invalidReasonText[alert.invalidReason] ?? alert.invalidReason}</p>}
-            <dl className="alert-state">
-              <div><dt>最近觸發</dt><dd>{dateText(alert.lastTriggered)}</dd></div>
-              <div><dt>最近檢查的 K 棒</dt><dd>{dateText(alert.lastEvaluated)}</dd></div>
-            </dl>
-            <div className="alert-actions">
-              {alert.kind === 'level' && <button type="button" disabled={!!discordUnavailable} title={discordUnavailable ?? '建立水平線並沿用現有雲端畫線同步'} onClick={() => monitorPrice(alert)} style={{ minHeight: 44 }}>同步水平線供推播</button>}
-              <button type="button" disabled={!!alert.invalidReason} aria-label={`${alert.enabled ? '停用' : '啟用'}提醒`} onClick={() => toggleAlert(alert)} style={{ minHeight: 44 }}>
-                {alert.enabled ? '停用' : '啟用'}
-              </button>
-              <button type="button" onClick={() => deleteAlert(alert.id)} style={{ minHeight: 44 }}>刪除</button>
-            </div>
-            {alert.kind === 'level' && discordUnavailable && <p className="small muted">{discordUnavailable}</p>}
-          </article>
-        ))}
-        </div>)}
-        {!alerts.length && <p className="small muted">此股票與週期尚無提醒。</p>}
+        {[true, false].map(price => {
+          const headingId = `${listHeadingId}-${price ? 'price' : 'scoped'}`;
+          const group = alerts.filter(alert => (alert.kind === 'level') === price);
+          return <section key={headingId} aria-labelledby={headingId}>
+            <h3 id={headingId}>{price ? `${symbol} 的價格提醒` : `${timeframe} 的均線／畫線提醒`}</h3>
+            {!group.length && <p className="small muted">{price ? '此股票尚無價格提醒。' : '此週期尚無均線或畫線提醒。'}</p>}
+            {group.map((alert) => (
+              <article className="alert-card" key={alert.id}>
+                <div className="alert-card-heading">
+                  <b>{alert.kind === 'level' ? `價格${{ above: '向上穿越', below: '向下穿越', cross: '穿越' }[alert.direction]} ${alert.level}` : alert.kind === 'ma' ? `穿越 ${alert.maType} ${alert.period}` : '穿越畫線'}</b>
+                  <span>{alert.enabled ? '啟用中' : '已停用'}</span>
+                </div>
+                {alert.kind === 'drawing' && <p className="small muted">參考：{(() => { const ref = alertDrawings.find((drawing) => drawing.id === alert.drawingId); return ref ? drawingLabel(drawings, ref) : '已不存在'; })()} · {drawingPrice(symbol, alert.referencePrice)}</p>}
+                {alert.invalidReason && <p className="research-error" role="status">已失效：{invalidReasonText[alert.invalidReason] ?? alert.invalidReason}</p>}
+                <dl className="alert-state">
+                  <div><dt>最近觸發</dt><dd>{dateText(alert.lastTriggered)}</dd></div>
+                  <div><dt>最近檢查的 K 棒</dt><dd>{dateText(alert.lastEvaluated)}</dd></div>
+                </dl>
+                <div className="alert-actions">
+                  {alert.kind === 'level' && <button type="button" disabled={!!discordUnavailable} title={discordUnavailable ?? '建立水平線並沿用現有雲端畫線同步'} onClick={() => monitorPrice(alert)} style={{ minHeight: 44 }}>同步水平線供推播</button>}
+                  <button type="button" disabled={!!alert.invalidReason} aria-label={`${alert.enabled ? '停用' : '啟用'}提醒`} onClick={() => toggleAlert(alert)} style={{ minHeight: 44 }}>
+                    {alert.enabled ? '停用' : '啟用'}
+                  </button>
+                  <button type="button" onClick={() => deleteAlert(alert.id)} style={{ minHeight: 44 }}>刪除</button>
+                </div>
+                {alert.kind === 'level' && discordUnavailable && <p className="small muted">{discordUnavailable}</p>}
+              </article>
+            ))}
+          </section>;
+        })}
       </div>
     </section>
   );

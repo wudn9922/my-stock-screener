@@ -5,6 +5,7 @@
     "foreign-flow.spec.ts",
     "listed-plot.spec.ts",
     "b15-stock-chart.spec.ts",
+    "batch17-warning-year.spec.ts",
     "rut-volume.spec.ts",
     "chart-resume.spec.ts",
     "chart-mobile-recovery.spec.ts",

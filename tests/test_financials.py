@@ -1855,6 +1855,75 @@ class LatestQuarterIncomeTest(unittest.TestCase):
         self.assertEqual(supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW), receipted)
         self.assertIsNone(supplement(receipted, NVDA_CIK, data, NVDA_NOW))
 
+    def test_nvda_adds_matching_balance_and_tax_but_never_nine_month_cash_flow(self):
+        data = nvda_facts()
+        gaap = data["facts"]["us-gaap"]
+        q3 = gaap["NetIncomeLoss"]["units"]["USD"][0]
+        def usd(tag, value, **context):
+            gaap[tag] = {"units": {"USD": [q3 | {"val": value} | context]}}
+
+        # SEC 10-Q pp. 3, 5, 8; amount in USD (rather than reported millions).
+        usd("OperatingIncomeLoss", 77_520_000_000)
+        usd("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest", 79_017_000_000)
+        usd("IncomeTaxExpenseBenefit", 13_730_000_000)
+        usd("NetCashProvidedByUsedInOperatingActivities", 122_675_000_000, start="2026-01-26")
+        usd("PaymentsToAcquireProductiveAssets", 8_856_000_000, start="2026-01-26")
+        for tag, value in {
+            "Assets": 372_188_000_000,
+            "StockholdersEquity": 266_666_000_000,
+            "LongTermDebtNoncurrent": 32_371_000_000,
+            "DebtCurrent": 0,
+            "CashAndCashEquivalentsAtCarryingValue": 29_089_000_000,
+            "MarketableSecuritiesCurrent": 24_423_000_000,
+        }.items():
+            usd(tag, value)
+            del gaap[tag]["units"]["USD"][0]["start"]
+        prior = supplement(nvda_quarter(), NVDA_CIK, nvda_facts(), NVDA_NOW)
+        # A previously accepted source cell must not be overwritten by the retrofit.
+        prior["quarterly"]["values"]["taxProvision"] = [11_819_000_000, 13_700_000_000]
+        prior["quarterly"]["fieldSrc"][-1]["taxProvision"] = "yahoo"
+        result = supplement(prior, NVDA_CIK, data, NVDA_NOW)
+        q = result["quarterly"]
+        expected = {
+            "operatingIncome": 77_520_000_000, "pretaxIncome": 79_017_000_000,
+            "taxProvision": 13_700_000_000, "equity": 266_666_000_000,
+            "totalAssets": 372_188_000_000, "totalDebt": 32_371_000_000, "cash": 53_512_000_000,
+        }
+        self.assertEqual({key: q["values"][key][-1] for key in expected}, expected)
+        fresh = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)
+        self.assertEqual(fresh["quarterly"]["values"]["taxProvision"][-1], 13_730_000_000)
+        self.assertNotIn("operatingCashFlow", q["values"])
+        self.assertNotIn("capex", q["values"])
+        self.assertEqual(q["fieldSrc"], prior["quarterly"]["fieldSrc"])
+        self.assertIsNone(supplement(result, NVDA_CIK, data, NVDA_NOW))
+
+        for tag, update in (
+            ("Assets", {"accn": "0001045810-26-000102"}),
+            ("StockholdersEquity", {"end": "2026-10-31"}),
+            ("LongTermDebtNoncurrent", {"segment": "data center"}),
+            ("MarketableSecuritiesCurrent", {"start": "2026-07-27"}),
+            ("IncomeTaxExpenseBenefit", {"filed": "2026-12-10"}),
+        ):
+            gaap[tag]["units"]["USD"][0].update(update)
+        rejected = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)["quarterly"]["values"]
+        for key in ("totalAssets", "equity", "totalDebt", "cash", "taxProvision"):
+            self.assertNotIn(key, rejected)
+
+    def test_accept_exact_single_quarter_cash_flow_and_ignore_conflicting_assets(self):
+        data = nvda_facts()
+        gaap = data["facts"]["us-gaap"]
+        q3 = gaap["NetIncomeLoss"]["units"]["USD"][0]
+        # Synthetic direct three-month values, independently of NVDA's nine-month cash flow.
+        gaap["NetCashProvidedByUsedInOperatingActivities"] = {"units": {"USD": [
+            q3 | {"val": 1}, q3 | {"val": 900, "start": "2026-01-26"},
+        ]}}
+        gaap["PaymentsToAcquirePropertyPlantAndEquipment"] = {"units": {"USD": [q3 | {"val": -2}]}}
+        instant = {k: v for k, v in q3.items() if k != "start"}
+        gaap["Assets"] = {"units": {"USD": [instant | {"val": 300}, instant | {"val": 301}]}}
+        values = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)["quarterly"]["values"]
+        self.assertEqual((values["operatingCashFlow"][-1], values["capex"][-1]), (1, 2))
+        self.assertNotIn("totalAssets", values)
+
     def test_no_cross_filing_cross_period_or_partial_writes(self):
         for change in [{"fy": 2026}, {"fp": "Q2"}, {"start": "2026-01-26"}, {"end": "2026-10-26"},
                        {"accn": "0001045810-26-000102"}, {"val": None}, {"segment": "other"}, {"form": "10-K"}]:

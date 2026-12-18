@@ -1,7 +1,7 @@
 import { userStorage } from '../../auth/storage';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowLeftRight } from 'lucide-react';
-import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
+import { actualFiscalEnd, type FinancialHistory } from '../../fundamentals/FinancialHistory';
 import type { MetricResult } from '../../fundamentals/financialMetrics';
 import { RESTATED_EPS_HELP, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
 import { STATEMENT_TABS, statementRows, type StatementId } from '../../fundamentals/financialStatements';
@@ -111,10 +111,9 @@ export function StatementTable({ history, view, epsBasis = 'restated', statement
               {order.map((index) => (
                 <th key={series.end[index]} scope="col">
                   <b>{periodTitle(index)}</b>
-                  <small>{formatDateTime(series.end[index]!, false)}</small>
-                  {series.secEnd?.[index] && series.secEnd[index] !== series.end[index] && (
-                    <small title="SEC 申報的實際期末日；期別對齊維持原日期">SEC {series.secEnd[index]}</small>
-                  )}
+                  <small title={actualFiscalEnd(series, index) !== series.end[index] ? 'SEC 申報的實際期末日' : undefined}>
+                    {formatDateTime(actualFiscalEnd(series, index), false)}
+                  </small>
                 </th>
               ))}
             </tr>

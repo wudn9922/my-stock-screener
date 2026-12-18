@@ -52,11 +52,13 @@ function shortHighWindow(items: readonly GroupItem[]): number | null {
 function ScreenerView({
   report,
   group: requested,
+  market: requestedMarket,
   f: appliedFilter,
   navigate,
   openChart,
-}: { report: Report; group?: string; f?: string } & Pick<PageProps, 'navigate' | 'openChart'>) {
-  const source = useScreenerGroup(report, requested, appliedFilter);
+}: { report: Report; group?: string; market?: 'tw' | 'us'; f?: string } & Pick<PageProps, 'navigate' | 'openChart'>) {
+  const routeMarket = requestedMarket === 'us' ? 'US' : requestedMarket === 'tw' ? 'TW' : undefined;
+  const source = useScreenerGroup(report, requested, appliedFilter, routeMarket);
   const { group, groups, manualList, manualLists, unavailableWatchlist, watchlistError, isTrending, market,
     universeMarket, universe, universeData, universeMarketData, sourceMarket, sourceMarketData, trendingData } = source;
 
@@ -65,8 +67,9 @@ function ScreenerView({
   const filters = useMemo(() => parseFilters(filterText), [filterText]);
   const routeTo = useCallback(
     (key: string | undefined, text: string, replace: boolean) =>
-      navigate({ page: 'screener', ...(key ? { group: key } : {}), ...(text ? { f: text } : {}) }, { replace }),
-    [navigate],
+      navigate({ page: 'screener', ...(replace && requestedMarket ? { market: requestedMarket } : {}),
+        ...(key ? { group: key } : {}), ...(text ? { f: text } : {}) }, { replace }),
+    [navigate, requestedMarket],
   );
   const setFilters = (next: FilterState) => {
     const text = serializeFilters(next);
@@ -277,7 +280,7 @@ function ScreenerView({
   );
 }
 
-export default function ScreenerPage({ report, reload, navigate, openChart, group, f }: PageProps & { group?: string; f?: string }) {
+export default function ScreenerPage({ report, reload, navigate, openChart, group, market, f }: PageProps & { group?: string; market?: 'tw' | 'us'; f?: string }) {
   // Never retain the previous account's private selection, drafts or groups as preferences of a new account.
   useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const context = getStorageContextKey();
@@ -293,7 +296,7 @@ export default function ScreenerPage({ report, reload, navigate, openChart, grou
       </div>
       <CloudRestoreNotice />
       <ReportGate report={report} reload={reload}>
-        {(data) => <ScreenerView key={context} report={data} group={group} f={f} navigate={navigate} openChart={openChart} />}
+        {(data) => <ScreenerView key={context} report={data} group={group} market={market} f={f} navigate={navigate} openChart={openChart} />}
       </ReportGate>
     </div>
   );

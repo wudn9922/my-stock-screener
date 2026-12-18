@@ -3,7 +3,7 @@ import type { PeriodKey, Theme, ThemesData } from '../report/themes';
 /** Pure view helpers for the 題材 page: metrics, ordering, heat colors and sparkline geometry. */
 
 export type Mode = 'return' | 'rel';
-export type ListSortKey = 'rank' | 'name' | PeriodKey | 'rs3m' | 'breadth' | 'momentum';
+export type ListSortKey = 'rank' | 'name' | PeriodKey | 'relative' | 'breadth' | 'momentum';
 export type Direction = 'asc' | 'desc';
 
 /** 題材 with fewer valid constituents than this are shown but never ranked or colored. */
@@ -75,14 +75,14 @@ export function rankedThemeMetric(ordered: readonly Theme[], data: ThemesData, p
     .map((theme, index) => [theme.key, index + 1] as const));
 }
 
-function listValue(theme: Theme, data: ThemesData, key: ListSortKey): number | string | null {
+function listValue(theme: Theme, data: ThemesData, key: ListSortKey, relativePeriod: PeriodKey): number | string | null {
   switch (key) {
     case 'rank':
       return theme.rank;
     case 'name':
       return theme.name;
-    case 'rs3m':
-      return theme.rs.m3;
+    case 'relative':
+      return metricValue(theme, data, relativePeriod, 'rel');
     case 'breadth':
       return theme.breadth50;
     case 'momentum':
@@ -93,11 +93,11 @@ function listValue(theme: Theme, data: ThemesData, key: ListSortKey): number | s
 }
 
 /** Table/card ordering. Missing values always come last whatever the direction. */
-export function sortThemes(themes: readonly Theme[], data: ThemesData, key: ListSortKey, direction: Direction): Theme[] {
+export function sortThemes(themes: readonly Theme[], data: ThemesData, key: ListSortKey, direction: Direction, relativePeriod: PeriodKey = 'm3'): Theme[] {
   const sign = direction === 'asc' ? 1 : -1;
   return [...themes].sort((a, b) => {
-    const av = listValue(a, data, key);
-    const bv = listValue(b, data, key);
+    const av = listValue(a, data, key, relativePeriod);
+    const bv = listValue(b, data, key, relativePeriod);
     if (av === null || bv === null) return av === bv ? 0 : av === null ? 1 : -1;
     if (typeof av === 'string' || typeof bv === 'string') return sign * String(av).localeCompare(String(bv), 'zh-Hant');
     return sign * (av - bv);
