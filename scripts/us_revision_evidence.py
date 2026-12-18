@@ -15,11 +15,15 @@ from scripts import us_revision_append as policy
 
 NY = ZoneInfo("America/New_York")
 ATTR = "usRevisionYahooEvidence"
+REFETCH_ATTR = "usRevisionYahooRefetchEvidence"
 MARK = "usMinorRevisionGate"
+RECOVERY = "usSourceRevisionRecovery"
 STATE_KEY = "usRevisionProofId"
 OLD_WARNING = "Retained OHLCV differs without a price adjustment witness"
 REASON = "kline-archive/us-source-minor-revision"
 PROOF_DIR = "us-revision-proofs"
+MINOR_PROOF = 1
+EXACT_PROOF = 2
 
 
 def object_id(value):
@@ -87,8 +91,11 @@ def completed(first, as_of):
     return [d for d, cutoff in _grid(int(first[:4]), as_of.date().isoformat()) if d >= first and cutoff <= as_of]
 
 
-def checked_candidate(symbol, archive, packet, as_of, *, accepted=None):
+def checked_candidate(symbol, archive, packet, as_of, *, accepted=None, version=MINOR_PROOF):
     from scripts.kline_archive import normalize
+
+    if type(version) is not int or version not in (MINOR_PROOF, EXACT_PROOF):
+        raise ValueError("Unknown US source proof version")
 
     if as_of.tzinfo is None or not isinstance(packet, dict) or not archive:
         raise ValueError("missing-source-evidence")
@@ -109,23 +116,35 @@ def checked_candidate(symbol, archive, packet, as_of, *, accepted=None):
     # that very date may be excluded. Weekend/foreign/future sessions fail closed.
     if not isinstance(packet.get("splitDays"), list) or not isinstance(packet.get("rows"), list):
         raise ValueError("malformed-source-packet")
-    if any(not isinstance(r, (list, tuple)) or len(r) != 6 or not isinstance(r[0], str) for r in packet["rows"]):
-        raise ValueError("malformed-source-row")
+    for index, row in enumerate(packet["rows"], 1):
+        if not isinstance(row, (list, tuple)) or len(row) != 6:
+            raise policy.InvalidRevisionRow("source", index, None, "row", "row-shape",
+                                            reason="malformed-source-row")
+        try:
+            policy._day(row[0])
+        except ValueError as exc:
+            raise policy.InvalidRevisionRow("source", index, None, "date", "malformed-date",
+                                            reason="malformed-source-row") from exc
     open_current = current_day > sessions[-1] and any(
         d == current_day and cutoff > as_of for d, cutoff in _grid(int(first[:4]), as_of.date().isoformat())
     )
     trimmed = [r for r in packet["rows"] if r[0] >= first and not (open_current and r[0] == current_day)]
     result = policy.evaluate_final(
-        symbol, archive, trimmed, split_days=packet["splitDays"], completed_sessions=sessions
+        symbol, archive, trimmed, split_days=packet["splitDays"], completed_sessions=sessions,
+        exact_overlap=version == EXACT_PROOF,
     )
     if result["status"] != "would-append":
+        detail = result.get("invalidRow")
+        if detail:
+            raise policy.InvalidRevisionRow(detail["scope"], detail["row"], detail.get("date"),
+                                            detail["field"], detail["category"], reason=result["reason"])
         raise ValueError(result["reason"])
     if accepted is not None and [normalize(r) for r in trimmed] != [tuple(r) for r in accepted if r[0] >= first]:
         raise ValueError("accepted-frame-disagrees-with-yahoo-packet")
     tip = archive[-1][0]
     tail = [normalize(r) for r in trimmed if r[0] > tip]
     proof = {
-        "version": 1,
+        "version": version,
         "symbol": symbol,
         "fetchedAt": as_of.isoformat(),
         "packet": {**packet, "rows": trimmed},
@@ -170,6 +189,7 @@ def make_record(proof):
         "fetchedAt": stamp,
         "revision": r,
         "proofSha256": object_id(proof),
+        **({"proofVersion": EXACT_PROOF} if proof.get("version") == EXACT_PROOF else {}),
     }
     return {**obj, "loggedAt": stamp, "id": object_id(obj)}
 
@@ -188,6 +208,7 @@ def verify_record(record):
         or obj.get("date") != r.get("appendThrough")
         or r.get("kind") != policy.KIND
         or r.get("units") != policy.UNITS
+        or ("proofVersion" in obj and (obj["proofVersion"] != EXACT_PROOF or r.get("changedDays") != 0))
     ):
         raise ValueError("Invalid US source revision receipt")
     try:
@@ -208,6 +229,8 @@ def verify_record(record):
             or r["appendCount"] < 1
             or not 0 <= r["changedDays"] <= r["comparedDays"]
             or r["maxTicksWitness"]["close"]["ticks"] > 1
+            # Receipts written before OHL-only revisions were admitted omit the flag.
+            or type(r.get("ohlBeyondMinor", False)) is not bool
         ):
             raise ValueError
         for field in policy.FIELDS:

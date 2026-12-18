@@ -17,7 +17,7 @@ import {
   isSessionCloseObservation,
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
-import { calendarDate, marketDateTime, sessionDate, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
+import { calendarDate, marketDateTime, sessionDate, TAIWAN_INDEX_EXCHANGES, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
 import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
@@ -193,7 +193,13 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const explicitlyZeroVolume = new Set<number>();
   const canMarkSessionClose = market.market === 'TW' &&
     ['5m', '15m', '30m', '1H', '4H'].includes(timeframe ?? '');
+  // A timestamp explicitly identified as an extended trade cannot also be
+  // the regular close, even when the two prices happen to match.
+  const extendedStamp = (stamp: number) => timeframe === '1D' && market.market === 'US' &&
+    !!canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol) &&
+    (stamp === result.meta?.postMarketTime || stamp === result.meta?.preMarketTime);
   function canRecoverDailySession(rowTime: number, printTime: number): boolean {
+    if (extendedStamp(printTime)) return false;
     const zone = indexZone(canonicalSymbol);
     if (!zone) return calendarDate(printTime, market) === calendarDate(rowTime, market);
     if (!canonicalSymbol || result?.meta?.exchangeTimezoneName !== zone) return false;
@@ -376,7 +382,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   const latest = bars.at(-1)!;
   const metaTime = meta?.regularMarketTime;
   const metaPrice = meta?.regularMarketPrice;
-  const useMeta = !!metaTime && !!metaPrice && metaTime >= latest.time && metaTime <= asOf + 300;
+  const useMeta = !!metaTime && !!metaPrice && !extendedStamp(metaTime) && metaTime >= latest.time && metaTime <= asOf + 300;
   const quoteTime = useMeta ? metaTime : latest.time;
   const quotePrice = useMeta ? metaPrice : latest.close;
   const sameDay = calendarDate(quoteTime, market) === calendarDate(latest.time, market);
@@ -387,6 +393,13 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   // summer opening row is still on the previous UTC date; it is not yesterday’s close.
   const zone = timeframe === '1D' ? indexZone(canonicalSymbol) : undefined;
   let previous = mis && meta?.chartPreviousClose ? meta.chartPreviousClose : sameDay ? bars.at(-2)?.close : latest.close;
+  if (timeframe === '1D' && canonicalSymbol && Object.hasOwn(TAIWAN_INDEX_EXCHANGES, canonicalSymbol)) {
+    const quoteDay = calendarDate(quoteTime, market);
+    // An MIS packet can include a previous-close estimate; prefer the actual
+    // last completed trading day's normalized daily row when available.
+    previous = bars.filter(bar => calendarDate(bar.time, market) < quoteDay).at(-1)?.close
+      ?? meta?.chartPreviousClose;
+  }
   if (zone && meta?.exchangeTimezoneName === zone) {
     const venueDate = new Intl.DateTimeFormat('en-CA', { timeZone: zone, year: 'numeric', month: '2-digit', day: '2-digit' });
     const printDate = venueDate.format(quoteTime * 1000);

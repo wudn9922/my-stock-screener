@@ -282,3 +282,18 @@ describe('MIS warrant failures', () => {
     expect(fetcher).toHaveBeenCalledTimes(2);
   });
 });
+
+it('prefers the previous Taiwan index daily close over MIS metadata; cold indices still use metadata', () => {
+  const snapshot = parseMisRow({ ...misRows()[0], z: '36866.52', y: '36141.54', o: '36600', h: '37000', l: '36100' }, '^TWII', MIS_NOW)!;
+  const history = misYahoo('^TWII');
+  const source = history.chart.result[0]!.indicators.quote[0]!;
+  source.open[1] = 36200;
+  source.high[1] = 36400;
+  source.low[1] = 36000;
+  source.close[1] = 36102.06;
+  const result = normalizeYahooResponse(overlayMis(history, snapshot), MIS_NOW / 1000, '1D', '^TWII');
+  expect(result.quote?.change).toBeCloseTo(764.46, 2);
+  expect(result.quote?.changePercent).toBeCloseTo(2.1175, 3);
+  const cold = normalizeYahooResponse(misOnlyChart(snapshot), MIS_NOW / 1000, '1D', '^TWII');
+  expect(cold.quote?.change).toBeCloseTo(724.98, 2);
+});

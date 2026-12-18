@@ -267,6 +267,8 @@ export const reportGroupSchema = z
       typeof value === 'string' && (GROUP_KINDS as readonly string[]).includes(value) ? (value as GroupKind) : 'fixed',
     ),
     maList,
+    scanRule: z.literal('daily-scan-v2').optional().catch(undefined),
+    scanRuleAsOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined),
     // Only required for an empty scan: there is no row date to infer it from.
     asOf: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().catch(undefined),
     items: tolerantArray(groupItemSchema),

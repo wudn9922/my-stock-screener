@@ -38,7 +38,11 @@ class PagesDebounceTest(unittest.TestCase):
         deploy = status["jobs"]["deploy-nightly-status"]
         self.assertEqual(deploy["needs"], ["build"])
         self.assertEqual(deploy["uses"], "./.github/workflows/generated-pages.yml")
-        self.assertEqual(deploy["permissions"], pages["permissions"])
+        # Reusable jobs cannot increase the caller's permissions; conditional
+        # skips do not remove their requirements during workflow validation.
+        nested_read = pages["jobs"]["notify-system-failure"]["permissions"]
+        self.assertEqual(nested_read, {"contents": "read", "actions": "read"})
+        self.assertEqual(deploy["permissions"], pages["permissions"] | nested_read)
         self.assertNotIn("secrets", deploy)
         self.assertIn("github.event_name == 'workflow_run'", deploy["if"])
         self.assertIn("github.event.workflow_run.name == 'Refresh nightly market indicators'", deploy["if"])

@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { indicatorLiquiditySchema, type IndicatorLiquidity } from './indicatorLiquidity';
+import { indicatorLiquiditySchema, liquidityMatches, type IndicatorLiquidity } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
 import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
@@ -86,13 +86,16 @@ const historySchema = z
     return out;
   });
 
+export const retainedUpdate = z.object({ status: z.literal('retained'), reason: z.string().trim().min(1) }).optional().catch(undefined);
+
 const marketSchema = z
   .object({
+    update: retainedUpdate,
     asOf: optionalText,
     universe: text,
     scope: z.unknown().optional(),
     universeCount: countOf,
-    liquidity: indicatorLiquiditySchema.optional().catch(undefined),
+    liquidity: indicatorLiquiditySchema.optional(),
     coverage: z.object({ loaded: countOf, missing: countOf, notTraded: countOf }).optional(),
     segments: z.object({
       all: segmentSchema,
@@ -102,6 +105,7 @@ const marketSchema = z
     history: historySchema,
   })
   .transform((market) => ({
+    ...(market.update ? { update: market.update } : {}),
     asOf: market.asOf,
     universe: market.universe,
     ...(market.scope === 'full' ? { scope: 'full' as const, universeCount: market.universeCount, coverage: market.coverage, liquidity: market.liquidity } : {}),
@@ -123,7 +127,10 @@ export const breadthSchema = z.object({
       const out: Partial<Record<BreadthMarketKey, BreadthMarket>> = {};
       for (const key of BREADTH_MARKET_KEYS) {
         const parsed = marketSchema.safeParse(record[key]);
-        if (parsed.success) out[key] = parsed.data;
+        if (parsed.success && (!parsed.data.liquidity || (parsed.data.universeCount !== undefined &&
+          liquidityMatches(parsed.data.liquidity, key, parsed.data.asOf, parsed.data.universeCount, parsed.data.segments.all.count)))) {
+          out[key] = parsed.data;
+        }
       }
       return out;
     }),
@@ -152,6 +159,7 @@ export interface BreadthHistory {
   ma60Pct: (number | null)[];
 }
 export interface BreadthMarket {
+  update?: z.infer<typeof retainedUpdate>;
   asOf: string | null;
   universe: string;
   scope?: 'full';

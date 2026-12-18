@@ -14,6 +14,7 @@ import {
   activeChips,
   amountThresholdOf,
   ambushPreset,
+  dailyLatentPreset,
   applyFilters,
   countFilters,
   filterAvailability,
@@ -411,7 +412,7 @@ describe('screener sorting and row pills', () => {
     expect(rowMetricPills('rs', EMPTY_FILTERS, [20])).toEqual(['rs']);
     expect(rowMetricPills('default', state('hi:10;vr:2;rs:80'), [20])).toEqual(['rs', 'hi']);
     expect(rowMetricPills('default', state('ema20:-5:5'), [20])).toEqual(['ema20']);
-    expect(rowMetricPills('rs', state('ema20::5;vr:1.2'), [20])).toEqual(['rs', 'vr']);
+    expect(rowMetricPills('rs', state('ema20::5;vr:1.2'), [20])).toEqual(['rs', 'ema20']);
     expect(rowMetricPills('eps', state('rev:1:10'), [20])).toEqual(['eps', 'rev']);
     expect(rowMetricPills('ma50', EMPTY_FILTERS, [20, 50, 200])).toEqual([]);
     expect(rowMetricPills('gain', EMPTY_FILTERS, [20])).toEqual([]);
@@ -425,7 +426,7 @@ describe('screener sorting and row pills', () => {
     expect(metricPill(row, 'vr')?.title).toContain('前一交易日');
     expect(metricPill(row, 'ema20')).toMatchObject({ text: 'EMA20 +3.1%', tone: 'up' });
     expect(metricPill(item('X', null), 'ema20')).toBeNull();
-    expect(metricPill(row, 'r21')?.text).toBe('1月 +6.1%');
+    expect(metricPill(row, 'r21')?.text).toBe('近 1 月報酬 +6.1%');
     expect(metricPill(row, 'ma50')).toBeNull();
     expect(metricPill(item('X', null), 'rs')).toBeNull();
     const intel = US.find((r) => r.symbol === 'INTC')!;
@@ -632,6 +633,26 @@ describe('trend flag near20', () => {
       return d !== null && d >= -2 && d <= 1;
     }));
   });
+});
+
+it('matches the same-day US daily scan rules and preserves older saved average-volume presets', () => {
+  const day = '2026-12-15';
+  const newPreset = dailyLatentPreset('US');
+  expect(newPreset.sort).toBe('rs');
+  const text = serializeFilters(newPreset.filters);
+  expect(text).toBe('tr:slope,near20;dayvol:500000');
+  expect(parseFilters(text)).toEqual(newPreset.filters);
+  const rows = [
+    { ...item('LOW', { ma: { 20: 0 }, ma20Slope5: 1, rsRank: 98, volumeAvg20: 9_000_000 }), volume: 499_999, asOf: day },
+    { ...item('EDGE', { ma: { 20: 0 }, ma20Slope5: 1, rsRank: 91 }), volume: 500_000, asOf: day },
+    { ...item('OLD', { ma: { 20: 0 }, ma20Slope5: 1, rsRank: 95 }), volume: 9_000_000, asOf: '2026-12-14' },
+    { ...item('DOWN', { ma: { 20: 0 }, ma20Slope5: -1, rsRank: 90 }), volume: 500_000, asOf: day },
+    { ...item('UNRANKED', { ma: { 20: 0 }, ma20Slope5: 1, rsRank: null }), volume: 1_000_000, asOf: day },
+  ];
+  const filtered = applyFilters(rows, parseFilters(text), { market: 'US', asOf: day });
+  expect(filterAndSortItems(filtered, '', newPreset.sort).map(row => row.symbol)).toEqual(['EDGE', 'UNRANKED']);
+  expect(applyFilters(rows, newPreset.filters, { market: 'US' })).toEqual([]);
+  expect(serializeFilters(ambushPreset('US').filters)).toContain('amt:1000000');
 });
 
 describe('「潛伏」 preset', () => {

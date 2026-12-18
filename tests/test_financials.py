@@ -1837,6 +1837,23 @@ class LatestQuarterIncomeTest(unittest.TestCase):
         })
         self.assertIsNone(supplement(result, NVDA_CIK, nvda_facts(), NVDA_NOW))
 
+    def test_exact_same_filing_operating_income_and_existing_receipt(self):
+        data = nvda_facts()
+        gaap = data["facts"]["us-gaap"]
+        fact = dict(gaap["NetIncomeLoss"]["units"]["USD"][0], val=44_000_000_000)
+        gaap["OperatingIncomeLoss"] = {"units": {"USD": [fact]}}
+        initial = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)
+        self.assertEqual(initial["quarterly"]["values"]["operatingIncome"], [None, 44_000_000_000])
+        receipted = supplement(nvda_quarter(), NVDA_CIK, nvda_facts(), NVDA_NOW)
+        self.assertEqual(supplement(receipted, NVDA_CIK, data, NVDA_NOW), initial)
+        self.assertIsNone(supplement(initial, NVDA_CIK, data, NVDA_NOW))
+
+        gaap["OperatingIncomeLoss"]["units"]["USD"] = [fact, dict(fact, val=43)]
+        self.assertIsNone(supplement(receipted, NVDA_CIK, data, NVDA_NOW))
+        gaap["OperatingIncomeLoss"]["units"]["USD"] = [dict(fact, accn="0001045810-26-000102")]
+        self.assertEqual(supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW), receipted)
+        self.assertIsNone(supplement(receipted, NVDA_CIK, data, NVDA_NOW))
+
     def test_no_cross_filing_cross_period_or_partial_writes(self):
         for change in [{"fy": 2026}, {"fp": "Q2"}, {"start": "2026-01-26"}, {"end": "2026-10-26"},
                        {"accn": "0001045810-26-000102"}, {"val": None}, {"segment": "other"}, {"form": "10-K"}]:

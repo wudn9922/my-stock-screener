@@ -58,7 +58,7 @@ export class WatchlistCloudSync {
         });
       } else {
         // A timed-out create may have succeeded remotely without returning a version.
-        const rows = await settingsApi<CloudWatchlist[]>('watchlists.list');
+        const rows = await settingsApi<Pick<CloudWatchlist, 'id' | 'updated_at'>[]>('watchlists.list', { id, metadataOnly: true });
         if (!this.cloudAllowed()) throw new Error('帳號或儲存權限已變更，請重新操作。');
         const remote = rows.find((entry) => entry.id === id);
         if (remote)

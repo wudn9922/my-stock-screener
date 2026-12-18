@@ -35,12 +35,14 @@ def merge_us(previous, current):
     return report
 
 
-def scan_us(today, owner, configs, index_configs, metadata):
+def scan_us(today, owner, configs, index_configs, metadata, *, now=None):
     import report_metrics
     from custom_groups import process_group_for_data_dict
     from group_config import get_sorted_custom_group_keys
     from index_charts import append_index_market_report, build_index_map, process_index_charts
-    from market_scan import _market_scan_report, collect_market_frames, scan_candidate_dates
+    from market_scan import collect_market_frames, latest_completed_us_session, scan_candidate_dates, us_latent_report
+    from report_universe import same_session_us_rank_source
+    from screener_config import US_LATENT_SCAN_RULE
     from report_json import build_report_payload, write_report_json
     from sector_weekly import process_sector_weekly_charts
     from ticker_lists import get_us_tickers
@@ -49,9 +51,9 @@ def scan_us(today, owner, configs, index_configs, metadata):
     previous = json.loads((Path(REPORT_DIR) / "latest.json").read_text(encoding="utf-8"))
     tickers = get_us_tickers()
     frames = collect_market_frames(tickers)
-    coverage = scan_candidate_dates(tickers, frames)
-    data = {"us_all": _market_scan_report(tickers, frames)}
-    del frames
+    session = latest_completed_us_session(now)
+    coverage = scan_candidate_dates(tickers, frames, latent_rules=True, as_of=session)
+    data = {}
     data["sectors"], _ = process_sector_weekly_charts()
 
     indices = {ticker: item for ticker, item in build_index_map(index_configs).items() if ticker in US_INDICES}
@@ -63,8 +65,13 @@ def scan_us(today, owner, configs, index_configs, metadata):
     # Use its rank distribution like the normal daily report, without replacing it.
     benchmark = {"symbol": "SPY", "close": report_metrics.load_benchmark("SPY")}
     universe = {"US": report_metrics.build_universe(tickers, "US", DATA_DIR, benchmark)}
-    report_metrics.adopt_full_rs_distribution(universe, report_metrics.read_universe_json(REPORT_DIR))
+    published = same_session_us_rank_source(report_metrics.read_universe_json(REPORT_DIR), universe["US"])
+    report_metrics.adopt_full_rs_distribution(universe, published)
     lookup = report_metrics.make_lookup(universe, DATA_DIR, {"US": benchmark})
+    data["us_all"] = us_latent_report(tickers, frames, lookup, universe["US"], session)
+    del frames
+    metadata = {**metadata, "us_all": {**metadata.get("us_all", {}), "scanRule": US_LATENT_SCAN_RULE,
+                                       "scanRuleAsOf": session}}
     groups = ["us_g1", "us_g2", "us_g3", "us_g4", *get_sorted_custom_group_keys(metadata, market="us")]
     unmatched = {}
     for group in groups:

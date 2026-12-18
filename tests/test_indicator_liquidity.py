@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 
 import _test_paths  # noqa: F401
 from scripts import indicator_liquidity as liq
@@ -19,7 +20,7 @@ def test_only_prior_exchange_sessions_and_unknown_not_low():
     states = liq.membership(bars, "us", [today]).iloc[0]
     assert states.to_dict() == {"thin": liq.LOW, "exact": liq.QUALIFIED,
                                 "missing": liq.UNKNOWN, "halted": liq.LOW}
-    meta = liq.coverage(states, 5, "us")
+    meta = liq.coverage(states, 5, "us", today)
     assert (meta["excludedLow"], meta["qualified"], meta["unknown"], meta["coverageUniverse"]) == (2, 1, 2, 3)
     thin.loc[today, "Volume"] = 0
     assert liq.membership(bars, "us", [today]).iloc[0].equals(states)
@@ -53,3 +54,42 @@ def test_a_later_split_cannot_rewrite_earlier_trading_volume_used_for_membership
     liq.preserve_raw_volume(observed, split_adjusted)
     states = liq.membership({"stock": split_adjusted}, "tw", [days[-1]])
     assert states.iloc[0, 0] == liq.LOW
+
+
+@pytest.mark.parametrize("override", [
+    {"market": "us"}, {"asOf": "2026-12-14"}, {"rule": "unknown"}, {"windowSessions": 21},
+    {"minObservations": 15}, {"minAverageShares": 6000}, {"listed": 101},
+    {"excludedLow": 6}, {"unknown": False}, {"qualified": 91}, {"coverageUniverse": 90},
+    {"evaluated": 92},
+])
+def test_denominator_requires_exact_policy_and_consistent_counts(override):
+    states = pd.Series([liq.LOW] * 5 + [liq.QUALIFIED] * 90 + [liq.UNKNOWN] * 5)
+    correct = liq.coverage(states, 100, "tw", "2026-12-15")
+    assert liq.validate_coverage(correct, 100, "tw", "2026-12-15", 88) == 95
+    with pytest.raises(ValueError, match="Invalid full-market liquidity"):
+        liq.validate_coverage({**correct, **override}, 100, "tw", "2026-12-15", 88)
+
+
+def test_legacy_coverage_does_not_grant_old_files_the_new_denominator():
+    assert liq.coverage_universe({"asOf": "2026-12-15"}, 100, "tw") == 100
+    with pytest.raises(ValueError, match="Invalid full-market liquidity"):
+        liq.coverage_universe({"asOf": "2026-12-15", "liquidity": {}}, 100, "tw")
+
+
+@pytest.mark.parametrize("market", ["tw", "us"])
+def test_negative_and_nonfinite_volumes_are_unknown_not_low(market):
+    days = liq.sessions_for(market, "2026-11-01", "2026-12-15")
+    bars = pd.DataFrame({"Volume": 4_000.}, index=days)
+    bars.loc[days[-6:-1], "Volume"] = [-1., float("inf"), float("-inf"), float("nan"), float("nan")]
+    assert liq.membership({"s": bars}, market, [days[-1]]).iloc[0, 0] == liq.UNKNOWN
+
+
+def test_sixteen_actual_observations_does_not_use_a_day_outside_the_window():
+    days = liq.sessions_for("tw", "2026-10-20", "2026-12-15")
+    bars = pd.DataFrame({"Volume": 4_000.}, index=days)
+    bars.loc[days[-5:-1], "Volume"] = float("nan")
+    bars.loc[days[-22], "Volume"] = 100_000_000
+    bars.loc[days[-1], "Volume"] = 100_000_000
+    assert liq.membership({"s": bars}, "tw", [days[-1]]).iloc[0, 0] == liq.LOW
+    bars.loc[days[-6], "Volume"] = float("nan")
+    assert liq.membership({"s": bars}, "tw", [days[-1]]).iloc[0, 0] == liq.UNKNOWN

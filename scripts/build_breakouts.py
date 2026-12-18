@@ -277,7 +277,7 @@ def build_market(frames, universe_label, market_key, as_of=None, *, strategy_spe
     last_position = len(calendar) - 1
     box_max_width = BOX_MAX_WIDTH[market_key]
     states = (liquidity.membership(frames, market_key, calendar, closed) if liquidity_listed is not None else None)
-    volume_cohort = None if states is None else liquidity.coverage(states.loc[as_of], liquidity_listed, market_key)
+    volume_cohort = None if states is None else liquidity.coverage(states.loc[as_of], liquidity_listed, market_key, as_of)
 
     stocks = []
     anomaly_rows = []

@@ -5,9 +5,9 @@ import './breakouts.css';
 import './signal-outcomes.css';
 import { signalSampleSufficient, formatSignalPercent, sharedZeroPending } from './signalOutcomesDisplay';
 
-const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1'] as const;
-const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單' };
-const COMPARISON_NAMES = { 'ambush-v2': '潛伏 v2', 'ambush-v1': '潛伏 v1', 'daily-scan-v1': '每日掃描' };
+const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1', 'daily-scan-v2'] as const;
+const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單', 'daily-scan-v2': '標普 500 成分股潛伏（新規則）' };
+const COMPARISON_NAMES = { 'ambush-v2': '潛伏 v2', 'ambush-v1': '潛伏 v1', 'daily-scan-v1': '每日掃描', 'daily-scan-v2': '美股潛伏新規則' };
 const HORIZONS = ['1', '5', '20'] as const;
 const MONTHS = ['1', '3', '6'] as const;
 
@@ -44,7 +44,8 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
     return () => abort.abort();
   }, [open]);
   const entry = data?.markets[market];
-  const zeroPendingShared = sharedZeroPending(TYPES.map(kind => entry?.signals[kind]?.windows[months].pendingVerification?.count));
+  const visibleTypes = TYPES.filter(kind => kind !== 'daily-scan-v2' || Boolean(entry?.signals[kind]));
+  const zeroPendingShared = sharedZeroPending(visibleTypes.map(kind => entry?.signals[kind]?.windows[months].pendingVerification?.count));
   return <details className="card breakout-card signal-outcomes" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>訊號事後表現</summary>
     <div className="bo-body">
@@ -64,7 +65,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             <th scope="col">訊號</th><th scope="col">同期大盤</th>
           </tr></thead>
           <tbody>
-            {HORIZONS.flatMap(n => TYPES.map(kind => {
+            {HORIZONS.flatMap(n => visibleTypes.map(kind => {
               // Each group has its own benchmark, paired by signal date and horizon.
               const h = entry.signals[kind]?.windows[months].horizons[n];
               const sufficient = signalSampleSufficient(h, data.minSample);
@@ -77,8 +78,9 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
             }))}
           </tbody>
         </table>
-        {zeroPendingShared && <p className="bo-note" role="note">近 {months} 月沒有待查證訊號的群組：{TYPES.filter(kind => entry.signals[kind]?.windows[months].pendingVerification?.count === 0).map(kind => COMPARISON_NAMES[kind]).join('、')}。</p>}
-        {TYPES.map(kind => {
+        {zeroPendingShared && <p className="bo-note" role="note">近 {months} 月沒有待查證訊號的群組：{visibleTypes.filter(kind => entry.signals[kind]?.windows[months].pendingVerification?.count === 0).map(kind => COMPARISON_NAMES[kind]).join('、')}。</p>}
+        {entry.signals['daily-scan-v2'] && <p className="bo-note">美股潛伏自 {entry.signals['daily-scan-v2'].startDate} 起改用新規則；新舊訊號分開計算。</p>}
+        {visibleTypes.map(kind => {
           const signal = entry.signals[kind];
           if (!signal) return <p key={kind} className="bo-note">{NAMES[kind]}：尚無可確認的訊號日期。</p>;
           const result = signal.windows[months];

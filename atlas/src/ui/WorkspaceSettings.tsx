@@ -1,3 +1,4 @@
+import { drawingWidth, DRAWING_WIDTH_HELP } from '../drawing/drawingStyleDefaults';
 import { palette } from '../app/palette';
 import { HelpDisclosure } from './HelpDisclosure';
 import { useEffect, useState, useSyncExternalStore, type FormEvent } from 'react';
@@ -20,8 +21,7 @@ const workspaceTools: Array<{ id: ToolKind; label: string; filled?: boolean; lab
 function styleFor(style: Partial<DrawingStyle> | undefined, filled: boolean): DrawingStyle {
   return {
     color: style?.color ?? palette.drawing,
-    lineWidth: style?.lineWidth ?? 1,
-    widthMode: style ? style.widthMode ?? 'pixels' : 'atr',
+    ...drawingWidth(style),
     lineStyle: style?.lineStyle ?? 'solid',
     opacity: style?.opacity ?? 1,
     ...(filled ? { fillOpacity: style?.fillOpacity ?? 0.08 } : {}),
@@ -115,7 +115,7 @@ export function WorkspaceSettings({ store }: { store: AppStore }) {
         {error && <p className="research-error" role="alert">{error}</p>}
         <button className="primary-button" type="submit" style={{ minHeight: 44 }}>儲存新畫線預設樣式</button>
       </form>
-      <HelpDisclosure label="預設線寬說明">ATR 線寬＝0.02 × 14 根 K 棒 ATR（最小 0.5 像素）；已儲存的線寬維持不變。預設樣式只套用於新畫線。</HelpDisclosure>
+      <HelpDisclosure label="預設線寬說明">{DRAWING_WIDTH_HELP}</HelpDisclosure>
       <section className="settings-subsection" aria-labelledby="debug-setting-heading">
         <h3 id="debug-setting-heading">診斷</h3>
         <label className="research-checkbox">

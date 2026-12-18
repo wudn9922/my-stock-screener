@@ -354,8 +354,9 @@ test('liquidity sample discloses known low volume without calling unknown low', 
   const tw = payload.markets.tw;
   tw.rawEvaluated = tw.evaluated;
   tw.evaluated -= 12;
-  tw.liquidity = { rule: 'prior-completed-sessions-v1', windowSessions: 20, minObservations: 16,
-    minAverageShares: 5000, excludedLow: 12, qualified: 960, unknown: 28, coverageUniverse: 988 };
+  tw.liquidity = { rule: 'prior-completed-sessions-v1', market: 'tw', asOf: tw.asOf,
+    windowSessions: 20, minObservations: 16, minAverageShares: 5000, listed: 1000,
+    excludedLow: 12, qualified: 960, unknown: 28, coverageUniverse: 988 };
   await mockBreakouts(page, payload);
   await page.goto('./?page=markets&market=tw');
   await card(page).getByText('計算與資料說明', { exact: true }).click();
@@ -363,4 +364,19 @@ test('liquidity sample discloses known low volume without calling unknown low', 
   await expect(card(page).locator('.bo-method')).toContainText('日均量須達 5,000 股');
   await expect(card(page).locator('.bo-method')).toContainText('排除低量 12 檔；量不足以判定 28 檔');
   await expect(card(page).locator('.bo-method')).toContainText('仍計為覆蓋缺口');
+});
+
+test('NX1: each retained full-market report discloses its own day and failed coverage', async ({ page }) => {
+  const outcomes = JSON.parse(body);
+  const width = breadthFixture();
+  const reason = '美股覆蓋不足，沿用 2026-10-30（US 全市場有效日線 4643/5311，未達 90%）';
+  Object.assign(width.markets.us, { update: { status: 'retained', reason } });
+  const weekly = '美股覆蓋不足，沿用 ' + outcomes.markets.us.asOf;
+  outcomes.markets.us.update = { status: 'retained', reason: weekly };
+  await mockBreakouts(page, outcomes);
+  await page.route('**/report/breadth.json', route => route.fulfill({ json: width }));
+  await page.goto('./?page=markets&market=us');
+  await expect(card(page).getByText(weekly, { exact: true })).toBeVisible();
+  const breadth = page.getByRole('region', { name: '美股市場寬度', exact: true });
+  await expect(breadth.getByText(reason, { exact: true })).toBeVisible();
 });

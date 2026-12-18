@@ -69,6 +69,9 @@ export class MarketCalendarStore {
     })().finally(() => { if (this.day === day) this.loading = null; });
     return this.loading;
   }
+  /** Last date covered by the validated exchange calendars, not a guessed session. */
+  get validThrough(): string | undefined { return this.document?.validTo; }
+
   /** Calendar-date inclusive; unavailable calendars must not extend an alert's lifetime. */
   recentSessions(market: 'TW' | 'US', today: string, count: number, closed: ReadonlySet<string>): string[] {
     const doc = this.document;

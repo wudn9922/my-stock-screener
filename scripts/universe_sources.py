@@ -565,7 +565,37 @@ US_OTHER_EXCHANGES = {
 }
 
 
-def parse_us_listed(nasdaq_text, other_text, excluded=None):
+def _current_directory(text, today):
+    """Require the New York directory footer from this UTC run day or the previous day."""
+    footer = re.search(r"(?m)^File Creation Time:\s*(\d{10}:\d{2})\|", text)
+    if not today or not footer:
+        return False
+    try:
+        stamp = datetime.strptime(footer[1], "%m%d%Y%H:%M")
+        return (date.fromisoformat(today) - stamp.date()).days in (0, 1)
+    except ValueError:
+        return False
+
+
+def _confirmed_common(row, screener):
+    # A few seasoned Nasdaq issuers carry a legacy When-Issued description.
+    # Never admit a WI instrument just because its base ticker is active. Match
+    # the exact unsuffixed security and issuer against this run's second feed.
+    symbol = row.get("Symbol", "")
+    match = re.fullmatch(r"(.+) - Common Stock When-Issued", row.get("Security Name", ""), re.I)
+    if (not match or not re.fullmatch(r"[A-Z]{1,4}", symbol)
+            or row.get("Financial Status") != "N" or row.get("ETF") != "N"
+            or row.get("Test Issue") != "N" or row.get("NextShares") != "N"):
+        return False
+    peer = screener.get(symbol) or {}
+    expected = match[1] + " Common Stock"
+    return (str(peer.get("name")).strip().casefold() == expected.casefold()
+            and us_exclusion_reason(expected) is None
+            and (number(peer.get("lastSale")) or 0) > 0
+            and (number(peer.get("marketCap")) or 0) > 0)
+
+
+def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=None, today=None):
     """
     nasdaqlisted.txt + otherlisted.txt → {symbol: {name, exchange}}。
     excluded（dict）累計排除原因：test / etf / symbol / 名稱規則的原因。
@@ -585,6 +615,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None):
     if other_text and other_rows and "ACT Symbol" not in other_rows[0] and "CQS Symbol" not in other_rows[0]:
         raise SourceFormatError(f"otherlisted.txt：缺少 ACT Symbol 欄，表頭為 {list(other_rows[0])[:8]}")
 
+    corroborate = current_screener and _current_directory(nasdaq_text, today)
     for row in nasdaq_rows:
         if row.get("Test Issue") == "Y":
             drop("test")
@@ -597,7 +628,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None):
         name = row.get("Security Name", "")
         reason = us_exclusion_reason(name)
 
-        if reason:
+        if reason and not (reason == "when-issued" and corroborate and _confirmed_common(row, current_screener)):
             drop(reason)
             continue
 

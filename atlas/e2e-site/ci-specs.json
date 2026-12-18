@@ -3,6 +3,7 @@
     "approved.spec.ts",
     "entry-risk.spec.ts",
     "foreign-flow.spec.ts",
+    "listed-plot.spec.ts",
     "b15-stock-chart.spec.ts",
     "rut-volume.spec.ts",
     "chart-resume.spec.ts",
@@ -18,10 +19,12 @@
     "pr-a-live-clock.spec.ts",
     "pr-a-quote-status.spec.ts",
     "pr-a-extended-quotes.spec.ts",
+    "active-extended-session.spec.ts",
     "pr-a-legacy-location.spec.ts",
     "pr-a-price-alert.spec.ts",
     "startup-watchlist.spec.ts",
     "market-details.spec.ts",
+    "mms-daily-gap.spec.ts",
     "live-quotes.spec.ts",
     "timeframe-fixed-studies.spec.ts",
     "watchlist-reasons.spec.ts",
@@ -93,6 +96,7 @@
     "share-stock.spec.ts",
     "csp-browser.spec.ts",
     "web-push.spec.ts",
+    "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts"
   ],
@@ -116,6 +120,10 @@
         "desktop-chromium"
       ],
       "reason": "Checks statements and provenance on desktop and explicitly resizes to a phone."
+    },
+    "iphone-chart-panes.spec.ts": {
+      "projects": ["iphone-webkit"],
+      "reason": "Retina iPhone chart pane placement, touch readouts, date/units and phone screenshots."
     },
     "same-time-volume.spec.ts": {
       "projects": [

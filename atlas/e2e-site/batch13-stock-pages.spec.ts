@@ -25,6 +25,15 @@ test('B25–26: after the Taiwan close, top and chart do not label the confirmed
   await expect(ratio).toContainText('量比（全日）');
   await expect(ratio).toContainText('2.40×');
   await expect(ratio).toHaveAttribute('title', /收盤集合競價/);
+  // The same latest-session ratio must not appear when the visible OHLC
+  // switches to an older candle.
+  const plot = page.getByTestId('chart').locator('.tv-lightweight-charts tr:first-child td:nth-child(2) canvas').last();
+  await settleLayout(page);
+  const bounds = (await plot.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await expect(ratio).toBeHidden();
+  await page.mouse.move(0, 0);
+  await expect(ratio).toBeVisible();
 });
 
 test('B39: a pending listed request cannot render its portal in the volume or research tab', async ({ page }, info) => {

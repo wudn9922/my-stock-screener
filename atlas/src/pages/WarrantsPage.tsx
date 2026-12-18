@@ -108,6 +108,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   const calendarPending = calendarDay !== today;
   const todaySession = marketCalendar.sessionForDate('TW', today);
   const calendarKnown = todaySession !== undefined;
+  const includeToday = !!todaySession && now < todaySession.close * 1000;
   const priceLoaded = underlying?.symbol === symbol && underlying.context === context;
   const observed = priceLoaded ? underlying.quote : null;
   const mostRecentSession = marketCalendar.recentSessions('TW', today, 3, new Set()).filter(day => {
@@ -120,9 +121,9 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
     && observed.asOf * 1000 <= now && Number.isFinite(observed.price) && observed.price > 0 ? observed.price : null;
   const candidateRows = useMemo(() => invalidDateRange ? [] : filterWarrants(file?.warrants ?? [], type, from, to, today),
     [file, type, from, to, today, invalidDateRange]);
-  const { included: filtered, targets, days, unknownDays, unknownStrike } = useMemo(() => warrantCandidates(calendarPending ? [] : candidateRows, {
-    price, maxDistance: distance, minimum, today,
-  }), [candidateRows, price, distance, minimum, today, calendarPending]);
+  const { included: filtered, targets, days, confirmedMinimum, unknownDays, unknownStrike } = useMemo(() => warrantCandidates(calendarPending ? [] : candidateRows, {
+    price, maxDistance: distance, minimum, today, includeToday,
+  }), [candidateRows, price, distance, minimum, today, calendarPending, includeToday]);
   const filtersPending = calendarPending || !priceLoaded;
   const key = useMemo(() => filtersPending ? '' : targets.map(row => row.symbol).join(','), [targets, filtersPending]);
   const scopeId = JSON.stringify([symbol, type, from, to, minimum, distance, today, key]);
@@ -182,8 +183,8 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
         <p>符合 {filtered.length.toLocaleString()} 檔{capped ? (scan?.attempted === targets.length
           ? `，已查前 ${targets.length} 檔` : `，最多查前 ${targets.length} 檔`) : ''}。</p>
         {capped && <p className="muted">有限額時，優先查最接近價平、再按剩餘交易日較多的權證。未查不代表沒有掛牌或掛價。</p>}
-        {!calendarKnown && minimum > 0 && <p className="muted">暫無可核實的台灣交易日曆；可選「不限制」查看清單，不以日曆天數代替交易日。</p>}
-        {calendarKnown && unknownDays > 0 && <p className="muted">{unknownDays.toLocaleString()} 檔最後交易日超出交易日曆或未能核對，未套入交易日篩選。</p>}
+        {!calendarKnown && minimum > 0 && <p className="muted">暫無可核實的台灣交易日曆，已排除無法確認剩餘交易日的權證；可選「不限制」查看清單。</p>}
+        {calendarKnown && unknownDays > 0 && <p className="muted">{unknownDays.toLocaleString()} 檔無法確認符合剩餘交易日門檻，已排除。</p>}
         {unknownStrike > 0 && <p className="muted">{unknownStrike.toLocaleString()} 檔缺履約價，未套入價內外篩選。</p>}
       </>}
       {key && <div className="warrant-coverage">
@@ -210,6 +211,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
           const book = q?.status === 'available' ? q : undefined;
           const spread = spreadPercent(q);
           const sessions = days.get(row.lastTradingDate);
+          const dayCount = sessions ?? confirmedMinimum.get(row.lastTradingDate);
           const moneyness = warrantMoneyness(price, row.strikePrice, row.type);
           return <article className="card warrant-row" key={row.symbol} aria-label={row.symbol}>
             <header><b>{row.code} {row.name}</b><span>{row.type === 'call' ? '認購' : '認售'} · {row.market === 'TWSE' ? '上市' : '上櫃'}</span></header>
@@ -219,7 +221,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
             </dl>}
             <dl className="warrant-details">
               <div><dt>履約價</dt><dd>{formatPrice(row.strikePrice, 2)}</dd></div><div><dt>行使比例</dt><dd>{row.exerciseRatio === null ? '—' : formatPrice(row.exerciseRatio, 3)}</dd></div>
-              <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}{sessions != null && <small className="warrant-session-count">可交易 {sessions} 天{todaySession && '（含今日交易日）'}</small>}</dd></div>
+              <div><dt>到期日</dt><dd>{row.expiryDate}</dd></div><div><dt>最後交易日</dt><dd>{row.lastTradingDate}{dayCount != null && <small className="warrant-session-count">可交易 {dayCount.toLocaleString('zh-TW')}{sessions == null ? '+' : ''} 天{includeToday && '（含今日交易日）'}</small>}</dd></div>
               <div><dt>價內外程度</dt><dd>{formatPercent(moneyness, 1)}</dd></div><div><dt>發行商</dt><dd>{warrantIssuerName(row.issuer)}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{quantity(book?.bidSize)}／{quantity(book?.askSize)}</dd></div>}
             </dl>
             {!q?.snapshot && <p className="muted">{guest ? '買賣報價需登入' : q ? <>{q.status === 'source_unavailable' && q.reason ? failureText[q.reason] : statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : capped && !targetSymbols.has(row.symbol) ? '超出本輪查詢上限，未查報價' : '尚未取得報價'}</p>}

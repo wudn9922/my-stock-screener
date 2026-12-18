@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  dataStatusSnapshotExpiresAt,
   fetchDataStatus,
   formatWorkflowInterval,
   WORKFLOW_CADENCE_LABELS,
@@ -10,6 +11,16 @@ import {
   workflowLabel,
   workflowDeliveryEvidence,
 } from "../src/report/dataStatus";
+
+describe("data status snapshot expiry", () => {
+  it("uses the 10h, 5h and overnight 9h schedule intervals, anchored at actual publication", () => {
+    expect(dataStatusSnapshotExpiresAt("2026-12-16T00:42:00Z")).toBe(Date.parse("2026-12-16T10:42:00Z"));
+    expect(dataStatusSnapshotExpiresAt("2026-12-16T10:42:00Z")).toBe(Date.parse("2026-12-16T15:42:00Z"));
+    expect(dataStatusSnapshotExpiresAt("2026-12-15T15:42:31Z")).toBe(Date.parse("2026-12-16T00:42:31Z"));
+    expect(dataStatusSnapshotExpiresAt("2026-12-16T10:34:00Z")).toBe(Date.parse("2026-12-16T20:34:00Z"));
+    expect(dataStatusSnapshotExpiresAt("not an instant")).toBeNull();
+  });
+});
 
 const source = (id: string, market: string, status: string) => ({
   id,
@@ -45,6 +56,29 @@ export const statusFixture = {
   ],
 };
 describe("data status contract", () => {
+  it("reconciles US stale archive counts and isolates invalid audit data", () => {
+    const audit = { observedAt: statusFixture.generatedAt, count: 7, signalOnly: 1, unknownIndex: 3,
+      scanSessions: 19, reasonCounts: { "us-source-revision": 5, unknown: 2 } };
+    const read = (value: unknown) => {
+      const result = parseDataStatus({ ...statusFixture, archiveStaleUS: value });
+      if (result.status !== "ok") throw new Error("unrelated inventory must stay available");
+      return result.data.archiveStaleUS;
+    };
+    expect(read(audit)).toEqual(audit);
+    for (const patch of [{ count: 6 }, { signalOnly: 8 }, { scanSessions: 22 }, { reasonCounts: { private: 7 } }])
+      expect(read({ ...audit, ...patch })).toBeNull();
+    expect(read(undefined)).toBeUndefined();
+    const sourceRevision = { reasonCounts: { "legacy-ohl": 3, "close-mismatch": 1, unclassified: 1 },
+      cooldown: 4, due: 1, legacyEligible: 2 };
+    expect(read({ ...audit, sourceRevision })?.sourceRevision).toEqual(sourceRevision);
+    for (const patch of [{ due: 2 }, { legacyEligible: 4 }, { reasonCounts: { private: 5 } },
+      { reasonCounts: { "close-mismatch": 4 } }, { reasonCounts: { "close-mismatch": 5, "legacy-ohl": 0 } }]) {
+      const result = read({ ...audit, sourceRevision: { ...sourceRevision, ...patch } });
+      expect(result?.sourceRevision).toBeUndefined();
+      expect(result?.count).toBe(7);
+    }
+  });
+
   it("accepts old status JSON and distinguishes missing, unknown and unconfigured external delivery", () => {
     const old = parseDataStatus(statusFixture);
     expect(old.status).toBe("ok");
@@ -290,11 +324,19 @@ it("only reports recognized current artifact outcomes without weakening the snap
 });
 
 it("labels a missed Saturday publication separately from a manual preview",()=>{
- const parsed=parseDataStatus({...statusFixture,workflows:[{...statusFixture.workflows[0],file:"schedule-us-saturday.yml",status:"late",conclusion:null}]});
+ const parsed=parseDataStatus({...statusFixture,generatedAt:"2026-12-20T04:00:00Z",workflows:[{...statusFixture.workflows[0],file:"schedule-us-saturday.yml",status:"late",conclusion:null}]});
  expect(parsed.status==="ok"&&workflowLabel(parsed.data.workflows[0])).toBe("上週六未交付");
 });
 
 it('does not count last week’s success as the current Saturday slot',()=>{
- const parsed=parseDataStatus({...statusFixture,generatedAt:'2026-12-15T04:00:00Z',workflows:[{...statusFixture.workflows[0],file:'schedule-us-saturday.yml',startedAt:'2026-12-05T09:00:00Z',conclusion:'success'}]});
+ const parsed=parseDataStatus({...statusFixture,generatedAt:'2026-12-27T04:00:00Z',workflows:[{...statusFixture.workflows[0],file:'schedule-us-saturday.yml',startedAt:'2026-12-19T09:00:00Z',conclusion:'success'}]});
  expect(parsed.status==='ok'&&workflowLabel(parsed.data.workflows[0])).toBe('上週六未交付');
+});
+
+it('ignores a saved missed Saturday slot that predated the workflow', () => {
+  const parsed = parseDataStatus({ ...statusFixture, generatedAt: '2026-12-13T04:00:00Z',
+    workflows: [{ ...statusFixture.workflows[0], file: 'schedule-us-saturday.yml',
+      status: 'late', conclusion: null, reason: '2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）' }] });
+  expect(parsed.status === 'ok' && parsed.data.workflows[0].status).toBe('not_due');
+  expect(parsed.status === 'ok' && statusSummary([], parsed.data.workflows).late).toBe(0);
 });

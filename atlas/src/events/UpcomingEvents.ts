@@ -12,6 +12,10 @@ const eventSchema = z.object({
   kind: z.enum(['earnings', 'stock-dividend', 'cash-dividend', 'disposal-start', 'disposal-end', 'notice', 'holiday', 'early-close', 'fomc']),
   date: day, startsAt: z.string().datetime({ offset: true }).optional(), detail: z.string(), source: z.string(),
 }).refine(row => (row.symbol === null) === ['holiday', 'early-close', 'fomc'].includes(row.kind));
+const sourceUpdate = z.discriminatedUnion('status', [
+  z.object({ status: z.literal('retained'), through: day }),
+  z.object({ status: z.literal('unavailable') }),
+]);
 const moveSchema = z.object({
   samples: z.number().int().min(0).max(8), gapPct: nonnegative.nullable(), dayPct: nonnegative.nullable(),
   first: day.nullable(), last: day.nullable(),
@@ -25,11 +29,30 @@ export const upcomingEventsSchema = z.object({
     retainedAlertHistories: nonnegative.int().optional(),
   }),
   retainedAlertHistoryThrough: day.optional(),
+  alertSourceUpdates: z.object({ 'TWO:notice': sourceUpdate.optional(), 'TWO:disposal': sourceUpdate.optional() }).optional(),
   events: z.array(eventSchema), moves: z.record(z.string(), moveSchema),
 });
 export type UpcomingEvents = z.infer<typeof upcomingEventsSchema>;
 export type UpcomingEvent = z.infer<typeof eventSchema>;
 export const EVENTS_UNAVAILABLE = '事件資料暫時無法載入';
+
+/** This is a separate receipt: never mistake a CDN's older warning for the current report. */
+export async function retainedEventsStamp(signal: AbortSignal): Promise<string | null> {
+  try {
+    const response = await fetch(new URL('upcoming-events-status.json', reportUrl()), { signal, cache: 'no-cache' });
+    if (!response.ok) return null;
+    const result = z.object({
+      version: z.literal(1), status: z.literal('kept'),
+      checkedAt: z.string().datetime({ offset: true }), artifactGeneratedAt: z.string().datetime({ offset: true }),
+    }).safeParse(await response.json());
+    if (!result.success) return null;
+    const { checkedAt, artifactGeneratedAt } = result.data;
+    return Date.parse(artifactGeneratedAt) <= Date.parse(checkedAt) && Date.parse(checkedAt) <= Date.now() + 300000
+      ? artifactGeneratedAt : null;
+  } catch {
+    return null; // A missing receipt must not block the independently validated event file.
+  }
+}
 
 export async function fetchUpcomingEvents(signal?: AbortSignal): Promise<UpcomingEvents> {
   const response = await fetch(new URL('upcoming-events.json', reportUrl()), { signal, cache: 'no-cache' });

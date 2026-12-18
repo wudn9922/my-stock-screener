@@ -1,3 +1,4 @@
+from copy import deepcopy
 import unittest
 
 from scripts.us_revision_append import evaluate_final
@@ -50,11 +51,13 @@ class CanonicalRevisionTests(unittest.TestCase):
         old, src = self.sample(.94)
         old[1][1:4] = [".1","1.11",".09"]
         src[1][1:4] = [".0989","1.11",".09"]
-        self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["reason"],
-                         "ohl-outside-tolerance")
+        beyond = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(beyond["status"], "would-append")
+        self.assertTrue(beyond["receipt"]["ohlBeyondMinor"])
         src[1][1] = .098999999
-        self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["status"],
-                         "would-append")
+        within = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(within["status"], "would-append")
+        self.assertFalse(within["receipt"]["ohlBeyondMinor"])
 
     def test_minor_route_needs_a_current_difference_within_close_ratio_even_if_one_tick(self):
         dates = self.days[:2]
@@ -67,3 +70,65 @@ class CanonicalRevisionTests(unittest.TestCase):
         self.assertEqual(check()["reason"], "not-a-current-minor-revision")
         new[0][4] = 1.005
         self.assertEqual(check()["status"], "would-append")
+
+    def test_invalid_archive_diagnostic_does_not_expose_untrusted_values(self):
+        old, src = self.sample(.94)
+        old[0][5] = "private-value\n::warning::raw"
+        result = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(result["reason"], "invalid-archive-row")
+        self.assertEqual(result["invalidRow"], {
+            "scope": "archive", "row": 1, "date": self.days[0], "field": "volume", "category": "non-numeric",
+        })
+        self.assertNotIn("private-value", str(result))
+
+    def test_required_invalid_source_rows_have_safe_distinct_categories(self):
+        old, src = self.sample(.94)
+        for column, value, field, category in [
+            (1, None, "open", "missing"),
+            (2, 1.0499999, "high", "ohlc-bounds"),
+            (3, "NaN", "low", "nonfinite"),
+            (4, 0, "close", "nonpositive"),
+            (5, None, "volume", "missing"),
+            (5, 100.5, "volume", "fractional"),
+            (5, -1, "volume", "negative"),
+            (0, self.days[1], "date", "duplicate-session"),
+        ]:
+            with self.subTest(field=field, category=category):
+                rows = deepcopy(src)
+                rows[-1][column] = value
+                result = evaluate_final("BLRX", old, rows, completed_sessions=self.days, split_days=[])
+                self.assertEqual(result["reason"], "invalid-source-row")
+                self.assertEqual(result["invalidRow"]["field"], field)
+                self.assertEqual(result["invalidRow"]["category"], category)
+                self.assertEqual(result["invalidRow"]["row"], 3)
+                self.assertIsNone(result["receipt"])
+
+    def test_exact_ohl_boundary_does_not_change_history_or_admit_larger_changes(self):
+        old, src = self.sample(".9401")
+        src[0][2] = ".9898"  # exactly 1% above the archived high of .9800
+        def check():
+            return evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+
+        unchanged = deepcopy(old)
+        result = check()
+        self.assertEqual(result["status"], "would-append")
+        self.assertEqual(result["appendCount"], 1)
+        self.assertEqual(result["maxDifference"]["close"], 0)
+        self.assertEqual(old, unchanged)
+        self.assertFalse(result["receipt"]["ohlBeyondMinor"])
+        src[0][2] = ".9899"
+        beyond = check()
+        self.assertEqual(beyond["status"], "would-append")
+        self.assertTrue(beyond["receipt"]["ohlBeyondMinor"])
+        self.assertEqual(old, unchanged)
+
+    def test_ohl_only_revision_appends_but_any_close_beyond_one_tick_still_holds(self):
+        old, src = self.sample(".9401")
+        src[0][1:4] = [".80", "1.20", ".70"]  # open/high/low revised far beyond 1%
+        result = evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])
+        self.assertEqual(result["status"], "would-append")
+        self.assertTrue(result["receipt"]["ohlBeyondMinor"])
+        self.assertEqual(result["receipt"]["preservedThrough"], old[-1][0])
+        src[0][4] = ".9200"  # a close outside one tick is still not admitted
+        self.assertEqual(evaluate_final("BLRX", old, src, completed_sessions=self.days, split_days=[])["reason"],
+                         "close-mismatch")

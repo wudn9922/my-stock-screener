@@ -161,6 +161,37 @@ class UsListUnchangedTest(unittest.TestCase):
         self.assertEqual(inspect.signature(market_scan.scan_market).parameters["report_options"].kind, inspect.Parameter.VAR_KEYWORD)
 
 
+class UsDailyLatentTest(unittest.TestCase):
+    def test_same_completed_session_volume_guard_and_rank(self):
+        from scripts.market_sessions import UNKNOWN_VOLUME_DATES
+
+        frames = {
+            "EDGE": frame(RISING, 500_000), "TOP": frame(RISING, 800_000),
+            "OLD_RANK": frame(RISING, 2_000_000), "NO_RANK": frame(RISING, 1_500_000),
+            "SMALL": frame(RISING, 499_999), "FALL": frame(FALLING),
+            "STALE": frame(RISING, end="2026-10-19"), "UNKNOWN": frame(RISING),
+        }
+        frames["UNKNOWN"].attrs[UNKNOWN_VOLUME_DATES] = (END + "T00:00:00",)
+        ranks = {"TOP": 93, "EDGE": 71, "OLD_RANK": 99}
+        universe = {"records": [{"symbol": s, "asOf": "2026-10-19" if s == "OLD_RANK" else END} for s in ranks]}
+        with patch.object(market_scan, "build_stock_data", return_value={}):
+            result = market_scan.us_latent_report(
+                list(frames), frames, lambda s: {"rsRank": ranks.get(s)}, universe, END
+            )
+        self.assertEqual(tickers_of(result), ["TOP", "EDGE", "OLD_RANK", "NO_RANK"])
+        self.assertEqual(market_scan.scan_candidate_dates(frames, frames, latent_rules=True, as_of=END),
+                         (8, {END: 6}))
+
+    def test_us_early_close_and_holiday(self):
+        from datetime import datetime, timezone
+
+        def session(day, hour):
+            return market_scan.latest_completed_us_session(datetime(2026, 11, day, hour, tzinfo=timezone.utc))
+        self.assertEqual(session(26, 23), "2026-11-25")  # Thanksgiving closed
+        self.assertEqual(session(27, 17), "2026-11-25")
+        self.assertEqual(session(27, 18), "2026-11-27")  # 13:00 EST close
+
+
 class ReportRsRankOfTest(unittest.TestCase):
     def test_reads_rs_rank_from_the_metrics_lookup(self):
         lookup = {"A.TW": {"rsRank": 77}, "B.TW": {"rsRank": None}, "C.TW": None}
@@ -197,13 +228,15 @@ class WiringTest(unittest.TestCase):
         tw_scan = source.index("_market_scan_report(", universe_call)
         self.assertLess(universe_call, tw_scan)
         self.assertEqual(source.count("build_report_universe("), 1)
-        self.assertEqual(source.count("_market_scan_report("), 2)
+        self.assertEqual(source.count("_market_scan_report("), 1)
+        self.assertEqual(source.count("us_latent_report("), 1)
         tw_call = source[tw_scan:source.index(")\n\n", tw_scan)]
         for needle in ("tw_tickers", "tw_frames", "TW_MIN_VOLUME", "latent_rules=True", "rs_rank_of=report_rs_rank_of("):
             self.assertIn(needle, tw_call)
         self.assertIn("metrics_lookup", tw_call)
-        # 美股清單仍使用原本無篩選選項，且兩市場都只收集一次。
-        self.assertIn("us_all = _market_scan_report(us_tickers, us_frames)", source)
+        # 美股改用已收盤 session 的 RS 與潛伏規則；每市場仍只收集一次。
+        self.assertIn("us_all = us_latent_report(us_tickers, us_frames, metrics_lookup,", source)
+        self.assertIn("latent_rules=True, as_of=us_session", source)
         self.assertEqual(source.count("= collect_market_frames("), 2)
         self.assertNotIn("scan_market(\n        tw_tickers", source)
         # 下載（collect_market_frames）早於篩選；universe 與 lookup 只建一次後沿用到報告 JSON

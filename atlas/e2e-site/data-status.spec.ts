@@ -83,6 +83,35 @@ const payload = {
   ],
 };
 
+test("US archive audit distinguishes recent signals from listed stocks before collection", async ({ page }) => {
+  await mockSite(page);
+  const archiveStaleUS = { observedAt: "2026-12-17T03:00:00Z", count: 436, signalOnly: 4,
+    unknownIndex: 3, scanSessions: 19,
+    reasonCounts: { "us-source-revision": 413, "incomplete-history": 7, "insufficient-budget": 7, unknown: 6,
+      "nonpositive-or-nonfinite-price": 2, "nonpositive-or-nonfinite-price; alpaca:no-bar": 1 },
+    sourceRevision: { reasonCounts: { "legacy-ohl": 259, "close-mismatch": 88, "invalid-row": 63, "history-gap": 3 },
+      cooldown: 335, due: 78, legacyEligible: 199 } };
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload,
+    generatedAt: "2026-12-17T04:00:00Z", archiveStaleUS } }));
+  await page.goto("./?page=console&view=status");
+  const audit = page.getByRole("region", { name: "美股封存落後原因" });
+  await expect(audit).toContainText("收集前共 436 檔");
+  await expect(audit).toContainText("現行名單 432 檔，另有近期訊號 4 檔");
+  await expect(audit).toContainText("美股來源修正比對未通過 413 檔");
+  await expect(audit).toContainText("尚無足夠紀錄判斷 6 檔");
+  await expect(audit).toContainText("近期訊號紀錄 19/21 日，另有 3 檔");
+  await audit.getByText("來源修正暫緩細分", { exact: true }).click();
+  await expect(audit.getByText("舊規則：開高低差異 259 檔")).toBeVisible();
+  await expect(audit.getByText("收盤價比對未通過 88 檔")).toBeVisible();
+  await expect(audit.getByText("來源或封存資料列無效 63 檔")).toBeVisible();
+  await expect(audit.getByText("歷史交易日不完整 3 檔")).toBeVisible();
+  await expect(audit).toContainText("等待重試 335 檔 · 已可重試 78 檔");
+  await expect(audit).toContainText("199 檔曾被舊開高低規則擋住，可優先重新核對，不代表資料已回補");
+  await audit.scrollIntoViewIfNeeded();
+  await settleLayout(page);
+  expect(await audit.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+});
+
 test("news capture failures show the retained snapshot age, not a trading-day lag", async ({ page }) => {
   await mockSite(page);
   const shot = { ...sources[2], id: "news-shot-barrons", name: "Barron's 新聞截圖", market: "US",
@@ -236,6 +265,23 @@ test("all healthy sources display 全部正常", async ({ page }) => {
   await expect(
     page.locator('.data-status-summary').getByRole('status').filter({ hasText: /^全部正常$/ }),
   ).toBeVisible();
+});
+
+test("[B18 DS1] stale publication is explicit and a fresh replacement clears the warning", async ({ page }) => {
+  await page.clock.setFixedTime(new Date("2026-12-16T07:20:00Z"));
+  await mockSite(page);
+  let snapshot = "2026-12-15T15:42:31Z";
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, generatedAt: snapshot } }));
+  await page.goto("./?page=console");
+  await openConsoleSection(page, "status");
+  const summary = page.locator(".data-status-summary");
+  await expect(summary.getByRole("alert")).toContainText("狀態快照過期");
+  await expect(summary).toContainText("23:42");
+  await expect(summary.getByRole("alert")).toContainText("不能代表工作目前仍在執行");
+  snapshot = "2026-12-16T07:19:00Z";
+  await summary.getByRole("button", { name: "重新載入狀態" }).click();
+  await expect(summary).toContainText("15:19");
+  await expect(summary.getByRole("alert")).toHaveCount(0);
 });
 
 test("missing, malformed and offline status files keep settings usable and support retry", async ({
@@ -486,14 +532,15 @@ test("quarterly calibration before its first tick is not a failed or missing run
 
 test("a missed Saturday publication appears in health totals, not as an unknown run", async ({ page }) => {
   await mockSite(page);
+  await page.clock.setFixedTime(new Date("2026-12-20T10:00:00Z"));
   const run = {
     file: "schedule-us-saturday.yml", name: "週六美股報告", status: "late",
     conclusion: null, startedAt: null, updatedAt: null,
     url: "https://github.com/wudn9922/my-stock-screener/actions/workflows/schedule-us-saturday.yml",
-    reason: "2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）",
+    reason: "2026-12-19 08:47 UTC 時段逾期／未執行（預覽不算交付）",
   };
   await page.route("**/report/data-status.json", route =>
-    route.fulfill({ json: { ...payload, sources: [sources[0]], workflows: [run] } }));
+    route.fulfill({ json: { ...payload, generatedAt: "2026-12-20T09:30:00Z", sources: [sources[0]], workflows: [run] } }));
   await page.goto("./?page=console");
   await openConsoleSection(page, "status");
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });
@@ -578,4 +625,38 @@ test("insider dispatch arrival does not claim a successful publication receipt",
   await page.getByRole("button", { name: "重新載入狀態", exact: true }).click();
   await expect(delivery).toContainText("最近收據時段 2026/12/16");
   await expect(delivery).not.toContainText("尚未收到成功收據");
+});
+
+test('C10: a missing optional nightly report is not requested on every navigation', async ({ page }) => {
+  await mockSite(page);
+  let attempts = 0;
+  await page.route('**/report/nightly-market-slices.json', route => {
+    attempts += 1;
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('./?page=markets&market=tw');
+  await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+  await expect.poll(() => attempts).toBe(1);
+  const documentStart = await page.evaluate(() => performance.timeOrigin);
+  const nav = page.getByRole('navigation').filter({
+    has: page.getByRole('button', { name: '市場', exact: true }),
+  }).first();
+  await nav.getByRole('button', { name: '個股', exact: true }).click();
+  await expect(page.getByTestId('stock-tab-research')).toBeVisible();
+  await page.getByTestId('stock-tab-research').click();
+  await expect(page.getByRole('region', { name: '研究', exact: true })).toBeVisible();
+  await nav.getByRole('button', { name: '市場', exact: true }).click();
+  await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+  expect(attempts).toBe(1);
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length })))
+    .toEqual({ local: 0, session: 0 });
+
+  // A browser reload starts a new document: it must not recover any cached
+  // negative receipt from disk, even in the same tab's sessionStorage.
+  await page.reload();
+  await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+  await expect.poll(() => attempts).toBe(2);
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length })))
+    .toEqual({ local: 0, session: 0 });
 });

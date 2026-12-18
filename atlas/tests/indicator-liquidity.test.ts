@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import { indicatorLiquiditySchema, liquidityDescription } from '../src/report/indicatorLiquidity';
 
 const published = {
-  rule: 'prior-completed-sessions-v1', windowSessions: 20, minObservations: 16,
-  minAverageShares: 5000, excludedLow: 12, unknown: 8, qualified: 980, coverageUniverse: 988,
+  rule: 'prior-completed-sessions-v1', market: 'tw', asOf: '2026-12-15',
+  windowSessions: 20, minObservations: 16, minAverageShares: 5000, listed: 1000,
+  excludedLow: 12, unknown: 8, qualified: 980, coverageUniverse: 988,
 };
 
 describe('full-market indicator liquidity', () => {

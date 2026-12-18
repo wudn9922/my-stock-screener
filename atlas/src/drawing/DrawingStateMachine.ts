@@ -11,6 +11,7 @@ import type {
   ToolKind,
 } from './DrawingModel';
 import { hitTest } from './HitTester';
+import { drawingWidth } from './drawingStyleDefaults';
 import { magnet } from './MagnetEngine';
 import { editPoint, moveDrawing } from './Movement';
 import type { TimeMapper } from '../chart/TimeMapper';
@@ -60,6 +61,7 @@ export class DrawingStateMachine {
     private commit: (drawings: Drawing[], label: string) => void,
     private selection: (id: string | null, point?: Point) => void,
     private defaults: (type: ToolKind) => Partial<DrawingStyle> = () => ({}),
+    private horizontalPrice: (price: number) => number = price => price,
   ) {}
   setTool(tool: ActiveTool) {
     this.cancel();
@@ -73,6 +75,7 @@ export class DrawingStateMachine {
     const a = this.projection.toAnchor(point);
     if (!a) return null;
     const result = magnet(a, point, this.mapper, this.projection, snap && this.magnetOn);
+    if (this.tool === 'horizontal') return { ...result, price: this.horizontalPrice(result.price) };
     return this.tool === 'ray' && this.first ? { ...result, price: this.first.price } : result;
   }
   begin(point: Point, pointerId: number, touch: boolean): boolean {
@@ -186,6 +189,7 @@ export class DrawingStateMachine {
   ): Drawing {
     const style = this.defaults(type);
     const { hiddenLevels, ...otherStyle } = style;
+    const width = drawingWidth(style);
     const fibDefaultLevels = new Set<number>(DEFAULT_FIB_LEVELS);
     return {
       id,
@@ -199,12 +203,9 @@ export class DrawingStateMachine {
       style: {
         ...otherStyle,
         color: style.color ?? palette.drawing,
-        lineWidth: style.lineWidth ?? 2,
-        ...(style.widthMode !== undefined
-          ? { widthMode: style.widthMode }
-          : style.lineWidth === undefined
-            ? { widthMode: 'pixels' as const }
-            : {}),
+        lineWidth: width.lineWidth,
+        // Previously saved widths without a mode already mean pixels.
+        ...(style.widthMode !== undefined || style.lineWidth === undefined ? { widthMode: width.widthMode } : {}),
         ...(type === 'fibonacci' && hiddenLevels
           ? { hiddenLevels: hiddenLevels.filter((level) => fibDefaultLevels.has(level)) }
           : {}),

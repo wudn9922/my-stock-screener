@@ -13,6 +13,7 @@ import { coloredVolume } from '../src/indicators/Volume';
 import * as fugle from '../../supabase/functions/market-chart/fugle';
 import * as verifiedVolume from '../../supabase/functions/market-chart/tw-five-minute-volume';
 import * as mis from '../../supabase/functions/market-chart/twse-mis';
+import { tpexIndexDaily } from '../../supabase/functions/market-chart/tpex-index-daily';
 import * as access from '../../supabase/functions/market-chart/access';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
@@ -60,7 +61,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
+function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; tpexResponse?: () => Response; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -82,6 +83,7 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
       if (!options.mexcResponse) throw new Error('Unexpected MEXC call');
       return options.mexcResponse();
     }
+    if (url.hostname === 'www.tpex.org.tw') return options.tpexResponse?.() ?? new Response(null, { status: 503 });
     if (url.hostname === 'mis.twse.com.tw') {
       if (fail === 'network' || fail === 'timeout') throw new DOMException('fixture failure', 'AbortError');
       if (fail === 'http') return new Response('offline', { status: 503 });
@@ -117,7 +119,7 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...listed, ...mexc, ...mis, TwseMisClient: BoundMis,
+    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...listed, ...mexc, ...mis, TwseMisClient: BoundMis, tpexIndexDaily: (at: number) => tpexIndexDaily(at, fetcher),
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
@@ -309,6 +311,20 @@ describe('market-chart warrant book endpoint', () => {
 });
 
 describe('market-chart endpoint MIS integration (all upstreams are fake)', () => {
+  it('serves official exact-day TPEx OHLC after close when neither Yahoo nor MIS has the OTC close', async () => {
+    const now = Date.parse('2026-12-16T13:35:00+08:00');
+    const h = harness({ now, fail: 'http', tpexResponse: () => Response.json({ aaData: [
+      ['115/12/15', '283.50', '284.50', '279.00', '280.77'],
+      ['115/12/16', '279.00', '287.25', '278.50', '286.55'],
+    ] }) });
+    const result = await (await h.request('quotes=%5ETWOII')).json();
+    expect(result).toMatchObject({ errors: {}, results: { '^TWOII': { atlasTpexIndexDaily: [
+      { day: '2026-12-15', close: 280.77 },
+      { day: '2026-12-16', open: 279, high: 287.25, low: 278.5, close: 286.55 },
+    ] } } });
+    expect(h.yahooSymbols()).toEqual([]);
+  });
+
   it('uses one MIS batch for mixed TW/US requests and supplies the otherwise absent OTC index', async () => {
     const h = harness(), response = await h.request('quotes=^TWII,2330.TW,^TWOII,6488.TWO,AAPL');
     expect(response.status).toBe(200);

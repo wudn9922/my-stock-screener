@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { archives, openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
+import { buildReport, dailyBars, directory, mockSite, yahooChart } from './mocks';
 import { accessEnvelope, accountDatabase, accountPreference, installLineAccount, OWNER_USER_ID, mockMarketLogin } from './account-fixture';
 import { createWatchlist } from '../src/watchlists/model';
 
@@ -31,12 +31,18 @@ async function cloudOwner(page: Page) {
 test('without lists the board opens on LINE 熱門 with quotes, and explains the empty sources', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   const requested = await mockSite(page);
+  // A LINE symbol-only feed resolves its spoken name from the same cleaned directory as the visible row.
+  await page.route('**/my-stock-screener/atlas/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: directory.items.map(item =>
+      item[0] === 'NVDA' ? [item[0], 'NVIDIA Corporation Common Stock (new)', item[2]] : item),
+  } }));
   await trending(page, ['NVDA', 'AAPL', 'MSFT']);
   await page.goto('./?page=watchlist');
   await expect(board(page)).toBeVisible();
   await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
   await expect(rows(page)).toHaveCount(3);
-  await expect(rows(page).first()).toHaveAccessibleName('NVDA 行情，開啟個股');
+  await expect(rows(page).first()).toHaveAccessibleName('NVIDIA Corporation NVDA 行情，開啟個股');
+  await expect(rows(page).first().locator('.wb-name small')).toHaveText('NVIDIA Corporation');
   await expect(rows(page).first().locator('.wb-change')).toHaveText(/^▲ \d+\.\d{2}%$/);
   await expect(rows(page).nth(2).locator('.wb-change')).toHaveText(/^▼ \d+\.\d{2}%$/);
   await expect(rows(page).first().locator('polyline')).toHaveAttribute('points', /^0\.0,/);
@@ -246,6 +252,10 @@ test('upcoming events retain the last successful report on 503 after reopening a
   const today = new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
   const oldTime = new Date(now - 86400000).toISOString(), newTime = new Date(now).toISOString();
   const events = (detail: string) => [{ symbol: null, market: 'US', kind: 'fomc', date: today, detail, source: 'fixture' }];
+  // Even a cached failure receipt cannot mark the next independently generated file as old.
+  await page.route('**/report/upcoming-events-status.json', route => route.fulfill({ json: {
+    version: 1, status: 'kept', checkedAt: newTime, artifactGeneratedAt: oldTime, reason: 'official-alert',
+  } }));
   let response: 'old' | 'fail' | 'new' = 'old', requests = 0;
   await page.route('**/report/upcoming-events.json', route => {
     requests++;
@@ -253,7 +263,8 @@ test('upcoming events retain the last successful report on 503 after reopening a
     return response === 'fail' ? route.fulfill({ status: 503, body: 'unavailable' }) : route.fulfill({ json: {
       version: 1, generatedAt: response === 'old' ? oldTime : newTime,
       coverage: { earnings: 0, alerts: 0, dividends: 0, cashDividends: 0, retainedAlertHistories: response === 'old' ? 1 : 0 },
-      ...(response === 'old' ? { retainedAlertHistoryThrough: '2026-12-07' } : {}),
+      ...(response === 'old' ? { retainedAlertHistoryThrough: '2026-12-07' }
+        : { alertSourceUpdates: { 'TWO:notice': { status: 'unavailable' } } }),
       events: events(response === 'old' ? '上次有效測試事件' : '重新取得測試事件'), moves: {},
     } });
   });
@@ -269,6 +280,7 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await expect(card).toHaveJSProperty('open', true);
   await expect(card).toContainText('上次有效測試事件');
   await expect(timestamp(oldTime)).toBeVisible();
+  await expect(card).toContainText('事件來源未通過檢查，沿用上次成功的事件檔');
   await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toContainText('已沿用截至 2026/12/07 的已驗證資料');
   expect(requests).toBe(1);
 
@@ -297,7 +309,9 @@ test('upcoming events retain the last successful report on 503 after reopening a
   await expect(card).toContainText('重新取得測試事件');
   await expect(timestamp(newTime)).toBeVisible();
   await expect(timestamp(oldTime)).toHaveCount(0);
+  await expect(card).not.toContainText('事件來源未通過檢查，沿用上次成功的事件檔');
   await expect(card.getByText('櫃買處置歷史暫時無法更新，')).toHaveCount(0);
+  await expect(card.getByText('櫃買注意股來源未核實，本次不列；其他事件已更新。')).toBeVisible();
   await expect(failure).toHaveCount(0);
   await expect(card.getByRole('button', { name: '重試更新事件' })).toHaveCount(0);
   expect(requests).toBe(4);
@@ -436,13 +450,13 @@ test('[b14-b] watchlist backup links to 我的 and desktop data health aligns to
     expect(Math.abs(health!.width - boardBox!.width)).toBeLessThanOrEqual(2);
   }
   await openListActions(page);
-  await expect(page.getByRole('button', { name: '匯出清單備份', exact: true })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '匯出備份', exact: true })).toHaveCount(0);
   await page.getByRole('link', { name: '備份與還原', exact: true }).click();
   await expect(page).toHaveURL(/page=console&view=backup/);
   await expect(page.getByRole('region', { name: '清單備份', exact: true })).toBeVisible();
 });
 
-test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #88,91)', async ({ page }, testInfo) => {
+test('LINE six-month fallback colors follow six-month movement, even opposite to the daily quote', async ({ page }, testInfo) => {
   await page.clock.setFixedTime(new Date('2026-10-10T06:00:00Z'));
   await mockSite(page);
   await trending(page, ['META', 'ORCL']);
@@ -459,19 +473,19 @@ test('LINE daily sparklines match daily change at 600px and 1440px (Batch 13D #8
       return { ...bar, open: close, high: close + 1, low: close - 1, close };
     });
   });
-  for (const width of [600, 1440]) {
-    await page.setViewportSize({ width, height: 900 });
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [390, 844]]) {
+    await page.setViewportSize({ width: width!, height: height! });
     await page.goto('./?page=watchlist');
     const meta = rows(page).filter({ hasText: 'META' });
     const orcl = rows(page).filter({ hasText: 'ORCL' });
     await expect(meta.locator('.wb-change')).toHaveText('▼ 4.00%');
     await expect(orcl.locator('.wb-change')).toHaveText('▲ 4.00%');
-    await expect(meta.locator('.wb-spark.down polyline')).toHaveCount(1);
-    await expect(orcl.locator('.wb-spark.up polyline')).toHaveCount(1);
+    await expect(meta.locator('.wb-spark.up polyline')).toHaveCount(1);
+    await expect(orcl.locator('.wb-spark.down polyline')).toHaveCount(1);
     await expect(meta.getByText('近半年日線')).toBeVisible();
     await expect(orcl.getByText('近半年日線')).toBeVisible();
-    if (testInfo.project.name.startsWith('desktop-')) {
-      const screenshot = 'pwa-atlas-b13-d-088-' + width + '.png';
+    if (width === 390 && testInfo.project.name.startsWith('desktop-')) {
+      const screenshot = 'pwa-atlas-b18-wl1-' + width + '.png';
       await page.screenshot({ path: testInfo.outputPath(screenshot) });
     }
   }

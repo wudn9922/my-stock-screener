@@ -4,9 +4,10 @@ import os
 # =========================================================================
 # 全域核心參數
 # =========================================================================
-# 僅供每日 LINE 報告 tw_all 清單；行情下載與 CSV 更新不設成交股數門檻。
-# tw_all 另需 MA20 上彎，並依 RS 百分位排序（見 _market_scan_report 的 latent_rules）。
+# 台、美公開日報共用 MA20 與 RS 規則；不篩選原始行情下載或 CSV 更新。
 TW_MIN_VOLUME = 1_000_000
+US_MIN_VOLUME = 500_000
+US_LATENT_SCAN_RULE = "daily-scan-v2"
 
 HTTP_HEADERS = {
     "User-Agent": (

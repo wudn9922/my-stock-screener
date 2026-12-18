@@ -1,7 +1,7 @@
 import { z } from 'zod';
-import { indicatorLiquiditySchema, type IndicatorLiquidity } from './indicatorLiquidity';
+import { indicatorLiquiditySchema, liquidityMatches, type IndicatorLiquidity } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
-import { countOf, finiteOrNull, optionalText, pctOf, text } from './breadth';
+import { countOf, finiteOrNull, optionalText, pctOf, retainedUpdate, text } from './breadth';
 
 /**
  * Full-market breakout outcome comparisons (`report/breakouts.json`). Legacy flat return
@@ -131,6 +131,7 @@ export interface BreakoutMonthlyHistory {
   points: BreakoutMonthlyPoint[];
 }
 export interface BreakoutMarket {
+  update?: z.infer<typeof retainedUpdate>;
   currentRegime?: MarketRegime | null;
   scope: 'full' | 'legacy';
   coverage: { loaded: number; missing: number } | null;
@@ -335,10 +336,11 @@ function parseMonthly(value: unknown, latestDate: string | null): BreakoutMonthl
 
 const marketSchema = z
   .object({
+    update: retainedUpdate,
     currentRegime: z.enum(REGIMES).nullable().catch(null).optional(),
     scope: z.unknown().optional(),
     coverage: z.unknown().optional(),
-    liquidity: indicatorLiquiditySchema.optional().catch(undefined),
+    liquidity: indicatorLiquiditySchema.optional(),
     rawEvaluated: z.number().int().nonnegative().optional(),
     regimeNote: z.string().optional(),
     listingAsOf: optionalText,
@@ -449,7 +451,10 @@ export const breakoutsSchema = z.object({
       const out: Partial<Record<BreakoutMarketKey, BreakoutMarket>> = {};
       for (const key of BREAKOUT_MARKET_KEYS) {
         const parsed = marketSchema.safeParse(markets[key]);
-        if (parsed.success && parsed.data) out[key] = parsed.data;
+        if (parsed.success && parsed.data && (!parsed.data.liquidity || (parsed.data.scope === 'full' &&
+          liquidityMatches(parsed.data.liquidity, key, parsed.data.asOf, parsed.data.universeCount, parsed.data.evaluated)))) {
+          out[key] = parsed.data;
+        }
       }
       return out;
     }),

@@ -3,11 +3,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 import json
 import tempfile
+import subprocess
+import os
+import sys
+import yaml
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 from scripts import build_upcoming_events as ue
+from scripts import check_data_freshness as health
 from scripts.output_guard import OutputRejected
 import build_events_us as eu
 import tw_stock_dividends as dividends
@@ -92,6 +97,48 @@ class UpcomingEventsTests(unittest.TestCase):
                 ue.build(root, root / "archive", datetime(2026, 11, 28, tzinfo=timezone.utc))
             self.assertEqual(target.read_bytes(), previous)
 
+    def test_inventory_mode_missing_source_keeps_events_separate_from_status_and_pages(self):
+        workflows = ROOT / ".github/workflows"
+        status = yaml.safe_load((workflows / "data-status.yml").read_text())
+        pages = yaml.safe_load((workflows / "generated-pages.yml").read_text())
+        jobs = status["jobs"]
+        steps = jobs["build"]["steps"]
+        keyed = {step["id"]: step for step in steps if "id" in step}
+        self.assertLess(steps.index(keyed["upcoming"]), steps.index(keyed["status"]))
+        self.assertLess(steps.index(keyed["status"]), steps.index(keyed["publish_status"]))
+        self.assertNotIn("steps.upcoming", keyed["status"]["if"] + keyed["publish_status"]["if"])
+        signal = jobs["notify-system-failure"]
+        self.assertIn("failure() || cancelled()", signal["if"])
+        self.assertNotIn("events_partial", signal["if"])
+        self.assertIn("suppress_failure_notice", jobs["deploy-nightly-status"]["with"])
+        watchdog = yaml.safe_load((workflows / "daily-watchdog.yml").read_text())
+        steps = watchdog["jobs"]["check"]["steps"]
+        receipt = next(step for step in steps if step.get("name", "").startswith("Upcoming events notice accepted "))
+        self.assertIn("steps.health.outputs.upcoming_notice_receipt != ''", receipt["if"])
+        self.assertIn("steps.health_notice.outputs.delivered == 'true'", receipt["if"])
+        self.assertLess(steps.index(receipt), next(i for i, step in enumerate(steps) if step.get("id") == "commit_health_state"))
+        self.assertIn("Data status", pages[True]["workflow_run"]["workflows"])
+        self.assertIn("needs.build.outputs.status_published", jobs["deploy-nightly-status"]["if"])
+        self.assertEqual(jobs["deploy-nightly-status"]["permissions"],
+                         pages["permissions"] | pages["jobs"]["notify-system-failure"]["permissions"])
+        owned = json.loads((ROOT / ".github/generated-paths.json").read_text())["owners"]["status"]
+        self.assertIn("docs/report/upcoming-events-status.json", owned)
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            report = root / "docs/report"
+            output = root / "job-output"
+            cmd = keyed["upcoming"]["run"].split()
+            subprocess.run([sys.executable, *cmd[1:], "--root", temp], cwd=ROOT, check=True,
+                           env={**os.environ, "GITHUB_OUTPUT": str(output)})
+            self.assertEqual(output.read_text(), "partial=true\n")
+            self.assertFalse((report / "upcoming-events.json").exists())
+            self.assertEqual(ue.load(report / "upcoming-events-status.json")["status"], "refused")
+            path = report / "data-status.json"
+            subprocess.run([sys.executable, "scripts/build_data_status.py", "--root", temp, "--offline",
+                            "--output", str(path)], cwd=ROOT, check=True)
+            row = next(r for r in ue.load(path)["sources"] if r["id"] == "upcoming-events")
+            self.assertEqual((row["status"], row["generatedAt"]), ("missing", None))
+
     def test_complete_fixture_replay_and_missing_bar_retains_good_report(self):
         from scripts.build_market_calendar import build as build_calendar
         now = datetime(2026, 11, 28, 12, tzinfo=timezone.utc)
@@ -169,6 +216,45 @@ class UpcomingEventsTests(unittest.TestCase):
             self.assertEqual(report.read_bytes(), good)
             alerts["sources"]["TWO:disposal"] = {"status": "ok"}
             put("docs/report/research/alerts.json", alerts)
+            # Dec 16 failure: stale TPEx notice, not the separately allowed disposal proof.
+            from scripts.build_data_status import build as inventory
+            from datetime import timedelta
+            checked = now + timedelta(hours=1)
+            alerts["sources"]["TWO:notice"] = {"status": "stale"}
+            put("docs/report/research/alerts.json", alerts)
+            with self.assertRaisesRegex(OutputRejected, "official alert source unavailable"):
+                ue.build(root, archive, checked)
+            result = ue.build_for_status(root, archive, checked)
+            self.assertEqual((result["status"], result["reason"]), ("partial", "tpex-notice"))
+            pruned = json.loads(report.read_bytes())
+            self.assertEqual(pruned["generatedAt"], checked.isoformat())
+            self.assertEqual(pruned["alertSourceUpdates"]["TWO:notice"], {"status": "unavailable"})
+            self.assertEqual(pruned["events"], doc["events"])
+            snapshot = inventory(root, checked)
+            self.assertEqual(snapshot["generatedAt"], checked.isoformat())
+            row = next(r for r in snapshot["sources"] if r["id"] == "upcoming-events")
+            self.assertEqual((row["status"], row["generatedAt"]), ("stale", checked.isoformat()))
+            self.assertIn("櫃買注意股來源未核實", row["reason"])
+            self.assertTrue({"name", "market", "dataDate", "expectedDate", "lagTradingDays"} <= row.keys())
+            alerts["sources"]["TWO:notice"]["latestWithRetainedHistory"] = {
+                "through": "2026-11-27", "latestAsOf": "2026-11-27", "checkedOn": "2026-11-28",
+            }
+            put("docs/report/research/alerts.json", alerts)
+            result = ue.build_for_status(root, archive, checked)
+            self.assertEqual(result["sourceUpdate"], {"status": "retained", "through": "2026-11-27"})
+            retained = ue.load(report)
+            calendar = ue.load(root / "docs/report/market-calendar.json")
+            issues, checked_sources = health.upcoming_events_receipt_issue(retained, result, checked, calendar)
+            self.assertEqual(issues, {})
+            self.assertNotIn("upcoming-events/TWO:notice", checked_sources)
+            self.assertEqual(health.plan(None, issues, checked_sources, checked)[1], [])
+            warning = next(r for r in inventory(root, checked)["sources"] if r["id"] == "upcoming-events")
+            self.assertIn("櫃買注意股歷史沿用至 2026-11-27", warning["reason"])
+            self.assertTrue(any(row["kind"] == "earnings" for row in retained["events"]))
+            alerts["sources"]["TWO:notice"] = {"status": "ok"}
+            put("docs/report/research/alerts.json", alerts)
+            self.assertEqual(ue.build_for_status(root, archive, checked)["status"], "updated")
+            self.assertNotIn("upcoming-events", [r["id"] for r in inventory(root, checked)["sources"]])
             old = report.read_bytes()
             price.write_text("Date,Open,High,Low,Close,Volume\n"
                              "2026-11-24,50.0000,52.0000,49.0000,50.0000,100\n")

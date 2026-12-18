@@ -702,7 +702,7 @@ def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_liste
     if rank_listed is not None and as_of is not None:
         dates = sorted({record["asOf"] for record in records})
         states = liquidity.membership(frames, market.lower(), dates, excluded_dates)
-        rank_meta = liquidity.coverage(states.loc[pd.Timestamp(as_of)], rank_listed, market.lower())
+        rank_meta = liquidity.coverage(states.loc[pd.Timestamp(as_of)], rank_listed, market.lower(), as_of)
         for record in records:
             record["rsLiquid"] = bool(states.at[pd.Timestamp(record["asOf"]), record["symbol"]] == liquidity.QUALIFIED)
 

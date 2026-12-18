@@ -64,17 +64,46 @@ def membership(frames, market, dates, closed=()):
     return classify_volume(volume, market).reindex(wanted, fill_value=UNKNOWN)
 
 
-def coverage(states, listed, market):
+def coverage(states, listed, market, day):
     low = int((states == LOW).sum())
     qualified = int((states == QUALIFIED).sum())
-    return {"rule": RULE, "windowSessions": WINDOW, "minObservations": MIN_OBSERVATIONS,
-            "minAverageShares": MIN_AVERAGE_SHARES[market], "excludedLow": low,
+    meta = {"rule": RULE, "market": market, "asOf": pd.Timestamp(day).date().isoformat(),
+            "windowSessions": WINDOW, "minObservations": MIN_OBSERVATIONS,
+            "minAverageShares": MIN_AVERAGE_SHARES[market], "listed": listed, "excludedLow": low,
             "unknown": listed - low - qualified, "qualified": qualified,
             "coverageUniverse": listed - low}
+    if len(states) > listed or not pd.Series(states, dtype="object").isin((LOW, UNKNOWN, QUALIFIED)).all():
+        raise ValueError("Invalid liquidity membership for listed stock cohort")
+    validate_coverage(meta, listed, market, meta["asOf"])
+    return meta
 
 
-def coverage_universe(snapshot, original):
-    return snapshot.get("liquidity", {}).get("coverageUniverse", original)
+def validate_coverage(meta, listed, market, day, evaluated=None):
+    """Validate candidate denominators before calculation, publish or restore."""
+    keys = ("listed", "excludedLow", "unknown", "qualified", "coverageUniverse")
+    if (not isinstance(meta, dict) or type(listed) is not int or listed <= 0
+            or market not in MIN_AVERAGE_SHARES or meta.get("rule") != RULE
+            or meta.get("market") != market or meta.get("asOf") != day
+            or type(day) is not str or pd.Timestamp(day).date().isoformat() != day
+            or type(meta.get("windowSessions")) is not int or meta["windowSessions"] != WINDOW
+            or type(meta.get("minObservations")) is not int or meta["minObservations"] != MIN_OBSERVATIONS
+            or type(meta.get("minAverageShares")) is not int or meta["minAverageShares"] != MIN_AVERAGE_SHARES[market]
+            or any(type(meta.get(key)) is not int or meta[key] < 0 for key in keys)
+            or listed != meta["listed"] or listed != meta["excludedLow"] + meta["qualified"] + meta["unknown"]
+            or meta["coverageUniverse"] != listed - meta["excludedLow"]
+            or (evaluated is not None and (type(evaluated) is not int or not 0 <= evaluated <= meta["qualified"]))
+            or ("evaluated" in meta and (type(meta["evaluated"]) is not int or not 0 <= meta["evaluated"] <= meta["qualified"]
+                                         or (evaluated is not None and meta["evaluated"] != evaluated)))):
+        raise ValueError("Invalid full-market liquidity coverage metadata")
+    return meta["coverageUniverse"]
+
+
+def coverage_universe(snapshot, listed, market, *, evaluated=None):
+    # Pre-rule published files remain comparable only on their original listed
+    # denominator. Explicitly malformed metadata must never fall back.
+    if "liquidity" not in snapshot:
+        return listed
+    return validate_coverage(snapshot["liquidity"], listed, market, snapshot.get("asOf"), evaluated)
 
 
 def description(meta):

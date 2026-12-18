@@ -1,6 +1,8 @@
+import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import {
   HistogramSeries,
   LineSeries,
+  type AutoscaleInfo,
   type IChartApi,
   type ISeriesApi,
   type UTCTimestamp,
@@ -40,6 +42,10 @@ type HistogramEntry = {
 type SeriesEntry = LineEntry | HistogramEntry;
 
 export class IndicatorEngine {
+  // Keep plotting the actual MA on the candle scale, without letting a remote
+  // line dictate the candle range when several licensed panes share the screen.
+  candlesOnlyScale = false;
+  private noTradeTail = false;
   private series = new Map<string, SeriesEntry>();
   readonly registry = new IndicatorRegistry();
 
@@ -59,6 +65,7 @@ export class IndicatorEngine {
     timeframe: Timeframe,
     dataRevision: number,
   ) {
+    this.noTradeTail = !!taiwanTradingStatus(instances[0]?.symbol ?? '', timeframe, bars);
     const active = instances.filter((i) => !i.scope.timeframe || i.scope.timeframe === timeframe);
     const ids = new Set(active.map((i) => i.id));
     for (const [id, entry] of this.series) {
@@ -84,6 +91,7 @@ export class IndicatorEngine {
           kind: 'Line',
           type: instance.type,
           api: this.chart.addSeries(LineSeries, {
+            autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => this.candlesOnlyScale || this.noTradeTail ? null : original(),
             lineWidth: instance.lineWidth,
             priceLineVisible: false,
             lastValueVisible: false,
@@ -182,6 +190,20 @@ export class IndicatorEngine {
           entry.averageSignature = averageSignature;
         }
       }
+    }
+  }
+
+  placeVolumeInPane(paneIndex: number) {
+    for (const [id, entry] of this.series) {
+      if (entry.kind !== 'Histogram') continue;
+      const next = entry.visible ? paneIndex : 0;
+      if (entry.api.getPane().paneIndex() === next) continue;
+      entry.api.moveToPane(next);
+      entry.averageApi.moveToPane(next);
+      const priceScaleId = next ? 'right' : `volume-indicator-${id}`;
+      entry.api.applyOptions({ priceScaleId });
+      entry.averageApi.applyOptions({ priceScaleId });
+      entry.api.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: next ? 0.12 : 0.8, bottom: 0 } });
     }
   }
 

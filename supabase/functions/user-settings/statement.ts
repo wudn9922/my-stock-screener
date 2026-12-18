@@ -1,5 +1,6 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { HoldingsError } from './holdings.ts';
+import { CASH_LEDGER_LEGACY_START, HoldingsError, holdingDecimal, validateHoldingsDocument,
+  type CashLedgerSource, type CashLedgerTrade } from './holdings.ts';
 
 /**
  * E-mail statement sync (owner only): link a holdings account to one broker + market, read the
@@ -63,10 +64,74 @@ async function status(db: Db, owner: string) {
   };
 }
 
+const LEDGER_MAX_TRADES = 1000;
+
+async function ledgerAccounts(db: Db, owner: string) {
+  const { data, error } = await db.rpc('atlas_holdings_action', {
+    operation: 'list', owner_id: owner, payload: {}, expected_revision: null,
+  });
+  if (error || data?.status !== 'ok') throw unavailable();
+  return validateHoldingsDocument(data.document).accounts;
+}
+
+/** The existing admin/owner and cloud gates apply. Return only settled trades
+ * attached to these exact owned, linked accounts. No messages or raw statements. */
+async function cashLedgers(db: Db, owner: string): Promise<{ accounts: CashLedgerSource[] }> {
+  const [current, entries] = await Promise.all([links(db, owner), ledgerAccounts(db, owner)]);
+  const known = new Map(entries.filter(e => e.account.principal !== undefined).map(e => [e.account.id, e]));
+  const scoped = new Map(current.filter(l => known.get(l.account_id)?.account.kind === KIND[l.market])
+    .map(l => [l.account_id,l]));
+  if (!scoped.size) return { accounts: [] };
+  const result = new Map([...scoped.keys()].map(accountId => [accountId, {
+    accountId, revision: known.get(accountId)!.revision, status: 'ready' as const, trades: [] as CashLedgerTrade[],
+  }]));
+  // Two calendar days of padding cover both exchange-local dates. The
+  // client applies the exact cutoff; never count imports by received mail date.
+  const earliest = Math.min(...[...scoped.keys()]
+    .map(id => Date.parse(known.get(id)!.account.principalSetAt ?? CASH_LEDGER_LEGACY_START)));
+  const fromDay = new Date(earliest - 2 * 86400000).toISOString().slice(0, 10);
+  const { data, count, error } = await db.from('atlas_statement_trades')
+    .select('account_id,broker,market,trade_key,trade_date,applied_at,symbol,side,quantity::text,amount::text,currency,book_before::text,book_after::text', { count: 'exact' })
+    .eq('line_user_id', owner).in('account_id', [...scoped.keys()])
+    .eq('disposition', 'applied').not('applied_at', 'is', null).gte('trade_date', fromDay)
+    .order('trade_date').order('trade_key').limit(LEDGER_MAX_TRADES);
+  const fallback = () => ({ accounts: [...result.values()].map(({ accountId,revision }) =>
+    ({accountId,revision,status:'unavailable' as const,trades:[]})) });
+  if (error || !Array.isArray(data) || count === null || count !== data.length || count > LEDGER_MAX_TRADES)
+    return fallback();
+  try {
+    for (const row of data as unknown as Record<string, unknown>[]) {
+      const accountId = String(row.account_id);
+      const source = scoped.get(accountId);
+      const currency = known.get(accountId)?.account.currency;
+      if (!source || source.broker !== row.broker || source.market !== row.market || currency !== row.currency
+          || (currency !== 'TWD' && currency !== 'USD') || !['buy','sell'].includes(String(row.side))
+          || typeof row.symbol !== 'string' || !/^[A-Z0-9][A-Z0-9.\-]{0,31}$/.test(row.symbol)
+          || typeof row.trade_key !== 'string' || !row.trade_key.length || row.trade_key.length > 80
+          || typeof row.trade_date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(row.trade_date)
+          || !Number.isFinite(Date.parse(row.trade_date)) || new Date(row.trade_date).toISOString().slice(0,10) !== row.trade_date
+          || typeof row.applied_at !== 'string' || !Number.isFinite(Date.parse(row.applied_at))) return fallback();
+      result.get(accountId)!.trades.push({
+        id: `${source.broker}:${source.market}:${row.trade_key}`, accountId, symbol: row.symbol,
+        tradeDate: row.trade_date, appliedAt: row.applied_at, currency, side: row.side as 'buy' | 'sell',
+        quantity: holdingDecimal(row.quantity), amount: holdingDecimal(row.amount,true),
+        before: row.book_before == null ? null : holdingDecimal(row.book_before,true),
+        after: row.book_after == null ? null : holdingDecimal(row.book_after,true),
+      });
+    }
+  } catch { return fallback(); }
+  const [freshLinks,fresh] = await Promise.all([links(db,owner),ledgerAccounts(db,owner)]);
+  return { accounts: [...result.values()].map(item => fresh.some(e => e.account.id === item.accountId && e.revision === item.revision)
+    && freshLinks.some(l => l.account_id === item.accountId && l.broker === scoped.get(item.accountId)?.broker
+      && l.market === scoped.get(item.accountId)?.market) ? item
+      : { accountId:item.accountId,revision:item.revision,status:'unavailable',trades:[] }) };
+}
+
 export async function handleStatement(db: Db, owner: string, adminId: string | null, body: Record<string, unknown>) {
   if (!adminId || owner !== adminId) throw new HoldingsError(403, '此帳號無對帳單同步權限。');
   const action = body.action;
   if (action === 'holdings.statement.status') return status(db, owner);
+  if (action === 'holdings.statement.cashLedger') return cashLedgers(db, owner);
   const accountId = typeof body.accountId === 'string' && uuid.test(body.accountId) ? body.accountId.toLowerCase() : null;
   if (!accountId) throw invalid();
   if (action === 'holdings.statement.link') {

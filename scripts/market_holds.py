@@ -1,6 +1,6 @@
 """Bounded, public diagnostics for data deliberately held by quality gates."""
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import re
 
 SAMPLE_LIMIT = 5
@@ -66,6 +66,85 @@ def observed_stamp(value, now):
 
 def exact_count(value):
     return type(value) is int and 0 <= value <= 1_000_000
+
+
+US_STALE_REASONS = ARCHIVE_REASONS | {
+    "nonpositive-or-nonfinite-price", "nonpositive-or-nonfinite-price; alpaca:no-bar",
+    "archive-adjustment-blocked", "unknown",
+}
+
+
+LEGACY_US_OHL = "ohl-outside-tolerance"
+US_REVISION_PREFIX = "US source revision held: "
+US_REVISION_DETAILS = {
+    "legacy-ohl": {LEGACY_US_OHL},
+    "close-mismatch": {"close-mismatch", "retained-overlap-not-identical"},
+    "invalid-row": {"invalid-source-row", "invalid-archive-row", "malformed-source-row"},
+    "history-gap": {"archive-session-gap", "tail-session-gap", "source-missing-retained-session",
+                    "archive-session-mismatch", "session-coverage-incomplete", "no-completed-new-sessions"},
+    "split-evidence": {"split-in-range", "missing-split-evidence"},
+    "source-evidence": {"missing-source-evidence", "source-identity-mismatch", "missing-session-evidence",
+                        "malformed-source-packet", "accepted-frame-disagrees-with-yahoo-packet",
+                        "source-outside-completed-sessions"},
+}
+US_REVISION_RECHECK = "legacyUsOhlRechecked"
+
+
+def revision_detail(entry):
+    error = entry.get("failReason")
+    code = error.removeprefix(US_REVISION_PREFIX) if isinstance(error, str) and error.startswith(US_REVISION_PREFIX) else None
+    return next((label for label, allowed in US_REVISION_DETAILS.items() if code in allowed), "unclassified")
+
+
+def revision_cooling(entry, today):
+    """A malformed / unknown cooldown is not evidence authorizing an early request."""
+    retry = entry.get("retryAfter")
+    try:
+        return date.fromisoformat(retry).isoformat() == retry and retry > today
+    except (TypeError, ValueError):
+        return False
+
+
+def retired_guard_recheck(entry, today):
+    # The literal hold code was only emitted by the retired OHL guard. It does
+    # not prove a price match today; it authorizes one bounded re-observation.
+    return (entry.get("archiveAdjustmentBlocked") is True
+            and entry.get("archiveAdjustmentBlockReason") == "us-source-revision"
+            and entry.get("failReason") == US_REVISION_PREFIX + LEGACY_US_OHL
+            and revision_cooling(entry, today)
+            and US_REVISION_RECHECK not in entry)
+
+
+def stale_us_observation(universe, now):
+    """Publish only coherent aggregate fields from the pre-collection index audit."""
+    markets = universe.get("markets") if isinstance(universe, dict) else None
+    us = markets.get("US") if isinstance(markets, dict) else None
+    part = us.get("archiveStaleUS") if isinstance(us, dict) and us.get("scope") == "full" else None
+    if not isinstance(part, dict) or type(part.get("version")) is not int or part["version"] != 1:
+        return None
+    stamp = observed_stamp(part.get("observedAt"), now)
+    numbers = {key: part.get(key) for key in ("count", "signalOnly", "unknownIndex", "scanSessions")}
+    reasons = part.get("reasonCounts")
+    if (stamp is None or not all(map(exact_count, numbers.values()))
+            or numbers["signalOnly"] > numbers["count"] or numbers["scanSessions"] > 21
+            or not isinstance(reasons, dict)
+            or any(code not in US_STALE_REASONS or not exact_count(n) or not n for code, n in reasons.items())
+            or sum(reasons.values()) != numbers["count"]):
+        return None
+    result = {"observedAt": stamp.isoformat(), "reasonCounts": reasons, **numbers}
+    details = part.get("sourceRevision")
+    if isinstance(details, dict):
+        buckets = details.get("reasonCounts")
+        waiting, due, eligible = (details.get(k) for k in ("cooldown", "due", "legacyEligible"))
+        total = reasons.get("us-source-revision", 0)
+        if (all(map(exact_count, (waiting, due, eligible))) and waiting + due <= total and eligible <= waiting
+                and isinstance(buckets, dict)
+                and all((code in US_REVISION_DETAILS or code == "unclassified") and exact_count(n) and n
+                        for code, n in buckets.items())
+                and sum(buckets.values()) == total and eligible <= buckets.get("legacy-ohl", 0)):
+            result["sourceRevision"] = {"reasonCounts": buckets, "cooldown": waiting,
+                                        "due": due, "legacyEligible": eligible}
+    return result
 
 
 def archive_observation(part, now):

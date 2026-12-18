@@ -17,6 +17,7 @@ export function taiwanIndexObservation(symbol: string, reportedDay: string | nul
     // normalizeLive uses either the source print or the last daily bar. If those timestamps coincide,
     // report just the date unless the normalizer explicitly verified a live MIS print.
     const last = live.bars.at(-1);
+    if (live.officialTpexCloseDay === day) return `收盤 ${shortDay(day)}（來源：櫃買中心官方日 K）`;
     const close = marketDateTime(day, profile.sessionCloseMinutes, profile);
     const verifiedPrint = quote.dataState === 'live' || quote.regularSessionPrint?.asOf === time;
     if (verifiedPrint && time >= close && time <= close + 900) {

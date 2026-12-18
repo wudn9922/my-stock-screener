@@ -346,6 +346,7 @@ class _ConflictBatch:
     def __init__(self, root):
         self.path = Path(root) / CONFLICTS
         self.entries, self.dirty = {}, False
+        self.new_dates = Counter()
         state = json_read(self.path, {"version": 2, "conflicts": {}})
         if state["version"] == 1:
             print(f"K-line apply: compact legacy conflicts start entries={len(state['conflicts'])}", flush=True)
@@ -354,6 +355,7 @@ class _ConflictBatch:
                 if index % 10000 == 0:
                     print(f"K-line apply: compact legacy conflicts {index}/{len(state['conflicts'])}", flush=True)
             self.dirty = True
+            self.new_dates.clear()  # Migration is not an observation in this replay.
         elif state["version"] == 2:
             self.entries = state["conflicts"]
         else:
@@ -374,6 +376,7 @@ class _ConflictBatch:
         if not bits & mask:
             entry["dateBits"][year] = format(bits | mask, "x")
             entry["count"] += 1
+            self.new_dates[reason] += 1
             entry["firstDate"] = min(entry["firstDate"], row[0])
             entry["lastDate"] = max(entry["lastDate"], row[0])
             self.dirty = True
@@ -966,7 +969,7 @@ def stage_cache(cache, archive, output, now=None, previous=None):
         has_file = symbol in revision_locked
         claim_id = entry.get(us_revision.STATE_KEY)
         acknowledged = False
-        if has_file or claim_id or entry.get(us_revision.MARK):
+        if has_file or claim_id or entry.get(us_revision.MARK) or entry.get(us_revision.RECOVERY) is True:
             revision_locked.add(symbol)
             acknowledged = us_revision.acknowledged(cache, symbol, claim_id, has_file, applied_ids)
         if entry.get("archiveAdjustmentBlocked"):
@@ -991,7 +994,9 @@ def stage_cache(cache, archive, output, now=None, previous=None):
                 stamp = datetime.fromisoformat(proof["fetchedAt"])
                 if stamp.tzinfo is None or stamp > now:
                     raise ValueError("Future US revision proof")
-                verified, tail = us_revision.checked_candidate(symbol, symbol_rows(archive,symbol), proof["packet"], stamp)
+                verified, tail = us_revision.checked_candidate(
+                    symbol, symbol_rows(archive,symbol), proof["packet"], stamp, version=proof.get("version")
+                )
                 if verified != proof or not tail:
                     raise ValueError("Archive changed since US source revision preview")
                 seen = {r[0]: r for r in rows}
@@ -1107,7 +1112,8 @@ def apply_operations(archive, payload, main_log=None, now=None, rebuild_manifest
             # without making each observation a full-file read/write.
             with timed("apply.conflicts_flush"):
                 audit.conflicts.commit()
-            print(f"K-line apply: conflictSummaries={len(audit.conflicts.entries)}", flush=True)
+            print(f"K-line apply: conflictSummaries={len(audit.conflicts.entries)} "
+                  f"newConflictDatesByReason={dict(sorted(audit.conflicts.new_dates.items()))}", flush=True)
     if rebuild_manifest:
         with timed("apply.manifest"):
             update_manifest(archive)
@@ -1173,10 +1179,12 @@ def _apply_operations(archive, payload, now, audit):
     print(f"K-line timing: apply.{label}.validate: {time.perf_counter() - started:.3f}s", flush=True)
     audit.watched.update(item["symbol"] for item, _ in prepared if item.get("correction"))
     totals = {"added": 0, "corrected": 0, "conflicts": 0, "blocked": 0}
+    inherited_conflicts = 0
     if plan.get("baseline"):
         # Retain already-accepted bars BEFORE rolling eviction / unlisted pruning,
         # then apply the latest source and any proven correction. No old date is lost.
         baseline = _apply_operations(archive, payload / "baseline", now, audit)
+        inherited_conflicts = baseline["conflicts"]
         for key in totals:
             totals[key] += baseline[key]
     started = time.perf_counter()
@@ -1210,7 +1218,9 @@ def _apply_operations(archive, payload, now, audit):
                 skipped += 1
                 continue
             prior = symbol_rows(archive,symbol)
-            verified, tail = us_revision.checked_candidate(symbol,prior,proof["packet"],stamp)
+            verified, tail = us_revision.checked_candidate(
+                symbol, prior, proof["packet"], stamp, version=proof.get("version")
+            )
             if (verified != proof or _read_rows(io.StringIO(body.decode()),path,strict=True) != tail):
                 raise ValueError("US revision proof does not authorize this prefix and tail")
             result = put_symbol(archive,symbol,tail,"daily",_audit=audit,_conflicts=audit.conflicts)
@@ -1232,6 +1242,10 @@ def _apply_operations(archive, payload, now, audit):
                 totals[key] += result[key]
         if index % 250 == 0 or index == len(prepared):
             print(f"K-line apply: {label} merge {index}/{len(prepared)} duplicateOperations={skipped} counts={totals} elapsed={time.perf_counter() - started:.3f}s", flush=True)
+    # Counts are mismatching row/operation observations, not blocked stocks or
+    # newly recorded symbol/dates. Separate prior layers retained by this plan.
+    print(f"K-line apply: {label} conflict rows in this layer={totals['conflicts'] - inherited_conflicts} "
+          f"inherited rows={inherited_conflicts} blocked operations (cumulative)={totals['blocked']}", flush=True)
     print(f"K-line timing: apply.{label}.merge: {time.perf_counter() - started:.3f}s", flush=True)
     if "progress" in plan:
         # The serialized publisher is the sole progress writer. Never remove old entries.

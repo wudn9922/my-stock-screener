@@ -114,11 +114,22 @@ test('Batch 15: AAPL same-period ratios share diluted annual EPS and disclose th
     const q=new URL(route.request().url()).searchParams;
     if (q.get('symbol')!=='AAPL' || q.get('interval')!=='1d') return route.fallback();
     const payload=yahooChart('AAPL','1d');
-    payload.chart.result[0]!.meta.regularMarketTime=Date.parse(`${before}T16:00:00-05:00`)/1000;
-    payload.chart.result[0]!.meta.regularMarketPrice=332.87;
+    const result=payload.chart.result[0]!;
+    // The generic fixture ends 10/08. The EPS test uses a 12/14 New York
+    // regular close, so provide its actual test candle, not a quote-only gap.
+    const prices = result.indicators.quote[0]!;
+    result.timestamp.push(Date.parse(`${before}T09:30:00-05:00`)/1000);
+    prices.open.push(331); prices.high.push(334); prices.low.push(330);
+    prices.close.push(332.87); prices.volume.push(31000000);
+    result.meta.regularMarketTime=Date.parse(`${before}T16:00:00-05:00`)/1000;
+    result.meta.regularMarketPrice=332.87;
     return route.fulfill({json:payload});
   });
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const headline = page.getByTestId('header-quote');
+  await expect(headline).toHaveAttribute('title', '紐約交易日 2026-12-14 收盤');
+  await expect(headline.locator('b')).toHaveText('332.87');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 332.87');
   await expect(page.getByTestId('valuation').locator('dd')).toHaveText(['37.1','37.1']);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByText(/稀釋 EPS \$8\.98，基本 \$9\.01/)).toContainText('加總 $8.97');

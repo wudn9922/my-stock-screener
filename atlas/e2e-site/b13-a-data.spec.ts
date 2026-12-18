@@ -16,7 +16,7 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   type Index = { symbol: string; asOf: string; maList: number[]; maValues: Record<string, number>; close: number };
   const tw = (report.markets as { key: string; indices: Index[] }[]).find(row => row.key === 'tw')!;
   for (const index of tw.indices) {
-    index.asOf = '2026-11-04'; index.maList = [23, 29, 62]; index.maValues = { 23: 1000, 29: 1020, 62: 1040 }; index.close = 990;
+    index.asOf = '2026-11-04'; index.maList = [23, 29, 62]; index.maValues = { 23: 45200, 29: 46100, 62: 47800 }; index.close = 990;
   }
   report.worldIndices = (report.worldIndices as Index[]).filter(index => index.symbol === '^TWII').map(index => ({ ...index, asOf: '2026-11-04' }));
   await mockSite(page, { report });
@@ -39,7 +39,7 @@ test('Atlas 13 A: after-close Taiwan and OTC quotes and date-stamped report indi
   await expect(otc.getByTestId('index-observation')).toHaveText('收盤 11/05（來源：交易所報價 13:30）');
   await expect(twii.getByText('指標依 11/04 報告')).toBeVisible();
   await expect(otc.getByText('指標依 11/04 報告')).toBeVisible();
-  await expect(twii.locator('.ma-chip').first()).toContainText('-1.0%');
+  await expect(twii.locator('.ma-chip').first()).toContainText(/[-−]6\.4%/);
   if (info.project.name === 'desktop-chromium') {
     for (const width of [600, 1440]) {
       await page.setViewportSize({ width, height: 900 });
@@ -112,7 +112,7 @@ test('Atlas 13 A: My data status identifies the previous Taiwan trading day', as
     .toBeVisible();
 });
 
-test('Atlas 13 A: stock volume and relative strength include a verified same-day close', async ({ page }) => {
+test('Atlas 13 A: stock volume and relative strength include a verified same-day close', async ({ page }, info) => {
   const now = Date.parse('2026-11-05T06:00:00Z');
   await page.clock.install({ time: new Date(now) });
   await mockMarketLogin(page);
@@ -171,13 +171,23 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await expect(allDay).toContainText(chartRatio + ' 倍');
   await expect(allDay).toContainText('含收盤集合競價');
   await expect(allDay).not.toContainText('累計至');
+  const anomaly = volume.getByRole('region', { name: '異常量' });
+  await expect(anomaly).toBeVisible();
+  await expect(anomaly.getByLabel('異常放量門檻')).toBeVisible();
+  const widths = await anomaly.evaluate(el => ({ own: el.clientWidth, parent: el.parentElement!.clientWidth, overflow: el.scrollWidth - el.clientWidth }));
+  expect(widths.own).toBeGreaterThan(widths.parent * 0.8);
+  expect(widths.overflow).toBeLessThanOrEqual(1);
+  await info.attach('volume-controls-responsive.png', { body: await anomaly.screenshot(), contentType: 'image/png' });
+
   await page.getByTestId('stock-tab-research').click();
-  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026-11-03 · 至 2026-11-05');
+  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026/11/03 · 至 2026/11/05');
   await expect(page.locator('.analysis-caption')).toContainText('2 個共同交易日 · 藍：台積電／金：加權指數');
   const ranks = page.getByTestId('stock-rs');
   await expect(ranks.locator('b')).toHaveText('80');
-  await expect(ranks).toContainText('RS 百分位資料日 2026-11-04（全市場每晚更新）');
-  await expect(ranks).toContainText('走勢至 2026-11-05');
+  await expect(ranks).toContainText('RS 百分位資料日 2026/11/04（全市場每晚更新）');
+  await expect(ranks).toContainText('走勢至 2026/11/05');
+  await expect(ranks.locator('time')).toHaveText(['2026/11/04', '2026/11/05']);
+  for (const locator of await ranks.locator('time').all()) await expect(locator).toHaveCSS('white-space', 'nowrap');
 });
 
 test('Atlas 13 A: Japan separates observation, policy effective day and waiting monthly fit', async ({ page }) => {
@@ -195,4 +205,53 @@ test('Atlas 13 A: Japan separates observation, policy effective day and waiting 
   await expect(page.getByText(/日本 10 年期殖利率觀測日/)).toContainText('日銀政策目標生效日 2026/10/01');
   await expect(page.getByText(/來源尚未公布新的完整月/)).toBeVisible();
   await expect(page.locator('.site-topbar .report-date')).toHaveCount(0);
+});
+
+test('[B18 R1 R2] prior overseas session and same-day official TPEx close reach the world comparison', async ({ page }) => {
+  const now = Date.parse('2026-12-16T07:11:00Z');
+  await page.clock.install({ time: new Date(now) });
+  await mockMarketLogin(page);
+  const report = buildReport(3);
+  type Index = { symbol: string; name: string; asOf?: string; close: number; changePct: number };
+  const sample = (report.worldIndices as Index[]).find(index => index.symbol === '^TWII')!;
+  const symbols = ['^GSPC', '^FCHI', '^GSPTSE', '^BVSP', '^TWOII'];
+  report.worldIndices = symbols.map(symbol => ({ ...sample, symbol, name: symbol, asOf: symbol === '^TWOII' ? '2026-12-15' : '2026-12-14', close: 100, changePct: -2 }));
+  const tw = (report.markets as { key: string; indices: Index[] }[]).find(row => row.key === 'tw')!;
+  const otc = tw.indices.find(row => row.symbol === '^TWOII')!;
+  Object.assign(otc, { asOf: '2026-12-15', close: 280.77, changePct: -2.16 });
+  await mockSite(page, { report });
+  const official = {
+    atlasTpexIndexDaily: [
+      { day: '2026-12-15', open: 283, high: 284, low: 279, close: 280.77 },
+      { day: '2026-12-16', open: 282, high: 289, low: 280, close: 286.55 },
+    ],
+  };
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams.get('quotes');
+    if (!query) return route.fallback();
+    const results = Object.fromEntries(query.split(',').map(symbol => {
+      if (symbol === '^TWOII') return [symbol, official];
+      const utcHour = symbol === '^FCHI' ? '08:00' : symbol === '^BVSP' ? '13:00' : '14:30';
+      const stamp = (day: string) => Date.parse(`${day}T${utcHour}:00Z`) / 1000;
+      const timezone = ({ '^FCHI': 'Europe/Paris', '^GSPTSE': 'America/Toronto', '^BVSP': 'America/Sao_Paulo' } as Record<string, string>)[symbol] ?? 'America/New_York';
+      return [symbol, { chart: { result: [{
+        meta: { symbol, exchangeTimezoneName: timezone, regularMarketTime: stamp('2026-12-15') + 6 * 3600, regularMarketPrice: 110 },
+        timestamp: [stamp('2026-12-14'), stamp('2026-12-15')],
+        indicators: { quote: [{ open: [99, 109], high: [102, 111], low: [98, 108], close: [100, 110], volume: [0, 0] }] },
+      }] } }];
+    }));
+    return route.fulfill({ json: { asOf: now / 1000, results, errors: {} } });
+  });
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByRole('article', { name: '台灣櫃買指數(OTC)', exact: true });
+  await expect(card.locator('.index-card-quote b')).toHaveText('286.55');
+  await expect(card.getByTestId('index-observation')).toHaveText('收盤 12/16（來源：櫃買中心官方日 K）');
+  await page.goto('./?page=world&view=indices');
+  for (const symbol of symbols) {
+    const index = page.getByRole('row').filter({ has: page.getByRole('rowheader').filter({ hasText: symbol }) });
+    const date = symbol === '^TWOII' ? '2026-12-16' : '2026-12-15';
+    await expect(index.getByText(`收盤 ${date}`, { exact: true })).toHaveAttribute('title', new RegExp(`完成日 K 資料日 ${date}`));
+    await expect(index).toContainText(symbol === '^TWOII' ? '286.55' : '110.00');
+    await expect(index.locator('td').nth(1)).toContainText(symbol === '^TWOII' ? '2.06%' : '10.00%');
+  }
 });

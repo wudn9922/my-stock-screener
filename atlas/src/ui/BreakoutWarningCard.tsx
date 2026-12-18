@@ -1,3 +1,4 @@
+import { MarketDate } from './MarketDate';
 import { palette } from '../app/palette';
 import { liquidityDescription } from '../report/indicatorLiquidity';
 import { useEffect, useId, useState } from 'react';
@@ -55,7 +56,7 @@ function marginText(margin: BreakoutWarningMargin | null | undefined) {
 function ContextLine({ label, date, point, marketKey }: {
   label: string; date?: string; point?: BreakoutWarningContextPoint | null; marketKey: MarketKey;
 }) {
-  return <div><dt>{label}{date && <> <time dateTime={date}>{date}</time></>}</dt><dd>
+  return <div><dt>{label}{date && <> <MarketDate value={date} /></>}</dt><dd>
     {marketKey === 'tw' && <span>融資：{marginText(point?.margin)}</span>}
     <span>大盤離 60 日高點：{percentText(point?.fromHigh60)}</span>
   </dd></div>;
@@ -67,7 +68,7 @@ function MethodStatus({ method, activeDays }: { method: BreakoutWarningMethod; a
   if (latest.active === undefined) return <span className="bw-label">{latest.low
     ? `▼ 偏低提醒 · 已連續 ${latest.lowDays} 個交易日` : '● 未偏低'}</span>;
   const day = latest.episodeDay ?? '未知';
-  const start = latest.episodeStart ? <time dateTime={latest.episodeStart}>{latest.episodeStart}</time> : '未知';
+  const start = latest.episodeStart ? <MarketDate value={latest.episodeStart} /> : '未知';
   const hasEpisode = latest.episodeStart != null || latest.episodeDay != null;
   const summary = expiredWarningSummary(latest.episodeStart, latest.episodeDay, latest.low, latest.pct);
   const dateText = latest.episodeStart?.slice(5).replace('-', '/');
@@ -76,7 +77,7 @@ function MethodStatus({ method, activeDays }: { method: BreakoutWarningMethod; a
     <span className="bw-label">{latest.active
       ? <>▼ 提醒中 · 第 {day}／{activeDays} 天（{start} 起）</>
       : hasEpisode ? (dateText && at >= 0 ? <>{summary.slice(0, at)}<time dateTime={latest.episodeStart!} title={latest.episodeStart!}>{dateText}</time>{summary.slice(at + dateText.length)}</> : summary) : '● 未偏低'}</span>
-    {latest.active && <span className="bw-snapshot-rank"><time dateTime={latest.date}>{latest.date}</time> 分位 {rank(latest.pct)}
+    {latest.active && <span className="bw-snapshot-rank"><MarketDate value={latest.date} /> 分位 {rank(latest.pct)}
       {latest.pct !== null && (latest.low ? '（仍偏低）' : '（已回升）')}</span>}
   </div>;
 }
@@ -236,11 +237,11 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
   const p = data.params;
   return <>
     <button type="button" className="bw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(v => !v)}>
-      <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <time dateTime={market.asOf}>{market.asOf}</time></small></span>
+      <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <MarketDate value={market.asOf} /></small></span>
       {activeCount > 0 && <span className="bw-summary-count"><b>{activeCount}</b><small>／{methods.length} {countLabel}</small></span>}
     </button>
     {(!compact || open) && <div className="bw-detail" id={detailId}>
-      <div className="bw-score"><b>{status}</b>{activeCount > 0 && <span>{activeCount}／{methods.length} {countLabel}</span>}<time dateTime={market.asOf}>日頻資料日 {market.asOf}</time></div>
+      <div className="bw-score"><b>{status}</b>{activeCount > 0 && <span>{activeCount}／{methods.length} {countLabel}</span>}<span>日頻資料日 <MarketDate value={market.asOf} /></span></div>
       <p className="bw-purpose"><b>不是賣出訊號。</b>{v2
         ? `全市場突破的成功率跌到自己近兩年最低一成時，之後大約 ${activeDays} 個交易日內，大盤較深回檔和轉成空頭走勢的比例較高；過了這段時間，就大致回到一般水準。融資與大盤跌幅只是背景資訊，不改變提醒等級。`
         : '全市場突破的成功率跌到自己近兩年最低一成時，之後一段時間大盤出現較深回檔的比例較高；但回測中提醒之後的報酬並沒有比較差。'}</p>

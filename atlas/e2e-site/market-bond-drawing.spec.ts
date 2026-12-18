@@ -2,9 +2,10 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 import { accountDatabase, mockDeviceAccount } from './account-fixture';
 import { chooseDrawingTool } from '../e2e/drawing-picker-helper';
+import { closePanel, openPanel } from '../e2e/site-helpers';
 import type { Drawing } from '../src/drawing/DrawingModel';
 
 const parameters = JSON.parse(readFileSync(new URL('../data/yield-band-params.json', import.meta.url), 'utf8'));
@@ -119,17 +120,17 @@ test('missing Japan reports show the dated attachment baseline and missing model
   await expect(page.getByRole('heading', { name: '存續期間情境分析' })).toBeVisible();
 });
 
-async function drawings(page: Page): Promise<Drawing[]> {
-  return page.evaluate(async database => {
+async function drawings(page: Page, symbol = 'AAPL'): Promise<Drawing[]> {
+  return page.evaluate(async ({ database, symbol }) => {
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
       const req = indexedDB.open(database); req.onsuccess = () => resolve(req.result); req.onerror = () => reject(req.error);
     });
     const result = await new Promise<Drawing[]>((resolve, reject) => {
-      const req = db.transaction('symbols', 'readonly').objectStore('symbols').get('AAPL');
+      const req = db.transaction('symbols', 'readonly').objectStore('symbols').get(symbol);
       req.onsuccess = () => resolve(req.result?.drawings ?? []); req.onerror = () => reject(req.error);
     });
     db.close(); return result;
-  }, accountDatabase());
+  }, { database: accountDatabase(), symbol });
 }
 async function linePoint(page: Page) {
   return page.getByTestId('chart').evaluate(host => {
@@ -158,6 +159,55 @@ async function tap(page: Page, point: { x: number; y: number }) {
     await session.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] }); await session.detach();
   } else await page.mouse.click(point.x, point.y);
 }
+
+test('B18 WS1 saving an untouched workspace style keeps new drawings at 2px', async ({ page, isMobile }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'settings');
+  await page.getByLabel('預設樣式的繪圖工具', { exact: true }).selectOption('horizontal');
+  await expect(page.getByLabel('預設線寬', { exact: true })).toHaveValue('2');
+  await page.getByRole('button', { name: '儲存新畫線預設樣式', exact: true }).click();
+  await closePanel(page);
+  // Leave the dock on desktop; a closed mobile sheet returns to this plot.
+  await chooseDrawingTool(page, '水平線');
+  await settleLayout(page);
+  const plot = page.getByTestId('chart').locator('.tv-lightweight-charts tr:first-child td:nth-child(2) canvas').last();
+  const box = (await plot.boundingBox())!;
+  const point = { x: box.x + box.width * .5, y: box.y + box.height * .48 };
+  if (isMobile) await page.touchscreen.tap(point.x, point.y);
+  else await page.mouse.click(point.x, point.y);
+  await expect.poll(async () => (await drawings(page))[0]?.style).toMatchObject({ lineWidth: 2, widthMode: 'pixels' });
+});
+
+test('B18 CH4 saves a valid Taiwan stock tick from the actual horizontal tool', async ({ page, isMobile }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  const symbol = '2317.TW';
+  const raw = yahooChart(symbol, '1d');
+  const bar = raw.chart.result[0]!.indicators.quote[0]!;
+  bar.open.fill(244.25); bar.high.fill(254); bar.low.fill(236); bar.close.fill(244.25);
+  await page.route('**/market-chart?symbol=2317.TW&*', route => route.fulfill({ json: raw }));
+  const catalogue = page.waitForResponse('**/atlas/symbols/directory.json');
+  await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+  await catalogue;
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 244.25');
+  await chooseDrawingTool(page, '水平線');
+  await settleLayout(page);
+  const plot = page.getByTestId('chart').locator('.tv-lightweight-charts tr:first-child td:nth-child(2) canvas').last();
+  const box = (await plot.boundingBox())!;
+  const p = { x: box.x + box.width * .56, y: box.y + box.height * .41 };
+  if (isMobile) await page.touchscreen.tap(p.x, p.y);
+  else await page.mouse.click(p.x, p.y);
+  await expect.poll(async () => (await drawings(page, symbol)).length).toBe(1);
+  const [line] = await drawings(page, symbol);
+  expect(line.type).toBe('horizontal');
+  const price = line.points[0].price;
+  expect(price).toBeGreaterThan(100);
+  expect(price).toBeLessThan(500);
+  expect(price * 2).toBe(Math.round(price * 2));
+});
 
 test('tapping a 2px drawing opens a compact chart-local menu for lock, edit and delete without taking bottom space', async ({ page }, testInfo) => {
   await mockDeviceAccount(page); await mockSite(page);

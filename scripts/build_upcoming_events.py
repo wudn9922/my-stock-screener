@@ -4,6 +4,7 @@ import argparse
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 import json
+import os
 from pathlib import Path
 import statistics
 import sys
@@ -12,7 +13,7 @@ from zoneinfo import ZoneInfo
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "scripts"))
-from scripts.output_guard import require, finite, retain_count
+from scripts.output_guard import OutputRejected, require, finite, retain_count
 from scripts.market_sessions import exchange_sessions, verified_closures, read_policy
 from scripts.kline_archive import symbol_rows, LOG
 from scripts.build_screener_history import write
@@ -22,7 +23,10 @@ LABEL = "upcoming events"
 
 
 def load(path):
-    return json.loads(path.read_text(encoding="utf-8"))
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, json.JSONDecodeError) as exc:
+        raise OutputRejected(f"{LABEL}: missing or unreadable input {path.name}; previous output kept") from exc
 
 
 def iso(value):
@@ -40,30 +44,35 @@ def event(symbol, market, kind, day, detail, source, **extra):
     return dict(symbol=symbol, market=market, kind=kind, date=iso(day), detail=detail, source=source, **extra)
 
 
-def alert_coverage(sources, today):
-    retained = False
+def alert_coverage(sources, today, *, isolate_notice=False):
+    updates = {}
     for market in ("TW", "TWO"):
         for kind in ("notice", "disposal"):
-            row = sources.get(f"{market}:{kind}", {})
+            key = f"{market}:{kind}"
+            row = sources.get(key, {})
             if row.get("status") == "ok":
                 continue
-            require((market, kind) == ("TWO", "disposal") and row.get("status") == "stale",
-                    LABEL, "official alert source unavailable")
             proof = row.get("latestWithRetainedHistory")
-            require(isinstance(proof, dict), LABEL, "official alert source unavailable")
-            checked, latest, through = (
-                date.fromisoformat(iso(proof.get(key)))
-                for key in ("checkedOn", "latestAsOf", "through")
-            )
-            age = date.fromisoformat(today) - checked
-            require(timedelta(0) <= age <= timedelta(days=1)
-                    and timedelta(0) <= checked - latest <= timedelta(days=1)
-                    and timedelta(0) <= checked - through <= timedelta(days=2)
-                    and date.fromisoformat(today) - latest <= timedelta(days=1)
-                    and date.fromisoformat(today) - through <= timedelta(days=2),
-                    LABEL, "official alert source unavailable")
-            retained = True
-    return retained
+            if market == "TWO" and row.get("status") == "stale" and isinstance(proof, dict):
+                try:
+                    checked, latest, through = (date.fromisoformat(iso(proof.get(k)))
+                                                for k in ("checkedOn", "latestAsOf", "through"))
+                except (OutputRejected, ValueError, TypeError):
+                    pass  # malformed receipts are not evidence
+                else:
+                    day = date.fromisoformat(today)
+                    if (timedelta(0) <= day - checked <= timedelta(days=1)
+                            and timedelta(0) <= checked - latest <= timedelta(days=1)
+                            and timedelta(0) <= checked - through <= timedelta(days=2)
+                            and day - latest <= timedelta(days=1)
+                            and day - through <= timedelta(days=2)):
+                        updates[key] = {"status": "retained", "through": through.isoformat()}
+                        continue
+            if isolate_notice and key == "TWO:notice" and row.get("status") in ("stale", "unavailable"):
+                updates[key] = {"status": "unavailable"}
+                continue  # do not label unverified historical rows as current
+            require(False, LABEL, "official alert source unavailable")
+    return updates
 
 
 def earnings_moves(history, bars, sessions, today):
@@ -96,7 +105,7 @@ def earnings_moves(history, bars, sessions, today):
                 first=results[-1][2] if results else None, last=results[0][2] if results else None)
 
 
-def build(root, archive, now=None):
+def build(root, archive, now=None, *, isolate_notice=False):
     now = now or datetime.now(timezone.utc)
     report = root / "docs/report"
     output = report / "upcoming-events.json"
@@ -167,14 +176,20 @@ def build(root, archive, now=None):
     alerts = load(report / "research/alerts.json")
     require(alerts["version"] == 1 and timedelta(0) <= now - aware(alerts["generatedAt"]) <= timedelta(days=7),
             LABEL, "alerts invalid or stale")
-    if alert_coverage(alerts["sources"], today["TW"]):
-        coverage["retainedAlertHistories"] = 1
-        print("::warning::Upcoming events include retained TPEx disposal history and current official announcements")
+    updates = alert_coverage(alerts["sources"], today["TW"], isolate_notice=isolate_notice)
+    retained = [row for row in updates.values() if row["status"] == "retained"]
+    hidden = {key for key, row in updates.items() if row["status"] == "unavailable"}
+    if retained:
+        coverage["retainedAlertHistories"] = len(retained)
     coverage["alerts"] = len(alerts["events"])
     retain_count(coverage["alerts"], previous.get("coverage", {}).get("alerts", 0),
                  LABEL + " alerts", min_share=.5, minimum=0)
+    for key, update in updates.items():
+        print(f"::warning::Upcoming events {key}={update['status']} through={update.get('through', '-')}")
     for item in alerts["events"]:
         require(item["kind"] in ("notice", "disposal") and item["market"] in ("TW", "TWO"), LABEL, "invalid alert record")
+        if f"{item['market']}:{item['kind']}" in hidden:
+            continue
         if item["kind"] == "disposal":
             for field, kind, detail in (("start", "disposal-start", "公告處置開始"),
                                         ("end", "disposal-end", "公告處置結束日（可能展延）")):
@@ -228,17 +243,57 @@ def build(root, archive, now=None):
     payload = dict(version=1, generatedAt=now.isoformat(), coverage=coverage,
                    events=sorted(result.values(), key=lambda r: (r["date"], r["market"], r["symbol"] or "", r["kind"])),
                    moves=moves)
-    if coverage.get("retainedAlertHistories"):
-        # The producer validated this exact receipt above. Never substitute the snapshot build day.
-        payload["retainedAlertHistoryThrough"] = alerts["sources"]["TWO:disposal"]["latestWithRetainedHistory"]["through"]
+    if updates:
+        payload["alertSourceUpdates"] = updates
+    if "TWO:disposal" in updates:
+        payload["retainedAlertHistoryThrough"] = updates["TWO:disposal"]["through"]
     json.dumps(payload, allow_nan=False)
     write(output, payload)
     return payload
+
+
+def build_for_status(root, archive, now=None):
+    """Publish a separate receipt: never stamp rejected event bytes as fresh."""
+    now = now or datetime.now(timezone.utc)
+    report = root / "docs/report"
+    receipt = {"version": 1, "checkedAt": now.isoformat()}
+    try:
+        payload = build(root, archive, now, isolate_notice=True)
+    except OutputRejected as exc:
+        # Only input rejection is recoverable. Unexpected programming, archive
+        # integrity and write errors must still fail the job.
+        reason = "official-alert" if "official alert source unavailable" in str(exc) else "source-unavailable"
+        try:
+            old = load(report / "upcoming-events.json")
+            stamp = old["generatedAt"]
+            if (old["version"] != 1 or not isinstance(old["events"], list)
+                    or not isinstance(stamp, str) or aware(stamp) > now):
+                stamp = None
+        except (ValueError, OutputRejected, KeyError, TypeError):
+            stamp = None
+        receipt.update(status="kept" if stamp else "refused", artifactGeneratedAt=stamp, reason=reason)
+        print(f"::warning::Upcoming events rejected ({reason}); no new events published, inventory continues")
+    else:
+        partial_notice = payload.get("alertSourceUpdates", {}).get("TWO:notice")
+        receipt.update(status="partial" if partial_notice else "updated",
+                       artifactGeneratedAt=payload["generatedAt"],
+                       reason="tpex-notice" if partial_notice else None)
+        if partial_notice:
+            receipt["sourceUpdate"] = partial_notice
+    write(report / "upcoming-events-status.json", receipt)
+    return receipt
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=ROOT)
     parser.add_argument("--archive-dir", type=Path, default=ROOT / ".cache/kline-archive")
+    parser.add_argument("--status-refresh", action="store_true", help="Isolate rejected event inputs from status")
     args = parser.parse_args()
-    build(args.root, args.archive_dir)
+    if args.status_refresh:
+        result = build_for_status(args.root, args.archive_dir)
+        if os.environ.get("GITHUB_OUTPUT"):
+            with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+                output.write(f"partial={str(result['status'] != 'updated').lower()}\n")
+    else:
+        build(args.root, args.archive_dir)

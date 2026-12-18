@@ -79,6 +79,9 @@ export function useScreenerResults({
   const [peRiverAttempt, setPeRiverAttempt] = useState(0);
   const peFigures = useScreenerPe(!!filters.pe || sheetOpen, market, groupItems, peAttempt);
   const observationDate = sourceMarketData?.asOf;
+  const dailyAsOf = observationDate ?? (group?.key === 'tw_all' || group?.key === 'us_all'
+    ? group.scanRuleAsOf ?? group.asOf ?? (groupDates.length === 1 ? groupDates[0] : undefined)
+    : undefined);
   const peRiver = useScreenerPeRiver(!!filters.per || sheetOpen, market, peRiverAttempt);
   const retryPe = () => setPeAttempt(attempt => attempt + 1);
   const retryPeRiver = () => setPeRiverAttempt(attempt => attempt + 1);
@@ -92,7 +95,7 @@ export function useScreenerResults({
   const insiderBlocked = !!filters.insiderCluster && insiderSourceStatus !== null;
 
   // Only the applied conditions filter rows, regardless of what requested the growth data.
-  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, pe: peFigures, peRiver, asOf: observationDate, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, peFigures, peRiver, observationDate, fixedMAs, maReferenceReason]);
+  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, pe: peFigures, peRiver, asOf: observationDate, dailyAsOf, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, peFigures, peRiver, observationDate, dailyAsOf, fixedMAs, maReferenceReason]);
   // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
   // The screener evaluates missing comparisons per stock once the required source fields exist.
   const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
@@ -146,8 +149,8 @@ export function useScreenerResults({
     filters.revY || filters.epss !== null || filters.accel || filters.accelY || filters.extraGates?.length);
   const filtered = useMemo(() => applyFilters(viewItems, filters, context), [viewItems, filters, context]);
   const items = useMemo(
-    () => resultsBlocked ? [] : filterAndSortItems(filtered, query, activeSort, { growth, asOf: observationDate, fixedMAs }),
-    [resultsBlocked, filtered, query, activeSort, growth, observationDate, fixedMAs],
+    () => resultsBlocked ? [] : filterAndSortItems(filtered, query, activeSort, { growth, asOf: filters.dayVol != null ? dailyAsOf : observationDate, dailyLatent: filters.dayVol != null, fixedMAs }),
+    [resultsBlocked, filtered, query, activeSort, growth, observationDate, dailyAsOf, filters.dayVol, fixedMAs],
   );
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(

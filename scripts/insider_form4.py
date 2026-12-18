@@ -5,7 +5,7 @@ signatures, or owner addresses. This module does not perform network or disk I/O
 """
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import date, timedelta
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import re
@@ -20,15 +20,17 @@ class FormError(ValueError):
 
 _ARCHIVE = re.compile(r"(?:Archives/)?edgar/data/(\d+)/((\d{10})-\d{2}-\d{6})\.txt$")
 _FORM = re.compile(r"^(4(?:/A)?)\s")
-_INDEX_FIELDS = re.compile(r"\s(\d+)\s+(\d{4}-?\d{2}-?\d{2})\s+(\S+)\s*$")
+_INDEX_FIELDS = re.compile(r"\s([0-9]{1,10})\s+(\S+)\s+(\S+)\s*$")
 _OWNERSHIP = re.compile(rb"<(?:[\w.-]+:)?ownershipDocument(?:\s[^>]*|)>.*?</(?:[\w.-]+:)?ownershipDocument\s*>", re.S)
 _PLAN = re.compile(r"\b10b5[\s\-‐‑–—]*1\b", re.I)
-_DATE = re.compile(r"\d{4}-\d{2}-\d{2}$")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8}")
 _CENT = Decimal(".01")
 
 
 def parse_date(text: str) -> date:
-    if _DATE.fullmatch(text):
+    # EDGAR Ownership XML uses YYYY-MM-DD; daily indexes/SGML use YYYYMMDD.
+    # Do not guess locale, accept a mixed separator, or truncate a timestamp.
+    if isinstance(text, str) and _DATE.fullmatch(text):
         try:
             return date.fromisoformat(text)
         except ValueError:
@@ -36,13 +38,38 @@ def parse_date(text: str) -> date:
     raise FormError("invalid filing date")
 
 
-def parse_form_index(raw: bytes, index_day: date) -> dict[str, dict]:
+class DateAudit:
+    """Only recover source date defects, never malformed identity or transport."""
+
+    def __init__(self, warn):
+        self.warn = warn
+        self.skipped = Counter()
+        self.uncertain_amendments = set()
+        self.undated_amendments = {}
+
+    def read(self, value, field, accession, row=0):
+        try:
+            return parse_date(value.strip())
+        except FormError:
+            self.skipped[field] += 1
+            if self.skipped.total() <= 8:
+                # No response body, names, arbitrary tokens or workflow commands.
+                sample = value[:32] if re.fullmatch(r"[0-9TtZz:/+. -]*", value) else "<redacted>"
+                if len(value) > 32:
+                    sample += "..."
+                ref = accession if re.fullmatch(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", accession) else "?"
+                self.warn(f"invalid filing date: {field} accession={ref} row={row} raw={sample!r}")
+            return None
+
+
+def parse_form_index(raw: bytes, index_day: date, *, audit=None) -> dict[str, dict]:
     """Parse the SEC form-sorted index (fixed-width company name, not CSV)."""
     heading, rows = index_lines(raw)
     if not re.fullmatch(r"Form Type\s+Company Name\s+CIK\s+Date Filed\s+File\s*Name", heading.strip(), re.I):
         raise FormError("invalid EDGAR form index header")
     activity = {}
-    for line in rows:
+    skipped = 0
+    for row, line in enumerate(rows, 1):
         match = _FORM.match(line)
         if not match:
             continue
@@ -52,7 +79,13 @@ def parse_form_index(raw: bytes, index_day: date) -> dict[str, dict]:
         if fields is None or path is None or int(fields[1]) != int(path[1]):
             raise FormError("invalid EDGAR Form 4 index row")
         raw_day = fields[2]
-        filing_day = parse_date(raw_day if len(raw_day) == 10 else f"{raw_day[:4]}-{raw_day[4:6]}-{raw_day[6:]}")
+        filing_day = audit.read(raw_day, "index.dateFiled", path[2], row) if audit else parse_date(raw_day)
+        if filing_day is None:
+            if form == "4/A":
+                # Only the XML can identify which issuer may have a correction.
+                audit.undated_amendments[path[2]] = f"edgar/data/{path[1]}/{path[2]}.txt"
+            skipped += 1
+            continue
         if filing_day > index_day:
             raise FormError("future EDGAR filing date")
         accession = path[2]
@@ -62,6 +95,8 @@ def parse_form_index(raw: bytes, index_day: date) -> dict[str, dict]:
                 raise FormError("conflicting EDGAR accession in index")
             continue  # joint issuer/owner index rows can repeat the same accession
         activity[accession] = record
+    if skipped and not activity:
+        raise FormError(f"no valid EDGAR Form 4 index dates; skipped={skipped}")
     return activity
 
 
@@ -91,7 +126,7 @@ def normalize_symbol(raw: str) -> str:
     return raw.strip().upper().replace("-", ".")
 
 
-def parse_filing(raw: bytes, record: dict) -> dict:
+def _ownership_document(raw: bytes, form: str) -> ET.Element:
     """Read either standalone XML or the XML document embedded in the indexed text."""
     docs = _OWNERSHIP.findall(raw)
     if len(docs) != 1:
@@ -103,15 +138,19 @@ def parse_filing(raw: bytes, record: dict) -> dict:
     # Some producers use an XML namespace; ownership tags remain the same.
     for el in root.iter():
         el.tag = el.tag.rsplit("}", 1)[-1]
-    if _text(root, "documentType") != record["form"]:
+    if _text(root, "documentType") != form:
         raise FormError("index/XML Form 4 type mismatch")
+    return root
+
+
+def amendment_issuer(raw: bytes) -> str:
+    """No guesses about an undated amendment or its trading activity."""
+    return _cik(_text(_ownership_document(raw, "4/A"), "issuer/issuerCik"))
+
+
+def parse_filing(raw: bytes, record: dict, *, audit=None) -> dict | None:
+    root = _ownership_document(raw, record["form"])
     filed = parse_date(record["filed"])
-    report_period = parse_date(_text(root, "periodOfReport"))
-    original = None
-    if record["form"] == "4/A":
-        original = parse_date(_text(root, "dateOfOriginalSubmission"))
-        if original > filed:
-            raise FormError("amendment predates original")
     issuer = _cik(_text(root, "issuer/issuerCik"))
     symbol = normalize_symbol(_text(root, "issuer/issuerTradingSymbol"))
     owners = {}
@@ -132,13 +171,35 @@ def parse_filing(raw: bytes, record: dict) -> dict:
 
     if not owners:
         raise FormError("missing EDGAR reporting owner")
+
+    def xml_date(node, field, row=0):
+        value = node.findtext(field) or ""
+        if audit is None:
+            return parse_date(value.strip())
+        return audit.read(value, "xml." + field, record["accession"], row)
+
+    amended = record["form"] == "4/A"
+    report_period = xml_date(root, "periodOfReport")
+    original = xml_date(root, "dateOfOriginalSubmission") if amended else None
+    if original and original > filed:
+        raise FormError("amendment predates original")
+    if not report_period or (amended and not original):
+        if amended:
+            audit.uncertain_amendments.add((issuer, original))
+        return None
     footnotes = {f.get("id"): " ".join(f.itertext()) for f in root.findall("footnotes/footnote")}
     plan_filing = _truth(_text(root, "aff10b5One")) or bool(_PLAN.search(_text(root, "remarks")))
     trades = []
-    for txn in root.findall("nonDerivativeTable/nonDerivativeTransaction"):
+    for row, txn in enumerate(root.findall("nonDerivativeTable/nonDerivativeTransaction"), 1):
         # Keep row identity for amendments even when the corrected trade no
         # longer qualifies (e.g. P corrected to S, or flagged as a plan).
-        day = parse_date(_text(txn, "transactionDate/value"))
+        day = xml_date(txn, "transactionDate/value", row)
+        if day is None:
+            if amended:
+                # A P -> S correction with no matching date cannot safely
+                # leave the original purchase in the output.
+                audit.uncertain_amendments.add((issuer, original))
+            continue
         security = _text(txn, "securityTitle/value").casefold()
         ownership = _text(txn, "ownershipNature/directOrIndirectOwnership/value").upper()
         code = _text(txn, "transactionCoding/transactionCode").upper()

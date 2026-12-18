@@ -26,7 +26,7 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
     ? '台灣交易所 MIS 的指數列沒有與歷史日線同口徑的成交量（只有成交金額或空白）；單位不同不混用，待日線來源補上。'
     : '缺少可驗證且與日線口徑一致的成交量，不以其他來源或單位代替。';
   return <>
-    {showRatio && <div className="volume-readout-chip" data-testid="same-time-volume"
+    {showRatio && <div className="volume-readout-chip" data-latest-volume-comparison data-testid="same-time-volume"
       title={ratio.comparison === 'full-session'
         ? `${ratio.date} 全日成交量 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，${ratio.previousDate} 全日成交量 ${formatMarketVolumeDetail(ratio.previousVolume, symbol)}；包含收盤集合競價，不使用 5 分 K 加總。`
         : `今日 ${ratio.date} 開盤至 ${ratio.cutoff}（交易所時間）累計 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，` +
@@ -36,12 +36,12 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
       <span className="indicator-name">{ratio.comparison === 'full-session' ? '量比（全日）' : '量比(同時間)'}</span>
       <span className="indicator-value">{ratio.ratio.toFixed(2)}×</span>
     </div>}
-    {showUnverified && <div className="volume-readout-chip muted" data-testid="same-time-volume-unverified" title={ratio.reason}>
+    {showUnverified && <div className="volume-readout-chip muted" data-latest-volume-comparison data-testid="same-time-volume-unverified" title={ratio.reason}>
       <span className="indicator-name">{postClose ? '全日成交量待確認' : '分時成交量待查，暫不計算量比'}</span>
     </div>}
     {showMissing && <div className="volume-readout-chip muted" data-testid="index-volume-missing"
-      title={`${indexVolume.reason}。${missingDetail}`}>
-      <span className="indicator-name">今日量：盤中來源未提供</span>
+      title={postClose ? `收盤日線來源未提供可核對的成交量。${missingDetail}` : `${indexVolume.reason}。${missingDetail}`}>
+      <span className="indicator-name">{postClose ? '收盤量：日線來源未提供' : '今日量：盤中來源未提供'}</span>
     </div>}
   </>;
 }

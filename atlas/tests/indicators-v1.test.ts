@@ -1,5 +1,5 @@
 import { it, expect, vi } from 'vitest';
-import { HistogramSeries, LineSeries, type IChartApi } from 'lightweight-charts';
+import { HistogramSeries, LineSeries, type AutoscaleInfoProvider, type IChartApi } from 'lightweight-charts';
 import { IndicatorEngine } from '../src/indicators/IndicatorEngine';
 import type { IndicatorInstance, IndicatorType } from '../src/indicators/IndicatorRegistry';
 import { ema } from '../src/indicators/ExponentialMovingAverage';
@@ -107,6 +107,13 @@ it('IndicatorEngine registers paired volume series, uses per-volume scales, and 
 
   engine.sync([smaInstance, volumeInstance], bars, '1D', 1);
   expect(addedTypes).toEqual([LineSeries, HistogramSeries, LineSeries]);
+  const { autoscaleInfoProvider } = seriesOptions[0] as { autoscaleInfoProvider: AutoscaleInfoProvider };
+  const outlier = () => ({ priceRange: { minValue: 1500, maxValue: 1523 } });
+  expect(autoscaleInfoProvider(outlier)).toEqual(outlier());
+  engine.candlesOnlyScale = true;
+  expect(autoscaleInfoProvider(outlier)).toBeNull();
+  engine.candlesOnlyScale = false;
+  expect(autoscaleInfoProvider(outlier)).toEqual(outlier());
   expect(scaleOptions).toEqual([{ scaleMargins: { top: 0.8, bottom: 0 } }]);
   expect(seriesOptions[1]).toMatchObject({ priceScaleId: 'volume-indicator-volume-id' });
   expect(seriesOptions[2]).toMatchObject({

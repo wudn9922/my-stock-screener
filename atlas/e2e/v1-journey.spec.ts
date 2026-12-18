@@ -216,6 +216,10 @@ test('V1 research journey keeps per-symbol indicators, drawings, alerts and back
   const drag = createDrag(page, isMobile, browserName);
   await openPanel(page, 'settings');
   await page.getByLabel('預設樣式的繪圖工具', { exact: true }).selectOption('horizontal');
+  await expect(page.getByLabel('預設線寬', { exact: true })).toHaveValue('2');
+  await page.getByRole('button', { name: '儲存新畫線預設樣式', exact: true }).click();
+  await expect.poll(async () => (await readWorkspace(page)).app.drawingDefaults.horizontal)
+    .toMatchObject({ lineWidth: 2, widthMode: 'pixels' });
   await page.getByLabel('預設線條顏色', { exact: true }).fill('#b47cff');
   await page.getByLabel('預設線寬', { exact: true }).selectOption('3');
   await page.getByLabel('預設線條樣式', { exact: true }).selectOption('dotted');

@@ -28,7 +28,7 @@ import urllib.request
 import zlib
 from zoneinfo import ZoneInfo
 
-from insider_form4 import FormError, aggregate, parse_filing, parse_form_index
+from insider_form4 import DateAudit, FormError, aggregate, amendment_issuer, parse_filing, parse_form_index
 from research_io import ROOT, read, stamp, write
 from sec_daily_index import company_rows
 
@@ -301,16 +301,16 @@ def _collection_window(client, db, expected, previous):
     return start, actual, [(d, formats[d]) for d in sorted(formats) if start <= d <= actual]
 
 
-def _parse_company(raw, day):
+def _parse_company(raw, day, *, audit=None):
     try:
         # Reuse all accession, amendment and issuer checks of the existing parser.
         rows = ["Form Type  Company Name  CIK  Date Filed  File Name", "-----"]
-        for cik, name, form, filed, path in company_rows(raw, day):
+        for cik, name, form, filed, path in company_rows(raw, day, raw_ownership_dates=True):
             if form in {"4", "4/A"}:
                 rows.append(f"{form}  {name}  {cik}  {filed}  {path}")
     except ValueError as exc:
         raise FormError(str(exc)) from exc
-    return parse_form_index("\n".join(rows).encode("latin-1"), day)
+    return parse_form_index("\n".join(rows).encode("latin-1"), day, audit=audit)
 
 
 def _store(db):
@@ -343,6 +343,7 @@ def build(*, client, cache, universe, report, as_of):
     # Retain enough index dates to match an eligible original to a late amendment.
     cache.parent.mkdir(parents=True, exist_ok=True)
     filings = {}
+    audit = DateAudit(lambda warning: print(f"EDGAR {warning}", file=sys.stderr))
     with closing(sqlite3.connect(cache)) as db:
         _store(db)
         start, as_of, indices = _collection_window(client, db, as_of, previous)
@@ -354,9 +355,11 @@ def build(*, client, cache, universe, report, as_of):
             else:
                 url = DAILY_INDEX + quarter_path(day) + f"{kind}.{day:%Y%m%d}.idx"
                 parser = _parse_company if kind == "company" else parse_form_index
-                index = parser(client.get(url), day)
-                with db:
-                    db.execute("INSERT INTO day_index VALUES (?, ?)", (day_text, json.dumps(index)))
+                before = audit.skipped.total()
+                index = parser(client.get(url), day, audit=audit)
+                if audit.skipped.total() == before:
+                    with db:
+                        db.execute("INSERT INTO day_index VALUES (?, ?)", (day_text, json.dumps(index)))
             for accession, record in index.items():
                 if accession in filings:
                     continue
@@ -364,18 +367,40 @@ def build(*, client, cache, universe, report, as_of):
                 if cached:
                     payload = json.loads(cached[0]) if cached[0] is not None else None
                 else:
-                    payload = parse_filing(client.get(ARCHIVES + record["path"]), record)
+                    before = audit.skipped.total()
+                    payload = parse_filing(client.get(ARCHIVES + record["path"]), record, audit=audit)
                     # 4/A matters even if it corrects a P to a non-purchase. An
                     # original without a purchase must also remain matchable.
-                    with db:
-                        db.execute("INSERT INTO filing VALUES (?, ?, ?)", (accession, day_text, json.dumps(payload)))
+                    # Never cache date-quarantined data as a clean receipt.
+                    if audit.skipped.total() == before:
+                        with db:
+                            db.execute("INSERT INTO filing VALUES (?, ?, ?)", (accession, day_text, json.dumps(payload)))
                 filings[accession] = payload
         with db:
             db.execute("DELETE FROM day_index WHERE day < ?", (start.isoformat(),))
             db.execute("DELETE FROM filing WHERE indexed_day < ?", ((start - timedelta(days=7)).isoformat(),))
-    stocks = aggregate(list(filter(None, filings.values())), symbols, as_of)
+    if audit.skipped:
+        print(f"EDGAR invalid filing dates skipped={audit.skipped.total()} byField={dict(audit.skipped)}",
+              file=sys.stderr)
+    for accession, path in audit.undated_amendments.items():
+        if accession not in filings:  # A duplicate joint index entry can supply a valid date.
+            issuer = amendment_issuer(client.get(ARCHIVES + path))
+            audit.uncertain_amendments.add((issuer, None))
+    valid = [doc for doc in filings.values() if doc]
+    if not valid:
+        raise FormError("no valid EDGAR filings; previous report retained")
+    # An undated amendment may invalidate a prior purchase. If the original
+    # date is unknown, conservatively exclude all originals for that issuer.
+    if audit.uncertain_amendments:
+        valid = [doc for doc in valid if (doc["issuer"], None) not in audit.uncertain_amendments
+                 and (doc["issuer"], date.fromisoformat(doc["original"] or doc["filed"])) not in audit.uncertain_amendments]
+    stocks = aggregate(valid, symbols, as_of)
+    if audit.skipped and not stocks:
+        raise FormError("no verifiable purchases after date quarantine; previous report retained")
     result = {"version": 1, "source": "SEC Form 4", "sourceUrl": DAILY_INDEX,
               "asOf": as_of.isoformat(), "generatedAt": stamp(), "stocks": stocks}
+    if audit.skipped:
+        result["invalidDatesSkipped"] = dict(audit.skipped)
     write(report, result)
     return result
 
