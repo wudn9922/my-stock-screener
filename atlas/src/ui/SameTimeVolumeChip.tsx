@@ -1,5 +1,6 @@
 import type { SameTimeVolume } from '../market-data/SameTimeVolume';
 import { hasVerifiedIntradayIndexVolume, type IntradayIndexVolume } from '../market-data/IntradayVolume';
+import { indexCandleDay } from '../market-data/indexCandleDay';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { formatMarketVolume, formatMarketVolumeDetail } from './format';
 
@@ -24,6 +25,7 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
   // of shares, even when a parallel 5m estimate independently passes its checks.
   const reconstructedTaiwanIndex = symbol === '^TWII' && ratio?.status === 'ok' && !ratio.comparison
     && indexVolume?.status === 'ok' && indexVolume.date === ratio.date
+    && indexCandleDay(symbol, '1D', latestIndexBar?.time) === ratio.date
     && latestIndexBar?.volume === indexVolume.volume && hasVerifiedIntradayIndexVolume(latestIndexBar);
   const quantity = (volume: number) => reconstructedTaiwanIndex
     ? formatMarketVolume(volume, 'TW') : formatMarketVolumeDetail(volume, symbol);

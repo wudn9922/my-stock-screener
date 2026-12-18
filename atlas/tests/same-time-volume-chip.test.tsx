@@ -46,4 +46,13 @@ it('uses the reconstructed TWII candle unit in the comparison, not an unverified
   // Structurally identical numbers without the actual reconstruction provenance are still source units.
   expect(caption({ ...rebuilt })).toMatch(/累計 1,800,000 單位，.*同時段 1,500,000 單位/);
   expect(caption(rebuilt, { ...ratio, date: '2026-10-07' })).toContain('單位');
+
+  // A previous day's tagged candle can have the same volume as today's estimate.
+  // Check its actual market date before borrowing the legend's lot unit.
+  const priorDate = '2026-10-07';
+  const prior = withIntradayIndexVolume({ ...daily, bars: [{
+    ...bar, time: Date.parse(priorDate + 'T01:00:00Z') / 1000,
+  }] }, { ...estimate, date: priorDate }, symbol).bars[0]!;
+  expect(prior.volume).toBe(estimate.volume);
+  expect(caption(prior)).toMatch(/累計 1,800,000 單位，.*同時段 1,500,000 單位/);
 });
