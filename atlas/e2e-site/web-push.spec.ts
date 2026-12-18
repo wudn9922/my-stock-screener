@@ -4,7 +4,7 @@ import { accessEnvelope } from './account-fixture';
 import { isCompactConsole } from './console-nav';
 import { buildReport, mockSite } from './mocks';
 
-import { ANDROID_CHROME, browser, cloudAccount, ENDPOINT, IPHONE_SAFARI, seedTapInbox, tapNotification, TOKEN } from './web-push-fixture';
+import { ANDROID_CHROME, browser, cloudAccount, ENDPOINT, IPHONE_SAFARI, seedTapInbox, simulatePushBackground, simulatePushResume, tapNotification, TOKEN } from './web-push-fixture';
 
 const SCREENSHOT_DIR = process.env.ATLAS_PUSH_SCREENSHOT_DIR;
 
@@ -146,7 +146,9 @@ test('iPhone standalone display mode opens a chart when a notification disappear
   await cloudAccount(page, true);
   await page.goto('./?page=watchlist');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  await simulatePushBackground(page);
   await seedTapInbox(page, { pushes: [{ id: 'already-tapped-notification', symbol: '2330.TW' }] });
+  await simulatePushResume(page);
   await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D/);
 });
@@ -162,7 +164,9 @@ test('iPhone opens the selected older alert while a newer stock is still in Noti
     if (!registration) throw new Error('Missing fake push registration');
     registration.getNotifications = async () => [{ data: { pushId: 'still-visible' } } as Notification];
   });
+  await simulatePushBackground(page);
   await seedTapInbox(page, { pushes: [{ id: 'still-visible', symbol: '2330.TW' }, { id: 'tapped-first', symbol: 'NVDA' }] });
+  await simulatePushResume(page);
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
 });

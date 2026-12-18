@@ -23,7 +23,9 @@ const FRESH_WITNESS_MS = 120000;
 const WITNESS_WRITE_MS = 30000;
 const OPEN_LIMIT_MS = 2000;
 const PULL_LIMIT_MS = 5000;
-const PUSH_POLL_MS = 2000;
+const PUSH_POLL_MS = 30000;
+const RESUME_EVIDENCE_MS = 10000;
+const NATIVE_REPLY_MS = 500;
 const PUSH_ID = /^[A-Za-z0-9-]{1,80}$/;
 
 type Timed = { id: string; at: number };
@@ -149,9 +151,12 @@ export function takeRecordedTap(read: TapRead, id?: string, fromWindowLaunch = f
   }, null);
 }
 
-export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, read: TapRead) {
-  const rows = await tapStore('readonly', read, inbox => inbox.pushes ?? [], []);
-  if (!rows.length || !read.authorized()) return null;
+async function observeDismissedPush(
+  registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, read: TapRead, inferClick: boolean,
+) {
+  const rows = await tapStore('readonly', read, inbox => inbox.pushes ?? [], null);
+  if (!rows || !read.authorized()) return null;
+  if (!rows.length) return { tap: null };
   const at = read.now?.() ?? Date.now();
   const valid = rows.filter(row => validRecord(row, at, PUSH_RETENTION_MS) && notificationUrl(row.url, read.root));
   let listed = new Set<unknown>();
@@ -165,11 +170,13 @@ export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistra
   // registration actually saw that ID recently. Clear All, expiry, and non-listing stay ambiguous.
   const missing = valid.filter(row => row.listed && !listed.has(row.id));
   const witnessAge = missing.length === 1 ? at - (missing[0].seenAt ?? missing[0].at) : Infinity;
-  const disappeared = witnessAge >= -5000 && witnessAge <= FRESH_WITNESS_MS ? missing[0] : undefined;
-  const discard = new Set([...missing, ...rows.filter(row => !validRecord(row, at, PUSH_RETENTION_MS))].map(row => row.id));
+  const disappeared = inferClick && witnessAge >= -5000 && witnessAge <= FRESH_WITNESS_MS ? missing[0] : undefined;
+  const noLongerListed = new Set(missing.map(row => row.id));
+  const discard = new Set([...(inferClick ? missing : []), ...rows.filter(row => !validRecord(row, at, PUSH_RETENTION_MS))].map(row => row.id));
   const witness = new Set(valid.filter(row => listed.has(row.id) && (!row.listed || at - (row.seenAt ?? row.at) >= WITNESS_WRITE_MS))
     .map(row => row.id));
-  if (!discard.size && !witness.size) return null;
+  if (!read.authorized()) return null;
+  if (!discard.size && !witness.size && !noLongerListed.size) return { tap: null };
   // After the async system listing, recheck ownership, deadline and the same stored ID.
   return tapStore('readwrite', read, (inbox, save) => {
     const current = inbox.pushes ?? [];
@@ -178,12 +185,42 @@ export async function takeDismissedPush(registration: Pick<ServiceWorkerRegistra
       && current.find(row => row.id === disappeared.id && row.listed && validRecord(row, at, PUSH_RETENTION_MS));
     const url = candidate && notificationUrl(candidate.url, read.root);
     const pushes = current.filter(row => !discard.has(row.id))
-      .map(row => witness.has(row.id) ? { ...row, listed: true, seenAt: at } : row);
-    if (pushes.length !== current.length || witness.size) save({
+      .map(row => witness.has(row.id) ? { ...row, listed: true, seenAt: at }
+        : noLongerListed.has(row.id) ? { ...row, listed: false } : row);
+    if (pushes.length !== current.length || witness.size || noLongerListed.size) save({
       ...inbox, pushes, handled: url && candidate ? [{ id: candidate.id, at }, ...handled] : handled,
     });
-    return url && candidate ? { id: candidate.id, url } : null;
+    return { tap: url && candidate ? { id: candidate.id, url } : null };
   }, null);
+}
+
+export async function takeDismissedPush(
+  registration: Pick<ServiceWorkerRegistration, 'getNotifications'>, read: TapRead, inferClick = true,
+) {
+  return (await observeDismissedPush(registration, read, inferClick))?.tap ?? null;
+}
+
+/** Native-click-only memory reply when the worker proved that its storage write failed. */
+function takeNativeFallback(worker: ServiceWorker | null | undefined, tapId: string, script: string, read: TapRead) {
+  if (!read.authorized() || worker?.scriptURL !== script || typeof worker.postMessage !== 'function') return Promise.resolve(null);
+  return new Promise<{ id: string; url: URL } | null>(resolve => {
+    const channel = new MessageChannel();
+    const finish = (url: URL | null) => {
+      clearTimeout(timer);
+      read.signal?.removeEventListener('abort', cancel);
+      channel.port1.close();
+      resolve(url && read.authorized() ? { id: tapId, url } : null);
+    };
+    const cancel = () => finish(null);
+    const timer = setTimeout(cancel, NATIVE_REPLY_MS);
+    read.signal?.addEventListener('abort', cancel, { once: true });
+    channel.port1.onmessage = event => {
+      const url = event.data?.id === tapId ? notificationUrl(event.data?.url, read.root) : null;
+      finish(url?.searchParams.get('page') === 'chart' ? url : null);
+    };
+    try { worker.postMessage({ type: 'atlas-push-take-native', tapId, recipient: read.recipient }, [channel.port2]); }
+    catch { channel.port2.close(); cancel(); }
+  });
 }
 
 interface PullGeneration {
@@ -233,6 +270,22 @@ export function startPushNavigation(access?: NavigationAccess) {
     || (typeof matchMedia === 'function' && matchMedia('(display-mode: standalone)').matches
       && installPlatform(browser) === 'ios');
   const visible = () => typeof document === 'undefined' || document.visibilityState === 'visible';
+  let wasVisible = visible();
+  let visibilityGeneration = 0;
+  let resumeEvidenceUntil = 0;
+  let recordedResume = false;
+  const recordBackground = () => {
+    visibilityGeneration++;
+    recordedResume = false;
+    resumeEvidenceUntil = 0;
+  };
+  const grantResumeEvidence = () => {
+    if (!iosHomeScreen || recordedResume) return undefined;
+    visibilityGeneration++;
+    recordedResume = true;
+    resumeEvidenceUntil = Date.now() + RESUME_EVIDENCE_MS;
+    return visibilityGeneration;
+  };
 
   const readAccess = async (lease: PullGeneration): Promise<TapRead | null> => {
     const owner = access?.current();
@@ -243,10 +296,11 @@ export function startPushNavigation(access?: NavigationAccess) {
     }
     if (cachedScope?.userId !== owner.userId)
       cachedScope = { userId: owner.userId, value: pushRoutingScope(owner.userId) };
+    const visibility = visibilityGeneration;
     const recipient = await cachedScope.value;
     return { recipient, root, signal: lease.signal, authorized: () => {
       const current = access?.current();
-      return lease.current() && visible() && current?.userId === owner.userId && current.epoch === owner.epoch;
+      return lease.current() && visibilityGeneration === visibility && visible() && current?.userId === owner.userId && current.epoch === owner.epoch;
     } };
   };
 
@@ -267,6 +321,8 @@ export function startPushNavigation(access?: NavigationAccess) {
 
   const open = (tap: { id: string; url: URL }, read: TapRead) => {
     if (!read.authorized()) return false;
+    if (clearHandledHint(tap.id)) return true;
+    resumeEvidenceUntil = 0; // An actual tap takes precedence over guessing from a disappearance.
     const nowMs = Date.now();
     for (const [id, handledAt] of consumed) if (nowMs - handledAt > TAP_TTL_MS) consumed.delete(id);
     consumed.set(tap.id, nowMs);
@@ -287,13 +343,15 @@ export function startPushNavigation(access?: NavigationAccess) {
 
   workers.addEventListener('message', (event: MessageEvent) => {
     const source = event.source as ServiceWorker | null;
-    const data = event.data as { type?: string; tapId?: string } | null;
+    const data = event.data as { type?: string; tapId?: string; fromMemory?: boolean } | null;
     if (source?.scriptURL !== script || data?.type !== 'atlas-push-open' || typeof data.tapId !== 'string' || !PUSH_ID.test(data.tapId)) return;
     const id = data.tapId;
     void runBounded(async lease => {
       const read = await readAccess(lease);
       if (!read?.authorized()) return;
-      const tap = await takeRecordedTap(read, id, windowTap === id);
+      const tap = data.fromMemory === true
+        ? await takeNativeFallback(source, id, script, read)
+        : await takeRecordedTap(read, id, windowTap === id);
       if (tap ? open(tap, read) : read.authorized() && handledHere(id)) event.ports[0]?.postMessage(id);
     });
   });
@@ -302,7 +360,7 @@ export function startPushNavigation(access?: NavigationAccess) {
     const registration = await workers.getRegistration?.(pushScope());
     return registration?.scope === pushScope() ? registration : undefined;
   };
-  const pullTap = () => {
+  const pullTap = (resumeGeneration?: number) => {
     if (!ready || !visible() || !access?.current()) return Promise.resolve();
     pulling ??= runBounded(async lease => {
       const registration = await registrationForTap();
@@ -310,12 +368,26 @@ export function startPushNavigation(access?: NavigationAccess) {
       const read = await readAccess(lease);
       if (!read) return;
       if (windowTap && Date.now() > windowTapExpires) windowTap = undefined;
-      const explicit = await takeRecordedTap(read, windowTap, !!windowTap);
+      const hinted = windowTap;
+      if (hinted && clearHandledHint(hinted)) return;
+      const native = hinted ? await takeNativeFallback(registration.active, hinted, script, read) : null;
+      if (native) { open(native, read); return; }
+      const explicit = await takeRecordedTap(read, hinted, !!hinted);
       if (explicit) { open(explicit, read); return; }
-      if (windowTap && clearHandledHint(windowTap)) return;
-      if (!windowTap && iosHomeScreen) {
-        const dismissed = await takeDismissedPush(registration, read);
-        if (dismissed) open(dismissed, read);
+      if (!hinted && iosHomeScreen) {
+        const resumeDeadline = resumeEvidenceUntil;
+        const pendingResume = resumeDeadline !== 0 && Date.now() < resumeDeadline;
+        const infer = pendingResume && resumeGeneration === visibilityGeneration;
+        // A normal poll or focus callback must neither infer the click nor
+        // erase the old tray witness while the actual restore is examining it.
+        if (pendingResume && !infer) return;
+        const observation = await observeDismissedPush(registration, infer ? {
+          ...read, authorized: () => read.authorized() && resumeEvidenceUntil === resumeDeadline && Date.now() < resumeDeadline,
+        } : read, infer);
+        // One completed observation per real return. A timeout or rejected listing
+        // does not spend that return's short retry window.
+        if (infer && observation && read.authorized() && resumeEvidenceUntil === resumeDeadline) resumeEvidenceUntil = 0;
+        if (observation?.tap) open(observation.tap, read);
       }
     }).finally(() => { pulling = null; });
     return pulling;
@@ -341,19 +413,32 @@ export function startPushNavigation(access?: NavigationAccess) {
   refreshWorker();
   let refreshedAt = Date.now();
   if (typeof document !== 'undefined') {
-    const foreground = () => {
+    const foreground = (resumeGeneration?: number) => {
       watch();
       if (!visible()) return;
       // notificationclick may still be in flight while iOS resumes the page.
-      for (const delay of TAP_PULL_DELAYS_MS) setTimeout(pullTap, delay);
+      for (const delay of TAP_PULL_DELAYS_MS) setTimeout(() => pullTap(resumeGeneration), delay);
       if (Date.now() - refreshedAt < WORKER_REFRESH_MS) return;
       refreshedAt = Date.now();
       refreshWorker();
     };
-    document.addEventListener('visibilitychange', foreground);
+    document.addEventListener('visibilitychange', () => {
+      const nowVisible = visible();
+      let resumeGeneration: number | undefined;
+      if (nowVisible !== wasVisible) {
+        if (nowVisible) resumeGeneration = grantResumeEvidence();
+        else recordBackground();
+        wasVisible = nowVisible;
+      }
+      foreground(resumeGeneration);
+    });
     if (iosHomeScreen && typeof addEventListener === 'function') {
-      addEventListener('focus', foreground);
-      addEventListener('pageshow', foreground);
+      addEventListener('focus', () => foreground());
+      addEventListener('pagehide', recordBackground);
+      addEventListener('pageshow', event => {
+        const restored = visible() && (event as PageTransitionEvent).persisted === true;
+        foreground(restored ? grantResumeEvidence() : undefined);
+      });
     }
   }
   access?.subscribe(() => { watch(); void pullTap(); });
