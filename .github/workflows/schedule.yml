@@ -87,8 +87,7 @@ jobs:
       - name: Install dependencies
         if: steps.guard.outputs.skip != 'true'
         run: |
-          pip install -r requirements.txt
-          pip install requests playwright
+          pip install -r requirements.txt -c requirements/market-workflows.txt playwright
           playwright install firefox
 
       - name: Check Python Syntax

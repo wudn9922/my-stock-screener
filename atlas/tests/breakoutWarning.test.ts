@@ -129,8 +129,8 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
 
   it('uses the 20-day active window, context, current d11, base and group rows', () => {
     const html = renderWarning(v2);
-    expect(html).toContain('▼ 提醒中 · 第 20／20 天（<time dateTime="2026-10-23">2026-10-23</time> 起）');
-    expect(html).toContain('<time dateTime="2026-11-19">2026-11-19</time> 分位 P0.6（仍偏低）');
+    expect(html).toContain('▼ 提醒中 · 第 20／20 天（<time dateTime="2026-10-23" style="white-space:nowrap">2026/10/23</time> 起）');
+    expect(html).toContain('<time dateTime="2026-11-19" style="white-space:nowrap">2026/11/19</time> 分位 P0.6（仍偏低）');
     expect(html).toContain('1／1 項提醒中');
     expect(html).toContain('風險升高');
     expect(html).toContain('之後大約 20 個交易日內');
@@ -182,7 +182,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
     expect(expired).toContain('偏低門檻：≤ P10');
     expect(expired).toContain('提醒期另依最近一次提醒起算的交易日數判定。');
     expect(expired).toContain('目前達成率仍偏低（P0.6）');
-    expect(expired).toContain('<dt>資料日 <time dateTime="2026-11-19">2026-11-19</time></dt>');
+    expect(expired).toContain('<dt>資料日 <time dateTime="2026-11-19" style="white-space:nowrap">2026/11/19</time></dt>');
     const legacy = renderWarning(payload);
     expect(legacy).toContain('1／1 項偏低');
     expect(legacy).toContain('▼ 偏低提醒 · 已連續 2 個交易日');
@@ -202,7 +202,7 @@ describe('突破達成率警示 v2（相容 version 1）', () => {
     }, longHistory: null };
     const html = renderWarning({ ...v2, markets: { us } }, 'us');
     expect(html).toContain('第 20／40 天');
-    expect(html).toContain('<time dateTime="2026-11-19">2026-11-19</time> 分位 P25（已回升）');
+    expect(html).toContain('<time dateTime="2026-11-19" style="white-space:nowrap">2026/11/19</time> 分位 P25（已回升）');
     expect(html).toContain('風險升高');
     expect(html).toContain('−13.8%');
     expect(html).toContain('大盤離 60 日高點：資料不足');
