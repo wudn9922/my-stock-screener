@@ -54,6 +54,6 @@ test('Atlas XVII: warning charts fit full year ticks at audited widths', async (
       }))).toBe(true);
     }
     if (info.project.name === 'iphone-webkit' && width === 390)
-      await card.screenshot({ path: info.outputPath('pwa-b17-warning-year-390.png') });
+      await page.screenshot({ path: info.outputPath('pwa-b17-warning-year-390.png'), scale: 'css' });
   }
 });
