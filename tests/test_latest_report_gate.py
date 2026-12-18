@@ -1,5 +1,8 @@
 """Offline coverage gate and daily LINE / publication failure propagation."""
 from copy import deepcopy
+from datetime import datetime
+
+import pandas as pd
 import json
 import os
 from pathlib import Path
@@ -119,6 +122,83 @@ class LatestReportGateTest(unittest.TestCase):
         report_json.validate_report(self.candidate_report(100, usable=425), prior)
         with self.assertRaisesRegex(OutputRejected, "groups"):
             report_json.validate_report(self.candidate_report(0), prior)
+
+    def test_incident_replay_completed_us_session_and_no_mixed_index(self):
+        completed = main.latest_completed_us_session(datetime.fromisoformat("2026-12-16T09:31:58+00:00"))
+        self.assertEqual(completed, "2026-12-15")
+        raw = pd.DataFrame({"Close": [100., 104., 11.]}, index=pd.to_datetime(
+            ["2026-12-14", "2026-12-15", "2026-12-16"]))
+        with patch.dict(report_json.INDEX_HISTORY_CACHE, {"^GSPC": {"df": raw, "source": "Yahoo"}}):
+            status = report_json.build_index_status("^GSPC", "S&P", "us", [2],
+                                                   "partial", through=completed)
+            self.assertEqual((status["asOf"], status["close"], status["changePct"]),
+                             ("2026-12-15", 104., 4.))
+            self.assertEqual(status["maValues"], {"2": 102.})
+            self.assertEqual(status["lineText"], "")
+            self.assertEqual(len(raw), 3)
+        candidate = fixture("2026-12-16")
+        candidate["markets"][0]["indices"][0]["asOf"] = "2026-12-16"
+        for anchor_day, expected in [("2026-12-14", 0), ("2026-12-15", 503), ("2026-12-16", 0)]:
+            candidate["markets"][-1]["indices"][0]["asOf"] = anchor_day
+            with patch.object(report_json, "build_report_indices", return_value=(candidate["markets"], [])):
+                report = report_json.build_report_payload(
+                    "2026-12-16", {}, {}, [], {}, {}, {}, {}, {},
+                    scan_candidates={"TW": (1988, {"2026-12-16": 1933}), "US": (503, {"2026-12-15": 503})},
+                    completed_us_session=completed)
+            self.assertEqual(report["scanCoverage"]["US"]["evaluable"], expected)
+
+    def test_partial_daily_publication_retains_consistent_market_and_signals_failure(self):
+        prior = self.candidate_report(22, session="2026-12-15")
+        prior["reportDate"] = "2026-12-15"
+        for bad_market in ("TW", "US"):
+            with self.subTest(bad_market=bad_market), tempfile.TemporaryDirectory() as directory, \
+                    patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
+                    patch.object(report_json, "is_public_report_owner", return_value=True):
+                report_run_status.reset_status()
+                path = Path(directory) / "latest.json"
+                path.write_text(json.dumps(prior))
+                candidate = self.candidate_report(21, session="2026-12-16")
+                candidate["reportDate"] = "2026-12-16"
+                candidate["scanCoverage"][bad_market]["evaluable"] = 0
+                report_json.write_report_json(candidate, directory, allow_partial=True)
+                saved = json.loads(path.read_text())
+                index = 0 if bad_market == "TW" else 1
+                good_market = "US" if index == 0 else "TW"
+                self.assertEqual(saved["groups"][index], prior["groups"][index])
+                self.assertEqual(saved["groups"][1-index], candidate["groups"][1-index])
+                self.assertEqual(saved["scanCoverage"][bad_market]["asOf"], "2026-12-15")
+                self.assertEqual(saved["scanCoverage"][good_market]["asOf"], "2026-12-16")
+                self.assertEqual(saved["marketUpdates"][bad_market]["status"], "retained")
+                self.assertEqual(report_run_status.main(), 1)
+                previous_bytes = path.read_bytes()
+                candidate["scanCoverage"][good_market]["evaluable"] = 0
+                with self.assertRaises(OutputRejected):
+                    report_json.write_report_json(candidate, directory, allow_partial=True)
+                self.assertEqual(path.read_bytes(), previous_bytes)
+
+    def test_positive_but_regressed_us_index_does_not_block_new_taiwan(self):
+        previous = self.candidate_report(22, session="2026-12-15")
+        previous["reportDate"] = "2026-12-15"
+        incoming = self.candidate_report(29, session="2026-12-16")
+        incoming["reportDate"] = "2026-12-16"
+        incoming["markets"][-1]["indices"][0]["asOf"] = "2026-12-14"
+        incoming["scanCoverage"]["US"].update(asOf="2026-12-14", evaluable=0)
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"RUNNER_TEMP": directory}), \
+                patch.object(report_json, "is_public_report_owner", return_value=True):
+            path = Path(directory) / "latest.json"
+            path.write_text(json.dumps(previous))
+            report_json.write_report_json(incoming, directory, allow_partial=True)
+            public = json.loads(path.read_text())
+            self.assertEqual(public["scanCoverage"]["US"], previous["scanCoverage"]["US"])
+            self.assertEqual(public["markets"][-1], previous["markets"][-1])
+            self.assertEqual(public["scanCoverage"]["TW"], incoming["scanCoverage"]["TW"])
+            self.assertEqual(report_run_status.main(), 1)
+            # Malformed evidence is still fatal, unlike a valid stale date.
+            before = path.read_bytes()
+            incoming["scanCoverage"]["US"]["asOf"] = "not a date"
+            with self.assertRaisesRegex(OutputRejected, "invalid candidate session"):
+                report_json.write_report_json(incoming, directory, allow_partial=True)
+            self.assertEqual(path.read_bytes(), before)
 
     def test_missing_or_stale_evidence_cannot_downgrade_the_gate(self):
         prior = self.candidate_report(170)

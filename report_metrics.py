@@ -15,7 +15,7 @@ import bisect
 import math
 import os
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
@@ -781,9 +781,13 @@ def make_lookup(universe, data_dir, bench_map):
 
             if metrics is not None:
                 market_universe = universe.get(market) or {}
-                distribution = market_universe.get("rsDistribution") or []
-                field = market_universe.get("rsField") or RS_SCORE_FIELD
-                metrics["rsRank"] = rs_rank_from_distribution(metrics.get(field), distribution)
+                cohort = market_universe.get("publishedRsCohort")
+                if cohort is not None:
+                    metrics["rsRank"] = _published_rank(cohort, symbol, df.index[-1].date().isoformat())
+                else:
+                    distribution = market_universe.get("rsDistribution") or []
+                    field = market_universe.get("rsField") or RS_SCORE_FIELD
+                    metrics["rsRank"] = rs_rank_from_distribution(metrics.get(field), distribution)
 
         except Exception as exc:
             print(f"⚠️ {symbol} 指標計算失敗：{type(exc).__name__}: {exc}")
@@ -1051,38 +1055,108 @@ def full_rs_field(document, market):
     return RS_SCORE_FIELD
 
 
-def full_rs_distribution(document, market, reference_as_of=None, today=None):
-    """夠新的 scope=full 市場的 RS 分數排序分布（依 full_rs_field：rsScore，舊檔 rs63）；沒有時回傳 None。"""
-    entry = fresh_full_market(document, market, reference_as_of, today=today)
+def _canonical_day(value):
+    if not isinstance(value, str):
+        return None
+    try:
+        day = date.fromisoformat(value)
+        return day if day.isoformat() == value else None
+    except ValueError:
+        return None
 
+
+def _rs_market_entry(document, market):
+    markets = document.get("markets") if isinstance(document, dict) else None
+    entry = markets.get(market) if isinstance(markets, dict) else None
+    return entry if isinstance(entry, dict) else {}
+
+
+def sufficient_rs_coverage(evaluated, denominator):
+    """Same 90% production floor, still counting unknown liquidity in the denominator."""
+    return RS_RANK_MIN_COUNT <= evaluated <= denominator and 10 * evaluated >= 9 * denominator
+
+
+def _verified_liquid_rs_cohort(document, market, entry, reference_as_of, today):
+    """Use the published rank only for a verified, adequately covered session."""
+    as_of = _canonical_day(entry.get("asOf"))
+    if (as_of is None or entry.get("benchmark") != MARKET_BENCHMARKS.get(market)
+            or (reference_as_of is not None and as_of != _canonical_day(reference_as_of))):
+        return None
+    if reference_as_of is None and as_of > (_canonical_day(today) or date.today()):
+        return None
+
+    fields = document.get("fields") if isinstance(document, dict) else None
+    required = ("symbol", "asOf", "rsRank", RS_SCORE_FIELD)
+    if not isinstance(fields, list) or any(fields.count(field) != 1 for field in required):
+        return None
+    symbol_col, day_col, rank_col, score_col = (fields.index(field) for field in required)
+    width = max(symbol_col, day_col, rank_col, score_col)
+    scores, ranks, seen = [], {}, set()
+    for row in entry["rows"]:
+        if not isinstance(row, list) or len(row) <= width:
+            return None
+        symbol, raw_day, rank, score = (row[i] for i in (symbol_col, day_col, rank_col, score_col))
+        row_day = _canonical_day(raw_day)
+        if (not isinstance(symbol, str) or not symbol or symbol != symbol.strip().upper()
+                or market_of(symbol) != market or symbol in seen or row_day is None):
+            return None
+        seen.add(symbol)
+        if rank is None or row_day < as_of:
+            continue
+        if row_day > as_of or type(rank) is not int or not 1 <= rank <= 99 or type(score) not in (float, int):
+            return None
+        try:
+            value = finite_or_none(score)
+        except OverflowError:
+            return None
+        if value is None:
+            return None
+        ranks[symbol] = rank
+        scores.append(value)
+
+    meta = entry.get("rsLiquidity")
+    counts = entry.get("counts")
+    if not isinstance(meta, dict) or "evaluated" not in meta or not isinstance(counts, dict):
+        return None
+    try:
+        denominator = liquidity.validate_coverage(
+            meta, counts.get("listed"), market.lower(), as_of.isoformat(), len(scores),
+        )
+    except (TypeError, ValueError):
+        return None
+    if not sufficient_rs_coverage(len(scores), denominator):
+        return None
+    return {"asOf": as_of.isoformat(), "ranks": ranks, "distribution": sorted(scores)}
+
+
+def _published_rank(cohort, symbol, as_of):
+    return cohort["ranks"].get(symbol) if as_of == cohort["asOf"] else None
+
+
+def full_rs_distribution(document, market, reference_as_of=None, today=None):
+    """Return verified full-market RS scores, or the legacy distribution if no rule is present."""
+    entry = fresh_full_market(document, market, reference_as_of, today=today)
     if entry is None:
         return None
+    if "rsLiquidity" in entry:
+        cohort = _verified_liquid_rs_cohort(document, market, entry, reference_as_of, today)
+        return cohort["distribution"] if cohort is not None else None
 
     fields = fields_of(document)
     field = full_rs_field(document, market)
-
     if field is None:
         return None
 
     column = fields.index(field)
-    rows = entry["rows"]
-    if entry.get("rsLiquidity"):
-        if not {"rsRank", "asOf"}.issubset(fields):
-            return None
-        rank_col, date_col = fields.index("rsRank"), fields.index("asOf")
-        rows = [r for r in rows if len(r) > max(rank_col, date_col) and r[rank_col] is not None
-                and r[date_col] == entry["asOf"]]
     values = sorted(
         value
         for value in (
             finite_or_none(row[column]) if isinstance(row, list) and len(row) > column else None
-            for row in rows
+            for row in entry["rows"]
         )
         if value is not None
     )
-
     return values if len(values) >= RS_RANK_MIN_COUNT else None
-
 
 def adopt_full_rs_distribution(universes, existing, today=None):
     """
@@ -1096,8 +1170,28 @@ def adopt_full_rs_distribution(universes, existing, today=None):
         if not isinstance(universe, dict):
             continue
 
-        distribution = full_rs_distribution(existing, market, universe.get("asOf"), today=today)
+        as_of = universe.get("asOf")
+        entry = _rs_market_entry(existing, market)
+        if "rsLiquidity" in entry:
+            active = fresh_full_market(existing, market, as_of, today=today)
+            cohort = _verified_liquid_rs_cohort(existing, market, active, as_of, today) if active else None
+            # Fail closed on a bad or out-of-date modern cohort. A local subset
+            # does not prove volume eligibility or market-wide rank membership.
+            cohort = cohort or {"asOf": None, "ranks": {}, "distribution": []}
+            for record in universe.get("records") or []:
+                metrics = record.get("metrics")
+                if isinstance(metrics, dict):
+                    metrics["rsRank"] = _published_rank(cohort, record.get("symbol"), record.get("asOf"))
+            universe["publishedRsCohort"] = cohort
+            universe["rsDistribution"] = cohort["distribution"]
+            universe["rsField"] = RS_SCORE_FIELD
+            if cohort["asOf"] is not None:
+                adopted.append(market)
+            else:
+                print(f"ℹ️ {market} RS 百分位未採用：未核實同日排名或覆蓋門檻")
+            continue
 
+        distribution = full_rs_distribution(existing, market, as_of, today=today)
         if distribution is None:
             continue
 

@@ -162,8 +162,9 @@ def main():
 
     us_tickers = get_us_tickers()
 
-    us_frames = collect_market_frames(us_tickers)
     us_session = latest_completed_us_session(datetime.now(timezone.utc))
+    us_frames = collect_market_frames(us_tickers)
+    us_frames = {symbol: frame.loc[:us_session] for symbol, frame in us_frames.items()}
     scan_candidates = {
         "TW": scan_candidate_dates(tw_tickers, tw_frames, latent_rules=True),
         "US": scan_candidate_dates(us_tickers, us_frames, latent_rules=True, as_of=us_session),
@@ -615,11 +616,12 @@ def main():
                 "stocks": line_message_stocks
             },
             scan_candidates=scan_candidates,
+            completed_us_session=us_session,
             metrics_lookup=metrics_lookup,
             unmatched_by_group=unmatched_by_group
         )
 
-        write_report_json(report_payload, source_user_id=supabase_user_id)
+        write_report_json(report_payload, source_user_id=supabase_user_id, allow_partial=True)
 
     except Exception as exc:
         record_failure("latest.json", exc)

@@ -1641,11 +1641,23 @@ class Run:
                                       vouched=self.vouched_us_movers(records))
                      if market == "US" else {})
         rank_meta = universe.get("rsLiquidity")
+        rank_warning = None
         if rank_meta is not None:
             report_metrics.apply_liquid_ranks(records)
-            rank_meta["evaluated"] = sum(r["asOf"] == universe["asOf"] and r["metrics"]["rsRank"] is not None for r in records)
-            report_metrics.liquidity.validate_coverage(rank_meta, len(listing), market.lower(), universe["asOf"],
-                                                      rank_meta["evaluated"])
+            rank_day = universe["asOf"]
+            eligible = sum(r["asOf"] == rank_day and r["metrics"]["rsRank"] is not None for r in records)
+            denominator = report_metrics.liquidity.validate_coverage(rank_meta, len(listing), market.lower(),
+                                                                      rank_day, eligible)
+            publish_ranks = report_metrics.sufficient_rs_coverage(eligible, denominator)
+            # The market snapshot may still carry valid chart/price rows. Do
+            # not publish ranks belonging to an unverified or different session.
+            for record in records:
+                if not publish_ranks or record["asOf"] != rank_day:
+                    record["metrics"]["rsRank"] = None
+            rank_meta["evaluated"] = eligible if publish_ranks else 0
+            if not publish_ranks:
+                rank_warning = f"RS 百分位同日樣本 {eligible:,}/{denominator:,}，未達 90% 覆蓋或最少 {report_metrics.RS_RANK_MIN_COUNT} 檔，暫不發布排名。"
+                self.log(f"{market} {rank_warning}")
         rows = [
             report_metrics.record_to_row(record) + ([anomalies.get(record["symbol"])] if anomalies else [])
             + self.profile(market, record["symbol"], record["close"])
@@ -1655,6 +1667,8 @@ class Run:
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
         if rank_meta is not None:
             note += " RS 百分位：" + report_metrics.liquidity.description(rank_meta)
+            if rank_warning is not None:
+                note += " " + rank_warning
         if market == "TW" and self.twse_lag:
             old_day, target = self.twse_lag
             # Intersect with the final records: neither a successful HTTP response

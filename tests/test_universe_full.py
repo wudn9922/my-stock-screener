@@ -1119,6 +1119,44 @@ class EndToEndTest(unittest.TestCase):
         self.assertCountEqual(kept, ["TW", "US"])
         self.assertEqual(combined["markets"]["US"]["archiveAdjustmentBlocks"], parts["US"])
 
+    def test_full_universe_withholds_incomplete_rs_without_withholding_market_rows(self):
+        day = "2026-10-13"
+        args = bu.parse_args(["--offline", "--cache-dir", self.cache, "--report-dir", self.report])
+        job = bu.Run(args, now=NOW, log=lambda *a: None)
+        job.calendars = {m: uc.TradingCalendar([day]) for m in ("TW", "US")}
+        job.state["symbols"] = {}
+        job.listing = {"TW": {}, "US": {}}
+
+        def cohort(tickers, market, *_args, **_options):
+            records = [{"symbol": symbol, "name": symbol, "asOf": day, "close": 10,
+                        "changePct": 1, "volume": 10_000, "rsLiquid": i < 90,
+                        "metrics": {"ma": {"20": 8, "50": 7, "200": 6}, "rsScore": i, "atrPct": 1.5}}
+                       for i, symbol in enumerate(tickers)]
+            if market == "US":
+                records[89]["asOf"] = "2026-10-12"
+            meta = report_metrics.liquidity.coverage(pd.Series([1] * 90 + [-1] + [0] * 9),
+                                                     len(tickers), market.lower(), day)
+            return {"records": records, "benchmark": bu.BENCHMARKS[market], "asOf": day, "rsLiquidity": meta}
+
+        for market in ("TW", "US"):
+            for i in range(100):
+                symbol = f"{1000+i}.TW" if market == "TW" else f"USA{i:03d}"
+                job.listing[market][symbol] = {"name": symbol}
+                job.state["symbols"][symbol] = {"first": "2025-03-01", "last": day, "count": 300, "complete": True}
+        with patch.object(report_metrics, "build_universe", side_effect=cohort), \
+             patch.object(bu.uc, "is_complete", return_value=True), \
+             patch.object(bu.uc, "eligibility", return_value=None):
+            tw = job.build_market("TW")
+            usa = job.build_market("US")
+        rank_col, vol_col, atr_col = (bu.FULL_FIELDS.index(key) for key in ("rsRank", "volume", "atrPct"))
+        self.assertEqual(len(tw["rows"]), 100)
+        self.assertEqual(len(usa["rows"]), 100)
+        self.assertEqual(sum(row[rank_col] is not None for row in tw["rows"]), 90)
+        self.assertEqual(sum(row[rank_col] is not None for row in usa["rows"]), 0)
+        self.assertEqual(usa["rsLiquidity"]["evaluated"], 0)
+        self.assertIn("89/99", usa["note"])
+        self.assertTrue(all(row[vol_col] == 10_000 and row[atr_col] == 1.5 for row in usa["rows"]))
+
     def test_unchanged_output_is_not_rewritten(self):
         data = world()
         self.complete_cache(data)
@@ -1218,6 +1256,103 @@ class CoexistenceTest(unittest.TestCase):
         self.assertEqual(universes["US"]["rsField"], "rsScore")
         self.assertEqual(universes["TW"]["records"][0]["metrics"]["rsRank"], 50)
         self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, self.existing("2026-09-01")), [])
+
+    def liquid_rs_source(self, *, as_of="2026-10-14", evaluated=90):
+        source = self.existing(as_of)
+        entry = source["markets"]["US"] = full_market(as_of, rows=evaluated + 1)
+        col = source["fields"].index
+        for row in entry["rows"][:-1]:
+            row[col("rsRank")] = 75
+        # The stock outside the eligible cohort has a usable return but no rank.
+        row = entry["rows"][-1]
+        row[col("symbol")] = "THIN"
+        row[col("rsScore")] = None
+        row[col("rs63")] = -1500.0
+        entry["counts"] = {"listed": 100}
+        entry["rsLiquidity"] = dict(report_metrics.liquidity.coverage(
+            pd.Series([1] * 90 + [-1] + [0] * 9), 100, "us", as_of), evaluated=evaluated)
+        return source, entry
+
+    def test_liquid_rs_requires_actual_ninety_percent_and_valid_receipts(self):
+        for invalid in ("short", "below-floor", "future", "old", "unknown", "missing-evaluated", "wrong-count",
+                        "duplicate", "rank-bool", "score-nan", "score-overflow", "wrong-market", "wrong-floor"):
+            with self.subTest(invalid=invalid):
+                source, entry = self.liquid_rs_source(
+                    evaluated={"short": 10, "below-floor": 89}.get(invalid, 90),
+                    as_of={"future": "2026-10-15", "old": "2026-10-13"}.get(invalid, "2026-10-14"),
+                )
+                col = source["fields"].index
+                if invalid == "unknown":
+                    entry["rsLiquidity"] = None
+                elif invalid == "missing-evaluated":
+                    del entry["rsLiquidity"]["evaluated"]
+                elif invalid == "wrong-count":
+                    entry["rsLiquidity"]["evaluated"] = 89
+                elif invalid == "duplicate":
+                    entry["rows"][1][col("symbol")] = entry["rows"][0][col("symbol")]
+                elif invalid == "rank-bool":
+                    entry["rows"][1][col("rsRank")] = True
+                elif invalid == "score-nan":
+                    entry["rows"][1][col("rsScore")] = float("nan")
+                elif invalid == "score-overflow":
+                    entry["rows"][1][col("rsScore")] = 10**400
+                elif invalid == "wrong-market":
+                    entry["rsLiquidity"]["market"] = "tw"
+                elif invalid == "wrong-floor":
+                    entry["rsLiquidity"]["minAverageShares"] = 1
+                self.assertIsNone(report_metrics.full_rs_distribution(source, "US", "2026-10-14"))
+                if invalid == "future":
+                    self.assertIsNone(report_metrics.full_rs_distribution(source, "US", today="2026-10-14"))
+
+    def test_liquid_rs_applies_same_day_published_rank_only_for_members(self):
+        source, entry = self.liquid_rs_source()
+        self.assertEqual(report_metrics.full_rs_distribution(source, "US", "2026-10-14"), list(range(90)))
+        universes = {"US": {"asOf": "2026-10-14", "records": [
+            {"symbol": symbol, "asOf": stamp, "metrics": {"rsScore": 999.0, "rsRank": 99}}
+            for symbol, stamp in [("S0", "2026-10-14"), ("S1", "2026-10-13"),
+                                  ("THIN", "2026-10-14"), ("UNKNOWN", "2026-10-14")]
+        ]}}
+        self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, source), ["US"])
+        self.assertEqual([r["metrics"]["rsRank"] for r in universes["US"]["records"]], [75, None, None, None])
+        with tempfile.TemporaryDirectory() as data_dir:
+            close = [10.0] * 99 + [10.55]
+            frame = pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close, "Volume": 50_000.0},
+                                 index=pd.bdate_range(end="2026-10-14", periods=100))
+            for symbol in ("S2", "OUTSIDE"):
+                frame.rename_axis("Date").to_csv(os.path.join(data_dir, f"{symbol}.csv"))
+            lookup = report_metrics.make_lookup(universes, data_dir, {})
+            self.assertEqual(lookup("S2")["rsRank"], 75)
+            self.assertIsNone(lookup("OUTSIDE")["rsRank"])
+
+    def test_liquid_rs_without_valid_same_session_source_never_invents_local_rank(self):
+        from report_universe import same_session_us_rank_source
+
+        source, _ = self.liquid_rs_source(as_of="2026-10-15")
+        universe = {"asOf": "2026-10-14", "rsDistribution": list(range(20)), "records": [
+            {"symbol": "THIN", "asOf": "2026-10-14", "metrics": {"rsScore": 19.5, "rsRank": 99}},
+        ]}
+        self.assertEqual(report_metrics.adopt_full_rs_distribution(
+            {"US": universe}, same_session_us_rank_source(source, universe)), [])
+        self.assertIsNone(universe["records"][0]["metrics"]["rsRank"])
+        self.assertEqual(universe["rsDistribution"], [])
+
+    def test_liquid_rs_holds_us_ranks_without_hiding_healthy_taiwan_or_us_metrics(self):
+        source, _ = self.liquid_rs_source(evaluated=89)
+        tw_source, tw_entry = self.liquid_rs_source()
+        tw_entry["rsLiquidity"]["market"] = "tw"
+        tw_entry["benchmark"] = "^TWII"
+        symbol_col = tw_source["fields"].index("symbol")
+        for row in tw_entry["rows"]:
+            row[symbol_col] += ".TW"
+        source["markets"]["TW"] = tw_entry
+        universes = {m: {"asOf": "2026-10-14", "records": [
+            {"symbol": sym, "asOf": "2026-10-14", "metrics": {"rsRank": 60, "atrPct": 1.5}},
+        ]} for m, sym in [("TW", "S0.TW"), ("US", "S0")]}
+        with patch("builtins.print") as log:
+            self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, source), ["TW"])
+        log.assert_called_once_with("ℹ️ US RS 百分位未採用：未核實同日排名或覆蓋門檻")
+        self.assertEqual(universes["TW"]["records"][0]["metrics"], {"rsRank": 75, "atrPct": 1.5})
+        self.assertEqual(universes["US"]["records"][0]["metrics"], {"rsRank": None, "atrPct": 1.5})
 
     def test_rs_rank_falls_back_to_rs63_for_old_full_file(self):
         # 已發布的舊全市場檔沒有 rsScore 欄：分布與個股分數都改用 rs63，不把 rsScore 拿去比 rs63 分布
