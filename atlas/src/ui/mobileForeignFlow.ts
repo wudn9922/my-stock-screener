@@ -11,6 +11,17 @@ export function useNarrowForeignFlow() {
   return useSyncExternalStore(subscribe, () => !!media && media.matches, () => false);
 }
 
+const phone = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 480px)');
+function subscribePhone(listener: () => void) {
+  if (!phone) return () => {};
+  phone.addEventListener('change', listener);
+  return () => phone.removeEventListener('change', listener);
+}
+export function isCompactForeignFlow() { return !!phone && phone.matches; }
+export function useCompactForeignFlow() {
+  return useSyncExternalStore(subscribePhone, isCompactForeignFlow, () => false);
+}
+
 /** Reserve the extra mobile pane below the existing price plot instead of dividing
  * its original height. Leave series weights, time scale, gestures and zoom alone. */
 export function reserveForeignFlowSpace(chart: IChartApi, series: ISeriesApi<'Histogram'>) {

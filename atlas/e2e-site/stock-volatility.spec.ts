@@ -88,7 +88,18 @@ test('daily volatility and independent volume analysis stay beside recommendatio
   // The volatility controls stay in the header and usable from every view.
   await expect(stats).toBeVisible();
   await closeStockMenu(page);
-  await page.getByTestId('stock-tab-chart').click();
+  const chartTab = page.getByTestId('stock-tab-chart');
+  if (testInfo.project.name === 'desktop-chromium') {
+    await settleLayout(page);
+    const overlap = await chartTab.evaluate(tab => {
+      const help = document.querySelector('[data-testid="valuation-help-toggle"]')!.getBoundingClientRect();
+      const b = tab.getBoundingClientRect();
+      return Math.max(0, Math.min(b.right, help.right) - Math.max(b.left, help.left))
+        * Math.max(0, Math.min(b.bottom, help.bottom) - Math.max(b.top, help.top));
+    });
+    expect(overlap).toBe(0);
+  }
+  await chartTab.click();
   await expect(page.getByRole('region', { name: '價量', exact: true })).toBeHidden();
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(stats.locator('[data-volatility-value]')).toHaveText(['4.00%', '4.00%']);

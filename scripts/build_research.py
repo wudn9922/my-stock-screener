@@ -7,6 +7,7 @@ Only expected source errors are retained; programmer errors fail the job.
 from __future__ import annotations
 import argparse
 from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -356,8 +357,6 @@ def volume(args):
                 continue
             rows = price_rows(paths[symbol])
             # Existing CSV caches are completed-session history. Do not include today's row before close.
-            from zoneinfo import ZoneInfo
-
             now = datetime.now(
                 ZoneInfo("Asia/Taipei" if market == "TW" else "America/New_York")
             )
@@ -586,7 +585,9 @@ def main():
     p.add_argument("--market", choices=["all", "TW", "US"], default="all")
     p.add_argument("--days", type=int, default=95)
     p.add_argument("--budget", type=int, default=600)
-    p.add_argument("--as-of", type=date.fromisoformat, default=date.today())
+    p.add_argument(
+        "--as-of", type=date.fromisoformat, default=datetime.now(ZoneInfo("Asia/Taipei")).date()
+    )
     args = p.parse_args()
     globals()[args.module](args)
 

@@ -76,6 +76,29 @@ class WorkflowCatalogTest(unittest.TestCase):
     def test_pages_upstreams(self):
         self.assert_upstream_matches("Pages 組裝的上游", "generated-pages.yml")
 
+    def test_advisory_failures_have_steps_and_a_reviewable_summary(self):
+        research = yaml.load((WORKFLOWS / "research-review.yml").read_text(), Loader=yaml.BaseLoader)
+        steps = [step for job in research["jobs"].values() for step in job.get("steps", [])]
+        audit = next(step for step in steps if step.get("id") == "tw_coverage_audit")
+        self.assertEqual(audit["run"], "python atlas/scripts/audit_tw_financials.py --check 2317:2018 --strict")
+        self.assertEqual(audit["continue-on-error"], "true")
+        summary = next(step for step in steps if step.get("name") == "Summarize Taiwan financial coverage audit")
+        self.assertIn("steps.tw_coverage_audit.outcome == 'failure'", summary["if"])
+        self.assertIn("GITHUB_STEP_SUMMARY", summary["run"])
+
+        fallback = yaml.load((WORKFLOWS / "failure-notice-fallback.yml").read_text(), Loader=yaml.BaseLoader)
+        steps = fallback["jobs"]["fallback"]["steps"]
+        self.assertEqual(
+            {step["id"] for step in steps if step.get("continue-on-error") == "true"},
+            {"source", "receipt", "send_fallback"},
+        )
+        summary = steps[-1]
+        self.assertIn("always()", summary["if"])
+        for key in ("source.outcome", "receipt.outcome", "receipt.outputs.receipt_unavailable", "send_fallback.outcome"):
+            self.assertIn(f"steps.{key}", summary["if"])
+        self.assertIn("GITHUB_STEP_SUMMARY", summary["run"])
+        self.assertNotIn("secrets.", repr(summary))
+
     def test_generated_pages_observes_status_warrants_breadth_and_nightly_slices_by_actual_name(self):
         pages = yaml.load((WORKFLOWS / "generated-pages.yml").read_text(), Loader=yaml.BaseLoader)
         trigger = pages["on"]["workflow_run"]

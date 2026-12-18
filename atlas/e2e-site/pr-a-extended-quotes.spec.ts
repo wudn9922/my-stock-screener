@@ -69,22 +69,48 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await line.click();
   await page.goto('./?page=watchlist');
   const row = page.locator('.wb-row');
-  await expect(row.getByTestId('board-extended-quote')).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
-  await expect(row.locator('.wb-quote b')).toHaveText('100.00');
+  const extendedLine = row.getByTestId('board-extended-quote');
+  const close = row.locator('.wb-quote > b');
+  await expect(extendedLine).toContainText(inline ? '盤後 105.00 +5.00%' : '盤後 102.00 +2.00%');
+  await expect(extendedLine.locator('time')).toHaveText(inline ? '11/05 06:00 台北' : '11/05 05:45 台北');
+  await expect(close).toHaveText('100.00');
   await settleLayout(page);
-  const shell = (await row.boundingBox())!;
-  const quote = (await row.locator('.wb-quote').boundingBox())!;
-  const extended = (await row.getByTestId('board-extended-quote').boundingBox())!;
-  const minHeight = (await page.locator('.site-tabbar').isVisible()) ? 88 : 56;
-  const verticalInset = await row.evaluate(element => {
-    const style = getComputedStyle(element);
-    return parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  const phone = await page.locator('.site-tabbar').isVisible();
+  const minHeight = phone ? 88 : 56;
+  await expect(row).toHaveCSS('box-sizing', 'border-box');
+  const layout = await row.evaluate(element => {
+    const row = element as HTMLElement;
+    const box = row.getBoundingClientRect();
+    const quote = row.querySelector('.wb-quote')!;
+    const priceBox = quote.getBoundingClientRect();
+    const within = (child: DOMRect, parent: DOMRect) =>
+      child.top >= parent.top && child.bottom <= parent.bottom &&
+      child.left >= parent.left && child.right <= parent.right;
+    const css = getComputedStyle(row);
+    const verticalInset = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) +
+      parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth);
+    return {
+      height: row.offsetHeight,
+      naturalHeight: priceBox.height + verticalInset,
+      marginTop: priceBox.top - box.top,
+      marginBottom: box.bottom - priceBox.bottom,
+      inside: within(priceBox, box) && row.scrollHeight === row.clientHeight &&
+        Array.from(quote.querySelectorAll('b, .wb-quote-detail, .wb-extended, .wb-extended-value, time'))
+          .every(part => {
+            const partBox = part.getBoundingClientRect();
+            return partBox.width > 0 && partBox.height > 0 && within(partBox, priceBox);
+          }),
+    };
   });
-  expect(shell.height).toBeGreaterThanOrEqual(minHeight);
-  expect(shell.height).toBeLessThanOrEqual(Math.ceil(Math.max(minHeight, quote.height + verticalInset)) + 1);
-  expect(quote.y - shell.y).toBeGreaterThanOrEqual(3);
-  expect(shell.y + shell.height - quote.y - quote.height).toBeGreaterThanOrEqual(3);
+  // Preserve the compact height when it fits, and never conceal an overflow
+  // behind a larger fixed guess. offsetHeight avoids DOMRect subpixel noise.
+  expect(layout.height).toBe(Math.max(minHeight, Math.round(layout.naturalHeight)));
+  expect(layout.marginTop).toBeGreaterThanOrEqual(3);
+  expect(layout.marginBottom).toBeGreaterThanOrEqual(3);
+  expect(layout.inside).toBe(true);
   await separate([row.locator('.wb-name'), row.locator('.wb-spark'), row.locator('.wb-quote')]);
+  await separate([close, row.locator('.wb-quote-detail'), extendedLine]);
+  const quote = (await row.locator('.wb-quote').boundingBox())!, extended = (await extendedLine.boundingBox())!;
   expect(extended.x).toBeGreaterThanOrEqual(quote.x);
   expect(extended.x + extended.width).toBeLessThanOrEqual(quote.x + quote.width);
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);

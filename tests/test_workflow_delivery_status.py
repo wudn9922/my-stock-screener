@@ -189,6 +189,16 @@ class DeliveryStatus(TestCase):
                                    "fundamentals.yml", stamp("2026-12-04T22:00:00Z"))
         self.assertEqual((observed["status"], observed["missingSlots"]), ("missing", [early, late]))
 
+    def test_retained_market_extras_slot_is_native_only(self):
+        workflow = "market-extras.yml"
+        native = stamp("2026-12-04T03:17:00Z")
+        earlier = stamp("2026-12-04T01:41:00Z")
+        now = stamp("2026-12-04T04:55:00Z")
+        self.assertEqual(guard.clock_for(workflow).containing_slot(now), native)
+        self.assertEqual(guard.clock_for(workflow, external=True).containing_slot(now), earlier)
+        self.assertEqual(guard.cron_for_slot(workflow, native), "17 3 * * 2-6")
+        self.assertNotIn(native, monitor.matured_slots(workflow, now))
+
     def test_native_market_extras_run_holds_only_its_own_matured_slot(self):
         now = stamp("2026-12-04T14:15:00Z")
         early = "2026-12-04T01:41:00Z"
@@ -292,3 +302,29 @@ class DeliveryStatus(TestCase):
         self.assertFalse(monitor.notice_already_accepted(rest, "2026-12-06", run_id=20, run_attempt=2))
         self.assertTrue(monitor.notice_already_accepted(rest, "2026-12-05", run_id=9, run_attempt=2))
         self.assertFalse(monitor.notice_already_accepted(rest, "2026-12-05", run_id=9, run_attempt=1))
+
+    def test_grouped_upcoming_receipts_use_only_successful_step_on_a_prior_main_attempt(self):
+        day, at = "2026-12-17", "2026-12-17T15:35:00Z"
+        name = f"{monitor.UPCOMING_NOTICE} {day} failure:upcoming-events/TWO:notice"
+        other = f"{monitor.UPCOMING_NOTICE} {day} recovered:upcoming-events/TWO:disposal"
+        external = f"{monitor.NOTICE} {day}"
+        accepted = {
+            (1, 1): [job("check", step(other, at, "skipped"), step(name, at), step(external, at),
+                         step("Not a public receipt", at))],
+            (1, 2): [job("check", step(other, at))],
+            (2, 1): [job("check", step(other, at))],
+            (3, 1): [job("unrelated", step(other, at))],
+        }
+        runs = [run(1, at, attempt=2), run(2, at, branch="preview"), run(3, at)]
+        fetch = api_for(runs, accepted)
+        self.assertEqual(monitor.watchdog_notice_receipts(fetch, day, run_id=1, run_attempt=2),
+                         ({name, external}, True))
+        self.assertEqual(monitor.watchdog_notice_receipts(fetch, "2026-12-18", run_id=1, run_attempt=2),
+                         (set(), True))
+        self.assertEqual(monitor.watchdog_notice_receipts(fetch, day, run_id=1, run_attempt=1), (set(), True))
+        self.assertTrue(monitor.notice_already_accepted(fetch, day, run_id=1, run_attempt=2))
+        self.assertFalse(monitor.notice_already_accepted(api_for([run(1, at)], {(1, 1): [job("check", step(name, at))]}), day))
+
+        def unavailable(_path):
+            raise IncompleteRead(b'')
+        self.assertEqual(monitor.watchdog_notice_receipts(unavailable, day), (set(), False))

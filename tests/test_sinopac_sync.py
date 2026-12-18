@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace as NS
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, mock_open
 from sinopac_sync.core import convert, read_positions, synchronize, SyncError
 
 OWNER = "U" + "0" * 32
@@ -304,7 +304,7 @@ class HttpTests(unittest.TestCase):
         repo = Mock()
         repo.claim.return_value = True
         repo.list.return_value = {"accounts": []}
-        with patch.dict(self.module.CONFIG, config), patch("builtins.open", Mock()), patch.object(
+        with patch.dict(self.module.CONFIG, config), patch("builtins.open", mock_open()), patch.object(
             self.module.json, "load", side_effect=[
                 {"validFrom": "2000-01-01", "validTo": "9999-12-31",
                  "markets": {"TW": {"sessions": self._all_days()}}},
@@ -319,6 +319,26 @@ class HttpTests(unittest.TestCase):
         self.assertEqual(response.json, {"code": "invalid:quantity", "message": "永豐資料無法完整辨識，未更新持股"})
         repo.finish.assert_called_once_with(OWNER, ACCOUNT, "invalid:quantity", 0, False)
         repo.replace.assert_not_called()
+
+    def test_sync_closes_config_files_when_second_json_is_invalid(self):
+        from io import StringIO
+        from unittest.mock import patch
+
+        calendar, catalog = StringIO("{}"), StringIO("{")
+        config = {key: "fixture" for key in self.module.CONFIG}
+        config.update(SINOPAC_SHARED_SECRET="x" * 48, SINOPAC_OWNER_ID=OWNER, SINOPAC_ACCOUNT_ID=ACCOUNT)
+        with patch.dict(self.module.CONFIG, config), patch("builtins.open", side_effect=[calendar, catalog]), patch.object(
+            self.module, "Repository"
+        ) as database, patch.object(self.module, "positions") as broker:
+            response = self.module.app.test_client().post(
+                "/sync", headers={"X-Sinopac-Secret": "x" * 48},
+                json={"ownerId": OWNER, "accountId": ACCOUNT},
+            )
+        self.assertEqual(response.status_code, 503)
+        self.assertTrue(calendar.closed)
+        self.assertTrue(catalog.closed)
+        database.assert_not_called()
+        broker.assert_not_called()
 
     def _all_days(self):
         from datetime import datetime
@@ -435,7 +455,7 @@ class Boundaries(unittest.TestCase):
         repo.claim.return_value = False
         with patch.dict(app.CONFIG, config), patch.object(
             app.json, "load", return_value={}
-        ), patch("builtins.open", Mock()), patch.object(
+        ), patch("builtins.open", mock_open()), patch.object(
             app, "Repository", return_value=repo
         ), patch.object(
             app, "positions"

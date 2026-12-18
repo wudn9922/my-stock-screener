@@ -284,3 +284,16 @@ describe('legacy import cancellation across account and permission changes', () 
     expect(api.legacyImportState.getSnapshot().status).toBe('idle');
   });
 });
+
+it('reports unrecorded decisions separately after copying on an authorized account', async () => {
+  const api = await verified();
+  expect(api.legacyImportState.getSnapshot().status).toBe('available');
+  writes.mockImplementation(() => { throw new Error('Browser storage is disabled'); });
+  await api.importLegacyData();
+  expect(h.mergeChart).toHaveBeenCalledTimes(1);
+  expect(h.mergeBrowser).toHaveBeenCalledTimes(1);
+  expect(api.legacyImportState.getSnapshot()).toMatchObject({
+    status: 'imported', added: 5, conflicts: 2, error: null,
+    warnings: ['已匯入，但瀏覽器無法記住這次決定。'],
+  });
+});

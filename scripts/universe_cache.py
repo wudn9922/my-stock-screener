@@ -20,7 +20,7 @@
 import math
 import os
 import tempfile
-from datetime import date, datetime, time as dtime, timedelta
+from datetime import date, datetime, time as dtime, timedelta, timezone
 
 import pandas as pd
 from kline_integrity import accept_frame, usable_frame
@@ -488,4 +488,7 @@ def mark_suspect(entry, today, days=SUSPECT_DAYS):
 
 
 def iso_now(now=None):
-    return (now or datetime.utcnow()).replace(microsecond=0).isoformat()
+    stamp = datetime.now(timezone.utc) if now is None else now
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return stamp.astimezone(timezone.utc).isoformat(timespec="seconds")

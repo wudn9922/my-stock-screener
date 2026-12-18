@@ -15,6 +15,7 @@ else:
 ARRIVAL = "External scheduled delivery received"
 DEADLINE = timedelta(minutes=90)
 NOTICE = "External delivery notice accepted"
+UPCOMING_NOTICE = "Upcoming events notice accepted"
 RUN_LIMIT = 8
 ATTEMPT_BUDGET = 18
 ACTIVE_RUN = frozenset({"queued", "in_progress", "requested", "waiting", "pending"})
@@ -41,8 +42,8 @@ def matured_slots(filename, now, *, track_optional=False):
     clock = guard.clock_for(filename)
     expected = {}
     for cron in (*guard.SCHEDULES[filename][1], *guard.DISPATCH_SLOTS.get(filename, ())):
-        # The Sunday/Monday BTC-only run is a native cadence, not a cron-job.org delivery.
-        if filename == "research-data.yml" and cron == guard.RESEARCH_BTC_ONLY_CRON:
+        # Native-only collections do not require a cron-job.org receipt.
+        if guard.native_only_cron(filename, cron):
             continue
         # One cron may encode multiple independent times, e.g. UTC 17:23
         # *and* 20:23. A single containing_slot(cron) would keep only one.
@@ -70,7 +71,7 @@ def _timestamp(value):
 
 def _receipt_slots(jobs, publication, clock, external, created, now):
     by_slot = set()
-    final_jobs = {recipe[-1][0] for recipe in publication.alternatives}
+    final_jobs = publication.receipt_jobs
     prefix = guard.RECEIPT + " "
     for job in jobs:
         if job.get("name") not in final_jobs:
@@ -218,7 +219,12 @@ def observe_expected(fetch, now):
         return dict(pool.map(lambda filename: (filename, observe(fetch, filename, now)), sorted(EXTERNALLY_EXPECTED)))
 
 
-def notice_already_accepted(fetch, day, *, run_id=0, run_attempt=1):
+def watchdog_notice_receipts(fetch, day, *, run_id=0, run_attempt=1, find=None):
+    """Return accepted steps and whether the bounded observation was complete."""
+    accepted = set()
+    complete = True
+    external = f"{NOTICE} {day}"
+    upcoming = f"{UPCOMING_NOTICE} {day} "
     # Watchdog is serialized. The API receipt is a second durable check in
     # case the existing cache save failed after the channel accepted delivery.
     start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Asia/Taipei")) - timedelta(days=1)
@@ -238,14 +244,22 @@ def notice_already_accepted(fetch, day, *, run_id=0, run_attempt=1):
                 run.get("run_attempt", 1))
             for attempt in range(attempts, max(0, attempts - 3), -1):
                 jobs = guard.paginate(fetch, f"actions/runs/{other_id}/attempts/{attempt}/jobs", "jobs")
-                if any(step.get("name") == f"{NOTICE} {day}" and step.get("status") == "completed"
-                       and step.get("conclusion") == "success"
-                       for job in jobs if job.get("name") == "check" for step in job.get("steps", ())):
-                    return True
+                accepted.update(step["name"] for job in jobs if job.get("name") == "check"
+                                for step in job.get("steps", ()) if isinstance(step.get("name"), str)
+                                and (step["name"] == external or step["name"].startswith(upcoming))
+                                and step.get("status") == "completed" and step.get("conclusion") == "success")
+                if find and find in accepted:
+                    return accepted, False  # The caller only needed this exact positive receipt.
             if attempts > 3:
-                return None
+                complete = False
         # Histories are normally one run per day. At the page limit there
         # may have been unusually many runs today; avoid a duplicate.
-        return None if len(rows) >= RUN_LIMIT else False
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
-        return None
+        return accepted, complete and len(rows) < RUN_LIMIT
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, HTTPException, RuntimeError):
+        return accepted, False
+
+
+def notice_already_accepted(fetch, day, *, run_id=0, run_attempt=1):
+    marker = f"{NOTICE} {day}"
+    accepted, complete = watchdog_notice_receipts(fetch, day, run_id=run_id, run_attempt=run_attempt, find=marker)
+    return True if marker in accepted else False if complete else None

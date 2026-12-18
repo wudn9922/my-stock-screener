@@ -30,6 +30,17 @@ class BondResearchTests(unittest.TestCase):
         self.assertEqual(br.policy_on('2024-08-01'), ('2024-08-01', .25))
         self.assertIsNone(br.policy_on('2000-01-01'))
 
+    def test_boj_policy_reports_verification_window_without_fabricating_a_change(self):
+        points = {"2026-12-16": 2.75}
+        before = br.japan_payload(points.copy(), None, date(2026, 12, 17), "stamp", [])
+        after = br.japan_payload(points.copy(), None, date(2026, 12, 18), "stamp", [])
+        self.assertEqual(before["policy"], after["policy"])
+        self.assertEqual(after["policy"]["date"], "2026-09-24")
+        self.assertEqual(after["policy"]["value"], 1.25)
+        self.assertEqual(before["policyReview"]["status"], "ok")
+        self.assertEqual(after["policyReview"]["status"], "stale")
+        self.assertEqual(after["policyReview"]["verifiedThrough"], "2026-10-30")
+
     def test_attachment_ols_residual_and_spread_degrees_of_freedom(self):
         rows = [{'date': f'2020-0{i+1}-01', 'pol': x, 'y10': y} for i, (x, y) in enumerate(zip(range(5), [2.1, 2.5, 3.5, 4., 5.3], strict=False))]
         p = br.fit_band(rows)
@@ -107,7 +118,13 @@ class BondResearchTests(unittest.TestCase):
             out = Path(tmp)
             (out / "yield-band-params.json").write_text(json.dumps(params))
             for day in (10, 10, 11, 12):
-                br.run(out, get=get, today=date(2026, 12, day))
+                with patch("builtins.print") as log:
+                    br.run(out, get=get, today=date(2026, 12, day))
+                warnings = [call.args[0] for call in log.call_args_list
+                            if call.args and str(call.args[0]).startswith("::warning::")]
+                self.assertEqual(warnings, [
+                    "::warning::JP: monthly fit waiting since 2026-12-10; retaining 2026-11-17"
+                ] if day == 12 else [])
                 fit = json.loads((out / "jp-rates.json").read_text())["monthlyFit"]
                 self.assertEqual(fit["status"], "stale" if day == 12 else "ok")
                 self.assertEqual(fit["reason"], "waiting")
