@@ -307,6 +307,8 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   await history.scrollIntoViewIfNeeded();
   await expect(history.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
   await expect(history.locator('canvas').first()).toBeVisible();
+  await expect(history.getByTestId('weekly-pe-basis')).toBeVisible();
+  await expect(history.getByTestId('weekly-pe-basis')).toHaveText(/(週收盤|週 K 參考價|收盤日未確認) · [\d.]+ · (近四季|年度) EPS [\d.]+/);
   await settleLayout(page);
   const explanation = history.locator('details.help-disclosure');
   await explanation.locator('summary', { hasText: /^本益比計算與資料說明$/ }).click();
@@ -343,6 +345,21 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   await expect(section.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
   await expect(section.locator('.chart-pe-heading')).toContainText('虧損');
   await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
+});
+
+test('a company with mostly negative historical quarters shows the loss-specific P/E empty state', async ({ page }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  const history = JSON.parse(readFileSync(new URL('../../docs/report/financials/AAPL.json', import.meta.url), 'utf8'));
+  for (const series of [history.annual, history.quarterly]) for (const field of ['epsDiluted', 'epsBasic']) {
+    series.values[field] = series.values[field].map(() => -2);
+  }
+  await page.route('**/my-stock-screener/report/financials/AAPL.json', route => route.fulfill({ json: history }));
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const section = page.getByRole('region', { name: 'AAPL 本益比走勢' });
+  await section.scrollIntoViewIfNeeded();
+  await expect(section.getByRole('status')).toHaveText('多數期間虧損，無法畫出本益比河流');
+  await expect(section.getByRole('img')).toHaveCount(0);
 });
 
 test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E chart; unknown Taiwan listing keeps missing-data state', async ({ page }) => {

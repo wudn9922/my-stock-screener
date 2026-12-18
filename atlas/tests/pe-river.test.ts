@@ -408,6 +408,18 @@ describe('buildPeRiver', () => {
     expect(seven).toMatchObject({ status: 'unavailable', reason: 'insufficient', message: INSUFFICIENT_MESSAGE, validCount: 7 });
   });
 
+  it('separates a majority of verified negative EPS weeks from zero or missing history', () => {
+    const prices = weekly('2024-04-01', '2025-03-31', () => 40);
+    const variant = (eps: number) => buildPeRiver(
+      history({ quarters: flatQuarters().map(p => ({ ...p, eps })) }), prices, opts('2025-04-01'),
+    );
+    expect(variant(-1)).toMatchObject({ status: 'unavailable', reason: 'insufficient',
+      message: '多數期間虧損，無法畫出本益比河流' });
+    expect(variant(0)).toMatchObject({ status: 'unavailable', reason: 'insufficient', message: INSUFFICIENT_MESSAGE });
+    const few = history({ annuals: [{ end: '2024-12-31', eps: -1 }] });
+    expect(buildPeRiver(few, prices, opts('2025-04-01'))).toMatchObject({ status: 'unavailable', message: INSUFFICIENT_MESSAGE });
+  });
+
   it('needs at least three distinct EPS figures, however many weeks there are', () => {
     // 8+ valid weeks but only the 2023-12-31 TTM behind them: the P/E history is just the price path.
     const one = buildPeRiver(history({ quarters: flatQuarters() }), weekly('2024-04-01', '2024-05-20', () => 40), opts('2024-05-14'));

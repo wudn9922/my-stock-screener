@@ -421,6 +421,7 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
 
   const points: PePoint[] = [];
   const excluded: Record<ExcludedReason, number> = { 'no-eps': 0, loss: 0, outlier: 0 };
+  let lossWeeks = 0;
   const basisCounts: Record<EpsBasis, number> = { ttm: 0, annual: 0 };
   const epsKeys = new Set<string>();
   const valid: number[] = [];
@@ -436,6 +437,7 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
     }
     if (!(point.eps > 0)) {
       excluded.loss++;
+      if (point.eps < 0) lossWeeks++;
       points.push({ time: bar.time, close: bar.close, eps: point.eps, basis: point.basis, periodEnd: point.periodEnd, pe: null, excluded: 'loss' });
       continue;
     }
@@ -457,7 +459,8 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
   const priceYears = (lastBar.time - sorted[0]!.time) / YEAR_SECONDS;
   const coverageYears = firstValid === null ? 0 : (lastBar.time - firstValid) / YEAR_SECONDS;
   if (valid.length < MIN_VALID_POINTS || epsKeys.size < MIN_EPS_PERIODS)
-    return unavailable('insufficient', INSUFFICIENT_MESSAGE, {
+    return unavailable('insufficient',
+      lossWeeks > sorted.length / 2 ? '多數期間虧損，無法畫出本益比河流' : INSUFFICIENT_MESSAGE, {
       validCount: valid.length,
       epsPeriodCount: epsKeys.size,
       coverageYears,
