@@ -339,3 +339,35 @@ test('batch 13 global indices preserve the section title, sticky name and announ
   await expect(page.getByRole('heading', { name: '市場 · 全球', level: 1 })).toBeVisible();
   await expect(page.locator('h1')).toHaveCount(1);
 });
+
+
+test('world daily moves use the matching archived precision rather than the rounded report zeros', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-15T07:00:00Z'));
+  const report = buildReport(1);
+  const a = { symbol: '^STOXX50E', name: '歐洲斯托克 50', close: 6075.15 };
+  const b = { symbol: '^BSESN', name: '印度 SENSEX', close: 84602.55 };
+  report.worldIndices = [a, b].map(x => ({ ...x, changePct: 0, asOf: '2026-12-14' }));
+  await mockSite(page, { report, failingSymbols: [a.symbol, b.symbol] });
+  const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  const header = 'Date,Open,High,Low,Close,Volume\n';
+  const history: Record<string, { 2026: string }> = {
+    STOXX50E: { 2026: header + '2026-12-11,6076.7700,6076.7700,5956.3200,6075.4300,\n2026-12-14,6076.9600,6109.4199,6073.1201,6075.1499,19071900\n' },
+    BSESN: { 2026: header + '2026-12-11,83547.3984,84708.3906,83317.4531,84605.1875,10200\n2026-12-14,84916.2422,84980.4531,84098.3203,84602.5469,17400\n' },
+  };
+  await page.route(root + '**', route => {
+    const path = route.request().url().slice(root.length);
+    for (const [symbol, files] of Object.entries(history)) {
+      if (path === `index/global/%255E${symbol}.json`) return route.fulfill({ json: archiveIndexFixture('^' + symbol, files, 'global') });
+      if (path === `global/%5E${symbol}/2026.csv`) return route.fulfill({ contentType: 'text/csv', body: files[2026] });
+    }
+    return route.fallback();
+  });
+  await page.goto('./?page=world&view=indices');
+  const world = page.getByRole('region', { name: '世界指數表現' });
+  for (const index of [a, b]) {
+    const daily = world.getByRole('row').filter({ has: page.getByText(index.name, { exact: true }) }).getByRole('cell').nth(1);
+    await expect(daily).toContainText('小跌 <0.01%');
+    await expect(daily).toContainText('日 K 2026-12-14');
+    await expect(daily).not.toContainText('0.00%');
+  }
+});

@@ -12,6 +12,8 @@ import {
   windowStart,
   worldIndexClose,
   worldIndexDayReturn,
+  worldRoundedDailyMove,
+  formatWorldDayMove,
   worldClosedIndexQuote,
   withWorldConfirmedClose,
   worldSessionDay,
@@ -255,4 +257,29 @@ it('extends period math and the chart to a verified same-session close without a
   expect(worldClosedIndexQuote(symbol, null, live, asOf - 1)).toBeNull();
   const newer = [...closes, { time: day('2026-12-16'), close: 37000 }];
   expect(withWorldConfirmedClose(symbol, newer, verified)).toBe(newer);
+});
+
+
+it.each([
+  ['^STOXX50E', 6075.4300, 6075.1499, 6075.15],
+  ['^BSESN', 84605.1875, 84602.5469, 84602.55],
+])('refines the archived %s near-zero return without accepting copied or different-day data', (symbol, prior, last, published) => {
+  const closing = Date.parse('2026-12-14') / 1000;
+  const input = { symbol, close: published, asOf: '2026-12-14', changePct: 0 };
+  const performance = performanceRow([{ time: closing - 3 * 86400, close: prior }, { time: closing, close: last }]);
+  const refined = worldRoundedDailyMove(input, performance, '2026-12-14', false);
+  expect(refined?.dayStamp).toBe('日 K 2026-12-14');
+  expect(refined?.r1d).toBeCloseTo((last / prior - 1) * 100, 8);
+  expect(formatWorldDayMove(refined!.r1d!)).toBe('小跌 <0.01%');
+  expect(worldRoundedDailyMove(input, performance, '2026-12-14', true)).toBeNull();
+  expect(worldRoundedDailyMove(input, performance, '2026-12-15', false)).toBeNull();
+  expect(worldRoundedDailyMove({ ...input, close: published + 1 }, performance, '2026-12-14', false)).toBeNull();
+  expect(worldRoundedDailyMove(input, { ...performance, r1d: -0.5 }, '2026-12-14', false)).toBeNull();
+});
+it('does not confuse a confirmed flat close, a negative signed zero, and a missing price', () => {
+  expect(formatWorldDayMove(0)).toBe('0.00%');
+  expect(formatWorldDayMove(-0)).toBe('小跌（幅度未核）');
+  expect(formatWorldDayMove(0.004)).toBe('小漲 <0.01%');
+  expect(formatWorldDayMove(-0.005)).toBe('-0.01%');
+  expect(formatWorldDayMove(null)).toBe('—');
 });
