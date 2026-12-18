@@ -221,6 +221,9 @@ class WebPushSqlTests(_PostgresFixture):
         migration = (MIGRATION.parent / "atlas_notification_inbox.sql").read_text()
         self.run_sql(migration)
         self.run_sql(migration)
+        followup, = (MIGRATION.parent.parent / "migrations").glob("*_inbox_read_claim_retention.sql")
+        self.run_sql(followup.read_text())
+        self.run_sql(followup.read_text())
         self.run_sql(Path(__file__).with_name("notification_inbox.sql").read_text())
 
     def test_browsers_cannot_reach_the_table_or_function(self):
