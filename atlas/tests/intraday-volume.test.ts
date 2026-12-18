@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INTRADAY_VOLUME_NOTE, intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../src/market-data/IntradayVolume';
+import { INTRADAY_VOLUME_NOTE, hasVerifiedIntradayIndexVolume, intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../src/market-data/IntradayVolume';
 import type { Bar, BarResult } from '../src/market-data/MarketDataProvider';
 
 const t = (s: string) => Date.parse(s) / 1000;
@@ -91,4 +91,9 @@ describe('intraday index volume for the live daily bar', () => {
     expect(todayVolumeMissing(result(daily(0).slice(0, 2)), '^TWII', NOW)).toBe(false);
     expect(todayVolumeMissing(null, '^TWII', NOW)).toBe(false);
   });
+});
+
+it('never treats an absent legend candle as a verified volume observation', () => {
+  expect(hasVerifiedIntradayIndexVolume(null)).toBe(false);
+  expect(hasVerifiedIntradayIndexVolume(undefined)).toBe(false);
 });

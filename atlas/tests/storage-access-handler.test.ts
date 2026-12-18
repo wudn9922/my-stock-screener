@@ -29,6 +29,7 @@ const holdingRow: holdings.Holding = { id: '22222222-2222-4222-8222-222222222222
 function database(seed: Record<string, Row[]> = {}, policyError: DbError | null = null) {
   const rows: Record<string, Row[]> = structuredClone({ atlas_storage_access: [], groups: [], stocks: [], atlas_watchlists: [], chart_drawings: [], index_configs: [], ...seed });
   const calls: { table: string; operation: string; filters: [string, unknown][] }[] = [];
+  const selects: { table: string; columns: string }[] = [];
   const rpcCalls: { name: string; parameters: Row }[] = [];
   // Hash → owner, as public.atlas_device_session keeps it (no raw tokens).
   const deviceSessions = new Map<string, string>();
@@ -94,7 +95,7 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
       let head = false, single = false, limit = Infinity;
       let value: Row = {};
       const query = {
-        select: (_columns: string, options?: { head?: boolean }) => { head = options?.head ?? false; return query; },
+        select: (columns: string, options?: { head?: boolean }) => { selects.push({ table, columns }); head = options?.head ?? false; return query; },
         eq: (key: string, expected: unknown) => { entry.filters.push([key, expected]); predicates.push(row => row[key] === expected); return query; },
         neq: (key: string, expected: unknown) => { predicates.push(row => row[key] !== expected); return query; },
         order: () => query,
@@ -124,7 +125,7 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
       return query;
     },
   };
-  return { db, rows, calls, rpcCalls, deviceSessions, portfolios };
+  return { db, rows, calls, selects, rpcCalls, deviceSessions, portfolios };
 }
 
 function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Record<string, Row[]> = {}, policyError: DbError | null = null, verified = true) {
@@ -267,6 +268,19 @@ describe('storage authorization is enforced by deployed private-data handlers', 
     expect(invalidProof.status).toBe(400);
     expect(fixture.rpcCalls).toEqual([]);
     expect(fixture.calls).toEqual([]);
+  });
+  it('loads only the requested cloud watchlist and only version metadata for delete recovery', async () => {
+    const id = '11111111-1111-4111-8111-111111111111';
+    const fixture = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')],
+      atlas_watchlists: [{ id, line_user_id: A, definition: {}, updated_at: REVISION }] });
+    const result = await fixture.request({ action: 'watchlists.list', id, metadataOnly: true, line_user_id: B });
+    expect(result.status).toBe(200);
+    expect(fixture.calls.find(call => call.table === 'atlas_watchlists')?.filters)
+      .toEqual([['line_user_id', A], ['id', id]]);
+    expect(fixture.selects).toContainEqual({ table: 'atlas_watchlists', columns: 'id,updated_at' });
+    const count = fixture.calls.length;
+    expect((await fixture.request({ action: 'watchlists.list', id: 'not-a-list' })).status).toBe(400);
+    expect(fixture.calls.slice(count).map(call => call.table)).toEqual(['atlas_storage_access']);
   });
   const actions = [
     ['user-settings', 'groups.list'], ['user-settings', 'groups.create'], ['user-settings', 'groups.rename'], ['user-settings', 'groups.delete'],
