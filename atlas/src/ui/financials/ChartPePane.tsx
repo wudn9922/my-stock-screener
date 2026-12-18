@@ -87,13 +87,14 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     const render = () => {
       const time = session.get();
       const point = time === undefined ? points.at(-1) : byTime.get(time);
-      const value = point ? `${point.label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
+      const label = point?.label.replaceAll('-', '/');
+      const value = point ? `${label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
       if (value === lastValue) return;
       lastValue = value;
       // Keep the label next to the relevant plot instead of growing an extra row.
       state.watermark.applyOptions({ lines: [
         { text: title, fontSize: 11, color: COLOR },
-        { text: point ? '本益比 ' + point.value.toFixed(1) + ' · ' + point.label : '本益比 無資料', fontSize: 11, color: COLOR },
+        { text: point ? '本益比 ' + point.value.toFixed(1) + ' · ' + label : '本益比 無資料', fontSize: 11, color: COLOR },
       ] });
       if (readout.current) readout.current.textContent = value;
     };

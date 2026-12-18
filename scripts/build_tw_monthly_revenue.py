@@ -321,6 +321,12 @@ def tpex_requests_adapter(fetch, url):
         return fetch(url)
     except requests.Timeout:
         raise TimeoutError("TPEx OpenAPI read timed out") from None
+    except requests.ConnectionError as exc:
+        # Requests reports ordinary connection failures in its own class.
+        # Do not accept subclasses such as SSL or proxy configuration errors.
+        if type(exc) is not requests.ConnectionError:
+            raise
+        raise ConnectionError("TPEx OpenAPI connection interrupted") from None
     except requests.HTTPError as exc:
         # Response objects are false for HTTP errors, including 429 and 525.
         status = getattr(exc.response, "status_code", None)
