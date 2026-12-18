@@ -10,6 +10,7 @@ import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
 import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDigest';
 import * as webPush from '../../supabase/functions/user-settings/webPush';
+import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
 import { base64UrlDecode, base64UrlEncode } from '../../supabase/functions/user-settings/webPushCrypto';
 import * as pushCrypto from '../../supabase/functions/user-settings/webPushCrypto';
 import { pushRoutingScope } from '../src/push/pushConfig';
@@ -24,28 +25,86 @@ const VAPID = { pub: 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocIn
 const UA = { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
 const CHART = 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol=2330.TW';
 type Row = Record<string, unknown>;
+const STABLE_EVENT = 'faa01234-ff00-5000-aaaa-bb1234567890';
+const STABLE_START = '2026-12-16T16:00:00.000Z';
+const STABLE_NOW = Date.parse('2026-12-18T00:00:00.000Z');
 const ENV: Record<string, string> = {
   SUPABASE_URL: 'https://offline.invalid', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, ADMIN_LINE_USER_ID: OWNER, LINE_LOGIN_CHANNEL_ID: '2000000000',
   WEB_PUSH_VAPID_PUBLIC_KEY: VAPID.pub, WEB_PUSH_VAPID_PRIVATE_KEY: VAPID.priv, WEB_PUSH_SUBJECT: 'mailto:alerts@example.invalid',
 };
 
 /** An offline stand-in for public.atlas_web_push plus the storage-policy table and the push services. */
-function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string> } = {}) {
+function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string>; lineResponse?: (key: string) => Response; lostReservation?: boolean; missingClaim?: boolean; beforePush?: () => Promise<void>;
+  inboxEnabled?: boolean; clock?: () => number; failClaimRelease?: boolean; legacyNotifyRouter?: boolean;
+  scopeGrantQuery?: boolean } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
   const sent: { url: string; headers: Record<string, string>; body: Uint8Array }[] = [];
   const logs: unknown[][] = [];
   const probes: string[] = [];
+  const lineCalls: { key: string; to: string }[] = [];
+  const stableClaims = new Map<string, unknown>();
+  const inboxEvents = new Map<string, boolean>();
   const db = {
+    // A Cloud Run credential is not a browser account token when a legacy
+    // router falls through to its ordinary authenticated browser actions.
+    auth: { getUser: async () => ({ data: { user: null }, error: { status: 401 } }) },
     from: (table: string) => {
+      let requestedAccount: string | undefined;
       const query = {
-        select: () => query, eq: () => query, maybeSingle: () => query,
-        then: (resolve: (value: unknown) => unknown) => resolve({ data: (table === 'atlas_account_links' ? options.links : options.grants)?.[0] ?? null, error: null }),
+        select: () => query, eq: (key: string, value: string) => {
+          if (key === 'line_user_id') requestedAccount = value;
+          return query;
+        }, maybeSingle: () => query,
+        then: (resolve: (value: unknown) => unknown) => resolve({
+          data: (table === 'atlas_account_links' ? options.links : options.scopeGrantQuery
+            ? options.grants?.filter(row => row.line_user_id === requestedAccount) : options.grants)?.[0] ?? null,
+          error: null,
+        }),
       };
       return query;
     },
     rpc: async (name: string, parameters: Row) => {
+      if (name === 'atlas_stable_alert_claim') {
+        if (options.missingClaim) return { data: null, error: { code: 'PGRST202' } };
+        expect(parameters.scope).toBe('edge');
+        expect(Date.parse(String(parameters.session_start))).toBeLessThanOrEqual(options.clock?.() ?? STABLE_NOW);
+        const key = JSON.stringify([parameters.account, parameters.event, parameters.scope]);
+        if (parameters.operation === 'claim') {
+          if (stableClaims.has(key)) return { data: false, error: null };
+          stableClaims.set(key, parameters.attempt);
+          return { data: true, error: null };
+        }
+        expect(parameters.operation).toBe('release');
+        if (options.failClaimRelease) return { data: null, error: { code: 'offline' } };
+        const owned = stableClaims.get(key) === parameters.attempt;
+        if (owned) stableClaims.delete(key);
+        return { data: owned, error: null };
+      }
+      if (name === 'atlas_notification_inbox') {
+        if (options.inboxEnabled) {
+          const payload = parameters.payload as Row;
+          const key = String(payload.eventId);
+          if (parameters.operation === 'offer') {
+            if (!inboxEvents.has(key)) inboxEvents.set(key, false);
+            return { data: true, error: null };
+          }
+          if (parameters.operation === 'readAll') {
+            for (const event of inboxEvents.keys()) inboxEvents.set(event, true);
+            return { data: true, error: null };
+          }
+          if (parameters.operation === 'reservePush') return { data: { handled: [], busy: [] }, error: null };
+          return { data: true, error: null };
+        }
+        if (options.lostReservation) {
+          if (parameters.operation === 'offer') return { data: true, error: null };
+          expect(parameters.operation).toBe('reservePush');
+          return { data: null, error: { code: '40001' } }; // A PostgREST RPC failure, not a missing inbox preference.
+        }
+        expect(parameters.operation).toBe('offer');
+        return { data: null, error: null }; // Explicitly disabled, not an unavailable reservation.
+      }
       expect(name).toBe('atlas_web_push');
       const { operation, account, payload } = parameters as { operation: string; account: string; payload: Row };
       rpcCalls.push({ operation, account, payload });
@@ -67,21 +126,50 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
     }
     const headers = init!.headers as Record<string, string>;
     sent.push({ url, headers, body: new Uint8Array(init!.body as ArrayBuffer) });
+    await options.beforePush?.();
     const status = typeof options.status === 'function' ? options.status(url, headers) : options.status ?? 201;
     return new Response(status >= 400 && options.reason ? JSON.stringify({ reason: options.reason(url) }) : null, { status });
   };
-  const deps: webPush.PushDeps = { db, env: (name) => env[name], fetch: pushFetch, now: () => 1_800_000_000_000 };
+  const deps: webPush.PushDeps = { db, env: (name) => env[name], fetch: pushFetch, now: options.clock ?? (() => 1_800_000_000_000) };
   let serve!: (request: Request) => Promise<Response>;
-  const source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
+  let source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8');
+  if (options.legacyNotifyRouter) {
+    const newRoute = 'if (action === "push.notify" || action === "push.notifyStable" || action === "push.lineRecipient")';
+    const oldRoute = 'if (action === "push.notify" || action === "push.lineRecipient")';
+    const legacySource = process.env.ATLAS_OFFLINE_PRE_STABLE_EDGE_SOURCE;
+    if (legacySource) {
+      // A local historical replay can supply the exact checked-out, pre-change Edge source.
+      // CI needs no history/network download to exercise the old routing boundary.
+      source = readFileSync(legacySource, 'utf8');
+      expect(source).toContain(oldRoute);
+      expect(source).not.toContain('push.notifyStable');
+    } else {
+      expect(source).toContain(newRoute);
+      source = source.replace(newRoute, oldRoute);
+    }
+  }
+  source = source.replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       manageFugleSelfGrant,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
+    sendLinePushResult,
+    handlePushNotify: (req: Request, body: Row, runtime: webPush.PushDeps,
+      requireCloud: Parameters<typeof webPush.handlePushNotify>[3], line: Parameters<typeof webPush.handlePushNotify>[4]) =>
+      webPush.handlePushNotify(req, body, { ...runtime, now: options.clock ?? (() => STABLE_NOW) }, requireCloud, line),
     Deno: { env: { get: (name: string) => env[name] }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => db,
     // LINE verification for browser actions; every other fetch is a push service.
-    fetch: async (input: RequestInfo | URL, init?: RequestInit) => String(input).startsWith('https://api.line.me/')
-      ? new Response(JSON.stringify({ sub: A }), { status: 200 })
-      : pushFetch(input, init),
+
+    fetch: async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input) === 'https://api.line.me/v2/bot/message/push') {
+        const key = new Headers(init?.headers).get('X-Line-Retry-Key') ?? '';
+        lineCalls.push({ key, to: JSON.parse(String(init?.body)).to });
+        if (!options.lineResponse) throw new Error('Unexpected LINE call');
+        return options.lineResponse(key);
+      }
+      return String(input).startsWith('https://api.line.me/')
+        ? new Response(JSON.stringify({ sub: A }), { status: 200 }) : pushFetch(input, init);
+    },
     Request, Response, URLSearchParams, TextEncoder, crypto, btoa, atob, setTimeout, clearTimeout, AbortController,
     console: { error: (...args: unknown[]) => { logs.push(args); } },
   });
@@ -89,12 +177,13 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
     const response = await serve(new Request('https://offline.invalid/', { method: 'POST', headers, body: JSON.stringify(body) }));
     return { status: response.status, body: await response.json() };
   };
-  return { devices, rpcCalls, sent, logs, probes, deps, request };
+  return { devices, rpcCalls, sent, logs, probes, deps, request, lineCalls, stableClaims, inboxEvents };
 }
 
 const subscription = (endpoint = 'https://fcm.googleapis.com/fcm/send/abc') => ({ endpoint, keys: UA });
 const notify = (overrides: Row = {}) => ({
-  action: 'push.notify', line_user_id: A, title: '🚨 2330.TW 台積電 向上突破 MA20', body: '現價 1,050.00｜量比 1.35', url: CHART, tag: '2330.TW:breakout_up:20', ...overrides,
+  action: overrides.stableDelivery === true ? 'push.notifyStable' : 'push.notify',
+  line_user_id: A, title: '🚨 2330.TW 台積電 向上突破 MA20', body: '現價 1,050.00｜量比 1.35', url: CHART, tag: '2330.TW:breakout_up:20', ...overrides,
 });
 const bearer = (key = SERVICE_KEY) => ({ authorization: `Bearer ${key}` });
 
@@ -230,6 +319,176 @@ describe('push.notify server-to-server authentication', () => {
     revoked.devices.push({ id: 'd', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/ok', ...UA });
     expect((await revoked.request(notify(), bearer())).body.data).toMatchObject({ sent: 0, skipped: 'storage' });
     expect(revoked.sent).toHaveLength(0);
+  });
+
+
+  it('rejects the versioned stable action on old Edge before any LINE or Web Push provider sends', async () => {
+    const offline = fixture({ legacyNotifyRouter: true,
+      grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+      lineResponse: () => new Response(null, { status: 200 }),
+    });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    expect((await offline.request(notify(event), bearer())).status).toBe(401);
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(0);
+    expect(offline.inboxEvents.size).toBe(0);
+    expect(offline.stableClaims.size).toBe(0);
+  });
+
+  it('keeps a genuine legacy runner working with the new Edge but rejects a stable request sent to the legacy action', async () => {
+    const offline = fixture({
+      grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+      lineResponse: () => new Response(null, { status: 200 }),
+    });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+    const misrouted = notify({ action: 'push.notify', stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START });
+    expect(await offline.request(misrouted, bearer())).toMatchObject({ status: 400, body: { ok: false, code: 'stable_notify_action' } });
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(0);
+    expect((await offline.request(notify(), bearer())).body.data).toMatchObject({ sent: 1, devices: 1 });
+    expect(offline.sent).toHaveLength(1);
+    expect(offline.lineCalls).toHaveLength(1);
+    expect(offline.stableClaims.size).toBe(0);
+  });
+
+  it('requires a valid UUID, market session clock, server key and matching cloud entitlement for the new action', async () => {
+    const offline = fixture({ env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' }, lineResponse: () => new Response(null, { status: 200 }),
+      scopeGrantQuery: true, grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+    });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    expect((await offline.request(notify(event))).status).toBe(401);
+    expect((await offline.request(notify({ ...event, eventId: 'not-a-uuid' }), bearer())).status).toBe(400);
+    expect((await offline.request(notify({ ...event, sessionStartAt: '2026-12-20T16:00:00.000Z' }), bearer())).status).toBe(400);
+    const other = 'U22222222222222222222222222222222';
+    expect((await offline.request(notify({ ...event, line_user_id: other }), bearer())).body.data)
+      .toMatchObject({ skipped: 'storage', sent: 0 });
+    expect(offline.stableClaims.size).toBe(0);
+    expect(offline.lineCalls).toHaveLength(0);
+    expect(offline.sent).toHaveLength(0);
+    expect((await offline.request(notify(event), bearer())).body.data).toMatchObject({ line: 'accepted', deliveryUnknown: false });
+    expect(offline.lineCalls).toHaveLength(1);
+    expect(offline.lineCalls[0].to).toBe(A);
+  });
+
+  it('counts only a real LINE acceptance and scopes the actual retry key to the recipient', async () => {
+    const eventId = STABLE_EVENT;
+    const settings = (account: string) => ({
+      grants: [{ line_user_id: account, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+    });
+    const accepted = fixture({ ...settings(A), lineResponse: () => new Response(null, { status: 409,
+      headers: { 'x-line-accepted-request-id': 'fixture-acceptance' } }) });
+    const withoutReceipt = fixture({ ...settings(A), lineResponse: () => new Response(null, { status: 409 }) });
+    const event = { stableDelivery: true, eventId, sessionStartAt: STABLE_START };
+    const request = () => accepted.request(notify(event), bearer());
+    expect((await request()).body.data).toMatchObject({ sent: 0, devices: 0, line: 'accepted', deliveryUnknown: false });
+    expect((await request()).body.data).toMatchObject({ sent: 0, line: 'ambiguous', deliveryUnknown: true });
+    expect(accepted.lineCalls).toHaveLength(1);
+    expect(accepted.lineCalls[0].key).not.toBe(eventId);
+    expect((await withoutReceipt.request(notify(event), bearer())).body.data.line).toBe('failed');
+    expect(withoutReceipt.lineCalls[0]).toEqual(accepted.lineCalls[0]);
+    const other = 'U22222222222222222222222222222222';
+    const otherUser = fixture({ ...settings(other), lineResponse: () => new Response(null, { status: 200 }) });
+    const otherResult = await otherUser.request(notify({ ...event, line_user_id: other }), bearer());
+    expect(otherResult.body.data.line).toBe('accepted');
+    expect(otherUser.lineCalls[0].to).toBe(other);
+    expect(otherUser.lineCalls[0].key).not.toBe(accepted.lineCalls[0].key);
+    const linked = 'E33333333333333333333333333333333';
+    const previousLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: A, updated_at: '2026-12-15T00:00:00Z' }],
+      lineResponse: () => new Response(null, { status: 200 }) });
+    const nextLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: other, updated_at: '2026-12-16T16:00:00.000001Z' }],
+      lineResponse: () => new Response(null, { status: 200 }) });
+    const linkedEvent = { ...event, line_user_id: linked };
+    await previousLink.request(notify(linkedEvent), bearer());
+    expect(previousLink.lineCalls[0].to).toBe(A);
+    expect((await nextLink.request(notify(linkedEvent), bearer())).body.data.line).toBe('no-target');
+    expect((await nextLink.request(notify({ ...linkedEvent, sessionStartAt: undefined }), bearer())).status).toBe(400);
+    expect(nextLink.lineCalls).toHaveLength(0);
+    await nextLink.request(notify({ ...linkedEvent, eventId: 'faa01234-ff00-5001-aaaa-bb1234567890',
+      sessionStartAt: '2026-12-17T16:00:00.000Z' }), bearer());
+    expect(nextLink.lineCalls[0].to).toBe(other);
+    expect(previousLink.lineCalls[0].key).not.toBe(nextLink.lineCalls[0].key);
+    expect((await accepted.request(notify({ ...event, eventId: 'invalid' }), bearer())).status).toBe(400);
+    expect(accepted.sent).toHaveLength(0);
+  });
+
+  it('admits exactly one concurrent physical push even with inbox disabled, with owner- and event-scoped receipts', async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let at = STABLE_NOW;
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      clock: () => at, beforePush: async () => { started(); await held; } });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    const first = offline.request(notify(event), bearer());
+    try {
+      await Promise.race([entered, first.then(result => { throw new Error(`provider POST was not entered: ${result.status}`); })]);
+      const overlap = await offline.request(notify(event), bearer());
+      expect(overlap.body.data).toMatchObject({ sent: 0, deliveryUnknown: true });
+      expect(offline.sent).toHaveLength(1);
+    } finally { release(); }
+    expect((await first).body.data).toMatchObject({ sent: 1, deliveryUnknown: false });
+    at += 5 * 60_000; // exceed the legacy inbox provider lease before retrying the same event
+    expect((await offline.request(notify(event), bearer())).body.data.deliveryUnknown).toBe(true);
+    expect(offline.sent).toHaveLength(1);
+    expect(offline.inboxEvents.size).toBe(0);
+    expect(offline.stableClaims.size).toBe(1);
+  });
+
+  it('does not reactivate read inbox-only events or report them as physical sends', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      inboxEnabled: true });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    const first = await offline.request(notify(event), bearer());
+    expect(first.body.data).toMatchObject({ devices: 0, sent: 0, inboxStored: true, deliveryUnknown: false });
+    expect(offline.inboxEvents.get(STABLE_EVENT)).toBe(false);
+    expect((await offline.request({ action: 'push.inbox.readAll', idToken: 'line-token' })).status).toBe(200);
+    expect((await offline.request(notify(event), bearer())).body.data.deliveryUnknown).toBe(true);
+    expect(offline.inboxEvents.get(STABLE_EVENT)).toBe(true);
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(0);
+  });
+
+  it('fails closed without the claim migration and retries only a confirmed pre-delivery failure', async () => {
+    let status = 400;
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    for (const mode of ['missing', 'release lost', 'released'] as const) {
+      status = 400;
+      const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+        missingClaim: mode === 'missing', failClaimRelease: mode === 'release lost', status: () => status });
+      offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+      expect((await offline.request(notify(event), bearer())).body.data.deliveryUnknown).toBe(mode !== 'released');
+      status = 201;
+      expect((await offline.request(notify(event), bearer())).body.data.sent).toBe(mode === 'released' ? 1 : 0);
+      expect(offline.sent).toHaveLength(mode === 'missing' ? 0 : mode === 'release lost' ? 1 : 2);
+      expect((await offline.request(notify({ ...event, sessionStartAt: '2026-12-11T16:00:00.000Z' }), bearer())).status).toBe(400);
+    }
+  });
+
+  it('labels a post-send provider error as unconfirmed rather than a proven rejection', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }], status: 500 });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/uncertain', ...UA });
+    const { body } = await offline.request(notify({ stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START }), bearer());
+    expect(body.data).toMatchObject({ devices: 1, sent: 0, line: 'not-configured', deliveryUnknown: true });
+    expect(offline.sent).toHaveLength(1);
+  });
+
+  it('does not send an unreserved device push when the inbox reservation is unavailable', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      lostReservation: true,
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+      lineResponse: () => new Response(null, { status: 200 }),
+    });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/uncertain', ...UA });
+    const { body } = await offline.request(notify({ stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START }), bearer());
+    expect(body.data).toMatchObject({ sent: 0, line: 'accepted', deliveryUnknown: true });
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(1);
   });
 
   it('answers 503 without sending when the VAPID secrets are missing', async () => {
