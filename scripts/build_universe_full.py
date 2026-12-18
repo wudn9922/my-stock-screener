@@ -509,7 +509,8 @@ class Run:
             from requests import exceptions as http
             try:
                 return tpex_read(lambda target: self.net.get_json(target, params, headers, timeout=60), url,
-                                 wait=self.sleep, delays=(3, 10), extra=(http.Timeout, http.ConnectionError)), None
+                                 wait=self.sleep, delays=(3, 10), extra=(http.Timeout, http.ConnectionError),
+                                 retry_origin_5xx=True), None
             except (HttpError, OSError, src.SourceFormatError) as exc:
                 # Report only the provider class; an invalid body or 429 is not retried.
                 message = f"{type(exc).__name__}, status={getattr(exc, 'status', None) or '-'}"

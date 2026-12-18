@@ -9,7 +9,7 @@ import unittest
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, call, patch
 
 import pandas as pd
 
@@ -1286,29 +1286,7 @@ class CoexistenceTest(unittest.TestCase):
             self.assertEqual(document["reportDate"], "2026-10-14")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NetworkTransportRetryTest(unittest.TestCase):
-    def test_tp_ex_cash_snapshot_retry_does_not_retry_rate_limit(self):
-        from unittest.mock import Mock
-        import build_universe_full as universe
-        from requests.exceptions import ReadTimeout
-        run = universe.Run.__new__(universe.Run)
-        run.sleep = Mock()
-        run.log = Mock()
-        url = universe.TPEX_DAILY_URL
-        run.net = Mock()
-        run.net.get_json.side_effect = [universe.HttpError(522, url), ReadTimeout(), {"data": "complete"}]
-        self.assertEqual(run.fetch_json(url), ({"data": "complete"}, None))
-        self.assertEqual([c.args[0] for c in run.sleep.call_args_list], [3, 10])
-        run.net.get_json.reset_mock(side_effect=True)
-        run.net.get_json.side_effect = universe.RateLimited(429, url)
-        self.assertEqual(run.fetch_json(url), (None, "RateLimited, status=429"))
-        run.net.get_json.assert_called_once()
-
-
     """A transport error (curl's "HTTP/2 stream reset", seen on TPEx) is retried once over plain HTTP/1.1."""
 
     class Response:
@@ -1337,6 +1315,74 @@ class NetworkTransportRetryTest(unittest.TestCase):
         net.crumb = None
         return net
 
+    def test_tp_ex_cash_snapshot_retry_does_not_retry_rate_limit(self):
+        from requests.exceptions import ReadTimeout
+        run = bu.Run.__new__(bu.Run)
+        run.sleep = Mock()
+        run.log = Mock()
+        url = bu.TPEX_DAILY_URL
+        run.net = Mock()
+        run.net.get_json.side_effect = [bu.HttpError(522, url), ReadTimeout(), {"data": "complete"}]
+        self.assertEqual(run.fetch_json(url), ({"data": "complete"}, None))
+        self.assertEqual([c.args[0] for c in run.sleep.call_args_list], [3, 10])
+        run.net.get_json.reset_mock(side_effect=True)
+        run.net.get_json.side_effect = bu.RateLimited(429, url)
+        self.assertEqual(run.fetch_json(url), (None, "RateLimited, status=429"))
+        run.net.get_json.assert_called_once()
+
+    def cash_run(self, outcomes):
+        run = bu.Run.__new__(bu.Run)
+        run.sleep, run.log = Mock(), Mock()
+        primary, plain = Mock(), Mock()
+        primary.get.side_effect = outcomes
+        run.net = self.network(primary, plain)
+        return run, primary, plain
+
+    def test_tpex_cash_503_twice_then_clean_json(self):
+        for url in (bu.TPEX_DAILY_URL, bu.TPEX_COMPANIES_URL):
+            with self.subTest(url=url):
+                run, primary, plain = self.cash_run(
+                    [self.Response(503), self.Response(503), self.Response(200, '[{"data":"complete"}]')]
+                )
+                self.assertEqual(run.fetch_json(url), ([{"data": "complete"}], None))
+                self.assertEqual(primary.get.call_args_list, [call(url, params=None, headers=None, timeout=60)] * 3)
+                self.assertEqual(run.sleep.call_args_list, [call(3), call(10)])
+                plain.get.assert_not_called()
+
+    def test_tpex_cash_range_exhausts_three_attempts_without_retrying_after_cap(self):
+        for status in (*range(500, 505), *range(520, 528)):
+            with self.subTest(status=status):
+                run, primary, _ = self.cash_run([self.Response(status)] * 3)
+                self.assertEqual(run.fetch_json(bu.TPEX_DAILY_URL), (None, f"HttpError, status={status}"))
+                self.assertEqual(primary.get.call_count, 3)
+                self.assertEqual(run.sleep.call_args_list, [call(3), call(10)])
+
+    def test_tpex_cash_rate_limit_and_non_json_each_request_once(self):
+        for status, body, error in (
+            (429, "{}", "RateLimited, status=429"),
+            (200, "<html>unavailable</html>", "SourceFormatError, status=-"),
+            (505, "{}", "HttpError, status=505"),
+            (528, "{}", "HttpError, status=528"),
+        ):
+            with self.subTest(status=status):
+                run, primary, plain = self.cash_run([self.Response(status, body)])
+                self.assertEqual(run.fetch_json(bu.TPEX_DAILY_URL), (None, error))
+                primary.get.assert_called_once()
+                plain.get.assert_not_called()
+                run.sleep.assert_not_called()
+
+    def test_tpex_cash_retries_network_and_read_timeout_then_succeeds(self):
+        from requests.exceptions import ConnectionError, ReadTimeout
+
+        run, primary, plain = self.cash_run([ConnectionError(), ReadTimeout(), self.Response(200)])
+        # The existing HTTP/1.1 route also failed; only then does the outer
+        # public-read retry back off and make the next bounded attempt.
+        plain.get.side_effect = [ConnectionError(), ReadTimeout()]
+        self.assertEqual(run.fetch_json(bu.TPEX_DAILY_URL), ([], None))
+        self.assertEqual(primary.get.call_count, 3)
+        self.assertEqual(plain.get.call_count, 2)
+        self.assertEqual(run.sleep.call_args_list, [call(3), call(10)])
+
     def test_transport_error_falls_back_to_http11_once(self):
         primary = self.Session(RuntimeError("curl: (92) HTTP/2 stream 5 reset by server"))
         plain = self.Session(self.Response(200, '[{"a": 1}]'))
@@ -1350,3 +1396,7 @@ class NetworkTransportRetryTest(unittest.TestCase):
         with self.assertRaises(bu.HttpError):
             self.network(self.Session(self.Response(503)), plain).get("https://www.tpex.org.tw/x")
         self.assertEqual(plain.calls, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
