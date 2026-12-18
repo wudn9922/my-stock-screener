@@ -8,6 +8,8 @@ vi.mock('../src/app/HostingMode', () => ({
 const base = 'https://example.test/my-stock-screener/atlas/';
 const entry = 'index-OLDTEST1.js';
 const newerEntry = 'index-NEWTEST1.js';
+const newestEntry = 'index-NEWTEST2.js';
+const legacyKey = 'atlas:screener:expired-build-reload';
 const expired = new TypeError(`Failed to fetch dynamically imported module: ${base}assets/ChartPage-DELETED1.js`);
 
 let where: { origin: string; href: string; reload: ReturnType<typeof vi.fn> };
@@ -37,6 +39,7 @@ beforeEach(() => {
   vi.stubGlobal('sessionStorage', {
     getItem: (key: string) => store.get(key) ?? null,
     setItem: (key: string, value: string) => store.set(key, value),
+    removeItem: (key: string) => store.delete(key),
   });
 });
 
@@ -56,11 +59,53 @@ describe('expired Atlas lazy module', () => {
     await reloadExpiredAtlasChunk(error, () => true);
     expect(where.reload).toHaveBeenCalledTimes(1);
     expect(where.href).toBe(original);
-    expect([...store.values()]).toEqual(['1']);
+    expect([...store.entries()]).toEqual([
+      [legacyKey + ':source:' + entry, '1'],
+      [expect.stringMatching(/^atlas:screener:expired-build-reload:release:[0-9a-f]{64}$/), '1'],
+    ]);
     expect(probe).toHaveBeenCalledExactlyOnceWith(new URL('asset-generations.json', base), {
       cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
       signal: expect.any(AbortSignal),
     });
+  });
+
+  it('recovers after a second deployment in the same tab but never reuses a source entry', async () => {
+    const original = where.href;
+    await reloadExpiredAtlasChunk(expired, () => true);
+    visibility.querySelector.mockReturnValue({ src: base + 'assets/' + newerEntry });
+    probe.mockResolvedValueOnce(manifest([[newestEntry, 'ChartPage-NEWEST01.js']]));
+    await reloadExpiredAtlasChunk(expired, () => true);
+    await reloadExpiredAtlasChunk(expired, () => true);
+    visibility.querySelector.mockReturnValue({ src: base + 'assets/' + entry });
+    await reloadExpiredAtlasChunk(expired, () => true);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(where.reload).toHaveBeenCalledTimes(2);
+    expect(where.href).toBe(original);
+    expect(store.size).toBe(4);
+  });
+
+  it('does not chain reloads through different retired entries for the same release', async () => {
+    await reloadExpiredAtlasChunk(expired, () => true);
+    visibility.querySelector.mockReturnValue({ src: base + 'assets/index-OLDER001.js' });
+    // File order or a change in which prior generations are retained isn't a new release.
+    probe.mockResolvedValueOnce(manifest([['ChartPage-CURRENT1.js', newerEntry], ['index-RETAINED.js']]));
+    await reloadExpiredAtlasChunk(expired, () => true);
+    expect(probe).toHaveBeenCalledTimes(2);
+    expect(where.reload).toHaveBeenCalledOnce();
+    expect(store.size).toBe(2);
+  });
+
+  it('migrates the unknown legacy retry to the current entry without disabling future releases', async () => {
+    store.set(legacyKey, '1');
+    await reloadExpiredAtlasChunk(expired, () => true);
+    await reloadExpiredAtlasChunk(expired, () => true);
+    expect(probe).not.toHaveBeenCalled();
+    expect(where.reload).not.toHaveBeenCalled();
+    expect([...store.entries()]).toEqual([[legacyKey + ':source:' + entry, '1']]);
+    visibility.querySelector.mockReturnValue({ src: base + 'assets/' + newerEntry });
+    probe.mockResolvedValueOnce(manifest([[newestEntry]]));
+    await reloadExpiredAtlasChunk(expired, () => true);
+    expect(where.reload).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -111,6 +156,20 @@ describe('expired Atlas lazy module', () => {
     await attempted;
     expect(where.reload).not.toHaveBeenCalled();
     expect(store.size).toBe(0);
+  });
+
+  it('does not reload if the source marker writes but the replacement marker cannot', async () => {
+    vi.stubGlobal('sessionStorage', {
+      getItem: (key: string) => store.get(key) ?? null,
+      setItem: (key: string, value: string) => {
+        if (key.includes(':release:')) throw new DOMException('Storage full', 'QuotaExceededError');
+        store.set(key, value);
+      },
+    });
+    await reloadExpiredAtlasChunk(expired, () => true);
+    await reloadExpiredAtlasChunk(expired, () => true);
+    expect(probe).toHaveBeenCalledOnce();
+    expect(where.reload).not.toHaveBeenCalled();
   });
 
   it('fails closed when the per-tab loop guard cannot be persisted', async () => {
