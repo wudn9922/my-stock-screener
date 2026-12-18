@@ -211,6 +211,24 @@ class RouteTests(unittest.TestCase):
                     self.assertEqual((written["model"], written["modelRevision"], written["modelEffort"]),
                                      (UPSTREAM_1214, "1214", "max"))
 
+    def test_pinned_settlement_read_verifies_same_identity_and_retries_early_404_only(self):
+        for sequence, ok in (
+                ([response(404), settled_1214()], True),
+                ([response(404), response(404)], False),
+                ([settled_1214(id=KEY)], False),
+                ([settled_1214(model=pe.ORCA_1214_FREE_MODEL.removesuffix("-free"))], False),
+                ([settled_1214(cost_currency="TWD")], False),
+                ([settled_1214(cost="0")], False)):
+            with self.subTest(ok=ok, n=len(sequence)):
+                session, sleep = Mock(), Mock()
+                session.get.side_effect = sequence
+                self.assertIs(pe.orca_1214_settled_zero(session, "Bearer " + KEY, RECEIPT_ID,
+                                                        deadline=100, clock=lambda: 0, sleep=sleep), ok)
+                self.assertEqual(session.get.call_count, len(sequence))
+                session.post.assert_not_called()
+                if len(sequence) > 1:
+                    sleep.assert_called_once_with(2)
+
     def test_pinned_step_down_once_and_preserves_existing_policy(self):
         from scripts import conservative_pe_replacement as policy
 
