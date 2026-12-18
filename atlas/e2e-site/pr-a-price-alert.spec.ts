@@ -172,3 +172,35 @@ test('batch14 A17 A18 A19 A20 A24 A25 panel and alert controls describe scope wi
   await expect(alerts).toContainText('不會直接推播到手機');
   await expect(alerts).toContainText('Discord 或手機通知');
 });
+
+test('batch17 C4/C5 use the displayed price explicitly and identify each empty alert group', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  for (const tf of ['1D', '5m'] as const) {
+    await page.goto(`./?page=chart&symbol=ORCL&tf=${tf}`);
+    const header = page.getByTestId('header-quote').locator('b');
+    await expect(header).toHaveText(/^\d+[,.\d]*\.\d{2}$/);
+    const displayed = (await header.innerText()).replaceAll(',', '');
+    await openPanel(page, 'alerts');
+    const panel = page.locator('.alert-panel').filter({ visible: true });
+    const priceGroup = panel.getByRole('region', { name: 'ORCL 的價格提醒' });
+    const scopedGroup = panel.getByRole('region', { name: `${tf} 的均線／畫線提醒` });
+    await expect(priceGroup).toContainText('此股票尚無價格提醒。');
+    await expect(scopedGroup).toContainText('此週期尚無均線或畫線提醒。');
+    const priceInput = panel.getByRole('spinbutton', { name: '提醒價格' });
+    const create = panel.getByRole('button', { name: '建立提醒', exact: true });
+    await expect(priceInput).toHaveValue('');
+    await expect(create).toBeDisabled();
+    await expect(priceInput).toHaveAttribute('placeholder', displayed);
+    await panel.getByRole('button', { name: /^使用目前價格 / }).click();
+    await expect(priceInput).toHaveValue(displayed);
+    await expect(create).toBeEnabled();
+    await expect(panel.locator('.alert-card')).toHaveCount(0);
+    if (tf === '5m') {
+      await create.click();
+      await expect(priceGroup.locator('.alert-card')).toContainText(String(Number(displayed)));
+      await expect(priceGroup.getByText('此股票尚無價格提醒。')).toHaveCount(0);
+      await expect(scopedGroup).toContainText('此週期尚無均線或畫線提醒。');
+    }
+  }
+});
