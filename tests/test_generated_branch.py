@@ -1,6 +1,7 @@
 """Real git integration tests: isolated bare origin, no network or production writes."""
 import importlib.util
 import ast
+import hashlib
 from contextlib import redirect_stdout
 import io
 from datetime import datetime, timedelta, timezone
@@ -774,6 +775,71 @@ class GeneratedStorageTests(unittest.TestCase):
         final = self.remote("generated")
         self.assertEqual([self.body(final, path) for path in outputs], [b"fresh rollout"] * 3)
         self.assertNotIn("docs/report/market-warnings.json", self.store.entries(final))
+
+    def exercise_breadth_daily_pair(self, branch):
+        calibration, history, signals = gb.BREADTH_BUNDLE
+        rule = "test-v1"
+        cal_stamp, old_stamp, now = "2026-12-14T03:19:00Z", "2026-12-15T03:19:00Z", "2026-12-16T03:19:00Z"
+        old_values = {
+            calibration: json.dumps({"generatedAt": cal_stamp, "liquidityRule": rule}).encode(),
+            history: b"date,pct20\n2026-12-14,50\n",
+            signals: json.dumps({"generatedAt": old_stamp, "markets": {"us": {"asOf": "2026-12-15"}}}).encode(),
+        }
+        for path, body in old_values.items():
+            self.write(path, body)
+        if branch == "generated":
+            self.store.publish("universe")
+            self.store.restore()
+            base = self.remote("generated")
+        else:
+            self.git("add", *old_values)
+            self.git("commit", "-m", "bootstrap complete breadth pair")
+            self.git("push", "origin", "HEAD:main")
+            base = self.remote("main")
+        opts = {} if branch == "generated" else {"main_base": base}
+        stage = Path(self.temp.name) / "pair"
+        new_history = old_values[history] + b"2026-12-15,55\n"
+        self.write(stage / Path(history).name, new_history)
+        with self.assertRaisesRegex(ValueError, "Incomplete staged"):
+            self.store.publish_breadth_daily(stage, **opts)
+        self.assertEqual(self.remote(branch), base)
+
+        out = stage / Path(signals).name
+        def render(stamp, day, history_bytes):
+            receipt = {"liquidityRule": rule, "generatedAt": cal_stamp,
+                       "historySha256": hashlib.sha256(history_bytes).hexdigest()}
+            return json.dumps({"generatedAt": stamp, "markets": {"us": {"asOf": day, "calibration": receipt}}}).encode()
+
+        self.write(out, render(now, "2026-12-14", new_history))
+        with self.assertRaisesRegex(ValueError, "calibration or history receipt"):
+            self.store.publish_breadth_daily(stage, **opts)
+        stale = old_values[history]
+        self.write(stage / Path(history).name, stale)
+        self.write(out, render(now, "2026-12-14", stale))
+        with self.assertRaisesRegex(ValueError, "partial breadth"):
+            self.store.publish_breadth_daily(stage, **opts)
+        self.assertEqual(self.remote(branch), base)
+
+        self.write(stage / Path(history).name, new_history)
+        new_signal = render(now, "2026-12-15", new_history)
+        self.write(out, new_signal)
+        self.store.publish_breadth_daily(stage, **opts)
+        head = self.remote(branch)
+        self.assertEqual(self.git("rev-parse", head + "^"), base)
+        self.assertEqual(set(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", head).splitlines()),
+                         {history, signals})
+        self.assertEqual(self.body(head, history), new_history)
+        self.assertEqual(self.body(head, signals), new_signal)
+        self.assertEqual(self.body(head, calibration), old_values[calibration])
+        with self.assertRaisesRegex(ValueError, "calibration bundle changed"):
+            self.store.publish_breadth_daily(stage, **opts)
+        self.assertEqual(self.remote(branch), head)
+
+    def test_daily_breadth_pair_is_atomic_on_generated(self):
+        self.exercise_breadth_daily_pair("generated")
+
+    def test_daily_breadth_pair_is_atomic_in_legacy_main_mode(self):
+        self.exercise_breadth_daily_pair("main")
 
     def test_storage_helper_and_journal_union_need_only_the_standard_library(self):
         # q4-8k runs a copy of main's helper beside its copied dependency.

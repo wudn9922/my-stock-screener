@@ -172,7 +172,7 @@ jobs:
         if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["delivery-slot", "calibrate"]
+    needs: ["delivery-slot", "upstream-rollout", "plan-rollout", "calibrate"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

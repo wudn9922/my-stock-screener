@@ -14,7 +14,7 @@ from scripts.market_sessions import latest_completed_session
 from scripts.nightly_market_slices import UNIVERSE, UNIVERSE_WORKFLOW, bounded_run
 from scripts.status_refresh_gate import timestamp
 from . import daily, rules
-from .provenance import PUBLICATION, file_digest, market_breadth, record_publication, valid_receipt
+from .provenance import PUBLICATION, file_digest, history_lineage, market_breadth, record_publication, valid_receipt
 
 CALIBRATION = "breadth-us-calibration.json"
 HISTORY = "breadth-us-history.csv"
@@ -56,22 +56,8 @@ def transition_plan(event, repository, breadth, calibration, now, *, receipt=Non
     h = daily.load_history(history)
     digest = file_digest(history)
     old_day = str(h.index[-1].date()) if not h.empty else ""
-    sample_end = (calibration.get("sample") or {}).get("end")
-    deployed = (previous_signal or {}).get("markets", {}).get("us") or {}
-    evidence = deployed.get("calibration") or {}
-    cal_time = timestamp(calibration.get("generatedAt"))
-    if cal_time > now:
-        return None, None, "校準時間晚於本次檢查，不可沿用"
-    try:
-        signal_time_valid = cal_time <= timestamp((previous_signal or {}).get("generatedAt")) <= now
-    except ValueError:
-        signal_time_valid = False
-    signal_matches = (deployed.get("applicable") is True and signal_time_valid
-                      and evidence.get("liquidityRule") == RULE
-                      and evidence.get("generatedAt") == calibration.get("generatedAt")
-                      and evidence.get("historySha256") == digest and deployed.get("asOf") == old_day)
-    calibrated_matches = calibration.get("historySha256") == digest and sample_end == old_day
-    if not sample_end or not sample_end <= old_day <= day or not (calibrated_matches or signal_matches):
+    calibrated_matches, signal_matches = history_lineage(calibration, digest, old_day, previous_signal, now)
+    if not old_day or old_day > day or not (calibrated_matches or signal_matches):
         return None, None, "長歷史不能以當前校準或上次訊號憑證核對，保留上一組"
     validate_calibration(calibration, h, strict_warning=True)
     if signal_matches and day == old_day:
@@ -135,6 +121,8 @@ def build_staged(output, breadth, as_of, *, run_daily=daily.main, reuse_from=Non
             "--breadth", str(breadth), "--out", str(target)]
     if reuse_from is None:
         args += ["--bars-file", str(output / "index-bars.pkl")]
+    else:
+        args += ["--previous-signals", str(reuse_from / SIGNALS)]
     code = run_daily(args)
     if code:
         raise ValueError("同口徑訊號驗證未通過；保持所有上一組輸出")

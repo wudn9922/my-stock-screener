@@ -8,6 +8,8 @@ events are union-merged before each bounded, non-force retry, and the shared
 full-market universe, merged per market (full scope, then newest data, wins).
 """
 import argparse
+import csv
+from datetime import date
 from contextlib import contextmanager
 import fnmatch
 import hashlib
@@ -243,24 +245,26 @@ class Storage:
         self.state.write_text(json.dumps({"generated": ref, "main": git("rev-parse", "HEAD").decode().strip()}))
         print(f"Restored generated inputs at {ref}")
 
-    def changed(self, base, patterns):
+    def changed(self, base, patterns, *, sources=None):
         old = {p: e for p, e in self.entries(base).items() if matches(p, patterns)}
         paths = set(old)
         for pattern in patterns:
             glob = pattern + "/*" if pattern.endswith("**") else pattern
             paths.update(p.as_posix() for p in Path(".").glob(glob) if p.is_file())
+        sources = sources or {}
+        paths.update(path for path in sources if matches(path, patterns))
         new = {}
         for path in paths:
-            file = Path(path)
+            file = sources.get(path, Path(path))
             if file.is_symlink():
                 raise ValueError("Refusing symlink: " + path)
             if file.is_file():
-                sha = git("hash-object", "-w", "--", path).decode().strip()
+                sha = git("hash-object", "-w", "--", str(file)).decode().strip()
                 new[path] = ("100755" if file.stat().st_mode & 0o111 else "100644", sha)
         return {p: new.get(p) for p in old.keys() | new.keys() if old.get(p) != new.get(p)}, old
 
-    def publish_one(self, branch, base, patterns, message, *, fixed_paths=()):
-        delta, original = self.changed(base, patterns)
+    def publish_one(self, branch, base, patterns, message, *, fixed_paths=(), sources=None):
+        delta, original = self.changed(base, patterns, sources=sources)
         baseline = self.entries(base) if fixed_paths else {}
         if WARNINGS_LOG in delta:
             # Other producers also run a copied standalone helper. They do not
@@ -276,7 +280,7 @@ class Storage:
                 raise ValueError("Refusing to delete owner-retained K-line history: " + path)
             if matches(path, self.append_only) and (entry is None or path in original):
                 raise ValueError("Archived snapshots are append-only: " + path)
-        if branch == "generated":
+        if branch == "generated" or fixed_paths:
             for path in sorted(delta):
                 entry = delta[path]
                 if path == UNIVERSE or not path.endswith(".json") or entry is None or path not in original:
@@ -376,6 +380,53 @@ class Storage:
             temporary.write_text(json.dumps(state))
             temporary.replace(self.state)
 
+    def publish_breadth_daily(self, staged, *, main_base=None):
+        """Atomically publish the daily pair without altering other Universe outputs."""
+        if not all(path in self.config["owners"]["universe"] for path in BREADTH_BUNDLE):
+            raise ValueError("Unexpected breadth owner mapping")
+        if main_base is not None and not re.fullmatch(r"[0-9a-f]{40}", main_base):
+            raise ValueError("Invalid breadth daily main base")
+        branch = "main" if main_base is not None else "generated"
+        base = main_base if main_base is not None else json.loads(self.state.read_text())["generated"]
+        cal, history, signals = BREADTH_BUNDLE
+        stage = Path(staged)
+        if stage.is_symlink():
+            raise ValueError("Refusing a linked daily breadth stage")
+        sources = {name: stage / Path(name).name for name in (history, signals)}
+        entries = self.entries(base)
+        for file in sources.values():
+            if file.is_symlink() or not file.is_file() or file.stat().st_size > 8 * 1024 * 1024:
+                raise ValueError("Incomplete staged daily breadth pair")
+        if cal in entries:
+            calibration = json.loads(git("cat-file", "blob", entries[cal][1]))
+        else:
+            # First bootstrap is bundled, not published alone if the build fails.
+            bootstrap = ROOT / "scripts/breadth_signals/bootstrap" / Path(cal).name
+            calibration = json.loads(bootstrap.read_bytes())
+            sources[cal] = bootstrap
+        payload = json.loads(sources[signals].read_bytes())
+        us = payload["markets"]["us"]
+        receipt = us["calibration"]
+        day = date.fromisoformat(us["asOf"])
+        history_bytes = sources[history].read_bytes()
+        rows = csv.DictReader(history_bytes.decode("utf-8").splitlines())
+        last_day = None
+        for row in rows:
+            last_day = row.get("date")
+        if (last_day != day.isoformat()
+                or receipt.get("historySha256") != hashlib.sha256(history_bytes).hexdigest()
+                or receipt.get("liquidityRule") != calibration.get("liquidityRule")
+                or receipt.get("generatedAt") != calibration.get("generatedAt")):
+            raise ValueError("Staged daily breadth pair differs from its calibration or history receipt")
+        if signals in entries:
+            prior = json.loads(git("cat-file", "blob", entries[signals][1]))
+            prior_day = (prior.get("markets") or {}).get("us", {}).get("asOf")
+            if prior_day is not None and date.fromisoformat(prior_day) > day:
+                raise ValueError("Refusing a partial breadth regression to an earlier US trading day")
+        output_paths = tuple(sources)
+        return self.publish_one(branch, base, output_paths, "Publish paired US breadth history and signals",
+                                fixed_paths=BREADTH_BUNDLE, sources=sources)
+
     def publish_breadth_rollout(self):
         """The automatic switch may publish only its complete US breadth bundle."""
         owner_paths = self.config["owners"]["universe"]
@@ -458,6 +509,9 @@ def main():
     publish.add_argument("owner")
     publish.add_argument("--exclude-path", action="append", default=[],
                          help="Keep a literal generated path already owned by this publisher unchanged")
+    daily_breadth = sub.add_parser("publish-breadth-daily")
+    daily_breadth.add_argument("--staged", type=Path, required=True)
+    daily_breadth.add_argument("--main-base")
     sub.add_parser("publish-breadth-rollout")
     sub.add_parser("squash")
     rollback = sub.add_parser("rollback-branch")
@@ -474,7 +528,11 @@ def main():
     if args.action in ("restore", "publish", "publish-breadth-rollout", "squash") and os.environ.get("GENERATED_BRANCH_MODE") != "1":
         print("GENERATED_BRANCH_MODE is not 1; legacy behavior remains active")
         return
-    if args.action == "seed":
+    if args.action == "publish-breadth-daily":
+        if (args.main_base is None) != (os.environ.get("GENERATED_BRANCH_MODE") == "1"):
+            raise ValueError("Daily breadth destination conflicts with generated storage mode")
+        store.publish_breadth_daily(args.staged, main_base=args.main_base)
+    elif args.action == "seed":
         if args.push:
             store.fetch("main")
             if args.ref != "origin/main":

@@ -291,3 +291,66 @@ def test_missing_signal_repairs_verified_pair_without_a_long_refetch(tmp_path):
         changed.write("\n")
     assert plan(event(), current(), cal, history=staged / rollout.HISTORY,
                 previous_signal=result)[:2] == (None, None)
+
+
+def test_ordinary_daily_cannot_launder_a_changed_old_history_row(tmp_path):
+    candidate(tmp_path)
+    write_json(tmp_path / "breadth.json", current())
+    history, signal = tmp_path / rollout.HISTORY, tmp_path / rollout.SIGNALS
+    args = ["--calibration", str(tmp_path / rollout.CALIBRATION), "--history", str(history),
+            "--breadth", str(tmp_path / "breadth.json"), "--out", str(signal),
+            "--bars-file", str(tmp_path / "index-bars.pkl")]
+    assert rollout.daily.main(args) == 0  # Initial history tied to the calibration receipt.
+    assert rollout.daily.main(args) == 0  # Published daily signal now proves the saved history.
+    old_signal = signal.read_bytes()
+    rows = history.read_text().splitlines()
+    fields = rows[1].split(",")
+    fields[1] = "62.0"  # Older than the website overlap; matching today's points is not enough.
+    rows[1] = ",".join(fields)
+    changed = "\n".join(rows) + "\n"
+    history.write_text(changed)
+    assert rollout.daily.main(args) == 1
+    assert signal.read_bytes() == old_signal
+    assert history.read_text() == changed
+
+
+def test_failed_daily_pair_encoding_leaves_inputs_safe_and_next_run_can_stage(tmp_path, monkeypatch):
+    cal = candidate(tmp_path)
+    write_json(tmp_path / "breadth.json", current())
+    history, signals = tmp_path / rollout.HISTORY, tmp_path / rollout.SIGNALS
+    write_json(signals, {"markets": {"us": {"asOf": "2026-12-16"}}})
+    old = history.read_bytes(), signals.read_bytes()
+    stage = tmp_path / "pair"
+    args = ["--calibration", str(tmp_path / rollout.CALIBRATION), "--history", str(history),
+            "--breadth", str(tmp_path / "breadth.json"), "--out", str(signals),
+            "--bars-file", str(tmp_path / "index-bars.pkl"), "--stage-directory", str(stage)]
+
+    def fail_second_file(path, payload):
+        assert file_digest(path.with_name(rollout.HISTORY)) == payload["markets"]["us"]["calibration"]["historySha256"]
+        raise OSError("simulated interruption after CSV serialization")
+
+    with monkeypatch.context() as faults:
+        faults.setattr(rollout.daily, "write_json_atomic", fail_second_file)
+        assert rollout.daily.main(args) == 1
+    assert (history.read_bytes(), signals.read_bytes()) == old
+    assert not stage.exists() and not list(tmp_path.glob(".breadth-pair-*"))
+    assert rollout.daily.main(args) == 0
+    assert (history.read_bytes(), signals.read_bytes()) == old
+    receipt = json.loads((stage / rollout.SIGNALS).read_text())["markets"]["us"]["calibration"]
+    assert receipt["historySha256"] == file_digest(stage / rollout.HISTORY)
+    assert receipt["generatedAt"] == cal["generatedAt"]
+
+
+def test_universe_only_publishes_the_pair_after_the_staging_step_succeeds():
+    jobs = yaml.safe_load((ROOT / ".github/workflows/universe-full.yml").read_text())["jobs"]
+    steps = next(job["steps"] for job in jobs.values() if job.get("outputs", {}).get("archive_payload"))
+    by_id = {step["id"]: step for step in steps if "id" in step}
+    pair = by_id["breadth_daily_publish"]
+    assert "--stage-directory" in by_id["notice_soft_05"]["run"]
+    assert "steps.notice_soft_05.outcome == 'success'" in pair["if"]
+    assert "steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success'" in pair["if"]
+    assert pair["continue-on-error"] is True
+    for name in (rollout.CALIBRATION, rollout.HISTORY, rollout.SIGNALS):
+        assert f"--exclude-path docs/report/{name}" in by_id["publish_generated"]["run"]
+        assert f"git add -f -- docs/report/{name}" not in by_id["publish_legacy"]["run"]
+    assert "breadth_daily_publish" not in by_id["nightly_inputs"]["if"]

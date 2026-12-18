@@ -66,3 +66,24 @@ def valid_receipt(receipt, document, source_hash, upstream):
             and isinstance(source_hash, str) and re.fullmatch(r"[a-f0-9]{64}", source_hash)):
         return False
     return receipt == make_receipt(document, source_hash, upstream["id"], upstream["run_attempt"], head)
+
+
+def history_lineage(calibration, history_sha, history_day, signals, now):
+    """The initial CSV is pinned by calibration, each append by its US signal receipt."""
+    cal_time = timestamp(calibration.get("generatedAt"))
+    sample_end = (calibration.get("sample") or {}).get("end")
+    if (calibration.get("liquidityRule") != RULE or cal_time > now
+            or not sample_end or not sample_end <= history_day):
+        return False, False
+    established = calibration.get("historySha256") == history_sha and sample_end == history_day
+    signals = signals or {}
+    market = (signals.get("markets") or {}).get("us") or {}
+    evidence = market.get("calibration") or {}
+    try:
+        signal_time_valid = cal_time <= timestamp(signals.get("generatedAt")) <= now
+    except ValueError:
+        signal_time_valid = False
+    appended = (market.get("applicable") is True and signal_time_valid and market.get("asOf") == history_day
+                and evidence.get("liquidityRule") == RULE and evidence.get("historySha256") == history_sha
+                and evidence.get("generatedAt") == calibration.get("generatedAt"))
+    return established, appended
