@@ -11,6 +11,7 @@ import { FinancialNote } from './FinancialNote';
 import { Skeleton } from '../PageState';
 import { BAND_COLORS, buildRiverChartData } from './peRiverChartData';
 import { currentBasisLabel, coverageText, delayText, epsBasisText, excludedText, percentileText, premiumText, shortWarning, unavailableDetail } from './peRiverText';
+import { weeklyPriceEvidence, type WeeklyPriceEvidence } from './weeklyPeBasis';
 import './peRiver.css';
 
 // lightweight-charts is only fetched once there is a river to draw.
@@ -19,7 +20,7 @@ const PeRiverChart = lazy(() => import('./PeRiverChart'));
 export type PriceLoad =
   | { status: 'loading' }
   | { status: 'error'; message: string }
-  | { status: 'ok'; bars: PriceBar[]; priceBasis: string | undefined; asOfSec: number; stale: boolean };
+  | { status: 'ok'; bars: PriceBar[]; priceBasis: string | undefined; asOfSec: number; stale: boolean; evidence?: WeeklyPriceEvidence };
 
 /** Weekly bars come with their own price basis; 10 years is what the provider offers for 1W. */
 export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Promise<PriceLoad> {
@@ -46,6 +47,7 @@ export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Pro
       priceBasis: result.priceBasis,
       asOfSec,
       stale: result.cacheStatus === 'stale',
+      evidence: weeklyPriceEvidence(result, getMarketProfile(symbol)),
     };
   } catch (error) {
     if (signal.aborted) return { status: 'loading' };
