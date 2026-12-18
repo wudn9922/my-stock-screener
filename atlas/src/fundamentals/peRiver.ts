@@ -1,6 +1,8 @@
 import { actualFiscalEnd, type CapitalReductionEvent, type FinancialHistory, type FinancialSeries, type StockDividendEvent } from './FinancialHistory';
 import { adjustEps } from './stockDividendAdjust';
 import { epsAdjustments } from './epsBasis';
+import { getMarketProfile } from '../market-data/MarketProfile';
+import { peObservationTime, type PeSessionCalendar } from '../market-data/peSessionTiming';
 
 /**
  * P/E river (本益比河流圖): price against EPS(TTM) × a set of P/E multiples taken from the stock's own
@@ -39,7 +41,7 @@ export const PUBLISH_DELAY_DAYS = {
 /** US year-end reports without a recorded filing date may come from filers with a 90-day deadline. */
 const US_UNFILED_YEAR_END_FALLBACK_DAYS = 90;
 
-/** A weekly bar is judged at its Friday (bar start + 4 days); the in-progress bar at the data date. */
+/** Legacy Taiwan weekly observation offset; US uses the verified final session close. */
 export const BAR_OBSERVATION_OFFSET_DAYS = 4;
 /** Consecutive fiscal quarters end 3 months apart (52/53-week calendars: ~91 days). */
 export const QUARTER_GAP_DAYS = { min: 60, max: 130 } as const;
@@ -364,6 +366,8 @@ export type PeRiverResult =
 export interface PriceBar {
   time: number;
   close: number;
+  /** Verified/conservative weekly publication cutoff calculated with the price snapshot. */
+  observedAt?: number;
 }
 
 export interface PeRiverOptions {
@@ -371,6 +375,7 @@ export interface PeRiverOptions {
   asOfSec: number;
   /** `BarResult.priceBasis`; anything but 'split-adjusted' makes the river unavailable. */
   priceBasis: string | undefined;
+  calendar?: PeSessionCalendar;
 }
 
 export const INSUFFICIENT_MESSAGE = '歷史資料不足，無法畫出本益比河流';
@@ -452,9 +457,12 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
   const valid: number[] = [];
   let usedBasic = false;
   let firstValid: number | null = null;
+  const profile = getMarketProfile(history.symbol);
   for (const bar of sorted) {
-    const observation = Math.min(bar.time + BAR_OBSERVATION_OFFSET_DAYS * DAY_SECONDS, options.asOfSec);
-    const point = epsAt(observation, periods);
+    const observation = history.market === 'US'
+      ? Math.min(bar.observedAt ?? peObservationTime(bar.time, '1W', profile, options.asOfSec, options.calendar), options.asOfSec)
+      : Math.min(bar.time + BAR_OBSERVATION_OFFSET_DAYS * DAY_SECONDS, options.asOfSec);
+    const point = Number.isFinite(observation) ? epsAt(observation, periods) : null;
     if (!point) {
       excluded['no-eps']++;
       points.push({ time: bar.time, close: bar.close, eps: null, basis: null, periodEnd: null, pe: null, excluded: 'no-eps' });

@@ -69,11 +69,11 @@ function history(spec: Spec): FinancialHistory {
 const QUARTER_ENDS = ['2023-03-31', '2023-06-30', '2023-09-30', '2023-12-31', '2024-03-31', '2024-06-30', '2024-09-30', '2024-12-31'];
 const flatQuarters = (eps = 1): Period[] => QUARTER_ENDS.map((end, i) => ({ end, fq: (i % 4) + 1, eps }));
 
-/** Weekly bars (Monday 00:00 UTC) between two dates with a price function of the bar's date. */
+/** Synthetic complete weeks with an explicit observed close; missing-calendar weeks are tested separately. */
 function weekly(from: string, to: string, price: (day: string) => number): PriceBar[] {
   const bars: PriceBar[] = [];
   for (let t = dateToSec(from); t <= dateToSec(to); t += 7 * DAY_SECONDS) {
-    bars.push({ time: t, close: price(new Date(t * 1000).toISOString().slice(0, 10)) });
+    bars.push({ time: t, observedAt: t + 4 * DAY_SECONDS, close: price(new Date(t * 1000).toISOString().slice(0, 10)) });
   }
   return bars;
 }

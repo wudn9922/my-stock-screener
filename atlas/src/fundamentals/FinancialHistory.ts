@@ -228,16 +228,20 @@ const validDate = (value: unknown): string | null => {
   const time = Date.parse(`${day}T00:00:00Z`);
   return Number.isNaN(time) || new Date(time).toISOString().slice(0, 10) !== day ? null : day;
 };
+const validDateOnly = (value: unknown): string | null =>
+  typeof value === 'string' && value.length === 10 && DATE.test(value) ? validDate(value) : null;
+
 // Keep the vendor's fiscal alignment key for identity and indexing, not for display or filing deadlines.
 export function actualFiscalEnd(series: FinancialSeries, index: number): string {
   const end = series.secEnd?.[index];
-  return end && validDate(end) === end ? end : series.end[index]!;
+  return end && validDateOnly(end) === end ? end : series.end[index]!;
 }
 
 function filingTimestamp(value: unknown): string | undefined {
   return typeof value === 'string'
+    && value === value.trim()
     && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
-    && validDate(value) && Number.isFinite(Date.parse(value)) ? value : undefined;
+    && validDateOnly(value.slice(0, 10)) && Number.isFinite(Date.parse(value)) ? value : undefined;
 }
 
 const optionalText = z
@@ -301,7 +305,7 @@ function parseQuality(value: unknown): EpsQuality | null {
     if (record[key] === 'A' || record[key] === 'B' || record[key] === 'C' || record[key] === 'D' || record[key] === 'Y') out[key] = record[key];
   }
   for (const key of ['epsDilutedFiled', 'epsBasicFiled', 'epsDilutedEnd'] as const) {
-    const date = validDate(record[key]);
+    const date = validDateOnly(record[key]);
     if (date) out[key] = date;
   }
   for (const key of ['epsDilutedFiledAt', 'epsBasicFiledAt'] as const) {
@@ -335,7 +339,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const out = emptySeries();
   for (const [end, index] of order) {
     out.end.push(end);
-    if (secEnds) (out.secEnd ??= []).push(validDate(secEnds[index]));
+    if (secEnds) (out.secEnd ??= []).push(validDateOnly(secEnds[index]));
     if (fieldSources) {
       const rawSources = recordOf(fieldSources[index]);
       const sources: Partial<Record<RawField, PeriodSource>> = {};
@@ -356,7 +360,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     if (incomeReceipts) {
       const raw = recordOf(incomeReceipts[index]);
       const actual = out.secEnd?.at(-1);
-      const filed = validDate(raw.filed);
+      const filed = validDateOnly(raw.filed);
       const filedAt = filingTimestamp(raw.filedAt);
       const cik = typeof raw.cik === 'string' && /^\d{10}$/.test(raw.cik) && Number(raw.cik) > 0 ? raw.cik : null;
       const accession = typeof raw.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(raw.accession)
