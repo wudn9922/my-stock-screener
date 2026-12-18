@@ -39,6 +39,7 @@ class WorkflowCadenceTests(unittest.TestCase):
                 if name == "market-extras.yml":
                     # Only 01:41 UTC belongs to the previous US calendar day.
                     expected = {t for t in expected if (t - timedelta(hours=5)).weekday() < 5}
+                    expected |= workflow_cadence.parse_cron("17 3 * * 2-6").times_for(day)
                 if name == "warrant-data.yml" and day.weekday() >= 5:
                     expected = set()
                 self.assertEqual({tick for item in current for tick in item.times_for(day)},

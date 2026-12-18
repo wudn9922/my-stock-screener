@@ -66,6 +66,26 @@ class DeliveryStatus(TestCase):
         self.assertNotIn(filename, monitor.EXTERNALLY_EXPECTED)  # no new notification subscription
 
 
+    def test_external_rates_and_calendar_share_native_slot_without_making_a_subscription(self):
+        for name, minute, builder, publisher in (
+            ("market-calendar.yml", "00:20", "calendar", "Publish only the calendar owner"),
+            ("refresh-us-rates.yml", "01:13", "refresh", guard.PUBLISH),
+        ):
+            with self.subTest(workflow=name):
+                slot = f"2026-12-16T{minute}:00+00:00"
+                at = (stamp(slot) + guard.timedelta(minutes=5)).isoformat()
+                later = stamp("2026-12-16T03:30:00Z")
+                self.assertEqual(guard.dispatch_slot(guard.clock_for(name), stamp(at)).isoformat(), slot)
+                evidence = [job(builder, step(publisher, at), step(f"{guard.RECEIPT} {slot}", at))]
+                opt_in = job("delivery-slot / lookup", step(guard.EXTERNAL_OPT_IN, at))
+                native = run(1, at, event="schedule")
+                manual = run(2, at)
+                self.assertEqual(monitor.observe(api_for([native, manual], {(1, 1): evidence, (2, 1): evidence}),
+                                                 name, later)["status"], "not_configured")
+                tracked = monitor.observe(api_for([manual], {(2, 1): [opt_in, *evidence]}), name, later)
+                self.assertEqual((tracked["status"], tracked["lastReceiptSlot"]), ("ok", slot))
+                self.assertNotIn(name, monitor.EXTERNALLY_EXPECTED)
+
     def test_arrival_is_proven_even_when_the_preslot_guard_failed_and_never_published(self):
         at = "2026-12-04T08:46:59Z"
         received = job("build", step(monitor.ARRIVAL, at), conclusion="failure")
@@ -122,7 +142,7 @@ class DeliveryStatus(TestCase):
             observed = monitor.observe(api_for(), "research-data.yml", now, previous)
             self.assertEqual(observed, {"status": "unknown", "missingSlots": [],
                                         "lastDispatchAt": None, **previous})
-        for name, expected in (("research-data.yml", "unknown"), ("market-calendar.yml", "not_expected")):
+        for name, expected in (("research-data.yml", "unknown"), ("dependency-audit.yml", "not_expected")):
             with self.subTest(name=name):
                 observed = monitor.observe(truncated, name, now, previous)
                 self.assertEqual(observed, {"status": expected, "missingSlots": [],
@@ -168,6 +188,16 @@ class DeliveryStatus(TestCase):
         observed = monitor.observe(api_for([run(2, "2026-12-04T20:27:00Z", "schedule", "in_progress")]),
                                    "fundamentals.yml", stamp("2026-12-04T22:00:00Z"))
         self.assertEqual((observed["status"], observed["missingSlots"]), ("missing", [early, late]))
+
+    def test_retained_market_extras_slot_is_native_only(self):
+        workflow = "market-extras.yml"
+        native = stamp("2026-12-04T03:17:00Z")
+        earlier = stamp("2026-12-04T01:41:00Z")
+        now = stamp("2026-12-04T04:55:00Z")
+        self.assertEqual(guard.clock_for(workflow).containing_slot(now), native)
+        self.assertEqual(guard.clock_for(workflow, external=True).containing_slot(now), earlier)
+        self.assertEqual(guard.cron_for_slot(workflow, native), "17 3 * * 2-6")
+        self.assertNotIn(native, monitor.matured_slots(workflow, now))
 
     def test_native_market_extras_run_holds_only_its_own_matured_slot(self):
         now = stamp("2026-12-04T14:15:00Z")

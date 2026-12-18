@@ -324,11 +324,19 @@ it("only reports recognized current artifact outcomes without weakening the snap
 });
 
 it("labels a missed Saturday publication separately from a manual preview",()=>{
- const parsed=parseDataStatus({...statusFixture,workflows:[{...statusFixture.workflows[0],file:"schedule-us-saturday.yml",status:"late",conclusion:null}]});
+ const parsed=parseDataStatus({...statusFixture,generatedAt:"2026-12-20T04:00:00Z",workflows:[{...statusFixture.workflows[0],file:"schedule-us-saturday.yml",status:"late",conclusion:null}]});
  expect(parsed.status==="ok"&&workflowLabel(parsed.data.workflows[0])).toBe("上週六未交付");
 });
 
 it('does not count last week’s success as the current Saturday slot',()=>{
- const parsed=parseDataStatus({...statusFixture,generatedAt:'2026-12-15T04:00:00Z',workflows:[{...statusFixture.workflows[0],file:'schedule-us-saturday.yml',startedAt:'2026-12-05T09:00:00Z',conclusion:'success'}]});
+ const parsed=parseDataStatus({...statusFixture,generatedAt:'2026-12-27T04:00:00Z',workflows:[{...statusFixture.workflows[0],file:'schedule-us-saturday.yml',startedAt:'2026-12-19T09:00:00Z',conclusion:'success'}]});
  expect(parsed.status==='ok'&&workflowLabel(parsed.data.workflows[0])).toBe('上週六未交付');
+});
+
+it('ignores a saved missed Saturday slot that predated the workflow', () => {
+  const parsed = parseDataStatus({ ...statusFixture, generatedAt: '2026-12-13T04:00:00Z',
+    workflows: [{ ...statusFixture.workflows[0], file: 'schedule-us-saturday.yml',
+      status: 'late', conclusion: null, reason: '2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）' }] });
+  expect(parsed.status === 'ok' && parsed.data.workflows[0].status).toBe('not_due');
+  expect(parsed.status === 'ok' && statusSummary([], parsed.data.workflows).late).toBe(0);
 });

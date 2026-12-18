@@ -77,7 +77,7 @@ function FinancialStockActions({ symbol, name, tf, onBack, onManage }: {
   const [notice, setNotice] = useState('');
   const close = useCallback(() => setPicker(false), []);
   useEffect(() => { void initializeChartStore(store); }, [store]);
-  return <div className="ws-header-actions">
+  return <div className="ws-header-actions fin-header-actions">
     <StockHeaderStar symbol={symbol} inList={inList} open={picker} ready={account.ready} onOpen={() => setPicker(true)} />
     <StockHeaderShare onShare={() => void shareStockLink(
       `${symbol}${name ? ' ' + name : ''} · Atlas`,
