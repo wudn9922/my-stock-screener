@@ -121,6 +121,10 @@
       ],
       "reason": "Checks statements and provenance on desktop and explicitly resizes to a phone."
     },
+    "iphone-chart-panes.spec.ts": {
+      "projects": ["iphone-webkit"],
+      "reason": "Retina iPhone chart pane placement, touch readouts, date/units and phone screenshots."
+    },
     "same-time-volume.spec.ts": {
       "projects": [
         "iphone-webkit"

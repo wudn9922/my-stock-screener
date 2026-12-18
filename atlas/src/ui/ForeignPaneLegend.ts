@@ -33,7 +33,7 @@ export class ForeignPaneLegend implements IPanePrimitive {
   private text = '';
   private drawn = '';
   private frame = 0;
-  constructor(private readonly onText?: (text: string) => void) {
+  constructor(private readonly onText?: (text: string) => void, private readonly visible = () => true) {
     const renderer: IPrimitivePaneRenderer = { draw: target => this.draw(target) };
     this.views = [{ zOrder: () => 'top', renderer: () => renderer }];
   }
@@ -73,7 +73,7 @@ export class ForeignPaneLegend implements IPanePrimitive {
   private draw(target: CanvasRenderingTarget2D) {
     const parts = this.parts();
     this.drawn = this.text;
-    if (!parts.length) return;
+    if (!parts.length || !this.visible()) return;
     target.useMediaCoordinateSpace(({ context, mediaSize }) => {
       const size = axisFontSize() - 1;
       context.save();

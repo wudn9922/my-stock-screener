@@ -293,6 +293,13 @@ test('C11: the Taiwan lot-sized MA20 readout fits a narrow stock chart', async (
     const clipped = await average.evaluate(element => element.getBoundingClientRect().right -
       element.closest('.indicator-chips')!.getBoundingClientRect().right);
     expect(clipped, symbol).toBeLessThanOrEqual(1);
+    const visibleVolume = await average.evaluate(element => {
+      const chips = element.closest('.indicator-chips')!.getBoundingClientRect();
+      const volume = element.closest('.legacy-volume-chip, .indicator-chip')!.getBoundingClientRect();
+      return Math.max(chips.left - volume.left, volume.right - chips.right,
+        chips.top - volume.top, volume.bottom - chips.bottom);
+    });
+    expect(visibleVolume, symbol).toBeLessThanOrEqual(1);
     const file = info.outputPath(symbol + '-daily-volume-ma20.png');
     await page.screenshot({ path: file, scale: 'css' });
     await info.attach(symbol + '-daily-volume-ma20.png', { path: file, contentType: 'image/png' });
