@@ -1,13 +1,13 @@
 import { palette } from '../app/palette';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { reserveForeignFlowSpace, retainForeignTimeWindow, useNarrowForeignFlow } from './mobileForeignFlow';
+import { reserveForeignFlowSpace, retainForeignTimeWindow, useCompactForeignFlow, useNarrowForeignFlow, isCompactForeignFlow } from './mobileForeignFlow';
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
-import { followForeignSession, foreignSessionSelection } from './foreignSessionSelection';
+import { chartReadoutSession, foreignSessionSelection } from './foreignSessionSelection';
 import ForeignOwnershipTrend, { OwnershipPlot } from './ForeignOwnershipTrend';
 import { ForeignPaneLegend, datedFlow, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
 import { loadListedFlow, type ListedHistory } from '../market-data/listedForeignFlow';
@@ -171,13 +171,15 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   stale?: boolean; error?: string; retry?: () => void;
 }) {
   const narrow = useNarrowForeignFlow();
+  const compact = useCompactForeignFlow();
   const listed = market === '上市';
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const label = useRef<HTMLSpanElement>(null);
   const mirror = useRef<HTMLSpanElement>(null);
+  const control = useRef<HTMLButtonElement>(null);
   const legend = useRef<ForeignPaneLegend | null>(null);
-  const selection = useMemo(foreignSessionSelection, [chart, symbol]);
+  const selection = chartReadoutSession(chart);
   const histogram = useRef<ISeriesApi<'Histogram'> | null>(null);
   const [ownershipHistogram, setOwnershipHistogram] = useState<{
     chart: IChartApi; series: ISeriesApi<'Histogram'>; legend: ForeignPaneLegend;
@@ -211,7 +213,6 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     paint();
   }, [byTime, points, recent, colors, paint]);
   useLayoutEffect(() => selection.subscribe(paint), [selection, paint]);
-  useLayoutEffect(() => followForeignSession(chart, selection), [chart, selection]);
   useLayoutEffect(() => {
     if ((narrow || listed) && hasValues) return retainForeignTimeWindow(chart);
   }, [chart, narrow, listed, hasValues]);
@@ -232,34 +233,46 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     }, pane.paneIndex());
     placeForeignPane(chart, pane.paneIndex());
     pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed ? 0.19 : 0.27));
-    // OTC keeps the native legend. The listed readout lives outside the canvas.
+    // The phone gets the same in-pane caption for both listed and OTC stocks.
     series.priceScale().applyOptions(market === '櫃買'
       ? { entireTextOnly: true, ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5, scaleMargins: { top: 0.24, bottom: 0.08 } }
       : { entireTextOnly: true, scaleMargins: { top: 0.12, bottom: 0.12 } });
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
-    const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; });
+    const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; },
+      () => !listed || isCompactForeignFlow());
     const host = series.getPane();
-    if (!listed) host.attachPrimitive(paneLegend);
+    host.attachPrimitive(paneLegend);
+    const name = host.getHTMLElement();
+    if (name) {
+      name.dataset.atlasPane = 'foreign';
+      name.title = listed ? attribution : '櫃買中心 · 外資買賣超與總持股';
+    }
     legend.current = paneLegend;
     histogram.current = series;
     setOwnershipHistogram({ chart, series, legend: paneLegend });
     paint();
     return () => {
       legend.current = null;
-      if (!listed) host.detachPrimitive(paneLegend);
+      // lightweight-charts can reuse its table row for the next pane.
+      const row = host.getHTMLElement() ?? name;
+      if (row?.dataset.atlasPane === 'foreign') {
+        delete row.dataset.atlasPane;
+        row.removeAttribute('title');
+      }
+      host.detachPrimitive(paneLegend);
       chart.removeSeries(series);
       histogram.current = null;
       if (mirror.current) mirror.current.textContent = '';
     };
   }, [chart, hasValues, paint, market, listed]);
   useLayoutEffect(() => {
-    // A visible native left scale shares a gutter across the entire chart.
-    // On listed phones only, keep an independent histogram scale without it.
-    if (listed && histogram.current) {
-      histogram.current.applyOptions({ priceScaleId: narrow ? 'listed-net' : 'left' });
-      histogram.current.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: 0.12, bottom: 0.12 } });
-    }
-  }, [listed, hasValues, narrow, chart]);
+    if (!histogram.current) return;
+    // On compact phones only the right axis is visible. Holdings claim it when
+    // available; otherwise the net histogram retains its own visible scale.
+    histogram.current.applyOptions({ priceScaleId: compact ? 'right' : listed && narrow ? 'listed-net' : 'left' });
+    histogram.current.priceScale().applyOptions({ entireTextOnly: true,
+      scaleMargins: { top: compact ? 0.28 : listed ? 0.12 : 0.24, bottom: 0.12 } });
+  }, [listed, hasValues, narrow, compact, chart]);
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({
@@ -268,22 +281,51 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     paint();
   }, [colors, available, paint]);
   useLayoutEffect(() => {
-    if (!listed && narrow && histogram.current) return reserveForeignFlowSpace(chart, histogram.current);
-  }, [chart, hasValues, narrow, listed]);
+    if (!listed && narrow && !compact && histogram.current) return reserveForeignFlowSpace(chart, histogram.current);
+  }, [chart, hasValues, narrow, compact, listed]);
+  useLayoutEffect(() => {
+    const drop = control.current?.closest<HTMLElement>('.foreign-flow-mobile');
+    const pane = histogram.current?.getPane();
+    const shell = drop?.parentElement;
+    const plot = chart.chartElement();
+    if (!compact || !drop || !shell || !pane) return;
+    const measure = () => {
+      const node = pane.getHTMLElement();
+      if (!node) return;
+      node.dataset.atlasPane = 'foreign';
+      node.title = listed ? attribution : '櫃買中心 · 外資買賣超與總持股';
+      const y = node.getBoundingClientRect().top - shell.getBoundingClientRect().top;
+      drop.style.setProperty('--foreign-pane-top', Math.round(y) + 'px');
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(plot);
+    chart.panes().forEach(p => { const row = p.getHTMLElement(); if (row) observer.observe(row); });
+    chart.timeScale().subscribeSizeChange(measure);
+    const frame = requestAnimationFrame(measure);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      chart.timeScale().unsubscribeSizeChange(measure);
+      drop.style.removeProperty('--foreign-pane-top');
+    };
+  }, [chart, compact, hasValues, listed]);
   // Keep the mobile header independent of the selected candle; pointer moves only
   // update the mounted detail readout, so they never reflow the price pane.
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
     : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(newest) ?? (stale ? '沿用快照' : '');
   return <>
-    <span ref={mirror} className={listed && hasValues ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'} />
+    <span ref={mirror} className={listed && hasValues && !compact ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'}
+      data-native-pane={compact && hasValues || undefined} />
     {listed && unpublished && <span className="listed-report-date">
       外資資料日 {newest.date.slice(5).replace('-', '/')}，最新日 K {points.at(-1)!.date.slice(5).replace('-', '/')}
     </span>}
-    <button type="button" className="foreign-flow-disclosure" aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
+    <button ref={control} type="button" className="foreign-flow-disclosure"
+      title={listed ? attribution : '櫃買中心 · 外資買賣超與總持股'} aria-label={`外資明細：${market}，持股 ${ratio}${flowStatus ? '，' + flowStatus : ''}`}
       aria-expanded={expanded} aria-controls={detailsId}
       onClick={() => setExpanded(value => !value)}>
       <strong>{market === '上市' ? 'FinMind ' : ''}{market}外資</strong><span>{hasValues ? listed && narrow ? '柱：買賣超 · 右：持股（張）' : '左：買賣超 · 右：持股（張）' : flowStatus}</span>
       <span className="foreign-flow-action">明細 {expanded ? '▴' : '▾'}</span>
+      <span className="foreign-flow-native-info" aria-hidden="true">ⓘ</span>
     </button>
     {market === '櫃買' && recorded[0] && <span className="sr-only" data-testid="foreign-flow-history-start">資料自 {recorded[0]}</span>}
     <div id={detailsId} className="foreign-flow-details" data-expanded={expanded}>
@@ -298,7 +340,9 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
               </span>
             </small>
             : <small>{recorded[0] && `資料自 ${recorded[0]} · `}買賣超資料至 {recorded.at(-1) ?? newest!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>}
-          <small className="foreign-scale-key">{listed && narrow ? '柱：買賣超（移動十字線查看張數）' : '左軸：買賣超（張）'} · 右軸：持股（張）</small>
+          <small className="foreign-scale-key">{compact
+            ? '柱：買賣超（張） · 右軸：有持股線時為持股張數，否則為買賣超張數'
+            : <>{listed && narrow ? '柱：買賣超（移動十字線查看張數）' : '左軸：買賣超（張）'} · 右軸：持股（張）</>}</small>
         </> : <span>目前 K 線區間無資料</span>}
       {market === '上市' && !hasValues && details}
       {trend(selection, hasValues && ownershipHistogram?.chart === chart ? ownershipHistogram.series : null,

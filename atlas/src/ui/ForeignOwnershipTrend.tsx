@@ -4,6 +4,7 @@ import { LineSeries, type IChartApi, type ISeriesApi, type AutoscaleInfoProvider
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import './foreignOwnershipTrend.css';
+import { useCompactForeignFlow } from './mobileForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
 import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
 import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
@@ -74,6 +75,7 @@ export default function ForeignOwnershipTrend(props: Props) {
 
 export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
   Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
+  const compact = useCompactForeignFlow();
   const caption = listed ? '外資總持股（張）' : title;
   // Shown by default; the button hides the line.
   const [enabled, setEnabled] = useState(true);
@@ -84,9 +86,13 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   const canPlot = Boolean(histogram) && hasTrend;
   const firstHoldingDate = points[0]?.date;
   useLayoutEffect(() => {
-    const pane = histogram?.getPane();
-    if (!pane || !enabled || !segments.length) return;
-    // The net-flow histogram uses the left scale; holdings use a native right scale in the same pane.
+    if (!histogram || !enabled || !segments.length) return;
+    const pane = histogram.getPane();
+    // A single visible right scale on phone; retain an independent net scale.
+    if (compact) {
+      histogram.applyOptions({ priceScaleId: 'foreign-net' });
+      histogram.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0.12 } });
+    }
     const lines = segments.map(segment => {
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'right', color: lineColor, lineWidth: 2,
@@ -99,8 +105,15 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });
-    return () => { lines.forEach(line => chart.removeSeries(line)); };
-  }, [chart, histogram, enabled, segments, listed]);
+    return () => {
+      lines.forEach(line => chart.removeSeries(line));
+      // During unmount the enclosing histogram may already be gone.
+      if (compact && chart.panes().includes(pane) && pane.getSeries().includes(histogram)) {
+        histogram.applyOptions({ priceScaleId: 'right' });
+        histogram.priceScale().applyOptions({ scaleMargins: { top: 0.28, bottom: 0.12 } });
+      }
+    };
+  }, [chart, histogram, enabled, segments, listed, compact]);
   useLayoutEffect(() => {
     if (!enabled || !canPlot) return;
     const byTime = new Map(points.map(point => [Number(point.time), point]));

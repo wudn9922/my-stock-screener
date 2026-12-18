@@ -2701,3 +2701,21 @@
 
 /* Today's volume ratio must never sit beside a historical candle's OHLC and volume. */
 .indicator-chips[data-historical-candle] [data-latest-volume-comparison] { display: none; }
+
+@media (max-width: 480px) {
+  .app-shell:not(.chart-focus) > .chart-toolbar {
+    height: 48px;
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .app-shell:not(.chart-focus) > .chart-toolbar .toolbar-button {
+    flex: 0 0 auto;
+    padding-inline: 7px;
+  }
+  .chart-stage:has([data-testid="pe-history-pane"]) .chart-host #tv-attr-logo,
+  .chart-host[data-compact-volume-pane] #tv-attr-logo {
+    left: auto !important;
+    right: -58px;
+    bottom: -20px;
+  }
+}

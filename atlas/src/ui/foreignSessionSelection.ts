@@ -21,11 +21,22 @@ export function foreignSessionSelection() {
 }
 export type ForeignSession = ReturnType<typeof foreignSessionSelection>;
 
-export function followForeignSession(chart: IChartApi, selection: ForeignSession, now = () => performance.now()) {
+const chartReadouts = new WeakMap<IChartApi, ForeignSession>();
+export function chartReadoutSession(chart: IChartApi) {
+  let current = chartReadouts.get(chart);
+  if (!current) { current = foreignSessionSelection(); chartReadouts.set(chart, current); }
+  return current;
+}
+
+export function followForeignSession(chart: IChartApi, selection: ForeignSession, now = () => performance.now(),
+  compactTouch?: { active: () => boolean; hasBar: (time: number) => boolean; clear: () => void }) {
   const element = chart.chartElement();
   const scope = element.closest?.('.app-shell') ?? element;
   let input: Event | undefined;
   let touchStart: Touch | undefined;
+  let heldTouch = false;
+  let touchStartedAt = 0;
+  let ignoredTouchClick = false;
   let mouseAt: { x: number; y: number } | undefined;
   let mouseHover = false;
   let lastPointer: { x: number; y: number } | undefined;
@@ -66,20 +77,38 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
       input = event;
     }
   };
+  const clear = () => {
+    selection.select(undefined);
+    compactTouch?.clear();
+  };
   const touch = (event: TouchEvent) => {
     input = event;
-    if (event.type === 'touchend' && touchStart && !event.touches.length && event.target instanceof Element &&
+    const compact = compactTouch?.active();
+    if (event.type === 'touchstart') {
+      touchStart = event.touches.length === 1 ? event.touches[0] : undefined;
+      heldTouch = false;
+      touchStartedAt = now();
+      ignoredTouchClick = false;
+      return;
+    }
+    if (event.type === 'touchmove' || event.touches.length) return;
+    if (compact && (event.type === 'touchcancel' || heldTouch || (touchStart && now() - touchStartedAt >= 250))) {
+      touchStart = undefined;
+      ignoredTouchClick = true;
+      clear();
+      return;
+    }
+    if (event.type === 'touchend' && touchStart && typeof Element !== 'undefined' && event.target instanceof Element &&
         chart.panes().some(pane => pane.getHTMLElement()?.contains(event.target as Element))) {
-      // v5 can consume the second of two rapid, distant taps without emitting a
-      // chart click. An unmoved single finger in a plot still selected a session.
+      // The second of two rapid taps can be consumed by v5 without emitting a
+      // click. Resolve the tapped coordinate against the shared time axis.
       const scale = chart.timeScale();
       const x = touchStart.clientX - element.getBoundingClientRect().left - chart.priceScale('left').width();
-      if (x >= 0 && x < scale.width()) {
-        const time = scale.coordinateToTime(x);
-        if (typeof time === 'number') selection.select(time);
-      }
+      const time = x >= 0 && x < scale.width() ? scale.coordinateToTime(x) : null;
+      if (typeof time === 'number' && (!compact || compactTouch?.hasBar(time))) selection.select(time);
+      else if (compact) { ignoredTouchClick = true; clear(); }
     }
-    touchStart = event.type === 'touchstart' && event.touches.length === 1 ? event.touches[0] : undefined;
+    touchStart = undefined;
   };
   const mouseEvents = ['mousemove', 'mouseleave'] as const;
   const touchEvents = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
@@ -89,7 +118,11 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
   for (const name of touchEvents) element.addEventListener(name, touch, { capture: true, passive: true });
 
   const click = (e: MouseEventParams) => {
-    if (typeof e.time === 'number') selection.select(e.time);
+    const compact = compactTouch?.active();
+    // Compatibility click after a touch release is not a new selection.
+    if (ignoredTouchClick && now() < touchCompatibilityUntil) return;
+    if (typeof e.time === 'number' && (!compact || compactTouch?.hasBar(e.time))) selection.select(e.time);
+    else if (compact) clear();
   };
   const move = (e: MouseEventParams) => {
     // A layout/series redraw may carry the previous sourceEvent, so its mere
@@ -99,6 +132,7 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
       if (typeof e.time === 'number') selection.select(e.time);
       else if (!input.type.startsWith('touch')) selection.select(undefined);
     } else if (touchStart && e.sourceEvent?.clientX === touchStart.clientX && e.sourceEvent.clientY === touchStart.clientY) {
+      heldTouch = true;
       click(e);
     }
   };

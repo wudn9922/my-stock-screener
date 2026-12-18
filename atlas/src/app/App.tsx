@@ -133,7 +133,7 @@ import '../ui/stockHeader.css';
 import '../ui/workspace.css';
 import { ForeignFlowRegion, ListedFlowLoading, ListedSession, showForeignFlow } from '../ui/ForeignFlowRegion';
 import '../ui/foreignFlow.css';
-import { useNarrowForeignFlow } from '../ui/mobileForeignFlow';
+import { useCompactForeignFlow, useNarrowForeignFlow } from '../ui/mobileForeignFlow';
 import { isMarketLoginRequired, marketProxyAccess } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from '../ui/MarketLogin';
 import { ListPicker } from '../ui/ListPicker';
@@ -1188,12 +1188,13 @@ export function App({
   const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
   const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const narrowFlow = useNarrowForeignFlow();
+  const compactFlow = useCompactForeignFlow() && /\.TWO?$/.test(symbol);
   // The native axes align across all panes. Use stable plot columns on
   // narrow OTC charts so showing or hiding foreign flow does not zoom candles.
   const [listedPane, setListedPane] = useState<string>();
   const listedLayout = listedPane === symbol && tf === '1D' && foreignFlowEnabled && stockView === 'chart';
   const reserveOtcFlowAxes = narrowFlow && symbol.endsWith('.TWO');
-  const flowAxes = tf === '1D' && foreignFlowSupported && (reserveOtcFlowAxes
+  const flowAxes = !compactFlow && tf === '1D' && foreignFlowSupported && (reserveOtcFlowAxes
     || (stockView === 'chart' && foreignFlowEnabled && symbol.endsWith('.TWO'))
     || (listedLayout && !narrowFlow));
   useLayoutEffect(() => {
@@ -1201,9 +1202,10 @@ export function App({
     engine.current?.setListedFlowLayout(listedLayout);
     engine.current?.chart.applyOptions({
       leftPriceScale: { visible: flowAxes, minimumWidth: flowAxes && reserveOtcFlowAxes ? 68 : 0, borderVisible: false },
-      rightPriceScale: { minimumWidth: flowAxes ? 82 : 0 },
+      // The phone gutter also fits a ten-character holdings label (e.g. 17,489,871).
+      rightPriceScale: { minimumWidth: compactFlow ? 88 : flowAxes ? 82 : 0 },
     });
-  }, [state.ready, sourceLabel, flowAxes, reserveOtcFlowAxes, listedLayout]);
+  }, [state.ready, sourceLabel, flowAxes, reserveOtcFlowAxes, listedLayout, compactFlow]);
 
   const indicatorPanel = (
     <IndicatorPanel
