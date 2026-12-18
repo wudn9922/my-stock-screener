@@ -299,6 +299,11 @@
     line-height: 16px;
   }
   .indicator-chips .indicator-average { grid-column: 1 / -1; }
+  /* As on phones, keep the two lot-volume lines at the start of the
+     scroller so longer OHLC text does not hide their numbers. */
+  .chart-overlay[data-lot-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
+    order: -1;
+  }
 }
 .hidden-indicator {
   color: var(--text-3);
