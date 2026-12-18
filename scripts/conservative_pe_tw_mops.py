@@ -36,6 +36,9 @@ DATASETS = {"TW": ("https://data.gov.tw/dataset/18415", "上市公司每日重�
             "TWO": ("https://data.gov.tw/dataset/18418", "上櫃公司每日重大訊息")}
 NOTICE_OPEN_API = {"TW": "https://openapi.twse.com.tw/v1/opendata/t187ap04_L",
                    "TWO": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"}
+NOTICE_CSV = {"TW": "https://mopsfin.twse.com.tw/opendata/t187ap04_L.csv",
+              "TWO": "https://mopsfin.twse.com.tw/opendata/t187ap04_O.csv"}
+NOTICE_ORIGINS = {"official-api": NOTICE_OPEN_API, "operator-attested-csv": NOTICE_CSV}
 NOTICE_FIELDS = {"公司代號", "發言日期", "發言時間", "主旨", "說明"}
 TENORS = 90
 ANNUAL_ID = ("version", "symbol", "source", "url", "periodEnd", "date", "sha256")
@@ -372,25 +375,35 @@ def notice_summary(text):
     return ""
 
 
-def ingest_notices(cache, venue, csv_path, day):
-    """Archive one already authorized daily OpenData receipt. No silent gap fill."""
-    if venue not in DATASETS:
-        raise ValueError("unsupported market")
+def ingest_notices(cache, venue, csv_path, day, *, source_url=None):
+    """Record an operator-attested licensed daily CSV, not an authenticated download."""
+    if not notice_origin_matches(venue, {"kind": "operator-attested-csv", "url": source_url}):
+        raise ValueError("attest the exact licensed CSV source and market")
     with Path(csv_path).open("rb") as stream:
         raw = stream.read(MAX_TEXT + 1)
-    return ingest_notice_bytes(cache, venue, raw, day)
+    return ingest_notice_bytes(cache, venue, raw, day, source_url=source_url)
 
 
-def ingest_notice_bytes(cache, venue, raw, day):
+def ingest_notice_bytes(cache, venue, raw, day, *, source_url):
     if venue not in DATASETS or len(raw) > MAX_TEXT:
         raise ValueError("invalid or oversized daily announcement input")
     reader = csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
     if not NOTICE_FIELDS <= {field.strip() for field in reader.fieldnames or ()}:
         raise ValueError("not the documented announcement export")
-    return ingest_notice_rows(cache, venue, raw, day, list(reader))
+    return ingest_notice_rows(cache, venue, raw, day, list(reader),
+                              origin={"kind": "operator-attested-csv", "url": source_url})
 
 
-def ingest_notice_rows(cache, venue, raw, day, rows):
+def notice_origin_matches(venue, origin):
+    if venue not in DATASETS or not isinstance(origin, dict) or not isinstance(origin.get("kind"), str):
+        return False
+    origins = NOTICE_ORIGINS.get(origin["kind"])
+    return origins is not None and origin.get("url") == origins[venue]
+
+
+def ingest_notice_rows(cache, venue, raw, day, rows, *, origin):
+    if not notice_origin_matches(venue, origin):
+        raise ValueError("unsupported daily announcement source")
     if not isinstance(rows, list) or not 0 < len(rows) <= 1000 or venue not in DATASETS:
         raise ValueError("invalid official announcement rows")
     cleaned = []
@@ -418,8 +431,8 @@ def ingest_notice_rows(cache, venue, raw, day, rows):
     if not frozen:
         raise ValueError("no usable listed/OTC announcement rows")
     stored = write_once(cache / "daily" / venue / f"{day}.json",
-                        {"version": 1, "day": day.isoformat(), "venue": venue,
-                         "sha256": hashlib.sha256(raw).hexdigest(), "rows": frozen})
+                        {"version": 2, "day": day.isoformat(), "venue": venue,
+                         "origin": origin, "sha256": hashlib.sha256(raw).hexdigest(), "rows": frozen})
     if stored:
         daily_history.cache_clear()
     return stored
@@ -447,7 +460,8 @@ def download_daily_notices(cache, venue, day, *, get=None, today=None):
             raw.extend(part)
             if len(raw) > MAX_TEXT:
                 raise ValueError("live OpenData receipt exceeded size bound")
-    return ingest_notice_rows(cache, venue, raw, day, json.loads(raw))
+    return ingest_notice_rows(cache, venue, raw, day, json.loads(raw),
+                              origin={"kind": "official-api", "url": NOTICE_OPEN_API[venue]})
 
 
 def valid_notice(row, venue, day):
@@ -464,18 +478,52 @@ def valid_notice(row, venue, day):
             and (not summary or summary == notice_summary(summary)))
 
 
+def notice_receipt(cache, venue, day):
+    path = cache / "daily" / venue / f"{day}.json"
+    if path.is_symlink():
+        return "unverified", ()
+    if not path.exists():
+        return "missing", ()
+    obj = safe_json(path)
+    if (obj.get("version") != 2 or obj.get("day") != day.isoformat() or obj.get("venue") != venue
+            or not notice_origin_matches(venue, obj.get("origin"))
+            or not isinstance(obj.get("sha256"), str) or not HEX.fullmatch(obj["sha256"])
+            or not isinstance(obj.get("rows"), list) or not 0 < len(obj["rows"]) <= 1000
+            or not all(valid_notice(row, venue, day) for row in obj["rows"])):
+        return "unverified", ()
+    return obj["origin"]["kind"], obj["rows"]
+
+
+def notice_days(today):
+    return (today - dt.timedelta(days=n) for n in range(TENORS))
+
+
+def notice_coverage(cache, today):
+    """Read-only 90-calendar-day receipt audit. Missing is unknown, not zero events."""
+    report = {"timezone": "Asia/Taipei", "through": today.isoformat(),
+              "from": (today - dt.timedelta(days=TENORS - 1)).isoformat(), "calendarDays": TENORS,
+              "markets": {}}
+    for venue, (dataset, _) in DATASETS.items():
+        dates = {kind: [] for kind in (*NOTICE_ORIGINS, "missing", "unverified")}
+        for day in notice_days(today):
+            kind, _ = notice_receipt(Path(cache), venue, day)
+            dates[kind].append(day.isoformat())
+        report["markets"][venue] = {
+            "dataset": dataset, "officialApiDates": dates["official-api"],
+            "operatorAttestedCsvDates": dates["operator-attested-csv"],
+            "missingDates": dates["missing"], "unverifiedDates": dates["unverified"],
+        }
+    return report
+
+
 @lru_cache(maxsize=8)
 def daily_history(cache, venue, today):
     days, records = 0, []
-    for n in range(TENORS):
-        day = today - dt.timedelta(days=n)
-        obj = safe_json(cache / "daily" / venue / f"{day}.json")
-        if (obj.get("version") == 1 and obj.get("day") == day.isoformat() and obj.get("venue") == venue
-                and isinstance(obj.get("sha256"), str) and HEX.fullmatch(obj["sha256"])
-                and isinstance(obj.get("rows"), list) and 0 < len(obj["rows"]) <= 1000
-                and all(valid_notice(row, venue, day) for row in obj["rows"])):
+    for day in notice_days(today):
+        origin, rows = notice_receipt(cache, venue, day)
+        if rows:
             days += 1
-            records.extend(obj["rows"])
+            records.extend(row | {"receiptOrigin": origin} for row in rows)
     return days, tuple(records)
 
 
@@ -541,7 +589,7 @@ def load_evidence(public, current, *, cache=CACHE):
             continue
         seen.add((stamp, title))
         notices.append(official_notice_source(venue) | {"date": stamp.date().isoformat(), "publishedAt": stamp.isoformat(),
-                                                        "title": title, "summary": summary})
+                                                        "title": title, "summary": summary, "receiptOrigin": row["receiptOrigin"]})
     notices.sort(key=lambda row: row["publishedAt"], reverse=True)
     return Evidence(tuple(risk), tuple(facts), tuple(notices[:4]), coverage)
 
@@ -560,14 +608,22 @@ def main():
     source = daily.add_mutually_exclusive_group(required=True)
     source.add_argument("--csv", type=Path)
     source.add_argument("--fetch-published", action="store_true", help="one read of current official OpenData, not date backfill")
+    daily.add_argument("--csv-source", help="operator attests this exact licensed dataset export URL was the source")
+    audit = choices.add_parser("notice-coverage", help="list receipt provenance and unknown gaps, offline only")
+    audit.add_argument("--through", type=dt.date.fromisoformat, default=dt.datetime.now(TAIPEI).date())
     opts = cli.parse_args()
     try:
+        if opts.command == "notice-coverage":
+            print(json.dumps(notice_coverage(opts.cache, opts.through), ensure_ascii=False, separators=(",", ":")))
+            return
         if opts.command == "annual":
             stored = ingest_annual(opts.cache, opts.metadata, opts.pdf, enrich_risk=opts.enrich_risk)
         elif opts.fetch_published:
+            if opts.csv_source:
+                raise ValueError("CSV attribution is only for local import")
             stored = download_daily_notices(opts.cache, opts.market, opts.day)
         else:
-            stored = ingest_notices(opts.cache, opts.market, opts.csv, opts.day)
+            stored = ingest_notices(opts.cache, opts.market, opts.csv, opts.day, source_url=opts.csv_source)
     except (OSError, UnicodeError, ValueError, requests.RequestException, subprocess.SubprocessError) as error:
         # Do not print input documents, endpoint details or arbitrary exception text.
         cli.exit(1, f"official receipt not written: {type(error).__name__}\n")

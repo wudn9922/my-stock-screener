@@ -145,10 +145,10 @@ class TaiwanEvidenceTests(unittest.TestCase):
     def test_true_daily_receipt_keeps_attribution_and_real_stamp_not_report_clock(self):
         feed = daily(self.root / "daily.csv")
         day = dt.date(2026, 12, 17)
-        self.assertTrue(mops.ingest_notices(self.cache, "TW", feed, day))
-        self.assertFalse(mops.ingest_notices(self.cache, "TW", feed, day))
+        self.assertTrue(mops.ingest_notices(self.cache, "TW", feed, day, source_url=mops.NOTICE_CSV["TW"]))
+        self.assertFalse(mops.ingest_notices(self.cache, "TW", feed, day, source_url=mops.NOTICE_CSV["TW"]))
         with self.assertRaises(ValueError):
-            mops.ingest_notices(self.cache, "TWO", feed, dt.date(2026, 12, 18))
+            mops.ingest_notices(self.cache, "TWO", feed, dt.date(2026, 12, 18), source_url=mops.NOTICE_CSV["TWO"])
         out = mops.load_evidence(PUBLIC, NOW, cache=self.cache)
         self.assertEqual(out.coverage_days, 1)
         self.assertEqual(len(out.notices), 1)
@@ -157,9 +157,57 @@ class TaiwanEvidenceTests(unittest.TestCase):
         self.assertEqual(notice["summary"], "市場訂單減少，公司已調整營運配置。")
         self.assertEqual(notice["license"], "https://data.gov.tw/license")
         self.assertIn("上市公司每日重大訊息", notice["attribution"])
+        self.assertEqual(notice["receiptOrigin"], "operator-attested-csv")
         self.assertEqual(mops.load_evidence(PUBLIC, NOW + dt.timedelta(days=89), cache=self.cache).coverage_days, 0)
         earlier = dt.datetime(2026, 12, 17, 8, tzinfo=mops.TAIPEI)
         self.assertFalse(mops.load_evidence(PUBLIC, earlier, cache=self.cache).notices)
+
+    def test_same_shape_csv_requires_market_specific_attestation(self):
+        csv_path = daily(self.root / "daily.csv")
+        day = dt.date(2026, 12, 17)
+        for url in (None, mops.NOTICE_CSV["TWO"], mops.NOTICE_OPEN_API["TW"],
+                    mops.NOTICE_CSV["TW"] + "?copy=1", "https://example.net/same.csv"):
+            with self.subTest(url=url), self.assertRaisesRegex(ValueError, "attest"):
+                mops.ingest_notices(self.cache, "TW", csv_path, day, source_url=url)
+        self.assertFalse(self.cache.exists())
+        self.assertTrue(mops.ingest_notices(self.cache, "TW", csv_path, day, source_url=mops.NOTICE_CSV["TW"]))
+
+    def test_offline_coverage_distinguishes_licensed_origin_gaps_and_legacy(self):
+        end = NOW.date()
+        prior = end - dt.timedelta(days=1)
+        beginning = end - dt.timedelta(days=89)
+        out_of_bounds = beginning - dt.timedelta(days=1)
+        manual = daily(self.root / "manual.csv", day=prior.isoformat())
+        mops.ingest_notices(self.cache, "TW", manual, prior, source_url=mops.NOTICE_CSV["TW"])
+        manual_receipt = self.cache / "daily" / "TW" / f"{prior}.json"
+        recorded = manual_receipt.read_bytes()
+        legacy = self.cache / "daily" / "TW" / f"{end}.json"
+        legacy.write_text(json.dumps(json.loads(recorded) | {"version": 1, "day": end.isoformat()}))
+        outside = daily(self.root / "outside.csv", day=out_of_bounds.isoformat())
+        mops.ingest_notices(self.cache, "TW", outside, out_of_bounds, source_url=mops.NOTICE_CSV["TW"])
+        rows = [{"發言日期": beginning.isoformat(), "發言時間": "163000", "公司代號": "2308",
+                 "主旨": "不外傳的測試正文", "說明": "市場訂單減少，公司已調整營運配置。"}]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.headers = {"Content-Type": "application/json"}
+        response.iter_content.return_value = [json.dumps(rows).encode()]
+        mops.download_daily_notices(self.cache, "TWO", beginning, get=Mock(return_value=response), today=end)
+        with patch.object(mops.requests, "Session", side_effect=AssertionError("network prohibited")):
+            audit = mops.notice_coverage(self.cache, end)
+        self.assertEqual((audit["calendarDays"], audit["from"], audit["through"]),
+                         (90, beginning.isoformat(), end.isoformat()))
+        tw, otc = (audit["markets"][key] for key in ("TW", "TWO"))
+        self.assertEqual(tw["operatorAttestedCsvDates"], [prior.isoformat()])
+        self.assertEqual(tw["officialApiDates"], [])
+        self.assertEqual(tw["unverifiedDates"], [end.isoformat()])
+        self.assertEqual(len(tw["missingDates"]), 88)
+        self.assertEqual(otc["officialApiDates"], [beginning.isoformat()])
+        self.assertEqual(otc["operatorAttestedCsvDates"], [])
+        self.assertEqual(len(otc["missingDates"]), 89)
+        self.assertNotIn("不外傳", json.dumps(audit, ensure_ascii=False))
+        self.assertEqual(manual_receipt.read_bytes(), recorded)
+        self.assertTrue(legacy.exists())
 
     def test_one_known_period_accepts_amount_plus_share_but_not_two_years(self):
         annual_text = ANNUAL.split("\f風險")[0] + """\f2025年度 產品別 合併營收占比
@@ -192,6 +240,7 @@ class TaiwanEvidenceTests(unittest.TestCase):
         self.assertEqual(mops.load_evidence(PUBLIC, NOW, cache=self.cache).coverage_days, 0)
         out = mops.load_evidence(PUBLIC | {"symbol": "2308.TWO"}, NOW, cache=self.cache)
         self.assertEqual(out.notices[0]["publishedAt"], "2026-12-17T06:53:26+08:00")
+        self.assertEqual(out.notices[0]["receiptOrigin"], "official-api")
         invalid = self.cache / "daily" / "TWO" / f"{day}.json"
         invalid.write_text(invalid.read_text().replace("2308.TWO", "2308.TW"))
         mops.daily_history.cache_clear()
@@ -209,7 +258,8 @@ class TaiwanEvidenceTests(unittest.TestCase):
     def test_no_rss_required_exact_official_quotes_retained_numeric_admission_still_bounded(self):
         self.authorize_short_fixture()
         mops.ingest_annual(self.cache, self.meta, self.pdf, today=NOW.date(), extract=lambda _: ANNUAL)
-        mops.ingest_notices(self.cache, "TW", daily(self.root / "daily.csv"), dt.date(2026, 12, 17))
+        mops.ingest_notices(self.cache, "TW", daily(self.root / "daily.csv"), dt.date(2026, 12, 17),
+                            source_url=mops.NOTICE_CSV["TW"])
         sec = Mock()
         sec.company_name.return_value = PUBLIC["companyName"]
         sec.segments.return_value = None

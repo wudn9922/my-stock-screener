@@ -23,8 +23,29 @@ def confirmed_annual_ends(rows):
                    if (value := day(row_actual_end(r)))])
 
 
-def authoritative_fy_end_month(rows):
+# A transition report can establish the new year-end without being a regular
+# 350–380-day income statement. Keep that evidence separate from annual EPS.
+# FERG 10-KT covers August 1–December 31, 2025, and explicitly defines FY2026
+# as the twelve months ending December 31, 2026.
+FILED_TRANSITIONS = {
+    "FERG": {
+        "form": "10-KT", "cik": "0002011641", "accession": "0002011641-26-000006",
+        "filed": "2026-02-27", "start": "2025-08-01", "end": "2025-12-31", "firstFullYearEnd": "2026-12-31",
+    },
+}
+
+
+def fiscal_transition(symbol, as_of):
+    receipt = FILED_TRANSITIONS.get(symbol)
+    if receipt and as_of and receipt["filed"] <= as_of:
+        return dict(receipt)
+    return None
+
+
+def authoritative_fy_end_month(rows, transition=None):
     ends = confirmed_annual_ends(rows)
+    if transition and (not ends or ends[-1] <= day(transition["end"])):
+        return day(transition["firstFullYearEnd"]).month
     return alignment_month(ends[-1]) if ends else None
 
 
