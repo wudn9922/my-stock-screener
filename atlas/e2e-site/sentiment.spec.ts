@@ -23,8 +23,9 @@ test('the weekly sentiment entry renders the real labelled seed without mixing d
   await expect(body.locator('time').first()).toHaveAttribute('datetime', '2026-12-14');
   await expect(body.getByText(/線上聲量占比，不代表實際部位.*不是投資建議/)).toBeVisible();
   const summary = body.getByRole('region', { name: '試跑重點' });
-  await expect(summary).toContainText('分析師評論：看多占比最高 62.5%');
-  await expect(summary).toContainText('分析師評論：看空占比最高 68.4%');
+  await expect(summary).toContainText('散戶網路評論（6,765 則）：看空占比最高 42.5%');
+  await expect(summary).not.toContainText('分析師評論（24 則）');
+  await expect(summary).toContainText('分析師評論（19 則）：看空占比最高 68.4%');
   const tw = body.getByRole('table', { name: '台股看多看空比例' });
   const us = body.getByRole('table', { name: '美股看多看空比例' });
   expect(await summary.evaluate(node => !!(node.compareDocumentPosition(document.querySelector('.sentiment-table')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
@@ -44,6 +45,17 @@ test('the weekly sentiment entry renders the real labelled seed without mixing d
   if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
     await page.screenshot({ path: info.outputPath('pwa-atlas-sentiment-390.png'), scale: 'css' });
   }
+});
+
+test('the direct sentiment summary prefers the largest available sample in each market', async ({ page }) => {
+  await mockSite(page);
+  await page.route(weeklyAsset, route => route.fulfill({ status: 404 }));
+  await page.goto('./?page=sentiment');
+  const summary = page.getByRole('region', { name: '試跑重點' });
+  await expect(summary.getByRole('listitem').first()).toContainText(
+    '散戶網路評論（6,765 則）：看空占比最高 42.5%',
+  );
+  await expect(summary.getByRole('listitem').last()).toContainText('分析師評論（19 則）：看空占比最高 68.4%');
 });
 
 const sampleCohort = (bullish_pct: number, bearish_pct: number, neutral_pct: number, sample_size: number) => ({
