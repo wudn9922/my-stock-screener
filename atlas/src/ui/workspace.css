@@ -1648,6 +1648,14 @@
 @media (min-width: 1100px) and (max-width: 1280px) {
   .app-shell > .ws-header { gap: 12px; }
 }
+@media (min-width: 1100px) {
+  .ws-valuation dd.pe-loss { white-space: nowrap; min-inline-size: 2em; }
+  .app-shell .ws-header:has(.pe-loss) .ws-symbol-text .ws-symbol-name {
+    max-inline-size: 24ch;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+}
 @media (max-width: 1099px) {
   .ws-header {
     display: grid;
@@ -2176,9 +2184,14 @@
   .site .app-shell:not(.chart-focus) > .sheet-backdrop {
     bottom: calc(var(--tabbar) + var(--safe-bottom));
   }
+}
+@media (min-width: 768px) and (max-width: 1099px) {
+  /* Leave the existing 56px chart toolbar wholly outside the context sheet. */
   .site .app-shell:not(.chart-focus) > .sheet-backdrop.tablet-context {
+    bottom: calc(var(--tabbar) + var(--safe-bottom) + 56px);
     padding-bottom: 8px;
   }
+  .tablet-context .sheet-tabs { flex-wrap: wrap; overflow: visible; background: none; }
 }
 
 /* Selection actions stay beside the tapped line, inside the chart on every screen size. */
@@ -2239,6 +2252,22 @@
   .ws-header > .ws-price-block > .ws-extended-line { max-width: 100%; white-space: normal; }
 }
 @media (min-width: 1100px) and (max-width: 1279px) {
+  /* The narrower plot beside the right dock gets real legend rows rather
+     than clipping later chips behind its one-line overflow scroller. */
+  .workspace:has(> .details-panel) .chart-overlay {
+    flex: 0 0 auto;
+    height: auto;
+    min-height: 40px;
+    padding-block: 5px;
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .workspace:has(> .details-panel) .chart-overlay .indicator-chips {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+    overflow: visible;
+  }
+  .workspace:has(> .details-panel) .chart-overlay .volume-readout-chip { white-space: normal; }
   /* The shared workspace and stock header can load in separate lazy CSS chunks. */
   .app-shell > .ws-header { gap: 8px; }
   .ws-header > .ws-symbol .ws-symbol-text small { max-width: 140px; }
