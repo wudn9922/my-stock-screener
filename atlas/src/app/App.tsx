@@ -1,4 +1,5 @@
 import { afterChartInteraction } from '../chart/afterInteraction';
+import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
 import { roundTaiwanStockPrice } from '../market-data/taiwanStockPriceTick';
 import { MarketSymbolNotFoundError } from '../market-data/ProviderErrors';
@@ -394,6 +395,7 @@ export function App({
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
+  const fund = isKnownFund(symbol, catalogEntries);
   const companyName = [
     asset?.name,
     catalogEntries.find((entry) => entry.symbol === symbol)?.name,
@@ -404,11 +406,24 @@ export function App({
   const timeframeKey = `${providerId}:${symbol}`;
   const availableTimeframes = symbolTimeframes?.key === timeframeKey ? symbolTimeframes.values : providers[providerId].supportedTimeframes;
   const [, setDirectoryLoads] = useState(0);
+  const [catalogStatus, setCatalogStatus] = useState<'loading' | 'ready' | 'unavailable'>('loading');
+  const catalogSettled = catalogStatus === 'ready';
+  const waitingForValuationCatalog = market.market === 'TW' && !catalogSettled;
   useEffect(() => {
     const abort = new AbortController();
-    void loadSymbolCatalog(abort.signal).then(setCatalogEntries).catch(() => {
-      // Explicit exchange suffixes and US navigation remain usable if the directory is unavailable.
+    void loadSymbolCatalog(abort.signal).then(entries => {
+      if (!abort.signal.aborted) {
+        setCatalogEntries(entries);
+        setCatalogStatus('ready');
+      }
+    }, () => {
+      // Failed classification is not evidence that a Taiwan instrument is a company.
+      if (!abort.signal.aborted) setCatalogStatus('unavailable');
     });
+    return () => abort.abort();
+  }, [symbol]);
+  useEffect(() => {
+    const abort = new AbortController();
     // Company names for US symbols come from the full-market directory.
     void loadSymbolDirectory(abort.signal)
       .then(() => setDirectoryLoads((n) => n + 1))
@@ -910,7 +925,7 @@ export function App({
   const [extendedDetails, setExtendedDetails] = useState<{ symbol: string; open: boolean }>();
   const extendedOpen = extendedDetails?.symbol === symbol && extendedDetails.open;
   useEffect(() => {
-    if (!symbolReady || providerId === 'demo') return;
+    if (!symbolReady || fund || (market.market === 'TW' && !catalogSettled) || providerId === 'demo') return;
     let live = true;
     void getStockPeFigures(symbol, headerPrice, priceDay)
       .then((figures) => {
@@ -919,7 +934,7 @@ export function App({
     return () => {
       live = false;
     };
-  }, [symbolReady, symbol, headerPrice, priceDay, providerId]);
+  }, [symbolReady, fund, market.market, catalogSettled, symbol, headerPrice, priceDay, providerId]);
   // A market valuation snapshot can contain an exchange P/E even without a
   // price. Don't display that placeholder while the actual candle/quote loads.
   const stockTtmReady = !!currentSeries?.bars.length && headerPrice !== null && priceDay !== null && !pendingStockClose;
@@ -1645,7 +1660,17 @@ export function App({
                     <span className="ws-live-short" title={compactLiveStatus} aria-hidden="true">{compactLiveShort}</span></>}
               </span>
             )}
-            {!symbolNotFound && !isIndex && providerId !== 'demo' && (
+            {symbolReady && !symbolNotFound && !isIndex && !fund && waitingForValuationCatalog && providerId !== 'demo' && (
+              <span className="ws-meta-item" role="status">{catalogStatus === 'loading' ? '載入證券分類中…' : '證券分類暫無法確認'}</span>
+            )}
+            {symbolReady && !symbolNotFound && !isIndex && fund && providerId !== 'demo' && (
+              <span className="ws-meta-item ws-stock-statistics">
+                <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
+                  <p>ETF 持有一籃子資產，不適用以單一公司的年度或近四季 EPS 計算本益比。</p>
+                </StockStatsMenu>
+              </span>
+            )}
+            {symbolReady && !symbolNotFound && !isIndex && !fund && !waitingForValuationCatalog && providerId !== 'demo' && (
               <span className="ws-meta-item ws-stock-statistics">
                 <dl className="ws-valuation" data-testid="valuation">
                   <div>
@@ -1701,7 +1726,17 @@ export function App({
         {worldSnapshot}
         {showExtendedQuote && <ExtendedQuoteLine symbol={symbol} dailyDate={dailyDate} quote={headerQuote} live={liveExtended} onPostPrice={reflectPostPrice} closeQuotes={[result?.quote, currentSeries?.quote]} expanded={extendedOpen} onToggle={() => setExtendedDetails({ symbol, open: !extendedOpen })} />}
         </div>
-        {!symbolNotFound && !isIndex && providerId !== 'demo' && (
+        {symbolReady && !symbolNotFound && !isIndex && !fund && waitingForValuationCatalog && providerId !== 'demo' && (
+          <span className="ws-meta-item" role="status">{catalogStatus === 'loading' ? '載入證券分類中…' : '證券分類暫無法確認'}</span>
+        )}
+        {symbolReady && !symbolNotFound && !isIndex && fund && providerId !== 'demo' && (
+          <div className="ws-stock-statistics">
+            <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
+              <p>ETF 持有一籃子資產，不適用以單一公司的年度或近四季 EPS 計算本益比。</p>
+            </StockStatsMenu>
+          </div>
+        )}
+        {symbolReady && !symbolNotFound && !isIndex && !fund && !waitingForValuationCatalog && providerId !== 'demo' && (
           <div className="ws-stock-statistics">
             <dl className="ws-valuation" data-testid="valuation">
               <div>
