@@ -265,7 +265,11 @@ test('C4: a directly opened financials page has a regular quote and one row of s
   await page.goto('./?page=financials&symbol=2330.TW');
   const actions = page.locator('.fin-stock-header .ws-header-actions');
   const more = actions.getByRole('button', { name: '更多操作' });
+  const tools = page.locator('.fin-head-tools');
+  const quality = tools.getByRole('button', { name: '歷史品質佳' });
   await expect(more).toBeVisible();
+  await expect(quality).toBeVisible();
+  await expect(tools.locator('.fin-other-queries')).toHaveCount(0);
   await settleLayout(page);
   const price = page.getByTestId('financials-header-quote');
   try {
@@ -281,6 +285,14 @@ test('C4: a directly opened financials page has a regular quote and one row of s
     const quote = await price.boundingBox();
     const tabs = await page.getByRole('navigation', { name: '個股頁面' }).boundingBox();
     expect(head!.height).toBeLessThanOrEqual(149);
+    const lines = await quality.evaluate(button => {
+      const label = Array.from(button.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
+      if (!label) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+    });
+    expect(lines).toBe(1);
     expect(quote!.y).toBeLessThan(tabs!.y + tabs!.height);
     expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(quote!.x);
   }
