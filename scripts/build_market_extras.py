@@ -209,12 +209,14 @@ def quote_observation(payload, symbol, mode, now, calendar=None):
     base = {'status': 'unavailable', 'price': None, 'asOf': None, 'sourceUrl': page, 'reason': '來源未提供此時段成交報價'}
     data = payload.get('data')
     if not isinstance(data, dict):
-        return base, 'no_trade' if data is None else 'invalid_fields'
-    trades = (data.get('tradeDetailTable') or {}).get('rows') or []
+        return base, 'invalid_fields'
+    rows = (data.get('tradeDetailTable') or {}).get('rows')
+    trades = rows or []
     update = ' '.join(data.get('lastUpdateInfo') or [])
     date = re.search(r'Data last updated ([A-Z][a-z]{2} \d{1,2}, \d{4})', update)
     if not trades:
-        return base, 'no_trade'
+        # Only an explicit empty trade array is evidence of an empty response, not a blank/missing table.
+        return base, 'empty_trade_rows' if isinstance(rows, list) else 'invalid_fields'
     if not date:
         return base, 'invalid_fields'
     row = trades[0]
@@ -243,19 +245,30 @@ def extended_quote(payload, symbol, mode, now, calendar=None):
     return quote_observation(payload, symbol, mode, now, calendar)[0]
 
 
+def quote_code_outcome(code, prefix):
+    if isinstance(code, int):
+        if code == 429:
+            return f'{prefix}_429'
+        if 400 <= code < 500:
+            return f'{prefix}_4xx'
+        if 500 <= code < 600:
+            return f'{prefix}_5xx'
+    return None
+
+
+def quote_provider_code_outcome(payload):
+    # An application-level error inside an HTTP 200 body is distinct from an HTTP failure;
+    # only the typed response field is evidence. Neither the code itself nor raw prose is logged.
+    status = payload.get('status') if isinstance(payload, dict) else None
+    return quote_code_outcome(status.get('rCode'), 'provider') if isinstance(status, dict) else None
+
+
 def quote_transport_outcome(error):
     """Do not serialize exceptions: even a message or response URL can contain sensitive details."""
     if isinstance(error, requests.Timeout):
         return 'transport_timeout'
     if isinstance(error, requests.HTTPError) and error.response is not None:
-        code = error.response.status_code
-        if isinstance(code, int):
-            if code == 429:
-                return 'http_429'
-            if 400 <= code < 500:
-                return 'http_4xx'
-            if 500 <= code < 600:
-                return 'http_5xx'
+        return quote_code_outcome(error.response.status_code, 'http') or 'transport_error'
     return 'transport_error'
 
 
@@ -600,9 +613,12 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         attempted_at = at.replace(microsecond=0).isoformat()
         prior = old.get(mode) if isinstance(old.get(mode), dict) else {}
         url = f'https://api.nasdaq.com/api/quote/{symbol}/extended-trading?assetclass=stocks&markettype={mode}'
+        raw = None
         try:
             raw = session_get(url, remaining) if getter is fetch else getter(url)
             incoming, outcome = quote_observation(raw, symbol, mode, at, calendar)
+            if outcome in {'empty_trade_rows', 'invalid_fields'}:
+                outcome = quote_provider_code_outcome(raw) or outcome
             if outcome == 'trade_observed':
                 observed = datetime.fromisoformat(incoming['asOf']).astimezone(NEW_YORK).date()
                 if observed != at.astimezone(NEW_YORK).date():
@@ -616,7 +632,8 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             else:
                 value = incoming
         except (requests.RequestException, AttributeError, ValueError, TypeError) as error:
-            outcome = quote_transport_outcome(error) if isinstance(error, requests.RequestException) else 'invalid_fields'
+            outcome = (quote_transport_outcome(error) if isinstance(error, requests.RequestException)
+                       else quote_provider_code_outcome(raw) or 'invalid_fields')
             value = {**prior, 'status': 'stale', 'reason': '公開來源連線失敗，保留上次報價時間'}
         return {**value, 'attemptedAt': attempted_at}, outcome
 
