@@ -77,6 +77,9 @@ UNIVERSE_PROFILE_FIELDS = ["sector", "industry", "marketCap"]
 UNIVERSE_QUALITY_FIELD = "dataAnomaly"
 # 既有檔案中 scope=full 的市場，asOf 不早於 main.py 同市場 asOf 這麼多天就保留（不被每日掃描名單覆蓋）
 FULL_FRESH_DAYS = 5
+# Full-Market Universe (Taiwan) is triggered by the daily report, so at report
+# time its verified cohort is the previous session. US remains same-session.
+PRIOR_SESSION_RS_MARKETS = frozenset({"TW"})
 
 RETURN_PERIODS = (5, 21, 63, 126)
 MA_WINDOWS = (20, 50, 200)
@@ -705,6 +708,18 @@ def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_liste
         rank_meta = liquidity.coverage(states.loc[pd.Timestamp(as_of)], rank_listed, market.lower(), as_of)
         for record in records:
             record["rsLiquid"] = bool(states.at[pd.Timestamp(record["asOf"]), record["symbol"]] == liquidity.QUALIFIED)
+    elif market in PRIOR_SESSION_RS_MARKETS and records:
+        # The daily list can only borrow the previous full-market cohort for
+        # stocks that clear the same prior-sessions volume rule on their own date.
+        try:
+            dates = sorted({record["asOf"] for record in records})
+            states = liquidity.membership(frames, market.lower(), dates, excluded_dates)
+            for record in records:
+                record["rsLiquid"] = bool(states.at[pd.Timestamp(record["asOf"]), record["symbol"]] == liquidity.QUALIFIED)
+        except Exception as exc:
+            print(f"⚠️ {market} 日均量判定失敗，RS 百分位不沿用前一交易日：{type(exc).__name__}: {exc}")
+            for record in records:
+                record.pop("rsLiquid", None)
 
     # A percentile compares securities observed on the same trading date.
     by_date = {}
@@ -783,7 +798,11 @@ def make_lookup(universe, data_dir, bench_map):
                 market_universe = universe.get(market) or {}
                 cohort = market_universe.get("publishedRsCohort")
                 if cohort is not None:
-                    metrics["rsRank"] = _published_rank(cohort, symbol, df.index[-1].date().isoformat())
+                    day = df.index[-1].date().isoformat()
+                    metrics["rsRank"] = _cohort_rank(
+                        cohort, symbol, day, metrics.get(RS_SCORE_FIELD),
+                        lambda: _qualified_on(df, market, day, market_universe.get("nonTradingDates", ())),
+                    )
                 else:
                     distribution = market_universe.get("rsDistribution") or []
                     field = market_universe.get("rsField") or RS_SCORE_FIELD
@@ -1076,11 +1095,22 @@ def sufficient_rs_coverage(evaluated, denominator):
     return RS_RANK_MIN_COUNT <= evaluated <= denominator and 10 * evaluated >= 9 * denominator
 
 
+def _prior_session_allowed(market, as_of, session):
+    """Taiwan's full-market build always finishes after the daily report starts."""
+    return (market in PRIOR_SESSION_RS_MARKETS and as_of < session
+            and (session - as_of).days <= FULL_FRESH_DAYS)
+
+
 def _verified_liquid_rs_cohort(document, market, entry, reference_as_of, today):
-    """Use the published rank only for a verified, adequately covered session."""
+    """Use the published rank only for a verified, adequately covered session.
+
+    US stays same-session. Taiwan may use the previous verified session within
+    FULL_FRESH_DAYS; callers then rank only locally liquid stocks against it.
+    """
     as_of = _canonical_day(entry.get("asOf"))
-    if (as_of is None or entry.get("benchmark") != MARKET_BENCHMARKS.get(market)
-            or (reference_as_of is not None and as_of != _canonical_day(reference_as_of))):
+    session = _canonical_day(reference_as_of) if reference_as_of is not None else as_of
+    if (as_of is None or session is None or entry.get("benchmark") != MARKET_BENCHMARKS.get(market)
+            or (as_of != session and not _prior_session_allowed(market, as_of, session))):
         return None
     if reference_as_of is None and as_of > (_canonical_day(today) or date.today()):
         return None
@@ -1126,11 +1156,33 @@ def _verified_liquid_rs_cohort(document, market, entry, reference_as_of, today):
         return None
     if not sufficient_rs_coverage(len(scores), denominator):
         return None
-    return {"asOf": as_of.isoformat(), "ranks": ranks, "distribution": sorted(scores)}
+    return {"asOf": as_of.isoformat(), "sessionAsOf": session.isoformat(),
+            "ranks": ranks, "distribution": sorted(scores)}
 
 
-def _published_rank(cohort, symbol, as_of):
-    return cohort["ranks"].get(symbol) if as_of == cohort["asOf"] else None
+def _qualified_on(frame, market, day, closed=()):
+    """Same prior-sessions liquidity rule as the full-market cohort, for one local stock."""
+    try:
+        states = liquidity.membership({"stock": frame}, market.lower(), [day], closed)
+        return bool(states.at[pd.Timestamp(day), "stock"] == liquidity.QUALIFIED)
+    except Exception as exc:
+        print(f"⚠️ {market} 日均量判定失敗：{type(exc).__name__}: {exc}")
+        return False
+
+
+def _cohort_rank(cohort, symbol, as_of, score, eligible):
+    """
+    Same session: the published rank (members only). Taiwan previous session:
+    rank the local score in that cohort's distribution only when this stock is
+    liquidity-qualified for its own (local) session; otherwise None.
+    """
+    if cohort.get("asOf") is None or as_of != cohort.get("sessionAsOf"):
+        return None
+    if as_of == cohort["asOf"]:
+        return cohort["ranks"].get(symbol)
+    if not (eligible() if callable(eligible) else eligible is True):
+        return None
+    return rs_rank_from_distribution(score, cohort["distribution"])
 
 
 def full_rs_distribution(document, market, reference_as_of=None, today=None):
@@ -1177,11 +1229,12 @@ def adopt_full_rs_distribution(universes, existing, today=None):
             cohort = _verified_liquid_rs_cohort(existing, market, active, as_of, today) if active else None
             # Fail closed on a bad or out-of-date modern cohort. A local subset
             # does not prove volume eligibility or market-wide rank membership.
-            cohort = cohort or {"asOf": None, "ranks": {}, "distribution": []}
+            cohort = cohort or {"asOf": None, "sessionAsOf": None, "ranks": {}, "distribution": []}
             for record in universe.get("records") or []:
                 metrics = record.get("metrics")
                 if isinstance(metrics, dict):
-                    metrics["rsRank"] = _published_rank(cohort, record.get("symbol"), record.get("asOf"))
+                    metrics["rsRank"] = _cohort_rank(cohort, record.get("symbol"), record.get("asOf"),
+                                                     metrics.get(RS_SCORE_FIELD), record.get("rsLiquid") is True)
             universe["publishedRsCohort"] = cohort
             universe["rsDistribution"] = cohort["distribution"]
             universe["rsField"] = RS_SCORE_FIELD

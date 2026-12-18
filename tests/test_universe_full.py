@@ -1354,6 +1354,110 @@ class CoexistenceTest(unittest.TestCase):
         self.assertEqual(universes["TW"]["records"][0]["metrics"], {"rsRank": 75, "atrPct": 1.5})
         self.assertEqual(universes["US"]["records"][0]["metrics"], {"rsRank": None, "atrPct": 1.5})
 
+    def taiwan_liquid_rs_source(self, *, as_of="2026-12-17", evaluated=90):
+        source, entry = self.liquid_rs_source(as_of=as_of, evaluated=evaluated)
+        entry["rsLiquidity"]["market"] = "tw"
+        entry["benchmark"] = "^TWII"
+        symbol_col = source["fields"].index("symbol")
+        for row in entry["rows"]:
+            row[symbol_col] += ".TW"
+        source["markets"] = {"TW": entry}
+        return source, entry
+
+    def test_taiwan_previous_session_cohort_ranks_only_locally_liquid_stocks(self):
+        # Full-Market Universe runs after the daily report, so its verified TW
+        # cohort is the previous session. Borrow its distribution (published
+        # rank 75 would be wrong for today) only for locally liquid stocks.
+        source, _ = self.taiwan_liquid_rs_source()
+        self.assertEqual(report_metrics.full_rs_distribution(source, "TW", "2026-12-18"), list(range(90)))
+        records = [
+            {"symbol": symbol, "asOf": stamp, "metrics": {"rsScore": score, "rsRank": 99}, **liquid}
+            for symbol, stamp, score, liquid in [
+                ("S0.TW", "2026-12-18", 44.5, {"rsLiquid": True}),
+                ("NEW.TW", "2026-12-18", 89.5, {"rsLiquid": True}),
+                ("S1.TW", "2026-12-18", 44.5, {"rsLiquid": False}),
+                ("THIN.TW", "2026-12-18", 44.5, {}),
+                ("S2.TW", "2026-12-18", None, {"rsLiquid": True}),
+                ("S3.TW", "2026-12-17", 44.5, {"rsLiquid": True}),
+            ]
+        ]
+        universes = {"TW": {"asOf": "2026-12-18", "records": records}}
+        self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, source), ["TW"])
+        self.assertEqual([r["metrics"]["rsRank"] for r in records], [50, 99, None, None, None, None])
+        self.assertEqual(universes["TW"]["rsDistribution"], list(range(90)))
+
+    def test_taiwan_previous_session_cohort_uses_local_volume_rule_end_to_end(self):
+        from scripts import indicator_liquidity as liquidity
+
+        sessions = liquidity.sessions_for("tw", "2026-05-01", "2026-12-18")[-100:]
+        self.assertEqual(sessions[-1], pd.Timestamp("2026-12-18"))
+        close = [10.0] * 99 + [10.55]
+        volumes = {"1101.TW": [50_000.0] * 100, "1102.TW": [1_000.0] * 100,
+                   "1103.TW": [50_000.0] * 80 + [float("nan")] * 20}
+        source, _ = self.taiwan_liquid_rs_source()
+        with tempfile.TemporaryDirectory() as data_dir:
+            for symbol, volume in volumes.items():
+                frame = pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close, "Volume": volume},
+                                     index=sessions)
+                frame.rename_axis("Date").to_csv(os.path.join(data_dir, f"{symbol}.csv"))
+            bench = pd.Series(10.0, index=sessions)
+            with patch("builtins.print"):
+                universe = report_metrics.build_universe(list(volumes), "TW", data_dir,
+                                                         {"symbol": "^TWII", "close": bench})
+            self.assertEqual(universe["asOf"], "2026-12-18")
+            self.assertEqual({r["symbol"]: r.get("rsLiquid") for r in universe["records"]},
+                             {"1101.TW": True, "1102.TW": False, "1103.TW": False})
+            universes = {"TW": universe}
+            self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, source), ["TW"])
+            ranks = {r["symbol"]: r["metrics"]["rsRank"] for r in universe["records"]}
+            score = universe["records"][0]["metrics"]["rsScore"]
+            self.assertIsNotNone(score)
+            expected = report_metrics.rs_rank_from_distribution(score, list(range(90)))
+            self.assertIsNotNone(expected)
+            self.assertEqual(ranks, {"1101.TW": expected, "1102.TW": None, "1103.TW": None})
+
+            # Custom watchlist stocks outside the daily list follow the same rule.
+            for symbol, volume in volumes.items():
+                frame = pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close, "Volume": volume},
+                                     index=sessions)
+                frame.rename_axis("Date").to_csv(os.path.join(data_dir, f"{symbol.replace('1', '9', 1)}.csv"))
+            stale = pd.DataFrame({"Open": close, "High": close, "Low": close, "Close": close, "Volume": 50_000.0},
+                                 index=liquidity.sessions_for("tw", "2026-05-01", "2026-12-17")[-100:])
+            stale.rename_axis("Date").to_csv(os.path.join(data_dir, "9104.TW.csv"))
+            lookup = report_metrics.make_lookup(universes, data_dir, {"TW": {"symbol": "^TWII", "close": bench}})
+            self.assertEqual(lookup("9101.TW")["rsRank"], expected)
+            self.assertIsNone(lookup("9102.TW")["rsRank"])
+            self.assertIsNone(lookup("9103.TW")["rsRank"])
+            self.assertIsNone(lookup("9104.TW")["rsRank"])
+
+    def test_previous_session_cohort_stays_withheld_for_us_and_beyond_taiwan_tolerance(self):
+        from report_universe import same_session_us_rank_source
+
+        def local(market, symbol):
+            return {market: {"asOf": "2026-12-18", "records": [
+                {"symbol": symbol, "asOf": "2026-12-18", "rsLiquid": True,
+                 "metrics": {"rsScore": 44.5, "rsRank": 99}}]}}
+
+        source, _ = self.liquid_rs_source(as_of="2026-12-17")
+        for published in (source, same_session_us_rank_source(source, {"asOf": "2026-12-18"})):
+            universes = local("US", "S0")
+            self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, published), [])
+            self.assertIsNone(universes["US"]["records"][0]["metrics"]["rsRank"])
+        self.assertIsNone(report_metrics.full_rs_distribution(source, "US", "2026-12-18"))
+
+        # Boundary: FULL_FRESH_DAYS (5) calendar days back is accepted, one more is not.
+        source, _ = self.taiwan_liquid_rs_source(as_of="2026-12-13")
+        self.assertEqual(report_metrics.adopt_full_rs_distribution(local("TW", "S0.TW"), source), ["TW"])
+        for as_of, evaluated in (("2026-12-12", 90), ("2026-12-11", 90), ("2026-12-19", 90),
+                                 ("2026-12-17", 89), ("2026-12-17", 10)):
+            with self.subTest(as_of=as_of, evaluated=evaluated):
+                source, _ = self.taiwan_liquid_rs_source(as_of=as_of, evaluated=evaluated)
+                universes = local("TW", "S0.TW")
+                with patch("builtins.print"):
+                    self.assertEqual(report_metrics.adopt_full_rs_distribution(universes, source), [])
+                self.assertIsNone(universes["TW"]["records"][0]["metrics"]["rsRank"])
+                self.assertIsNone(report_metrics.full_rs_distribution(source, "TW", "2026-12-18"))
+
     def test_rs_rank_falls_back_to_rs63_for_old_full_file(self):
         # 已發布的舊全市場檔沒有 rsScore 欄：分布與個股分數都改用 rs63，不把 rsScore 拿去比 rs63 分布
         existing = self.existing()
