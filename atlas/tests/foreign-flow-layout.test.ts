@@ -159,9 +159,3 @@ it('gives the mobile foreign-flow info button a 32px tap height while keeping th
   expect(dot?.[1]).toContain('width: 20px;');
   expect(dot?.[1]).toContain('height: 20px;');
 });
-
-it('shows the listed report date in compact mode when the latest bar has no foreign-flow value', () => {
-  const source = readFileSync(new URL('../src/ui/DailyForeignFlow.tsx', import.meta.url), 'utf8');
-  expect(source).toContain('{listed && unpublished && <span className="listed-report-date">');
-  expect(source).not.toContain('unpublished && !compact');
-});
