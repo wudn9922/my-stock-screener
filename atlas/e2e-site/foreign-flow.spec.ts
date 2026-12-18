@@ -368,7 +368,7 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   expect(listedFlowReads).toBe(0);
 });
 
-test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through loading, error, hover and latest', async ({ page, isMobile }) => {
+test('[foreign-flow] OTC compact loading/error and native legend do not reflow through hover and latest', async ({ page, isMobile }) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '1240.TWO';
@@ -421,7 +421,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   const plot = page.getByTestId('chart');
   const readout = details.locator('.foreign-flow-value');
   const widths = [320, 375, 390] as const;
-  const starting = new Map<number, { flowHeight: number; plotTop: number }>();
+  const starting = new Map<string, { flowHeight: number; plotTop: number }>();
   async function collapsed() {
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     await expect(details).toBeHidden();
@@ -436,12 +436,15 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const textRows: DOMRect[] = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent?.trim()) continue;
+        if (!node.textContent?.trim() || getComputedStyle(node.parentElement!).clipPath !== 'none') continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         textRows.push(...[...range.getClientRects()].filter(rect => rect.width > 1 && rect.height > 1));
       }
+      const native = wrapper.querySelector('.foreign-pane-readout[data-native-pane]') !== null;
+      const pane = document.querySelector('[data-atlas-pane="foreign"]')?.getBoundingClientRect();
       return {
+        native, sourceAtNativePane: !!pane && buttonBox.top >= pane.top - 1 && buttonBox.bottom <= pane.bottom + 1,
         flowHeight: box.height,
         plotTop: chart.top - ohlc.top,
         horizontalOverflow: document.scrollingElement!.scrollWidth - innerWidth,
@@ -453,8 +456,10 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   }
   async function checkCollapsed(width: number) {
     const current = await collapsed();
-    const baseline = starting.get(width);
+    const state = width + ':' + current.native;
+    const baseline = starting.get(state);
     expect(current.flowHeight).toBeLessThanOrEqual(46);
+    if (current.native) expect(current.sourceAtNativePane).toBe(true);
     expect(current.horizontalOverflow).toBeLessThanOrEqual(0);
     expect(current.inlineOverflow).toBeLessThanOrEqual(1);
     expect(current.clippedText).toBeLessThanOrEqual(1);
@@ -462,7 +467,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     if (baseline) {
       expect(Math.abs(current.flowHeight - baseline.flowHeight)).toBeLessThanOrEqual(1);
       expect(Math.abs(current.plotTop - baseline.plotTop)).toBeLessThanOrEqual(1);
-    } else starting.set(width, current);
+    } else starting.set(state, current);
   }
 
   for (const width of widths) {
@@ -536,7 +541,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
 });
 
 
-test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375 and 390px', async ({ page }) => {
+test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native source and dock visible at 375 and 390px', async ({ page }) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '2745.TWO';
@@ -586,17 +591,20 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     await settleLayout(page);
     return pane(0).evaluate(canvas => {
       const rect = canvas.getBoundingClientRect();
-      const host = canvas.closest('.chart-host')!.getBoundingClientRect();
+      const host = canvas.closest('.chart-host')!;
       const headerBox = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
       const toolbar = document.querySelector('.chart-toolbar')!.getBoundingClientRect();
       const disclosure = document.querySelector('.foreign-flow-disclosure')?.getBoundingClientRect();
+      const flowPane = host.querySelector('[data-atlas-pane="foreign"]')?.getBoundingClientRect();
+      const nav = document.querySelector('.site-tabbar')!.getBoundingClientRect();
       return {
         paneY: rect.top - headerBox.top,
         paneH: rect.height,
-        toolbarGap: toolbar.top - host.bottom,
+        toolbarGap: toolbar.top - host.getBoundingClientRect().bottom,
         plotAfterHeader: rect.top >= headerBox.bottom,
         controlsAfterPlot: toolbar.top >= rect.bottom,
-        disclosureAfterToolbar: disclosure === undefined || disclosure.top >= toolbar.bottom - 1,
+        sourceInsideFlow: !disclosure || !!flowPane && disclosure.top >= flowPane.top - 1 && disclosure.bottom <= flowPane.bottom + 1,
+        dockBeforeNav: toolbar.bottom <= nav.top + 1,
         overflow: document.scrollingElement!.scrollWidth - innerWidth,
       };
     });
@@ -629,7 +637,7 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     const without = await geometry();
     const before = await visibleBars();
     await setForeign(true);
-    await expect.poll(async () => Math.abs((await geometry()).paneH - without.paneH)).toBeLessThanOrEqual(1);
+    await expect.poll(async () => (await geometry()).sourceInsideFlow).toBe(true);
     const withFlow = await geometry();
     await test.info().attach(`2745.TWO ${width}px main pane bounds`, {
       body: JSON.stringify({ disabled: without, enabled: withFlow }),
@@ -639,7 +647,11 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     expect(Math.abs(withFlow.toolbarGap)).toBeLessThanOrEqual(2);
     expect(withFlow.plotAfterHeader).toBe(true);
     expect(withFlow.controlsAfterPlot).toBe(true);
-    expect(withFlow.disclosureAfterToolbar).toBe(true);
+    // The fixed viewport is shared among natives panes, not expanded behind the
+    // site nav. Adding one must leave a usable majority for prices.
+    expect(withFlow.paneH).toBeGreaterThan(without.paneH * .7);
+    expect(withFlow.sourceInsideFlow).toBe(true);
+    expect(withFlow.dockBeforeNav).toBe(true);
     expect(withFlow.overflow).toBeLessThanOrEqual(0);
     expect(await visibleBars()).toEqual(before);
     await setForeign(false);
@@ -858,7 +870,11 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect.poll(() => requests.at(-1)).toBe('2317.TW');
   await expect(region).toContainText('授權待確認');
   await expect(region).not.toContainText('80,103');
-  await expect(panes).toHaveCount(1);
+  await expect(region.locator('.foreign-pane-readout')).toHaveCount(0);
+  await expect(page.getByTestId('chart').locator('[data-atlas-pane="foreign"]')).toHaveCount(0);
+  // A compact stock chart keeps its ordinary volume pane even without access
+  // to private foreign data. No foreign pane or values may survive sign-out.
+  await expect(panes).toHaveCount((page.viewportSize()?.width ?? 1440) <= 480 ? 2 : 1);
   expect(leaks).toEqual([]);
 });
 
