@@ -106,9 +106,10 @@ export function useScreenerGroup(report: Report, groupParam?: string, appliedFil
   // known explicit group (including a private list) remains authoritative.
   const explicitGroup = groupParam && (groupParam === LINE_TRENDING_GROUP_KEY || universeMarketOf(groupParam) ||
     isScreenerWatchlistKey(groupParam) || groups.some(group => group.key === groupParam));
-  const requested = explicitGroup ? groupParam : routeMarket
-    ? groups.find(group => group.market === routeMarket)?.key ?? UNIVERSE_GROUP_KEYS[routeMarket]
-    : groups[0]?.key;
+  // No market parameter keeps the original implicit private-list selection:
+  // passing the report's first key here would silently skip the account's list.
+  const requested = explicitGroup || !routeMarket ? groupParam
+    : groups.find(group => group.market === routeMarket)?.key ?? UNIVERSE_GROUP_KEYS[routeMarket];
   const store = watchlistStore();
   const { document: watchlists, error: watchlistError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const manualLists = watchlists.lists.filter(list => list.kind === 'manual');
