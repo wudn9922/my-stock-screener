@@ -1,10 +1,10 @@
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 import errno
 import gzip
 import http.client
 import io
 import json
-from datetime import datetime, date, timezone
+from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 import socket
 import ssl
@@ -17,7 +17,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_insider_buys_us import (
     ARCHIVES, DAILY_INDEX, REQUEST_BUDGET, REQUEST_MAX_BYTES, Client, CollectionPending,
-    SourceError, build, main, previous_edgar_date, published_index_days,
+    FilingNotFound, SourceError, build, main, previous_edgar_date, published_index_days,
 )
 
 DAY = date(2026, 11, 27)
@@ -50,7 +50,83 @@ class FakeSec:
         return FORM.read_bytes()
 
 
+class Documents(FakeSec):
+    defect_type = "missing"
+    failures = 1
+
+    def get(self, url):
+        if url.endswith("form.20261127.idx"):
+            return INDEX + b"".join(INDEX.splitlines()[-1].replace(b"000001", f"{i:06d}".encode()) + b"\n"
+                                    for i in range(2, 2 + self.failures))
+        if url.startswith(ARCHIVES + "edgar/data/") and not url.endswith("000001.txt"):
+            if self.defect_type != "clean":
+                self.queried.append(url)
+            if self.defect_type == "missing":
+                raise FilingNotFound("EDGAR filing: HTTP 404")
+            if self.defect_type == "transport":
+                raise SourceError("EDGAR filing: HTTP 429")
+            if self.defect_type == "malformed":
+                return b"<invalid/>"
+        return super().get(url)
+
+
 class ProducerTest(unittest.TestCase):
+    def test_persistent_404_requires_recheck_after_seven_days_then_survives_cache_loss(self):
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            universe, report, cache = (root / name for name in ("universe.json", "report.json", "cache.sqlite"))
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            report.write_text('{"asOf":"2026-11-25"}')
+            prior = report.read_bytes()
+            client = Documents()
+            args = dict(client=client, cache=cache, universe=universe, report=report, as_of=DAY)
+            for days in (0, 0, 7):
+                with self.assertRaises(CollectionPending):
+                    build(**args, observed_on=DAY + timedelta(days=days))
+                self.assertEqual(report.read_bytes(), prior)
+            result = build(**args, observed_on=DAY + timedelta(days=8))
+            self.assertEqual(result["permanentlySkipped404"], ["0001090001-26-000002"])
+            self.assertNotIn("incomplete", result)
+            self.assertEqual(result["asOf"], DAY.isoformat())
+            self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 1785)
+            self.assertEqual(sum(url.endswith("000002.txt") for url in client.queried), 4)
+            client.queried.clear()
+            build(**args, observed_on=DAY + timedelta(days=9))
+            self.assertFalse(any(url.endswith("000002.txt") for url in client.queried))
+            cache.unlink()
+            client.queried.clear()
+            again = build(**args, observed_on=DAY + timedelta(days=9))
+            self.assertEqual(again["permanentlySkipped404"], result["permanentlySkipped404"])
+            self.assertFalse(any(url.endswith("000002.txt") for url in client.queried))
+
+    def test_pending_fails_only_after_three_sessions_and_resets_on_publication(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            report, universe = root / "report.json", root / "universe.json"
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            args = ["--cache", str(root / "cache"), "--report", str(report), "--universe", str(universe)]
+            client = Documents()
+            client.user_agent = "Test Contact fixture@example.invalid"
+            client.requests = 0
+            # Thanksgiving is closed, Black Friday counts, weekends and reruns do not.
+            report.write_text('{"asOf":"2026-11-24"}')
+            with patch("build_insider_buys_us.Client", return_value=client), \
+                 patch("build_insider_buys_us.previous_edgar_date") as expected:
+                expected.return_value = date(2026, 11, 30)
+                with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()):
+                    for _ in range(4):
+                        self.assertEqual(main(args), 0)
+                self.assertIn("::warning::EDGAR incomplete", out.getvalue())
+                expected.return_value = date(2026, 12, 1)
+                with redirect_stderr(io.StringIO()) as err:
+                    self.assertEqual(main(args), 1)
+                self.assertIn("::error::SEC Form 4 report unchanged for 4 US trading days", err.getvalue())
+                self.assertEqual(json.loads(report.read_text()), {"asOf": "2026-11-24"})
+                client.defect_type = "clean"
+                self.assertEqual(main(args), 0)
+                self.assertEqual(json.loads(report.read_text())["asOf"], DAY.isoformat())
+                self.assertEqual(main(args), 0)
+
     def test_date_quarantine_through_action_entrypoint_and_recovery(self):
         class MixedSec(FakeSec):
             user_agent = "Test Contact fixture@example.invalid"
@@ -84,6 +160,14 @@ class ProducerTest(unittest.TestCase):
             self.assertIn("row=1 raw='2026-02-30'", log.getvalue())
             self.assertIn("skipped=2", log.getvalue())
             self.assertNotIn("EXAMPLE OWNER", log.getvalue())
+            prior = report.read_bytes()
+            report.write_text('{"asOf":"2026-11-20"}')
+            with patch("build_insider_buys_us.previous_edgar_date", return_value=DAY), \
+                 patch("build_insider_buys_us.Client", return_value=sec):
+                self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe", str(universe)]), 1)
+            self.assertIn("::error::SEC Form 4 report unchanged for 4 US trading days", log.getvalue())
+            self.assertEqual(json.loads(report.read_text()), {"asOf": "2026-11-20"})
+            report.write_bytes(prior)
             sec.bad = False
             clean = build(client=sec, cache=cache, universe=universe, report=report, as_of=DAY)
             self.assertEqual(clean["stocks"]["EXMP"]["totalAmount"], 1785)
@@ -104,28 +188,7 @@ class ProducerTest(unittest.TestCase):
         self.assertEqual(filing["period"], "2026-11-24")
         self.assertEqual(filing["trades"][0]["date"], "2026-11-24")
 
-    def test_document_only_defects_are_bounded_never_cached_and_visibly_incomplete(self):
-        from build_insider_buys_us import FilingNotFound
-
-        class Documents(FakeSec):
-            defect_type = "missing"
-            failures = 1
-
-            def get(self, url):
-                if url.endswith("form.20261127.idx"):
-                    return INDEX + b"".join(INDEX.splitlines()[-1].replace(b"000001", f"{i:06d}".encode()) + b"\n"
-                                            for i in range(2, 2 + self.failures))
-                if url.startswith(ARCHIVES + "edgar/data/") and not url.endswith("000001.txt"):
-                    if self.defect_type != "clean":
-                        self.queried.append(url)
-                    if self.defect_type == "missing":
-                        raise FilingNotFound("EDGAR filing: HTTP 404")
-                    if self.defect_type == "transport":
-                        raise SourceError("EDGAR filing: HTTP 429")
-                    if self.defect_type == "malformed":
-                        return b"<invalid/>"
-                return super().get(url)
-
+    def test_document_only_defects_are_bounded_retried_and_visibly_incomplete(self):
         for kind in ("missing", "malformed", "transport"):
             with self.subTest(kind=kind), TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
                 root = Path(directory)
@@ -412,7 +475,6 @@ class TransportTest(unittest.TestCase):
                 self.assertNotIn("contact", cooldown.read_text())
 
     def test_only_filing_404_is_typed_as_missing_document(self):
-        from build_insider_buys_us import FilingNotFound
 
         for path, kind in ((ARCHIVES + "edgar/data/1090001/0001090001-26-000002.txt", FilingNotFound),
                            (self.url.replace("index.json", "form.20261127.idx"), SourceError)):
