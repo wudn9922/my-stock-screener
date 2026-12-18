@@ -38,6 +38,7 @@ NOTICE_OPEN_API = {"TW": "https://openapi.twse.com.tw/v1/opendata/t187ap04_L",
                    "TWO": "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O"}
 NOTICE_FIELDS = {"公司代號", "發言日期", "發言時間", "主旨", "說明"}
 TENORS = 90
+ANNUAL_ID = ("version", "symbol", "source", "url", "periodEnd", "date", "sha256")
 SYMBOL = re.compile(r"([1-9][0-9]{3}[A-Z]?)\.(TW|TWO)")
 HEX = re.compile(r"[0-9a-f]{64}")
 MAX_INPUT = 18 * 1024 * 1024
@@ -215,7 +216,7 @@ def revenue_items(pages, fiscal):
     return [row for row in rows if row["kind"] not in bad][:12]
 
 
-def parse_annual(meta, text, *, today):
+def annual_pages(meta, text, *, today):
     info = annual_metadata(meta, today=today)
     if not info or not isinstance(text, str) or not 0 < len(text) <= MAX_TEXT:
         raise ValueError("unverified annual filing metadata or extracted text")
@@ -226,9 +227,15 @@ def parse_annual(meta, text, *, today):
     if (not FILING_WORDS.search(front) or not re.search(period_pattern(fiscal.year), front)
             or not re.search(SYMBOL_LABEL + rf"\s*[:：]?\s*{re.escape(code)}(?![0-9A-Z])", front, re.I)):
         raise ValueError("annual cover does not prove issuer and fiscal period")
-    return {k: meta[k] for k in ("version", "symbol", "source", "url", "periodEnd", "date", "sha256")} | {
-        "riskQuotePermission": meta.get("riskQuotePermission") if verified_quote_permission(meta) else None,
-        "riskFactors": risk_items(pages) if verified_quote_permission(meta) else [],
+    return fiscal, pages
+
+
+def parse_annual(meta, text, *, today):
+    fiscal, pages = annual_pages(meta, text, today=today)
+    quote_permitted = verified_quote_permission(meta)
+    return {k: meta[k] for k in ANNUAL_ID} | {
+        "riskQuotePermission": meta.get("riskQuotePermission") if quote_permitted else None,
+        "riskFactors": risk_items(pages) if quote_permitted else [],
         "revenue": revenue_items(pages, fiscal),
     }
 
@@ -250,24 +257,82 @@ def annual_path(cache, symbol, fiscal):
     return cache / "annual" / f"{symbol}-{fiscal.year}.json"
 
 
-def ingest_annual(cache, metadata, document, *, today=None, extract=None):
-    today = today or dt.datetime.now(TAIPEI).date()
+def read_verified_pdf(document, digest):
+    with Path(document).open("rb") as stream:
+        raw = stream.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT or not raw.startswith(b"%PDF-") or hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("annual PDF bytes or digest not verified")
+    return raw
+
+
+def extract_pdf(pdf):
+    # Local binary only. No document-supplied commands or external resources.
+    return subprocess.run(("pdftotext", "-layout", "-l", "320", "-", "-"), input=pdf,
+                          check=True, capture_output=True, timeout=35).stdout.decode("utf-8")
+
+
+def identical_annual(earlier, later):
+    return all(key in earlier and earlier[key] == later.get(key) for key in ANNUAL_ID)
+
+
+def risk_receipt_path(path):
+    return path.with_suffix(".risk.json")
+
+
+def reviewed_risk_rows(stored, path, current):
+    # Do not read a sidecar for a different issuer, fiscal period, or PDF.
+    # Revocation also applies to already-cached excerpts.
+    extra = safe_json(risk_receipt_path(path))
+    base_seen = q.iso_day(stored.get("observedOn"))
+    try:
+        extra_time = dt.datetime.fromisoformat(extra.get("observedAt", ""))
+    except (TypeError, ValueError):
+        extra_time = None
+    for row in (stored, extra):
+        if (row is extra and (not identical_annual(stored, extra) or not base_seen
+                              or not extra_time or extra_time.utcoffset() != dt.timedelta(hours=8)
+                              or extra_time.date() < base_seen or extra_time > current)):
+            continue
+        if verified_quote_permission(row) and isinstance(row.get("riskFactors"), list) and row["riskFactors"]:
+            return row["riskFactors"]
+    return []
+
+
+def ingest_annual(cache, metadata, document, *, today=None, extract=None, enrich_risk=False, current=None):
+    current = current or dt.datetime.now(TAIPEI)
+    today = today or current.date()
     source = safe_json(metadata)
     if not (info := annual_metadata(source, today=today)):
         raise ValueError("unknown annual filing manifest")
     path = annual_path(cache, source["symbol"], info[0])
+    if enrich_risk:
+        if current.utcoffset() is None or current.astimezone(TAIPEI).date() != today:
+            raise ValueError("quotation review must have a valid current Taipei timestamp")
+        current = current.astimezone(TAIPEI)
+        stored = safe_json(path)
+        seen = q.iso_day(stored.get("observedOn"))
+        if not seen or seen > today or not identical_annual(stored, source):
+            raise ValueError("no identical reviewed annual receipt to enrich")
+        if not verified_quote_permission(source):
+            raise ValueError("the exact annual source has no independent quotation grant")
+        extra = risk_receipt_path(path)
+        if extra.exists() or reviewed_risk_rows(stored, path, current):
+            return False
+        raw = read_verified_pdf(document, source["sha256"])
+        _, pages = annual_pages(source, (extract or extract_pdf)(raw), today=today)
+        risks = risk_items(pages)
+        if not risks:
+            raise ValueError("no attributable short original risk item found")
+        addon = {k: stored[k] for k in ANNUAL_ID} | {
+            "riskQuotePermission": source["riskQuotePermission"],
+            "riskFactors": risks,
+            "observedAt": current.isoformat(),
+        }
+        return write_once(extra, addon)
     if path.exists():
         return False
-    with Path(document).open("rb") as stream:
-        raw = stream.read(MAX_INPUT + 1)
-    if len(raw) > MAX_INPUT or not raw.startswith(b"%PDF-") or hashlib.sha256(raw).hexdigest() != source["sha256"]:
-        raise ValueError("annual PDF bytes or digest not verified")
-    if extract is None:
-        def extract(pdf):
-            # Local binary only. No document-supplied commands or external resources.
-            return subprocess.run(("pdftotext", "-layout", "-l", "320", "-", "-"), input=pdf,
-                                  check=True, capture_output=True, timeout=35).stdout.decode("utf-8")
-    return write_once(path, parse_annual(source, extract(raw), today=today) | {"observedOn": today.isoformat()})
+    raw = read_verified_pdf(document, source["sha256"])
+    return write_once(path, parse_annual(source, (extract or extract_pdf)(raw), today=today) | {"observedOn": today.isoformat()})
 
 
 def official_notice_source(venue):
@@ -426,20 +491,20 @@ def load_evidence(public, current, *, cache=CACHE):
     cache = Path(cache)
     annual = q.iso_day(public.get("baseline", {}).get("annualEnd"))
     if annual:
-        stored = safe_json(annual_path(cache, symbol, annual))
+        path = annual_path(cache, symbol, annual)
+        stored = safe_json(path)
         seen_on = q.iso_day(stored.get("observedOn"))
         if (stored.get("symbol") == symbol and stored.get("periodEnd") == annual.isoformat()
                 and annual_metadata(stored, today=today) and seen_on and seen_on <= today):
             meta = {k: stored[k] for k in ("url", "date", "periodEnd", "source")}
-            if verified_quote_permission(stored) and isinstance(stored.get("riskFactors"), list):
-                budget = 25
-                for row in stored["riskFactors"][:4]:
-                    if not isinstance(row, dict):
-                        continue
-                    item, page = row.get("text"), row.get("page")
-                    if isinstance(item, str) and 5 <= (words := risk_quote_budget(item)) <= budget and type(page) is int and 1 <= page <= 320:
-                        risk.append(meta | {"text": item, "page": page})
-                        budget -= words
+            budget = 25
+            for row in reviewed_risk_rows(stored, path, current)[:4]:
+                if not isinstance(row, dict):
+                    continue
+                item, page = row.get("text"), row.get("page")
+                if isinstance(item, str) and 5 <= (words := risk_quote_budget(item)) <= budget and type(page) is int and 1 <= page <= 320:
+                    risk.append(meta | {"text": item, "page": page})
+                    budget -= words
             revenue = stored.get("revenue")
             for row in revenue[:12] if isinstance(revenue, list) else ():
                 if not isinstance(row, dict) or row.get("kind") not in CATEGORIES:
@@ -488,6 +553,7 @@ def main():
     annual = choices.add_parser("annual", help="import one authorized PDF + reviewed filing metadata")
     annual.add_argument("--metadata", type=Path, required=True)
     annual.add_argument("--pdf", type=Path, required=True)
+    annual.add_argument("--enrich-risk", action="store_true", help="append approved short quotes from identical local PDF, never overwrite receipt")
     daily = choices.add_parser("daily", help="import one licensed daily CSV obtained from dataset 18415/18418")
     daily.add_argument("--market", choices=DATASETS, required=True)
     daily.add_argument("--day", type=dt.date.fromisoformat, required=True)
@@ -497,7 +563,7 @@ def main():
     opts = cli.parse_args()
     try:
         if opts.command == "annual":
-            stored = ingest_annual(opts.cache, opts.metadata, opts.pdf)
+            stored = ingest_annual(opts.cache, opts.metadata, opts.pdf, enrich_risk=opts.enrich_risk)
         elif opts.fetch_published:
             stored = download_daily_notices(opts.cache, opts.market, opts.day)
         else:

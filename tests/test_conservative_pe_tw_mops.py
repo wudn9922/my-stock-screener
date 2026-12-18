@@ -92,6 +92,44 @@ class TaiwanEvidenceTests(unittest.TestCase):
         self.rights.write_text("{}")
         self.assertFalse(mops.load_evidence(PUBLIC, NOW, cache=self.cache).risk)
 
+    def test_late_independent_quote_grant_enriches_identical_local_pdf_without_replacement(self):
+        first = NOW.date() - dt.timedelta(days=1)
+        extract = Mock(return_value=ANNUAL)
+        self.assertTrue(mops.ingest_annual(self.cache, self.meta, self.pdf, today=first, extract=extract))
+        path = mops.annual_path(self.cache, PUBLIC["symbol"], dt.date(2025, 12, 31))
+        original = path.read_bytes()
+        self.assertFalse(mops.load_evidence(PUBLIC, NOW, cache=self.cache).risk)
+        with self.assertRaisesRegex(ValueError, "independent"):
+            mops.ingest_annual(self.cache, self.meta, self.pdf, today=NOW.date(), extract=extract, enrich_risk=True, current=NOW)
+        self.authorize_short_fixture()
+        self.meta.write_text(json.dumps(META | {"date": "2026-05-11"}))
+        with self.assertRaisesRegex(ValueError, "identical"):
+            mops.ingest_annual(self.cache, self.meta, self.pdf, today=NOW.date(), extract=extract, enrich_risk=True, current=NOW)
+        self.meta.write_text(json.dumps(META))
+        self.pdf.write_bytes(b"%PDF-1.4 different local bytes")
+        with self.assertRaisesRegex(ValueError, "digest"):
+            mops.ingest_annual(self.cache, self.meta, self.pdf, today=NOW.date(), extract=extract, enrich_risk=True, current=NOW)
+        extract.assert_called_once_with(PDF)
+        self.pdf.write_bytes(PDF)
+        self.assertTrue(mops.ingest_annual(self.cache, self.meta, self.pdf, today=NOW.date(), extract=extract, enrich_risk=True, current=NOW))
+        self.assertEqual(path.read_bytes(), original)
+        delta = mops.risk_receipt_path(path)
+        pinned = delta.read_bytes()
+        self.pdf.unlink()  # A second invocation neither rereads nor reparses an existing add-on.
+        self.assertFalse(mops.ingest_annual(self.cache, self.meta, self.pdf, today=NOW.date(), extract=extract, enrich_risk=True, current=NOW))
+        self.assertEqual(extract.call_count, 2)
+        self.assertEqual(delta.read_bytes(), pinned)
+        self.assertFalse(mops.load_evidence(PUBLIC, NOW - dt.timedelta(days=1), cache=self.cache).risk)
+        self.assertFalse(mops.load_evidence(PUBLIC, NOW - dt.timedelta(seconds=1), cache=self.cache).risk)
+        self.assertEqual(json.loads(pinned)["observedAt"], NOW.isoformat())
+        self.assertEqual(mops.load_evidence(PUBLIC, NOW, cache=self.cache).risk[0]["text"], RISK)
+        delta.write_text(pinned.decode().replace(META["sha256"], "9" * 64))
+        self.assertFalse(mops.load_evidence(PUBLIC, NOW, cache=self.cache).risk)
+        delta.write_bytes(pinned)
+        self.rights.write_text(json.dumps({"version": 1, "riskQuoteGrants": []}))
+        self.assertFalse(mops.load_evidence(PUBLIC, NOW, cache=self.cache).risk)
+        self.assertEqual(path.read_bytes(), original)
+
     def test_annual_metadata_alone_cannot_approve_prose_and_wrong_period_fails_closed(self):
         record = mops.parse_annual(META, ANNUAL, today=NOW.date())
         self.assertEqual(record["riskFactors"], [])
