@@ -1,3 +1,5 @@
+from contextlib import redirect_stdout
+from io import StringIO
 import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -19,6 +21,98 @@ def calendar(**sections):
     return {'data': {'filed': {'rows': []}, 'upcoming': {'upcomingTable': {'rows': []}}, 'priced': {'rows': []}, **sections}}
 
 class MarketExtrasTests(unittest.TestCase):
+    @staticmethod
+    def quote_diagnostic(output):
+        prefix = 'Market extras quote diagnostic: '
+        records = [line[len(prefix):] for line in output.getvalue().splitlines() if line.startswith(prefix)]
+        if len(records) != 1:
+            raise AssertionError(f'expected one bounded diagnostic, got {len(records)}')
+        return json.loads(records[0])
+
+    def test_failed_premarket_counts_actual_failures_separately_from_deadline_skips_only_in_log(self):
+        now = datetime(2026, 12, 18, 12, 47, tzinfo=timezone.utc)
+        recent = ['ZZPRIVATEBATCHA', 'ZZPRIVATEBATCHB']
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            dest.mkdir(parents=True)
+            (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': recent}))
+            old_ipo = b'{"version":1,"companies":[]}\n'
+            old_status = b'{"version":1,"generatedAt":"kept"}\n'
+            (dest / 'ipo-watch.json').write_bytes(old_ipo)
+            (dest / 'extended-quotes-status.json').write_bytes(old_status)
+            called = []
+
+            def fetch(url):
+                if '/ipo/' in url:
+                    raise requests.ReadTimeout('PROVIDER_BODY_DO_NOT_LOG')
+                symbol = url.split('/quote/')[1].split('/')[0]
+                called.append(symbol)
+                if symbol == 'AAPL':
+                    raise requests.ReadTimeout('PROVIDER_BODY_DO_NOT_LOG')
+                if symbol in {'NVDA', 'MSFT', recent[0]}:
+                    response = requests.Response()
+                    response.status_code = {'NVDA': 429, 'MSFT': 503, recent[0]: 403}[symbol]
+                    raise requests.HTTPError('PROVIDER_BODY_DO_NOT_LOG', response=response)
+                if symbol == 'AMZN':
+                    return {'data': None}
+                day = 17 if symbol == 'META' else 18
+                time_of_trade = '16:15:00' if symbol == 'GOOGL' else '07:22:00'
+                return {'data': {'lastUpdateInfo': [f'Data last updated Dec {day}, 2026'], 'tradeDetailTable': {
+                    'rows': [{'time': time_of_trade, 'price': 'PRIVATE_PAYLOAD' if symbol == 'TSLA' else '$100.25'}]}}}
+
+            out = StringIO()
+            with (redirect_stdout(out),
+                  patch.object(builder, 'QUOTE_WORKERS', 1),
+                  patch.object(builder.time, 'monotonic', side_effect=lambda: 151 if len(called) > len(CORE_QUOTES) else 0)):
+                self.assertEqual(collect(root, fetch, now, limit=len(CORE_QUOTES) + len(recent), modes=('pre',)), builder.FAILED)
+            self.assertEqual(called, [*CORE_QUOTES, recent[0]])
+            data = self.quote_diagnostic(out)
+            self.assertEqual((data['plannedSlots'], data['attemptedSlots'], data['deadlineSkippedSlots'],
+                              data['qualifiedCurrentSlots']), (9, 8, 1, 0))
+            expected = {
+                'AAPL': 'transport_timeout', 'NVDA': 'http_429', 'MSFT': 'http_5xx', 'AMZN': 'no_trade',
+                'GOOGL': 'wrong_session', 'META': 'wrong_trading_date', 'TSLA': 'invalid_fields',
+            }
+            self.assertEqual(data['byMode'], {'pre': {'http_4xx': 1, **{outcome: 1 for outcome in expected.values()}}})
+            self.assertEqual(data['core'], {symbol: {'pre': outcome} for symbol, outcome in expected.items()})
+            for hidden in (*recent, 'PROVIDER_BODY_DO_NOT_LOG', 'PRIVATE_PAYLOAD', 'api.nasdaq.com'):
+                self.assertNotIn(hidden, out.getvalue())
+            self.assertEqual((dest / 'ipo-watch.json').read_bytes(), old_ipo)
+            self.assertEqual((dest / 'extended-quotes-status.json').read_bytes(), old_status)
+            self.assertFalse((dest / 'extended-quotes').exists())
+
+    def test_non_new_current_trade_is_observed_without_changing_partial_publish(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            quotes = dest / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            ipo = dest / 'ipo-watch.json'
+            ipo_before = b'{"version":1,"companies":[]}\n'
+            ipo.write_bytes(ipo_before)
+            quote = quotes / 'AAPL.json'
+            old_time = '2026-11-04T00:59:53+00:00'
+            quote.write_text(json.dumps({'version': 1, 'symbol': 'AAPL',
+                                          'post': {'status': 'ok', 'price': 123.45, 'asOf': old_time}}))
+
+            def fetch(url):
+                if '/ipo/' in url:
+                    raise requests.ReadTimeout()
+                return payload()
+
+            out = StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(collect(root, fetch, NOW, limit=1, modes=('post',)), builder.PARTIAL)
+            summary = self.quote_diagnostic(out)
+            self.assertEqual(summary['byMode'], {'post': {'non_new_trade': 1}})
+            self.assertEqual(summary['qualifiedCurrentSlots'], 1)
+            status = json.loads((dest / 'extended-quotes-status.json').read_text())
+            self.assertEqual(status['quotes'], {'state': 'verified', 'verifiedSlots': 1})
+            self.assertEqual(status['delivery'], 'partial')
+            self.assertEqual(ipo.read_bytes(), ipo_before)
+            self.assertEqual(json.loads(quote.read_text())['post']['asOf'], old_time)
+
     def test_failed_ipo_publishes_only_current_quotes_and_does_not_advance_201_skips(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

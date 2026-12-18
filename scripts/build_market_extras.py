@@ -5,6 +5,7 @@ observations retain their actual timestamps. Raw response bodies are never publi
 """
 from __future__ import annotations
 import argparse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import json
@@ -202,31 +203,61 @@ def source_extended_window(stamp, mode, calendar):
     return 240 <= minute < opened if mode == 'pre' else closed <= minute < min(1200, closed + 240)
 
 
-def extended_quote(payload, symbol, mode, now, calendar=None):
+def quote_observation(payload, symbol, mode, now, calendar=None):
+    """Return the existing public snapshot and a bounded, log-only reason for this attempt."""
     page = f'https://www.nasdaq.com/market-activity/stocks/{symbol.lower()}/' + ('pre-market' if mode == 'pre' else 'after-hours')
     base = {'status': 'unavailable', 'price': None, 'asOf': None, 'sourceUrl': page, 'reason': '來源未提供此時段成交報價'}
     data = payload.get('data')
     if not isinstance(data, dict):
-        return base
+        return base, 'no_trade' if data is None else 'invalid_fields'
     trades = (data.get('tradeDetailTable') or {}).get('rows') or []
     update = ' '.join(data.get('lastUpdateInfo') or [])
     date = re.search(r'Data last updated ([A-Z][a-z]{2} \d{1,2}, \d{4})', update)
-    if not trades or not date:
-        return base
+    if not trades:
+        return base, 'no_trade'
+    if not date:
+        return base, 'invalid_fields'
     row = trades[0]
     # Time is the last actual trade, not the page's refresh time or the regular close.
     try:
         stamp = datetime.strptime(date[1] + ' ' + row['time'], '%b %d, %Y %H:%M:%S').replace(tzinfo=NEW_YORK)
         price_text = str(row['price']).replace('$', '').replace(',', '')
         if not re.fullmatch(r'\d+(?:\.\d+)?', price_text):
-            return base
+            return base, 'invalid_fields'
         price = float(price_text)
         window = source_extended_window(stamp, mode, calendar)
-        if not math.isfinite(price) or price <= 0 or not window or stamp.timestamp() > now.timestamp() + 300:
-            return base
+        if not math.isfinite(price) or price <= 0:
+            return base, 'invalid_fields'
+        if not window:
+            return base, 'wrong_session'
+        if stamp.timestamp() > now.timestamp() + 300:
+            return base, 'future_timestamp'
     except (KeyError, TypeError, ValueError, OverflowError, OSError):
-        return base
-    return {**base, 'status': 'ok', 'price': price, 'asOf': stamp.astimezone(timezone.utc).isoformat(), 'reason': None}
+        return base, 'invalid_fields'
+    return ({**base, 'status': 'ok', 'price': price, 'asOf': stamp.astimezone(timezone.utc).isoformat(), 'reason': None},
+            'trade_observed')
+
+
+def extended_quote(payload, symbol, mode, now, calendar=None):
+    # Preserve the standalone snapshot parser, including diagnostics being absent from its return value.
+    return quote_observation(payload, symbol, mode, now, calendar)[0]
+
+
+def quote_transport_outcome(error):
+    """Do not serialize exceptions: even a message or response URL can contain sensitive details."""
+    if isinstance(error, requests.Timeout):
+        return 'transport_timeout'
+    if isinstance(error, requests.HTTPError) and error.response is not None:
+        code = error.response.status_code
+        if isinstance(code, int):
+            if code == 429:
+                return 'http_429'
+            if 400 <= code < 500:
+                return 'http_4xx'
+            if 500 <= code < 600:
+                return 'http_5xx'
+    return 'transport_error'
+
 
 CORE_QUOTES = ('AAPL', 'NVDA', 'MSFT', 'AMZN', 'GOOGL', 'META', 'TSLA')
 MODES = ('pre', 'post')
@@ -571,16 +602,27 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         url = f'https://api.nasdaq.com/api/quote/{symbol}/extended-trading?assetclass=stocks&markettype={mode}'
         try:
             raw = session_get(url, remaining) if getter is fetch else getter(url)
-            incoming = extended_quote(raw, symbol, mode, at, calendar)
+            incoming, outcome = quote_observation(raw, symbol, mode, at, calendar)
+            if outcome == 'trade_observed':
+                observed = datetime.fromisoformat(incoming['asOf']).astimezone(NEW_YORK).date()
+                if observed != at.astimezone(NEW_YORK).date():
+                    outcome = 'wrong_trading_date'
+                elif isinstance(prior.get('asOf'), str) and incoming['asOf'] <= prior['asOf']:
+                    # Identical trades can still qualify for existing same-session delivery;
+                    # this measures progress only and must not influence publication.
+                    outcome = 'non_new_trade'
             if prior.get('price') and prior.get('asOf') and (not incoming.get('asOf') or incoming['asOf'] < prior['asOf']):
                 value = {**prior, 'status': 'stale', 'reason': '來源本次沒有較新的此時段成交，顯示上次可用報價'}
             else:
                 value = incoming
-        except (requests.RequestException, AttributeError, ValueError, TypeError):
+        except (requests.RequestException, AttributeError, ValueError, TypeError) as error:
+            outcome = quote_transport_outcome(error) if isinstance(error, requests.RequestException) else 'invalid_fields'
             value = {**prior, 'status': 'stale', 'reason': '公開來源連線失敗，保留上次報價時間'}
-        return {**value, 'attemptedAt': attempted_at}
+        return {**value, 'attemptedAt': attempted_at}, outcome
 
     attempts = {symbol: {} for symbol, _, _ in queue}
+    outcomes = {mode: Counter() for mode in modes}
+    core_outcomes = {}
     try:
         with ThreadPoolExecutor(max_workers=QUOTE_WORKERS) as pool:
             futures = {
@@ -592,7 +634,12 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 result = future.result()
                 if result is not None:
                     symbol, mode = futures[future]
-                    attempts[symbol][mode] = result
+                    value, outcome = result
+                    attempts[symbol][mode] = value
+                    outcomes[mode][outcome] += 1
+                    # At most the seven built-in tickers; never log user-held/list-derived identifiers.
+                    if symbol in CORE_QUOTES:
+                        core_outcomes.setdefault(symbol, {})[mode] = outcome
     finally:
         for session in sessions:
             session.close()
@@ -607,6 +654,14 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                           == datetime.fromisoformat(row['attemptedAt']).astimezone(NEW_YORK).date()}
                  for symbol, fresh in attempts.items()}
     current_trade_slots = sum(map(len, qualified.values()))
+    # Include failures where nothing can be published and no status file will be written.
+    # Skips are execution-budget outcomes, never provider failures or fresh observations.
+    attempted_slots = sum(sum(by_mode.values()) for by_mode in outcomes.values())
+    planned_slots = len(queue) * len(modes)
+    summary = {'cohort': cohort, 'plannedSlots': planned_slots, 'attemptedSlots': attempted_slots,
+               'deadlineSkippedSlots': planned_slots - attempted_slots, 'qualifiedCurrentSlots': current_trade_slots,
+               'byMode': outcomes, 'core': core_outcomes}
+    print('Market extras quote diagnostic: ' + json.dumps(summary, sort_keys=True, separators=(',', ':')), flush=True)
     if ipo_error_type and not current_trade_slots:
         print(f'Market extras failed: IPO {ipo_error_type}; no verified current-session quotes; '
               f'{counts[0]} symbols skipped by deadline; previous snapshots retained', flush=True)
