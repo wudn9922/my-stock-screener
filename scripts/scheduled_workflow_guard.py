@@ -195,6 +195,19 @@ DISPATCH_SLOTS = {
     "fundamentals.yml": ("23 17,20 * * *",),
 }
 
+# A deduplication clock for manual delivery requests, not a native schedule
+# or an expected periodic heartbeat. Keep before/after receipts comparable.
+DISPATCH_ONLY_SLOTS = {
+    "conservative-pe-free-fill.yml": ("37 * * * *",),
+}
+
+
+def delivery_crons(workflow):
+    if workflow in DISPATCH_ONLY_SLOTS:
+        return DISPATCH_ONLY_SLOTS[workflow]
+    return SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
+
+
 # A one-way backup relationship, not a shared window: the Taiwan 03:37
 # Fundamentals cron may yield to that night's verified 04:23 dispatch when
 # GitHub queues it too late (run 47465171558). No other run gets this alias.
@@ -215,13 +228,15 @@ def clock_for(workflow, *, external=False):
     if workflow == "ma-recommendations.yml":
         # The 2nd and 3rd are primary/fallback for one monthly shard.
         return CronClock(("0 0 1 * *",))
-    crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
+    crons = delivery_crons(workflow)
     if external:
         crons = tuple(cron for cron in crons if not native_only_cron(workflow, cron))
     return CronClock(crons)
 
 
 def cron_for_slot(workflow, slot):
+    if workflow in DISPATCH_ONLY_SLOTS:
+        return ""  # The dedup slot must not masquerade as a native cron.
     return next((cron for cron in SCHEDULES[workflow][1]
                  if slot in parse_cron(cron).times_for(slot.date())), "")
 
