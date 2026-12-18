@@ -41,6 +41,7 @@ jobs:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       taiwan: ${{ steps.plan.outputs.taiwan }}
       slot: ${{ needs.delivery-slot.outputs.slot }}

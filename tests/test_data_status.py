@@ -582,6 +582,11 @@ class DataStatusTests(unittest.TestCase):
             self.assertEqual(status["summary"]["late"], 1)
         preview = {"display_title": "Saturday US preview", "status": "completed", "conclusion": "success",
                    "created_at": "2026-12-19T09:00:00Z", "updated_at": "2026-12-19T09:30:00Z"}
+        earlier_preview = {**preview, "created_at": "2026-12-13T09:00:00Z", "updated_at": "2026-12-13T09:30:00Z"}
+        waiting = lookup("2026-12-19T08:46:59Z", [earlier_preview])
+        self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
+        self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2026-12-19）")
+        self.assertEqual(lookup(at, [earlier_preview])["status"], "late")
         self.assertEqual(lookup(at, [preview])["status"], "late")
         run = {**preview, "display_title": "Saturday US publication"}
         self.assertEqual(lookup(at, [preview, run])["conclusion"], "success")
@@ -627,10 +632,24 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
         self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2027-01-01）")
         self.assertIsNone(waiting["cadence"]["lastSuccessAt"])
-        self.assertEqual(lookup("2027-01-01T08:00:00Z", [])["cadence"]["status"], "missing")
+        crossed = lookup("2027-01-01T08:00:00Z", [])
+        self.assertEqual(crossed["cadence"]["status"], "missing")
+        self.assertIn("已到首次排程（2027-01-01 16:00 台北）", crossed["reason"])
         self.assertEqual(lookup(before, None)["cadence"]["status"], "unknown")
         failed = lookup(before, [{"status": "completed", "conclusion": "failure"}])
         self.assertEqual((failed["conclusion"], failed["cadence"]["status"]), ("failure", "missing"))
+
+    def test_japan_fit_warns_after_policy_review_even_if_the_fit_is_fresh(self):
+        source = next(s for s in SOURCES if s.id == "jp-band")
+        data = {"generatedAt": "2026-12-17T04:00:00Z",
+                "monthlyFit": {"asOf": "2026-12-17", "status": "ok"},
+                "policyReview": {"verifiedThrough": "2026-10-30", "reviewOn": "2026-12-18", "status": "ok"}}
+        self.assertEqual(evaluate(source, data, now("2026-12-17T06:00:00Z"))["status"], "ok")
+        # A retained snapshot's status field is still 'ok' but its review date is past.
+        after = evaluate(source, data, now("2026-12-18T06:00:00Z"))
+        self.assertEqual(after["status"], "stale")
+        self.assertIn("日銀政策利率需複核", after["reason"])
+        self.assertIn("2026-10-30", after["reason"])
 
     def test_real_shapes_and_conservative_fetch_coverage(self):
         at = now("2026-10-28T12:00:00Z")

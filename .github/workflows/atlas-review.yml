@@ -306,7 +306,7 @@ jobs:
           KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
         run: |
           cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
-          pip install requests numpy pandas yfinance openpyxl xlrd lxml pyyaml 'exchange-calendars>=4.5,<5.0'
+          pip install -c requirements.txt requests numpy pandas yfinance openpyxl xlrd lxml pyyaml exchange-calendars
           python -m unittest discover -s tests -p 'test_backfill_q4_eps_8k*.py' -v
           python -m unittest discover -s tests -p test_financials.py -v
           python -m unittest discover -s tests -p test_market_calendar.py -v
@@ -348,7 +348,9 @@ jobs:
   site-regressions:
     needs: input-snapshot
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    # #865 shard 6 lost two 360s install attempts, then reached 379/391
+    # regressions before the runner timeout. Keep install bounded independently.
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -446,6 +448,7 @@ jobs:
     needs: [verify-core, site-regressions, full-market-report]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Require core verification, every browser shard and full market report
         env:

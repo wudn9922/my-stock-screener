@@ -112,7 +112,7 @@ test('Atlas 13 A: My data status identifies the previous Taiwan trading day', as
     .toBeVisible();
 });
 
-test('Atlas 13 A: stock volume and relative strength include a verified same-day close', async ({ page }) => {
+test('Atlas 13 A: stock volume and relative strength include a verified same-day close', async ({ page }, info) => {
   const now = Date.parse('2026-11-05T06:00:00Z');
   await page.clock.install({ time: new Date(now) });
   await mockMarketLogin(page);
@@ -171,13 +171,23 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   await expect(allDay).toContainText(chartRatio + ' 倍');
   await expect(allDay).toContainText('含收盤集合競價');
   await expect(allDay).not.toContainText('累計至');
+  const anomaly = volume.getByRole('region', { name: '異常量' });
+  await expect(anomaly).toBeVisible();
+  await expect(anomaly.getByLabel('異常放量門檻')).toBeVisible();
+  const widths = await anomaly.evaluate(el => ({ own: el.clientWidth, parent: el.parentElement!.clientWidth, overflow: el.scrollWidth - el.clientWidth }));
+  expect(widths.own).toBeGreaterThan(widths.parent * 0.8);
+  expect(widths.overflow).toBeLessThanOrEqual(1);
+  await info.attach('volume-controls-responsive.png', { body: await anomaly.screenshot(), contentType: 'image/png' });
+
   await page.getByTestId('stock-tab-research').click();
-  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026-11-03 · 至 2026-11-05');
+  await expect(page.getByTestId('research-return-range')).toHaveText('起點 2026/11/03 · 至 2026/11/05');
   await expect(page.locator('.analysis-caption')).toContainText('2 個共同交易日 · 藍：台積電／金：加權指數');
   const ranks = page.getByTestId('stock-rs');
   await expect(ranks.locator('b')).toHaveText('80');
-  await expect(ranks).toContainText('RS 百分位資料日 2026-11-04（全市場每晚更新）');
-  await expect(ranks).toContainText('走勢至 2026-11-05');
+  await expect(ranks).toContainText('RS 百分位資料日 2026/11/04（全市場每晚更新）');
+  await expect(ranks).toContainText('走勢至 2026/11/05');
+  await expect(ranks.locator('time')).toHaveText(['2026/11/04', '2026/11/05']);
+  for (const locator of await ranks.locator('time').all()) await expect(locator).toHaveCSS('white-space', 'nowrap');
 });
 
 test('Atlas 13 A: Japan separates observation, policy effective day and waiting monthly fit', async ({ page }) => {
