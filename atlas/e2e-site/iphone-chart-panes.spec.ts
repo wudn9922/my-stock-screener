@@ -191,12 +191,13 @@ for (const symbol of symbols) {
           const item = row.querySelector('td:nth-child(2)')!.getBoundingClientRect();
           return { left: item.left, right: item.right, top: item.top, bottom: item.bottom };
         });
-        return { left: host.left, right: host.right, bottom: host.bottom, dock: dock.toJSON(), navTop: nav.top,
+        return { left: host.left, right: host.right, bottom: host.bottom, height: host.height, dock: dock.toJSON(), navTop: nav.top,
           plot, axis: table.querySelector('tr:last-child')!.getBoundingClientRect().toJSON() };
       });
       expect(Math.abs(bounds.plot[0].left - bounds.left)).toBeLessThanOrEqual(2);
       expect(bounds.plot[0].right - bounds.left).toBeGreaterThan(300);
       expect(bounds.plot[0].bottom - bounds.plot[0].top).toBeGreaterThan(200);
+      expect(bounds.plot[0].bottom - bounds.plot[0].top).toBeGreaterThan(bounds.height * 0.55);
       for (const [i, pane] of bounds.plot.entries()) {
         expect(pane.left).toBe(bounds.plot[0].left);
         expect(pane.right).toBe(bounds.plot[0].right);

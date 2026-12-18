@@ -220,6 +220,14 @@
   white-space: normal;
   line-height: 1.35;
 }
+@media (min-width: 1100px) {
+  /* Taipei date + time adds a full token group to four-digit prices.
+     Keep it in the existing row, letting the adjacent indicator strip scroll. */
+  .chart-overlay[data-tw-intraday] .ohlc-header {
+    flex: 0 0 auto;
+    max-width: 70%;
+  }
+}
 .indicator-chips {
   display: flex;
   align-items: center;

@@ -6,6 +6,7 @@ import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/Fi
 import { peAtPrices } from '../../fundamentals/peRiver';
 import type { BarResult } from '../../market-data/MarketDataProvider';
 import { chartReadoutSession } from '../foreignSessionSelection';
+import { useCompactForeignFlow } from '../mobileForeignFlow';
 import { getMarketProfile } from '../../market-data/MarketProfile';
 
 const TITLES = { '1D': '歷史本益比 · 日收盤（倍）', '1W': '歷史本益比 · 週收盤（倍）' } as const;
@@ -43,6 +44,7 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     ? pePaneSegments(series.points, timeframe, getMarketProfile(symbol))
     : [], [series, timeframe, symbol]);
   const hasData = segments.length > 0;
+  const compact = useCompactForeignFlow();
   const paneRef = useRef<{
     watermark: ReturnType<typeof createTextWatermark<Time>>;
     trend: ISeriesApi<'Line'>;
@@ -56,7 +58,6 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
       priceFormat: { type: 'price' as const, precision: 1, minMove: 0.1 } };
     const trend = chart.addSeries(LineSeries, { ...common, lineWidth: 2, pointMarkersVisible: false }, pane.paneIndex());
     const dots = chart.addSeries(LineSeries, { ...common, lineVisible: false, pointMarkersVisible: true, pointMarkersRadius: 2 }, pane.paneIndex());
-    pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * 0.30);
     trend.priceScale().applyOptions({ scaleMargins: { top: 0.26, bottom: 0.12 } });
     const watermark = createTextWatermark(pane, { horzAlign: 'left', vertAlign: 'top', lines: [] });
     paneRef.current = { watermark, trend, dots };
@@ -67,6 +68,12 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
       chart.removeSeries(trend);
     };
   }, [chart, hasData]);
+  useLayoutEffect(() => {
+    const pane = paneRef.current?.trend.getPane();
+    // Phones share their fixed viewport with foreign flow and independent
+    // volume. Keep price the clear majority without remounting any pane.
+    pane?.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (compact ? 0.26 : 0.30));
+  }, [chart, compact, hasData]);
   useLayoutEffect(() => {
     const state = paneRef.current;
     if (!state) return;

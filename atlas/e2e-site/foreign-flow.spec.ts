@@ -421,6 +421,19 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
   const plot = page.getByTestId('chart');
   const readout = details.locator('.foreign-flow-value');
   const widths = [320, 375, 390] as const;
+  const leavePlot = async () => {
+    // Recovery can scroll the chart under (1, 1), so leave the actual chart
+    // for a hit-tested point on the fixed site navigation rather than a
+    // coordinate that may now be a valid historical K-line hover.
+    const nav = (await page.locator('.site-tabbar').boundingBox())!;
+    const point = { x: nav.x + nav.width / 4, y: nav.y + nav.height / 2 };
+    const outside = await page.evaluate(({ x, y }) => {
+      const target = document.elementFromPoint(x, y);
+      return !!target?.closest('.site-tabbar') && !target.closest('.chart-host');
+    }, point);
+    expect(outside).toBe(true);
+    await page.mouse.move(point.x, point.y);
+  };
   const starting = new Map<string, { flowHeight: number; plotTop: number }>();
   async function collapsed() {
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
@@ -497,7 +510,14 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
   await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
   for (const width of widths) {
     await page.setViewportSize({ width, height: 844 });
-    await page.mouse.move(1, 1);
+    if (width === widths[0]) {
+      const before = await page.evaluate(() => ({
+        mainScrollTop: document.querySelector('.site-main')?.scrollTop,
+        oldPointInsideChart: !!document.elementFromPoint(1, 1)?.closest('.chart-host'),
+      }));
+      await test.info().attach('chart recovery scroll and former exit coordinate', { body: JSON.stringify(before), contentType: 'application/json' });
+    }
+    await leavePlot();
     if (!isMobile) await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
     await expect(disclosure).not.toContainText('末筆無資料');
     await expect(disclosure).toHaveAccessibleName(/0\.00%/);
@@ -533,7 +553,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 張)/);
     await disclosure.click();
     await checkCollapsed(width);
-    await page.mouse.move(1, 1);
+    await leavePlot();
     // Changing timeline or viewport must not reopen the panel.
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
   }
