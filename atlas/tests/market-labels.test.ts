@@ -12,7 +12,7 @@ type PublicTimeLabelOptions = {
   };
 };
 
-function labels(symbol: string, timeframe: '1D' | '1M' | '5m') {
+function labels(symbol: string, timeframe: '1D' | '1W' | '1M' | '5m') {
   return marketTimeOptions(getMarketProfile(symbol), timeframe) as PublicTimeLabelOptions;
 }
 
@@ -98,11 +98,12 @@ describe('market-aware chart and measurement labels', () => {
     expect(options.localization?.timeFormatter?.(time)).toContain(expected + ' 台北');
   });
 
-  it('keeps US date labels on canonical UTC dates', () => {
+  it.each(['1D', '1W', '1M'] as const)('shows US %s as year/month/day on its unchanged UTC candle day', (timeframe) => {
     const timestamp = (Date.parse('2026-10-01T00:00:00Z') / 1000) as UTCTimestamp;
-    const options = labels('AAPL', '1M');
+    const options = labels('AAPL', timeframe);
 
-    expect(options.localization?.timeFormatter?.(timestamp)).toBe('01/10/2026');
+    expect(options.localization?.timeFormatter?.(timestamp)).toBe('2026/10/01');
+    expect(options.localization?.timeFormatter?.('2026-11-10')).toBe('2026/11/10');
     expect(options.timeScale?.tickMarkFormatter?.(timestamp, TickMarkType.Month)).toBe('10月');
   });
 

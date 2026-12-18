@@ -22,6 +22,16 @@ describe('site routes', () => {
     expect(route('?page=nope')).toEqual({ page: 'markets', market: 'tw' });
   });
 
+  it('round-trips the screener market and preserves an explicit group and conditions', () => {
+    const r = { page: 'screener', market: 'us', group: 'tw_g1', f: 'vol:700000' } as const;
+    const url = '?page=screener&market=us&group=tw_g1&f=vol%3A700000';
+    expect(parseRoute(url)).toEqual({ route: r, rewrite: false });
+    expect(serializeRoute(r)).toBe(url);
+    expect(parseRoute('?page=screener&market=us')).toEqual({ route: { page: 'screener', market: 'us' }, rewrite: false });
+    expect(route('?page=screener&market= TW ')).toEqual({ page: 'screener', market: 'tw' });
+    expect(route('?page=screener&market=jp')).toEqual({ page: 'screener' });
+  });
+
   it('round-trips stock research and drops unsupported or unrelated comparison options', () => {
     const url = '?page=chart&symbol=2330.TW&tf=1W&view=research&benchmark=^TWOII&sessions=252';
     const r = { page: 'chart', symbol: '2330.TW', tf: '1W', view: 'research', benchmark: '^TWOII', sessions: 252 } as const;
