@@ -20,7 +20,7 @@ import json
 import os
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -56,14 +56,14 @@ def site_universe() -> list[str]:
     return sorted(parse_us_listed(texts[0], texts[1], {}))
 
 
-def download(symbols, start=PRICE_START, batch=150, retries=5, adjusted=False):
+def download(symbols, start=PRICE_START, batch=150, retries=5, adjusted=False, *, end=None):
     import yfinance as yf
     closes, vols = [], []
     for i in range(0, len(symbols), batch):
         chunk = symbols[i:i + batch]
         for attempt in range(retries):
             try:
-                d = yf.download(chunk, start=start, progress=False, auto_adjust=adjusted, threads=True, group_by="column")
+                d = yf.download(chunk, start=start, end=end, progress=False, auto_adjust=adjusted, threads=True, group_by="column")
                 c, v = d["Close"], d["Volume"]
                 if isinstance(c, pd.Series):
                     c, v = c.to_frame(chunk[0]), v.to_frame(chunk[0])
@@ -79,9 +79,9 @@ def download(symbols, start=PRICE_START, batch=150, retries=5, adjusted=False):
     return c, v
 
 
-def index_bars(tickers, start=PRICE_START) -> dict[str, pd.DataFrame]:
+def index_bars(tickers, start=PRICE_START, *, end=None) -> dict[str, pd.DataFrame]:
     import yfinance as yf
-    d = yf.download(list(tickers), start=start, progress=False, auto_adjust=False, group_by="column")
+    d = yf.download(list(tickers), start=start, end=end, progress=False, auto_adjust=False, group_by="column")
     out = {}
     for t in tickers:
         df = pd.DataFrame({k: d[k][t] for k in ("Open", "High", "Low", "Close")}).dropna(subset=["Close"])
@@ -189,7 +189,13 @@ def main(argv=None):
     ap.add_argument("--prices", help="已下載的價格 pickle：{'close': DataFrame, 'volume': DataFrame}")
     ap.add_argument("--universe-file", help="股票清單 JSON 陣列（不在 repo 內執行時使用）")
     ap.add_argument("--save-prices", help="把下載的價格存成 pickle，下次可用 --prices")
+    ap.add_argument("--as-of", help="Append no newer than this verified, completed regular session")
+    ap.add_argument("--save-index-bars", help="Reuse exactly these staged index bars for the same run's signals")
     a = ap.parse_args(argv)
+    through = date.fromisoformat(a.as_of) if a.as_of else None
+    if through and through.isoformat() != a.as_of:
+        ap.error("--as-of must be YYYY-MM-DD")
+    end = (through + timedelta(days=1)).isoformat() if through else None
 
     if a.prices:
         p = pd.read_pickle(a.prices)
@@ -197,15 +203,23 @@ def main(argv=None):
     else:
         syms = json.loads(Path(a.universe_file).read_text(encoding="utf-8")) if a.universe_file else site_universe()
         print(f"股票 {len(syms)} 檔，下載中⋯", flush=True)
-        close, volume = download(syms)
+        close, volume = download(syms, end=end)
         if a.save_prices:
             pd.to_pickle({"close": close, "volume": volume}, a.save_prices)
     print("計算寬度長歷史⋯", flush=True)
     from scripts.indicator_liquidity import RULE
+    if through:
+        close, volume = close.loc[:a.as_of], volume.loc[:a.as_of]
     hist = breadth_history(close, volume, liquidity_market="us")
     hist = hist[hist["total60"] > 0]
     print("下載指數⋯", flush=True)
-    bars = index_bars(R.INDICES)
+    bars = index_bars(R.INDICES, end=end)
+    if through:
+        from .daily import validate_index_bars
+        bars = {key: frame.loc[:a.as_of] for key, frame in bars.items()}
+        validate_index_bars(bars, a.as_of)
+    if a.save_index_bars:
+        pd.to_pickle(bars, a.save_index_bars)
     cal = calibrate(hist, bars)
     cal["liquidityRule"] = RULE
     os.makedirs(a.out_dir, exist_ok=True)

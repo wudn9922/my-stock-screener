@@ -265,7 +265,7 @@ def main(argv=None, bars_loader=fetch_bars):
         breadth = jsonio.read_json(a.breadth)
         usa = (breadth.get("markets") or {}).get("us") or {}
         if cal.get("liquidityRule") != (usa.get("liquidity") or {}).get("rule"):
-            raise ValueError("網站寬度與歷史校準樣本口徑不同；等待同口徑校準，不混入舊樣本")
+            raise ValueError("網站寬度與歷史校準樣本口徑不同；等待同口徑自動校準，不混入舊樣本")
         hist, check = merge_history(load_history(a.history), site_us_breadth(breadth))
         worst = max([v for v in (check["maxAbsDiffMa20"], check["maxAbsDiffMa60"]) if v is not None], default=0)
         if worst > a.max_overlap_diff:

@@ -727,6 +727,31 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.publish("daily")
         self.assertEqual(self.remote("generated"), head)
 
+    def test_concurrent_breadth_calibration_does_not_publish_mixed_rule_bundle(self):
+        cal = "docs/report/breadth-us-calibration.json"
+        history = "docs/report/breadth-us-history.csv"
+        signals = "docs/report/breadth-signals.json"
+        paths = (cal, history, signals)
+        for path in paths:
+            self.write(path, b"previous validated version")
+        self.store.publish("universe")
+        self.store.restore()
+        for path in paths:
+            self.write(path, b"candidate automatic calibration")
+        competing = self.concurrent_generated({cal: b"another published calibration"})
+        with self.assertRaisesRegex(ValueError, "Concurrent same-path.*breadth-us-calibration"):
+            self.store.publish("universe")
+        self.assertEqual(self.remote("generated"), competing)
+        self.assertEqual(self.body(competing, history), b"previous validated version")
+        self.assertEqual(self.body(competing, signals), b"previous validated version")
+        self.store.restore()
+        for path in paths:
+            self.write(path, b"fresh complete bundle")
+        self.store.publish("universe")
+        published = self.remote("generated")
+        self.assertEqual(self.git("rev-parse", published + "^"), competing)
+        self.assertEqual([self.body(published, path) for path in paths], [b"fresh complete bundle"] * 3)
+
     def test_storage_helper_and_journal_union_need_only_the_standard_library(self):
         # q4-8k runs a copy of main's helper beside its copied dependency.
         folder = Path(self.temp.name) / "standalone"
