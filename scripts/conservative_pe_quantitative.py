@@ -37,9 +37,12 @@ HOST = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 
 class EvidenceNews(list):
-    def __init__(self, rows, quantitative=()):
+    def __init__(self, rows, quantitative=(), *, risks=(), announcements=(), announcement_coverage=None):
         super().__init__(rows)
         self.quantitative = list(quantitative)
+        self.risks = list(risks)
+        self.announcements = list(announcements)
+        self.announcement_coverage = announcement_coverage
 
 
 def iso_day(value):

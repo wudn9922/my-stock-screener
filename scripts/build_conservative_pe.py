@@ -783,7 +783,7 @@ def validate_answer(raw, news, segments):
     except (ValueError, TypeError):
         raise ProviderInvalid("invalid-json") from None
     fields = {"concern", "evidence", "affectedEarningsRatio", "confidence", "news", "segmentEvidence", "riskEvidence"}
-    if not isinstance(answer, dict) or not fields <= answer.keys() <= fields | {"quantitativeEvidence"}:
+    if not isinstance(answer, dict) or not fields <= answer.keys() <= fields | {"quantitativeEvidence", "officialAnnouncements"}:
         raise ProviderInvalid("validation:schema")
     for field in ("concern", "evidence"):
         if (not isinstance(answer[field], str) or not 0 < len(answer[field].strip()) <= 2000
@@ -814,13 +814,21 @@ def validate_answer(raw, news, segments):
         selected[pair] = allowed[pair]
     if excerpt is not None and (not segments or excerpt not in segments["facts"]):
         raise ProviderInvalid("validation:segment-not-in-input")
-    if risk is not None and (not segments or risk not in segments.get("riskFactors", [])):
+    risks = {row["text"]: row for row in getattr(news, "risks", [])}
+    cited_risk = risks.get(risk)
+    if risk is not None and not cited_risk and (not segments or risk not in segments.get("riskFactors", [])):
         raise ProviderInvalid("validation:risk-not-in-input")
+    announcement_refs = answer.get("officialAnnouncements", [])
+    allowed_announcements = {row["id"]: row for row in getattr(news, "announcements", [])}
+    if (not isinstance(announcement_refs, list) or len(announcement_refs) > 4
+            or any(not isinstance(key, str) or key not in allowed_announcements for key in announcement_refs)):
+        raise ProviderInvalid("validation:official-announcement-not-in-input")
+    selected_announcements = [allowed_announcements[key] for key in dict.fromkeys(announcement_refs)]
     facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
              else quantitative.prompt_facts(news, segments))
     citations, can_quantify = quantitative.cited_facts(
         answer.get("quantitativeEvidence", []), facts, answer["evidence"], ratio, excerpt)
-    if not selected and not risk and not facts:
+    if not selected and not risk and not facts and not selected_announcements:
         raise ProviderInvalid("validation:news-count")
     segment = None
     if excerpt:
@@ -834,9 +842,17 @@ def validate_answer(raw, news, segments):
         ratio = None
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"
                   and any(row["corroborates"] for row in citations) else "low")
-    return dict(concern=answer["concern"], evidence=answer["evidence"], affectedEarningsRatio=ratio,
-                confidence=confidence, news=list(selected.values()), segment=segment, riskEvidence=risk,
-                quantitativeCitations=citations)
+    validated = dict(concern=answer["concern"], evidence=answer["evidence"], affectedEarningsRatio=ratio,
+                     confidence=confidence, news=list(selected.values()), segment=segment, riskEvidence=risk,
+                     quantitativeCitations=citations)
+    if cited_risk:
+        validated["riskSource"] = {k: v for k, v in cited_risk.items() if k != "text"}
+    if selected_announcements:
+        validated["officialAnnouncements"] = selected_announcements
+    coverage = getattr(news, "announcement_coverage", None)
+    if type(coverage) is int:
+        validated["officialAnnouncementCoverage"] = coverage
+    return validated
 
 
 def retry_seconds(value, current):
@@ -1375,7 +1391,26 @@ def build_prompt(public, news, segments, row=None):
         included["metric"] = segments.get("metric", "operating-income")
         included["riskFactors"] = list(segments.get("riskFactors", []))
     verified = quantitative.prompt_facts(news, included)
+    risks = list(getattr(news, "risks", []))
+    announcements = [dict(item, id=f"A{i + 1}") for i, item in enumerate(getattr(news, "announcements", []))]
+    coverage = getattr(news, "announcement_coverage", None)
     evidence = dict(company=company, news=list(news), segments=included, quantitativeSources=verified)
+    if risks or announcements or any(row["source"] in {"official-mops-annual", "official-issuer-annual"} for row in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix.replace("Without verified numeric/filing evidence, news MUST cite at least one supplied item;",
+                                 "Cite verified filing/original risk, a supplied official announcement, or supplied news;")
+                  .replace("For a filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key.",
+                           "For a US segment-based filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key.")
+                  + " Taiwan annual riskEvidence must exactly copy one supplied riskFactors entry. "
+                  "Use officialAnnouncements (array of A identifiers, or []) to cite Taiwan official notices. "
+                  "These dated headlines/summaries are context, not quantitative grounds or verified news-body confidence. "
+                  "Coverage counts available open daily receipts, not all notices or a proved empty period. Input:\n" + delimiter)
+    if risks:
+        evidence["taiwanAnnualRisks"] = {"riskFactors": risks}
+    if announcements:
+        evidence["officialAnnouncements"] = announcements
+    if type(coverage) is int and announcements:
+        evidence["officialAnnouncementReceiptDays"] = coverage
     while True:
         candidate = prompt + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
         if (len(candidate.encode("utf-8")) <= MAX_PROMPT_BYTES
@@ -1384,19 +1419,27 @@ def build_prompt(public, news, segments, row=None):
             break
         if len(evidence["news"]) > 1:
             evidence["news"].pop()
+        elif len(announcements) > 1:
+            announcements.pop()
+        elif len(risks) > 1:
+            risks.pop()
         elif included and len(included["riskFactors"]) > 1:
             included["riskFactors"].pop()
         elif len(verified) > 1:
             verified.pop()
-        elif evidence["news"] and (verified or included and included["riskFactors"]):
+        elif evidence["news"] and (verified or risks or announcements or included and included["riskFactors"]):
             evidence["news"].pop()
+        elif announcements and (verified or risks):
+            announcements.pop()
+        elif risks and verified:
+            risks.pop()
         else:
             raise Skipped("Public evidence is too large for the free-tier request")
-    if not evidence["news"] and not verified and not (included and included["riskFactors"]):
+    if not evidence["news"] and not verified and not risks and not announcements and not (included and included["riskFactors"]):
         raise Skipped("No recent public evidence")
-    # The validator sees only the exact same evidence the active provider saw,
-    # including any trimming under free request budgets.
-    return candidate, quantitative.EvidenceNews(evidence["news"], verified), included
+    # The validator sees only the evidence the provider saw under the free request budgets.
+    return candidate, quantitative.EvidenceNews(evidence["news"], verified, risks=risks, announcements=announcements,
+                                                announcement_coverage=coverage), included
 
 
 def incomplete_reason(reason):
@@ -2318,9 +2361,17 @@ def evidence_for(public, session, sec, current):
         raise Skipped("Public company name unavailable") from None
     public = dict(public, companyName=name)
     segments = sec.segments(public, current.date())
-    facts = (quantitative.curated_issuer_receipts(public, current.date())
+    from scripts import conservative_pe_tw_mops as tw_mops
+
+    tw = tw_mops.load_evidence(public, current)
+    # Trusted dated official receipts take precedence by source category.
+    # Reviewed issuer fallbacks remain distinct for categories not found.
+    primary_kinds = {fact["kind"] for fact in tw.facts}
+    facts = (list(tw.facts) + [receipt for receipt in quantitative.curated_issuer_receipts(public, current.date())
+                              if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current.date()))
-    filing_context = isinstance(segments, dict) and bool(segments.get("riskFactors"))
+    filing_context = (bool(tw.risk or tw.notices)
+                      or isinstance(segments, dict) and bool(segments.get("riskFactors")))
     try:
         news = news_items(session, public["symbol"], public["market"], name, current.date())
     except Invalid as error:
@@ -2348,7 +2399,8 @@ def evidence_for(public, session, sec, current):
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date()))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")
-    return public, quantitative.EvidenceNews(news, facts), segments
+    return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
+                                            announcement_coverage=tw.coverage_days if public["market"] == "TW" else None), segments
 
 
 def stock_failure_reason(error):

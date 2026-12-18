@@ -48,10 +48,35 @@ const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income'
 // Keep in sync with the report writer. Apply to legacy scenarios too.
 const FILING_ONLY_MAX_SHARE = 0.5;
 
+const annualFilingSource = z.enum(['official-mops-annual', 'official-issuer-annual']);
+const annualRiskSchema = z.object({ url: https, date, periodEnd: date, source: annualFilingSource,
+  page: z.number().int().min(1).max(320) }).strict();
+export const officialAnnouncementSchema = z.object({ id: z.string().regex(/^A[1-4]$/), date,
+  publishedAt: z.iso.datetime({ offset: true }), title: z.string().min(1).max(150),
+  summary: z.string().max(100), url: z.enum(['https://data.gov.tw/dataset/18415', 'https://data.gov.tw/dataset/18418']),
+  attribution: z.string().min(1).max(95), license: z.literal('https://data.gov.tw/license'),
+}).strict();
+function annualFilingLink(url: string, source: z.infer<typeof annualFilingSource>, symbol: string, period: string): boolean {
+  const stock = /^([1-9][0-9]{3}[A-Z]?)\.(?:TW|TWO)$/.exec(symbol);
+  if (!stock) return false;
+  const parsed = new URL(url);
+  const fiscalYear = Number(period.slice(0, 4));
+  if (source === 'official-mops-annual') {
+    const year = parsed.searchParams.getAll('year');
+    const code = parsed.searchParams.getAll('co_id');
+    return parsed.host === 'doc.twse.com.tw' && parsed.pathname === '/server-java/t57sb01'
+      && code.length === 1 && code[0] === stock[1] && year.length === 1
+      && [String(fiscalYear - 1911), String(fiscalYear + 1 - 1911)].includes(year[0]!);
+  }
+  return symbol === '2330.TW' && parsed.host === 'investor.tsmc.com'
+    && new RegExp(`^/sites/ir/annual-report/${fiscalYear}/[^/]+\\.pdf$`, 'i').test(parsed.pathname);
+}
+const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).toISOString().slice(0, 10);
+
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'customer', 'revenue-proxy']),
-  source: z.enum(['official-filing', 'official-issuer-release', 'official-monthly', 'official-quarterly', 'article']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
@@ -80,6 +105,9 @@ export const scenarioSchema = z.object({
   version: z.literal(1),
   promptVersion: z.number().int().positive().optional(),
   riskEvidence: z.string().min(1).refine(value => Array.from(value).length <= 250).nullable().optional(),
+  riskSource: annualRiskSchema.optional(),
+  officialAnnouncements: z.array(officialAnnouncementSchema).max(4).optional(),
+  officialAnnouncementCoverage: z.number().int().min(0).max(90).optional(),
   symbol: z.string(),
   generatedAt: z.iso.datetime({ offset: true }),
   baseline: baselineSchema,
@@ -105,6 +133,15 @@ export const scenarioSchema = z.object({
   if (value.segment && (value.segment.date > generatedDay || value.segment.date < value.segment.periodEnd
       || Math.abs(daysBetween(value.baseline.annualEnd, value.segment.periodEnd)) > 7
       || daysBetween(generatedDay, value.segment.periodEnd) > 540)) return false;
+  const taipei = taipeiDay(value.generatedAt);
+  if (value.riskSource && (!value.riskEvidence || value.riskSource.periodEnd !== value.baseline.annualEnd
+      || !annualFilingLink(value.riskSource.url, value.riskSource.source, value.symbol, value.riskSource.periodEnd)
+      || value.riskSource.date < value.riskSource.periodEnd || value.riskSource.date > taipei
+      || daysBetween(taipei, value.riskSource.periodEnd) > 540)) return false;
+  if (value.officialAnnouncements?.some(item => !item.publishedAt.endsWith('+08:00')
+      || Date.parse(item.publishedAt) > Date.parse(value.generatedAt)
+      || taipeiDay(item.publishedAt) !== item.date || daysBetween(taipei, item.date) >= 90
+      || !value.symbol.endsWith(item.url.endsWith('18415') ? '.TW' : '.TWO'))) return false;
   if (value.quantitativeCitations !== undefined) return true; // Validation of new estimates sanitizes numbers, not prose.
   if (!value.news.length && (!value.riskEvidence || !value.segment || value.confidence !== 'low')) return false;
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
@@ -115,7 +152,14 @@ export const scenarioSchema = z.object({
 }).transform(value => {
   if (value.quantitativeCitations === undefined) return value; // Historical reports keep their original guard.
   const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
-  const citations = value.quantitativeCitations.filter(row => eligibleCitation(row, generatedDay));
+  const citations = value.quantitativeCitations.filter(row => {
+    if (row.source !== 'official-mops-annual' && row.source !== 'official-issuer-annual') return eligibleCitation(row, generatedDay);
+    const share = /^[0-9]{1,3}(?:\.[0-9]{1,4})?[%％]$/.test(row.number) ? Number(row.number.slice(0, -1)) / 100 : NaN;
+    return eligibleCitation(row, taipeiDay(value.generatedAt)) && row.period === value.baseline.annualEnd
+      && row.date >= value.baseline.annualEnd && Number.isFinite(share) && share <= 1 && row.cap <= share
+      && ['product', 'geography', 'customer'].includes(row.kind)
+      && annualFilingLink(row.url, row.source, value.symbol, value.baseline.annualEnd);
+  });
   const ratio = value.affectedEarningsRatio;
   const eps = value.scenarioEps;
   const admitted = ratio !== null && eps !== null && citations.length > 0

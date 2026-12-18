@@ -38,11 +38,23 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
       'net-income': '財報分部淨利', 'issuer-reported-profit': '財報公司定義的分部利益' }[data.segment.metric]}</summary>
       <a href={data.segment.url} target="_blank" rel="noreferrer">{data.segment.periodEnd} 財報</a><p>{data.segment.excerpt}</p></details>
       : null}
-    {data.riskEvidence && <p><strong>引用的風險因素：</strong>{data.riskEvidence}</p>}
+    {data.riskEvidence && <p><strong>引用的風險因素：</strong>{data.riskEvidence}{data.riskSource && <> ·
+      <a href={data.riskSource.url} target="_blank" rel="noreferrer">{data.riskSource.periodEnd} {data.riskSource.source === 'official-mops-annual'
+        ? '公開資訊觀測站年報' : '公司公開年報'}，PDF 第 {data.riskSource.page} 頁</a>（公布日 {data.riskSource.date}）</>}</p>}
+    {data.officialAnnouncements && data.officialAnnouncements.length > 0 && <details><summary>引用的交易所重大訊息</summary><ul>
+      {data.officialAnnouncements.map(item => <li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">
+        {item.date} {item.title}</a>{item.summary && <>：{item.summary}</>}<br />
+        {item.attribution}（<a href={item.license} target="_blank" rel="noreferrer">授權</a>）</li>)}
+    </ul><p>僅顯示本次引用；先前 90 天彙總憑證已核 {data.officialAnnouncementCoverage ?? 0} 日，非完整歷史查詢。</p></details>}
+    {!data.officialAnnouncements?.length && data.officialAnnouncementCoverage !== undefined && <p>
+      {data.officialAnnouncementCoverage === 0 ? '尚無已核對的重大訊息歷史憑證，未視為沒有重大訊息。'
+        : `近 90 天已有 ${data.officialAnnouncementCoverage} 日官方憑證；本次未引用，並不代表公司沒有公告。`}
+    </p>}
     {data.quantitativeCitations && data.quantitativeCitations.length > 0 && <details><summary>可核對的量化來源</summary><ul>
       {data.quantitativeCitations.map(item => <li key={item.id}>
         <a href={item.url} target="_blank" rel="noreferrer">{item.period ?? item.date} {({
-          'official-filing': '官方申報文件', 'official-issuer-release': '公司營收公告', 'official-monthly': '官方月營收',
+          'official-filing': '官方申報文件', 'official-issuer-release': '公司營收公告',
+          'official-mops-annual': '公開資訊觀測站年報', 'official-issuer-annual': '公司公開年報', 'official-monthly': '官方月營收',
           'official-quarterly': '官方季報累計營收', article: '新聞正文',
         })[item.source]}</a>{item.period && ` · ${item.source === 'official-monthly' || item.source === 'official-quarterly'
           ? '查詢日' : '公布日'} ${item.date}`}：{item.excerpt}

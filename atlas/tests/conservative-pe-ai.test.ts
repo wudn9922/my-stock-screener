@@ -86,6 +86,30 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...sample, scenarioEps: 6, affectedEarningsRatio: 0.4 }).success).toBe(true);
   });
 
+  it('preserves dated Taiwan official sources without granting headline-only confidence or foreign provenance', () => {
+    const generatedAt = '2026-12-17T16:20:01Z'; // 12/18 in Taiwan
+    const url = 'https://doc.twse.com.tw/server-java/t57sb01?step=1&co_id=2308&year=115&mtype=F';
+    const riskSource = { url, date: '2026-05-10', periodEnd: '2025-12-31', source: 'official-mops-annual', page: 19 };
+    const announcement = { id: 'A1', date: '2026-12-18', publishedAt: '2026-12-18T00:20:00+08:00',
+      title: '公司營運重大揭露', summary: '市場訂單減少，公司已調整營運配置。',
+      url: 'https://data.gov.tw/dataset/18415', attribution: '上市公司每日重大訊息', license: 'https://data.gov.tw/license' };
+    const taiwan = { ...sample, symbol: '2308.TW', generatedAt, baseline: { ...sample.baseline, currency: 'TWD',
+      shareBasis: 'tw-restated' }, segment: null, news: [], riskEvidence: '重大客戶集中可能增加波動。',
+      riskSource, officialAnnouncements: [announcement], officialAnnouncementCoverage: 1 };
+    const cited = { id: 'Q1', kind: 'geography', source: 'official-mops-annual', url,
+      date: '2026-05-10', period: '2025-12-31', excerpt: '台灣合併營收占比 35%', number: '35%', cap: .35, corroborates: false };
+    const accepted = { ...taiwan, evidence: '依 [Q1] 35% 假設需求轉弱。', quantitativeCitations: [cited] };
+    expect(scenarioSchema.parse(accepted)).toMatchObject({ scenarioEps: 7, affectedEarningsRatio: .3,
+      riskSource, officialAnnouncements: [announcement], officialAnnouncementCoverage: 1, confidence: 'low' });
+    expect(scenarioSchema.parse({ ...accepted, scenarioEps: 6, affectedEarningsRatio: .4 }))
+      .toMatchObject({ scenarioEps: null, affectedEarningsRatio: null, confidence: 'low', riskSource });
+    expect(scenarioSchema.parse({ ...accepted, quantitativeCitations: [{ ...cited, period: '2024-12-31' }] }).scenarioEps).toBeNull();
+    expect(scenarioSchema.parse({ ...accepted, quantitativeCitations: [{ ...cited, cap: .6 }] }).scenarioEps).toBeNull();
+    expect(scenarioSchema.parse({ ...accepted, quantitativeCitations: [{ ...cited, url: url.replace('2308', '2330') }] }).scenarioEps).toBeNull();
+    expect(scenarioSchema.safeParse({ ...accepted, riskSource: { ...riskSource, url: 'https://example.com/valid.pdf' } }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...accepted, officialAnnouncements: [{ ...announcement, publishedAt: '2026-12-18T00:21:00+08:00' }] }).success).toBe(false);
+  });
+
   it('withholds valuation for stale reports and changed periods, EPS or shares', () => {
     const data = scenarioSchema.parse(sample);
     expect(scenarioSchema.safeParse({ ...sample, provider: 'cloudflare-qwen', model: '@cf/qwen/qwen3.8-27b' }).success).toBe(true);
