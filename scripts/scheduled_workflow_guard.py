@@ -23,6 +23,7 @@ EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
 SATURDAY = "schedule-us-saturday.yml"
 SATURDAY_PUSH = "Publish Saturday US report and theme rotation"
 WARRANT_PUBLISH_STEP = "Publish the warrant-owned files"
+WARRANT_HELD_STEP = "Warrant catalogue held (official source unavailable)"
 
 
 class SaturdayUnverified(RuntimeError):

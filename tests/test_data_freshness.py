@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+import yaml
+
 from scripts import check_data_freshness as health
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -124,11 +126,25 @@ class WarrantProducerHealthTest(unittest.TestCase):
         self.assertEqual(checked, {self.KEY})
         self.assertIn('保留舊主檔', issues[self.KEY])
 
-    def test_shared_publish_label_matches_actual_workflow_and_new_receipt_clears_old_hold(self):
-        source = (ROOT / '.github/workflows/warrant-data.yml').read_text()
-        self.assertIn(f'name: {self.PUBLISH}\n', source)
-        self.assertIn('name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"', source)
-        self.assertEqual(health.scheduled_workflow_guard.WARRANT_PUBLISH_STEP, self.PUBLISH)
+    def test_hold_and_publish_labels_match_real_warrant_refresh_steps(self):
+        source = ROOT / '.github/workflows/warrant-data.yml'
+        steps = yaml.safe_load(source.read_text(encoding='utf-8'))['jobs']['refresh']['steps']
+        names = [step.get('name') for step in steps]
+        guard = health.scheduled_workflow_guard
+        receipt = 'Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}'
+        self.assertEqual(guard.WARRANT_HELD_STEP, self.HELD)
+        self.assertEqual(guard.WARRANT_PUBLISH_STEP, self.PUBLISH)
+        for label in (guard.WARRANT_HELD_STEP, guard.WARRANT_PUBLISH_STEP, receipt):
+            self.assertEqual(names.count(label), 1, label)
+        held, published, delivered = (names.index(label) for label in (self.HELD, self.PUBLISH, receipt))
+        self.assertLess(held, published)
+        self.assertLess(published, delivered)
+        self.assertEqual(steps[held]['if'], "steps.build_warrants.outputs.retained == 'true'")
+        self.assertEqual(steps[published]['if'], "steps.build_warrants.outputs.retained != 'true'")
+        self.assertEqual(steps[delivered]['if'],
+                         "needs.delivery-slot.outputs.slot != '' && steps.publish_warrants.outcome == 'success'")
+
+    def test_new_official_publish_and_receipt_clear_old_hold(self):
         older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
         fetch, _ = self.fixture([older, newer], {(16, 1): self.held_jobs(older), (19, 1): self.published_jobs(newer)})
         self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))

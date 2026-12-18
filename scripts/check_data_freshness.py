@@ -211,7 +211,6 @@ def upcoming_events_receipt_issue(payload, receipt, now):
 
 
 WARRANT_WORKFLOW = 'warrant-data.yml'
-WARRANT_HELD_STEP = 'Warrant catalogue held (official source unavailable)'
 WARRANT_RUN_LIMIT = 12
 WARRANT_JOB_LIMIT = 30
 # Bound the total Actions jobs requests; a partial scan cannot replace verified health.
@@ -267,7 +266,7 @@ def _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
     steps = _warrant_steps(refresh[0])
     publish_step = scheduled_workflow_guard.WARRANT_PUBLISH_STEP
     published = _warrant_step_at(steps, publish_step, created, updated)
-    held = _warrant_step_at(steps, WARRANT_HELD_STEP, created, updated)
+    held = _warrant_step_at(steps, scheduled_workflow_guard.WARRANT_HELD_STEP, created, updated)
     receipt = _warrant_step_at(steps, f'{scheduled_workflow_guard.RECEIPT} {slot.isoformat()}', created, updated)
     if published and receipt and not held and (opted_in_at or created) <= published <= receipt:
         return receipt, 'published'
