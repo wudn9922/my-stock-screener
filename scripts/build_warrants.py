@@ -581,9 +581,17 @@ def _write_publication_state(output, as_of, through):
 
 
 def _last_owned_change(anchor, path):
-    raw = git("log", "-1", "--format=%H%x00%s%x00%ct%x00%P", anchor, "--", path.as_posix())
-    commit, subject, stamp, parents = raw.decode().rstrip("\n").split("\0")
-    return commit, subject, datetime.fromtimestamp(int(stamp), ZoneInfo("Asia/Taipei")).date(), parents
+    raw = git("--no-replace-objects", "log", "-1", "--format=%H%x00%s%x00%ct", anchor, "--", path.as_posix())
+    commit, subject, stamp = raw.decode().rstrip("\n").split("\0")
+    return commit, subject, datetime.fromtimestamp(int(stamp), ZoneInfo("Asia/Taipei")).date()
+
+
+def _is_snapshot_root(commit):
+    # rev-list/log may suppress a real parent at a shallow boundary. Inspect
+    # the selected immutable commit header without resolving or fetching parents.
+    raw = git("--no-replace-objects", "cat-file", "commit", commit)
+    headers, separator, _ = raw.partition(b"\n\n")
+    return bool(separator) and not any(line.startswith(b"parent ") for line in headers.split(b"\n"))
 
 
 def _held_publication(anchor, output, through):
@@ -591,15 +599,15 @@ def _held_publication(anchor, output, through):
     if not state_rows:
         # A pre-checkpoint release can still be verified through its original
         # publication commit. A squash by itself never creates this evidence.
-        commit, subject, published, _ = _last_owned_change(anchor, output)
+        commit, subject, published = _last_owned_change(anchor, output)
         if subject != PUBLICATION_SUBJECT or not 0 <= (through - published).days <= HOLD_MAX_AGE_DAYS:
             raise ValueError("No warrant publication to verify")
         return commit, published, None, commit[:12]
     [(mode, kind, blob, path)] = state_rows
     if (mode, kind, path) != ("100644", "blob", PUBLICATION_STATE):
         raise ValueError("Unexpected warrant publication state path")
-    _, subject, published, parents = _last_owned_change(anchor, PUBLICATION_STATE)
-    if subject != PUBLICATION_SUBJECT and not (subject == SQUASH_SUBJECT and not parents):
+    commit, subject, published = _last_owned_change(anchor, PUBLICATION_STATE)
+    if subject != PUBLICATION_SUBJECT and not (subject == SQUASH_SUBJECT and _is_snapshot_root(commit)):
         raise ValueError("Warrant publication state was not written by the warrant owner")
     if not 0 < int(git("cat-file", "-s", blob)) <= 4096:
         raise ValueError("Invalid warrant publication state size")

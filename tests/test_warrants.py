@@ -191,7 +191,28 @@ class WarrantPublicationStateTests(unittest.TestCase):
             # An authentic-looking worktree receipt does not exist in this restored tree.
             self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
             valid = set_anchor()
-            self.assertIsNotNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            expected = w.verified_previous_catalogue(w.OUTPUT, SESSION)
+            self.assertIsNotNone(expected)
+
+            # The expected fixture proof in a genuine parentless snapshot is
+            # still usable after shallow fetch. A look-alike with a real parent
+            # must not acquire authority just because its parent is hidden.
+            lookalike = set_anchor(parent=valid)
+            origin = Path("shallow-origin.git").resolve().as_uri()
+            w.git("init", "-q", "--bare", "shallow-origin.git")
+            w.git("push", origin, f"{valid}:refs/heads/root", f"{lookalike}:refs/heads/not-root")
+            for name, commit, hold, real_parent in (("root", valid, expected, False),
+                                                     ("not-root", lookalike, None, True)):
+                with self.subTest(shallow=name):
+                    w.git("clone", "-q", "--depth", "1", "--branch", name, origin, name)
+                    with chdir(name):
+                        self.assertEqual(w.git("rev-parse", "--is-shallow-repository").decode().strip(), "true")
+                        self.assertEqual(w.git("show", "-s", "--format=%P", commit).decode().strip(), "")
+                        self.assertEqual(b"\nparent " in w.git("cat-file", "commit", commit).split(b"\n\n", 1)[0],
+                                         real_parent)
+                        Path(".git/generated-state.json").write_text(json.dumps({"generated": commit, "main": commit}))
+                        self.assertEqual(w.verified_previous_catalogue(w.OUTPUT, SESSION), hold)
+
             revised = original_proof.replace(b'"verifiedDay":"2026-11-26"', b'"verifiedDay":"2026-11-25"')
             self.assertNotEqual(revised, original_proof)
             w.PUBLICATION_STATE.write_bytes(revised)
