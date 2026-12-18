@@ -282,7 +282,7 @@ it('takes a confirmed disappeared iOS notification after pageshow, then removes 
     await page.ready();
     const tap = page.fixture('resume', 'AAPL', '1W');
     await page.seed({ pushes: [tap] });
-    page.life.dispatchEvent(new Event('pageshow'));
+    page.life.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }));
     await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', tap.url));
     page.doc.visibilityState = 'hidden';
     page.doc.dispatchEvent(new Event('visibilitychange'));
@@ -345,7 +345,7 @@ function worker(windows: Client[] = [], indexedDB = new IDBFactory()) {
     skipWaiting: () => {},
     addEventListener: (type: string, listener: (event: unknown) => void) => { listeners[type] = listener; },
   };
-  const fastTimeout = (callback: () => void, ms: number) => setTimeout(callback, Math.min(ms, 30));
+  const fastTimeout = (callback: () => void, ms: number) => setTimeout(callback, ms === 15000 ? 300 : Math.min(ms, 30));
   const source = readFileSync(new URL('../public/push-sw.js', import.meta.url), 'utf8');
   runInNewContext(source, { self, URL, crypto: webcrypto, Date, Number, String, MessageChannel, setTimeout: fastTimeout, clearTimeout, indexedDB });
   const dispatch = async (type: string, event: Record<string, unknown>) => {
@@ -353,9 +353,9 @@ function worker(windows: Client[] = [], indexedDB = new IDBFactory()) {
     listeners[type]({ ...event, waitUntil: (promise: Promise<unknown>) => { pending = promise; } });
     await pending;
   };
-  const tap = async (data: object) => {
+  const tap = async (data: object, isTrusted = true) => {
     const close = vi.fn();
-    await dispatch('notificationclick', { notification: { close, data } });
+    await dispatch('notificationclick', { isTrusted, notification: { close, data } });
     expect(close).toHaveBeenCalledTimes(1);
   };
   return { listeners, shown, opened, dispatch, listing, tap, source, indexedDB,
@@ -366,7 +366,7 @@ function worker(windows: Client[] = [], indexedDB = new IDBFactory()) {
 describe('push-only worker', () => {
   it('has no fetch handler or cache, displays a safe URL, and does not auto-route legacy ownerless payloads', async () => {
     const sw = worker();
-    expect(Object.keys(sw.listeners).sort()).toEqual(['activate', 'install', 'notificationclick', 'push']);
+    expect(Object.keys(sw.listeners).sort()).toEqual(['activate', 'install', 'message', 'notificationclick', 'push']);
     expect(sw.source).not.toMatch(/caches\.|addEventListener\('fetch'/);
     await sw.show({ url: 'https://evil.example/', title: 'Test' });
     expect(sw.shown[0]).toMatchObject({ title: 'Test', options: {
@@ -553,4 +553,111 @@ it('clears a late fragment from an already-consumed tap without rerouting', asyn
   expect(page.location.href).toBe(tap.url);
   expect(page.record).toHaveBeenCalledTimes(2); // Initial route and fragment-only replace.
   expect(dispatchEvent).toHaveBeenCalledTimes(1);
+});
+
+
+it('foreground polling refreshes listing evidence but never routes a disappeared alert', async () => {
+  const calls = vi.spyOn(globalThis, 'setInterval').mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
+  try {
+    const page = await setupPage({ ios: true });
+    const tap = page.fixture('foreground-empty', 'MSFT');
+    const visible = [{ data: { pushId: tap.id } } as Notification];
+    page.getNotifications.mockResolvedValueOnce(visible);
+    await page.seed({ pushes: [tap] });
+    await page.ready();
+    expect(calls).toHaveBeenCalledWith(expect.any(Function), 30000);
+    const poll = calls.mock.calls.find(([, delay]) => delay === 30000)![0] as () => Promise<void>;
+    await poll();
+    expect(page.getNotifications).toHaveBeenCalledTimes(2);
+    expect(page.record).not.toHaveBeenCalled();
+    const key = 'account:' + (await ownership()).recipient;
+    expect(await idb(page.factory, key)).toMatchObject({ pushes: [{ id: tap.id, listed: false }] });
+
+    // A fresh, observed notification disappearing while the app is backgrounded may route,
+    // but a plain focus, synthetic visible-only event or cold pageshow is not such a return.
+    const later = page.fixture('actual-wake', 'AAPL');
+    await page.seed({ pushes: [later] });
+    page.doc.visibilityState = 'hidden';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    page.doc.visibilityState = 'visible';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', later.url));
+    expect(page.record).toHaveBeenCalledTimes(1);
+  } finally { calls.mockRestore(); }
+});
+
+it('does not let a periodic foreground tick spend an unrelated wake grant', async () => {
+  const timer = vi.spyOn(globalThis, 'setInterval').mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
+  try {
+    const page = await setupPage({ ios: true });
+    await page.ready();
+    const tap = page.fixture('periodic-while-restoring', 'MSFT');
+    await page.seed({ pushes: [tap] });
+    const poll = timer.mock.calls.find(([, delay]) => delay === 30000)![0] as () => Promise<void>;
+    page.doc.visibilityState = 'hidden';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    page.doc.visibilityState = 'visible';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    // Start the independently scheduled 30-second handler before the wake callback.
+    await poll();
+    expect(page.getNotifications).not.toHaveBeenCalled();
+    expect(page.record).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', tap.url));
+    expect(page.record).toHaveBeenCalledOnce();
+  } finally { timer.mockRestore(); }
+});
+
+it('retries a stalled wake listing within the original grant and a late result cannot route twice', async () => {
+  const interval = vi.spyOn(globalThis, 'setInterval').mockReturnValue(1 as unknown as ReturnType<typeof setInterval>);
+  try {
+    const page = await setupPage({ ios: true });
+    await page.ready();
+    const tap = page.fixture('real-wake-stalled', 'AAPL');
+    await page.seed({ pushes: [tap] });
+    let finish!: (value: Notification[]) => void;
+    page.getNotifications.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    page.doc.visibilityState = 'hidden';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    page.doc.visibilityState = 'visible';
+    page.doc.dispatchEvent(new Event('visibilitychange'));
+    await vi.waitFor(() => expect(page.getNotifications).toHaveBeenCalledTimes(1));
+    expect(page.record).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(page.record).toHaveBeenCalledWith(null, '', tap.url), { timeout: 7500 });
+    finish([]);
+    const key = 'account:' + (await ownership()).recipient;
+    expect(await idb(page.factory, key)).toMatchObject({ pushes: [], handled: [{ id: tap.id }] });
+    expect(page.record).toHaveBeenCalledOnce();
+  } finally { interval.mockRestore(); }
+}, 9000);
+
+it('only a trusted native click can take the chart fallback after the worker storage deadline', async () => {
+  const factory = new IDBFactory();
+  const stalled = {} as IDBOpenDBRequest;
+  const spy = vi.spyOn(factory, 'open').mockImplementation(() => stalled);
+  const sw = worker([], factory);
+  const own = (await ownership()).recipient, other = (await ownership(B)).recipient;
+  const input = { recipient: own, pushId: 'native-fallback', url: chart('AAPL', '1W') };
+  // Explicitly simulate the trusted OS event, but keep the worker entirely inside the VM.
+  const native = sw.tap(input);
+  await vi.waitFor(() => expect(sw.opened).toEqual([ROOT + '#atlasPushTap=native-fallback']));
+  expect(spy).toHaveBeenCalledTimes(1);
+  const ask = async (recipient: string, url = ROOT) => {
+    const postMessage = vi.fn();
+    await sw.dispatch('message', { source: { url }, data: { type: 'atlas-push-take-native', tapId: input.pushId, recipient }, ports: [{ postMessage }] });
+    return postMessage;
+  };
+  expect(await ask(other)).toHaveBeenCalledWith(null);
+  expect(await ask(own, 'https://outside.invalid/')).not.toHaveBeenCalled();
+  expect(await ask(own)).toHaveBeenCalledWith({ id: input.pushId, url: input.url });
+  await native;
+  expect(await ask(own)).toHaveBeenCalledWith(null);
+  const close = vi.fn(), transaction = vi.fn();
+  Object.defineProperty(stalled, 'result', { value: { close, transaction } });
+  stalled.onsuccess?.call(stalled, new Event('success'));
+  expect(close).toHaveBeenCalledOnce();
+  expect(transaction).not.toHaveBeenCalled();
+
+  await sw.tap({ ...input, pushId: 'synthetic' }, false);
+  await sw.tap({ ...input, pushId: 'foreign', url: 'https://outside.invalid/?page=chart&symbol=AAPL' });
+  expect(sw.opened.slice(-2)).toEqual([ROOT, ROOT]);
 });

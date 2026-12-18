@@ -11,6 +11,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 import time
 import threading
 from zoneinfo import ZoneInfo
@@ -173,7 +174,35 @@ def merge_ipos(previous, seeds, fresh, now):
     return companies
 
 
-def extended_quote(payload, symbol, mode, now):
+NEW_YORK = ZoneInfo('America/New_York')
+
+
+def source_extended_window(stamp, mode, calendar):
+    """Apply the same New York day and four-hour early-close window as the UI."""
+    day = stamp.date().isoformat()
+    minute = stamp.hour * 60 + stamp.minute
+    opened, closed = 9 * 60 + 30, 16 * 60
+    if not isinstance(calendar, dict):
+        calendar = {}
+    valid_from, valid_to = calendar.get('validFrom'), calendar.get('validTo')
+    markets = calendar.get('markets')
+    us = markets.get('US') if isinstance(markets, dict) else None
+    sessions = us.get('sessions') if isinstance(us, dict) and us.get('timezone') == NEW_YORK.key else None
+    if (calendar.get('version') == 1 and isinstance(valid_from, str) and isinstance(valid_to, str)
+            and valid_from <= day <= valid_to and isinstance(sessions, dict) and sessions):
+        row = sessions.get(day)
+        if not isinstance(row, dict):
+            return False  # Known exchange holiday or weekend.
+        times = [datetime.fromtimestamp(row[key], NEW_YORK) for key in ('open', 'close')]
+        if any(value.date() != stamp.date() for value in times) or times[0] >= times[1]:
+            return False
+        opened, closed = [value.hour * 60 + value.minute for value in times]
+    if stamp.weekday() >= 5:
+        return False
+    return 240 <= minute < opened if mode == 'pre' else closed <= minute < min(1200, closed + 240)
+
+
+def extended_quote(payload, symbol, mode, now, calendar=None):
     page = f'https://www.nasdaq.com/market-activity/stocks/{symbol.lower()}/' + ('pre-market' if mode == 'pre' else 'after-hours')
     base = {'status': 'unavailable', 'price': None, 'asOf': None, 'sourceUrl': page, 'reason': '來源未提供此時段成交報價'}
     data = payload.get('data')
@@ -187,16 +216,15 @@ def extended_quote(payload, symbol, mode, now):
     row = trades[0]
     # Time is the last actual trade, not the page's refresh time or the regular close.
     try:
-        stamp = datetime.strptime(date[1] + ' ' + row['time'], '%b %d, %Y %H:%M:%S').replace(tzinfo=ZoneInfo('America/New_York'))
+        stamp = datetime.strptime(date[1] + ' ' + row['time'], '%b %d, %Y %H:%M:%S').replace(tzinfo=NEW_YORK)
         price_text = str(row['price']).replace('$', '').replace(',', '')
         if not re.fullmatch(r'\d+(?:\.\d+)?', price_text):
             return base
         price = float(price_text)
-        minute = stamp.hour * 60 + stamp.minute
-        window = (240 <= minute < 570) if mode == 'pre' else (960 <= minute < 1200)
+        window = source_extended_window(stamp, mode, calendar)
         if not math.isfinite(price) or price <= 0 or not window or stamp.timestamp() > now.timestamp() + 300:
             return base
-    except (KeyError, TypeError, ValueError):
+    except (KeyError, TypeError, ValueError, OverflowError, OSError):
         return base
     return {**base, 'status': 'ok', 'price': price, 'asOf': stamp.astimezone(timezone.utc).isoformat(), 'reason': None}
 
@@ -210,8 +238,16 @@ ACTIVE_RECEIPT_REFRESH = timedelta(days=3)
 MIN_REQUEST_SECONDS = 2
 QUOTE_WORKERS = 6
 SERIES_CHECK_MAX_AGE = timedelta(hours=48)
+RETAINED_CHECK_MAX_AGE = timedelta(days=7)
+# The attempt-only cursor is not a quote or a listing receipt. Keep a bounded
+# working set across the largest rotation window, including weekends.
+ROTATION_CURSOR_MAX_AGE = RETAINED_CHECK_MAX_AGE
+ROTATION_CURSOR_MAX_SLOTS = 2000
+NO_ATTEMPT = datetime.min.replace(tzinfo=timezone.utc)
+INDEX_ROSTER_MAX_AGE = timedelta(days=7)
 ROSTER_MAX_AGE = timedelta(days=7)
 QUOTE_SOURCE = 'Nasdaq 公開延長時段成交快照（非即時）'
+COMPLETE, FAILED, PARTIAL = 0, 1, 2
 
 
 def instant(value, now):
@@ -296,14 +332,14 @@ def remove_expired_quotes(dest, current, now):
     return len(expired)
 
 
-def quote_coverage(dest, current, now):
+def quote_coverage(dest, current, now, max_age=SERIES_CHECK_MAX_AGE):
     stale = missing = 0
     for symbol in current:
         old = read(dest / 'extended-quotes' / f'{symbol}.json')
         if not isinstance(old, dict) or old.get('version') != 1 or old.get('symbol') != symbol:
             missing += 1
             continue
-        if any(not (stamp := instant(last_attempt(old, mode), now)) or now - stamp > SERIES_CHECK_MAX_AGE
+        if any(not (stamp := instant(last_attempt(old, mode), now)) or now - stamp > max_age
                for mode in MODES):
             stale += 1
     return {'stale': stale, 'missing': missing}
@@ -314,6 +350,30 @@ def last_attempt(snapshot, mode):
     # was made for this slot. Missing metadata (including pre-upgrade) is due first.
     slot = snapshot.get(mode)
     return slot.get('attemptedAt') if isinstance(slot, dict) and isinstance(slot.get('attemptedAt'), str) else ''
+
+def trim_rotation_cursor(cursor, now):
+    recent = ((stamp, symbol, mode) for (symbol, mode), stamp in cursor.items()
+              if timedelta(0) <= now - stamp <= ROTATION_CURSOR_MAX_AGE)
+    return {(symbol, mode): stamp for stamp, symbol, mode in sorted(recent, reverse=True)[:ROTATION_CURSOR_MAX_SLOTS]}
+
+
+def read_rotation_cursor(status, now):
+    saved = status.get('rotationAttemptAt')
+    if status.get('version') != 1 or not isinstance(saved, dict):
+        return {}
+    cursor = {}
+    for mode in MODES:
+        rows = saved.get(mode)
+        if isinstance(rows, dict):
+            cursor.update({(symbol, mode): stamp for symbol, value in rows.items()
+                           if isinstance(symbol, str) and SYMBOL.fullmatch(symbol)
+                           and (stamp := instant(value, now)) is not None})
+    return trim_rotation_cursor(cursor, now)
+
+
+def rotation_attempt(cursor, symbol, snapshot, mode, now):
+    return max(cursor.get((symbol, mode), NO_ATTEMPT), instant(last_attempt(snapshot, mode), now) or NO_ATTEMPT)
+
 
 def retention_anchor(snapshot, now):
     """Bootstrap legacy snapshots once; former-tier attempts must not extend eligibility."""
@@ -376,48 +436,90 @@ def previously_quoted_listings(dest, current, now):
     return result
 
 
-def quote_queue(dest, candidates, limit, now):
-    current = dict.fromkeys(s for s in [*CORE_QUOTES, *candidates] if isinstance(s, str) and SYMBOL.fullmatch(s))
+def safe_us_symbols(symbols):
+    return dict.fromkeys(s for s in symbols if isinstance(s, str) and SYMBOL.fullmatch(s))
+
+
+def active_index_roster(prior, now, loader):
+    """Validate the index roster before using it to alter retention membership."""
+    def validated(raw):
+        if not isinstance(raw, (list, tuple)):
+            return []
+        symbols = list(safe_us_symbols(raw))
+        return sorted(symbols) if len(symbols) == len(raw) and 450 <= len(symbols) <= 530 else []
+
+    checked = instant(prior.get('sp500CheckedAt'), now)
+    saved = validated(prior.get('sp500Roster'))
+    if not checked or now - checked > INDEX_ROSTER_MAX_AGE:
+        saved = []
+    if loader is None or (saved and checked and now - checked < timedelta(hours=24)):
+        return saved, checked.isoformat() if saved and checked else None
+    try:
+        fresh = validated(loader())
+    except (requests.RequestException, OSError, ValueError, AttributeError, TypeError):
+        fresh = []
+    if fresh:
+        return fresh, now.isoformat()
+    print('::warning::S&P 500 roster unavailable; using only validated recent membership', flush=True)
+    return saved, checked.isoformat() if saved and checked else None
+
+
+def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=False, modes=MODES, cursor=None):
+    cursor = cursor or {}
+    current = safe_us_symbols([*CORE_QUOTES, *priority, *candidates])
     previous = {}
     for s in current:
         saved = read(dest / 'extended-quotes' / f'{s}.json')
         previous[s] = saved if isinstance(saved, dict) and saved.get('version') == 1 and saved.get('symbol') == s else {}
+
     def oldest(entry):
-        floor = datetime.min.replace(tzinfo=timezone.utc)
-        old = entry[1]
-        return (min(instant(last_attempt(old, mode), now) or floor for mode in MODES),
-                instant(old.get('checkedAt'), now) or floor)
-    # A None anchor denotes a current symbol. Only an actual attempt can refresh its clock.
+        symbol, old, _ = entry
+        return (min(rotation_attempt(cursor, symbol, old, mode, now) for mode in modes),
+                instant(old.get('checkedAt'), now) or NO_ATTEMPT)
+
+    # A None anchor denotes a current symbol. Only an actual attempt updates the slot cursor.
+    # A skipped symbol keeps its old timestamp and heads the next run's rotation.
     core = [(s, previous[s], None) for s in CORE_QUOTES]
-    active = sorted(((s, previous[s], None) for s in current if s not in CORE_QUOTES), key=oldest)
-    queue = core + active
+    hot = sorted(((s, previous[s], None) for s in safe_us_symbols(priority) if s not in CORE_QUOTES), key=oldest)
+    hot_set = {s for s, _, _ in hot}
+    active = sorted(((s, previous[s], None) for s in current if s not in CORE_QUOTES and s not in hot_set), key=oldest)
+    queue = [] if retained_only else core + hot + active
     if len(queue) < limit:
         retained = previously_quoted_listings(dest, current, now)
         queue.extend(sorted(((s, old, anchor) for s, (old, anchor) in retained.items()), key=oldest))
     return queue[:limit]
 
-def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
+
+def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort='active', sp500_loader=None, modes=MODES):
     live_clock = now is None
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
     dest = root / 'docs/report'
-    # Curated verified records are a floor, never stamped fresh just because a run happened.
-    seeds = read(root / 'config/ipo-watch.json', [])
-    previous = read(dest / 'ipo-watch.json', {})
-    try:
-        fresh = ipo_window(getter, now, checked)
-        companies = merge_ipos(previous.get('companies', []), seeds, fresh, now)
-        failure = None if fresh else '本月行事曆暫無資料'
-    except (requests.RequestException, ValueError, TypeError, OutputRejected) as exc:
-        # Failure reason goes to the job log; the previous file (including reason/generatedAt) stays byte-for-byte.
-        reason = str(exc) if isinstance(exc, OutputRejected) else type(exc).__name__
-        print(f"US Nasdaq IPO {now:%Y-%m}: {reason}; 保留前版 {len(previous.get('companies', []))} 筆", flush=True)
-        ipo_failed = True
-    else:
-        ipo_failed = False
-        listed = listed_us_symbols(read(dest / 'universe.json', {}))
-        pending = list(ipo_watch_rows(companies.values(), listed, now))
-        write(dest / 'ipo-watch.json', {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
+    ipo_error_type = None
+    ipo_status = {'state': 'not-requested'}
+    if cohort == 'active':
+        # Curated verified records are a floor, never stamped fresh just because a run happened.
+        seeds = read(root / 'config/ipo-watch.json', [])
+        ipo_path = dest / 'ipo-watch.json'
+        previous = read(ipo_path, {})
+        if not isinstance(previous, dict):
+            previous = {}
+        try:
+            fresh = ipo_window(getter, now, checked)
+            companies = merge_ipos(previous.get('companies', []), seeds, fresh, now)
+            failure = None if fresh else '本月行事曆暫無資料'
+        except (requests.RequestException, ValueError, TypeError, OutputRejected) as exc:
+            # Failure reason goes to the job log; the previous file (including reason/generatedAt) stays byte-for-byte.
+            reason = str(exc) if isinstance(exc, OutputRejected) else type(exc).__name__
+            print(f"US Nasdaq IPO {now:%Y-%m}: {reason}; 保留前版 {len(previous.get('companies', []))} 筆", flush=True)
+            ipo_error_type = type(exc).__name__
+            ipo_status = {'state': 'retained' if ipo_path.is_file() else 'missing',
+                          'checkedAt': checked, 'failureType': ipo_error_type}
+        else:
+            listed = listed_us_symbols(read(dest / 'universe.json', {}))
+            pending = list(ipo_watch_rows(companies.values(), listed, now))
+            write(ipo_path, {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
+            ipo_status = {'state': 'updated', 'checkedAt': checked}
     trending = read(dest / 'trending-stocks.json')
     report = read(dest / 'latest.json')
     validated = roster(trending, report)
@@ -426,12 +528,23 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     symbols = validated
     if symbols is None:
         symbols = readable_symbols(trending, report)
-    current = set(CORE_QUOTES) | {symbol for symbol in symbols if SYMBOL.fullmatch(symbol)}
+    prior_status = read(dest / 'extended-quotes-status.json', {})
+    if not isinstance(prior_status, dict):
+        prior_status = {}
+    if cohort == 'retained' and isinstance(prior_status.get('ipo'), dict):
+        ipo_status = prior_status['ipo']  # This lane did not recheck or repair the IPO feed.
+    sp500, sp500_checked = active_index_roster(prior_status, now, sp500_loader if cohort == 'active' else None)
+    symbols.extend(sp500)
+    hot = readable_symbols(trending, None)
+    current = set(safe_us_symbols([*CORE_QUOTES, *symbols, *hot]))
     roster_fresh = validated is not None and all(
         data.get("version") == 1 and (stamp := instant(data.get(field), now)) is not None and now - stamp <= ROSTER_MAX_AGE
         for data, field in ((trending, 'fetchedAt'), (report, 'generatedAt'))
-    )
-    queue = quote_queue(dest, symbols, limit, now)
+    ) and (sp500_loader is None or bool(sp500))
+    cursor = read_rotation_cursor(prior_status, now)
+    queue = quote_queue(dest, symbols, limit, now, priority=hot, retained_only=cohort == 'retained',
+                        modes=modes, cursor=cursor)
+    calendar = read(dest / 'market-calendar.json')
     started = time.monotonic()
     deadline = started + budget
     local = threading.local()
@@ -458,7 +571,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
         url = f'https://api.nasdaq.com/api/quote/{symbol}/extended-trading?assetclass=stocks&markettype={mode}'
         try:
             raw = session_get(url, remaining) if getter is fetch else getter(url)
-            incoming = extended_quote(raw, symbol, mode, at)
+            incoming = extended_quote(raw, symbol, mode, at, calendar)
             if prior.get('price') and prior.get('asOf') and (not incoming.get('asOf') or incoming['asOf'] < prior['asOf']):
                 value = {**prior, 'status': 'stale', 'reason': '來源本次沒有較新的此時段成交，顯示上次可用報價'}
             else:
@@ -473,7 +586,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
             futures = {
                 pool.submit(one, symbol, mode, old): (symbol, mode)
                 for symbol, old, _ in queue for mode in sorted(
-                    MODES, key=lambda m: instant(last_attempt(old, m), now) or datetime.min.replace(tzinfo=timezone.utc))
+                    modes, key=lambda m: rotation_attempt(cursor, symbol, old, m, now))
             }
             for future in as_completed(futures):
                 result = future.result()
@@ -484,9 +597,32 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
         for session in sessions:
             session.close()
     counts = [0, 0, 0]
-    for symbol, old, anchor in queue:
-        fresh = attempts[symbol]
+    for fresh in attempts.values():
         counts[len(fresh)] += 1
+    # A stale/invalid response or a deadline skip cannot attest to independent
+    # quote delivery. Compare the source trade's exchange date, not the UTC day.
+    qualified = {symbol: {mode: row for mode, row in fresh.items()
+                          if row.get('status') == 'ok'
+                          and datetime.fromisoformat(row['asOf']).astimezone(NEW_YORK).date()
+                          == datetime.fromisoformat(row['attemptedAt']).astimezone(NEW_YORK).date()}
+                 for symbol, fresh in attempts.items()}
+    current_trade_slots = sum(map(len, qualified.values()))
+    if ipo_error_type and not current_trade_slots:
+        print(f'Market extras failed: IPO {ipo_error_type}; no verified current-session quotes; '
+              f'{counts[0]} symbols skipped by deadline; previous snapshots retained', flush=True)
+        return FAILED
+
+    for symbol, old, anchor in queue:
+        attempted = attempts[symbol]
+        fresh = qualified[symbol] if ipo_error_type else attempted
+        for mode, row in attempted.items():
+            if mode in fresh:
+                cursor.pop((symbol, mode), None)  # This actual attempt is in the quote snapshot.
+            else:
+                # A partial publish cannot change a stale quote file. Still
+                # retain that an attempt happened, so an untried symbol goes first.
+                stamp = datetime.fromisoformat(row['attemptedAt'])
+                cursor[(symbol, mode)] = max(stamp, cursor.get((symbol, mode), NO_ATTEMPT))
         if not fresh:
             continue
         last = max(row['attemptedAt'] for row in fresh.values())
@@ -506,11 +642,13 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
             prior = old.get(mode) if isinstance(old.get(mode), dict) else {}
             if mode in fresh:
                 output[mode] = fresh[mode]
+            elif ipo_error_type or mode not in modes:
+                output[mode] = prior if prior.get('status') in {'ok', 'stale', 'unavailable'} else {'status': 'unavailable'}
             else:
                 output[mode] = {**prior, 'status': 'stale', 'reason': '本次收集已達時間上限，保留上次報價時間'}
         write(dest / 'extended-quotes' / f'{symbol}.json', output)
 
-    deleted = remove_expired_quotes(dest, current, now) if roster_fresh else 0
+    deleted = remove_expired_quotes(dest, current, now) if roster_fresh and cohort == 'active' and not ipo_error_type else 0
     finished = datetime.now(timezone.utc) if live_clock else now
     counts_by_age = quote_coverage(dest, current, finished)
     retained = {p.stem for p in (dest / 'extended-quotes').glob('*.json')
@@ -518,17 +656,51 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150):
     coverage = {'version': 1, 'generatedAt': finished.isoformat(), 'counts': counts_by_age,
                 'activeSymbols': len(current), 'formerSymbols': len(retained),
                 'formerStale': quote_coverage(dest, retained, finished)['stale'],
+                'formerOverCadence': quote_coverage(dest, retained, finished, RETAINED_CHECK_MAX_AGE)['stale'],
+                'formerCadenceHours': RETAINED_CHECK_MAX_AGE.total_seconds() / 3600,
+                'cohort': cohort, 'sp500Roster': sp500, 'sp500CheckedAt': sp500_checked,
+                'slotsAttempted': 2 * counts[2] + counts[1], 'symbolsSkipped': counts[0], 'attemptModes': list(modes),
                 'maxUnattemptedHours': SERIES_CHECK_MAX_AGE.total_seconds() / 3600,
-                'rosterValidated': roster_fresh, 'expiredRemoved': deleted}
+                'rosterValidated': roster_fresh, 'expiredRemoved': deleted,
+                'delivery': 'partial' if ipo_error_type else 'complete', 'ipo': ipo_status,
+                'quotes': {'state': 'verified' if current_trade_slots else 'no-verified-current-trade',
+                           'verifiedSlots': current_trade_slots}}
+    cursor = trim_rotation_cursor(cursor, finished)
+    if cursor:
+        coverage['rotationAttemptAt'] = {
+            mode: {symbol: stamp.isoformat() for (symbol, slot), stamp in cursor.items() if slot == mode}
+            for mode in MODES
+        }
     write(dest / 'extended-quotes-status.json', coverage)
-    print(f'Market extras: {counts[2]} both sessions attempted, {counts[1]} partial, '
+    completed = counts[len(modes)]
+    print(f'Market extras ({cohort}, {"/".join(modes)}): {completed} planned slots complete, {sum(counts[1:len(modes)])} partial, '
           f'{counts[0]} skipped by deadline; {len(queue)} symbols, {time.monotonic()-started:.1f}s; '
           f'coverage stale={counts_by_age["stale"]}, missing={counts_by_age["missing"]}, expired removed={deleted}', flush=True)
 
-    return 1 if ipo_failed else 0
+    if ipo_error_type:
+        print(f'::warning::Market extras partial: IPO {ipo_error_type} ({ipo_status["state"]}); '
+              f'{current_trade_slots} verified current-session quote slots', flush=True)
+        return PARTIAL
+    return COMPLETE
 
-if __name__ == '__main__':
+
+def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--limit', type=int, default=240)
+    parser.add_argument('--cohort', choices=('active', 'retained'), default='active')
+    parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--github-output', type=Path)
     args = parser.parse_args()
-    raise SystemExit(collect(limit=max(1, min(500, args.limit))))
+    sys.path.insert(0, str(ROOT))
+    from ticker_lists import get_us_tickers
+    outcome = collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
+                      modes=(args.mode,) if args.mode else MODES)
+    if args.github_output and outcome in (COMPLETE, PARTIAL):
+        with args.github_output.open('a', encoding='utf-8') as output:
+            output.write(f'delivery={"partial" if outcome == PARTIAL else "complete"}\n')
+        return COMPLETE  # Partial can publish only the explicitly allowed subset in Actions.
+    return outcome
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

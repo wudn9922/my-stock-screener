@@ -7,7 +7,8 @@ from datetime import timezone
 from build_financials import (
     EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
     SAME_PERIOD_DAYS, SEC_CHECKED_KEY, SEC_FOREIGN_ISSUES, SOURCE_MIXED, VERSION,
-    adjust_splits, adr_eps_factor, assign_fiscal_labels, clean_value, days_between, dedupe,
+    adjust_splits, adr_eps_factor, assign_fiscal_labels, carry_sec_market_checkpoint,
+    clean_value, days_between, dedupe,
     eps_inconsistent, fill_q4_eps, financials_key, finite_number, fiscal_label_eligible_ends,
     fy_end_month, index_item, load_document, market_of, merge_events, merge_revisions,
     merge_section, parse_day, parse_splits, period, quality, read_sections, relative_change,
@@ -627,6 +628,8 @@ def update_index(out_dir, documents, today_iso, checks=None):
         if key in documents:
             listed = known.get("lastListed") if parse_day(known.get("lastListed")) else today_iso
             item = index_item(documents[key], known.get("checkedAt"), listed)
+            if today := parse_day(today_iso):
+                carry_sec_market_checkpoint(item, known, key, documents[key], today)
         elif known:
             item = dict(known)
         else:

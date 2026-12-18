@@ -197,8 +197,16 @@ def proven_1214_report(report):
     # The upstream echo alone establishes a family for audit, not proof of effort.
     # Never substitute today's route/model configuration for a prior receipt.
     return (report.get("provider") == "orcarouter-aa" and report.get("model") in (ORCA_1214_ID, ORCA_1214_ECHO)
-            and report.get("modelRevision") in {"1214", "261214", "20261214", "2026-12-14"}
-            and report.get("modelEffort") in {"low", "medium", "high", "max"})
+            and report.get("modelRevision") in ("1214", "261214", "20261214", "2026-12-14")
+            and report.get("modelEffort") in ("low", "medium", "high", "max"))
+
+
+def verified_1214_score(report, exact_scores):
+    """Highest score from the caller's independently version-checked source, at this effort only."""
+    if not proven_1214_report(report):
+        return None
+    return max((score for effort, score in exact_scores
+                if score is not None and effort == report["modelEffort"]), default=None)
 
 
 def report_score(ranking, report, rows):
@@ -206,12 +214,9 @@ def report_score(ranking, report, rows):
     if not isinstance(report, dict) or report.get("modelEffort") == UNVERIFIED_EFFORT:
         return None
     if deepseek_v41(report.get("model")):
-        if not proven_1214_report(report):
-            return None
-        exact = [entry.score for entry in ranking.entries
-                 if entry.effort == report["modelEffort"] and EXACT_1214_AA.match(entry.slug)]
-        # Match the replacement planner: conflicting exact ratings cannot overstate the upgrade gap.
-        return max(exact, default=None)
+        # Same exact-effort aggregation as the replacement planner. Never borrow Max for High.
+        return verified_1214_score(report, ((entry.effort, entry.score) for entry in ranking.entries
+                                            if EXACT_1214_AA.match(entry.slug)))
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
     effort = report.get("modelEffort") or (provider_effort(row) if row else None)
     for model in (report.get("model"), row["model"] if row else None):

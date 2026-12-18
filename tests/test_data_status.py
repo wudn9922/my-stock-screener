@@ -19,6 +19,54 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_us_sec_rotation_held_count_is_not_an_outage_or_proof_of_a_run(self):
+        at = now("2026-12-16T20:00:00Z")
+        valid = {"checkedOn": "2026-12-16", "listed": 4_900, "held": 3_001,
+                 "status": "checked", "requested": 32, "updated": 2}
+        cases = (
+            ("checked", {}, "ok", "3,001 檔過期或未取得"),
+            ("no-request", {"status": "no-request", "requested": 0, "updated": 0}, "ok", "3,001 檔"),
+            ("source-hold", {"status": "source-hold", "held": 0}, "late", "SEC 來源中斷"),
+            ("no-contact", {"status": "no-contact", "requested": 0, "updated": 0}, "late", "未能連線 SEC"),
+            ("unverified", {"status": "unchecked"}, "missing", "缺少可驗證"),
+            ("malformed", {"held": "3001"}, "missing", "缺少可驗證"),
+            ("false contact", {"status": "no-contact"}, "missing", "缺少可驗證"),
+            ("future", {"checkedOn": "2026-12-17"}, "missing", "日期在未來"),
+            ("old", {"checkedOn": "2026-12-01"}, "stale", "3,001 檔"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "docs/report/financials/index.json"
+            index.parent.mkdir(parents=True)
+            for name, patch_values, expected, detail in cases:
+                with self.subTest(name=name):
+                    index.write_text(json.dumps({"version": 1, "usSecMarketRotation": valid | patch_values}))
+                    history = []
+                    result = build(directory, at, history=history)
+                    row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+                    self.assertEqual(row["status"], expected, row["reason"])
+                    self.assertIn(detail, row["reason"])
+                    journal = next(row for row in history if row["id"] == "us-sec-market-rotation")
+                    self.assertEqual(journal["status"], expected)
+                    if expected in ("late", "missing"):
+                        self.assertIsNone(journal["lastSuccessAt"])
+
+            # A UTC check after midnight is not a record from the future
+            # just because the NYSE calendar is still on the previous date.
+            after_utc_midnight = now("2026-12-17T00:20:00Z")
+            index.write_text(json.dumps({"version": 1, "usSecMarketRotation": valid | {
+                "checkedOn": "2026-12-17",
+            }}))
+            result = build(directory, after_utc_midnight)
+            row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+            self.assertEqual(row["status"], "ok", row["reason"])
+            self.assertEqual(row["dataDate"], "2026-12-17")
+
+            index.write_text(json.dumps({"version": 1, "generatedAt": at.isoformat()}))
+            result = build(directory, at)
+            row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+            self.assertEqual(row["status"], "missing")
+            self.assertIn("尚無可驗證", row["reason"])
+
     def test_history_retains_thirty_taipei_calendar_days_across_midnight(self):
         source = {"kind": "source", "id": "rates", "status": "ok",
                   "reasonCode": "within-window", "lastSuccessAt": "2026-10-31"}
