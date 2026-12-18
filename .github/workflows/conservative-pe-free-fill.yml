@@ -1,12 +1,9 @@
 name: Conservative PE free fill
 on:
-  schedule:
-    # Hourly: the exact DeepSeek V4.1 Flash 1214 free alias, at most 10 requests a run.
-    - cron: '37 * * * *'
   workflow_dispatch:
     inputs:
       delivery:
-        description: 'Run as the hourly scheduled fill (mode=fill, routes=orca-v41-1214 or legacy orca-hy4; 10 model requests).'
+        description: 'Use the existing hourly delivery window (no native schedule; mode=fill, routes=orca-v41-1214 or legacy orca-hy4; 10 model requests).'
         type: boolean
         default: false
       confirm:

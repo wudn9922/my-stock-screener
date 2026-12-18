@@ -64,7 +64,8 @@ gcloud scheduler jobs create http daily-stock-screener \
 | `refresh-us-rates.yml` | 週一至週五 09:18 台北，與原 09:13 的 GitHub 時段共用收據 |
 | `market-calendar.yml` | 每天 08:25 台北，與原 08:20 的 GitHub 時段共用收據 |
 | `insider-buys-us.yml` | 週二至週六 16:13 台北，與原 GitHub 時段共用收據；若已設定，不再新增同一筆 |
-| `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml`、`research-data.yml` | 每個 GitHub cron 時點各有交付；研究按時段沿用台股或美股配方 |
+| `conservative-pe-ai.yml`、`data-status.yml`、`market-extras.yml` | 每個 GitHub cron 時點各有交付 |
+| `research-data.yml` | 原台股、美股配方照常；週二至週六 17:23 台北的 SEC 8-K 雷達、週日及週一 13:23 台北的 BTC 更新只由 GitHub cron 觸發，不配置外部觸發 |
 
 上述利率、行事曆與內部人買進，資料狀態只依實際外部觸發與正式交付收據回報；尚未觀察到外部觸發不算逾期。HTTP 204 只表示 GitHub 接到請求，不代表資料已發布。
 

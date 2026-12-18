@@ -380,6 +380,59 @@ class CoverageGateTest(unittest.TestCase):
             self.assertEqual(json.loads(out.read_text())["markets"]["tw"]["evaluated"], 170)
             self.assertEqual(json.loads(out.read_text())["markets"]["us"]["failedStocks"], 20)
 
+    def test_verified_us_coverage_hold_does_not_block_current_taiwan_nightly_inputs(self):
+        def candidate(key, date, active, low):
+            row = {"date": date, "rate": .5, "n": 20, "pct": None, "low": False}
+            methods = {name: {"rows": [row], "latest": {**row, "lowDays": 0}}
+                       for name in bw.MARKETS[key]["methods"]}
+            cohort = bw.liquidity.coverage(pd.Series([1] * (200 - low) + [-1] * low), 200, key, date)
+            cohort["evaluated"] = active
+            return {"asOf": date, "stocks": 200, "evaluated": 200, "failedStocks": 0,
+                    "methods": methods, "closes": [{"date": date, "close": 100}], "liquidity": cohort}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "breakout-warning.json"
+            args = ["--archive-dir", tmp, "--out", str(target), "--workers", "1"]
+            old_us = candidate("us", "2026-12-14", 171, 10)  # 171/190 == 90%
+            old_tw = candidate("tw", "2026-12-14", 179, 2)
+            prior = {"version": bw.VERSION, "params": bw.PARAMS, "generatedAt": "2026-12-14T23:00:00Z",
+                     "markets": {"us": old_us, "tw": old_tw}}
+            current = {"tw": candidate("tw", "2026-12-15", 180, 1),
+                       "us": candidate("us", "2026-12-15", 179, 0)}  # 179/200 < 90%
+            with patch.object(bw, "build_market", side_effect=lambda _, key, __: current[key]):
+                target.write_text(json.dumps(prior))
+                self.assertEqual(bw.main(args), 0)
+                markets = json.loads(target.read_text())["markets"]
+                self.assertEqual(markets["tw"], current["tw"])
+                held = markets["us"]
+                update = held.pop("update")
+                self.assertEqual(held, old_us)
+                self.assertEqual(update["status"], "retained")
+                self.assertIn("179/200", update["reason"])
+                self.assertEqual(update["generatedAt"], prior["generatedAt"])
+
+                for old_bad in (
+                    {**old_us, "liquidity": {**old_us["liquidity"], "asOf": "2026-12-15"}},
+                    {**old_us, "liquidity": {**old_us["liquidity"], "coverageUniverse": 189}},
+                    {**old_us, "liquidity": {**old_us["liquidity"], "market": "tw"}},
+                    {**old_us, "liquidity": {**old_us["liquidity"], "evaluated": 170}},
+                    {**old_us, "failedStocks": 50, "evaluated": 150},
+                ):
+                    target.write_text(json.dumps({**prior, "markets": {"tw": old_tw, "us": old_bad}}))
+                    self.assertEqual(bw.main(args), 1)
+                target.write_text(json.dumps({**prior, "markets": {"tw": old_tw}}))
+                self.assertEqual(bw.main(args), 1)
+
+            target.write_text(json.dumps(prior))
+            with patch.object(bw, "build_market", side_effect=[current["tw"], ValueError("bad source")]):
+                self.assertEqual(bw.main(args), 1)
+            current["tw"]["liquidity"]["evaluated"] = 100
+            target.write_text(json.dumps(prior))
+            before = target.read_bytes()
+            with patch.object(bw, "build_market", side_effect=lambda _, key, __: current[key]):
+                self.assertEqual(bw.main(args), 1)
+            self.assertEqual(target.read_bytes(), before)
+
     def test_no_signals_are_evaluated_not_failed(self):
         days = pd.bdate_range("2026-01-01", periods=5)
         with patch.object(bw, "load_bars", return_value=trend_frame(days, 1)), patch.object(bw, "archive_symbols", return_value=[f"S{i}" for i in range(200)]), patch.object(bw, "_work", return_value=(days[-1], [], 0, True)):

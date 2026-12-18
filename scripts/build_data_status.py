@@ -830,6 +830,12 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         if workflow and workflow.get("conclusion") in ("failure", "timed_out"):
             insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"
                                   "請查看下方工作流程的失敗步驟；失敗不代表本期沒有申報。")
+    insider_report, _ = loaded.get("insider-buys-us.json", (None, None))
+    if (insider and isinstance(insider_report, dict) and insider_report.get("incomplete") is True
+            and insider["status"] != "missing"):
+        insider["reason"] += "部分 Form 4 申報尚未取得；未列出不代表沒有買進。"
+        if insider["status"] == "ok":
+            insider["status"] = "late"
     report_index, _ = loaded.get("financials/index.json", (None, None))
     basis_row = by_id.get("financial-basis-review")
     basis = report_index.get("financialBasisDiagnostics") if isinstance(report_index, dict) else None
