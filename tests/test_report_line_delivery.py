@@ -126,6 +126,52 @@ class ReportLineDeliveryTests(unittest.TestCase):
         self.assertEqual(self.prepare(now=now, **env, GITHUB_RUN_ID="92"), ("skipped", ""))
         self.session.post.assert_called_once()
 
+    def test_partial_publication_keeps_good_market_but_never_delivers_raw_rejected_market(self):
+        import report_json
+        from tests import test_latest_report_gate
+
+        report_fixture = test_latest_report_gate.LatestReportGateTest().candidate_report
+        self.latest = self.latest.with_name("latest.json")
+        for rejected in ("TW", "US"):
+            with self.subTest(rejected=rejected):
+                healthy = "US" if rejected == "TW" else "TW"
+                prior = report_fixture(22, session="2026-12-16")
+                prior["reportDate"] = "2026-12-16"
+                prior["lineMessages"] = {"stocks": "previous accepted content"}
+                self.latest.write_text(json.dumps(prior))
+                candidate = report_fixture(21, session=DAY)
+                candidate["reportDate"] = DAY
+                candidate["scanCoverage"][rejected]["evaluable"] = 1
+                raw_symbol = f"{rejected}-REJECTED-RAW-FIXTURE"
+                raw_line = f"{rejected} scan matched {raw_symbol}"
+                candidate["lineMessages"] = {"stocks": raw_line}
+                raw_group = next(group for group in candidate["groups"] if group["market"] == rejected)
+                raw_group["items"][0]["symbol"] = raw_symbol
+                with patch.object(report_json, "is_public_report_owner", return_value=True), \
+                        patch.object(report_json, "record_failure"):
+                    accepted_path = report_json.write_report_json(
+                        candidate, str(self.latest.parent), source_user_id="fixture-owner", allow_partial=True)
+                self.assertEqual(Path(accepted_path).name, "latest.json")
+                self.latest = Path(accepted_path)
+                actual = json.loads(self.latest.read_text())
+                self.assertEqual(actual["marketUpdates"][rejected]["status"], "retained")
+                self.assertEqual(line.market_dates(actual), {healthy: DAY, rejected: "2026-12-16"})
+                # Mirrors main's existing staging from the original combined scan, not the writer's accepted file.
+                line.stage_daily(DAY, [raw_line], env=self.env)
+                staged = line.read_bundle("daily", line.outbox("daily", self.env))["messages"]
+                self.assertIn(raw_symbol, staged[0]["text"])
+                self.assertNotIn(raw_symbol, json.dumps(actual))
+                with self.assertRaisesRegex(receipts.ReceiptError, rf"{rejected} was retained.*mixed LINE"):
+                    self.prepare()
+                # An earlier verified intent must not become a send if the live file
+                # changes to a mixed publication between prepare and the first POST.
+                marker = receipts.seal(["i", 90, 1, DAY, line.market_dates(actual),
+                                        int(NOW.timestamp()), receipts.fingerprint(staged, self.key())], self.key())
+                with self.assertRaisesRegex(receipts.ReceiptError, rf"{rejected} was retained.*mixed LINE"):
+                    self.send(marker)
+        self.session.post.assert_not_called()
+        self.resolve.assert_not_called()
+
     def test_delay_crosses_taipei_midnight_but_never_the_next_expected_slot(self):
         delayed = datetime.fromisoformat("2026-12-16T19:07:00+00:00")
         env = {**self.env, "ATLAS_LINE_SLOT": "2026-12-16T08:47:00+00:00"}

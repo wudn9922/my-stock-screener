@@ -127,6 +127,16 @@ def read_market_dates(path):
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(payload, dict):
         return {}
+    updates = payload.get("marketUpdates")
+    if isinstance(updates, dict):
+        retained = [market for market in ("TW", "US")
+                    if isinstance(updates.get(market), dict) and updates[market].get("status") == "retained"]
+        if retained:
+            # The raw daily outbox is a mixed scan. A partial publication
+            # replaces a rejected market on disk, not inside that outbox.
+            # Never substitute yesterday's mixed text or sign delivery of
+            # rejected market content. The healthy publication stays intact.
+            raise ReceiptError(f"{'/'.join(retained)} was retained; the original mixed LINE report was not sent")
     return market_dates(payload)
 
 
@@ -185,6 +195,9 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
             return "skipped", ""
         if not delivery_day(env, now):
             raise ReceiptError("publication, owner or scheduled LINE window could not be verified")
+        current = read_market_dates(report_path)
+        if not current:
+            raise ReceiptError("publication has no verifiable market sessions")
     _, _, key = authorization(env, resolve)
     repo = env["GITHUB_REPOSITORY"]
     run, attempt = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])
@@ -201,9 +214,6 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
         dates = dict(zip(("TW", "US"), match.groups(), strict=True))
         return "seed", seal(["s", run, attempt, today.isoformat(), dates, int(now.timestamp()), ""], key)
 
-    current = read_market_dates(report_path)
-    if not current:
-        raise ReceiptError("publication has no verifiable market sessions")
     if manual(env):
         if not pending:
             if last and last[0] == "a" and last[4] == current:
@@ -256,6 +266,7 @@ def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path
     day = delivery_day(env, clock())
     if day is None:
         raise ReceiptError("publication, owner or scheduled LINE window could not be verified")
+    dates = read_market_dates(report_path) if kind == "daily" else {}
     bundle = read_bundle(kind, outbox(kind, env))
     token, recipient, key = authorization(env, resolve)
     messages = bundle["messages"]
@@ -273,7 +284,6 @@ def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path
     if not manual(env) and (record[1:3] != [int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])]
                             or record[3] != day or bundle["day"] != day):
         raise ReceiptError("LINE intent is not for this scheduled delivery attempt")
-    dates = read_market_dates(report_path)
 
     def check_window():
         ensure_replay(record, dates, messages, key, clock())
