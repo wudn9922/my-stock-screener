@@ -328,6 +328,52 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
 });
 
+test('historic P/E crosshair never labels an older point with the latest weekly basis', async ({ page, isMobile }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
+  const plot = history.getByRole('img', { name: /歷史本益比折線圖/ });
+  await history.scrollIntoViewIfNeeded(); // Start the lazy load before looking for the canvas.
+  await expect(plot).toBeVisible();
+  await plot.scrollIntoViewIfNeeded();
+  const headings = history.locator('.chart-pe-heading');
+  const readout = headings.locator('span').first();
+  const basis = history.getByTestId('weekly-pe-basis');
+  await expect(readout).toHaveText(/^\d+(?:\.\d+)?x$/);
+  await expect(basis).toBeVisible();
+  const initial = await readout.innerText();
+  const initialBasis = await basis.innerText();
+  const pane = plot.locator('canvas').first();
+  await expect(pane).toBeVisible();
+  await expect(history.getByLabel('顯示資料點數')).toHaveText(/^[1-9]\d*$/);
+  await settleLayout(page);
+  const box = (await pane.boundingBox())!;
+  const plotBox = (await plot.boundingBox())!;
+
+  // A real pane pointer event must choose a plotted historical point, not
+  // change text via a DOM helper or dispatch a pretend subscriber callback.
+  await plot.hover({ position: {
+    x: box.x - plotBox.x + box.width * 0.48,
+    y: box.y - plotBox.y + box.height * 0.48,
+  } });
+  await expect(readout).toHaveText(/^\d{4}-\d{2}-\d{2} · \d+(?:\.\d+)?x$/);
+  await expect(basis).toBeHidden();
+  await history.getByRole('heading', { name: '本益比走勢', exact: true }).hover();
+  await expect(readout).toHaveText(initial);
+  await expect(basis).toBeVisible();
+  await expect(basis).toHaveText(initialBasis);
+
+  // Zoom is the existing touch / keyboard control; it must not hide the
+  // truthful default quote and basis in the absence of a crosshair.
+  const zoom = history.getByRole('button', { name: '放大圖表' });
+  if (isMobile) await zoom.tap();
+  else { await zoom.focus(); await page.keyboard.press('Enter'); }
+  await expect(readout).toHaveText(initial);
+  await expect(basis).toHaveText(initialBasis);
+  await expect(basis).toBeVisible();
+});
+
 test('a currently loss-making stock keeps historical P/E and explicitly says current P/E is inapplicable', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await setup(page);

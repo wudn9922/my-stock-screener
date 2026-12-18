@@ -2,7 +2,7 @@ import { palette } from '../../app/palette';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
 import { buildPeRiver, formatMultiple } from '../../fundamentals/peRiver';
-import { getMarketProfile } from '../../market-data/MarketProfile';
+import { calendarDate, getMarketProfile } from '../../market-data/MarketProfile';
 import { useNearViewport } from '../MiniChart';
 import { HelpDisclosure } from '../HelpDisclosure';
 import { TimeChart } from '../rates/TimeChart';
@@ -16,6 +16,7 @@ export function ChartPeHistory({ symbol }: { symbol: string }) {
   const [attempt, setAttempt] = useState(0);
   const [loaded, setLoaded] = useState<{ financials: FinancialsLoadResult; prices: PriceLoad }>();
   const readout = useRef<HTMLSpanElement>(null);
+  const latestBasis = useRef<HTMLSpanElement>(null);
   const hoverFrame = useRef<number | null>(null);
   useEffect(() => {
     if (!near) return;
@@ -27,28 +28,41 @@ export function ChartPeHistory({ symbol }: { symbol: string }) {
   }, [symbol, near, attempt]);
   const result = useMemo(() => loaded?.financials.status === 'ok' && loaded.prices.status === 'ok'
     ? buildPeRiver(loaded.financials.data, loaded.prices.bars, { asOfSec: loaded.prices.asOfSec, priceBasis: loaded.prices.priceBasis }) : null, [loaded]);
-  const data = useMemo(() => result?.status === 'ok' ? buildRiverChartData(result.model, getMarketProfile(symbol)) : null, [result, symbol]);
+  const market = useMemo(() => getMarketProfile(symbol), [symbol]);
+  const data = useMemo(() => result?.status === 'ok' ? buildRiverChartData(result.model, market) : null, [result, market]);
   const lines = useMemo(() => data ? [{ id: 'pe', color: palette.accent, points: Object.entries(data.peByDate).map(([time, value]) => ({ time, value })) }] : [], [data]);
   const error = loaded?.financials.status !== 'ok' ? loaded?.financials.message : loaded.prices.status === 'error' ? loaded.prices.message : undefined;
   const current = result?.status === 'ok' ? result.model.current : null;
+  const currentDay = current ? calendarDate(current.time, market) : null;
   const priceEvidence = loaded?.prices.status === 'ok' ? loaded.prices.evidence : undefined;
   const headline = result?.status === 'ok'
     ? result.model.current ? formatMultiple(result.model.current.pe) : result.model.currentReason ?? '目前本益比無法計算。'
     : '歷史收盤價 ÷ 當時已公布 EPS';
   useEffect(() => {
     if (readout.current) readout.current.textContent = headline;
-    return () => { if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current); };
-  }, [headline]);
+    if (latestBasis.current) latestBasis.current.style.visibility = '';
+    return () => {
+      if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current);
+      hoverFrame.current = null;
+    };
+  }, [headline, current, symbol]);
   const showHover = (values: Record<string, number> | null, date: string | null) => {
     if (hoverFrame.current !== null) cancelAnimationFrame(hoverFrame.current);
     hoverFrame.current = requestAnimationFrame(() => {
       hoverFrame.current = null;
       if (readout.current) readout.current.textContent = date ? `${date} · ${values?.pe === undefined ? '—' : formatMultiple(values.pe)}` : headline;
+      // The chart time is a weekly bucket, not a verified historical close day.
+      // Display the latest price/EPS basis only with the same latest P/E point.
+      // Keep its space so a crosshair move does not resize the chart container.
+      if (latestBasis.current) {
+        const matching = date === null || (date === currentDay && values?.pe === current?.pe);
+        latestBasis.current.style.visibility = matching ? '' : 'hidden';
+      }
     });
   };
   return <section ref={ref} className="card chart-pe-history" aria-label={`${symbol} 本益比走勢`}>
     <div className="chart-pe-heading"><h2>本益比走勢</h2><span ref={readout}>{headline}</span>
-      {current && <span data-testid="weekly-pe-basis" title="資料日是交易所交易日，不是擷取日期。">
+      {current && <span ref={latestBasis} data-testid="weekly-pe-basis" title="資料日是交易所交易日，不是擷取日期。">
         {weeklyPeBasis(current, priceEvidence)}
       </span>}
     </div>
