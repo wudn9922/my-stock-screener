@@ -1577,6 +1577,16 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     renamed = {"annual": {}, "quarterly": {}}
     filled = []
     annual, revised_a = merge_section(stored["annual"], new_annual, "annual", today_iso, renamed["annual"], filled)
+    if market == "US" and previous:
+        from sec_quarter_aliases import without_yahoo_aliases
+
+        labels = previous.get("quarterly") or {}
+        ends = labels.get("end") or []
+        fy, fq = labels.get("fy") or [], labels.get("fq") or []
+        if len(fy) == len(fq) == len(ends):
+            new_quarterly = list(without_yahoo_aliases(
+                key, stored["quarterly"], dict(zip(ends, zip(fy, fq, strict=True), strict=True)), new_quarterly,
+            ))
     quarterly, revised_q = merge_section(
         stored["quarterly"], new_quarterly, "quarterly", today_iso, renamed["quarterly"], filled
     )

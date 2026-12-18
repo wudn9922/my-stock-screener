@@ -18,6 +18,7 @@ SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.join(ROOT, "tests")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
+from test_sec_quarter_aliases import QuarterAliasTests  # noqa: F401 (run in Atlas financials CI)
 
 import build_financials as fin  # noqa: E402
 import financials_synth as synth  # noqa: E402
