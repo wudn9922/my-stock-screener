@@ -94,3 +94,4 @@ docs/report/**/*.tmp
 /docs/report/conservative-pe-stress.json
 
 /docs/report/tw-monthly-revenue.json
+/docs/report/tw-monthly-revenue-status.json

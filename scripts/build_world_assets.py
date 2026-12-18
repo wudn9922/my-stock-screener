@@ -9,10 +9,11 @@ import argparse
 import calendar
 import csv
 import io
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 import re
 from zipfile import BadZipFile
+from zoneinfo import ZoneInfo
 from xlrd.biffh import XLRDError
 import pandas as pd
 from research_io import ROOT, SourceError, meta, stamp
@@ -86,7 +87,7 @@ def changes(history, frequency, today=None):
         return {}
     asof, latest = history[-1]
     day = date.fromisoformat(asof)
-    today = today or date.today()
+    today = today or datetime.now(ZoneInfo("Asia/Taipei")).date()
 
     def months_ago(months):
         year, month = divmod(day.year * 12 + day.month - 1 - months, 12)
@@ -188,13 +189,13 @@ def series(history, name, source, url, frequency, unit, kind, http, **extra):
     if not history:
         raise SourceError("No valid observations")
     # 15 years of daily / monthly history, original sampling, never filled.
-    history = [
-        p
-        for p in history
-        if p[0] >= (date.today() - timedelta(days=15 * 366)).isoformat()
-    ]
+    today = datetime.now(ZoneInfo("Asia/Taipei")).date()
+    cutoff = (today - timedelta(days=15 * 366)).isoformat()
+    history = [p for p in history if p[0] >= cutoff]
+    if not history:
+        raise SourceError("No observations within the history window")
     asof = history[-1][0]
-    age = (date.today() - date.fromisoformat(asof)).days
+    age = (today - date.fromisoformat(asof)).days
     return dict(
         meta(
             source,
@@ -213,7 +214,7 @@ def series(history, name, source, url, frequency, unit, kind, http, **extra):
         instrumentType=kind,
         latest=history[-1][1],
         history=history,
-        changes=changes(history, frequency),
+        changes=changes(history, frequency, today=today),
         **extra,
     )
 

@@ -1,6 +1,11 @@
 name: Upstream publication check
 on:
   workflow_call:
+    inputs:
+      require-verification:
+        description: 'Stop when the specific upstream publication cannot be verified'
+        type: boolean
+        default: false
     outputs:
       published:
         value: ${{ jobs.check.outputs.published }}
@@ -25,4 +30,8 @@ jobs:
           UPSTREAM_WORKFLOW: ${{ github.event.workflow_run.name }}
           UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
           UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-        run: python scripts/upstream_publication.py --workflow "$UPSTREAM_WORKFLOW" --run-id "$UPSTREAM_RUN" --attempt "$UPSTREAM_ATTEMPT"
+          REQUIRE_VERIFICATION: ${{ inputs.require-verification }}
+        run: |
+          args=(--workflow "$UPSTREAM_WORKFLOW" --run-id "$UPSTREAM_RUN" --attempt "$UPSTREAM_ATTEMPT")
+          if [[ "$REQUIRE_VERIFICATION" == true ]]; then args+=(--require-verification); fi
+          python scripts/upstream_publication.py "${args[@]}"
