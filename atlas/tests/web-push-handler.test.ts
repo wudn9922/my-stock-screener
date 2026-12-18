@@ -88,7 +88,7 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
         if (options.lostReservation) {
           if (parameters.operation === 'offer') return { data: true, error: null };
           expect(parameters.operation).toBe('reservePush');
-          return { data: null, error: new Error('fixture unavailable') };
+          return { data: null, error: { code: '40001' } }; // A PostgREST RPC failure, not a missing inbox preference.
         }
         expect(parameters.operation).toBe('offer');
         return { data: null, error: null }; // Explicitly disabled, not an unavailable reservation.
