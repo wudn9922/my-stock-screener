@@ -85,13 +85,34 @@ class ScoreTests(unittest.TestCase):
         self.assertIsNone(report(model=None))
 
 
+    def test_pinned_1214_score_and_exact_three_point_gap(self):
+        route = policy.route(BOOK, "orca-v41-1214")
+        lower = policy.step_down(BOOK, "orca-v41-1214")
+        self.assertEqual((route.effort, route.score, lower.effort, lower.score), ("max", 41, "high", None))
+        for model in ("deepseek/deepseek-v4.1-flash-1214-free", "deepseek-v4-1-flash-261214"):
+            fields = dict(model=model, modelRevision="1214", provider="orcarouter-aa", modelEffort="max")
+            self.assertEqual(policy.report_score(BOOK, fields), 41)
+            self.assertIsNone(policy.report_score(BOOK, dict(fields, modelEffort="high")))
+            self.assertIsNone(policy.report_score(BOOK, dict(fields, modelRevision=None)))
+            self.assertIsNone(policy.report_score(BOOK, dict(fields, provider="zro-aa")))
+        book = policy.Book(BOOK.as_of, BOOK.routes, policy.Snapshot(BOOK.snapshot.as_of, {"RATE38": 38, "RATE39": 39}))
+        with TemporaryDirectory() as directory:
+            output = Path(directory)
+            for name in ("RATE38", "RATE39"):
+                (output / (name + ".json")).write_text(json.dumps(dict(model=name, generatedAt=ago(1))))
+            selected = {name: company(name) for name in ("RATE38", "RATE39")}
+            chosen = policy.plan(selected, output, route, book, NOW, stale=False)
+            self.assertEqual([(kind, row["symbol"]) for kind, row in chosen], [("lower-score", "RATE38")])
+            self.assertFalse(policy.still("lower-score", output / "RATE38.json", lower, book, NOW))
+
+
 class RankTests(unittest.TestCase):
     def test_rank_by_top_level_score_then_soonest_free_end_then_id(self):
         today = NOW.date()
         names = [e.id for e in policy.rank(BOOK, today)]
         # Ember (free until 2026-12-18) before the open-ended Hydrogen at 41.
-        self.assertEqual(names[:4], ["ember", "gemini-hydrogen", "orca-hy4", "gemini-flash"])
-        self.assertEqual(names[-3:], ["orca-v41", "orca-v41-1214", "zro-v41"])  # unknown scores last
+        self.assertEqual(names[:4], ["ember", "gemini-hydrogen", "orca-v41-1214", "orca-hy4"])
+        self.assertEqual(names[-2:], ["orca-v41", "zro-v41"])  # unknown scores last
         top = (policy.Level("max", 41), policy.Level("high", None))
         routes = dict(REPO.routes, ember=entry("ember", free_until="2026-12-31"),
                       **{"orca-hy4": entry("orca-hy4", levels=top, free_until="2026-12-20")})
