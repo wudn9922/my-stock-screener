@@ -152,8 +152,9 @@ def latest_has_new_session(prior, current):
     return any(current[key] > prior[key] for key in prior)
 
 
-def retry_key(kind, day, batch):
-    return str(uuid5(NAMESPACE_URL, f"atlas:report-line:{kind}:{day}:{batch}"))
+def retry_key(kind, scope, batch):
+    """Stable per original attempt: a retry reuses it, a different intent never does."""
+    return str(uuid5(NAMESPACE_URL, f"atlas:report-line:{kind}:{scope}:{batch}"))
 
 
 def accepted(response):
@@ -214,45 +215,65 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
         dates = dict(zip(("TW", "US"), match.groups(), strict=True))
         return "seed", seal(["s", run, attempt, today.isoformat(), dates, int(now.timestamp()), ""], key)
 
+    live = pending is not None and replayable(pending, now)
+    # The newest unresolved attempt may have reached LINE; never send the same
+    # sessions again outside its retry key. Otherwise compare with the last
+    # receipt LINE accepted, never with what was merely published (Saturday).
+    baseline = pending or last
     if manual(env):
-        if not pending:
-            if last and last[0] == "a" and last[4] == current:
-                return "already-accepted", ""
-            raise ReceiptError("no verified original daily LINE attempt to retry")
-        # Do not check whether the session is new, but never change which
-        # published session, recipient, message contents or UUID are retried.
+        if live:
+            # Do not check whether the session is new, but never change which
+            # published session, recipient, message contents or UUID are retried.
+            bundle = read_bundle("daily", outbox("daily", env))
+            ensure_replay(pending, current, bundle["messages"], key, now)
+            return "retry", seal(pending, key)
+        if baseline and baseline[4] == current:
+            if pending:
+                raise ReceiptError("original LINE attempt is outside the safe retry-key window; "
+                                   "it may have been delivered, so the same sessions are not resent")
+            return "already-accepted", ""
+        if baseline and any(current.get(market, "9") < day for market, day in baseline[4].items()):
+            raise ReceiptError("published market sessions would regress a successful LINE receipt")
+        # The owner explicitly asked: no new-session requirement. A fresh
+        # intent has its own retry keys, so it can never collide with another.
         bundle = read_bundle("daily", outbox("daily", env))
-        ensure_replay(pending, current, bundle["messages"], key, now)
-        return "retry", seal(pending, key)
+        return "ready", intent(run, attempt, bundle["day"], current, now, bundle, key)
 
-    if not last:
+    if not baseline:
         raise ReceiptError("no verified prior LINE receipt; an owner-confirmed migration is required")
-    if pending:
-        raise ReceiptError("an earlier LINE attempt is unresolved; use the explicit daily LINE retry")
-    if not latest_has_new_session(last[4], current):
+    if not latest_has_new_session(baseline[4], current):
+        if live:
+            raise ReceiptError("an earlier LINE attempt is unresolved; use the explicit daily LINE retry")
         return "skipped", ""
     bundle = read_bundle("daily", outbox("daily", env))
     day = delivery_day(env, now)
     if bundle["day"] != day:
         raise ReceiptError("the staged LINE bundle is not for the scheduled slot")
-    return "ready", seal(["i", run, attempt, day, current, int(now.timestamp()),
-                           fingerprint(bundle["messages"], key)], key)
+    return "ready", intent(run, attempt, day, current, now, bundle, key)
 
 
-def ensure_replay(intent, dates, messages, key, now):
-    if not 0 <= now.timestamp() - intent[5] < REPLAY_WINDOW.total_seconds():
+def intent(run, attempt, day, dates, now, bundle, key):
+    return seal(["i", run, attempt, day, dates, int(now.timestamp()), fingerprint(bundle["messages"], key)], key)
+
+
+def replayable(record, now):
+    return 0 <= now.timestamp() - record[5] < REPLAY_WINDOW.total_seconds()
+
+
+def ensure_replay(record, dates, messages, key, now):
+    if not replayable(record, now):
         raise ReceiptError("original LINE attempt is outside the safe retry-key window")
-    if dates != intent[4] or fingerprint(messages, key) != intent[6]:
+    if dates != record[4] or fingerprint(messages, key) != record[6]:
         raise ReceiptError("published sessions or ordered LINE payload differ from the original attempt")
 
 
-def send_parts(kind, day, messages, token, recipient, http, *, check_window=None):
+def send_parts(kind, scope, messages, token, recipient, http, *, check_window=None):
     for start in range(0, len(messages), 5):
         if check_window:
             check_window()
         response = http.post(LINE_ENDPOINT, json={"to": recipient, "messages": messages[start:start + 5]},
                              headers={"Authorization": f"Bearer {token}",
-                                      "X-Line-Retry-Key": retry_key(kind, day, start // 5)},
+                                      "X-Line-Retry-Key": retry_key(kind, scope, start // 5)},
                              timeout=15, allow_redirects=False)
         if not accepted(response):
             status = response.status_code
@@ -290,7 +311,8 @@ def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path
         if not manual(env) and delivery_day(env, clock()) != day:
             raise ReceiptError("the next expected LINE delivery window has started")
 
-    send_parts(kind, record[3], messages, token, recipient, http, check_window=check_window)
+    scope = f"{record[3]}:{record[1]}:{record[2]}"  # original day, run and attempt
+    send_parts(kind, scope, messages, token, recipient, http, check_window=check_window)
     return "accepted", seal(["a", *record[1:]], key)
 
 

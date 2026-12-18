@@ -72,7 +72,7 @@ def proof_steps(jobs):
 
 
 def read_history(fetch, *, repository, key, now, run_id, attempt):
-    """Return the last accepted baseline, optional unfinished intent and its last receipt.
+    """Return the last accepted receipt and the newest unresolved intent after it.
 
     Read exact attempts: a successful build/publish or a pre-v2 generic LINE step
     is not enough. Stop on missing, conflicting or unscoped new-format evidence.
@@ -138,9 +138,17 @@ def read_history(fetch, *, repository, key, now, run_id, attempt):
             if origin is None or origin[0] > when or origin[1][1:] != record[1:]:
                 raise ReceiptError("accepted LINE receipt has no matching original intent")
             sent.append((when, record))
-    pending = [record for _, record in observations
-               if record[0] == "i" and ("a", record[1], record[2]) not in seen]
-    if len(pending) > 1 or sum(record[0] == "s" for _, record in sent) > 1:
+    if sum(record[0] == "s" for _, record in sent) > 1:
         raise ReceiptError("ambiguous LINE receipt history")
-    last = max(sent, key=lambda entry: (entry[0], entry[1][1], entry[1][2]))[1] if sent else None
-    return last, pending[0] if pending else None
+
+    def order(entry):
+        return entry[0], entry[1][1], entry[1][2]
+
+    newest = max(sent, key=order) if sent else None
+    # Only the newest unresolved intent after the last accepted receipt can be
+    # retried or serve as the no-resend baseline. Older ones were superseded.
+    unresolved = [(when, record) for when, record in observations
+                  if record[0] == "i" and ("a", record[1], record[2]) not in seen
+                  and (newest is None or order((when, record)) > order(newest))]
+    pending = max(unresolved, key=order)[1] if unresolved else None
+    return (newest[1] if newest else None), pending

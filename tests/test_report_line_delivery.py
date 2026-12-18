@@ -163,6 +163,9 @@ class ReportLineDeliveryTests(unittest.TestCase):
                 self.assertNotIn(raw_symbol, json.dumps(actual))
                 with self.assertRaisesRegex(receipts.ReceiptError, rf"{rejected} was retained.*mixed LINE"):
                     self.prepare()
+                # An explicit owner resend must not turn the retained market into new content either.
+                with self.assertRaisesRegex(receipts.ReceiptError, rf"{rejected} was retained.*mixed LINE"):
+                    self.prepare(**self.explicit)
                 # An earlier verified intent must not become a send if the live file
                 # changes to a mixed publication between prepare and the first POST.
                 marker = receipts.seal(["i", 90, 1, DAY, line.market_dates(actual),
@@ -185,6 +188,91 @@ class ReportLineDeliveryTests(unittest.TestCase):
         friday = {**env, "ATLAS_LINE_SLOT": "2026-12-18T08:47:00+00:00"}
         self.assertEqual(line.delivery_day(friday, datetime.fromisoformat("2026-12-19T09:00:00+00:00")), "2026-12-18")
         self.assertIsNone(line.delivery_day(friday, datetime.fromisoformat("2026-12-20T08:47:00+00:00")))
+
+    def reset_history(self, *, tw, us, completed):
+        self.rows.clear()
+        self.run_jobs.clear()
+        stamp = int(datetime.fromisoformat(completed).timestamp())
+        seed = receipts.seal(["s", 50, 1, completed[:10], {"TW": tw, "US": us}, stamp, ""], self.key())
+        self.add_history(50, seed, completed=completed)
+
+    def keys(self):
+        return [item.kwargs["headers"]["X-Line-Retry-Key"] for item in self.session.post.call_args_list]
+
+    def test_late_native_run_across_taipei_midnight_still_sends_once_for_its_slot(self):
+        # Wednesday's 16:47 Taipei slot starts at 03:07 Thursday Taipei time.
+        self.reset_history(tw="2026-12-15", us="2026-12-14", completed="2026-12-15T09:30:00+00:00")
+        slot = "2026-12-16T08:47:00+00:00"
+        late = datetime.fromisoformat("2026-12-16T19:07:00+00:00")
+        self.write_dates("2026-12-16", "2026-12-15")
+        line.stage_daily("2026-12-16", ["Wednesday, delivered late"], env=self.env)
+        result, intent = self.prepare(now=late, ATLAS_LINE_SLOT=slot)
+        self.assertEqual(result, "ready")
+        self.assertEqual(receipts.unseal(intent, self.key())[3], "2026-12-16")
+        self.add_history(90, intent, completed=late.isoformat())
+        accepted, receipt = self.send(intent, now=late, ATLAS_LINE_SLOT=slot)
+        self.assertEqual(accepted, "accepted")
+        self.add_history(90, receipt, completed=late.isoformat())
+        # The punctual external fallback for the same data does not send again.
+        punctual = datetime.fromisoformat("2026-12-16T19:30:00+00:00")
+        self.assertEqual(self.prepare(now=punctual, ATLAS_LINE_SLOT=slot, GITHUB_RUN_ID="92"), ("skipped", ""))
+        self.session.post.assert_called_once()
+
+    def test_explicit_resend_after_refused_window_sends_once_with_its_own_retry_key(self):
+        line.stage_daily(DAY, ["Wednesday sessions"], env=self.env)
+        # The native run arrived after the next slot: no intent, an explicit warning instead.
+        with self.assertRaisesRegex(receipts.ReceiptError, "window"):
+            self.prepare(ATLAS_LINE_SLOT="2026-12-16T08:47:00+00:00")
+        result, intent = self.prepare(**self.explicit)
+        self.assertEqual(result, "ready")
+        self.add_history(91, intent, completed=NOW.isoformat(), event="workflow_dispatch")
+        accepted, receipt = self.send(intent, **self.explicit)
+        self.assertEqual(accepted, "accepted")
+        self.add_history(91, receipt, completed=NOW.isoformat(), event="workflow_dispatch")
+        self.assertEqual(self.prepare(**(self.explicit | {"GITHUB_RUN_ID": "92"})), ("already-accepted", ""))
+        self.assertEqual(self.prepare(GITHUB_RUN_ID="93"), ("skipped", ""))
+        self.write_dates("2026-12-16", "2026-12-16")
+        with self.assertRaisesRegex(receipts.ReceiptError, "regress"):
+            self.prepare(**(self.explicit | {"GITHUB_RUN_ID": "94"}))
+        self.session.post.assert_called_once()
+        self.assertEqual(self.keys(), [line.retry_key("daily", f"{DAY}:91:1", 0)])
+        # A different intent on the same Taipei day can never be deduplicated into this one.
+        self.assertNotEqual(self.keys()[0], line.retry_key("daily", f"{DAY}:90:1", 0))
+        self.assertEqual(self.session.post.call_args.kwargs["json"]["to"], "test-recipient")
+        self.resolve.assert_called_with("private-mock-owner")
+
+    def test_unresolved_attempt_holds_only_its_own_sessions_and_expires(self):
+        line.stage_daily(DAY, ["Thursday"], env=self.env)
+        _, intent = self.prepare()
+        self.add_history(90, intent, completed=NOW.isoformat())
+        self.session.post.return_value = REJECTED
+        with self.assertRaisesRegex(receipts.ReceiptError, "503"):
+            self.send(intent)
+        later = datetime.fromisoformat("2026-12-17T10:30:00+00:00")
+        with self.assertRaisesRegex(receipts.ReceiptError, "unresolved"):
+            self.prepare(now=later, GITHUB_RUN_ID="92")
+        # The next slot is outside LINE's 24h retry-key guarantee. The same sessions
+        # may already have arrived, so neither the schedule nor the owner resends them.
+        self.session.post.return_value = OK
+        friday = datetime.fromisoformat("2026-12-18T09:30:00+00:00")
+        slot = {"ATLAS_LINE_SLOT": "2026-12-18T08:47:00+00:00"}
+        line.stage_daily("2026-12-18", ["Friday render, same sessions"], env=self.env)
+        self.assertEqual(self.prepare(now=friday, GITHUB_RUN_ID="93", **slot), ("skipped", ""))
+        with self.assertRaisesRegex(receipts.ReceiptError, "safe retry-key window"):
+            self.prepare(now=friday, **(self.explicit | {"GITHUB_RUN_ID": "94"}))
+        # New sessions are not blocked for the 14-day history window.
+        self.write_dates("2026-12-18", DAY)
+        result, fresh = self.prepare(now=friday, GITHUB_RUN_ID="95", **slot)
+        self.assertEqual(result, "ready")
+        self.add_history(95, fresh, completed=friday.isoformat())
+        accepted, receipt = self.send(fresh, now=friday, GITHUB_RUN_ID="95", **slot)
+        self.assertEqual(accepted, "accepted")
+        self.add_history(95, receipt, completed=friday.isoformat())
+        self.assertEqual(self.prepare(now=friday, GITHUB_RUN_ID="96", **slot), ("skipped", ""))
+        self.assertEqual(self.prepare(now=friday, **(self.explicit | {"GITHUB_RUN_ID": "97"})),
+                         ("already-accepted", ""))
+        self.assertEqual(len(self.keys()), 2)
+        self.assertEqual(len(set(self.keys())), 2)
 
     def test_no_send_for_same_session_or_regressing_any_market(self):
         line.stage_daily(DAY, ["same sessions, newer render"], env=self.env)

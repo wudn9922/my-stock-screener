@@ -13,7 +13,7 @@ on:
         type: boolean
         default: false
       send_line:
-        description: 'Retry the original daily LINE attempt after a successful main publication; never change payload, recipient or key'
+        description: 'After a successful main publication: retry the unresolved daily LINE attempt (same payload and key) within 24h, else send these sessions once if LINE has not accepted them; same recipient'
         type: boolean
         default: false
       line_receipt_seed:
