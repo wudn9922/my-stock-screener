@@ -194,7 +194,17 @@ test("Taiwan real chips, institutional units, volume structure and symbol separa
     .locator("details.data-research")
     .filter({ has: page.locator(":scope > summary", { hasText: "SEC 8-K" }) });
   await sec.locator(":scope > summary").click();
-  await expect(sec).toContainText("CIK 對應");
+  await expect(sec).toHaveAttribute('open', '');
+  const coverage = sec.locator('details.research-note').filter({
+    has: page.locator(':scope > summary', { hasText: /^查詢覆蓋與申報類型$/ }),
+  });
+  const cik = coverage.getByText(/CIK 對應/);
+  await expect(coverage).not.toHaveAttribute('open');
+  await expect(cik).toBeAttached();
+  await expect(cik).not.toBeVisible();
+  await coverage.locator(':scope > summary').click();
+  await expect(coverage).toHaveAttribute('open', '');
+  await expect(cik).toBeVisible();
   await expect(sec).not.toContainText("2330.TW");
 });
 test("institutional flow keeps signed odd lots and zero in shares across all readouts", async ({ page }) => {

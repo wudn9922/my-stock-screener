@@ -67,7 +67,7 @@ describe('market-aware chart and measurement labels', () => {
     const timestamp = (Date.parse('2026-09-30T16:00:00Z') / 1000) as UTCTimestamp;
     const options = labels('2330.TW', '1M');
 
-    expect(options.localization?.timeFormatter?.(timestamp)).toBe('01/10/2026');
+    expect(options.localization?.timeFormatter?.(timestamp)).toBe('2026/10/01');
     expect(options.timeScale?.tickMarkFormatter?.(timestamp, TickMarkType.Month)).toBe('10月');
   });
 
@@ -76,8 +76,15 @@ describe('market-aware chart and measurement labels', () => {
     const options = labels('6488.TWO', '5m');
     const crosshair = options.localization?.timeFormatter?.(timestamp) ?? '';
 
-    expect(crosshair).toContain('09:00');
+    expect(crosshair).toBe('2026/10/08 09:00');
     expect(options.timeScale?.tickMarkFormatter?.(timestamp, TickMarkType.Time)).toBe('09:00');
+  });
+
+  it('keeps daily and five-minute stock labels in unambiguous Taipei order', () => {
+    const time = (Date.parse('2026-12-11T05:25:00Z') / 1000) as UTCTimestamp;
+    expect(labels('1618.TW', '1D').localization?.timeFormatter?.(time)).toBe('2026/12/11');
+    expect(labels('2745.TWO', '5m').localization?.timeFormatter?.(time)).toBe('2026/12/11 13:25');
+    expect(labels('2364.TW', '1D').localization?.timeFormatter?.({ year: 2026, month: 12, day: 11 })).toBe('2026/12/11');
   });
 
   it.each([

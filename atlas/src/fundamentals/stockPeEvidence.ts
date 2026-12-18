@@ -1,9 +1,9 @@
+import { checkedAnnualSecEps } from './annualSecEpsEvidence';
 import type { FinancialHistory, FinancialSeries } from './FinancialHistory';
 import { reportedTtmEps, restatedTtmEps } from './restatedPe';
 
 interface Quarter { end: string; fiscalYear: number; quarter: number; eps: number; label: string }
 const day = /^\d{4}-\d{2}-\d{2}$/;
-const appleFy2026End = '2026-09-26';
 const inTime = (date: string | undefined | null, priceDay: string) => !date || day.test(date) && date <= priceDay;
 const periodDay = (series: FinancialSeries, i: number) =>
   series.epsQuality?.[i]?.epsDilutedEnd ?? series.secEnd?.[i] ?? series.end[i]!;
@@ -11,12 +11,14 @@ const periodDay = (series: FinancialSeries, i: number) =>
 export function verifiedStockPeEps(history: FinancialHistory, priceDay: string, annualPeriodEnd?: string | null) {
   if (!day.test(priceDay)) return null;
   const series = history.quarterly;
+  const receipts = (checkedAnnualSecEps[history.symbol] ?? []).filter(receipt => receipt.filed <= priceDay);
+  const verifiedYearEnd = receipts.map(receipt => receipt.end).sort().at(-1);
   const posted = series.end.flatMap((_, i) => {
     const quality = series.epsQuality?.[i];
     const filed = quality?.epsDilutedFiled ?? quality?.epsBasicFiled;
     const end = periodDay(series, i);
     // Future quarters cannot supersede verified annual evidence until actually published.
-    if (history.symbol === 'AAPL' && end > appleFy2026End && (!filed || !day.test(filed) || filed <= end)) return [];
+    if (verifiedYearEnd && end > verifiedYearEnd && (!filed || !day.test(filed) || filed <= end)) return [];
     return end <= priceDay && inTime(filed, priceDay) ? [i] : [];
   });
   const indices = posted.slice(-4);
@@ -54,13 +56,12 @@ export function verifiedStockPeEps(history: FinancialHistory, priceDay: string, 
   if (!quarters.every(p => p !== null) || history.split.events.some(event => event.date > first.end && event.date <= priceDay)) return null;
   const sum = Math.round(quarters.reduce((n, p) => n + p.eps, 0) * 1e4) / 1e4;
   const details = quarters.map(p => `${p.end} $${p.eps.toFixed(2)}`).join('、');
-  // The actual SEC year end (e.g. Saturday) can differ from a vendor's calendar label.
-  // Apple FY2026's 10-K was checked directly and gives diluted 8.98, not basic 9.01.
-  const apple = history.symbol === 'AAPL' && last.end === appleFy2026End && last.year === 2026 && last.q === 4 &&
-    details === '2025-12-27 $2.84、2026-03-28 $2.01、2026-06-27 $2.02、2026-09-26 $2.10' &&
-    (!annualPeriodEnd || annualPeriodEnd === appleFy2026End || annualPeriodEnd === '2026-09-30');
-  if (apple) return { eps: 8.98, range, basis: 'SEC 10-K 同一財年稀釋 EPS', annualEps: 8.98, annualPeriodEnd: last.end,
-    annualNote: `SEC 10-K（2026-09-26）：稀釋 EPS $8.98，基本 $9.01。四季各自加權與四捨五入後加總 $${sum.toFixed(2)}（${details}）；同期間統一用年度稀釋 $8.98。` };
+  // Verified SEC year-end anchors can differ from the vendor's month-end key.
+  const receipt = last.q === 4 && receipts.find(candidate => candidate.end === last.end && candidate.fiscalYear === last.year &&
+    (!annualPeriodEnd || annualPeriodEnd === candidate.end || annualPeriodEnd === candidate.vendorEnd) &&
+    quarters.every((quarter, i) => quarter.end === candidate.quarters[i]?.[0] && quarter.eps === candidate.quarters[i]?.[1]));
+  if (receipt) return { eps: receipt.diluted, range, basis: 'SEC 10-K 同一財年稀釋 EPS', annualEps: receipt.diluted, annualPeriodEnd: receipt.end,
+    annualNote: `SEC 10-K（${receipt.end}）：稀釋 EPS $${receipt.diluted.toFixed(2)}，基本 $${receipt.basic.toFixed(2)}。四季各自加權與四捨五入後加總 $${sum.toFixed(2)}（${details}）；同期間統一用年度稀釋 $${receipt.diluted.toFixed(2)}。` };
   if (elapsed > 125) return null;
   const annual = history.annual;
   const aligned = last.q === 4 && annual.end.findIndex((end, i) => periodDay(annual, i) === last.end && annual.fy[i] === last.year &&

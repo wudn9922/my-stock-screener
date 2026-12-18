@@ -6,11 +6,14 @@ import type { FinancialHistory, PeriodKind } from '../../fundamentals/FinancialH
 import type { FinancialsDisplayMode } from '../../app/routes';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../SymbolSearch';
 import { StockTabs, type StockView } from '../StockTabs';
-import { displayTicker } from '../format';
+import { displayTicker, formatPrice, formatPercent, toneClass } from '../format';
 import { adrRatioText, type TwAdrListing } from '../../fundamentals/adrListings';
 import { issueText, revisionText } from './financialsView';
 import { LEVEL_TEXT } from './qualityLabels';
 import { FinancialNote } from './FinancialNote';
+import { useLiveQuote } from '../useLiveQuote';
+import { isLiveSymbol } from '../../market-data/LiveQuotes';
+import { quoteStatus } from '../../market-data/quoteStatus';
 import '../stockHeader.css';
 
 export interface FinancialsHeaderProps {
@@ -43,6 +46,16 @@ export function FinancialsHeader({
   const [qualityOpen, setQualityOpen] = useState(false);
   const ticker = symbol ? displayTicker(symbol) : null;
   const market = getMarketProfile(symbol);
+  const snapshot = useLiveQuote(symbol ?? '', !!symbol && isLiveSymbol(symbol));
+  const quote = snapshot?.quote;
+  const validQuote = quote && quote.symbol === symbol && quote.price > 0 && Number.isFinite(quote.price) &&
+    quote.asOf > 0 && quote.asOf <= Date.now() / 1000 && quote.dataState !== 'simulated' ? quote : null;
+  const change = validQuote && Number.isFinite(validQuote.changePercent) ? validQuote.changePercent : null;
+  const quoteLabel = symbol && validQuote ? quoteStatus(symbol, validQuote) : null;
+  const shortQuoteLabel = quoteLabel?.replace(/^已收盤 · 最後成交 /, '收盤 ')
+    .replace(/^已收盤 · 尚待收盤價（最近報價 (.+)）$/, '待收盤 $1')
+    .replace(' · 更新於 ', ' ');
+
   const marketLabel = !symbol ? undefined : market.market === 'TW' ? market.exchange === 'TWSE' ? '上市' : '上櫃' : '美股';
   const level = history?.quality.level ?? null;
   // The provider rates historical coverage and quality, not the completeness of the most recent quarter.
@@ -62,6 +75,15 @@ export function FinancialsHeader({
             market={marketLabel} className="fin-title" open={searching} controls="fin-symbol-search" onSearch={() => setSearching(value => !value)} />
           {commonActions}
         </div>
+        {symbol && <div className="fin-header-quote" data-testid="financials-header-quote">
+          {validQuote ? <>
+            <span className="fin-quote-figures">
+              <strong>{formatPrice(validQuote.price)}</strong>
+              {change !== null && <span className={toneClass(change)}>{formatPercent(change)}</span>}
+            </span>
+            <small title={quoteLabel ?? undefined}>{shortQuoteLabel}</small>
+          </> : <small>報價暫未取得</small>}
+        </div>}
         {symbol && (
           <div className="ws-stock-controls stock-page-controls">
             <StockTabs active="financials" tabs={stockViews ? undefined : ['chart', 'financials']}

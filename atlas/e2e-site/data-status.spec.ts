@@ -532,14 +532,15 @@ test("quarterly calibration before its first tick is not a failed or missing run
 
 test("a missed Saturday publication appears in health totals, not as an unknown run", async ({ page }) => {
   await mockSite(page);
+  await page.clock.setFixedTime(new Date("2026-12-20T10:00:00Z"));
   const run = {
     file: "schedule-us-saturday.yml", name: "週六美股報告", status: "late",
     conclusion: null, startedAt: null, updatedAt: null,
     url: "https://github.com/wudn9922/my-stock-screener/actions/workflows/schedule-us-saturday.yml",
-    reason: "2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）",
+    reason: "2026-12-19 08:47 UTC 時段逾期／未執行（預覽不算交付）",
   };
   await page.route("**/report/data-status.json", route =>
-    route.fulfill({ json: { ...payload, sources: [sources[0]], workflows: [run] } }));
+    route.fulfill({ json: { ...payload, generatedAt: "2026-12-20T09:30:00Z", sources: [sources[0]], workflows: [run] } }));
   await page.goto("./?page=console");
   await openConsoleSection(page, "status");
   const panel = page.getByRole("region", { name: "資料狀態", exact: true });
@@ -624,4 +625,38 @@ test("insider dispatch arrival does not claim a successful publication receipt",
   await page.getByRole("button", { name: "重新載入狀態", exact: true }).click();
   await expect(delivery).toContainText("最近收據時段 2026/12/16");
   await expect(delivery).not.toContainText("尚未收到成功收據");
+});
+
+test('C10: a missing optional nightly report is not requested on every navigation', async ({ page }) => {
+  await mockSite(page);
+  let attempts = 0;
+  await page.route('**/report/nightly-market-slices.json', route => {
+    attempts += 1;
+    return route.fulfill({ status: 404 });
+  });
+  await page.goto('./?page=markets&market=tw');
+  await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+  await expect.poll(() => attempts).toBe(1);
+  const documentStart = await page.evaluate(() => performance.timeOrigin);
+  const nav = page.getByRole('navigation').filter({
+    has: page.getByRole('button', { name: '市場', exact: true }),
+  }).first();
+  await nav.getByRole('button', { name: '個股', exact: true }).click();
+  await expect(page.getByTestId('stock-tab-research')).toBeVisible();
+  await page.getByTestId('stock-tab-research').click();
+  await expect(page.getByRole('region', { name: '研究', exact: true })).toBeVisible();
+  await nav.getByRole('button', { name: '市場', exact: true }).click();
+  await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+  expect(await page.evaluate(() => performance.timeOrigin)).toBe(documentStart);
+  expect(attempts).toBe(1);
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length })))
+    .toEqual({ local: 0, session: 0 });
+
+  // A browser reload starts a new document: it must not recover any cached
+  // negative receipt from disk, even in the same tab's sessionStorage.
+  await page.reload();
+  await expect(page.getByRole('region', { name: '市場寬度' })).toBeVisible();
+  await expect.poll(() => attempts).toBe(2);
+  expect(await page.evaluate(() => ({ local: localStorage.length, session: sessionStorage.length })))
+    .toEqual({ local: 0, session: 0 });
 });

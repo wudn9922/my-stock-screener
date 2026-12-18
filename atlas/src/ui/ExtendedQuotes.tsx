@@ -12,8 +12,29 @@ import {
 import type { Quote } from "../market-data/MarketDataProvider";
 import { postAxisUntil } from '../chart/PostMarketAxis';
 import { visibleExtendedUntil } from '../market-data/extendedHeadline';
+import { marketCalendar } from '../market-data/MarketCalendar';
 import { extendedWindowAt } from '../market-data/liveExtendedQuotes';
 import { formatDateTime, formatPercent, formatPrice } from "./format";
+/** A direct, signed-out chart may never start the live feed that normally warms the calendar. */
+function useExtendedCalendar(active: boolean) {
+  const [, calendarLoaded] = useState(0);
+  useEffect(() => {
+    if (!active) return;
+    let mounted = true;
+    const ensure = () => {
+      if (document.hidden) return;
+      void marketCalendar.ensure(Date.now()).then(() => { if (mounted) calendarLoaded(version => version + 1); });
+    };
+    ensure();
+    window.addEventListener('pageshow', ensure);
+    document.addEventListener('visibilitychange', ensure);
+    return () => {
+      mounted = false;
+      window.removeEventListener('pageshow', ensure);
+      document.removeEventListener('visibilitychange', ensure);
+    };
+  }, [active]);
+}
 function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   const [state, setState] = useState<{ symbol: string; data?: ExtendedSnapshot; error?: string }>();
   useEffect(() => {
@@ -62,6 +83,7 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
   onPostPrice?: (price: number | null) => void;
   active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
 }) {
+  useExtendedCalendar(active && !compact);
   const state = useSnapshot(symbol, active);
   const value = selectExtendedQuote(symbol, quote, state?.data, undefined, { live, closeQuotes, dailyDate, notBefore });
   const [, tick] = useState(0);
@@ -107,6 +129,7 @@ export function ExtendedQuotes({
   active: boolean;
 }) {
   const [attempt, setAttempt] = useState(0);
+  useExtendedCalendar(active);
   const current = useSnapshot(symbol, active, attempt);
   const time = (asOf: number) =>
     new Intl.DateTimeFormat("zh-TW", {

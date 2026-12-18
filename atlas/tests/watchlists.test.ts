@@ -99,4 +99,12 @@ describe('durable list storage and server validation', () => {
     expect(parseMovingAverages('20，50, 200')).toEqual([20, 50, 200]);
     expect(() => parseMovingAverages('20,20')).toThrow();
   });
+  it('bounds cloud history in UTF-8 bytes without pruning the caller’s existing snapshots', () => {
+    const members = Array.from({ length: 600 }, (_, i) => ({ symbol: 'T' + i, name: '測'.repeat(150) }));
+    const definition = { ...make(), history: [{ date: '2026-10-19', members }] };
+    expect(() => validateWatchlist(definition)).toThrow('256 KiB');
+    expect(definition.history[0].members).toHaveLength(600);
+    expect(validateWatchlist({ ...definition, history: [{ ...definition.history[0], members: members.slice(0, 500) }] }).history[0].members)
+      .toHaveLength(500);
+  });
 });

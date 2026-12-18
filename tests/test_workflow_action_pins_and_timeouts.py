@@ -60,6 +60,32 @@ class WorkflowActionsAndTimeoutsTest(unittest.TestCase):
                         self.assertGreater(int(limit), 5)
         self.assertEqual(covered, {(file, name) for file, names in SHORT_JOBS.items() for name in names})
 
+    def test_named_workflow_jobs_have_explicit_budgets(self):
+        for file, name, limit in (
+            ("generated-squash.yml", "squash", 20),
+            ("generated-pages.yml", "deploy", 35),
+            ("research-data.yml", "plan", 10),
+            ("kline-archive-backfill.yml", "initialize", 20),
+            ("atlas-review.yml", "verify", 10),
+            ("research-review.yml", "verify", 10),
+            ("generated-verify.yml", "verify", 20),
+            ("failure-notice-review.yml", "offline", 15),
+        ):
+            with self.subTest(file=file, job=name):
+                doc = yaml.load((GITHUB / "workflows" / file).read_text(), Loader=yaml.BaseLoader)
+                self.assertEqual(int(doc["jobs"][name]["timeout-minutes"]), limit)
+
+    def test_site_shard_runner_has_headroom_after_bounded_browser_install(self):
+        doc = yaml.load((GITHUB / "workflows/atlas-review.yml").read_text(), Loader=yaml.BaseLoader)
+        site = doc["jobs"]["site-regressions"]
+        self.assertEqual(site["timeout-minutes"], "45")
+        self.assertEqual(site["strategy"]["matrix"]["shard"], ["1", "2", "3", "4", "5", "6"])
+        install = next(step for step in site["steps"] if step.get("name") == "Install browsers")
+        self.assertEqual(install["timeout-minutes"], "20")
+        self.assertIn("install-playwright.sh chromium webkit", install["run"])
+        regressions = next(step for step in site["steps"] if step.get("name") == "Desktop, phone and WebKit regressions")
+        self.assertIn("site-ci.mjs required", regressions["run"])
+
     def test_scoped_timeout_change_does_not_raise_step_or_conservative_pe_limits(self):
         def jobs(file):
             return yaml.load((GITHUB / "workflows" / file).read_text(encoding="utf-8"),

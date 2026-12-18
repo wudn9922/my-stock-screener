@@ -4,6 +4,7 @@ import { LineSeries, type IChartApi, type ISeriesApi, type AutoscaleInfoProvider
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import './foreignOwnershipTrend.css';
+import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
 import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
 import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
@@ -74,6 +75,8 @@ export default function ForeignOwnershipTrend(props: Props) {
 
 export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
   Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
+  const compact = useCompactForeignFlow();
+  const narrow = useNarrowForeignFlow();
   const caption = listed ? '外資總持股（張）' : title;
   // Shown by default; the button hides the line.
   const [enabled, setEnabled] = useState(true);
@@ -84,9 +87,21 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   const canPlot = Boolean(histogram) && hasTrend;
   const firstHoldingDate = points[0]?.date;
   useLayoutEffect(() => {
-    const pane = histogram?.getPane();
-    if (!pane || !enabled || !segments.length) return;
-    // The net-flow histogram uses the left scale; holdings use a native right scale in the same pane.
+    if (!histogram) return;
+    const showHoldingSeries = enabled && segments.length > 0;
+    // Own both series' scale decisions here. Parent and child layout effects can
+    // arrive in either order when the same chart crosses the phone breakpoint.
+    // On a phone only the right scale is visible; give it to holdings if drawn
+    // (including isolated points), otherwise keep the net histogram scale visible.
+    const netScale = compact ? (showHoldingSeries ? 'foreign-net' : 'right') : listed && narrow ? 'listed-net' : 'left';
+    histogram.applyOptions({ priceScaleId: netScale });
+    histogram.priceScale().applyOptions({
+      entireTextOnly: true,
+      ...(!listed && !compact ? { ensureEdgeTickMarksVisible: true, tickMarkDensity: 1.5 } : {}),
+      scaleMargins: { top: compact ? 0.28 : listed ? 0.12 : 0.24, bottom: 0.12 },
+    });
+    if (!showHoldingSeries) return;
+    const pane = histogram.getPane();
     const lines = segments.map(segment => {
       const series = chart.addSeries(LineSeries, {
         priceScaleId: 'right', color: lineColor, lineWidth: 2,
@@ -100,7 +115,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       return series;
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
-  }, [chart, histogram, enabled, segments, listed]);
+  }, [chart, histogram, enabled, segments, listed, compact, narrow]);
   useLayoutEffect(() => {
     if (!enabled || !canPlot) return;
     const byTime = new Map(points.map(point => [Number(point.time), point]));
