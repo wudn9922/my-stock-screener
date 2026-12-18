@@ -1,5 +1,5 @@
 import { accessState } from '../auth/access';
-import { extendedWindowAt, fetchLiveExtendedQuote, LiveExtendedResponseError, LIVE_EXTENDED_INTERVAL_MS, watchLiveExtendedQuote, type LiveExtendedQuote } from './liveExtendedQuotes';
+import { extendedWindowAt, fetchLiveExtendedQuote, LiveExtendedResponseError, LIVE_EXTENDED_INTERVAL_MS, watchLiveExtendedQuote, type ExtendedWindow, type LiveExtendedQuote } from './liveExtendedQuotes';
 import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { getMarketProfile, sessionDate } from './MarketProfile';
 import { marketProxyAccess, isMarketQuotaError } from './marketProxyAccess';
@@ -20,32 +20,61 @@ const BUDGETS = [
 ] as const;
 const US = getMarketProfile();
 
+/**
+ * Spread the available slots over the remaining verified exchange window. The full-window rate is
+ * also a floor: arriving late or making a tab visible again never spends missed slots in a burst.
+ * There can be one immediate request for a newly observed window, subject to all hard limits.
+ */
+function pacedAfter(now: number, window: ExtendedWindow | undefined, last: number | undefined, remaining: number, nominal: number): number {
+  if (!window || last === undefined || remaining <= 0) return now;
+  const start = window.start * 1000, end = window.end * 1000;
+  if (last < start || last >= end) return now;
+  const fullWindowInterval = Math.ceil((end - start) / nominal);
+  const remainingInterval = Math.ceil((end - last) / (remaining + 1));
+  return Math.max(now, last + Math.max(fullWindowInterval, remainingInterval));
+}
+
 /** Page-session budget, independent of rows/mounts and deliberately much smaller than the server quota. */
 export class WatchlistExtendedBudget {
   private starts: { at: number; reservedForPost?: string }[] = [];
 
-  private hasPostReserve(postDay?: string): boolean {
-    return postDay !== undefined
-      && this.starts.filter(attempt => attempt.reservedForPost === postDay).length < POST_RESERVE;
+  private postBudget(now: number, postDay: string | undefined, window: ExtendedWindow | undefined) {
+    if (postDay === undefined) return { next: Infinity, remaining: 0 };
+    const reserved = this.starts.filter(attempt => attempt.reservedForPost === postDay);
+    const remaining = POST_RESERVE - reserved.length;
+    // Pace this lane separately too: an otherwise idle postmarket tab must not use all 40
+    // reserved slots up front simply because it also has unspent shared allowance.
+    return {
+      next: remaining > 0 ? pacedAfter(now, window, reserved.at(-1)?.at, remaining, POST_RESERVE) : Infinity,
+      remaining,
+    };
   }
 
-  next(now: number, postDay?: string): number {
+  next(now: number, postDay?: string, window?: ExtendedWindow): number {
     this.starts = this.starts.filter(({ at }) => at > now - DAY);
     let earliest = now;
-    for (const { window, cap } of BUDGETS) {
-      const active = this.starts.filter(({ at }) => at > now - window);
-      if (active.length >= cap) earliest = Math.max(earliest, active.at(-cap)!.at + window);
+    for (const { window: rollingWindow, cap } of BUDGETS) {
+      const active = this.starts.filter(({ at }) => at > now - rollingWindow);
+      if (active.length >= cap) earliest = Math.max(earliest, active.at(-cap)!.at + rollingWindow);
     }
-    if (!this.hasPostReserve(postDay)) {
-      const common = this.starts.filter(attempt => attempt.reservedForPost === undefined);
-      if (common.length >= COMMON_DAILY_CAP) earliest = Math.max(earliest, common.at(-COMMON_DAILY_CAP)!.at + DAY);
-    }
-    return earliest;
+    const common = this.starts.filter(attempt => attempt.reservedForPost === undefined);
+    const commonRemaining = COMMON_DAILY_CAP - common.length;
+    const commonAt = commonRemaining > 0 ? now : common.at(-COMMON_DAILY_CAP)!.at + DAY;
+    const post = this.postBudget(now, postDay, window);
+    const remaining = Math.min(DAILY_CAP - this.starts.length, commonRemaining + post.remaining);
+    const nominal = COMMON_DAILY_CAP + (postDay === undefined ? 0 : POST_RESERVE);
+    // If older sessions leave just one slot, a freshly opened tab must not spend it all at the
+    // opening bell. Recheck earlier if the rolling window frees an attempt first.
+    const lastSlotAt = window && remaining === 1
+      ? Math.min(window.end * 1000 - 30 * MINUTE, (this.starts[0]?.at ?? Infinity) + DAY)
+      : now;
+    return Math.max(earliest, Math.min(commonAt, post.next), lastSlotAt,
+      pacedAfter(now, window, this.starts.at(-1)?.at, remaining, nominal));
   }
 
-  reserve(now: number, postDay?: string): boolean {
-    if (this.next(now, postDay) > now) return false;
-    this.starts.push({ at: now, reservedForPost: this.hasPostReserve(postDay) ? postDay : undefined });
+  reserve(now: number, postDay?: string, window?: ExtendedWindow): boolean {
+    if (this.next(now, postDay, window) > now) return false;
+    this.starts.push({ at: now, reservedForPost: this.postBudget(now, postDay, window).next <= now ? postDay : undefined });
     this.starts.sort((a, b) => a.at - b.at);
     return true;
   }
@@ -219,7 +248,7 @@ export class ExtendedQuotePolls {
       // the same day's postmarket opening. The existing backoff still applies across windows.
       const wakeBy = (when: number) => this.scheduleBoard(Math.min(when, window.end * 1000) - now());
       const postDay = window.mode === 'post' ? sessionDate(at / 1000, US) : undefined;
-      const budgetAt = Math.max(this.boardPausedUntil, this.budget.next(at, postDay));
+      const budgetAt = Math.max(this.boardPausedUntil, this.budget.next(at, postDay, window));
       if (budgetAt > at) { wakeBy(budgetAt); return; }
       let chosen: [string, Entry] | undefined;
       let earliest = at + MINUTE;
@@ -231,7 +260,7 @@ export class ExtendedQuotePolls {
         } else if (!chosen || last < this.lastAttempt(chosen[0])) chosen = [key, entry];
       }
       if (!chosen) { wakeBy(earliest); return; }
-      if (!this.budget.reserve(at, postDay)) { wakeBy(at + MINUTE); return; }
+      if (!this.budget.reserve(at, postDay, window)) { wakeBy(at + MINUTE); return; }
       const controller = new AbortController();
       this.boardRequest = { controller, scope: requestScope };
       try {
@@ -250,7 +279,7 @@ export class ExtendedQuotePolls {
       } finally {
         this.boardRequest = undefined;
       }
-      wakeBy(Math.max(at + MINUTE, this.budget.next(now(), postDay), this.boardPausedUntil));
+      wakeBy(Math.max(at + MINUTE, this.budget.next(now(), postDay, window), this.boardPausedUntil));
     } finally {
       this.checking = false;
       this.cleanupBoardEnvironment();

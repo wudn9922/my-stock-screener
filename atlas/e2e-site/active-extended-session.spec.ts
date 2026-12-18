@@ -278,7 +278,7 @@ test('watchlist quotes and their Taiwan timestamp are contained inside the row',
 });
 
 
-test('visible LINE watchlist rows share one protected extended request per tick', async ({ page }) => {
+test('visible LINE watchlist rows pace one shared protected extended request at a time', async ({ page }) => {
   const at = '2026-12-17T00:15:30Z';
   const tickers = ['ANT', 'NVDA', 'AAPL', 'MSFT', 'META'];
   await setup(page, 'ANT', at);
@@ -304,9 +304,11 @@ test('visible LINE watchlist rows share one protected extended request per tick'
   await page.clock.fastForward(30_000);
   expect(polls).toEqual(['ANT']);
   await page.clock.fastForward(31_000);
+  expect(polls).toEqual(['ANT']);
+  await page.clock.fastForward(30_000);
   await expect.poll(() => polls.length).toBe(2);
   expect(polls[1]).not.toBe('ANT');
-  await page.clock.fastForward(61_000);
+  await page.clock.fastForward(91_000);
   await expect.poll(() => polls.length).toBe(3);
   expect(new Set(polls).size).toBe(3);
 });
