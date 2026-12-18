@@ -1,4 +1,4 @@
-import { TickMarkType, type DeepPartial, type ChartOptions, type Time } from 'lightweight-charts';
+import { TickMarkType, type DeepPartial, type ChartOptions, type Time, type TimeFormatterFn } from 'lightweight-charts';
 import type { MarketProfile } from '../market-data/MarketProfile';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 
@@ -40,13 +40,23 @@ export function chartTimeZone(market: MarketProfile, timeframe: Timeframe) {
   return ['1D', '1W', '1M'].includes(timeframe) && market.market !== 'TW' ? 'UTC' : 'Asia/Taipei';
 }
 
+export function marketTimeFormatter(market: MarketProfile, timeframe: Timeframe): TimeFormatterFn<Time> {
+  if (market.market === 'TW') return time => taipeiChartLabel(time, timeframe);
+  // Higher-period candles outside Taiwan already carry canonical UTC day buckets;
+  // translate the display order, not the day of the actual candle.
+  if (chartTimeZone(market, timeframe) === 'UTC') {
+    return time => asDate(time).toISOString().slice(0, 10).replaceAll('-', '/');
+  }
+  const full = new Intl.DateTimeFormat('zh-TW', {
+    timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  });
+  return time => full.format(asDate(time)) + ' 台北';
+}
+
 export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): DeepPartial<ChartOptions> {
   const timeZone = chartTimeZone(market, timeframe);
   const intraday = !['1D', '1W', '1M'].includes(timeframe);
-  const full = new Intl.DateTimeFormat(intraday ? 'zh-TW' : 'en-GB', {
-    timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-    ...(intraday ? { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' } as const : {}),
-  });
   const formats = [
     new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric' }),
     new Intl.DateTimeFormat('zh-TW', { timeZone, month: 'short' }),
@@ -57,8 +67,7 @@ export function marketTimeOptions(market: MarketProfile, timeframe: Timeframe): 
   return {
     localization: {
       locale: market.market === 'TW' ? 'zh-TW' : 'en-US',
-      timeFormatter: (time: Time) => market.market === 'TW'
-        ? taipeiChartLabel(time, timeframe) : full.format(asDate(time)) + (intraday ? ' 台北' : ''),
+      timeFormatter: marketTimeFormatter(market, timeframe),
     },
     timeScale: {
       timeVisible: intraday,

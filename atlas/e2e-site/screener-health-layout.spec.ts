@@ -68,3 +68,29 @@ test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ p
   await page.getByRole('button', { name: '精簡', exact: true }).click();
   await expect(row.locator('.row-rs')).toHaveCount(0);
 });
+
+test('screener comparison preserves usable portrait tablet list and the existing phone scroll owner', async ({ page }, info) => {
+  await mockSite(page, { report: buildReport(200) });
+  await page.route('**/report/screener-history/index.json', route =>
+    route.fulfill({ json: { version: 1, markets: { TW: ['2026-10-07', '2026-10-08'], US: [] } } }));
+  await page.goto('./?page=screener&group=tw_all');
+  for (const [width, height] of [[1440, 900], [1194, 834], [834, 1194], [820, 1180], [390, 844]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(page.locator('.screener-delta')).toBeVisible();
+    await expect(page.locator('.screener-row').first()).toBeVisible();
+    await settleLayout(page);
+    const result = await page.locator('.screener-list').evaluate(node => ({
+      height: Math.round(node.getBoundingClientRect().height), overflow: node.scrollHeight - node.clientHeight,
+      bottom: node.getBoundingClientRect().bottom, dock: document.querySelector('.screener-dock')?.getBoundingClientRect().top,
+    }));
+    await info.attach(`screener-${width}x${height}-dimensions`, { body: JSON.stringify(result), contentType: 'application/json' });
+    if (width > 600 && width < 1100) {
+      expect(result.height).toBeGreaterThan(500);
+      expect(result.dock).toBeDefined();
+      expect(result.dock! - result.bottom).toBeGreaterThanOrEqual(0);
+      expect(result.dock! - result.bottom).toBeLessThan(30);
+      expect(result.overflow).toBeGreaterThan(0);
+    }
+    if (width <= 600) expect(result.overflow).toBe(0);
+  }
+});
