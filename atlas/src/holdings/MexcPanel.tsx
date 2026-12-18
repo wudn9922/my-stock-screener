@@ -43,13 +43,19 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
   const draftCosts = useRef(false);
   // A hidden kept page runs no timers and no automatic sync; returning applies the same 5-minute rule.
   const pageActive = usePageActive();
+  const retryAt = state.retryAt ? Date.parse(state.retryAt) : 0;
   useEffect(() => {
-    if (!pageActive) return;
-    setTick(Date.now());
-    const timer = setInterval(() => setTick(Date.now()), 1000);
+    if (!pageActive || !Number.isFinite(retryAt) || retryAt <= Date.now()) return;
+    const refresh = () => {
+      const now = Date.now();
+      setTick(now);
+      if (now >= retryAt) clearInterval(timer);
+    };
+    const timer = setInterval(refresh, 1000);
+    refresh();
     return () => clearInterval(timer);
-  }, [pageActive]);
-  const cooldown = Math.max(0, Math.ceil(((state.retryAt ? Date.parse(state.retryAt) : 0) - tick) / 1000));
+  }, [pageActive, retryAt]);
+  const cooldown = Number.isFinite(retryAt) ? Math.max(0, Math.ceil((retryAt - Math.max(tick, Date.now())) / 1000)) : 0;
   const blocked = disabled || busy || loading;
   const staleRevision = !!connection && connection.holdingRevision !== confirmed?.revision;
   useEffect(() => {

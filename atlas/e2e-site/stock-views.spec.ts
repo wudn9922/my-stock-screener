@@ -150,6 +150,101 @@ test('volume analysis can retry a rejected whole-market response without hiding 
   await expect(volume.locator('.same-time-volume')).toBeVisible();
 });
 
+test('C9: 0050 keeps public T86 and official notices without loading company financials or valuation', async ({ page }) => {
+  await fixtures(page);
+  const symbol = '0050.TW';
+  const date = '2026-10-08';
+  const generatedAt = date + 'T20:00:00+08:00';
+  const requests: string[] = [];
+  page.on('request', request => {
+    const path = decodeURIComponent(new URL(request.url()).pathname);
+    if (/\/(?:financials|valuation|company-overview)\/0050(?:[./]|$)/.test(path)) requests.push(path);
+  });
+  await page.clock.setFixedTime(new Date(generatedAt));
+  let releaseCatalog!: () => void;
+  const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  await page.route('**/symbols/taiwan.json', async route => {
+    await catalog;
+    await route.fallback();
+  });
+
+  // Synthetic public TWSE records, not the account-only FinMind chart feed or a live notice.
+  const t86Url = 'https://www.twse.com.tw/rwd/zh/fund/T86';
+  const noticeUrl = 'https://www.twse.com.tw/rwd/zh/announcement/notice';
+  const meta = { methodVersion: 'research-v1', asOf: date, status: 'ok', publishedAt: null, missingReason: null };
+  const flow = { buy: 3000, sell: 1000, net: 2000 };
+  const roles = { foreign: { windows: {}, streak: 1 }, trust: { windows: {}, streak: 1 }, dealer: { windows: {}, streak: 1 } };
+  const institution = JSON.stringify({
+    ...meta, symbol, source: '臺灣證券交易所 T86', sourceUrl: t86Url, market: 'TW', currency: 'TWD', unit: 'shares',
+    rows: [{ date, close: 61, netVolumePct: 1, foreign: flow, trust: flow, dealer: flow, foreignExDealer: flow,
+      foreignDealer: flow, dealerOwn: flow, dealerHedge: flow }],
+    summary: roles, costs: { foreign: {}, trust: {}, dealer: {} }, priceBasis: 'close',
+  });
+  const length = Buffer.byteLength(institution);
+  await page.route('**/report/research/institutions.json', route => route.fulfill({
+    json: { generatedAt, storage: { format: 'research-market-v1',
+      markets: { TW: { path: 'institutions/TW.json', records: { [symbol]: [0, length, 0] }, shapes: {} } } } },
+  }));
+  await page.route('**/report/research/institutions/TW.json*', route => route.fulfill({
+    status: 206, contentType: 'application/json', headers: { 'Content-Range': `bytes 0-${length - 1}/${length}` }, body: institution,
+  }));
+  await page.route('**/report/research/alerts.json', route => route.fulfill({
+    json: {
+      version: 1, generatedAt, asOf: date,
+      sources: { 'TW:notice': { ...meta, source: '臺灣證券交易所注意公告', sourceUrl: noticeUrl } },
+      events: [{ id: 'fixture-notice', symbol, market: 'TW', kind: 'notice', date, name: '元大台灣50',
+        reason: '測試用官方公告', start: null, end: null, period: null, measures: '', content: '', sourceUrl: noticeUrl,
+        fetchedAt: generatedAt, publishedAt: null }],
+    },
+  }));
+
+  await page.goto('./?page=financials&symbol=0050.TW');
+  await expect(page.getByRole('status').filter({ hasText: '載入證券分類中…' })).toBeVisible();
+  await expect(page.getByText('財報資料尚未產生')).toHaveCount(0);
+  expect(requests).toEqual([]);
+  releaseCatalog();
+  await expect(page.locator('.fin-stock-header .ws-symbol-name')).toContainText('元大');
+  await expect(page.getByRole('status').filter({ hasText: 'ETF 不適用公司財報' })).toBeVisible();
+  const institutions = page.locator('details.data-research').filter({ has: page.locator('summary').filter({ hasText: /^法人買賣超/ }) });
+  await institutions.locator(':scope > summary').click();
+  await expect(institutions.getByText('資料日買進', { exact: true })).toBeVisible();
+  await institutions.getByText('資料來源', { exact: false }).first().click();
+  await expect(institutions.getByRole('link', { name: '臺灣證券交易所 T86' })).toHaveAttribute('href', t86Url);
+  const alerts = page.locator('details.data-research').filter({ has: page.getByText('台股官方注意／處置追蹤', { exact: true }) });
+  await alerts.locator(':scope > summary').click();
+  await expect(alerts.getByText('測試用官方公告', { exact: false })).toBeVisible();
+  await expect(alerts.getByRole('link', { name: '查看官方公告原文' })).toHaveAttribute('href', noticeUrl);
+  expect(requests).toEqual([]);
+  await page.getByRole('button', { name: 'K線', exact: true }).click();
+  await expect(page.getByTestId('active-symbol')).toHaveText(/0050/);
+  await expect(page.locator('.ws-symbol-name').filter({ hasText: '元大' }).first()).toBeVisible();
+  await expect(page.getByRole('region', { name: '0050.TW 本益比走勢' })).toContainText('ETF 不適用');
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
+  expect(requests).toEqual([]);
+});
+
+test('C9: a chart waiting for Taiwan classification does not flash the company P/E placeholders', async ({ page }) => {
+  await fixtures(page);
+  let releaseCatalog!: () => void;
+  const catalog = new Promise<void>(resolve => { releaseCatalog = resolve; });
+  await page.route('**/symbols/taiwan.json', async route => {
+    await catalog;
+    await route.fallback();
+  });
+  const financialRequests: string[] = [];
+  page.on('request', request => {
+    const path = decodeURIComponent(new URL(request.url()).pathname);
+    if (/\/(?:financials|valuation|company-overview)\/0050(?:[./]|$)/.test(path)) financialRequests.push(path);
+  });
+  await page.goto('./?page=chart&symbol=0050.TW&tf=1D');
+  await expect(page.getByRole('status').filter({ hasText: '載入證券分類中…' })).toBeVisible();
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
+  releaseCatalog();
+  await expect(page.getByRole('region', { name: '0050.TW 本益比走勢' })).toContainText('ETF 不適用');
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
+  expect(financialRequests).toEqual([]);
+});
+
 test('C4: a directly opened financials page has a regular quote and one row of stock actions', async ({ page }, info) => {
   const width = page.viewportSize()!.width;
   if (width === 390) await page.setViewportSize({ width, height: 844 });
@@ -170,7 +265,11 @@ test('C4: a directly opened financials page has a regular quote and one row of s
   await page.goto('./?page=financials&symbol=2330.TW');
   const actions = page.locator('.fin-stock-header .ws-header-actions');
   const more = actions.getByRole('button', { name: '更多操作' });
+  const tools = page.locator('.fin-head-tools');
+  const quality = tools.getByRole('button', { name: '歷史品質佳' });
   await expect(more).toBeVisible();
+  await expect(quality).toBeVisible();
+  await expect(tools.locator('.fin-other-queries')).toHaveCount(0);
   await settleLayout(page);
   const price = page.getByTestId('financials-header-quote');
   try {
@@ -186,6 +285,14 @@ test('C4: a directly opened financials page has a regular quote and one row of s
     const quote = await price.boundingBox();
     const tabs = await page.getByRole('navigation', { name: '個股頁面' }).boundingBox();
     expect(head!.height).toBeLessThanOrEqual(149);
+    const lines = await quality.evaluate(button => {
+      const label = Array.from(button.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
+      if (!label) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+    });
+    expect(lines).toBe(1);
     expect(quote!.y).toBeLessThan(tabs!.y + tabs!.height);
     expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(quote!.x);
   }

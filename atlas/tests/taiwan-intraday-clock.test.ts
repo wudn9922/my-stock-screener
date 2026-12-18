@@ -26,7 +26,7 @@ describe('Taiwan native intraday bars and delayed coverage', () => {
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:30:47'))).toBe('最後 K 棒 12/07 13:05–13:10 台北 · 距收盤 20 分鐘');
     expect(quoteStatus(symbol, {asOf:unix('13:10:00'), dataState:'delayed'}, undefined, unix('13:30:47') * 1000)).toBe('已收盤 · 尚待收盤價（最近報價 12/07 13:10 台北）');
     const formatTime = marketTimeOptions(tw,'5m').localization?.timeFormatter as TimeFormatterFn<Time>;
-    expect(formatTime(unix('13:05:00') as UTCTimestamp)).toMatch(/^2026\/12\/07.*13:05 台北$/);
+    expect(formatTime(unix('13:05:00') as UTCTimestamp)).toBe('2026/12/07 13:05');
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:08:00'))).toContain('區間尚未結束');
     expect(taiwanCandleCoverage(result,'5m',tw,unix('13:30:47') + 86400)).not.toMatch(/距收盤|距現在/);
   });

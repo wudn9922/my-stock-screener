@@ -28,7 +28,13 @@ BOJ_CHANGES = [
     ('2016-02-16', -.10), ('2024-03-21', .10), ('2024-08-01', .25), ('2025-01-27', .50),
     ('2025-12-22', .75), ('2026-06-17', 1.), ('2026-09-24', 1.25),
 ]
-BOJ_SOURCE = 'https://www.boj.or.jp/en/mopo/mpmdeci/state_2026/index.htm'
+BOJ_SOURCE = 'https://www.boj.or.jp/en/mopo/mpmsche_minu/'
+# Oct 30 statement/briefing kept 1.25%; do not invent another effective date.
+# https://www.boj.or.jp/about/press/kaiken_2026/kk261102a.pdf
+BOJ_VERIFIED_THROUGH = '2026-10-30'
+# The BOJ's 2026 schedule names December 18 as the next release date.
+# https://www.boj.or.jp/en/about/calendar
+BOJ_REVIEW_ON = '2026-12-18'
 Z80 = 1.2816
 
 
@@ -145,6 +151,8 @@ def japan_payload(points, previous, today, now, missing):
     return dict(version=1, generatedAt=now, asOf=asof,
                 tenYear={'value': value, 'date': asof, 'source': MOF_URL + 'index.htm'},
                 policy={'value': target, 'date': effective, 'source': BOJ_SOURCE},
+                policyReview={'verifiedThrough': BOJ_VERIFIED_THROUGH, 'reviewOn': BOJ_REVIEW_ON,
+                              'status': 'stale' if today.isoformat() >= BOJ_REVIEW_ON else 'ok'},
                 spreadPp=round(value - target, 6), missing=missing,
                 weekly=block(list(weeks.values())), daily=block([d for d, _ in valid[-260:]]))
 

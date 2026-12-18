@@ -183,8 +183,18 @@ def producer_coverage_issues(calendar, read, now):
     return issues, checked
 
 
-def upcoming_events_receipt_issue(payload, receipt, now):
-    key = 'upcoming-events'
+UPCOMING_EVENTS = 'upcoming-events'
+UPCOMING_ALERT_NAMES = {
+    'TW:notice': '上市注意股', 'TW:disposal': '上市處置股',
+    'TWO:notice': '櫃買注意股', 'TWO:disposal': '櫃買處置股',
+}
+UPCOMING_NOTICE_KEYS = frozenset({UPCOMING_EVENTS, *(f'{UPCOMING_EVENTS}/{source}' for source in UPCOMING_ALERT_NAMES)})
+RETAINED_ALERT_SESSION_GRACE = 3
+
+
+def upcoming_events_receipt_issue(payload, receipt, now, calendar=None):
+    """Observe each official source without confusing grace with a recovery."""
+    key = UPCOMING_EVENTS
     if not (isinstance(payload, dict) and payload.get('version') == 1 and isinstance(payload.get('events'), list)):
         return {key: '即將到來事件：資料尚未取得'}, {key}
     try:
@@ -193,27 +203,79 @@ def upcoming_events_receipt_issue(payload, receipt, now):
         return {key: '即將到來事件：資料時間無法確認'}, {key}
     if now - built > timedelta(hours=36) or built > now:
         return {key: '即將到來事件：公開資料時間已過期或無法確認'}, {key}
+    updates = payload.get('alertSourceUpdates', {})
+
+    def unknown_receipt():
+        # Historically complete payloads can lack a sidecar. But a claim
+        # about retained/omitted inputs cannot qualify without that proof.
+        if updates != {}:
+            return {key: '即將到來事件：缺少可核對的官方來源回執'}, {key}
+        return {}, set()
+
     if not isinstance(receipt, dict) or receipt.get('version') != 1:
-        return {}, set()  # No receipt cannot prove a failed producer recovered.
+        return unknown_receipt()
     try:
         checked_at = scheduled_workflow_guard.parse_timestamp(receipt['checkedAt'])
     except (ValueError, TypeError, KeyError):
-        return {}, set()
+        return unknown_receipt()
     if not built <= checked_at <= now:
-        return {}, set()
+        return unknown_receipt()
     mode = receipt.get('status')
+    if not isinstance(mode, str):
+        return unknown_receipt()
     if mode in {'kept', 'refused'}:
         action = '沿用舊資料' if mode == 'kept' else '本次未發布'
         return {key: f'即將到來事件：來源驗證未通過，{action}'}, {key}
-    if mode == 'updated' and receipt.get('artifactGeneratedAt') == payload.get('generatedAt'):
-        return {}, {key}
-    return {}, set()
+    if mode not in {'updated', 'partial'}:
+        return unknown_receipt()
+    if receipt.get('artifactGeneratedAt') != payload['generatedAt']:
+        # Independently fetched files may straddle two atomic publications.
+        # Mismatched bytes cannot back a grace period or prove recovery.
+        return {key: '即將到來事件：來源狀態與已發布快照無法核對'}, {key}
+    if not isinstance(updates, dict) or not updates.keys() <= UPCOMING_ALERT_NAMES.keys():
+        return {key: '即將到來事件：無法驗證官方來源狀態'}, {key}
+    if (mode == 'partial' and (receipt.get('reason') != 'tpex-notice' or 'TWO:notice' not in updates
+                               or receipt.get('sourceUpdate') != updates['TWO:notice'])
+            or mode == 'updated' and 'TWO:notice' in updates):
+        return {key: '即將到來事件：櫃買注意股歷史無法驗證'}, {key}
+
+    issues, checked = {}, {key} if mode == 'updated' and not updates else set()
+    for source, label in UPCOMING_ALERT_NAMES.items():
+        source_key = f'{key}/{source}'
+        if source not in updates:
+            # This publication passed the existing official source checks. An
+            # older artifact with no matching receipt never takes this path.
+            checked.add(source_key)
+            continue
+        update = updates[source]
+        through = iso_day(update.get('through')) if isinstance(update, dict) else None
+        if (not isinstance(update, dict) or update.get('status') != 'retained'
+                or through is None or through > built.astimezone(ZoneInfo('Asia/Taipei')).date()):
+            issues[source_key] = f'即將到來事件 · {label}：缺少可驗證的來源快照，本次不列為已更新'
+            checked.add(source_key)
+            continue
+        try:
+            sessions = completed_sessions(calendar, 'TW', now)
+            lag = sum(day > through for day in sessions)
+            if through < iso_day(calendar['validFrom']) and lag <= RETAINED_ALERT_SESSION_GRACE:
+                raise ValueError('交易日曆不含來源資料日')
+        except ValueError:
+            issues[source_key] = f'即將到來事件 · {label}：沿用至 {through}，但無法核對交易日曆'
+            checked.add(source_key)
+            continue
+        if lag > RETAINED_ALERT_SESSION_GRACE:
+            issues[source_key] = f'即將到來事件 · {label}：歷史沿用至 {through}，至少落後 {lag} 個已收盤交易日'
+            checked.add(source_key)
+        # Verified short retention is intentionally unchecked: it must neither
+        # send an alarm nor close a previous incident on this source.
+    return issues, checked
 
 
 WARRANT_WORKFLOW = 'warrant-data.yml'
-WARRANT_HELD_STEP = 'Warrant catalogue held (official source unavailable)'
 WARRANT_RUN_LIMIT = 12
 WARRANT_JOB_LIMIT = 30
+# Bound the total Actions jobs requests; a partial scan cannot replace verified health.
+WARRANT_ATTEMPT_SCAN_LIMIT = 36
 
 
 def _complete_warrant_listing(payload, key, limit):
@@ -265,7 +327,7 @@ def _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
     steps = _warrant_steps(refresh[0])
     publish_step = scheduled_workflow_guard.WARRANT_PUBLISH_STEP
     published = _warrant_step_at(steps, publish_step, created, updated)
-    held = _warrant_step_at(steps, WARRANT_HELD_STEP, created, updated)
+    held = _warrant_step_at(steps, scheduled_workflow_guard.WARRANT_HELD_STEP, created, updated)
     receipt = _warrant_step_at(steps, f'{scheduled_workflow_guard.RECEIPT} {slot.isoformat()}', created, updated)
     if published and receipt and not held and (opted_in_at or created) <= published <= receipt:
         return receipt, 'published'
@@ -286,6 +348,7 @@ def warrant_publication_issue(fetch, now):
     query = urllib.parse.urlencode({'branch': 'main', 'status': 'completed', 'created': '>=' + since.strftime('%Y-%m-%dT%H:%M:%SZ'),
                                     'per_page': WARRANT_RUN_LIMIT})
     outcomes, seen = [], set()
+    requests = 0
     try:
         inventory = fetch(f'actions/workflows/{WARRANT_WORKFLOW}/runs?{query}')
         for run in _complete_warrant_listing(inventory, 'workflow_runs', WARRANT_RUN_LIMIT):
@@ -305,11 +368,19 @@ def warrant_publication_issue(fetch, now):
                 raise ValueError('Warrant run outside inventory window')
             external = event == 'workflow_dispatch'
             slot = scheduled_workflow_guard.dispatch_slot(clock, created) if external else clock.containing_slot(created)
-            path = f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={WARRANT_JOB_LIMIT}'
-            jobs = _complete_warrant_listing(fetch(path), 'jobs', WARRANT_JOB_LIMIT)
-            if result := _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
-                at, outcome = result
-                outcomes.append((slot, at, run_id, outcome))
+            # A rerun with no effective publication or hold doesn't erase the
+            # latest affirmative evidence for this run/slot. As in published_run,
+            # read attempts newest first and stop at the first proven outcome.
+            for number in range(attempt, 0, -1):
+                requests += 1
+                if requests > WARRANT_ATTEMPT_SCAN_LIMIT:
+                    raise ValueError('Warrant attempt scan limit exceeded')
+                path = f'actions/runs/{run_id}/attempts/{number}/jobs?per_page={WARRANT_JOB_LIMIT}'
+                jobs = _complete_warrant_listing(fetch(path), 'jobs', WARRANT_JOB_LIMIT)
+                if result := _warrant_outcome(jobs, run_id, number, external, slot, created, updated):
+                    at, outcome = result
+                    outcomes.append((slot, at, run_id, outcome))
+                    break
     except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
         return {}, set()  # Unknown or truncated evidence cannot clear or invent a hold.
     if not outcomes:
@@ -472,6 +543,43 @@ def plan(previous, issues, checked, now):
     return state, events
 
 
+def upcoming_event_notice_codes(events):
+    return {f"{event['kind']}:{event['key']}" for event in events if event['key'] in UPCOMING_NOTICE_KEYS}
+
+
+def deduplicate_upcoming_event_notices(previous, proposed, events, now, fetch, *, run_id=0, run_attempt=1):
+    """Use the existing serialized watchdog's delivery receipts after a cache miss."""
+    wanted = upcoming_event_notice_codes(events)
+    if not wanted:
+        return events, ''
+    today = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
+    prefix = f'{workflow_delivery_status.UPCOMING_NOTICE} {today} '
+    names, complete = workflow_delivery_status.watchdog_notice_receipts(
+        fetch, today, run_id=run_id, run_attempt=run_attempt)
+    accepted = {code for name in names if name.startswith(prefix) for code in name[len(prefix):].split(',')} & wanted
+    if not complete and wanted - accepted:
+        # Unknown API history is not delivery. Don't claim a fresh accepted
+        # state or guess which events would be duplicates; leave them pending.
+        print('::warning::Upcoming-event notice receipts could not be fully verified; pending follow-up.')
+    remaining = []
+    for event in events:
+        key = event['key']
+        if key not in UPCOMING_NOTICE_KEYS:
+            remaining.append(event)
+        elif f"{event['kind']}:{key}" in accepted:
+            continue  # Accepted before the original cache save could commit.
+        elif complete:
+            remaining.append(event)
+        else:
+            prior = previous.get('problems') if isinstance(previous, dict) and previous.get('version') == 1 else None
+            if isinstance(prior, dict) and isinstance(prior.get(key), dict):
+                proposed['problems'][key] = copy.deepcopy(prior[key])
+            else:
+                proposed['problems'].pop(key, None)
+    codes = upcoming_event_notice_codes(remaining)
+    return remaining, f'{today} {",".join(sorted(codes))}' if codes else ''
+
+
 def read_json(path, fallback=None):
     return jsonio.read_json(path, fallback)
 
@@ -551,7 +659,7 @@ def main(argv=None):
     checked.update(coverage_checked)
     event_issues, event_checked = upcoming_events_receipt_issue(
         github_json(repo, ref, 'docs/report/upcoming-events.json', token),
-        github_json(repo, ref, 'docs/report/upcoming-events-status.json', token), now,
+        github_json(repo, ref, 'docs/report/upcoming-events-status.json', token), now, calendar,
     )
     issues.update(event_issues)
     checked.update(event_checked)
@@ -605,13 +713,17 @@ def main(argv=None):
     elif all(result.get('status') == 'ok' for result in observations.values()):
         checked.add(DELIVERY_ISSUE)
     proposed, events = plan(previous, issues, checked, now)
+    events, upcoming_receipt = deduplicate_upcoming_event_notices(
+        previous, proposed, events, now, fetch, run_id=int(os.environ.get('GITHUB_RUN_ID', '0')),
+        run_attempt=int(os.environ.get('GITHUB_RUN_ATTEMPT', '1')))
     write_json(args.state_dir / 'proposed.json', proposed)
     write_json(args.state_dir / 'events.json', events)
     summaries = '\n'.join(('⚠️ ' if e['kind'] == 'failure' else '✅ ') + e['summary'] for e in events)
     title = 'Atlas 資料未更新／已恢復' if any(e['kind'] == 'failure' for e in events) else 'Atlas 資料已恢復'
     outputs = {'has_events': str(bool(events)).lower(), 'state_changed': str(proposed != previous).lower(),
                'title': title, 'summary': summaries,
-               'delivery_notice_day': today if any(e['key'] == DELIVERY_ISSUE for e in events) else ''}
+               'delivery_notice_day': today if any(e['key'] == DELIVERY_ISSUE for e in events) else '',
+               'upcoming_notice_receipt': upcoming_receipt}
     if os.environ.get('GITHUB_OUTPUT'):
         with Path(os.environ['GITHUB_OUTPUT']).open('a') as stream:
             for key, value in outputs.items():

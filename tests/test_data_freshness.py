@@ -11,6 +11,8 @@ import unittest
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
+import yaml
+
 from scripts import check_data_freshness as health
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -63,7 +65,154 @@ class ProducerHealthTest(unittest.TestCase):
         self.assertIn('沿用舊資料', issue['upcoming-events'])
         self.assertEqual(health.upcoming_events_receipt_issue(old, None, clock()), ({}, set()))
         receipt.update(status='updated', artifactGeneratedAt=old['generatedAt'])
-        self.assertEqual(health.upcoming_events_receipt_issue(old, receipt, clock()), ({}, {'upcoming-events'}))
+        self.assertEqual(health.upcoming_events_receipt_issue(old, receipt, clock()), ({}, health.UPCOMING_NOTICE_KEYS))
+
+
+def events_snapshot(now, updates=None):
+    artifact = {'version': 1, 'generatedAt': now.isoformat(), 'events': []}
+    receipt = {'version': 1, 'checkedAt': now.isoformat(), 'artifactGeneratedAt': artifact['generatedAt'],
+               'status': 'updated'}
+    if updates is not None:
+        artifact['alertSourceUpdates'] = updates
+        if 'TWO:notice' in updates:
+            receipt.update(status='partial', reason='tpex-notice', sourceUpdate=copy.deepcopy(updates['TWO:notice']))
+    return artifact, receipt
+
+
+class UpcomingEventSourceHealthTest(unittest.TestCase):
+    notice = 'upcoming-events/TWO:notice'
+    disposal = 'upcoming-events/TWO:disposal'
+
+    def observe(self, now, updates, sessions=None):
+        artifact, receipt = events_snapshot(now, updates)
+        return health.upcoming_events_receipt_issue(artifact, receipt, now,
+                                                     calendar() if sessions is None else sessions)
+
+    def test_confirmed_current_production_pattern_is_quiet_and_keeps_the_snapshot(self):
+        now = clock('2026-12-17T15:25:08Z')
+        cal = calendar()
+        cal['markets']['TW']['sessions']['2026-12-17'] = {'close': int(clock('2026-12-17T05:30Z').timestamp())}
+        updates = {'TWO:notice': {'status': 'retained', 'through': '2026-12-17'}}
+        artifact, receipt = events_snapshot(now, updates)
+        self.assertEqual(receipt['status'], 'partial')
+        before = copy.deepcopy((artifact, receipt))
+        issues, checked = health.upcoming_events_receipt_issue(artifact, receipt, now, cal)
+        self.assertEqual(issues, {})
+        self.assertNotIn(self.notice, checked)
+        self.assertIn(self.disposal, checked)
+        self.assertNotIn(health.UPCOMING_EVENTS, checked)
+        self.assertEqual(health.plan(None, issues, checked, now)[1], [])
+        self.assertEqual(before, (artifact, receipt))
+
+    def test_counts_completed_sessions_not_calendar_days_or_successful_runs(self):
+        original = {'TWO:notice': {'status': 'retained', 'through': '2026-11-02'}}
+        # Four scheduled days since Monday but Friday has not closed yet.
+        preclose = clock('2026-11-06T05:29:59Z')
+        issues, checked = self.observe(preclose, original)
+        self.assertEqual(issues, {})
+        self.assertNotIn(self.notice, checked)
+        close = clock('2026-11-06T05:30:00Z')
+        issues, checked = self.observe(close, original)  # No intermediate runs needed.
+        self.assertIn('4 個已收盤交易日', issues[self.notice])
+        self.assertIn(self.notice, checked)
+        weekend = clock('2026-11-08T00:00:00Z')
+        cal = calendar()
+        del cal['markets']['TW']['sessions']['2026-11-04']  # Exchange holiday.
+        self.assertEqual(self.observe(weekend, original, cal)[0], {})
+        self.assertIn('4 個已收盤交易日', self.observe(weekend, original)[0][self.notice])
+
+    def test_missing_expired_or_conflicting_proof_never_recovers(self):
+        now = clock()
+        for update in ({'status': 'unavailable'}, {'status': 'retained', 'through': '2026-11-07'},
+                       {'status': 'retained', 'through': None}, {'status': 'retained', 'through': '2026-1-01'}):
+            with self.subTest(update=update):
+                issues, checked = self.observe(now, {'TWO:notice': update})
+                self.assertIn('缺少可驗證', issues[self.notice])
+                self.assertIn(self.notice, checked)
+        issues, checked = self.observe(now, {'TWO:notice': {'status': 'retained', 'through': '2026-11-05'}}, {})
+        self.assertIn('無法核對交易日曆', issues[self.notice])
+        self.assertIn(self.notice, checked)
+        artifact, receipt = events_snapshot(now, {'TWO:notice': {'status': 'retained', 'through': '2026-11-05'}})
+        receipt['sourceUpdate']['through'] = '2026-11-04'
+        issues, checked = health.upcoming_events_receipt_issue(artifact, receipt, now, calendar())
+        self.assertIn(health.UPCOMING_EVENTS, issues)
+        self.assertNotIn(self.notice, checked)
+        self.assertNotIn(self.disposal, checked)
+        receipt['artifactGeneratedAt'] = '2026-11-06T00:00:00Z'
+        self.assertIn('無法核對', health.upcoming_events_receipt_issue(artifact, receipt, now, calendar())[0][health.UPCOMING_EVENTS])
+        old = dict(artifact, generatedAt='2026-11-03T10:00:00Z')
+        for payload in (None, old):
+            issues, checked = health.upcoming_events_receipt_issue(payload, receipt, now, calendar())
+            self.assertEqual(set(issues), {health.UPCOMING_EVENTS})
+            self.assertNotIn(self.notice, checked)
+        # Partial content without a valid matching receipt is not grace or recovery.
+        for sidecar in (None, dict(receipt, checkedAt='2026-11-09T00:00:00Z'), dict(receipt, status='unknown')):
+            issues, checked = health.upcoming_events_receipt_issue(artifact, sidecar, now, calendar())
+            self.assertIn('缺少可核對', issues[health.UPCOMING_EVENTS])
+            self.assertNotIn(self.notice, checked)
+
+    def test_source_isolation_same_local_day_and_no_false_recovery_after_interruption(self):
+        morning = clock('2026-11-06T07:50:00Z')
+        status = {'TWO:notice': {'status': 'unavailable'}, 'TWO:disposal': {'status': 'retained', 'through': '2026-11-02'}}
+        issues, checked = self.observe(morning, status)
+        self.assertEqual(set(issues), {self.notice, self.disposal})
+        previous, events = health.plan(None, issues, checked, morning)
+        self.assertEqual({e['key'] for e in events}, {self.notice, self.disposal})
+        later = clock('2026-11-06T15:59:59Z')
+        state, events = health.plan(previous, *self.observe(later, status), later)
+        self.assertEqual(events, [])
+        # Taipei midnight, still November 6 UTC. Only the genuinely overdue
+        # source may repeat. Returning to verified grace is NOT a recovery.
+        next_day = clock('2026-11-06T16:00:00Z')
+        status['TWO:notice'] = {'status': 'retained', 'through': '2026-11-06'}
+        state, events = health.plan(state, *self.observe(next_day, status), next_day)
+        self.assertEqual([(e['kind'], e['key']) for e in events], [('failure', self.disposal)])
+        self.assertTrue(state['problems'][self.notice]['active'])
+        before = state
+        stopped, jobs = health.upcoming_events_receipt_issue(None, None, next_day)
+        state, events = health.plan(state, stopped, jobs, next_day)
+        self.assertTrue(state['problems'][self.notice]['active'])
+        self.assertNotIn('recovered', [e['kind'] for e in events])
+        self.assertTrue(before['problems'][self.disposal]['active'])
+        del status['TWO:notice']  # The producer now verified a fresh notice source.
+        state, events = health.plan(state, *self.observe(next_day, status), next_day)
+        self.assertEqual([(e['kind'], e['key']) for e in events], [('recovered', self.notice)])
+        self.assertTrue(state['problems'][self.disposal]['active'])
+        self.assertEqual(health.plan(state, *self.observe(next_day, status), next_day)[1], [])
+
+    def test_receipt_avoids_cached_state_loss_duplicates_and_does_not_suppress_unrelated_failures(self):
+        now = clock('2026-11-06T16:02:00Z')
+        alerts = {self.notice: 'notice issue', self.disposal: 'disposal issue', 'archive/TW': 'archive issue'}
+        proposed, events = health.plan(None, alerts, set(), now)
+        original = copy.deepcopy(proposed)
+        prior = 'Upcoming events notice accepted 2026-11-07 failure:upcoming-events/TWO:notice'
+        other_day = 'Upcoming events notice accepted 2026-11-06 failure:upcoming-events/TWO:disposal'
+        with patch.object(health.workflow_delivery_status, 'watchdog_notice_receipts',
+                          return_value=({prior, other_day}, True)) as scan:
+            remaining, marker = health.deduplicate_upcoming_event_notices(None, proposed, events, now, lambda _: None,
+                                                                         run_id=7, run_attempt=2)
+            scan.assert_called_once_with(unittest.mock.ANY, '2026-11-07', run_id=7, run_attempt=2)
+        self.assertEqual(set(e['key'] for e in remaining), {self.disposal, 'archive/TW'})
+        self.assertEqual(marker, '2026-11-07 failure:upcoming-events/TWO:disposal')
+        self.assertEqual(proposed, original)
+        with patch.object(health.workflow_delivery_status, 'watchdog_notice_receipts', return_value=({prior}, False)):
+            remaining, marker = health.deduplicate_upcoming_event_notices(None, proposed, events, now, lambda _: None)
+        self.assertEqual([e['key'] for e in remaining], ['archive/TW'])
+        self.assertEqual(marker, '')
+        self.assertIn(self.notice, proposed['problems'])  # Known accepted despite incomplete history.
+        self.assertNotIn(self.disposal, proposed['problems'])  # Unknown delivery stays pending.
+
+        historical = {'version': 1, 'problems': {self.notice: {'active': True, 'summary': 'prior'}}}
+        proposed, events = health.plan(historical, {}, {self.notice}, now)
+        with patch.object(health.workflow_delivery_status, 'watchdog_notice_receipts', return_value=({prior}, True)):
+            remaining, marker = health.deduplicate_upcoming_event_notices(historical, proposed, events, now, lambda _: None)
+        self.assertEqual([e['kind'] for e in remaining], ['recovered'])
+        self.assertEqual(marker, '2026-11-07 recovered:upcoming-events/TWO:notice')
+        self.assertFalse(proposed['problems'][self.notice]['active'])
+        with patch.object(health.workflow_delivery_status, 'watchdog_notice_receipts', return_value=(set(), False)):
+            remaining, marker = health.deduplicate_upcoming_event_notices(historical, proposed, events, now, lambda _: None)
+        self.assertEqual((remaining, marker), ([], ''))
+        self.assertTrue(proposed['problems'][self.notice]['active'])
 
 
 class WarrantProducerHealthTest(unittest.TestCase):
@@ -124,11 +273,25 @@ class WarrantProducerHealthTest(unittest.TestCase):
         self.assertEqual(checked, {self.KEY})
         self.assertIn('保留舊主檔', issues[self.KEY])
 
-    def test_shared_publish_label_matches_actual_workflow_and_new_receipt_clears_old_hold(self):
-        source = (ROOT / '.github/workflows/warrant-data.yml').read_text()
-        self.assertIn(f'name: {self.PUBLISH}\n', source)
-        self.assertIn('name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"', source)
-        self.assertEqual(health.scheduled_workflow_guard.WARRANT_PUBLISH_STEP, self.PUBLISH)
+    def test_hold_and_publish_labels_match_real_warrant_refresh_steps(self):
+        source = ROOT / '.github/workflows/warrant-data.yml'
+        steps = yaml.safe_load(source.read_text(encoding='utf-8'))['jobs']['refresh']['steps']
+        names = [step.get('name') for step in steps]
+        guard = health.scheduled_workflow_guard
+        receipt = 'Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}'
+        self.assertEqual(guard.WARRANT_HELD_STEP, self.HELD)
+        self.assertEqual(guard.WARRANT_PUBLISH_STEP, self.PUBLISH)
+        for label in (guard.WARRANT_HELD_STEP, guard.WARRANT_PUBLISH_STEP, receipt):
+            self.assertEqual(names.count(label), 1, label)
+        held, published, delivered = (names.index(label) for label in (self.HELD, self.PUBLISH, receipt))
+        self.assertLess(held, published)
+        self.assertLess(published, delivered)
+        self.assertEqual(steps[held]['if'], "steps.build_warrants.outputs.retained == 'true'")
+        self.assertEqual(steps[published]['if'], "steps.build_warrants.outputs.retained != 'true'")
+        self.assertEqual(steps[delivered]['if'],
+                         "needs.delivery-slot.outputs.slot != '' && steps.publish_warrants.outcome == 'success'")
+
+    def test_new_official_publish_and_receipt_clear_old_hold(self):
         older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
         fetch, _ = self.fixture([older, newer], {(16, 1): self.held_jobs(older), (19, 1): self.published_jobs(newer)})
         self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
@@ -159,17 +322,53 @@ class WarrantProducerHealthTest(unittest.TestCase):
                                                  (19, 1): [self.lookup(manual), *jobs]})
         self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
 
-    def test_does_not_query_an_old_attempt_or_accept_a_mixed_attempt(self):
+    def test_newer_noop_attempt_does_not_erase_an_earlier_recovery_in_the_same_run(self):
         older = self.run_row(16, '2026-11-05')
-        newer = self.run_row(19, '2026-11-06', attempt=2)
-        saved = self.run_row(19, '2026-11-06')
-        jobs = self.published_jobs(newer, receipt='skipped')
-        fetch, calls = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 2): jobs,
-                                                    (19, 1): self.published_jobs(saved)})
+        newer = self.run_row(19, '2026-11-06', attempt=3)
+        middle = {**newer, 'run_attempt': 2}
+        saved = {**newer, 'run_attempt': 1}
+        for noop in ([], self.published_jobs(newer, receipt='skipped')):
+            with self.subTest(noop=noop):
+                fetch, calls = self.fixture([newer, older], {
+                    (16, 1): self.held_jobs(older), (19, 3): noop,
+                    (19, 2): self.published_jobs(middle),
+                    (19, 1): self.held_jobs(saved),
+                })
+                self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
+                self.assertEqual([line for line in calls if '/runs/19/' in line], [
+                    'actions/runs/19/attempts/3/jobs?per_page=30',
+                    'actions/runs/19/attempts/2/jobs?per_page=30',
+                ])
+
+    def test_newest_proven_hold_supersedes_same_run_publication(self):
+        newest = self.run_row(19, '2026-11-06', attempt=2)
+        earlier = {**newest, 'run_attempt': 1}
+        fetch, calls = self.fixture([newest], {
+            (19, 2): self.held_jobs(newest), (19, 1): self.published_jobs(earlier),
+        })
         self.assert_held(fetch)
         self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
-        fetch, _ = self.fixture([newer, older], {(19, 2): self.published_jobs(saved), (16, 1): self.held_jobs(older)})
-        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+
+    def test_mixed_attempt_or_damaged_metadata_does_not_fall_back_to_old_recovery(self):
+        newest = self.run_row(19, '2026-11-06', attempt=2)
+        earlier = {**newest, 'run_attempt': 1}
+        for corrupt in (self.published_jobs(earlier), {'total_count': 1, 'jobs': []}):
+            with self.subTest(corrupt=corrupt):
+                fetch, calls = self.fixture([newest], {
+                    (19, 2): corrupt, (19, 1): self.published_jobs(earlier),
+                })
+                self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+                self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
+
+    def test_attempt_scan_is_bounded_and_incomplete_scan_is_unknown(self):
+        newest = self.run_row(19, '2026-11-06', attempt=3)
+        earlier = {**newest, 'run_attempt': 1}
+        fetch, calls = self.fixture([newest], {
+            (19, 3): [], (19, 2): [], (19, 1): self.published_jobs(earlier),
+        })
+        with patch.object(health, 'WARRANT_ATTEMPT_SCAN_LIMIT', 2):
+            self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+        self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
 
     def test_replayed_slot_and_out_of_order_receipt_cannot_clear_hold(self):
         older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')

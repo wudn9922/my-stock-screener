@@ -4,6 +4,7 @@ import os
 import re
 import time
 from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pandas as pd
 import requests
@@ -919,6 +920,15 @@ def merge_ohlcv_history(
     return combined.tail(max_rows)
 
 
+def _taipei_date(value=None):
+    """Normalize an instant or a timezone-free exchange date to Taipei's day."""
+    zone = ZoneInfo("Asia/Taipei")
+    if value is None:
+        return datetime.now(zone).date()
+    stamp = pd.Timestamp(value)
+    return (stamp.tz_convert(zone) if stamp.tzinfo is not None else stamp).date()
+
+
 def plan_tpex_months(
     local_df,
     today=None,
@@ -929,9 +939,7 @@ def plan_tpex_months(
     1. 最後一根 K 線所在月份到本月（每日更新只會是本月，月初多一個上月）。
     2. 近 bootstrap_months 個月內本地完全沒有資料的月份（初次建檔或補洞）。
     """
-    today = pd.Timestamp(
-        today or datetime.now()
-    ).normalize()
+    today = _taipei_date(today)
 
     current = (today.year, today.month)
 
@@ -1005,6 +1013,7 @@ def update_tpex_otc_index_history(
 
     local_df = load_ohlcv_csv(csv_path)
 
+    today = _taipei_date(today)
     months = plan_tpex_months(
         local_df,
         today=today
@@ -1043,9 +1052,7 @@ def update_tpex_otc_index_history(
             # 本月月初（尚未開盤）沒有資料是正常的，不計入失敗；
             # 但若月中仍失敗，代表今天的櫃買指數會沿用舊資料，要明確警告
             if (year, month) == current_month:
-                if pd.Timestamp(
-                    today or datetime.now()
-                ).day > 5:
+                if today.day > 5:
                     print(
                         f"⚠️ TPEx 本月 {year}/{month:02d} "
                         "取得失敗，櫃買指數將沿用上月資料："
@@ -1179,8 +1186,7 @@ def get_tpex_otc_history(now=None):
     if history.empty:
         return pd.DataFrame()
 
-    now = pd.Timestamp(now or datetime.now())
-    age_days = (now - history.index[-1]).days
+    age_days = (_taipei_date(now) - _taipei_date(history.index[-1])).days
 
     if age_days > TPEX_STALE_DAYS:
         print(
