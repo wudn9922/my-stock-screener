@@ -312,7 +312,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   return <>
     <span ref={mirror} className={listed && hasValues && !compact ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'}
       data-native-pane={compact && hasValues || undefined} />
-    {listed && unpublished && !compact && <span className="listed-report-date">
+    {listed && unpublished && <span className="listed-report-date">
       外資資料日 {newest.date.slice(5).replace('-', '/')}，最新日 K {points.at(-1)!.date.slice(5).replace('-', '/')}
     </span>}
     <button ref={control} type="button" className="foreign-flow-disclosure"

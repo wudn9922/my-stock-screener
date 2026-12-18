@@ -150,3 +150,18 @@ it('reclaims only a majority-empty initial listed viewport, keeping zoom, histor
     expect(listedTailRange(range, range, 600)).toBeUndefined();
   }
 });
+
+it('gives the mobile foreign-flow info button a 32px tap height while keeping the 20px dot', () => {
+  const flowStyles = readFileSync(new URL('../src/ui/foreignFlow.css', import.meta.url), 'utf8');
+  const disclosure = flowStyles.match(/\.foreign-flow-mobile:has\(\.foreign-pane-readout\[data-native-pane\]\) \.foreign-flow-disclosure \{([^}]*)\}/);
+  expect(disclosure?.[1]).toContain('min-height: 32px;');
+  const dot = flowStyles.match(/\.foreign-flow-mobile:has\(\.foreign-pane-readout\[data-native-pane\]\) \.foreign-flow-native-info \{([^}]*)\}/);
+  expect(dot?.[1]).toContain('width: 20px;');
+  expect(dot?.[1]).toContain('height: 20px;');
+});
+
+it('shows the listed report date in compact mode when the latest bar has no foreign-flow value', () => {
+  const source = readFileSync(new URL('../src/ui/DailyForeignFlow.tsx', import.meta.url), 'utf8');
+  expect(source).toContain('{listed && unpublished && <span className="listed-report-date">');
+  expect(source).not.toContain('unpublished && !compact');
+});

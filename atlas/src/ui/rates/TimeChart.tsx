@@ -252,7 +252,7 @@ export function TimeChart({
     const overlay = new TimeBands(bands);
     pane.attachPrimitive(overlay);
     return () => { if (chartRef.current === chart) pane.detachPrimitive(overlay); };
-  }, [bands, zoom]);
+  }, [bands, zoom, fullYearTicks, firstTickDay]);
   const changeZoom = (factor: number) => {
     const scale = chartRef.current?.timeScale();
     const range = scale?.getVisibleLogicalRange();

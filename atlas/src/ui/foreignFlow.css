@@ -158,7 +158,7 @@
   .foreign-flow-mobile:has(.foreign-pane-readout[data-native-pane]) .foreign-flow-disclosure {
     width: 100%;
     height: 24px;
-    min-height: 24px;
+    min-height: 32px;
     pointer-events: auto;
     margin-inline-start: auto;
     display: grid;
