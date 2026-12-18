@@ -371,3 +371,24 @@ test('world daily moves use the matching archived precision rather than the roun
     await expect(daily).not.toContainText('0.00%');
   }
 });
+
+test('world table keeps the close but does not label a tiny drop across a missing exchange session', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-16T07:00:00Z'));
+  const report = buildReport(1);
+  const symbol = '^STOXX50E';
+  const name = '歐洲斯托克 50';
+  report.worldIndices = [{ symbol, name, close: 6075.15, changePct: 0, asOf: '2026-12-15' }];
+  await mockSite(page, { report, failingSymbols: [symbol] });
+  const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  const files = { 2026: 'Date,Open,High,Low,Close,Volume\n2026-12-11,6076.77,6076.77,5956.32,6075.43,100\n2026-12-15,6076.96,6109.42,6073.12,6075.15,200\n' };
+  await page.route(root + 'index/global/%255ESTOXX50E.json', route => route.fulfill({ json: archiveIndexFixture(symbol, files, 'global') }));
+  await page.route(root + 'global/%5ESTOXX50E/2026.csv', route => route.fulfill({ contentType: 'text/csv', body: files[2026] }));
+  const history = page.waitForResponse(response => response.url().includes('/global/%5ESTOXX50E/2026.csv') && response.ok());
+  await page.goto('./?page=world&view=indices');
+  await history;
+  const world = page.getByRole('region', { name: '世界指數表現' });
+  await expect(world.locator('tbody')).toHaveAttribute('aria-busy', 'false');
+  const row = world.getByRole('row').filter({ has: page.getByText(name, { exact: true }) });
+  await expect(row.getByRole('cell').first()).toContainText('6,075.15');
+  await expect(row.getByRole('cell').nth(1)).toHaveText('—');
+});

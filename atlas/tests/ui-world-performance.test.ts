@@ -283,3 +283,32 @@ it('does not confuse a confirmed flat close, a negative signed zero, and a missi
   expect(formatWorldDayMove(-0.005)).toBe('-0.01%');
   expect(formatWorldDayMove(null)).toBe('—');
 });
+
+it('does not confuse a missing Monday with a tiny move on Tuesday or suppress a verified flat close', () => {
+  const input = { symbol: '^STOXX50E', asOf: '2026-12-15', close: 6075.15, changePct: 0 };
+  const gap = performanceRow(bars([['2026-12-11', 6075.43], ['2026-12-15', 6075.15]]));
+  expect(worldRoundedDailyMove(input, gap, '2026-12-15', false)).toBeNull();
+  expect(worldIndexDayReturn(input, gap, '2026-12-15')).toEqual({ r1d: null, dayStamp: null });
+  expect(worldIndexDayReturn(input, gap)).toEqual({ r1d: null, dayStamp: null });
+  expect(worldIndexClose(input, gap, '2026-12-15').last).toBe(6075.15);
+
+  const confirmedFlat = performanceRow(bars([['2026-12-14', 6075.15], ['2026-12-15', 6075.15]]));
+  expect(worldIndexDayReturn(input, confirmedFlat, '2026-12-15').r1d).toBe(0);
+  const confirmedSmall = performanceRow(bars([['2026-12-14', 6075.43], ['2026-12-15', 6075.15]]));
+  expect(formatWorldDayMove(worldRoundedDailyMove(input, confirmedSmall, '2026-12-15', false)!.r1d)).toBe('小跌 <0.01%');
+
+  const spoofedFri = performanceRow(bars([['2026-12-11', 6075.36], ['2026-12-14', 6075.15]]));
+  expect(worldRoundedDailyMove({ ...input, asOf: '2026-12-14' }, spoofedFri, '2026-12-14', false)).toBeNull();
+});
+
+it('keeps a confirmed close but not a near-zero live index return when its prior session is missing', () => {
+  const symbol = '^STOXX50E';
+  const retrievedAt = day('2026-12-16');
+  const barsFor = (previousDay: string, previous: number) => bars([[previousDay, previous], ['2026-12-15', 6075.15]])
+    .map((bar, index) => ({ ...bar, open: 6070, high: 6080, low: 6060, volume: 100 + index }));
+  const close = (previousDay: string, previous: number) => worldClosedIndexQuote(symbol, null,
+    { symbol, bars: barsFor(previousDay, previous), retrievedAt }, retrievedAt);
+  expect(close('2026-12-11', 6075.43)).toMatchObject({ day: '2026-12-15', last: 6075.15, r1d: null });
+  expect(close('2026-12-14', 6075.15)).toMatchObject({ day: '2026-12-15', last: 6075.15, r1d: 0 });
+  expect(close('2026-12-14', 6075.43)?.r1d).toBeCloseTo(-0.0046087);
+});
