@@ -1419,6 +1419,7 @@ class DrawingAlertEngine:
             alerts.extend(plan.alerts)
 
         claims = []
+        failed_alerts = []
         if isinstance(self.notifier, PushingNotifier):
             admitted = []
             for alert in alerts:
@@ -1426,7 +1427,11 @@ class DrawingAlertEngine:
                     alert.plan.entry.ticker, "drawing", f"{alert.line.timeframe}:{alert.line.key}",
                     alert.direction, alert.plan.decision.session_date, alert.plan.entry.market,
                 )
-                if claim is None:
+                if claim is Delivery.FAILED:
+                    summary["alert_failed"] = summary.get("alert_failed", 0) + 1
+                    failed_alerts.append(alert)
+                    continue
+                if claim is Delivery.UNCONFIRMED:
                     summary["alert_unconfirmed"] = summary.get("alert_unconfirmed", 0) + 1
                     continue
                 admitted.append(alert)
@@ -1434,6 +1439,8 @@ class DrawingAlertEngine:
             alerts = admitted
 
         if not alerts:
+            if failed_alerts:
+                self.revert_failed(failed_alerts, now_iso, now)
             return summary
 
         blocks = [
@@ -1453,8 +1460,6 @@ class DrawingAlertEngine:
             for alert in alerts
         ]
 
-        failed_indexes = []
-
         for content, indexes in pack_alert_messages(blocks):
             discord = discord_delivery(self.notifier.send_drawing_breakout, content)
             for index in indexes:
@@ -1465,7 +1470,7 @@ class DrawingAlertEngine:
                            else combined_delivery(discord, mobile))
                 if outcome == Delivery.FAILED:
                     summary["alert_failed"] = summary.get("alert_failed", 0) + 1
-                    failed_indexes.append(index)
+                    failed_alerts.append(alert)
                     continue
                 if outcome == Delivery.UNCONFIRMED:
                     summary["alert_unconfirmed"] = summary.get("alert_unconfirmed", 0) + 1
@@ -1478,12 +1483,8 @@ class DrawingAlertEngine:
                     f"｜{alert.direction}"
                 )
 
-        if failed_indexes:
-            self.revert_failed(
-                [alerts[index] for index in failed_indexes],
-                now_iso,
-                now
-            )
+        if failed_alerts:
+            self.revert_failed(failed_alerts, now_iso, now)
 
         return summary
 

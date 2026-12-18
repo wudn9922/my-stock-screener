@@ -428,7 +428,7 @@ class EngineTest(unittest.TestCase):
         from unittest.mock import Mock
         from breakout_alert.web_push import PushingNotifier, WebPushClient, event_identity
 
-        for failure in ("phone-timeout", "legacy-0/0", "discord-timeout", "discord-503", "confirmed-no-delivery"):
+        for failure in ("phone-timeout", "legacy-0/0", "discord-timeout", "discord-503", "confirmed-no-delivery", "uninstalled"):
             with self.subTest(failure=failure):
                 self.store = FakeStore()
                 discord = object.__new__(DiscordNotifier)
@@ -441,9 +441,12 @@ class EngineTest(unittest.TestCase):
                     discord.webhook_url = None
                 transport, calls = Mock(), []
                 ledger = {}
-                def post(url, ledger=ledger, calls=calls, failure=failure, **args):
+                installation = {"missing": failure == "uninstalled"}
+                def post(url, ledger=ledger, calls=calls, failure=failure, installation=installation, **args):
                     payload = args["json"]
                     if url.endswith('/rest/v1/rpc/atlas_stable_alert_claim'):
+                        if installation["missing"]:
+                            return SimpleNamespace(status_code=404, json=lambda: {"code": "PGRST202"})
                         if payload["operation"] == "claim":
                             won = not ledger
                             if won:
@@ -468,17 +471,22 @@ class EngineTest(unittest.TestCase):
                 self.cycle(98)
                 self.cycle(101)
                 summary = self.cycle(101.2)
-                known = failure == "confirmed-no-delivery"
+                known = failure in {"confirmed-no-delivery", "uninstalled"}
+                attempted = int(failure != "uninstalled")
                 self.assertEqual(summary["alert_failed" if known else "alert_unconfirmed"], 1)
                 self.assertEqual(summary.get("alert_sent", 0), 0)
-                self.assertEqual(len(calls), 1)
-                self.assertEqual(calls[0]["eventId"],
-                                 event_identity(owner, "2330.TW", "drawing", "1D:h1#h", "breakout_up", "2026-10-09"))
+                self.assertEqual(len(calls), attempted)
+                if not attempted:
+                    discord.session.post.assert_not_called()
+                    installation["missing"] = False
                 discord.session.post.side_effect = None
                 discord.session.post.return_value.status_code = 204
                 self.assertEqual(self.cycle(101.5).get("alert_sent", 0), int(known))
-                self.assertEqual(len(calls), 1 + int(known))
-                self.assertEqual(discord.session.post.call_count, 0 if failure == "legacy-0/0" else 1 + int(known))
+                self.assertEqual(len(calls), attempted + int(known))
+                self.assertEqual(calls[0]["eventId"],
+                                 event_identity(owner, "2330.TW", "drawing", "1D:h1#h", "breakout_up", "2026-10-09"))
+                self.assertTrue(all(message["action"] == "push.notifyStable" for message in calls))
+                self.assertEqual(discord.session.post.call_count, 0 if failure == "legacy-0/0" else attempted + int(known))
 
     def test_no_write_when_nothing_changed(self):
         self.cycle(98)

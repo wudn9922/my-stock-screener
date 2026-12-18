@@ -7,7 +7,8 @@
  *   push.status      { endpoint? }      this account's devices, never endpoints or keys
  *   push.test        send a test notification to the caller's own devices
  * Server action (breakout_alert on Cloud Run, Authorization: Bearer <service-role key>):
- *   push.notify      { line_user_id, title, body, url, tag }
+ *   push.notify       { line_user_id, title, body, url, tag }
+ *   push.notifyStable { line_user_id, title, body, url, tag, eventId, sessionStartAt }
  *
  * Subscriptions live in atlas_private.web_push_subscriptions behind public.atlas_web_push
  * (service_role only). The VAPID private key exists only as a Supabase secret.
@@ -478,7 +479,9 @@ export async function handlePushNotify(
   try { await requireCloud(lineUserId); }
   catch { return { devices: 0, sent: 0, removed: 0, failed: 0, skipped: 'storage' }; }
   const message = { ...(typeof body.eventId === 'string' && UUID.test(body.eventId) ? { eventId: body.eventId } : {}), title: clip(body.title, 100), body: clip(body.body, 400), url: validateAtlasUrl(body.url), tag: String(body.tag ?? '') };
-  const stable = body.stableDelivery === true;
+  const stable = body.action === 'push.notifyStable';
+  if (!stable && body.stableDelivery === true)
+    throw new WebPushError(400, 'Stable notification requires push.notifyStable', 'stable_notify_action');
   if (stable && !message.eventId) throw new WebPushError(400, 'Stable eventId required');
   if (!stable && !sendLine) return sendToUser(deps, lineUserId, message);
   const now = deps.now?.() ?? Date.now();

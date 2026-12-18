@@ -141,7 +141,7 @@ class WebPushTests(unittest.TestCase):
             "eventId": event_id,
             "stableDelivery": True,
             "sessionStartAt": "2026-12-16T16:00:00.000Z",
-            "action": "push.notify",
+            "action": "push.notifyStable",
             "line_user_id": USER,
             "title": "🚨 2330.TW 台積電 向上突破 MA20",
             "body": "現價 1,050.00（距 MA20 +5.00%）｜量比 1.35",
@@ -177,6 +177,18 @@ class WebPushTests(unittest.TestCase):
         self.assertEqual(kwargs["json"]["line_user_id"], USER)
         self.assertEqual(kwargs["json"]["action"], "push.notify")
         self.assertFalse(kwargs["allow_redirects"])
+
+    def test_stable_client_never_falls_back_after_an_old_edge_rejects_the_action(self):
+        for status, outcome in ((401, Delivery.FAILED), (404, Delivery.FAILED), (503, Delivery.UNCONFIRMED)):
+            with self.subTest(status=status):
+                session = FakeSession(FakeResponse(status, {"ok": False, "error": "private fixture"}))
+                client = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
+                result, output = self.quiet(client.notify, USER, {
+                    **breakout_message(**BREAKOUT), "stableDelivery": True, "eventId": str(uuid.uuid4()),
+                })
+                self.assertIs(result, outcome)
+                self.assertEqual([arg["json"]["action"] for _, arg in session.calls], ["push.notifyStable"])
+                self.assertNotIn("private fixture", output)
 
     def test_push_failures_never_break_the_alert_and_never_log_secrets(self):
         for session in (FakeSession(error=requests.Timeout("slow")), FakeSession(response=FakeResponse(503, {"ok": False})),
@@ -342,11 +354,13 @@ class WebPushTests(unittest.TestCase):
         from breakout_alert.breakout_engine import BreakoutEngine
 
         for stage, expected in (("read-timeout", "alert_unconfirmed"), ("connect-timeout", "alert_failed"),
-                                ("inbox", "alert_sent"), ("missing-ledger", "alert_unconfirmed")):
+                                ("inbox", "alert_sent"), ("missing-ledger", "alert_failed"),
+                                ("unsupported-edge", "alert_failed")):
             with self.subTest(stage=stage):
                 reply = FakeResponse(data={"ok": True, "data": {"devices": 0, "sent": 0, "line": "no-target",
                     "deliveryUnknown": False, "inboxStored": stage == "inbox"}})
-                session = FakeSession(reply, missing_ledger=stage == "missing-ledger")
+                first = FakeResponse(401, {"ok": False, "error": "old Edge rejected the action"}) if stage == "unsupported-edge" else reply
+                session = FakeSession(first, missing_ledger=stage == "missing-ledger")
                 error = (requests.ReadTimeout("private-task") if stage == "read-timeout" else
                          requests.ConnectTimeout("private-task") if stage == "connect-timeout" else None)
                 discord = FakeDiscord(sent=False, error=error)
@@ -357,15 +371,24 @@ class WebPushTests(unittest.TestCase):
                 self.assertNotIn("private-task", output)
                 if stage == "inbox":
                     self.assertIn("站內通知已存入", output)
-                if stage == "connect-timeout":
+                if stage in {"connect-timeout", "missing-ledger", "unsupported-edge"}:
+                    if stage == "missing-ledger":
+                        self.assertEqual((discord.calls, len(session.calls)), (0, 0))
+                        session.missing_ledger = False
+                    if stage == "unsupported-edge":
+                        self.assertEqual(len(session.calls), 1)
+                        session.response = FakeResponse()
                     discord.error, discord.sent = None, True
                     self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "alert_sent")
-                    self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], ["claim", "release", "claim"])
-                    self.assertEqual(len(session.calls), 2)
+                    expected_ops = ["claim", "claim"] if stage == "missing-ledger" else ["claim", "release", "claim"]
+                    self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], expected_ops)
+                    self.assertEqual(len(session.calls), 1 if stage == "missing-ledger" else 2)
+                    self.assertTrue(all(call[1]["json"]["action"] == "push.notifyStable" for call in session.calls))
+                    self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
                 else:
                     self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
                     self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], ["claim"])
-                    self.assertEqual(len(session.calls), 0 if stage == "missing-ledger" else 1)
+                    self.assertEqual(len(session.calls), 1)
 
     def test_close_closes_both(self):
         session, discord = FakeSession(), FakeDiscord()

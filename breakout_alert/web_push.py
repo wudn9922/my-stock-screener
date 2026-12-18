@@ -1,7 +1,7 @@
 """
 Atlas 手機通知（標準 Web Push）。
 
-不論 Discord 是否送達，皆可請 Supabase user-settings 函式（push.notify）把同一則提醒
+不論 Discord 是否送達，皆可請 Supabase user-settings 函式（push.notifyStable）把同一則提醒
 推播到該帳號訂閱的手機；點通知直接開啟該股票的 Atlas 圖表。
 
 - 預設送往 SUPABASE_URL 同專案的 user-settings；WEB_PUSH_NOTIFY_URL=off 可停用。推播失敗不影響原本的 Discord 提醒。
@@ -15,7 +15,7 @@ import re
 import uuid
 from dataclasses import dataclass
 from datetime import date, datetime, time, timezone
-from enum import IntEnum
+from enum import Enum, IntEnum
 from urllib.parse import urlparse
 from zoneinfo import ZoneInfo
 
@@ -41,6 +41,12 @@ def event_identity(owner, ticker, kind, rule, direction, session_date):
         raise ValueError("Invalid alert identity")
     parts = ["atlas-mobile-alert-v1", owner, ticker.upper(), kind, rule, direction, session_date]
     return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(parts, separators=(",", ":"), ensure_ascii=True)))
+
+
+class ClaimResult(Enum):
+    HELD = "held"
+    UNKNOWN = "unknown"
+    NOT_INSTALLED = "not-installed"
 
 
 class DiscordDeliveryUnknown(RuntimeError):
@@ -189,17 +195,27 @@ class WebPushClient:
                 "account": line_user_id, "event": claim.event_id, "scope": "monitor",
                 "session_start": claim.session_start, "attempt": claim.attempt, "operation": operation,
             })
-            return response.status_code == 200 and response.json() is True
-        except Exception as exc:  # noqa: BLE001 - an absent/unconfirmed atomic claim cannot authorize delivery
+            if response.status_code == 200 and response.json() is True:
+                return ClaimResult.HELD
+            if operation == "claim" and response.status_code == 404:
+                error = response.json()
+                if isinstance(error, dict) and error.get("code") == "PGRST202":
+                    # PostgREST could not find the RPC. It did not admit this attempt.
+                    print("⚠️ 通知登記尚未安裝，本輪未發送")
+                    return ClaimResult.NOT_INSTALLED
+        except Exception as exc:  # noqa: BLE001 - an unconfirmed atomic claim cannot authorize delivery
             print(f"⚠️ 通知保留未確認：{type(exc).__name__}")
-            return False
+        return ClaimResult.UNKNOWN
 
     def notify(self, line_user_id, message):
         """Distinguish a definite rejection from a possible delivery."""
+        # Old Edge releases reject this distinct action. They used to silently
+        # ignore stableDelivery on the legacy action, so never fall back to it.
+        action = "push.notifyStable" if message.get("stableDelivery") is True else "push.notify"
         try:
             response = self.session.post(
                 self.notify_url,
-                json={**message, "action": "push.notify", "line_user_id": line_user_id},
+                json={**message, "action": action, "line_user_id": line_user_id},
                 headers={"Authorization": f"Bearer {self.service_key}"},
                 timeout=PUSH_TIMEOUT_SECONDS,
                 allow_redirects=False,
@@ -270,21 +286,25 @@ class PushingNotifier:
             claim = self._identity(ticker, kind, rule, direction, session_date, session_market)
         except (ValueError, KeyError) as exc:
             print(f"⚠️ 通知識別建立失敗：{type(exc).__name__}")
-            return None
-        return claim if self._push.monitor_claim(self._line_user_id, claim, "claim") else None
+            return Delivery.UNCONFIRMED
+        outcome = self._push.monitor_claim(self._line_user_id, claim, "claim")
+        if outcome is ClaimResult.HELD:
+            return claim
+        return Delivery.FAILED if outcome is ClaimResult.NOT_INSTALLED else Delivery.UNCONFIRMED
 
     def settle(self, claim, discord, mobile):
         outcome = combined_delivery(discord, mobile)
         if outcome is not Delivery.FAILED:
             return outcome
         # Only the successful reservation token may be released, and only for definite non-delivery.
-        return Delivery.FAILED if self._push.monitor_claim(self._line_user_id, claim, "release") else Delivery.UNCONFIRMED
+        return (Delivery.FAILED if self._push.monitor_claim(self._line_user_id, claim, "release") is ClaimResult.HELD
+                else Delivery.UNCONFIRMED)
 
     def send_breakout(self, *, session_date, session_market, **kwargs):
         claim = self.reserve(kwargs["ticker"], "ma", f"sma:1D:{kwargs['ma_period']}",
                              kwargs["direction"], session_date, session_market)
-        if claim is None:
-            return Delivery.UNCONFIRMED
+        if isinstance(claim, Delivery):
+            return claim
         discord = discord_delivery(self._notifier.send_breakout, **kwargs)
         mobile = self._attempt_push(breakout_message, kwargs, claim)
         return self.settle(claim, discord, mobile)

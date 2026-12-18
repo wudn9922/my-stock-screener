@@ -43,7 +43,7 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *   device.session.create                                 以 LINE ID Token 記住這台裝置（回傳 deviceToken）
  *   device.session.revoke                                 以 deviceToken 登出這台裝置
  *   push.subscribe / push.unsubscribe / push.status / push.test   手機通知（見 webPush.ts）
- *   push.notify                                           僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
+ *   push.notify / push.notifyStable                       僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
  *   holdings.statement.status / link / apply / skip / unlink     僅擁有者：Email 對帳單同步（見 statement.ts）
  *
  * 信箱登入以 Authorization: Bearer 傳送。LINE 登入仍用 idToken 或 atlasdev. 裝置 token。
@@ -310,7 +310,7 @@ Deno.serve(async (request: Request) => {
     });
 
     // Scheduled notification services authenticate with their existing service-role key.
-    if (action === "push.notify" || action === "push.lineRecipient") {
+    if (action === "push.notify" || action === "push.notifyStable" || action === "push.lineRecipient") {
       return pushResponse(async () => {
         const url = Deno.env.get("SUPABASE_URL"), secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
         if (!url || !secret) throw new WebPushError(503, "手機通知服務尚未就緒。");

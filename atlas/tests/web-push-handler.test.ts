@@ -35,7 +35,8 @@ const ENV: Record<string, string> = {
 
 /** An offline stand-in for public.atlas_web_push plus the storage-policy table and the push services. */
 function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string>; lineResponse?: (key: string) => Response; lostReservation?: boolean; missingClaim?: boolean; beforePush?: () => Promise<void>;
-  inboxEnabled?: boolean; clock?: () => number; failClaimRelease?: boolean } = {}) {
+  inboxEnabled?: boolean; clock?: () => number; failClaimRelease?: boolean; legacyNotifyRouter?: boolean;
+  scopeGrantQuery?: boolean } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
@@ -46,10 +47,21 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   const stableClaims = new Map<string, unknown>();
   const inboxEvents = new Map<string, boolean>();
   const db = {
+    // A Cloud Run credential is not a browser account token when a legacy
+    // router falls through to its ordinary authenticated browser actions.
+    auth: { getUser: async () => ({ data: { user: null }, error: { status: 401 } }) },
     from: (table: string) => {
+      let requestedAccount: string | undefined;
       const query = {
-        select: () => query, eq: () => query, maybeSingle: () => query,
-        then: (resolve: (value: unknown) => unknown) => resolve({ data: (table === 'atlas_account_links' ? options.links : options.grants)?.[0] ?? null, error: null }),
+        select: () => query, eq: (key: string, value: string) => {
+          if (key === 'line_user_id') requestedAccount = value;
+          return query;
+        }, maybeSingle: () => query,
+        then: (resolve: (value: unknown) => unknown) => resolve({
+          data: (table === 'atlas_account_links' ? options.links : options.scopeGrantQuery
+            ? options.grants?.filter(row => row.line_user_id === requestedAccount) : options.grants)?.[0] ?? null,
+          error: null,
+        }),
       };
       return query;
     },
@@ -120,7 +132,23 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   };
   const deps: webPush.PushDeps = { db, env: (name) => env[name], fetch: pushFetch, now: options.clock ?? (() => 1_800_000_000_000) };
   let serve!: (request: Request) => Promise<Response>;
-  const source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
+  let source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8');
+  if (options.legacyNotifyRouter) {
+    const newRoute = 'if (action === "push.notify" || action === "push.notifyStable" || action === "push.lineRecipient")';
+    const oldRoute = 'if (action === "push.notify" || action === "push.lineRecipient")';
+    const legacySource = process.env.ATLAS_OFFLINE_PRE_STABLE_EDGE_SOURCE;
+    if (legacySource) {
+      // A local historical replay can supply the exact checked-out, pre-change Edge source.
+      // CI needs no history/network download to exercise the old routing boundary.
+      source = readFileSync(legacySource, 'utf8');
+      expect(source).toContain(oldRoute);
+      expect(source).not.toContain('push.notifyStable');
+    } else {
+      expect(source).toContain(newRoute);
+      source = source.replace(newRoute, oldRoute);
+    }
+  }
+  source = source.replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       manageFugleSelfGrant,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
@@ -154,7 +182,8 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
 
 const subscription = (endpoint = 'https://fcm.googleapis.com/fcm/send/abc') => ({ endpoint, keys: UA });
 const notify = (overrides: Row = {}) => ({
-  action: 'push.notify', line_user_id: A, title: '🚨 2330.TW 台積電 向上突破 MA20', body: '現價 1,050.00｜量比 1.35', url: CHART, tag: '2330.TW:breakout_up:20', ...overrides,
+  action: overrides.stableDelivery === true ? 'push.notifyStable' : 'push.notify',
+  line_user_id: A, title: '🚨 2330.TW 台積電 向上突破 MA20', body: '現價 1,050.00｜量比 1.35', url: CHART, tag: '2330.TW:breakout_up:20', ...overrides,
 });
 const bearer = (key = SERVICE_KEY) => ({ authorization: `Bearer ${key}` });
 
@@ -292,6 +321,57 @@ describe('push.notify server-to-server authentication', () => {
     expect(revoked.sent).toHaveLength(0);
   });
 
+
+  it('rejects the versioned stable action on old Edge before any LINE or Web Push provider sends', async () => {
+    const offline = fixture({ legacyNotifyRouter: true,
+      grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+      lineResponse: () => new Response(null, { status: 200 }),
+    });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    expect((await offline.request(notify(event), bearer())).status).toBe(401);
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(0);
+    expect(offline.inboxEvents.size).toBe(0);
+    expect(offline.stableClaims.size).toBe(0);
+  });
+
+  it('keeps a genuine legacy runner working with the new Edge but rejects a stable request sent to the legacy action', async () => {
+    const offline = fixture({
+      grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
+      lineResponse: () => new Response(null, { status: 200 }),
+    });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+    const misrouted = notify({ action: 'push.notify', stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START });
+    expect(await offline.request(misrouted, bearer())).toMatchObject({ status: 400, body: { ok: false, code: 'stable_notify_action' } });
+    expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(0);
+    expect((await offline.request(notify(), bearer())).body.data).toMatchObject({ sent: 1, devices: 1 });
+    expect(offline.sent).toHaveLength(1);
+    expect(offline.lineCalls).toHaveLength(1);
+    expect(offline.stableClaims.size).toBe(0);
+  });
+
+  it('requires a valid UUID, market session clock, server key and matching cloud entitlement for the new action', async () => {
+    const offline = fixture({ env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' }, lineResponse: () => new Response(null, { status: 200 }),
+      scopeGrantQuery: true, grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+    });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    expect((await offline.request(notify(event))).status).toBe(401);
+    expect((await offline.request(notify({ ...event, eventId: 'not-a-uuid' }), bearer())).status).toBe(400);
+    expect((await offline.request(notify({ ...event, sessionStartAt: '2026-12-20T16:00:00.000Z' }), bearer())).status).toBe(400);
+    const other = 'U22222222222222222222222222222222';
+    expect((await offline.request(notify({ ...event, line_user_id: other }), bearer())).body.data)
+      .toMatchObject({ skipped: 'storage', sent: 0 });
+    expect(offline.stableClaims.size).toBe(0);
+    expect(offline.lineCalls).toHaveLength(0);
+    expect(offline.sent).toHaveLength(0);
+    expect((await offline.request(notify(event), bearer())).body.data).toMatchObject({ line: 'accepted', deliveryUnknown: false });
+    expect(offline.lineCalls).toHaveLength(1);
+    expect(offline.lineCalls[0].to).toBe(A);
+  });
 
   it('counts only a real LINE acceptance and scopes the actual retry key to the recipient', async () => {
     const eventId = STABLE_EVENT;
