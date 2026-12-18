@@ -153,6 +153,7 @@ export const scenarioSchema = z.object({
   if (value.quantitativeCitations === undefined) return value; // Historical reports keep their original guard.
   const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
   const citations = value.quantitativeCitations.filter(row => {
+    if (row.source === 'official-monthly') return eligibleCitation(row, taipeiDay(value.generatedAt));
     if (row.source !== 'official-mops-annual' && row.source !== 'official-issuer-annual') return eligibleCitation(row, generatedDay);
     const share = /^[0-9]{1,3}(?:\.[0-9]{1,4})?[%％]$/.test(row.number) ? Number(row.number.slice(0, -1)) / 100 : NaN;
     return eligibleCitation(row, taipeiDay(value.generatedAt)) && row.period === value.baseline.annualEnd

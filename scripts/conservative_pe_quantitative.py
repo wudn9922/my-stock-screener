@@ -1,15 +1,17 @@
 """Server-built public evidence for downside ratios, independent of provider claims."""
 from calendar import monthrange
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 import json
 import math
 import re
 import unicodedata
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1] / "docs/report"
 ISSUER_WITNESSES = ROOT.parents[1] / "config/conservative-pe-issuer-evidence.json"
+TAIPEI = ZoneInfo("Asia/Taipei")
 MAX_FACTS = 8
 CUSTOMER_CAP = .15
 REVENUE_CAP = .10
@@ -138,16 +140,22 @@ def operating_drop(current, prior):
     return min(REVENUE_CAP, change) if change > 0 else None
 
 
-def taiwan_receipts(public, today, *, report=ROOT):
+def taiwan_receipts(public, current, *, report=ROOT):
     """Only existing official snapshots. Dates are cache observations, not filing dates."""
     code, _, venue = public.get("symbol", "").partition(".")
-    if public.get("market") != "TW" or not code.isdigit() or venue not in ("TW", "TWO"):
+    if (public.get("market") != "TW" or not code.isdigit() or venue not in ("TW", "TWO")
+            or not isinstance(current, datetime) or current.utcoffset() is None):
         return []
+    today = current.astimezone(TAIPEI).date()
+    utc_today = current.astimezone(timezone.utc).date()
     month = read_json(report / "tw-monthly-revenue.json")
     results = []
     latest = month.get("asOf")
     try:
-        observed = datetime.fromisoformat(month["generatedAt"]).date()
+        stamp = datetime.fromisoformat(month["generatedAt"])
+        if stamp.utcoffset() is None or stamp > current:
+            raise ValueError("monthly snapshot has no proven prior timestamp")
+        observed = stamp.astimezone(TAIPEI).date()
         first = date.fromisoformat(latest + "-01")
         end = first.replace(day=monthrange(first.year, first.month)[1])
         row = next(r for r in month["items"][public["symbol"]]["rows"]
@@ -179,11 +187,14 @@ def taiwan_receipts(public, today, *, report=ROOT):
                 continue
             document = quarters["fetch"][current][market]
             previous = quarters["fetch"][same][market]
+            # The quarter producer persists only its UTC day, not a timestamp.
+            # Preserve that source clock rather than guessing a Taipei day.
             observed = iso_day(document.get("at"))
             old_observed = iso_day(previous.get("at"))
             period = date(year, 3 * qtr, monthrange(year, 3 * qtr)[1])
             if (document.get("src") != "mops" or previous.get("src") != "mops" or not observed or not old_observed
-                    or not period <= observed <= today or not date(year - 1, 3 * qtr, monthrange(year - 1, 3 * qtr)[1]) <= old_observed <= today
+                    or not period <= observed <= utc_today
+                    or not date(year - 1, 3 * qtr, monthrange(year - 1, 3 * qtr)[1]) <= old_observed <= utc_today
                     or (today - period).days > 230):
                 continue
             this = entries[seasons.index(current)][quarters["fields"].index("rev")]

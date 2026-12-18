@@ -110,6 +110,18 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...accepted, officialAnnouncements: [{ ...announcement, publishedAt: '2026-12-18T00:21:00+08:00' }] }).success).toBe(false);
   });
 
+  it('uses the Taipei observation day for Taiwan monthly snapshots, not the UTC report filename day', () => {
+    const citation = { id: 'Q1', kind: 'revenue-proxy', source: 'official-monthly',
+      url: 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O', date: '2026-12-18',
+      excerpt: '當月營收 100 TWD；去年同月 110 TWD', number: '100', cap: .09, period: '2026-11', corroborates: false };
+    const input = { ...sample, symbol: '4966.TWO', generatedAt: '2026-12-17T20:30:00Z', news: [], segment: null,
+      baseline: { ...sample.baseline, currency: 'TWD', shareBasis: 'tw-restated' }, scenarioEps: 9.2,
+      affectedEarningsRatio: .08, evidence: '[Q1] 假設 100 TWD 支持討論。', quantitativeCitations: [citation] };
+    expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.08);
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [{ ...citation, date: '2026-12-19' }] }).affectedEarningsRatio).toBeNull();
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly' }] }).affectedEarningsRatio).toBeNull();
+  });
+
   it('withholds valuation for stale reports and changed periods, EPS or shares', () => {
     const data = scenarioSchema.parse(sample);
     expect(scenarioSchema.safeParse({ ...sample, provider: 'cloudflare-qwen', model: '@cf/qwen/qwen3.8-27b' }).success).toBe(true);

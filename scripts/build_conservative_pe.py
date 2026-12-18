@@ -2369,7 +2369,7 @@ def evidence_for(public, session, sec, current):
     primary_kinds = {fact["kind"] for fact in tw.facts}
     facts = (list(tw.facts) + [receipt for receipt in quantitative.curated_issuer_receipts(public, current.date())
                               if receipt["kind"] not in primary_kinds]
-             + quantitative.taiwan_receipts(public, current.date()))
+             + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
     try:

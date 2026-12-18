@@ -125,12 +125,29 @@ class QuantitativeReports(unittest.TestCase):
                 "fetch": {"2025Q3": {"sii": {"src": "mops", "at": "2025-11-16"}},
                           "2026Q3": {"sii": {"src": "mops", "at": "2026-11-16"}}},
             }))
-            rows = q.taiwan_receipts(DELTA, NOW.date(), report=report)
+            rows = q.taiwan_receipts(DELTA, NOW, report=report)
             self.assertEqual(len(rows), 2)
             self.assertAlmostEqual(rows[0]["cap"], .06)
             self.assertEqual((rows[0]["period"], rows[1]["period"], rows[1]["cap"]), ("2026-11", "2026Q3", .10))
             self.assertIn("累計", rows[1]["excerpt"])
             self.assertFalse(any(row["corroborates"] for row in rows))
+
+    def test_monthly_checked_day_is_taipei_but_never_uses_future_snapshot(self):
+        with TemporaryDirectory() as folder:
+            report = Path(folder)
+            p = report / "tw-monthly-revenue.json"
+            snapshot = {"version": 1, "unit": "TWD", "asOf": "2026-11",
+                        "items": {"2308.TW": {"rows": [
+                            {"month": "2026-11", "reported": True, "revenue": 940, "priorYearRevenue": 1000}]}},
+                        "generatedAt": "2026-12-17T20:26:38.607228+00:00"}
+            p.write_text(json.dumps(snapshot))
+            instant = datetime.fromisoformat(snapshot["generatedAt"])
+            self.assertEqual(q.taiwan_receipts(DELTA, instant - timedelta(seconds=1), report=report), [])
+            tables = q.taiwan_receipts(DELTA, instant, report=report)
+            self.assertEqual([(r["source"], r["date"], r["period"]) for r in tables],
+                             [("official-monthly", "2026-12-18", "2026-11")])
+            p.write_text(json.dumps(snapshot | {"generatedAt": "2026-12-17T20:26:38.607228"}))
+            self.assertEqual(q.taiwan_receipts(DELTA, instant, report=report), [])
 
     def test_real_provider_validation_and_writer_with_taiwan_25_day_replacement(self):
         state = pe.empty_budget(NOW)

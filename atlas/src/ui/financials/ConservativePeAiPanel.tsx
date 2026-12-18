@@ -1,6 +1,12 @@
 import { useEffect, useState } from 'react';
 import { fetchScenario, sameScenarioBaseline, scenarioIsCurrent, scenarioPe, type Scenario, type ScenarioBaseline } from '../../fundamentals/conservativePeAi';
 
+function citationDayLabel(source: string): string {
+  if (source === 'official-monthly') return '查詢日（台北）';
+  if (source === 'official-quarterly') return '查詢日（來源僅 UTC 日期）';
+  return '公布日';
+}
+
 export function ConservativePeAiPanel({ symbol, baseline, price }: {
   symbol: string; baseline: ScenarioBaseline | null; price: { value: number; currency: string } | null;
 }) {
@@ -56,8 +62,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
           'official-filing': '官方申報文件', 'official-issuer-release': '公司營收公告',
           'official-mops-annual': '公開資訊觀測站年報', 'official-issuer-annual': '公司公開年報', 'official-monthly': '官方月營收',
           'official-quarterly': '官方季報累計營收', article: '新聞正文',
-        })[item.source]}</a>{item.period && ` · ${item.source === 'official-monthly' || item.source === 'official-quarterly'
-          ? '查詢日' : '公布日'} ${item.date}`}：{item.excerpt}
+        })[item.source]}</a>{item.period && ` · ${citationDayLabel(item.source)} ${item.date}`}：{item.excerpt}
       </li>)}
     </ul></details>}
     {data.news.length > 0 && <details><summary>新聞來源（標題）</summary><ul>{data.news.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.date} {item.title}</a></li>)}</ul></details>}
