@@ -124,6 +124,16 @@ function Gauge({ title, value, range, threshold, cold }: {
   </div>;
 }
 
+function HistoryTable({ rows }: { rows: readonly TemperatureReading[] }) {
+  const [open, setOpen] = useState(false);
+  return <details className="mt-data-table" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>表格檢視 · 全部 {rows.length} 週資料</summary>
+    {open && <div className="mt-table-scroll"><table><thead><tr><th>日期</th><th>加權指數</th><th>熱度</th><th>冷度</th><th>狀態</th></tr></thead><tbody>
+      {[...rows].reverse().map(row => <tr key={row.date}><td>{row.date}</td><td>{number(row.close)}</td><td>{percent(row.pct)}</td><td>{percent(row.mdd)}</td><td>{labelFor(row)}</td></tr>)}
+    </tbody></table></div>}
+  </details>;
+}
+
 export function TemperatureBody({ data }: { data: MarginTemperature }) {
   const [range, setRange] = useState<RangeKey>('all');
   const [focusDate, setFocusDate] = useState<string | null>(null);
@@ -154,11 +164,7 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
         <option value="3y">近 3 年</option><option value="10y">近 10 年</option><option value="all">全部（2007 年起）</option>
       </select></label></div>
     {rows.length > 1 && <HistoricalChart rows={rows} focusDate={focusDate} onSelectDate={setFocusDate} />}
-    <details className="mt-data-table"><summary>表格檢視 · 全部 {data.rows.length} 週資料</summary>
-      <div className="mt-table-scroll"><table><thead><tr><th>日期</th><th>加權指數</th><th>熱度</th><th>冷度</th><th>狀態</th></tr></thead><tbody>
-        {[...data.rows].reverse().map(row => <tr key={row.date}><td>{row.date}</td><td>{number(row.close)}</td><td>{percent(row.pct)}</td><td>{percent(row.mdd)}</td><td>{labelFor(row)}</td></tr>)}
-      </tbody></table></div>
-    </details>
+    <HistoryTable rows={data.rows} />
     <details className="mt-notes"><summary>說明</summary>
       <p>歷史（2007–2026）：3 個大頭附近皆曾亮燈過熱、4 個大底附近皆曾亮燈過冷；但提醒常提早數週到數月，過熱亮燈後指數仍可能續漲（例如 2020-12 亮燈後約 55 週才見大頭、期間指數再漲約 29%）。</p>
       <p>資料僅含上市融資；融資金額為借款成本餘額，非市值。</p>

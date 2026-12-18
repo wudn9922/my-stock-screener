@@ -1,0 +1,5 @@
+# Verified market-workflow runtime; use with -c so jobs install only what they need.
+# yfinance 1.8.0: Research Python verification #623 (jobs 145672162349, 145672162526).
+yfinance==1.8.0
+# Match the existing Playwright 1.63.0 browser generation in atlas/package-lock.json.
+playwright==1.63.0

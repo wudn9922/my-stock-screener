@@ -284,6 +284,19 @@ class BreakoutEngine:
         decision
     ):
         results = []
+        queued_baselines = []
+        batch = getattr(type(self.store), "upsert_alert_baselines", None)
+
+        def save_baseline(**state):
+            if batch is None:
+                self.store.upsert_alert_state(**state)
+            else:
+                queued_baselines.append(state)
+
+        def flush_baselines():
+            if queued_baselines:
+                batch(self.store, queued_baselines)
+                queued_baselines.clear()
 
         ticker = config["ticker"]
         group_id = config["group_id"]
@@ -429,7 +442,7 @@ class BreakoutEngine:
                     )
                 )
 
-                self.store.upsert_alert_state(
+                save_baseline(
                     **common_state_values,
                     previous_side=baseline_side
                 )
@@ -471,7 +484,7 @@ class BreakoutEngine:
                     )
                 )
 
-                self.store.upsert_alert_state(
+                save_baseline(
                     **common_state_values,
                     previous_side=persisted_side
                 )
@@ -497,6 +510,8 @@ class BreakoutEngine:
 
                 continue
 
+            # Flush earlier baselines before claiming the delivery receipt.
+            flush_baselines()
             if direction in attempted_directions:
                 self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
                 results.append(BreakoutResult(
@@ -643,6 +658,7 @@ class BreakoutEngine:
                 f"｜{direction}"
             )
 
+        flush_baselines()
         # 正常盤且量比有效時，另外保存最近一次
         # 正常盤快取。盤前及盤後不會執行此區塊，
         # 因此不會把正常盤量比覆蓋成空值。

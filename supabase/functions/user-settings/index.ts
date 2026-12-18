@@ -547,8 +547,18 @@ Deno.serve(async (request: Request) => {
         throw error;
       };
       if (action === "watchlists.list") {
-        const { data, error } = await supabase.from("atlas_watchlists")
-          .select("id,definition,updated_at").eq("line_user_id", accountKey).order("updated_at", { ascending: false });
+        let id: string | undefined;
+        try {
+          id = body.id === undefined ? undefined : watchlistId(body.id);
+        } catch {
+          throw new HttpError(400, "清單 ID 不正確");
+        }
+        const metadataOnly = id !== undefined && body.metadataOnly === true;
+        let query = supabase.from("atlas_watchlists")
+          .select(metadataOnly ? "id,updated_at" : "id,definition,updated_at")
+          .eq("line_user_id", accountKey);
+        if (id !== undefined) query = query.eq("id", id);
+        const { data, error } = await query.order("updated_at", { ascending: false });
         if (error) dbError(error);
         return jsonResponse({ ok: true, data: data ?? [] });
       }
@@ -561,12 +571,12 @@ Deno.serve(async (request: Request) => {
           const { count, error: countError } = await supabase.from("atlas_watchlists").select("id", { count: "exact", head: true }).eq("line_user_id", accountKey);
           if (countError) dbError(countError);
           if ((count ?? 0) >= 30) throw new HttpError(400, "雲端清單最多 30 組");
-          const { data, error } = await supabase.from("atlas_watchlists").insert({ id: definition.id, line_user_id: accountKey, definition }).select("id,definition,updated_at").single();
+          const { data, error } = await supabase.from("atlas_watchlists").insert({ id: definition.id, line_user_id: accountKey, definition }).select("id,updated_at").single();
           if (error) dbError(error);
           return jsonResponse({ ok: true, data });
         }
         const { data, error } = await supabase.from("atlas_watchlists").update({ definition })
-          .eq("line_user_id", accountKey).eq("id", definition.id).eq("updated_at", expected).select("id,definition,updated_at").maybeSingle();
+          .eq("line_user_id", accountKey).eq("id", definition.id).eq("updated_at", expected).select("id,updated_at").maybeSingle();
         if (error) dbError(error);
         if (!data) throw new HttpError(409, "雲端清單已在其他裝置更新；本機資料未覆寫，請先載入雲端版本");
         return jsonResponse({ ok: true, data });

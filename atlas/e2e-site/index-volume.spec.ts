@@ -148,9 +148,11 @@ test('a retained US market labels the old calculation and archive source while T
   await openWarnings(page);
   await card.getByLabel('警示指數').selectOption('^IXIC');
   await expect(card.locator('.mw-chart-block > p.source-note')).toContainText('GitHub 永久封存');
-  await expect(card.locator('.mw-score time')).toHaveText(raw.markets.us.asOf);
+  await expect(card.locator('.mw-score time')).toHaveAttribute('datetime', raw.markets.us.asOf);
+  await expect(card.locator('.mw-score time')).toHaveText(raw.markets.us.asOf.replaceAll('-', '/'));
+  await expect(card.locator('.mw-score time')).toHaveCSS('white-space', 'nowrap');
   await card.getByText('計算說明', { exact: true }).click();
-  await expect(card).toContainText(`計算時間 ${oldGenerated}`);
+  await expect(card.locator(`time[datetime="${oldGenerated}"]`)).toHaveText(/^2026\/\d\d\/\d\d \d\d:\d\d$/);
   await card.getByText('計算說明', { exact: true }).click();
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await captureState(page, info.outputPath('market-warning-retained.png'));

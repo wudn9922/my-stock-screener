@@ -35,6 +35,7 @@ class MarketDecision:
     session_date: str
     slot_key: str | None
     reason: str
+    regular_close_at: str | None = None
 
     def to_dict(self):
         return asdict(self)
@@ -291,6 +292,18 @@ def build_active_decision(
     )
 
 
+def completed_close_decision(market, now, close):
+    """Bounded attempts; the price provider will separately prove the close."""
+    minutes = (5, 15, 30, 225, 255) if market == "TW" else (15, 30)
+    elapsed = int((now - close).total_seconds() // 60)
+    if elapsed not in minutes:
+        return None
+    day = close.date().isoformat()
+    return MarketDecision(market, "regular", True, None, now.isoformat(), day,
+                          f"{market}:official-close:{day}:{elapsed}", "正常盤收盤資料核對",
+                          close.isoformat())
+
+
 def get_tw_market_decision(
     now_utc=None
 ):
@@ -354,7 +367,7 @@ def get_tw_market_decision(
         )
 
     if local_datetime >= regular_close:
-        return build_closed_decision(
+        return completed_close_decision("TW", local_datetime, regular_close) or build_closed_decision(
             "TW",
             local_datetime,
             "台股已收盤"
@@ -459,7 +472,7 @@ def get_us_market_decision(
             reason="美股正常盤"
         )
 
-    return build_closed_decision(
+    return completed_close_decision("US", local_datetime, regular_close) or build_closed_decision(
         "US",
         local_datetime,
         "美股盤後監控已關閉"

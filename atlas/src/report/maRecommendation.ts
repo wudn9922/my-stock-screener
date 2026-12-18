@@ -1,3 +1,4 @@
+import { rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
 
@@ -182,13 +183,18 @@ export async function fetchMaRecommendation(
   fetcher: typeof fetch = fetch,
   signal?: AbortSignal,
 ): Promise<MaRecommendationLoadResult> {
+  const actual = fetcher === fetch;
+  if (actual && wasOptionalArtifactMissing(url)) return { status: 'missing', message: MISSING, url };
   let response: Response;
   try {
     response = await fetcher(url, { cache: 'no-cache', signal });
   } catch {
     return { status: 'error', message: '無法連線取得建議均線，請稍後再試。', url };
   }
-  if (response.status === 404) return { status: 'missing', message: MISSING, url };
+  if (response.status === 404) {
+    if (actual && !signal?.aborted) rememberOptionalArtifactMissing(url);
+    return { status: 'missing', message: MISSING, url };
+  }
   if (!response.ok) return { status: 'error', message: `建議均線暫時無法取得（HTTP ${response.status}）。`, url };
   let data: unknown;
   try {

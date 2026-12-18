@@ -64,6 +64,8 @@ jobs:
           (vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1'))
       ))
     runs-on: ubuntu-latest
+    # Normal deployment plus the existing 10-minute wait and one retry.
+    timeout-minutes: 35
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}

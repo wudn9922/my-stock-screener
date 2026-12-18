@@ -16,11 +16,11 @@ begin
   end if;
 end $$;
 
--- Continue bounded batches from 20:05 to 20:59 Taipei. Already-scanned accounts
+-- Six retry opportunities from 20:05 to 20:55 Taipei. Already-scanned accounts
 -- are ignored and complete slots do not fetch the public report again. One
 -- reserved digest per account/channel/date; these ticks are not extra digests.
 -- The same named job updates the schedule instead of creating a duplicate.
-select cron.schedule('atlas-event-digest-taipei', '5-59 12 * * *', $job$
+select cron.schedule('atlas-event-digest-taipei', '5,15,25,35,45,55 12 * * *', $job$
   select net.http_post(
     url := (select decrypted_secret from vault.decrypted_secrets
             where name = 'atlas_event_digest_project_url') || '/functions/v1/user-settings',
@@ -30,4 +30,8 @@ select cron.schedule('atlas-event-digest-taipei', '5-59 12 * * *', $job$
     body := '{"action":"push.eventDigest.run"}'::jsonb,
     timeout_milliseconds := 90000
   );
+  -- atlas-event-digest-detail-retention
+  delete from cron.job_run_details
+    where jobid=(select jobid from cron.job where jobname='atlas-event-digest-taipei' and username=current_user)
+      and end_time < statement_timestamp()-interval '30 days';
 $job$);
