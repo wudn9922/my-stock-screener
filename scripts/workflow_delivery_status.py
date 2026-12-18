@@ -106,6 +106,7 @@ def _response(status, missing, dispatched, receipt):
 def observe(fetch, filename, now, previous=None):
     """Fixture-injectable/read-only; null API evidence must never raise an alarm."""
     publication, clock = guard.POLICIES[filename], guard.clock_for(filename)
+    external_clock = guard.clock_for(filename, external=True)
     previous = previous if isinstance(previous, dict) else {}
     dispatched = _timestamp(previous.get("lastDispatchAt"))
     # The pre-monitoring snapshot mixed native and external receipts. Start
@@ -139,7 +140,7 @@ def observe(fetch, filename, now, previous=None):
             for created, row in rows:
                 if created > now:
                     continue  # Keep the snapshot anchored when a new run starts mid-read.
-                implied = guard.dispatch_slot(clock, created) if external else None
+                implied = guard.dispatch_slot(external_clock, created) if external else None
                 still_needed = any(
                     slot not in schedule_receipts and not aliases & dispatch_slots
                     and (implied in aliases if external else created >= slot) for slot, aliases in expected.values()
@@ -166,7 +167,7 @@ def observe(fetch, filename, now, previous=None):
                     jobs = list(guard.paginate(fetch, path, "jobs"))
                     if external and _arrived(filename, jobs):
                         arrived = True
-                    slots = _receipt_slots(jobs, publication, clock, external, created, now)
+                    slots = _receipt_slots(jobs, publication, external_clock if external else clock, external, created, now)
                     if slots:
                         if not optional or external:
                             receipt = max(slots | ({receipt} if receipt else set()))
@@ -193,7 +194,7 @@ def observe(fetch, filename, now, previous=None):
             return _response(status, [], None, None)
         if optional and dispatched:
             # Don't flag dates before an external delivery was ever observed.
-            first_evidenced_slot = guard.dispatch_slot(clock, min(checked_dispatches | {dispatched}))
+            first_evidenced_slot = guard.dispatch_slot(external_clock, min(checked_dispatches | {dispatched}))
             expected = {planned: pair for planned, pair in expected.items() if planned >= first_evidenced_slot
                         or pair[0] >= first_evidenced_slot}
         missed = {planned for planned, (slot, aliases) in expected.items()
