@@ -34,7 +34,8 @@ YoY always compares the SAME period of the year before, never the neighbouring p
 - EPS: diluted when both sides of the pair have it, otherwise basic when both do; never mixed.
   YoY % = (EPS / EPS a year ago - 1) * 100, only when the year-ago EPS is > 0. Year-ago EPS <= 0 and
   EPS now > 0 is a turnaround ("epsTurn", YoY stays null); a loss that narrows or widens is null.
-  Revenue needs a year-ago revenue > 0.
+  Revenue needs a year-ago revenue > 0. The current period may have negative net revenue for a
+  verified financial issuer; a nonpositive prior is still not a valid denominator.
 - A split of >= 1.5x between the two period ends whose share counts still differ by about that
   ratio means the pair is not on one share basis: its EPS YoY is null instead of a fake number. The
   frames / Taiwan sources have no split events: there a share count change of >= 1.5x is enough.
@@ -81,7 +82,7 @@ from build_valuation_us import finite_number, read_json, write_atomic
 import tw_capital_reductions as capital_reductions
 import tw_splits
 import tw_stock_dividends as stock_dividends
-from financial_basis_review import checks as basis_checks, comparison_section
+from financial_basis_review import checks as basis_checks, comparison_section, financial_issuers
 from us_fiscal_basis import select_statement_periods
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
@@ -628,15 +629,18 @@ def dividend_events(files):
             if market_of(key) == "TW" and (events := stock_dividends.events_of(document)) is not None}
 
 
-def financials_blocks(document, today):
+def financials_blocks(document, today, *, financial_issuer=False, symbol=None):
     """→ (quality level, quarterly block, annual block) of one financials document, or None."""
     if not isinstance(document, dict):
         return None
     events = split_events(document)
     quarter_source, _ = select_statement_periods(document, "quarterly")
     annual_source, _ = select_statement_periods(document, "annual")
-    quarterly = read_periods(comparison_section(quarter_source), True, document.get("market"))
-    annual = read_periods(comparison_section(annual_source), False, document.get("market"))
+    key = symbol or document.get("symbol")
+    quarterly = read_periods(comparison_section(quarter_source, financial_issuer=financial_issuer, symbol=key),
+                             True, document.get("market"))
+    annual = read_periods(comparison_section(annual_source, financial_issuer=financial_issuer, symbol=key),
+                          False, document.get("market"))
     restate_for_stock_dividends(document, quarterly + annual)
     q_pair = y_pair = splits = None
     if document.get("market") == "TW":
@@ -660,7 +664,7 @@ def financials_blocks(document, today):
 
 def build_row(key, document, today):
     """→ row for growth.json from a financials document, or None when the document has nothing usable."""
-    blocks = financials_blocks(document, today)
+    blocks = financials_blocks(document, today, symbol=key)
     return None if blocks is None else make_row(key, *blocks)
 
 
@@ -803,15 +807,17 @@ def coverage(rows, files):
     return stats
 
 
-def build_document(files, now, extra=None):
+def build_document(files, now, extra=None, *, universe=None):
     """files: [(key, financials document)]; extra: {key: [(level, q block, y block)]} of the other sources."""
     today = now.date()
+    financial_keys = financial_issuers(universe)
     candidates = {}
     # The other sources first: on a tie of source tier (FinMind's growth history and the FinMind statement file
     # both say "finmind") the first candidate wins, so the growth values stay those of the growth history
     for key, entries in (extra or {}).items():
         candidates.setdefault(key, []).extend(entries)
     for key, document in files:
+        finance = key in financial_keys
         if isinstance(document, dict) and domestic_quarter_stale(document, today):
             # A parallel frames entry is not a fresh reference if it repeats
             # the stale quarter. A genuinely newer SEC point can still compete.
@@ -823,7 +829,8 @@ def build_document(files, now, extra=None):
                 ]
         if isinstance(document, dict) and candidates.get(key):
             blocked = {
-                side: [(end, field) for _, end, _, field, _, _, hold in basis_checks(document.get(kind) or {}) if hold]
+                side: [(end, field) for _, end, _, field, _, _, hold in
+                       basis_checks(document.get(kind) or {}, financial_issuer=finance, symbol=key) if hold]
                 for side, kind in (("q", "quarterly"), ("y", "annual"))
             }
 
@@ -845,7 +852,7 @@ def build_document(files, now, extra=None):
 
             candidates[key] = [(level, screen_side(q, blocked["q"]), screen_side(y, blocked["y"]))
                                for level, q, y in candidates[key]]
-        blocks = financials_blocks(document, today)
+        blocks = financials_blocks(document, today, financial_issuer=finance, symbol=key)
         if blocks is not None:
             candidates.setdefault(key, []).append(blocks)
     rows = []
@@ -975,7 +982,7 @@ def run(financials_dir, out_path, now=None, fundamentals_dir=None, universe_path
     extra, official = official_candidates(fundamentals_dir, universe, now.date(), tw_keys, dividend_events(files))
     if not files and not extra:
         raise RuntimeError(f"no readable financials files in {financials_dir} and no official fundamentals")
-    document = build_document(files, now, extra)
+    document = build_document(files, now, extra, universe=universe)
     previous = read_json(out_path)
     validate_output(document, previous)
     written = False
