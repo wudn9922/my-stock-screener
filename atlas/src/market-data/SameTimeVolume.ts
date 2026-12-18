@@ -1,6 +1,6 @@
 import type { BarResult } from "./MarketDataProvider";
 import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionDate } from "./MarketProfile";
-import type { MarketCalendarStore } from "./MarketCalendar";
+import type { CalendarSession, MarketCalendarStore } from "./MarketCalendar";
 import { worldAssetFor } from "./worldAssets";
 
 export type SameTimeVolume =
@@ -53,6 +53,7 @@ export function sameTimeVolume(
   const missingVolume = new Set(result.missingVolumeAt ?? []);
   const unverified = new Map<string, number>();
   const byDay = new Map<string, Map<number, number | null>>();
+  const usSessions = new Map<string, CalendarSession | null | undefined>();
   const asOf = Math.min(now, result.asOf ?? now);
   for (const b of result.bars) {
     const minute = minutes(b.time);
@@ -66,8 +67,21 @@ export function sameTimeVolume(
     const offset = minute - profile.sessionOpenMinutes;
     if (offset % 5 !== 0 || !Number.isFinite(b.volume) || b.volume < 0)
       continue;
-    const date = sessionDate(b.time, profile),
-      day = byDay.get(date) ?? new Map<number, number | null>();
+    const date = sessionDate(b.time, profile);
+    const day = byDay.get(date) ?? new Map<number, number | null>();
+    if (profile.market === "US") {
+      if (!usSessions.has(date)) usSessions.set(date, calendar?.session(profile, b.time * 1000));
+      const official = usSessions.get(date);
+      const vendor = result.yahooVolumeSession?.date === date ? result.yahooVolumeSession : undefined;
+      if (official === null) {
+        byDay.set(date, day); // Preserve the explicit "closed date" guard below.
+        continue;
+      }
+      const opens = Math.max(official?.open ?? -Infinity, vendor?.start ?? -Infinity);
+      const closes = Math.min(official?.close ?? Infinity, vendor?.end ?? Infinity);
+      // A 13:00–13:05 bar is after-hours on a 13:00 close, even on a regular-looking chart payload.
+      if (b.time < opens || b.time + step > closes) continue;
+    }
     if (b.volumeUnknown) unverified.set(date, Math.min(offset, unverified.get(date) ?? Infinity));
     // Reject duplicate bucket payloads rather than double-count volume.
     if (day.has(offset)) return no("分時資料有重複時段，無法可靠比較");

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { buildReport, mockSite } from './mocks';
 
 // Synthetic contract fixtures (not market data): rates.json / rates-history.json.
 const fixtures = resolve(import.meta.dirname, '../tests/fixtures/rates');
@@ -11,9 +11,9 @@ const historyBody = readFileSync(resolve(fixtures, 'rates-history.sample.json'),
 
 type Mode = 'ok' | 'missing' | 'broken' | 'history-down' | 'verified-fees';
 
-async function mockRates(page: Page, mode: Mode = 'ok') {
-  // The daily report is unavailable on purpose: the rates view must not depend on it.
-  await mockSite(page, { report: 'missing' });
+async function mockRates(page: Page, mode: Mode = 'ok', report: 'missing' | ReturnType<typeof buildReport> = 'missing') {
+  // Default to a missing daily report: the rates view must not depend on it.
+  await mockSite(page, { report });
   const rows = JSON.parse(ratesBody);
   if (mode === 'verified-fees') {
     const tmf = rows.etfs.find((row: { symbol: string }) => row.symbol === 'TMF');
@@ -169,4 +169,14 @@ test('duration checks show each issuer date separately from the expense review',
     await expect(row.getByRole('link', { name: /發行商/ })).toContainText('2026/12/05');
   }
   await expect(etf.getByRole('row', { name: /TMF/ })).toContainText('未提供');
+});
+
+test('batch17 G4 keeps the daily report date distinct from the Treasury observation date', async ({ page }) => {
+  const report = { ...buildReport(20), reportDate: '2026-10-12' };
+  await mockRates(page, 'ok', report);
+  await page.goto('./?page=world');
+  const header = page.locator('.world-page-head');
+  await expect(header).toContainText('每日報告日 2026/10/12 · 美債觀測日另列');
+  await expect(header.locator('time')).toHaveAttribute('datetime', '2026-10-12');
+  await expect(page.locator('.rates-meta').first()).toContainText('美國 10 年期殖利率觀測日 2026/10/09');
 });

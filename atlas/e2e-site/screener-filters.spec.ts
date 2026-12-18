@@ -484,3 +484,30 @@ test('Taiwan monthly revenue filters retain their URL and chips', async ({ page 
   await page.reload();
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330']);
 });
+
+
+test('SC1: the market deep link picks the US group before any Taiwan quote work, with explicit group precedence', async ({ page }) => {
+  const requested = await mockSite(page, { report: buildReport(4), fundamentals: true });
+  await page.goto('./?page=screener&market=us');
+  await expect(page).toHaveURL(/page=screener&market=us$/);
+  const us = page.getByRole('group', { name: '美股選股群組', exact: true });
+  await expect(us.locator('[aria-pressed="true"]')).toContainText('標普 500 成分股潛伏');
+  await expect(page.locator('.screener-row .row-id b').first()).toBeVisible();
+  expect(requested.filter(symbol => /\.TWO?$/.test(symbol))).toEqual([]);
+
+  await page.goto('./?page=screener&market=us&group=tw_g1');
+  const tw = page.getByRole('group', { name: '台股選股群組', exact: true });
+  await expect(tw.locator('[aria-pressed="true"]')).toBeVisible();
+  await expect(page.locator('.screener-row .row-id b').first()).toHaveText('2454');
+  await expect(page).toHaveURL(/market=us&group=tw_g1$/);
+});
+
+test('SC1: a missing US report group falls back directly to the US universe', async ({ page }) => {
+  const report = buildReport(4);
+  report.groups = (report.groups as { market: string }[]).filter(group => group.market !== 'US');
+  await mockSite(page, { report, fundamentals: true });
+  await page.goto('./?page=screener&market=us&group=missing');
+  const us = page.getByRole('group', { name: '美股選股群組', exact: true });
+  await expect(us.locator('button.universe-chip')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.locator('.screener-row .row-id b')).toContainText(['AAPL']);
+});
