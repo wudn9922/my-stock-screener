@@ -149,6 +149,11 @@ describe('web push endpoint and payload validation', () => {
     expect(payload.length).toBeLessThanOrEqual(webPush.MAX_PAYLOAD_BYTES);
     for (const tag of ['', 'bad tag!'])
       expect(() => webPush.buildPayload({ title: 'x', url: CHART, tag }, 1)).toThrow();
+    const withScope = webPush.buildPayload({ title: 'x', url: CHART, tag: 'x' }, 1, 's'.repeat(43));
+    expect(JSON.parse(new TextDecoder().decode(withScope.payload))).toHaveProperty('routingScope', 's'.repeat(43));
+    expect(withScope.inboxMessage).not.toHaveProperty('routingScope');
+    expect(() => webPush.buildPayload({ title: 'x', url: CHART, tag: 'x' }, 1, 's'.repeat(webPush.MAX_PAYLOAD_BYTES)))
+      .toThrow('通知內容過長');
   });
 
   it('uses a stable, canonical RFC 8030 Topic without collapsing punctuation or shared prefixes', async () => {
@@ -234,6 +239,21 @@ describe('push.notify server-to-server authentication', () => {
 });
 
 describe('push delivery', () => {
+  it('checks actual scoped bytes before making any inbox or subscription call', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }] });
+    const encode = TextEncoder.prototype.encode;
+    const mock = vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (this: TextEncoder, input) {
+      if (input?.includes('"routingScope":')) return new Uint8Array(webPush.MAX_PAYLOAD_BYTES + 1);
+      return encode.call(this, input);
+    });
+    try {
+      expect(await offline.request(notify({ eventId: crypto.randomUUID() }), bearer()))
+        .toMatchObject({ status: 413, body: { ok: false } });
+      expect(offline.rpcCalls).toHaveLength(0);
+      expect(offline.sent).toHaveLength(0);
+    } finally { mock.mockRestore(); }
+  });
+
   it('encrypts the authorized recipient scope, not a provided scope or raw identity', async () => {
     const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }] });
     const B = 'U' + '2'.repeat(32);
