@@ -30,7 +30,7 @@ function fiveMinute(symbol: string, sessions: Session[]) {
   return payload;
 }
 
-async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number, conflict?: { session:number; suspectAt:number | null }, now = NOW) {
+async function chart(page: Page, symbol: string, sessions: Session[], todayDailyVolume?: number, conflict?: { session:number; suspectAt:number | null }, now = NOW, priorTwiiVolume?: number) {
   await page.clock.install({ time: now });
   await mockSite(page);
   await mockCalendar(page);
@@ -47,6 +47,8 @@ async function chart(page: Page, symbol: string, sessions: Session[], todayDaily
     }
     const payload = yahooChart(symbol, params.get('interval') ?? '1d');
     const volume = payload.chart.result[0]!.indicators.quote[0]!.volume;
+    if (priorTwiiVolume !== undefined && symbol === '^TWII')
+      volume.splice(volume.length - 3, 2, priorTwiiVolume, priorTwiiVolume);
     if (todayDailyVolume !== undefined) volume[volume.length - 1] = todayDailyVolume;
     return route.fulfill({ json: payload });
   });
@@ -90,21 +92,35 @@ test('the volume legend shows today’s volume against the previous session at t
 
 const history = dailyBars('^TWII');
 const daily = (date: string) => history.find((bar) => new Date(bar.time * 1000).toISOString().startsWith(date))!.volume;
-const twii = (today: number): Session[] => [
-  { date: '2026-10-06', buckets: 54, volume: () => daily('2026-10-06') / 54 },
-  { date: '2026-10-07', buckets: 54, volume: () => daily('2026-10-07') / 54 },
+const twii = (today: number, priorBucket?: number): Session[] => [
+  { date: '2026-10-06', buckets: 54, volume: () => priorBucket ?? daily('2026-10-06') / 54 },
+  { date: '2026-10-07', buckets: 54, volume: () => priorBucket ?? daily('2026-10-07') / 54 },
   { date: '2026-10-08', buckets: 18, volume: () => today },
 ];
 
-test('a live ^TWII bar without source volume takes the verified 5m volume', async ({ page }) => {
+test('a live ^TWII bar reconstructs the 5m quantity without certifying its source unit', async ({ page }) => {
   await chart(page, '^TWII', twii(100_000), 0);
-  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,800 張');
-  await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('成交量');
+  const legend = page.locator('[data-legacy-volume]');
+  await expect(legend.locator('[data-volume-value]')).toHaveText('1,800,000 單位');
+  await expect(legend.locator('[data-volume-value]')).toHaveAttribute('title', /5 分 K 累計.*未轉成股或張/);
+  await expect(legend.locator('.indicator-name')).toHaveText('來源量（口徑待確認）');
   await expect(page.getByTestId('index-volume-missing')).toHaveCount(0);
   const comparison = page.getByTestId('same-time-volume');
   await expect(comparison).toBeVisible();
-  await expect(comparison).toHaveAttribute('title', /累計 1,800 張，.*同時段 [\d,]+ 張/);
-  await expect(comparison).not.toHaveAttribute('title', /單位/);
+  await expect(comparison).toHaveAttribute('title', /累計 1,800,000 單位，.*同時段 [\d,]+ 單位/);
+  await expect(comparison).not.toHaveAttribute('title', /[\d,]+ [股張]/);
+});
+
+test('matching ^TWII daily and 5m history in lots is not proof of shares', async ({ page }) => {
+  // Both mock feeds use lots but expose only raw numbers. The matched historical ratio is 1.
+  await chart(page, '^TWII', twii(120, 100), 0, undefined, NOW, 5_400);
+  const legend = page.locator('[data-legacy-volume]');
+  await expect(legend.locator('[data-volume-value]')).toHaveText('2,160 單位');
+  await expect(legend.locator('.indicator-name')).toHaveText('來源量（口徑待確認）');
+  const comparison = page.getByTestId('same-time-volume');
+  await expect(comparison).toHaveText('量比(同時間)1.20×');
+  await expect(comparison).toHaveAttribute('title', /累計 2,160 單位，.*同時段 1,800 單位/);
+  await expect(comparison).not.toHaveAttribute('title', /[\d,]+ [股張]/);
 });
 
 test('an unreconstructed ^TWII daily source quantity and its tooltip do not guess shares or lots', async ({ page }) => {
@@ -112,7 +128,7 @@ test('an unreconstructed ^TWII daily source quantity and its tooltip do not gues
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('4,723,000 單位');
   await expect(page.locator('[data-legacy-volume] .indicator-name')).toHaveText('來源量（口徑待確認）');
   await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /累計 1,800,000 單位，.*同時段 [\d,]+ 單位/);
-  await expect(page.getByTestId('same-time-volume')).not.toHaveAttribute('title', /[股張]/);
+  await expect(page.getByTestId('same-time-volume')).not.toHaveAttribute('title', /[\d,]+ [股張]/);
 });
 
 test('a live ^TWII bar says so when no same-unit intraday volume exists, with no ratio', async ({ page }) => {

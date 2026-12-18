@@ -1,8 +1,6 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SameTimeVolumeChip } from '../src/ui/SameTimeVolumeChip';
-import { withIntradayIndexVolume } from '../src/market-data/IntradayVolume';
-import type { BarResult } from '../src/market-data/MarketDataProvider';
 import type { SameTimeVolume } from '../src/market-data/SameTimeVolume';
 
 const render = (symbol: string, missing = true) => renderToStaticMarkup(
@@ -28,31 +26,24 @@ describe('index volume source attribution', () => {
   });
 });
 
-it('uses the reconstructed TWII candle unit in the comparison, not an unverified parallel estimate', () => {
-  const symbol = '^TWII';
-  const date = '2026-10-08';
-  const estimate = { status: 'ok' as const, date, volume: 1_800_000, ratio: 1, checkedSessions: 2 };
-  const ratio: SameTimeVolume = { status: 'ok', ratio: 1.2, currentVolume: estimate.volume, previousVolume: 1_500_000,
-    date, previousDate: '2026-10-07', cutoff: '10:30', source: 'fixture', stale: false };
-  const bar = { time: Date.parse(date + 'T01:00:00Z') / 1000, open: 33_000, high: 33_100, low: 33_000, close: 33_050, volume: 0 };
-  const daily: BarResult = { bars: [bar], source: 'fixture', dataState: 'live', session: 'regular', delayed: false, adjusted: false };
-  const rebuilt = withIntradayIndexVolume(daily, estimate, symbol).bars[0]!;
-  const caption = (latestIndexBar = rebuilt, comparison: SameTimeVolume = ratio) => renderToStaticMarkup(
-    <SameTimeVolumeChip symbol={symbol} ratio={comparison} indexVolumeMissing={false}
-      indexVolume={estimate} latestIndexBar={latestIndexBar} />,
-  );
-
-  expect(caption()).toMatch(/累計 1,800 張，.*同時段 1,500 張/);
-  // Structurally identical numbers without the actual reconstruction provenance are still source units.
-  expect(caption({ ...rebuilt })).toMatch(/累計 1,800,000 單位，.*同時段 1,500,000 單位/);
-  expect(caption(rebuilt, { ...ratio, date: '2026-10-07' })).toContain('單位');
-
-  // A previous day's tagged candle can have the same volume as today's estimate.
-  // Check its actual market date before borrowing the legend's lot unit.
-  const priorDate = '2026-10-07';
-  const prior = withIntradayIndexVolume({ ...daily, bars: [{
-    ...bar, time: Date.parse(priorDate + 'T01:00:00Z') / 1000,
-  }] }, { ...estimate, date: priorDate }, symbol).bars[0]!;
-  expect(prior.volume).toBe(estimate.volume);
-  expect(caption(prior)).toMatch(/累計 1,800,000 單位，.*同時段 1,500,000 單位/);
-});
+it.each([['unknown', 1_800_000, 1_500_000, '1,800,000', '1,500,000'], ['nominal lots', 2_160, 1_800, '2,160', '1,800']] as const)(
+  'retains same-time ratio and source units on TWII when the fixture scale is %s',
+  (_, currentVolume, previousVolume, currentText, previousText) => {
+    const date = '2026-10-08';
+    const ratio: SameTimeVolume = { status: 'ok', ratio: 1.2, currentVolume, previousVolume,
+      date, previousDate: '2026-10-07', cutoff: '10:30', source: 'fixture', stale: false };
+    const caption = (comparison: SameTimeVolume) => renderToStaticMarkup(
+      <SameTimeVolumeChip symbol="^TWII" ratio={comparison} indexVolumeMissing={false}
+        indexVolume={{ status: 'ok', date, volume: currentVolume, ratio: 1, checkedSessions: 2 }} />,
+    );
+    const intraday = caption(ratio);
+    expect(intraday).toContain('1.20×');
+    expect(intraday).toContain(`累計 ${currentText} 單位`);
+    expect(intraday).toContain(`同時段 ${previousText} 單位`);
+    expect(intraday).toContain('未轉成股或張');
+    const settled = caption({ ...ratio, comparison: 'full-session' });
+    expect(settled).toContain(`全日成交量 ${currentText} 單位`);
+    expect(settled).toContain(`全日成交量 ${previousText} 單位`);
+    for (const html of [intraday, settled]) expect(html).not.toMatch(/[\d,]+ [股張]/);
+  },
+);
