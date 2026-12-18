@@ -1,7 +1,7 @@
 import math
 import os
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 import pandas as pd
 
@@ -59,11 +59,9 @@ def _scan_analysis_frames(tickers):
 
 def latest_completed_us_session(now=None):
     """XNYS session as of actual close, including holidays and scheduled early closes."""
-    import exchange_calendars as xcals
+    from scripts.market_sessions import latest_completed_session
 
-    now = now or datetime.now(timezone.utc)
-    calendar = xcals.get_calendar("XNYS", start=now.date() - timedelta(days=14), end=now.date() + timedelta(days=1))
-    return max(s.date().isoformat() for s in calendar.sessions if calendar.session_close(s) <= now)
+    return latest_completed_session("us", now or datetime.now(timezone.utc))
 
 
 def us_latent_report(tickers, frames, lookup, universe, session):

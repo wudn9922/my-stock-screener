@@ -132,8 +132,8 @@ SOURCES = (
 SATURDAY = "schedule-us-saturday.yml"
 FIRST_SCHEDULE = {
     "breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc),
-    # First intended report slot, even though the workflow landed later that day.
-    SATURDAY: datetime(2026, 12, 12, 8, 47, tzinfo=timezone.utc),
+    # First slot after c03be676 (#741), which added the workflow at 12/12 16:38:17 UTC.
+    SATURDAY: datetime(2026, 12, 19, 8, 47, tzinfo=timezone.utc),
 }
 WORKFLOWS = {
     "schedule.yml": "每日報告", "universe-full.yml": "全市場資料／K 線封存",
@@ -616,8 +616,9 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
             try:
                 row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
                 first = FIRST_SCHEDULE.get(filename)
-                if available and not runs and first and now < first:
-                    row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.date()}）")
+                if available and first and now < first and (filename == SATURDAY or not runs):
+                    if not runs:
+                        row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.date()}）")
                     row["cadence"]["status"] = "not_due"
                 elif available and filename == SATURDAY and now >= first:
                     slot = guard.CronClock(cron).containing_slot(now)

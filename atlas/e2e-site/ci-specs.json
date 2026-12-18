@@ -96,6 +96,7 @@
     "share-stock.spec.ts",
     "csp-browser.spec.ts",
     "web-push.spec.ts",
+    "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts"
   ],
