@@ -244,7 +244,9 @@ test('published whole-market RS leads comparison and stays independent of compar
   const rs = panel.getByTestId('stock-rs');
   await expect(rs.locator('b')).toHaveText('87');
   await expect(rs).toContainText('台股全市場');
-  await expect(rs).toContainText('2026-10-29');
+  const rankedDay = rs.locator('time[datetime="2026-10-29"]');
+  await expect(rankedDay).toHaveText('2026/10/29');
+  await expect(rankedDay).toHaveCSS('white-space', 'nowrap');
   await settleLayout(page);
   const rsBox = (await rs.boundingBox())!;
   expect(rsBox.y + rsBox.height).toBeLessThanOrEqual((await panel.locator('.analysis-controls').boundingBox())!.y);

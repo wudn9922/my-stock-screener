@@ -8,6 +8,14 @@ export interface ViewRange {
 
 export const DEFAULT_RIGHT_BARS = 5;
 
+/** Fix only an unchanged restored tail that is mostly drawing space. Do not
+ * recenter a user pan, an anchored history view, or an intentional drawing. */
+export function listedTailRange(saved: ViewRange | undefined, live: ViewRange | null, count: number) {
+  if (!saved || saved.anchor || !live || !count || Math.abs(live.from - saved.from) > 0.1
+    || Math.abs(live.to - saved.to) > 0.1 || live.from >= count) return;
+  if (live.to - count + 1 > (live.to - live.from + 1) / 2) return latestViewRange(live, count);
+}
+
 type Timed = { time: number };
 export function captureViewRange(range: ViewRange, bars: readonly Timed[]): ViewRange {
   const { from, to } = range;

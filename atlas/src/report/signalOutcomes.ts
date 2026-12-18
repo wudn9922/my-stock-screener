@@ -24,7 +24,7 @@ const signal = z.object({
 const market = z.object({
   missingDailyScanDates: z.array(day).optional(),
   observedThrough: day, asOf: day, benchmark: z.enum(['^TWII', '^GSPC']),
-  signals: z.object({ 'ambush-v1': signal.optional(), 'ambush-v2': signal.optional(), 'daily-scan-v1': signal.optional() }),
+  signals: z.object({ 'ambush-v1': signal.optional(), 'ambush-v2': signal.optional(), 'daily-scan-v1': signal.optional(), 'daily-scan-v2': signal.optional() }),
 });
 const schema = z.object({
   version: z.literal(1), generatedAt: z.string(), minSample: z.literal(20),

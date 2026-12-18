@@ -164,7 +164,7 @@ class WorkflowCoverageTest(unittest.TestCase):
     # These checks never deliver a production report. Do not infer exceptions
     # from workflow_dispatch alone: many production workflows can run manually.
     MANUAL_DIAGNOSTICS = {'conservative-pe-benchmark.yml', 'conservative-pe-hydrogen-compare.yml', 'conservative-pe-aa-preview.yml',
-                          'conservative-pe-muse-compare.yml'}
+                          'conservative-pe-muse-compare.yml', 'conservative-pe-orca-1214-probe.yml'}
 
     def test_manual_diagnostics_are_dispatch_only_read_only_and_do_not_notify(self):
         for filename in self.MANUAL_DIAGNOSTICS:
@@ -172,9 +172,19 @@ class WorkflowCoverageTest(unittest.TestCase):
             doc = yaml.load(raw, Loader=yaml.BaseLoader)
             self.assertEqual(set(doc['on']), {'workflow_dispatch'}, filename)
             self.assertEqual(doc['permissions'], {'contents': 'read'}, filename)
-            self.assertEqual(set(doc['jobs']), {'benchmark'}, filename)
-            job = doc['jobs']['benchmark']
-            self.assertEqual(job['if'], "github.ref == 'refs/heads/main'")
+            # This is a one-call capability check, not a report producer. A
+            # rate-limited probe must not fire producer failure notifications.
+            if filename == 'conservative-pe-orca-1214-probe.yml':
+                self.assertEqual(set(doc['jobs']), {'probe'}, filename)
+                job = doc['jobs']['probe']
+                for condition in ("github.ref == 'refs/heads/main'", "github.run_attempt == 1",
+                                  "inputs.confirm", "github.actor == github.repository_owner",
+                                  "github.triggering_actor == github.repository_owner"):
+                    self.assertIn(condition, job['if'])
+            else:
+                self.assertEqual(set(doc['jobs']), {'benchmark'}, filename)
+                job = doc['jobs']['benchmark']
+                self.assertEqual(job['if'], "github.ref == 'refs/heads/main'")
             self.assertEqual(job.get('permissions', doc['permissions']), {'contents': 'read'})
             self.assertNotIn('uses', job)
             self.assertNotRegex(raw.lower(), r'notify[-_]failure|discord|line_access_token|line_user|api[.]line[.]me')
@@ -254,7 +264,7 @@ class WorkflowCoverageTest(unittest.TestCase):
         checkout = job['steps'][0]
         self.assertEqual(checkout['with']['ref'], 'main')
         self.assertEqual(checkout['with']['persist-credentials'], 'false')
-        sender = job['steps'][-1]
+        sender = next(step for step in job['steps'] if step.get('id') == 'send_fallback')
         self.assertIn("receipt.outputs.delivered != 'true'", sender['if'])
         self.assertEqual(sender['with']['discord-webhook'], '${{ secrets.DISCORD_WEBHOOK_URL1 }}')
         self.assertEqual(job['continue-on-error'], 'true')

@@ -15,6 +15,7 @@ import {
  * - hi: within N% of the 52-week high; rs: RS percentile ≥ N (rank within the market's universe);
  *   rs3 / rs1: 3-month / 1-month relative return vs the market's benchmark index > N%
  * - vr: volume vs the previous session ≥ N (today ÷ yesterday)
+ * - dayvol: minimum shares in the latest completed daily bar on the observation date.
  * - vol: 20-session average volume ≥ N (canonical integer shares; Taiwan input/display uses lots)
  * - amt:N: mean of close × volume over 20 complete sessions ≥ N (integer local currency; input in millions).
  * - fq:partial excludes limited; fq:good keeps good and unknown; fqeps:1 excludes recent four low-confidence EPS slots.
@@ -155,6 +156,9 @@ export function parseFilters(value: string | null | undefined): FilterState {
     } else if (key === 'vol') {
       const vol = parts.length === 1 ? number(parts[0]) : null;
       state.vol = vol !== null && Number.isSafeInteger(vol) && vol > 0 ? vol : null;
+    } else if (key === 'dayvol') {
+      const amount = parts.length === 1 ? number(parts[0]) : null;
+      if (amount !== null && Number.isSafeInteger(amount) && amount > 0) state.dayVol = amount;
     } else if (key === 'amt') {
       const amt = parts.length === 1 ? number(parts[0]) : null;
       if (amt !== null && Number.isSafeInteger(amt) && amt > 0) state.amt = amt;
@@ -207,6 +211,7 @@ export function serializeFilters(state: FilterState): string {
   if (state.rs1 !== null) tokens.push(`rs1:${formatNumber(state.rs1)}`);
   if (state.vr !== null) tokens.push(`vr:${formatNumber(state.vr)}`);
   if (state.vol !== null) tokens.push(`vol:${state.vol}`);
+  if (state.dayVol != null) tokens.push(`dayvol:${state.dayVol}`);
   if (state.amt != null) tokens.push(`amt:${state.amt}`);
   if (state.insiderCluster) tokens.push('ib:1');
   if (state.fq) tokens.push(`fq:${state.fq}`);

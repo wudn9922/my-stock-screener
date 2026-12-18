@@ -91,6 +91,26 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_status_and_pages_keep_event_bytes_when_only_its_source_fails(self):
+        events = "docs/report/upcoming-events.json"
+        status = "docs/report/data-status.json"
+        receipt = "docs/report/upcoming-events-status.json"
+        self.write(events, b'{"generatedAt":"2026-12-15T10:44:00Z","events":[]}\n')
+        self.write(status, b'{"generatedAt":"2026-12-15T10:44:00Z"}')
+        self.store.publish("status")
+        self.store.restore()
+        before = self.remote("generated")
+        self.write(receipt, b'{"status":"kept","artifactGeneratedAt":"2026-12-15T10:44:00Z"}')
+        self.write(status, b'{"generatedAt":"2026-12-16T11:56:33Z"}')
+        self.store.publish("status")
+        latest = self.remote("generated")
+        self.assertEqual(self.body(latest, events), self.body(before, events))
+        self.assertNotEqual(self.body(latest, status), self.body(before, status))
+        dest = Path(self.temp.name) / "site"
+        self.store.assemble(self.base, latest, dest)
+        for path in (events, receipt, status):
+            self.assertEqual((dest / path.removeprefix("docs/")).read_bytes(), self.body(latest, path))
+
     def test_status_publication_leaves_both_excluded_digest_files_at_their_existing_blobs(self):
         status = "docs/report/data-status.json"
         digest = "docs/report/stock-digest.json"
@@ -112,6 +132,45 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.publish("status", exclude_paths=["docs/report/*.json"])
         with self.assertRaises(ValueError):
             self.store.publish("status", exclude_paths=["docs/report/latest.json"])
+
+    def test_market_extras_partial_plans_only_verified_quote_and_coverage_blobs(self):
+        report = "docs/report/"
+        ipo = report + "ipo-watch.json"
+        quote = report + "extended-quotes/AAPL.json"
+        status = report + "extended-quotes-status.json"
+        unrelated = report + "extended-quotes/MSFT.json"
+        self.write(ipo, b'{"version":1,"companies":[],"generatedAt":"previous"}\n')
+        self.write(unrelated, b'{"version":1,"symbol":"MSFT","checkedAt":"previous"}\n')
+        self.store.publish("marketExtras")  # Only the fixture's local bare origin.
+        self.store.restore()
+        before = self.remote("generated")
+
+        # The provider suite checks the live collector with an injected timeout.
+        # Here use its qualified output shape without importing any HTTP package.
+        self.write(quote, json.dumps({
+            'version': 1, 'symbol': 'AAPL', 'checkedAt': '2026-11-04T02:00:00+00:00',
+            'pre': {'status': 'unavailable'},
+            'post': {'status': 'ok', 'price': 123.45, 'asOf': '2026-11-04T00:59:53+00:00',
+                     'attemptedAt': '2026-11-04T02:00:00+00:00'},
+        }).encode())
+        self.write(status, json.dumps({
+            'version': 1, 'generatedAt': '2026-11-04T02:00:00+00:00', 'delivery': 'partial',
+            'ipo': {'state': 'retained', 'failureType': 'ReadTimeout'},
+            'quotes': {'state': 'verified', 'verifiedSlots': 1},
+        }).encode())
+        self.assertEqual(Path(ipo).read_bytes(), self.body(before, ipo))
+        self.assertEqual(Path(unrelated).read_bytes(), self.body(before, unrelated))
+        self.write(ipo, b"failed rollback would still be excluded by the publisher")
+        with patch.object(self.store, "publish_one") as publish:
+            self.store.publish("marketExtras", exclude_paths=[ipo])
+            publish.assert_called_once()
+            branch, base, patterns, _ = publish.call_args.args
+            self.assertEqual((branch, base), ("generated", before))
+            self.assertNotIn(ipo, patterns)
+            delta, _ = self.store.changed(before, patterns)
+            self.assertEqual(set(delta), {quote, status})
+            self.assertTrue(all(delta.values()))
+        self.assertEqual(self.remote("generated"), before)  # The partial publication was only planned.
 
     def test_seed_orphan_all_outputs_no_records_and_byte_identical_pages(self):
         self.assertEqual(self.git("rev-list", "--count", self.seed), "1")

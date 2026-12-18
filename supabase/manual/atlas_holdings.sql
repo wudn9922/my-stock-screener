@@ -43,6 +43,9 @@ declare
   next_count integer;
   total_count integer;
   document_value jsonb;
+  opening_value jsonb;
+  cash_item jsonb;
+  ledger_stamp text;
 begin
   if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$' or jsonb_typeof(payload) is distinct from 'object'
     or operation is null
@@ -53,7 +56,7 @@ begin
     -- Serialize ALL of this owner's writes: concurrent tabs cannot bypass row limits.
     perform pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('atlas-holdings:' || owner_id, 0));
     if operation = 'replaceAccount' then
-      definition_value := payload->'account';
+      definition_value := (payload->'account') - 'principalSetAt' - 'principalOpening' - 'cashAdjustments';
       account_uuid := (definition_value->>'id')::uuid;
       if jsonb_typeof(payload->'holdings') is distinct from 'array' or jsonb_typeof(definition_value) is distinct from 'object'
         or not (definition_value ?& array['id','name','kind','currency','broker'])
@@ -88,21 +91,61 @@ begin
     if operation = 'replaceAccount' then
       -- An omitted optional principal is not permission to erase it (older clients and broker sync).
       -- Clearing requires the dedicated, revision-checked setPrincipal action.
-      if not (definition_value ? 'principal') and existing.definition ? 'principal' then
+      if existing.definition ? 'principal' then
         definition_value := definition_value || jsonb_build_object('principal',existing.definition->'principal');
       end if;
+      -- Position imports and broker replacements cannot erase the opening basis or adjustment IDs.
+      definition_value := definition_value || coalesce((select jsonb_object_agg(k,v) from jsonb_each(existing.definition) as fields(k,v)
+        where k in ('principalSetAt','principalOpening','cashAdjustments')),'{}'::jsonb);
       next_count := jsonb_array_length(payload->'holdings');
       if next_count > 1000 or total_count - old_count + next_count > 2000 then return jsonb_build_object('status','limit'); end if;
       target := payload->'holdings';
-    elsif operation = 'setPrincipal' then
-      if not (payload ? 'principal') or (payload->'principal' <> 'null'::jsonb and (
-        jsonb_typeof(payload->'principal') is distinct from 'string'
-        or payload->>'principal' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
-        or payload->>'principal' !~ '[1-9]')) then return jsonb_build_object('status','invalid'); end if;
-      definition_value := existing.definition - 'principal';
-      if payload->'principal' <> 'null'::jsonb then
-        definition_value := definition_value || jsonb_build_object('principal',payload->'principal');
+    elsif operation in ('setPrincipal','adjustCash') then
+      ledger_stamp := to_char(clock_timestamp() at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+      if operation = 'setPrincipal' then
+        if not (payload ? 'principal') or (payload->'principal' <> 'null'::jsonb and (
+          jsonb_typeof(payload->'principal') is distinct from 'string'
+          or payload->>'principal' !~ '^(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
+          or payload->>'principal' !~ '[1-9]')) then return jsonb_build_object('status','invalid'); end if;
+        definition_value := existing.definition;
+        if (existing.definition->'principal') is distinct from payload->'principal' then
+          definition_value := (definition_value - 'principal' - 'principalOpening') || jsonb_build_object('principalSetAt',ledger_stamp);
+          if payload->'principal' <> 'null'::jsonb then
+            definition_value := definition_value || jsonb_build_object('principal',payload->'principal');
+            -- Keep the existing bounded JSON envelope. Oversized bases are
+            -- omitted; the client then reports that the basis is unavailable.
+            if old_count <= 60 then
+              select coalesce(jsonb_agg(jsonb_build_array(h.symbol, pg_catalog.trim_scale(h.quantity)::text,
+                  pg_catalog.trim_scale(h.average_cost)::text) order by h.symbol),'[]'::jsonb)
+                into opening_value from public.atlas_holdings h where h.line_user_id=owner_id and h.account_id=account_uuid;
+              if octet_length((definition_value || jsonb_build_object('principalOpening',opening_value))::text) <= 3500 then
+                definition_value := definition_value || jsonb_build_object('principalOpening',opening_value);
+              end if;
+            end if;
+          end if;
+        end if;
+      else
+        cash_item := payload->'adjustment';
+        if not (existing.definition ? 'principal') or jsonb_typeof(cash_item) is distinct from 'object'
+          or not (cash_item ?& array['id','amount','note'])
+          or (cash_item - 'id' - 'amount' - 'note') <> '{}'::jsonb
+          or jsonb_typeof(cash_item->'id') is distinct from 'string'
+          or cash_item->>'id' !~ '^[a-f0-9]{8}-[a-f0-9]{4}-[1-5][a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$'
+          or jsonb_typeof(cash_item->'amount') is distinct from 'string'
+          or cash_item->>'amount' !~ '^-?(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$'
+          or cash_item->>'amount' !~ '[1-9]'
+          or jsonb_typeof(cash_item->'note') is distinct from 'string'
+          or length(btrim(cash_item->>'note')) not between 1 and 80
+          or cash_item->>'note' ~ '[[:cntrl:]]' then return jsonb_build_object('status','invalid'); end if;
+        opening_value := coalesce(existing.definition->'cashAdjustments','[]'::jsonb);
+        if exists (select 1 from jsonb_array_elements(opening_value) where value->>'id'=cash_item->>'id') then
+          return jsonb_build_object('status','conflict');
+        end if;
+        if jsonb_array_length(opening_value)>=20 then return jsonb_build_object('status','limit'); end if;
+        definition_value := existing.definition || jsonb_build_object('cashAdjustments',
+          opening_value || jsonb_build_array(cash_item || jsonb_build_object('at',ledger_stamp)));
       end if;
+      if octet_length(definition_value::text)>4096 then return jsonb_build_object('status','limit'); end if;
       update public.atlas_holding_accounts a set definition=definition_value
         where a.line_user_id=owner_id and a.id=account_uuid;
       -- Metadata-only edit: preserve the MEXC cost-review state and advance a matching

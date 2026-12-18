@@ -1,3 +1,10 @@
+## 保守本益比：新增近 5 年 EPS 逐年成長的適用條件
+與原 10 年條件擇一即可，台美股相同；卡片標明符合的條件。實測選股由 414 增至 537 檔，仍低於 600 上限。尚未獨立審查。
+
+美股金融業利息費用僅補 10-Q 直接列報且兩項核算一致的空格。請核對 secFillSources 的費用明細、淨利息與申報期間。獨立審查待完成。
+
+美股已收盤缺口與歷史調整公平交錯；請核對不新增候選、限時與冷卻不變。尚未獨立審查。
+
 美股歷史補值僅寫入 SEC 直接申報且同口徑的空格。請核對 EPD 每單位淨利、利息費用與 secFillSources。獨立審查待完成。
 
 ## 美股 EPS 缺口
@@ -2334,3 +2341,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - First quote overlaps calendar loading, scheduled polls still wait; cold archive writes skip whole-store reads below capacity. No independent review.
 - Listed daily foreign flows: default-off per-request owner authorization, TWSE issuer check, uncached FinMind net and independent holding series. Confirm personal-use rights before activation; no independent sign-off.
 - 台股比較欄請複核定穎 1:1 延續、中傑每股盈餘附註及 firstUsable。獨立審查待完成。
+
+第十九批：請核對分市場保留舊資料、台股同輪三切片、SEC 壞日期隔離、事件收據與上市備援來源。尚未獨立審查。

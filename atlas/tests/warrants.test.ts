@@ -182,6 +182,23 @@ describe('warrant report and spread', () => {
     expect(strict.unknownStrike).toBe(1);
     expect(warrantCandidates(rows, { price: null, maxDistance: 20, minimum: 30, today }, calendar).included).toHaveLength(3);
   });
+  it('proves a lower bound after validTo and rejects unknown or known closed last-trading dates', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const today = '2026-12-15';
+    await calendar.ensure(Date.parse(today));
+    const long = { ...row('000001'), lastTradingDate: '2028-04-12', expiryDate: '2028-04-12' };
+    const weekend = { ...row('000002'), lastTradingDate: '2026-12-19', expiryDate: '2026-12-19' };
+    const options = { today, price: null, maxDistance: null, minimum: 90 };
+    const before = warrantCandidates([long, weekend], options, calendar);
+    expect(before.included).toEqual([long]);
+    expect(before.unknownDays).toBe(1);
+    const lower = before.confirmedMinimum.get(long.lastTradingDate)!;
+    expect(lower).toBeGreaterThanOrEqual(90);
+    expect(warrantCandidates([long], { ...options, minimum: lower + 1 }, calendar).unknownDays).toBe(1);
+    expect(warrantCandidates([long], { ...options, includeToday: false }, calendar).confirmedMinimum.get(long.lastTradingDate)).toBe(lower - 1);
+    expect(warrantTradingDays('2026-12-17', today, calendar, false)).toBe(2);
+    expect(warrantCandidates([long], options, new MarketCalendarStore()).included).toEqual([]);
+  });
   it('keeps the 20% boundary normal and places wide/crossed books behind normal, ahead of one-sided/absent', () => {
     const rows = ['000001','000002','000003','000004','000005'].map(code => row(code));
     const books = [quote(null,1.1),quote(2,1),quote(0.9,1.1),quote(null,null,'no_book'),quote(1,1.5)];

@@ -4,7 +4,7 @@ import re
 
 _HEADER = re.compile(r"Company Name\s+Form Type\s+CIK\s+Date Filed\s+File\s*Name", re.I)
 _SUFFIX = re.compile(
-    r"\s+(\d{1,10})\s+(\d{4}-?\d{2}-?\d{2})\s+"
+    r"\s+(\d{1,10})\s+(\S+)\s+"
     r"(?:Archives/)?(edgar/data/(\d+)/\d{10}-\d{2}-\d{6}\.txt)\s*$"
 )
 
@@ -24,7 +24,7 @@ def index_lines(body):
     return "", []
 
 
-def company_rows(body, day):
+def company_rows(body, day, *, raw_ownership_dates=False):
     """Yield the same fields as master.idx. Never turn bad input into a zero day."""
     heading, rows = index_lines(body)
     if not _HEADER.fullmatch(heading.strip()):
@@ -39,7 +39,15 @@ def company_rows(body, day):
             raise ValueError("invalid SEC company index row")
         # SEC fixed-width columns; a name or form can contain digits and spaces.
         name, form = line[:split].strip(), line[split:match.start(1)].strip()
+        if raw_ownership_dates and name and form in {"4", "4/A"}:
+            # The Form 4 collector audits source dates after checking the
+            # accession. Other consumers retain strict validation here.
+            found = True
+            yield match[1], name, form, match[2], match[3]
+            continue
         try:
+            if not re.fullmatch(r"\d{4}-?\d{2}-?\d{2}", match[2]):
+                raise ValueError
             filed = date.fromisoformat(match[2])
         except ValueError:
             raise ValueError("invalid SEC company index date") from None

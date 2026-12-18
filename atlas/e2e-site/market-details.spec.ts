@@ -147,8 +147,9 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
 test("missing extended coverage and missing intraday history explain the cause", async ({
   page,
 }) => {
-  // Missing 5m data is an intraday case; after close the panel uses full-day volume.
-  await page.clock.setFixedTime(new Date(at * 1000));
+  // A Saturday: no session has closed today, so the panel stays on the
+  // same-time comparison instead of switching to the post-close full-day ratio.
+  await page.clock.setFixedTime(new Date("2026-12-12T16:00:00Z"));
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
   await page.route("https://edge.test/functions/v1/market-chart**", (route) =>
@@ -333,7 +334,7 @@ test('news digest aborts on leaving the market and ignores a late response after
 });
 
 const screenshotFixture = (source: string, file: string) => ({
-  source, file, snapshot: null, sentAt: '2026-12-03T00:00:00Z',
+  source, file, snapshot: '2026-12-02T23:40:00Z', sentAt: '2026-12-03T00:00:00Z',
 });
 const screenshotDigest = {
   version: 1,
@@ -347,6 +348,7 @@ const screenshotDigest = {
 const screenshotJpeg = Buffer.from('/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAoHBwgHBgoICAgLCgoLDhgQDg0NDh0VFhEYIx8lJCIfIiEmKzcvJik0KSEiMEExNDk7Pj4+JS5ESUM8SDc9Pjv/2wBDAQoLCw4NDhwQEBw7KCIoOzs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozs7Ozv/wAARCAAYACADASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAP/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAAAAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCIC0kAAAAAAP/Z', 'base64');
 
 test('news screenshot 404 is isolated from the digest, healthy image and historical report', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T00:40:00Z'));
   await mockSite(page);
   let digestRequests = 0;
   let badRequests = 0;
@@ -412,6 +414,7 @@ test('news screenshot 404 is isolated from the digest, healthy image and histori
 });
 
 test('closing a pending screenshot keeps a late 404 out of the next viewer', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T00:40:00Z'));
   await mockSite(page);
   let release!: () => void;
   const pending = new Promise<void>(resolve => { release = resolve; });
@@ -563,8 +566,9 @@ test('unpublished text shows the existing public screenshots and retries to a fu
   await openNews(page);
   const card = page.getByRole('region',{name:'華爾街新聞'});
   await expect(card.getByRole('status')).toContainText('文字摘要尚未發布');
-  await expect(card.locator('figure').filter({hasText:"Barron's"})).toContainText('（舊）');
-  await expect(card.locator('figure').filter({hasText:'WSJ'})).not.toContainText('（舊）');
+  await expect(card.locator('figure').filter({hasText:"Barron's"})).toHaveCount(0);
+  await expect(card.getByRole('list', { name: '暫無可用的新聞截圖' }).getByText(/Barron's.*超過 36 小時/)).toBeVisible();
+  await expect(card.locator('figure').filter({hasText:'WSJ'})).toBeVisible();
   await card.getByRole('button',{name:'WSJ 放大截圖'}).click();
   const viewer = page.getByRole('dialog',{name:'WSJ 新聞截圖'});
   await expect(viewer).toBeVisible();
@@ -576,6 +580,7 @@ test('unpublished text shows the existing public screenshots and retries to a fu
 });
 
 test('news digest 503 still opens public screenshots and retries without claiming the text is unpublished', async ({page}) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T09:40:00Z'));
   await mockSite(page);
   let requests = 0, indices = 0;
   await page.route('**/report/news-digest.json', r => ++requests === 1 ? r.fulfill({status:503,body:'unavailable'}) :
@@ -583,7 +588,7 @@ test('news digest 503 still opens public screenshots and retries without claimin
   await page.route('**/news/state.json', r => {
     indices++;
     return r.fulfill({json:{version:1,sources:{
-      WSJ:{file:'docs/news/wsj-20261211-448253833c59.jpg',sentAt:'2026-12-11T09:29:38Z'}
+      WSJ:{file:'docs/news/wsj-20261211-448253833c59.jpg',sentAt:'2026-12-11T09:29:38Z',snapshot:'2026-12-11T04:39:13Z'}
     }}});
   });
   await page.route('**/news/*.jpg', r => r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32"></svg>'}));

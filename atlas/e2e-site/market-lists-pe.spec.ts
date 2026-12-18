@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { peHistory } from './series-colors';
 import { test } from '../e2e-support/test';
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { mockDeviceAccount, accountDatabase, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
@@ -302,7 +302,15 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   const main = (await page.locator('#main').boundingBox())!;
   expect(shell.height).toBeGreaterThanOrEqual(main.height - 2);
   const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
-  await history.getByText('本益比計算與資料說明', {exact:true}).click();
+  // Scrolling starts the lazy P/E read. Wait for the chart to occupy its
+  // final space before pressing the native summary below it.
+  await history.scrollIntoViewIfNeeded();
+  await expect(history.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
+  await expect(history.locator('canvas').first()).toBeVisible();
+  await settleLayout(page);
+  const explanation = history.locator('details.help-disclosure');
+  await explanation.locator('summary', { hasText: /^本益比計算與資料說明$/ }).click();
+  await expect(explanation).toHaveJSProperty('open', true);
   await expect(history.getByText(/此處的長期走勢用每週收盤價.*日 K 為每日/)).toBeVisible();
   await page.getByTestId('valuation-help-toggle').click();
   await page.getByRole('button', { name: '查看下方本益比圖表' }).click();
@@ -353,6 +361,8 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('ETF 持有一籃子資產');
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '查看下方本益比圖表' })).toHaveCount(0);
   expect(financialSymbols).not.toContain('0050.TW.json');
 
@@ -388,6 +398,23 @@ test('WTI backtest explains invalid amounts and fees before a run', async ({ pag
   await run.click();
   await expect(panel.getByRole('heading', { name: '模擬結果' })).toBeVisible();
 });
+
+// CH5 mounts daily OTC volume independently of the other optional panes.
+async function expectDailyOtcPanes(panes: Locator, foreign: boolean, pe: boolean) {
+  await expect(panes).toHaveCount(2 + Number(foreign) + Number(pe));
+  const volume = panes.nth(foreign ? 2 : 1).locator('td:nth-child(2) canvas').first();
+  // Confirm the extra pane is actually the volume MA, not an extra empty row.
+  await expect.poll(() => volume.evaluate(el => {
+    const canvas = el as HTMLCanvasElement;
+    const pixels = canvas.getContext('2d')!.getImageData(0, 0, canvas.width, canvas.height).data;
+    let count = 0;
+    for (let i = 0; i < pixels.length; i += 4) {
+      if (Math.abs(pixels[i]! - 240) <= 3 && Math.abs(pixels[i + 1]! - 179) <= 3 && Math.abs(pixels[i + 2]! - 91) <= 3
+          && pixels[i + 3]! > 200 && ++count >= 8) return true;
+    }
+    return false;
+  })).toBe(true);
+}
 
 test('historical P/E is opt-in below price and coexists with OTC foreign flow on a shared chart', async ({ page }) => {
   await mockDeviceAccount(page);
@@ -426,7 +453,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   // The final table row is the shared time axis, not a price/indicator pane.
   const panes = chart.locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
   const valuation = page.getByTestId('pe-history-pane');
-  await expect(panes).toHaveCount(2);
+  await expectDailyOtcPanes(panes, true, false);
   await expect(valuation).toHaveCount(0);
   await openPanel(page, 'indicators');
   const control = page.getByRole('checkbox', { name: '歷史本益比（副圖）' });
@@ -435,22 +462,44 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await control.check();
   await closePanel(page);
   await expect(valuation).toContainText(/日收盤.*\d{4}-\d{2}-\d{2} · \d+\.\d+ 倍/);
-  await expect(panes).toHaveCount(3);
+  await expectDailyOtcPanes(panes, true, true);
   await settleLayout(page);
   const chartBox = (await chart.boundingBox())!;
   const pricePaneBox = (await panes.first().boundingBox())!;
   expect(pricePaneBox.height).toBeGreaterThan(chartBox.height * 0.55);
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
+  const initialViewport = page.viewportSize();
+  if (initialViewport && initialViewport.width <= 600) {
+    const priceRow = await panes.first().elementHandle();
+    const volumeShare = () => panes.evaluateAll(rows => {
+      const heights = rows.map(row => row.getBoundingClientRect().height);
+      return heights[2]! / heights[0]!;
+    });
+    const priceShare = () => chart.evaluate(el => (
+      (el.querySelector('.tv-lightweight-charts tr')?.getBoundingClientRect().height ?? 0)
+      / el.getBoundingClientRect().height
+    ));
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(volumeShare).toBeGreaterThan(0.12);
+    await page.setViewportSize({ width: 390, height: 664 });
+    await expect.poll(volumeShare).toBeLessThan(0.11);
+    await expect.poll(priceShare).toBeGreaterThan(0.55);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await expect.poll(volumeShare).toBeGreaterThan(0.12);
+    expect(await panes.first().evaluate((el, original) => el === original, priceRow)).toBe(true);
+    await priceRow.dispose();
+    await page.setViewportSize(initialViewport);
+  }
   await openPanel(page, 'indicators');
   await foreign.uncheck();
-  await expect(panes).toHaveCount(2);
+  await expectDailyOtcPanes(panes, false, true);
   await expect(valuation).toHaveCount(1);
   await foreign.check();
-  await expect(panes).toHaveCount(3);
+  await expectDailyOtcPanes(panes, true, true);
   await control.uncheck();
   await closePanel(page);
   await expect(valuation).toHaveCount(0);
-  await expect(panes).toHaveCount(2);
+  await expectDailyOtcPanes(panes, true, false);
   await expect(candles).toContainText('O ');
   await page.getByRole('button', { name: '週期 1W' }).click();
   await openPanel(page, 'indicators');
@@ -461,6 +510,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   for (const timeframe of ['1M', '5m']) {
     await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
     await expect(valuation).toHaveCount(0);
+    await expect(panes).toHaveCount(1);
     await openPanel(page, 'indicators');
     await expect(control).toBeDisabled();
     await closePanel(page);
@@ -603,8 +653,8 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
     await closePanel(page);
   }
   const pe = '歷史本益比（副圖）', foreign = '外資買賣超（日線副圖）';
-  async function snap(label: string, count: number) {
-    await expect(panes).toHaveCount(count);
+  async function snap(label: string, hasForeign: boolean, hasPe: boolean) {
+    await expectDailyOtcPanes(panes, hasForeign, hasPe);
     await settleLayout(page);
     const [price, whole, space] = await Promise.all([pricePane.boundingBox(), chart.boundingBox(),
       chart.evaluate(el => getComputedStyle(el.closest('.chart-page-layout')!).getPropertyValue('--foreign-pane-space'))]);
@@ -613,28 +663,28 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
     return result;
   }
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
-  const initial = await snap('foreign only', 2);
+  const initial = await snap('foreign only', true, false);
   await set(pe, true);
   await expect.poll(() => requests).toBeGreaterThan(0);
-  await snap('foreign, PE pending', 2);
+  await snap('foreign, PE pending', true, false);
   release();
   await expect(pePanel).toContainText(/日收盤.*倍/);
-  const foreignFirst = await snap('both foreign first', 3);
+  const foreignFirst = await snap('both foreign first', true, true);
   await flow.getByRole('button', {name: /外資明細/}).click();
   const ownership = flow.getByRole('button', { name: '總持股趨勢' });
   await expect(ownership).toHaveAttribute('aria-pressed', 'true');
   await expect(flow.getByLabel('外資及陸資總持股（張）')).toContainText('1,040,103 張');
-  await snap('both with trend', 3);
+  await snap('both with trend', true, true);
   await flow.getByRole('button', {name: /外資明細/}).click();
   await set(pe, false);
-  const restored = await snap('foreign only restored', 2);
+  const restored = await snap('foreign only restored', true, false);
   await set(foreign, false);
-  await snap('neither', 1);
+  await snap('neither', false, false);
   await set(pe, true);
   await expect(pePanel).toContainText(/日收盤.*倍/);
-  await snap('PE only', 2);
+  await snap('PE only', false, true);
   await set(foreign, true);
-  const peFirst = await snap('both PE first', 3);
+  const peFirst = await snap('both PE first', true, true);
   expect(Math.abs((foreignFirst.priceH ?? 0) - (peFirst.priceH ?? 0))).toBeLessThanOrEqual(1);
   expect(Math.abs((initial.priceH ?? 0) - (restored.priceH ?? 0))).toBeLessThanOrEqual(1);
 });

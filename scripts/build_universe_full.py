@@ -41,6 +41,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
 from scripts import us_revision_evidence as us_revision  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
+from tpex_retry import tpex_read
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
 from universe_eligibility_policy import STALE_TRADING_DAYS  # noqa: E402
@@ -51,7 +52,7 @@ import kline_integrity as kline  # noqa: E402
 import kline_instruments as instruments  # noqa: E402
 import market_sessions as sessions  # noqa: E402
 import kline_archive_hold_diagnostics as hold_diag  # noqa: E402
-from market_holds import AdjustmentHold, archive_blocks  # noqa: E402
+from market_holds import AdjustmentHold, archive_blocks, retired_guard_recheck, US_REVISION_RECHECK  # noqa: E402
 
 TWSE_COMPANIES_URL = "https://openapi.twse.com.tw/v1/opendata/t187ap03_L"
 TPEX_COMPANIES_URL = "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O"
@@ -73,10 +74,14 @@ LIST_MAX_AGE_DAYS = 14
 PROFILE_MAX_AGE_DAYS = 45
 DEFAULT_BUDGET_SECONDS = 2400
 RETAINED_HISTORY_SECONDS = 30
+LEGACY_OHL_RECHECK_LIMIT = 12
 REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
+TW_BATCH_FALLBACK_MIN = 51
 QUOTE_DELAY = 0.5
 VERIFY_PER_RUN = 400
+RECENT_US_AFTER_ADJUSTMENTS = 3
+RECENT_US_RESERVATION_LIMIT = 64
 FULL_RANGE = "2y"
 RECENT_RANGE = "3mo"
 RATE_LIMIT_WAITS = (30, 60, 120)
@@ -313,7 +318,7 @@ def us_parts_missing(items):
     return None
 
 
-def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems):
+def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None):
     """NasdaqTrader → Nasdaq screener → 上次名單。回傳 (items, source, excluded counts)。"""
     excluded = {}
     nasdaq, error_a = fetch_text(NASDAQ_LISTED_URL)
@@ -321,7 +326,7 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems):
 
     if nasdaq is not None and other is not None:
         try:
-            items = src.parse_us_listed(nasdaq, other, excluded)
+            items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today)
         except src.SourceFormatError as exc:
             items, error_a = {}, str(exc)
 
@@ -397,6 +402,28 @@ class AdjustmentTelemetry:
                 "notReachedOther": len(waiting) if self.stop not in ("time-budget", "rate-limit") else 0}
 
 
+def chart_queue(tasks, recent_us_missing):
+    """Give already-due US session gaps some slots without raising request limits.
+
+    Retain the order within adjustments, reserved gaps and remaining work.
+    Only explicit current-session gaps move. No candidate is added or attempted twice.
+    """
+    recent = iter([symbol for symbol in tasks["recent"] if symbol in recent_us_missing][:RECENT_US_RESERVATION_LIMIT])
+    queue, reserved = [], set()
+    for index, symbol in enumerate(tasks["adjusted"], 1):
+        queue.append((symbol, "full", "adjusted"))
+        if index % RECENT_US_AFTER_ADJUSTMENTS == 0:
+            gap = next(recent, None)
+            if gap is not None:
+                queue.append((gap, "recent", "recent"))
+                reserved.add(gap)
+    queue.extend((symbol, "full", "quality") for symbol in tasks["quality"])
+    queue.extend((symbol, "recent", "recent") for symbol in tasks["recent"] if symbol not in reserved)
+    queue.extend((symbol, "full", "new") for symbol in tasks["full"])
+    queue.extend((symbol, "recent", "verify") for symbol in tasks["verify"])
+    return queue, len(reserved)
+
+
 class Run:
     def __init__(self, args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=print):
         self.args = args
@@ -422,7 +449,11 @@ class Run:
         self.markets = [market for market in ("TW", "US") if market in args.markets]
         self.listing = {}
         self.list_info = {}
+        self.stale_us = {}
+        self.stale_us_observation = {}
         self.snapshots = {}
+        self.twse_lag = None
+        self.twse_fallback = {}
         self.calendars = {}
         self.bench = {}
         self.us_profiles = {}
@@ -474,6 +505,17 @@ class Run:
         return frozenset(self.closures[key])
 
     def fetch_json(self, url, params=None, headers=None, label=None):
+        if url in (TPEX_DAILY_URL, TPEX_COMPANIES_URL):
+            from requests import exceptions as http
+            try:
+                return tpex_read(lambda target: self.net.get_json(target, params, headers, timeout=60), url,
+                                 wait=self.sleep, delays=(3, 10), extra=(http.Timeout, http.ConnectionError),
+                                 retry_origin_5xx=True), None
+            except (HttpError, OSError, src.SourceFormatError) as exc:
+                # Report only the provider class; an invalid body or 429 is not retried.
+                message = f"{type(exc).__name__}, status={getattr(exc, 'status', None) or '-'}"
+                self.log(f"⚠️ {label or 'TPEx'} 失敗：{message}")
+                return None, message
         return with_retries(lambda: self.net.get_json(url, params, headers, timeout=60), label or url, self.log,
                             sleep=self.sleep)
 
@@ -524,7 +566,9 @@ class Run:
         latest = max((snapshot["date"] for _, snapshot in loaded), default=None)
         for label, snapshot in loaded:
             if snapshot["date"] != latest:
-                message = f"{label} 資料日 {snapshot['date']} 落後 {latest}，視為未更新，改由備援來源補齊"
+                if snapshot["source"] == "TWSE STOCK_DAY_ALL":
+                    self.twse_lag = (snapshot["date"], latest)
+                message = f"{label} 資料日 {snapshot['date']} 落後 {latest}，視為未更新，嘗試備援"
                 self.warnings.append(message)
                 self.log(f"⚠️ {message}")
                 continue
@@ -583,6 +627,7 @@ class Run:
             items, source, excluded = load_us_list(
                 lambda url: self.fetch_text(url, label=url.rsplit("/", 1)[-1]),
                 lambda url: screener, self.lists_cache, self.today, self.log, self.warnings,
+                current_screener=screener,  # never the cached profiles fallback
             )
 
             if source in ("nasdaqtrader", "nasdaq screener"):
@@ -746,7 +791,7 @@ class Run:
         if "TW" in self.markets and self.listing.get("TW"):
             missing = sorted(symbol for symbol in self.listing["TW"] if symbol not in tw.get("bars", {}))
 
-            if len(missing) > 50:
+            if len(missing) >= TW_BATCH_FALLBACK_MIN:
                 bars = self.quote_bars(missing, "Yahoo 台股報價（官方行情的退路）")
                 usable = {s: b for s, b in bars.items() if uc.session_done(b["date"], "TW", self.now)}
 
@@ -763,6 +808,9 @@ class Run:
     # ---- 4. 套用當日行情、排出逐檔請求
     def plan(self):
         tasks = {"adjusted": [], "quality": [], "recent": [], "full": [], "verify": []}
+        recent_us_missing = set()
+        legacy_ohl_candidates = []
+        self.early_ohl_rechecks = set()
         if "US" in self.markets and getattr(self.args, "archive_dir", None):
             self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
@@ -788,6 +836,8 @@ class Run:
                 calendar.add(snapshot["date"])
 
             latest = snapshot.get("date")
+            completed_us = (market == "US" and latest and uc.session_done(latest, "US", self.now)
+                            and latest in sessions.exchange_sessions("us", latest, latest))
             listing = self.listing.get(market) or {}
             order = sorted(listing)
 
@@ -799,12 +849,16 @@ class Run:
                 archive_dir = getattr(self.args, "archive_dir", None)
                 receipt_path = os.path.join(self.cache_dir, "archive-adjustments", symbol + ".json")
                 has_proof = symbol in orphan_candidates
-                if archive_dir and (has_proof or entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)):
+                if archive_dir and (has_proof or entry.get(us_revision.MARK) or entry.get(us_revision.STATE_KEY)
+                                    or (entry.get(us_revision.RECOVERY) is True
+                                        and not entry.get("archiveAdjustmentBlocked"))):
                     if us_revision.acknowledged(self.cache_dir, symbol, entry.get(us_revision.STATE_KEY),
                                                 has_proof, self.applied_us_revisions()):
                         us_revision.proof_path(self.cache_dir, symbol).unlink(missing_ok=True)
                         entry.pop(us_revision.STATE_KEY, None)
                         entry.pop(us_revision.MARK, None)
+                        if not entry.get("archiveAdjustmentBlocked"):
+                            entry.pop(us_revision.RECOVERY, None)
                     else:
                         # A pending batch is sticky until that proof (not just the
                         # same ticker's older receipt) has reached the archive.
@@ -821,6 +875,9 @@ class Run:
                         tasks["adjusted"].append(symbol)
                         if symbol in (snapshot.get("bars") or {}):
                             self.pending[symbol] = snapshot["bars"][symbol]
+                    elif (market == "US" and symbol in getattr(self, "stale_us", {})
+                          and retired_guard_recheck(entry, self.today)):
+                        legacy_ohl_candidates.append(symbol)
                     continue
                 if archive_dir and os.path.exists(receipt_path):
                     import kline_archive as archive
@@ -833,6 +890,19 @@ class Run:
                     # Only disposable cache receipts are retired, never archive records.
                     os.remove(receipt_path)
                     os.remove(receipt_path.removesuffix(".json") + ".csv")
+
+                # A fresh listing can return after a long absence. An old archive
+                # can also have no active hold (e.g. a rejected v7 snapshot).
+                # Do not let an invalid snapshot's early continue or the verify
+                # budget starve these. Recheck one complete Yahoo packet on the
+                # ordinary adjusted lane, never clear cooldown or append a quote.
+                # Bootstrap marks a copied stale CSV "verified" today; only
+                # archiveAdjustmentChecked proves an actual full source check.
+                if (market == "US" and archive_dir and symbol in getattr(self, "stale_us", {})
+                        and uc.can_retry(entry, self.today) and entry.get("archiveAdjustmentChecked") != self.today):
+                    tasks["adjusted"].append(symbol)
+                    self.stats["US.staleRechecks"] += 1
+                    continue
 
                 if market == "US" and symbol in suspect_us:
                     # Give known outliers the ordinary chart evidence path first;
@@ -879,6 +949,8 @@ class Run:
                             path, frame, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                             exclude_dates=closed), self.today)
                         self.stats[f"{market}.appended"] += 1
+                        if market == "TW":
+                            self.record_twse_quote(symbol, bar)
                     elif action == "adjusted":
                         self.log(f"🔁 {symbol}：{detail} → 整檔重抓")
                         self.pending[symbol] = bar
@@ -891,10 +963,14 @@ class Run:
                         self.pending[symbol] = bar
                         if uc.can_retry(entry, self.today):
                             tasks["recent"].append(symbol)
+                            if completed_us and bar["date"] == latest and entry.get("last", "") < latest:
+                                recent_us_missing.add(symbol)
                         self.stats[f"{market}.gap"] += 1
                         continue
                 elif latest and entry.get("last", "") < latest and uc.can_retry(entry, self.today):
                     tasks["recent"].append(symbol)
+                    if completed_us:
+                        recent_us_missing.add(symbol)
                     self.stats[f"{market}.noSnapshot"] += 1
                     continue
 
@@ -907,23 +983,33 @@ class Run:
 
         # Only already-eligible entries reach this queue. Work oldest observed
         # blocks first, preserving market/cap order on ties and for new requests.
-        tasks["adjusted"].sort(key=lambda symbol: (
-            block_age.parsed_stamp(self.entry(symbol).get(block_age.BLOCKED_AT))
-            if self.entry(symbol).get("archiveAdjustmentBlocked") else None
-        ) or self.now)
+        def adjustment_priority(symbol):
+            # Existing holds keep their order. Proven stale dates sort ahead
+            # of new adjustments instead of being lost at the budget boundary.
+            entry = self.entry(symbol)
+            started = block_age.parsed_stamp(entry.get(block_age.BLOCKED_AT)) if entry.get("archiveAdjustmentBlocked") else None
+            stale_date = getattr(self, "stale_us", {}).get(symbol)
+            if started:
+                return (0, started)
+            return (1, stale_date) if stale_date else (2, "")
+
+        tasks["adjusted"].sort(key=adjustment_priority)
+        # Keep ordinary due jobs ahead of the optional migration check. The
+        # existing request budget and recent-US reservation still apply.
+        early = sorted(legacy_ohl_candidates, key=adjustment_priority)[:LEGACY_OHL_RECHECK_LIMIT]
+        self.early_ohl_rechecks = set(early)
+        tasks["adjusted"].extend(early)
+        if early:
+            self.stats["US.legacyOhlQueued"] = len(early)
+            self.log(f"US archive legacy OHL guard: {len(early)} bounded early rechecks queued (no hold cleared)")
         tasks["verify"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["quality"].sort(key=lambda symbol: self.entry(symbol).get("verified") or "")
         tasks["verify"] = tasks["verify"][:max(0, VERIFY_PER_RUN - len(tasks["quality"]))]
-        queue = (
-            [(symbol, "full", "adjusted") for symbol in tasks["adjusted"]]
-            + [(symbol, "full", "quality") for symbol in tasks["quality"]]
-            + [(symbol, "recent", "recent") for symbol in tasks["recent"]]
-            + [(symbol, "full", "new") for symbol in tasks["full"]]
-            + [(symbol, "recent", "verify") for symbol in tasks["verify"]]
-        )
+        queue, reserved_recent = chart_queue(tasks, recent_us_missing)
         self.log(
             f"🧮 逐檔請求：調整 {len(tasks['adjusted'])}、指標異常查證 {len(tasks['quality'])}、補近期 {len(tasks['recent'])}、"
-            f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}"
+            f"建完整歷史 {len(tasks['full'])}、輪流驗證 {len(tasks['verify'])}；"
+            f"其中美股已收盤缺口取得 {reserved_recent} 個優先位置（總時限與冷卻不變）"
         )
         metrics = self.adjustment_telemetry
         metrics.queued = metrics.due.intersection(s for s, _, _ in queue)
@@ -989,7 +1075,15 @@ class Run:
                     if filled is not observations:
                         raw = pd.DataFrame([row[1:] for row in filled],
                             index=pd.to_datetime([row[0] for row in filled]), columns=uc.PRICE_COLUMNS)
-                checked = kline.accept_frame(raw, symbol, refetch=lambda:self.fetch_raw_chart_once(symbol, range_), now=self.now,
+                retry_packet = None
+
+                def refetch():
+                    nonlocal retry_packet
+                    retry = self.fetch_raw_chart_once(symbol, range_)
+                    retry_packet = retry.attrs.get(us_revision.ATTR)
+                    return retry
+
+                checked = kline.accept_frame(raw, symbol, refetch=refetch, now=self.now,
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
@@ -997,11 +1091,20 @@ class Run:
                 observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
                 if us_revision.ATTR in raw.attrs:
                     observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
+                if retry_packet is not None:
+                    observed.attrs[us_revision.REFETCH_ATTR] = retry_packet
                 return observed
             except RateLimited:
                 continue
 
         raise RateLimited(429, symbol)
+
+    def record_twse_quote(self, symbol, bar):
+        # When STOCK_DAY_ALL was discarded, only the Yahoo batch can supply a .TW
+        # snapshot. A carried close or a repair is not the original quote.
+        if (self.twse_lag and symbol.endswith(".TW") and bar["date"] == self.twse_lag[1]
+                and bar.get("close") and not bar.get("quoteRepaired")):
+            self.twse_fallback[symbol] = "quote"
 
     def apply_pending(self, symbol, frame, *, daily=None):
         """逐檔抓完後，若官方／報價的當日 K 比 Yahoo 新就接上去。"""
@@ -1046,6 +1149,8 @@ class Run:
         )
 
         if action == "append":
+            if market == "TW" and not repaired:
+                self.record_twse_quote(symbol, bar)
             return uc.append_row(frame, detail)
 
         return frame
@@ -1062,8 +1167,23 @@ class Run:
     def adjustment_source(self, symbol, frame):
         """Return a complete observed daily source and, only if proved, an archive correction."""
         import kline_archive as archive
+        entry = self.entry(symbol)
+        us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+        pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
+        revision_held = us_equity and (entry.get(us_revision.RECOVERY) is True
+            or (entry.get("archiveAdjustmentBlocked") is True
+                and entry.get("archiveAdjustmentBlockReason") == "us-source-revision"))
+        early = symbol in getattr(self, "early_ohl_rechecks", ())
+        recovering_revision = pending or revision_held or early
+        if recovering_revision:
+            # A later missing/invalid packet may change the displayed hold code,
+            # but cannot turn a source-revision retry into an archive rewrite.
+            entry[us_revision.RECOVERY] = True
+
         retained = archive.symbol_rows(self.args.archive_dir, symbol)
         if not retained:
+            if recovering_revision:
+                raise AdjustmentHold("archive-unusable", "No retained prefix for a source-revision recovery")
             return frame, None  # nothing permanent to rewrite
         closed = self.closed_dates(market_of(symbol))
         archived = {row[0]: row for row in retained if row[0] not in closed}
@@ -1131,18 +1251,55 @@ class Run:
         # close from permanent history and the replacement from the actual transport.
         day = max((d for d in archived if d in yahoo_dates), key=lambda d: abs(float(fresh[d][4]) / float(archived[d][4]) - 1))
         old, new = float(archived[day][4]), float(fresh[day][4])
-        entry = self.entry(symbol)
-        us_equity = market_of(symbol) == "US" and src.US_SYMBOL.fullmatch(symbol)
+        # An unchanged overlap normally needs no revision receipt. On a stale
+        # rescue, still require an identified full Yahoo packet and a continuous
+        # completed tail: a filtered row must not masquerade as a healed gap.
+        if us_equity and symbol in getattr(self, "stale_us", {}):
+            packet = frame.attrs.get(us_revision.ATTR)
+            if not packet:
+                raise AdjustmentHold("verification-required", "Missing named US daily source")
+            tip = max(archived)
+            required = [d for d in us_revision.completed(tip, self.now) if d > tip]
+            if not required or sorted(d for d in fresh if d > tip) != required:
+                raise AdjustmentHold("incomplete-history", "Missing or incomplete US daily tail")
         minor_source = us_equity and us_revision.policy.minor_overlap(archived, fresh)
-        pending = us_equity and (entry.get(us_revision.STATE_KEY) or us_revision.proof_path(self.cache_dir,symbol).exists())
-        if pending and not minor_source:
-            raise AdjustmentHold("us-source-revision", "Pending US source revision: current overlap no longer qualifies")
-        if minor_source:
+        exact_recheck = recovering_revision and all(fresh[d] == row for d, row in archived.items())
+        if recovering_revision and not (minor_source or exact_recheck):
+            # Neither cooldown expiry nor a Yahoo split indication authorizes
+            # historical changes in this append-only lane. An official
+            # adjustment workflow can separately provide rewrite evidence.
+            packet = frame.attrs.get(us_revision.ATTR) or {}
+            cause = ("split-in-range" if any(max(archived) < d for d in packet.get("splitDays", ()))
+                     else "close-mismatch")
+            raise AdjustmentHold("us-source-revision", f"US source revision held: {cause}")
+        if minor_source or exact_recheck:
+            version = us_revision.EXACT_PROOF if exact_recheck else us_revision.MINOR_PROOF
+            accepted = archive.frame_rows(frame)
             try:
-                proof, tail = us_revision.checked_candidate(symbol, retained, frame.attrs.get(us_revision.ATTR),
-                                                           self.now, accepted=archive.frame_rows(frame))
+                proof, tail = us_revision.checked_candidate(
+                    symbol, retained, frame.attrs.get(us_revision.ATTR), self.now, accepted=accepted, version=version
+                )
             except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
-                raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                retry_packet = frame.attrs.get(us_revision.REFETCH_ATTR)
+                # The ordinary integrity check repairs only the latest session. A
+                # refetch may supply its proof, but only as one complete packet
+                # matching every accepted retained/tail row, never a stitched proof.
+                if not (retry_packet and accepted
+                        and isinstance(exc, us_revision.policy.InvalidRevisionRow)
+                        and exc.detail["scope"] == "source"
+                        and exc.detail.get("date") == accepted[-1][0]):
+                    raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                try:
+                    proof, tail = us_revision.checked_candidate(
+                        symbol, retained, retry_packet, self.now, accepted=accepted, version=version
+                    )
+                except (ArithmeticError, KeyError, TypeError, ValueError):
+                    raise AdjustmentHold("us-source-revision", f"US source revision held: {exc}") from exc
+                self.log(f"US archive source revision proven by complete Yahoo refetch {symbol}: {accepted[-1][0]}")
+            receipt = proof["receipt"]
+            if receipt.get("ohlBeyondMinor"):
+                self.log(f"Archive OHL-only revision kept {symbol}: {receipt['changedDays']} retained sessions differ, "
+                         f"closes within one tick; appending {receipt['appendFrom']}..{receipt['appendThrough']}")
             keep_earlier = [r for r in archive.frame_rows(frame) if r[0] < retained[0][0]]
             return uc.frame_from_rows(keep_earlier + retained + tail), proof
         if abs(new / old - 1) > uc.PRICE_TOLERANCE:
@@ -1165,6 +1322,7 @@ class Run:
         done = 0
         metrics = self.adjustment_telemetry
         failed_minor = set()  # a rejected candidate cannot take another lane in this batch
+        invalid_rows_logged = 0
 
         deferred = 0
         for index, (symbol, kind, reason) in enumerate(queue):
@@ -1179,7 +1337,8 @@ class Run:
             # Leave the tail of the budget to ordinary updates. Starting another
             # blocked history check here would create a new cooldown for no fault
             # of the source, pushing the oldest names back for up to two weeks.
-            if (reason == "adjusted" and entry.get("archiveAdjustmentBlocked")
+            if (reason == "adjusted"
+                    and (entry.get("archiveAdjustmentBlocked") or symbol in getattr(self, "stale_us", {}))
                     and self.time_left() < RETAINED_HISTORY_SECONDS):
                 if symbol in metrics.queued:
                     metrics.time_deferred.add(symbol)
@@ -1197,6 +1356,15 @@ class Run:
             tracked = symbol in metrics.queued
             if tracked:
                 metrics.fetched.add(symbol)
+            early_ohl = symbol in getattr(self, "early_ohl_rechecks", ())
+            if early_ohl:
+                # Persist only attempted requests, not unserved queue positions.
+                # A transport failure leaves the earlier ordinary retry intact.
+                if not retired_guard_recheck(entry, self.today):
+                    continue
+                entry[US_REVISION_RECHECK] = self.today
+                self.save()
+                self.stats["US.legacyOhlAttempted"] += 1
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
                 errors_in_row = 0
@@ -1210,7 +1378,8 @@ class Run:
                 errors_in_row += 1
                 if tracked:
                     metrics.holds[symbol] = "fetch-error"
-                uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
+                if not early_ohl:
+                    uc.record_failure(self.state, symbol, self.today, f"{type(exc).__name__}: {exc}")
                 self.stats["chart.failed"] += 1
 
                 if errors_in_row >= MAX_CONSECUTIVE_ERRORS:
@@ -1225,7 +1394,8 @@ class Run:
             if frame.empty:
                 if tracked:
                     metrics.holds[symbol] = "empty-response"
-                uc.record_failure(self.state, symbol, self.today, "Yahoo 沒有日 K")
+                if not early_ohl:
+                    uc.record_failure(self.state, symbol, self.today, "Yahoo 沒有日 K")
                 self.stats["chart.empty"] += 1
                 continue
 
@@ -1312,12 +1482,23 @@ class Run:
                         exc.reason if isinstance(exc, AdjustmentHold) else
                         "history-unavailable" if isinstance(exc, RateLimited) else "verification-required"
                     )
+                    if self.entry(symbol)["archiveAdjustmentBlockReason"] == "us-source-revision":
+                        self.entry(symbol)[us_revision.RECOVERY] = True
                     # No old details on a different/new hold without a fresh comparison.
                     entry.pop(hold_diag.KEY, None)
                     detail = hold_diag.project(getattr(exc, "diagnostic", None), entry["archiveAdjustmentBlockReason"])
                     if detail is not None:
                         entry[hold_diag.KEY] = detail
                         self.log(f"Archive hold detail {symbol}: {json.dumps(detail, allow_nan=False)}")
+                    invalid = exc.__cause__
+                    if (entry["archiveAdjustmentBlockReason"] == "us-source-revision"
+                            and isinstance(invalid, us_revision.policy.InvalidRevisionRow)
+                            and src.US_SYMBOL.fullmatch(symbol)):
+                        if invalid_rows_logged < 128:
+                            self.log(f"US archive invalid row {symbol}: {json.dumps(invalid.detail, sort_keys=True)}")
+                        elif invalid_rows_logged == 128:
+                            self.log("US archive invalid row details capped at 128; hold counts are unchanged")
+                        invalid_rows_logged += 1
                     if tracked:
                         reason_code = self.entry(symbol)["archiveAdjustmentBlockReason"]
                         detail = str(exc.__cause__ or "")
@@ -1342,12 +1523,21 @@ class Run:
                 written = uc.write_bars(path, merged, refetch=lambda symbol=symbol: self.fetch_raw_chart_once(symbol, RECENT_RANGE), now=self.now,
                                         exclude_dates=self.closed_dates(market_of(symbol)))
             uc.record_frame(self.state, symbol, written, self.today, full=kind == "full", verified=True)
+            if (self.twse_lag and symbol.endswith(".TW") and not frame.empty
+                    and frame.index[-1].strftime("%Y-%m-%d") == self.twse_lag[1]):
+                # A successful daily recheck supersedes an earlier batch append;
+                # an older chart, on the other hand, did not supply the latest bar.
+                self.twse_fallback[symbol] = "daily"
             if reason == "quality":
                 self.entry(symbol)[us_quality.LAST_REVIEW] = self.today
             if minor:
                 archive.json_write(us_revision.proof_path(self.cache_dir, symbol), archive_adjustment)
                 self.entry(symbol)[us_revision.STATE_KEY] = us_revision.object_id(archive_adjustment)
                 self.entry(symbol)[us_revision.MARK] = True  # only after persisting the proof
+                if early_ohl:
+                    self.stats["US.legacyOhlProofs"] += 1
+                if archive_adjustment["version"] == us_revision.EXACT_PROOF:
+                    self.stats["US.exactOverlapProofs"] += 1
                 if tracked:
                     metrics.proofs.add(symbol)
             elif archive_adjustment:
@@ -1457,6 +1647,17 @@ class Run:
         ]
         info = self.list_info.get(market) or {}
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
+        if market == "TW" and self.twse_lag:
+            old_day, target = self.twse_lag
+            # Intersect with the final records: neither a successful HTTP response
+            # nor a pre-existing cache hit is evidence of a published fallback.
+            paths = Counter(self.twse_fallback.get(r["symbol"]) for r in records
+                            if r["symbol"].endswith(".TW") and r["asOf"] == target)
+            detail = (f"上市 STOCK_DAY_ALL 資料日 {old_day}，落後 {target}。"
+                      f"本輪列出的 {target} 上市日線：Yahoo 批次報價 {paths['quote']:,} 檔、"
+                      f"Yahoo 日 K 核驗流程 {paths['daily']:,} 檔、快取或其他核驗 {paths[None]:,} 檔。")
+            note += " " + detail
+            self.log(detail)
         if anomalies:
             note += f" {len(anomalies):,} 檔指標異常，暫不列入篩選或排名。"
         self.log(f"📊 {market} 全市場：名單 {len(listing):,}、輸出 {len(rows):,}、排除 {dict(reasons)}")
@@ -1470,6 +1671,7 @@ class Run:
                   if isinstance(archive_markets, dict) and isinstance(archive_markets.get(market.lower()), dict) else None)
         return {
             **({"archiveAdjustmentBlocks": blocks} if blocks is not None else {}),
+            **({"archiveStaleUS": self.stale_us_observation} if market == "US" and getattr(self, "stale_us_observation", None) else {}),
             "benchmark": universe["benchmark"],
             "asOf": universe["asOf"],
             "universe": label,
@@ -1677,7 +1879,8 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
             try:
                 job.stats["archive.staleUS"] = report(
                     args.archive_dir, job.listing["US"], job.state["symbols"],
-                    kline.read_log(), job.now, job.log, args.report_dir)
+                    kline.read_log(), job.now, job.log, args.report_dir,
+                    observation=job.stale_us_observation, recovery=job.stale_us)
             except (ImportError, OSError, ValueError) as exc:
                 job.log(f"::warning::US archive freshness unavailable ({type(exc).__name__})")
         job.connect_yahoo()

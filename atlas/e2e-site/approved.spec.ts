@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockSite } from './mocks';
-import { mockDeviceAccount, accountPreference } from './account-fixture';
+import { mockDeviceAccount, mockMarketLogin, accountPreference } from './account-fixture';
 import { openPanel, closePanel } from '../e2e/site-helpers';
 import { createWatchlist } from '../src/watchlists/model';
 import { breadthFixture } from '../tests/fixtures/breadth-signals';
@@ -118,7 +118,7 @@ test('approved backup preview restores only selected data', async ({ page }) => 
   );
   await page.goto('./?page=console&view=backup');
   const download = page.waitForEvent('download');
-  await page.getByRole('button', { name: '匯出清單備份' }).click();
+  await page.getByRole('button', { name: '匯出備份' }).click();
   const data = JSON.parse(readFileSync(await (await download).path(), 'utf8'));
   expect(data.favorites.length).toBeGreaterThan(0);
   expect(data.groups[0].name).toBe('半導體');
@@ -188,4 +188,57 @@ test('approved empty list opens manual form', async ({ page }) => {
   await board.getByRole('button', { name: '我的清單', exact: true }).click();
   await board.getByRole('button', { name: '建立手動清單' }).click();
   await expect(page.getByLabel('手動清單名稱')).toBeVisible();
+});
+
+test('global search verifies English issuer aliases before Enter', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  await page.goto('./?page=markets');
+  const top = page.locator('.site-topbar');
+  if (await page.locator('.site-tabbar').isVisible()) await top.getByRole('button', { name: '搜尋股票', exact: true }).click();
+  const input = page.getByRole('combobox', { name: '搜尋股票', exact: true }).filter({ visible: true });
+  await input.click();
+  await input.fill('ZZATLAS');
+  const fallback = page.getByRole('option', { name: /ZZATLAS.*直接開啟代號/ });
+  await expect(fallback).toHaveAttribute('aria-selected', 'false');
+  await expect(page.locator('.search-results').getByRole('status')).toHaveCount(0);
+  await input.press('Enter');
+  await expect(page).toHaveURL(/page=markets/);
+  await input.fill('TSM');
+  await expect(page.getByRole('option', { name: /TSM.*ADR/, selected: true })).toBeVisible();
+  await input.fill('UMC');
+  await expect(page.getByRole('option', { name: /UMC.*ADR/, selected: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: /2303.*聯電/ })).toBeVisible();
+  await input.fill('tsmc');
+  await expect(page.getByRole('option', { name: /2330.*台積電/, selected: true })).toBeVisible();
+  await expect(page.getByRole('option', { name: /TSM.*ADR/ })).toBeVisible();
+  await expect(page.getByRole('listbox').getByRole('option').last()).toContainText('直接開啟代號');
+  await input.press('Enter');
+  await expect(page).toHaveURL(/page=chart&symbol=2330.TW(?:&|$)/);
+});
+
+test('definitive unknown stock disables mutations but a service outage does not', async ({ page }) => {
+  await mockSite(page, { report: 'missing' });
+  await mockMarketLogin(page);
+  await page.route('**/functions/v1/market-chart**', route => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.get('symbol') === 'ZZATLAS') {
+      return route.fulfill({ status: 404, json: { error: { code: 'not_found' } } });
+    }
+    if (url.searchParams.get('symbol') === 'ZZSERVICE') {
+      return route.fulfill({ status: 503, json: { error: { code: 'upstream_error' } } });
+    }
+    return route.fallback();
+  });
+  await page.goto('./?page=chart&symbol=ZZATLAS&tf=1D');
+  await expect(page.getByRole('button', { name: '回到搜尋', exact: true })).toBeVisible();
+  await expect(page.getByTestId('list-star').filter({ visible: true })).toBeDisabled();
+  await expect(page.getByTestId('ma-recommendation-toggle')).toHaveCount(0);
+  await expect(page.getByRole('button', { name: '改看離線模擬資料', exact: true })).toHaveCount(0);
+  await expect(page.locator('.chart-pe-history')).toHaveCount(0);
+  await openPanel(page, 'alerts');
+  await expect(page.getByText('查無此代號，無法建立價格提醒。')).toBeVisible();
+  await expect(page.getByLabel('提醒價格')).toHaveCount(0);
+  await page.goto('./?page=chart&symbol=ZZSERVICE&tf=1D');
+  await expect(page.getByRole('button', { name: '改看離線模擬資料', exact: true })).toBeVisible();
+  await expect(page.getByTestId('list-star').filter({ visible: true })).toBeEnabled();
 });

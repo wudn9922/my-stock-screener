@@ -1,7 +1,9 @@
 """Owner-run manual fill on OpenRouter's free meta/muse-ember-1.1:free route.
 
-Order: first missing reports, then (optionally) reports written by a Qwen
-provider, oldest first. Uses only OPENROUTER_API_KEY with zero-price routing
+Which reports: the shared policy in scripts/conservative_pe_replacement.py. Missing
+reports first, then reports by a lower-scored model (--replace-lower-score) and
+reports at least 25 days old (--replace-stale), mixed by score gap and age.
+Uses only OPENROUTER_API_KEY with zero-price routing
 and a usage.cost == 0 receipt check; never touches Gemini/Groq/Cloudflare keys
 or the shared daily ledger. Stops at the first quota/rate-limit refusal. A
 failed replacement keeps the existing report.
@@ -9,7 +11,6 @@ failed replacement keeps the existing report.
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import subprocess
 import time
@@ -17,7 +18,10 @@ import time
 import requests
 
 from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_aa as aa
+from scripts import conservative_pe_replacement as policy
 
+KINDS = policy.KINDS
 QWEN_PROVIDERS = frozenset({"groq-qwen", "cloudflare-qwen"})
 MAX_CALLS = 50  # OpenRouter :free daily ceiling for accounts under 10 credits; pinned row cap.
 # An instant HTTP 429 while the account still has free requests left is shared
@@ -32,28 +36,7 @@ def is_qwen(report):
     return report.get("provider") in QWEN_PROVIDERS or "qwen" in str(report.get("model") or "").lower()
 
 
-def read_report(path):
-    try:
-        value = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return value if isinstance(value, dict) else None
-
-
-def plan(selected, output, *, replace_qwen, has_segments=lambda company: False):
-    missing, qwen = [], []
-    for symbol, company in selected.items():
-        path = output / (symbol + ".json")
-        if not path.is_file():
-            missing.append(company)
-            continue
-        report = read_report(path)
-        if replace_qwen and report is not None and is_qwen(report):
-            qwen.append((str(report.get("generatedAt") or ""), symbol, company))
-    # Stocks with filing segments give the model the most evidence; try them first.
-    missing.sort(key=lambda company: (not has_segments(company), company["symbol"]))
-    qwen.sort(key=lambda row: row[:2])
-    return missing, [row[2] for row in qwen]
+read_report = policy.read_report
 
 
 def fill_row(max_calls):
@@ -107,9 +90,18 @@ def limit_reason(session, key):
 
 
 def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
-        explain=None, rss_stop=None):
-    """chosen: list of (kind, company). Returns per-kind counters and result rows."""
-    counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
+        explain=None, rss_stop=None, still=None, effort=None, lower=None, bounded_429_step=None):
+    """chosen: list of (kind, company). Returns per-kind counters and result rows.
+
+    still(kind, path) -> bool is checked right before the model request and right before
+    the write; a report that left its planned kind meanwhile is kept. effort is the
+    reasoning effort the route sends, recorded as modelEffort on every written report.
+    lower: (effort, still) of the route's next lower reasoning level, or None. After a
+    request timeout the same stock is asked once more at that level, if its still() holds
+    there. Only the pinned 1214 caller supplies a bounded_429_step wait (or None to stop)
+    instead of the ordinary 429 retries. A step never bypasses the per-run budget.
+    """
+    counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
     rows = []
     stop_reason = "list finished"
     route = next(iter(providers.rows))
@@ -117,9 +109,14 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
     news_down = 0  # consecutive "RSS unavailable"; rss_stop of them ends the run instead of walking the whole list
     explained = False
     queue = list(chosen)
+    row = providers.rows[route]
+    top_effort = row.get("reasoning_effort")
+    stepped = False  # The current stock is being retried at the lower level.
+    tried_lower = False  # At most one step down per stock.
     while queue:
         kind, company = queue[0]
         symbol = company["symbol"]
+        used_effort, check = (lower[0], lower[1]) if stepped else (effort, still)
         try:
             if not providers.available(wait=True):
                 stop_reason = "free route unavailable (quota, rate limit or rejected response)"
@@ -130,10 +127,23 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         stamp = current()
         stop = False
         limited_before = providers.failures.get(route, {}).get("http-429", 0)
+        timeouts_before = providers.failures.get(route, {}).get("timeout", 0)
+        posts_before = providers.used.get(route, 0) if bounded_429_step is not None else None
+        path = None
         try:
             public, news, segments = pe.evidence_for(company, session, sec, stamp)
             path = output / (public["symbol"] + ".json")
-            answer = providers.analyze(public, news, segments)
+            if check is not None and not check(kind, path):
+                raise pe.Skipped("Prior analysis retained")
+            if stepped and bounded_429_step is not None:
+                answer = providers.analyze(public, news, segments, one_post=True)
+            else:
+                answer = providers.analyze(public, news, segments)
+            if used_effort and "modelEffort" not in answer:
+                answer = dict(answer, modelEffort=used_effort)
+            # Another route may have written or replaced this report meanwhile; never overwrite it.
+            if check is not None and not check(kind, path):
+                raise pe.Skipped("Prior analysis retained")
             pe.write_report(path, public, answer, current())
             status, reason = "written", "Report written"
         except pe.UnresolvedEvidence as error:
@@ -147,6 +157,26 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         except pe.ET.ParseError:
             status, reason = "failed", "RSS unavailable"
         limited = status == "failed" and providers.failures.get(route, {}).get("http-429", 0) > limited_before
+        timed_out = status == "failed" and providers.failures.get(route, {}).get("timeout", 0) > timeouts_before
+        if (not tried_lower and lower is not None and path is not None
+                and (timed_out and not limited or limited and bounded_429_step is not None)
+                and (posts_before is None or providers.used.get(route, 0) == posts_before + 1)
+                and (lower[1] is None or lower[1](kind, path))):
+            wait = bounded_429_step() if limited else 0
+            if wait is not None and (bounded_429_step is None
+                                     or pe.provider_available(providers.state, row, providers.current())):
+                if wait:
+                    sleep(wait)
+                stepped = tried_lower = True
+                row["reasoning_effort"] = lower[0]
+                providers.disabled.discard(route)
+                providers.cooling.pop(route, None)
+                reason_tag = "rate_limit" if limited else "timeout"
+                print(f"{reason_tag}_step_down symbol={pe.normalize(symbol) or '-'} effort={lower[0]}", flush=True)
+                continue  # Same stock once more, under the same request cap.
+        if stepped:
+            stepped = False
+            row["reasoning_effort"] = top_effort
         if limited:
             if not explained and explain is not None:
                 explained = True
@@ -155,7 +185,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
             wait = RATE_LIMIT_WAITS[streak] if streak < len(RATE_LIMIT_WAITS) else None
             print(f"rate_limited symbol={pe.normalize(symbol) or '-'} free_left={'unknown' if left is None else left[0]} "
                   f"wait={wait if wait is not None else 'none'}", flush=True)
-            if (wait is not None and left is not None and left[0] > 0
+            if (bounded_429_step is None and wait is not None and left is not None and left[0] > 0
                     and providers.deadline - providers.clock() >= wait + pe.MIN_REMAINING):
                 streak += 1
                 sleep(wait)
@@ -170,6 +200,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         if rss_stop is not None and news_down >= rss_stop:
             stop = True
         queue.pop(0)
+        tried_lower = False
         counts[kind][status] += 1
         rows.append((kind, symbol, status, reason))
         print(f"stock_result kind={kind} symbol={pe.normalize(symbol) or '-'} status={status} reason={reason}", flush=True)
@@ -180,11 +211,32 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
     return counts, rows, stop_reason
 
 
+def checker(level_route, book):
+    return lambda kind, path: policy.still(kind, path, level_route, book, pe.now())
+
+
+def registry_route(book, route_id, model, effort, current):
+    """(route at its highest level, (lower effort, its re-check) or None) from the shared registry.
+
+    Stops before any request when the registry disagrees with the pinned request or when a
+    time-limited free model is past its freeUntil date."""
+    entry = book.routes.get(route_id)
+    if entry is None or entry.model != model or entry.levels[0].effort != effort:
+        raise pe.Invalid("Route registry does not match the pinned route")
+    if not policy.available(entry, current.date()):
+        raise pe.Invalid("Free period of this route has ended")
+    lower = policy.step_down(book, route_id)
+    return policy.route(book, route_id), None if lower is None else (lower.effort, checker(lower, book))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--selector", required=True)
     parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
-    parser.add_argument("--replace-qwen", action="store_true")
+    parser.add_argument("--replace-lower-score", action="store_true",
+                        help="after missing reports, replace reports by models scoring below this route")
+    parser.add_argument("--replace-stale", action="store_true",
+                        help=f"also replace reports at least {policy.STALE_DAYS} days old, whatever their score")
     args = parser.parse_args(argv)
     env = os.environ
     key = env.get("OPENROUTER_API_KEY", "").strip()
@@ -192,6 +244,8 @@ def main(argv=None):
         raise pe.Invalid("Owner confirmation and OPENROUTER_API_KEY required")
     if not 1 <= args.max_calls <= MAX_CALLS:
         raise pe.Invalid("max calls must be 1-50")
+    book = policy.load()
+    route, lower = registry_route(book, "ember", pe.openrouter_provider()["model"], REASONING_EFFORT, pe.now())
     job_started = int(env.get("EMBER_FILL_JOB_STARTED") or time.time())
     deadline = time.monotonic() + min(pe.RUN_SECONDS, max(0, 55 * 60 - (time.time() - job_started)))
     current = pe.now()
@@ -204,38 +258,40 @@ def main(argv=None):
     providers = pe.Providers(session, {"OPENROUTER_API_KEY": key}, state=pe.empty_budget(current),
                              config=[row], deadline=deadline, current=pe.now)
     pe.OUTPUT.mkdir(parents=True, exist_ok=True)
-    missing, qwen = plan(selected, pe.OUTPUT, replace_qwen=args.replace_qwen,
+    flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
+    chosen = policy.plan(selected, pe.OUTPUT, route, book, current, **flags,
                          has_segments=lambda company: company["market"] == "US" and bool(sec.segments(company, current.date())))
+    total = policy.planned(chosen)
+    print("plan " + " ".join(f"{kind}={total[kind]}" for kind in KINDS), flush=True)
     if before is not None and before[0] == 0:
-        chosen = []
         stop_reason = "no free requests left today"
-        counts = {kind: dict(written=0, skipped=0, failed=0) for kind in ("missing", "qwen")}
+        counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
         rows = []
     else:
-        chosen = [("missing", company) for company in missing] + [("qwen", company) for company in qwen]
         counts, rows, stop_reason = run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                         quota_left=lambda: free_requests_left(session, key),
-                                        explain=lambda: limit_reason(session, key))
+                                        explain=lambda: limit_reason(session, key), effort=REASONING_EFFORT,
+                                        still=checker(route, book), lower=lower)
     after = free_requests_left(session, key)
-    remaining_missing = sum(not (pe.OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
-    remaining_qwen = sum(1 for symbol in selected
-                         if (report := read_report(pe.OUTPUT / (symbol + ".json"))) is not None and is_qwen(report))
+    for kind in KINDS:
+        c = counts[kind]
+        print(f"category_result kind={kind} planned={total[kind]} replaced={c['written']} "
+              f"skipped={c['skipped']} failed={c['failed']}", flush=True)
+
     def quota(value):
         return "unknown" if value is None else f"{value[0]}/{value[1]}"
     content = ("## Conservative PE ember fill (OpenRouter free)\n"
                f"Model: {row['model']} | reasoning: {row['reasoning_effort']} | output cap: {row['max_output_tokens']} | requests this run: {providers.used.get(row['id'], 0)}/{args.max_calls} | "
                f"retries: {providers.retries.get(row['id'], 0)} | free requests left before/after: {quota(before)} / {quota(after)}\n\n"
-               f"Stopped: {stop_reason}\n\n"
-               f"Missing: planned {len(missing)} | filled {counts['missing']['written']} | skipped {counts['missing']['skipped']} | "
-               f"failed {counts['missing']['failed']} | still missing {remaining_missing}\n\n"
-               f"Qwen: planned {len(qwen)} | replaced {counts['qwen']['written']} | skipped {counts['qwen']['skipped']} | "
-               f"failed {counts['qwen']['failed']} | still Qwen {remaining_qwen}\n\n"
-               "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
+               + policy.policy_line(route, book, **flags)
+               + f"Stopped: {stop_reason}\n\n"
+               + policy.category_summary(chosen, counts, policy.remaining(selected, pe.OUTPUT, route, book, pe.now()))
+               + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n" for kind, symbol, status, reason in rows)
-    pe.summary(env, content + "\n" + pe.provider_failure_summary(providers))
+    pe.summary(env, content + "\n" + pe.provider_failure_summary(providers) + "\n" + aa.ATTRIBUTION)
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
-            written = counts["missing"]["written"] + counts["qwen"]["written"]
+            written = sum(counts[kind]["written"] for kind in KINDS)
             stream.write(f"publish_reports={'true' if written else 'false'}\n")
 
 
@@ -243,7 +299,9 @@ if __name__ == "__main__":
     try:
         main()
     except pe.Invalid as error:
-        safe = str(error) in ("Owner confirmation and OPENROUTER_API_KEY required", "max calls must be 1-50")
+        safe = str(error) in ("Owner confirmation and OPENROUTER_API_KEY required", "max calls must be 1-50",
+                              "Invalid AA snapshot", "Invalid route registry",
+                              "Route registry does not match the pinned route", "Free period of this route has ended")
         raise SystemExit(f"Ember fill stopped: {error if safe else 'unavailable'}") from None
     except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit("Ember fill stopped: unavailable; no sensitive error details logged") from None

@@ -26,14 +26,17 @@ function calendarDateMs(value: string): number | null {
 
 const date = z.string().regex(isoDatePattern).refine(value => calendarDateMs(value) !== null);
 
-/** Count official sessions inclusively from the Taipei date through the last trading date. */
-export function warrantTradingDays(lastTradingDate: string, today: string, calendar = marketCalendar): number | null {
-  const last = calendarDateMs(lastTradingDate);
-  const first = calendarDateMs(today);
-  if (last === null || first === null || last < first || calendar.sessionForDate('TW', today) === undefined
-    || !calendar.sessionForDate('TW', lastTradingDate)) return null;
-  return calendar.recentSessions('TW', lastTradingDate, (last - first) / 86_400_000 + 1, new Set())
-    .filter(day => day >= today).length;
+/** Count sessions from the Taipei date through a verified last trading day. */
+export function warrantTradingDays(lastTradingDate: string, today: string, calendar = marketCalendar, includeToday = true): number | null {
+  if (!calendar.sessionForDate('TW', lastTradingDate)) return null;
+  return warrantDaysThrough(lastTradingDate, today, calendar, includeToday);
+}
+
+function warrantDaysThrough(end: string, today: string, calendar: typeof marketCalendar, includeToday: boolean): number | null {
+  const last = calendarDateMs(end), first = calendarDateMs(today);
+  if (last === null || first === null || last < first || calendar.sessionForDate('TW', today) === undefined) return null;
+  return calendar.recentSessions('TW', end, (last - first) / 86_400_000 + 1, new Set())
+    .filter(day => includeToday ? day >= today : day > today).length;
 }
 
 /** A provider's release date is not the fetch time or proof of current listing coverage. */
@@ -250,39 +253,23 @@ export function warrantMoneyness(underlyingPrice: number | null, strike: number 
   return (type === 'call' ? 1 : -1) * (underlyingPrice - strike) / strike * 100;
 }
 
-/** Count only the contiguous, published portion of the calendar before an out-of-range expiry. */
-function warrantConfirmedDaysBefore(lastTradingDate: string, today: string, calendar: typeof marketCalendar): number {
-  const from = calendarDateMs(today), last = calendarDateMs(lastTradingDate);
-  if (from === null || last === null) return 0;
-  let count = 0;
-  for (let day = from; day <= last; day += 86_400_000) {
-    const session = calendar.sessionForDate('TW', new Date(day).toISOString().slice(0, 10));
-    if (session === undefined) break;
-    if (session) count++;
-  }
-  return count;
-}
-
 export function warrantCandidates(rows: readonly Warrant[], options: {
-  price: number | null; maxDistance: number | null; minimum: number | null; today: string;
+  price: number | null; maxDistance: number | null; minimum: number | null; today: string; includeToday?: boolean;
 }, calendar = marketCalendar) {
   const days = new Map<string, number | null>();
-  const confirmedMinimum = new Map<string, number>();
   const included: Warrant[] = [];
+  const confirmedMinimum = new Map<string, number>();
+  const includeToday = options.includeToday ?? true;
+  const validTo = calendar.validThrough;
+  const throughValidTo = validTo && warrantDaysThrough(validTo, options.today, calendar, includeToday);
   let unknownDays = 0, unknownStrike = 0;
   for (const row of rows) {
-    if (!days.has(row.lastTradingDate)) days.set(row.lastTradingDate, warrantTradingDays(row.lastTradingDate, options.today, calendar));
+    if (!days.has(row.lastTradingDate)) days.set(row.lastTradingDate, warrantTradingDays(row.lastTradingDate, options.today, calendar, includeToday));
     const remaining = days.get(row.lastTradingDate) ?? null;
-    if (remaining === null && calendar.sessionForDate('TW', row.lastTradingDate) === undefined) {
-      // A later expiry can meet the selected minimum through already published sessions alone.
-      if (!confirmedMinimum.has(row.lastTradingDate)) {
-        confirmedMinimum.set(row.lastTradingDate, warrantConfirmedDaysBefore(row.lastTradingDate, options.today, calendar));
-      }
-    }
-    if (options.minimum && remaining === null && (confirmedMinimum.get(row.lastTradingDate) ?? 0) < options.minimum) {
-      unknownDays++;
-      continue;
-    }
+    const lowerBound = remaining === null && validTo && row.lastTradingDate > validTo
+      && calendarDateMs(row.lastTradingDate) !== null && typeof throughValidTo === 'number' && throughValidTo > 0 ? throughValidTo : null;
+    if (lowerBound !== null) confirmedMinimum.set(row.lastTradingDate, lowerBound);
+    if (options.minimum && remaining === null && (lowerBound === null || lowerBound < options.minimum)) { unknownDays++; continue; }
     if (options.minimum && remaining !== null && remaining < options.minimum) continue;
     const distance = warrantMoneyness(options.price, row.strikePrice, row.type);
     if (options.price !== null && options.maxDistance !== null) {
@@ -292,12 +279,9 @@ export function warrantCandidates(rows: readonly Warrant[], options: {
     included.push(row);
   }
   const nearest = (row: Warrant) => Math.abs(warrantMoneyness(options.price, row.strikePrice, row.type) ?? Infinity);
-  const counted = (day: string) => days.get(day) ?? confirmedMinimum.get(day) ?? -1;
+  const counted = (date: string) => days.get(date) ?? confirmedMinimum.get(date) ?? -1;
   const targets = [...included].sort((a, b) => nearest(a) - nearest(b)
-    || counted(b.lastTradingDate) - counted(a.lastTradingDate)
-    || (confirmedMinimum.has(a.lastTradingDate) && confirmedMinimum.has(b.lastTradingDate)
-      ? b.lastTradingDate.localeCompare(a.lastTradingDate) : 0)
-    || a.symbol.localeCompare(b.symbol)).slice(0, WARRANT_GROUP_MAX);
+    || counted(b.lastTradingDate) - counted(a.lastTradingDate) || a.symbol.localeCompare(b.symbol)).slice(0, WARRANT_GROUP_MAX);
   return { included, targets, days, confirmedMinimum, unknownDays, unknownStrike };
 }
 

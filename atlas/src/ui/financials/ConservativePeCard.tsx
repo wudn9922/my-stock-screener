@@ -55,12 +55,20 @@ export function ConservativePeCard({ history }: { history: FinancialHistory }) {
   const priceValue = priceIssue ? null : price?.value ?? null;
   return <FoldCard title="保守本益比" summary={eligibility.applicable ? '符合適用條件' : '不適用'} dataAttributes={{ 'data-group': 'conservative-pe' }}>
     {eligibility.applicable ? <>
-      <p>適用：最近 {eligibility.years} 年 EPS 均為正；{eligibility.stableGrowth ? '穩定成長' : '穩定波動'}{eligibility.stableGrowth && eligibility.stableRange ? '、穩定波動' : ''}（成長比例 {number(eligibility.growthShare * 100)}%，平均 EPS {number(eligibility.mean)}）。</p>
+      {eligibility.longTerm
+        ? <p>適用：最近 {eligibility.years} 年 EPS 均為正；{eligibility.stableGrowth ? '穩定成長' : '穩定波動'}{eligibility.stableGrowth && eligibility.stableRange ? '、穩定波動' : ''}（成長比例 {number(eligibility.growthShare * 100)}%，平均 EPS {number(eligibility.mean)}）{eligibility.fiveYearGrowth ? '；近 5 年 EPS 亦逐年成長' : ''}。</p>
+        : <p>適用：近 5 年 EPS 均為正且逐年成長（平均 EPS {number(eligibility.mean)}）；未達長期穩定條件：{eligibility.longTermReason}。</p>}
       <p>{priceIssue ?? (price ? `估值參考（日 K 收盤）：${price.currency} ${number(price.value)} · ${price.date} · ${price.source}${price.stale ? '（過期快取）' : ''}` : loaded?.symbol === symbol ? '找不到可用的日 K 收盤價' : '載入日 K 收盤價')}</p>
       <h3>方法一：盈餘慣性</h3>
       <ForecastDetail title="季度慣性本益比" result={forecastInertia(quarterly, 'quarterly', priceValue)} />
       <ForecastDetail title="年度慣性本益比" result={forecastInertia(annual, 'annual', priceValue)} />
-    </> : <p>不適用：{eligibility.reason}</p>}
+    </> : <>
+      <p>不適用（符合其中一項即可）：</p>
+      <ul>
+        <li>長期穩定（至少 10 年）：{eligibility.reason}</li>
+        <li>近 5 年 EPS 逐年成長：{eligibility.fiveYearReason}</li>
+      </ul>
+    </>}
     <h3>方法二：市場擔憂情境</h3>
     <ConservativePeAiPanel symbol={symbol} baseline={scenarioBaseline} price={priceIssue ? null : price} />
     {stress && scenarioBaseline && (() => {

@@ -38,7 +38,7 @@ class SaturdayReportTests(unittest.TestCase):
     def test_us_scan_keeps_tw_markets_groups_and_notifications(self):
         owner = "U" + "a" * 32
         symbols = [f"US{i}" for i in range(503)]
-        frame = pd.DataFrame({"Close": range(1, 51)}, index=pd.bdate_range(end="2026-12-11", periods=50))
+        frame = pd.DataFrame({"Close": range(1, 51), "Volume": 600_000}, index=pd.bdate_range(end="2026-12-11", periods=50))
         indices = [{"ticker": ticker, "name": ticker, "enabled": True} for ticker in saturday.US_INDICES]
         metadata = {f"custom_{market}": {"market": market, "is_custom": True} for market in ("us", "tw")}
         matched = [{"ticker": symbols[0], "chart_data": {"candles": [{"time": "2026-12-11", "close": 50}]}}]
@@ -83,6 +83,8 @@ class SaturdayReportTests(unittest.TestCase):
             self.assertEqual(result["scanCoverage"]["TW"], prior["scanCoverage"]["TW"])
             self.assertEqual(result["lineMessages"], prior["lineMessages"])
             self.assertEqual(result["groups"][1]["items"][0]["asOf"], "2026-12-11")
+            self.assertEqual(result["groups"][1]["scanRule"], "daily-scan-v2")
+            self.assertEqual(result["groups"][1]["scanRuleAsOf"], "2026-12-11")
             themes = directory / "themes.json"
             themes.write_text('{"asOf":"2026-12-10"}')
             with self.assertRaisesRegex(ValueError, "US report or themes"):

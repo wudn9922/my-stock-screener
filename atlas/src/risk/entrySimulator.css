@@ -7,3 +7,4 @@
 .risk-entry-fields input,.risk-entry-fields select { min-height: 44px; width: 100%; box-sizing: border-box; min-width: 0; }
 .risk-entry-body section { border-inline-start: 3px solid currentColor; padding-inline-start: .75rem; }
 .risk-entry-body section strong { font-size: 1.25rem; }
+.risk-entry-body section button { min-height: 44px; }

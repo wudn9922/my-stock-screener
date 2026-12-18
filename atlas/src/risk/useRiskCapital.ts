@@ -1,8 +1,13 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { getDailyBarResult } from '../app/dataSources';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
+import { Money, valueHolding, type HoldingAccount, type HoldingQuote, type HoldingsDocument } from '../holdings/model';
+import { accountPrincipal, reconcileCashLedger } from '../holdings/principal';
+import { holdingCloseQuote } from '../holdings/quotes';
 import { holdingsStore } from '../holdings/store';
-import type { HoldingAccount } from '../holdings/model';
+import { useOwnedCashLedgers } from '../holdings/useOwnedCashLedgers';
+import { getMarketProfile } from '../market-data/MarketProfile';
 
 type Currency = 'USD' | 'TWD';
 type Account = Pick<HoldingAccount, 'id' | 'name' | 'currency'>;
@@ -10,52 +15,80 @@ export interface RiskCapitalOption {
   key: string;
   label: string;
   amount: string | null;
-  reason?: string;
+  cash: string | null;
 }
+interface VerifiedCapital { amount: string; cash: string }
 const noSnapshot = () => null;
 const noSubscription = () => () => {};
-const allLabel = '全部帳戶淨值';
+const noPending: ReadonlySet<string> = new Set();
+const noAccounts: HoldingsDocument['accounts'] = [];
 
-/** The holdings contract has positions and optional contributed principal, not a
- * reconciled account balance. principal - open-position cost omits realized
- * P/L, withdrawals and liabilities; MEXC futures equity is only a subwallet. */
+/** The list can offer one verified account. "All" always means the complete roster.
+ * No contributed principal, positions-only proxy, or implicit FX. */
 export function accountCapitalOptions(
   accounts: readonly Account[],
   currency: Currency,
-  unavailable?: string,
+  verified: ReadonlyMap<string, VerifiedCapital> = new Map(),
 ): RiskCapitalOption[] {
-  const missing = (key: string, label: string, reason: string): RiskCapitalOption => ({
-    key, label, amount: null, reason,
+  const options = accounts.map(({ id, name, currency: accountCurrency }): RiskCapitalOption => {
+    const balance = verified.get(id);
+    const label = name + '（' + accountCurrency + '）';
+    return accountCurrency === currency && balance && new Money(balance.amount).isFinite() && new Money(balance.amount).gt(0)
+      ? { key:'account:' + id, label, ...balance }
+      : { key:'account:' + id, label:label + ' · 尚未支援', amount:null, cash:null };
   });
-  if (unavailable || !accounts.length) {
-    return [missing('all', allLabel, unavailable || '沒有可用的持股帳戶，請手動輸入總資金。')];
-  }
-
-  function fxNeeded(currencies: readonly string[]) {
-    const pairs = [...new Set(currencies)].filter((c) => c !== currency).map((c) => c + '／' + currency);
-    return pairs.length ? '；跨幣別還需要淨值同時點的 ' + pairs.join('、') + ' 匯率' : '';
-  }
-  const missingNav = '未取得含現金與負債的完整帳戶淨值';
-  return [
-    missing('all', allLabel, accounts.length + ' 個帳戶' + missingNav +
-      fxNeeded(accounts.map((a) => a.currency)) + '。可改用手動輸入。'),
-    ...accounts.map((a) => missing('account:' + a.id, a.name + '（' + a.currency + '）',
-      missingNav + fxNeeded([a.currency]) + '。可改用手動輸入。')),
-  ];
+  if (!options.some(o => o.amount !== null)) return [];
+  return options.length > 1 && options.every(o => o.amount !== null && o.cash !== null)
+    ? [{ key:'all', label:'全部帳戶淨值', amount:options.reduce((sum, o) => sum.plus(o.amount!), new Money(0)).toString(),
+      cash:options.reduce((sum, o) => sum.plus(o.cash!), new Money(0)).toString() }, ...options]
+    : options;
 }
 
-/** Only inspect the current identity's existing account roster when requested.
- * No quote request, cloud mutation, broker sync or derived balance. */
+/** Only valuation inputs for verified ledger accounts are read. The account
+ * roster/revision and quote response must belong to the same visible snapshot. */
 export function useRiskCapital(currency: Currency, enabled: boolean): { options: RiskCapitalOption[] } {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
-  const store = enabled && access.ready && canPersist() ? holdingsStore() : null;
+  const store = enabled && access.ready && access.isAdmin && access.storageMode === 'cloud' && canPersist() ? holdingsStore() : null;
   const snapshot = useSyncExternalStore(store?.subscribe ?? noSubscription, store?.getSnapshot ?? noSnapshot, noSnapshot);
   useEffect(() => {
     if (store) void store.reload();
   }, [store]);
-  const unavailable = !enabled ? '選擇帳戶來源後載入。'
-    : !store ? '目前無法讀取帳戶，可手動輸入總資金。'
-    : snapshot?.loading ? '正在載入帳戶。'
-    : snapshot?.error ? '未能確認帳戶資料，可手動輸入總資金。' : undefined;
-  return { options: accountCapitalOptions(snapshot?.document.accounts.map(({ account }) => account) ?? [], currency, unavailable) };
+  const document = store && !snapshot?.loading && !snapshot?.error ? snapshot?.document : undefined;
+  const ledger = useOwnedCashLedgers(document, Boolean(document));
+  const accounts = document?.accounts ?? noAccounts;
+  const supported = useMemo(() => accounts.filter(({ account, holdings }) =>
+    account.currency === currency &&
+    holdings.every(h => h.costCurrency === currency && !h.symbol.includes('/') && getMarketProfile(h.symbol).currency === currency) &&
+    reconcileCashLedger(account, holdings, ledger.get(account.id)).status === 'verified'), [accounts, currency, ledger]);
+  const [closed, setClosed] = useState<{ candidates: typeof supported; quotes: Map<string, HoldingQuote> } | null>(null);
+  useEffect(() => {
+    if (!supported.length) return;
+    const abort = new AbortController();
+    const symbols = [...new Set(supported.flatMap(row => row.holdings.map(h => h.symbol)))];
+    const quotes = new Map<string, HoldingQuote>();
+    let cursor = 0;
+    void Promise.all(Array.from({ length: Math.min(4, symbols.length) }, async () => {
+      while (!abort.signal.aborted && cursor < symbols.length) {
+        const symbol = symbols[cursor++]!;
+        try {
+          const bars = await getDailyBarResult(symbol);
+          if (abort.signal.aborted || bars.cacheStatus === 'stale' || bars.sourceStale || bars.archive?.incomplete) continue;
+          const quote = holdingCloseQuote(symbol, bars);
+          if (quote) quotes.set(symbol, quote);
+        } catch { /* An unavailable mark never becomes zero account capital. */ }
+      }
+    })).then(() => { if (!abort.signal.aborted) setClosed({ candidates:supported, quotes }); });
+    return () => abort.abort();
+  }, [supported]);
+  const verified = new Map<string, VerifiedCapital>();
+  if (closed?.candidates === supported) {
+    for (const { account, holdings } of supported) {
+      const rows = holdings.map(holding => ({ holding, result:valueHolding(holding, closed.quotes.get(holding.symbol)) }));
+      const metrics = accountPrincipal(account, rows, noPending, ledger.get(account.id));
+      if (metrics?.verifiedAccountTotal != null && metrics.cash !== null) {
+        verified.set(account.id, { amount:metrics.verifiedAccountTotal, cash:metrics.cash });
+      }
+    }
+  }
+  return { options:accountCapitalOptions(accounts.map(a => a.account), currency, verified) };
 }

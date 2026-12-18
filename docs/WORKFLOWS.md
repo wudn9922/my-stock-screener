@@ -23,6 +23,7 @@
 | [`data-status.yml`](../.github/workflows/data-status.yml) | Data status | 核心每日管線 | `workflow_run`：`main` 的 Daily Stock Screener、Full-Market Universe、Taiwan Theme Rotation、Taiwan Chips、Research public data、US SEC insider purchases、Refresh nightly market indicators 完成；cron `35 0 * * *`、`35 10 * * *`、`35 15 * * *`（每日 08:35、18:35、23:35）；手動 | 發布資料健康清單；同一分鐘完成的上游工作合併檢查。既有定期產業輪動比較與選股歷史快照保留。 | 是 |
 | [`generated-pages.yml`](../.github/workflows/generated-pages.yml) | Deploy assembled Pages | 核心每日管線 | push `main` 或 `generated`（無路徑篩選）；手動；`workflow_call`；`workflow_run`：[下列上游完成](#pages-組裝的上游) | 組裝 `main` 與 `generated` 的內容並部署 GitHub Pages。 | 是 |
 | [`daily-watchdog.yml`](../.github/workflows/daily-watchdog.yml) | Daily Report Watchdog | 核心每日管線 | cron `23 17 * * *`（每日 01:23，UTC 隔日）；手動 | 檢查上一期每日報告與已收盤市場資料的日期，發送未更新或恢復通知。 | 是 |
+| [`startup-failure-watchdog.yml`](../.github/workflows/startup-failure-watchdog.yml) | Workflow startup failure watchdog | 系統監控 | cron `43 */3 * * *`（每三小時） | 列出主分支尚未進入任何 job 的啟動失敗，按 workflow 與版本驗證通知回執。 | 否（直接呼叫 action） |
 
 ### 排程新鮮度
 
@@ -57,8 +58,9 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 | [`conservative-pe-benchmark.yml`](../.github/workflows/conservative-pe-benchmark.yml) | Conservative PE benchmark | 手動檢查 | 僅 main；預設離線規劃，須另確認免費額度才可實測 | 固定四組公開證據；可只確認金鑰狀態，不發布報告、不回寫用量。 | 否 |
 | [`conservative-pe-hydrogen-compare.yml`](../.github/workflows/conservative-pe-hydrogen-compare.yml) | Conservative PE paired controls | 手動檢查 | 僅 main；預設離線，須先保留免費額度 | 對照兩組輸出上限；可選用公開憑證加密最終欄位，不發布、不回寫用量。 | 否 |
 | [`conservative-pe-muse-compare.yml`](../.github/workflows/conservative-pe-muse-compare.yml) | Conservative PE free effort controls | 手動檢查 | 僅 main；預設離線，實測需免費額度及公開憑證 | 同一公開案例交錯比較思考等級；限流即停止，只加密最終欄位，不發布、不回寫用量。 | 否 |
-| [`conservative-pe-ember-fill.yml`](../.github/workflows/conservative-pe-ember-fill.yml) | Conservative PE ember fill | 手動補資料 | 僅 main；擁有者手動並勾選確認 | 用 OpenRouter 免費 meta/muse-ember-1.1:free 先補缺的保守本益比報告，再依序替換 qwen 做的報告；限流或額度用完即停，失敗保留原報告；不動 Gemini 與每日用量帳。 | 是 |
-| [`conservative-pe-free-fill.yml`](../.github/workflows/conservative-pe-free-fill.yml) | Conservative PE free fill | 定期資料更新 | 每小時 cron `37 * * * *`（每小時 37 分，只跑 fill、DeepSeek V4.1 Flash，跑到台北 2026-12-18 17:00 為止）；僅 main；擁有者手動並勾選確認 | 用 OrcaRouter／Zro 免費的 Tencent HY4 Preview 或 DeepSeek V4.1 Flash（推理 max、輸出 16000、最多等 300 秒）。compare 模式拿幾檔 qwen 報告讓各模型同題作答，存成 artifact 供盲測，不發布；fill 模式用一個模型依序替換 qwen 報告，失敗保留原報告；不動 Gemini、OpenRouter 與每日用量帳。 | 是 |
+| [`conservative-pe-ember-fill.yml`](../.github/workflows/conservative-pe-ember-fill.yml) | Conservative PE ember fill | 手動補資料 | 僅 main；擁有者手動並勾選確認 | 用 OpenRouter 免費 meta/muse-ember-1.1:free（推理 max，路線分數 41；限時免費模型，`freeUntil` 為 2026-12-18（擁有者 2026-12-16 估計，UTC 日期當天仍可用，12/19 UTC 起在送出請求前停止））。選檔用共用規則（`scripts/conservative_pe_replacement.py`、路線排名 `config/conservative-pe-routes.json`、AA 快照 `config/conservative-pe-aa-snapshot.json`）：先補沒有的報告，再替換「寫作模型分數低於本路線」或「已 25 天以上沒更新」的報告，依「分數差 + 0.4 × 天數」混合排序，大者優先；同分或較高分路線 25 天內寫的報告、本路線自己 25 天內的報告、符號連結與讀不到的檔案都不替換；送出請求前與寫入前都再確認仍符合。請求逾時（不含 429／5xx 等拒絕）時同一檔改用 high 再試一次，該次也計入呼叫上限，且替換須在 high 等級仍成立（high 分數未知，只剩缺的與過期的報告可重試）；報告記錄實際使用的推理等級 `modelEffort`。輸入 `replace_lower_score`、`replace_stale`（預設開）；舊的 `replace_qwen`、`replace_low_aa` 保留但不再使用。限流或額度用完即停，失敗保留原報告；不動 Gemini 與每日用量帳。 | 是 |
+| [`conservative-pe-free-fill.yml`](../.github/workflows/conservative-pe-free-fill.yml) | Conservative PE free fill | 定期資料更新 | 每小時 37 分，每輪最多 10 次；原排程截至台北 2026-12-18 17:00；僅 main、擁有者 | 固定 OrcaRouter `deepseek/deepseek-v4.1-flash-1214-free`、high、16,000 tokens、300 秒，先核對官方清單每次 $0，回執只接受相同免費代號。既有外部交付 `mode=fill, routes=orca-hy4` 無須改排程；非交付的手動 HY4、OrcaRouter 0910、Zro 0910 行為不變。1214 high 分數未知，只補缺值、重做至少 25 天未更新的報告；不冒用其他分數，不改日帳。比較模式只保留答案，不發布。 | 是 |
+| [`conservative-pe-orca-1214-probe.yml`](../.github/workflows/conservative-pe-orca-1214-probe.yml) | Conservative PE OrcaRouter 1214 capability probe | 手動檢查 | 僅 main、限擁有者勾選確認、不可重跑 | 僅向已確認零價的 1214 免費別名送一次 Max 小型請求，核對快照與結算。有效推理等級無法由回執證明，視為未驗證；不發布、不改分數或配額帳。 | 否 |
 | [`conservative-pe-aa-preview.yml`](../.github/workflows/conservative-pe-aa-preview.yml) | Conservative PE AA preview | 手動檢查 | 僅 main；手動 | 只讀 AA 免費 API 與 OpenRouter、OrcaRouter 公開模型清單，列出每條免費路線會用的模型與 AA 分數；不呼叫任何模型、不動每日用量帳。 | 否 |
 | [`refresh-us-rates.yml`](../.github/workflows/refresh-us-rates.yml) | Refresh US Rates | 定期資料更新 | push `main` 的 `.github/workflows/refresh-us-rates.yml`、`scripts/build_rates.py`、`scripts/rates_analytics.py`、`scripts/rates_config.py`、`tests/test_rates.py`、`scripts/build_bond_research.py`、`tests/test_bond_research.py`、`atlas/data/yield-band-params.json`；手動 | 重建美國公債利率與債券研究報告。 | 是 |
 | [`research-data.yml`](../.github/workflows/research-data.yml) | Research public data | 定期資料更新 | cron `23 11 * * 1-5`（週一～週五 19:23）、`23 5 * * 2-6`（週二～週六 13:23）、`23 5 * * 0,1`（週日、週一 13:23，限原生排程）；push `main` 的 `scripts/*research*.py`、`scripts/build_sec_radar.py`、`scripts/build_world_assets.py`、`.github/workflows/research-data.yml`；手動 | 更新法人動向、成交量、警示、全球資產與 SEC 研究資料；週日和週一的原生排程只補上一個已完成的 BTC/USDT UTC 日 K。 | 是 |
@@ -122,7 +124,7 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 
 ### 故障通知備援的上游
 
-Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Saturday US Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、Refresh nightly market indicators、TW Margin Temperature、Dependency vulnerability audit。
+Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal、Recalibrate US breadth signals、Deploy Cloud Run (breakout alert)、Daily Report Watchdog、Workflow startup failure watchdog、Data status、Financial Statement History、Official Fundamentals (TW / US)、Deploy assembled Pages、Squash generated snapshot、Official TW archive repair、Taiwan archive gap recovery、Alpaca US missing daily bars repair、Compare Yahoo and Alpaca US daily bars、Permanent K-line Backfill、Permanent K-line five-year expansion、MA Recommendations、Taiwan stock dividends backfill、Market trading calendar、US SEC insider purchases、IPO and extended quotes、Taiwan warrant data、Conservative PE AI、Conservative PE ember fill、Conservative PE free fill、Q4 EPS from 8-K (manual)、Refresh US Rates、Research public data、Daily Stock Screener、Saturday US Screener、Deploy Supabase Edge Functions、Taiwan Theme Rotation、Taiwan Chips、Full-Market Universe、Refresh nightly market indicators、TW Margin Temperature、Dependency vulnerability audit。
 
 ### 每日權證清單
 
@@ -134,7 +136,7 @@ Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal�
 
 ### 保守本益比 AI 情境
 
-每日排程預設停用。啟用時須同時設 `CONSERVATIVE_PE_AI_ENABLED=1`、`CONSERVATIVE_PE_AI_FREE_TIER=1`。選股只讀 `docs/report/financials/*.json` 的所有檔名，由 W6 selector 決定適用性；超過 600 檔拒絕整次執行。美股名稱優先使用已發布的公開 NasdaqTrader 股票目錄（缺漏才用 SEC）；此工作不讀取私有持股或自選清單，也不持有任何 Supabase 金鑰（ADR-031）。每次 AI 請求只含一檔股票的公開名稱、代號、財報及來源。報告與生成分支均公開，股票不再適用時保留舊報告但前端不顯示。
+每日排程預設停用。啟用時須同時設 `CONSERVATIVE_PE_AI_ENABLED=1`、`CONSERVATIVE_PE_AI_FREE_TIER=1`。選股只讀 `docs/report/financials/*.json` 的所有檔名，由 W6 selector 決定適用性；超過 600 檔拒絕整次執行。W6 符合其中一項即適用（台美股相同）：最近 10～15 年 EPS 均為正且 ≥70% 年份成長或全在平均值 ±20% 內；或最近 5 年 EPS 均為正、期別連續且逐年成長。2026-12-16 實測 537 檔（台股 164、美股 373；5 年條件新增 123 檔）。美股名稱優先使用已發布的公開 NasdaqTrader 股票目錄（缺漏才用 SEC）；此工作不讀取私有持股或自選清單，也不持有任何 Supabase 金鑰（ADR-031）。每次 AI 請求只含一檔股票的公開名稱、代號、財報及來源。報告與生成分支均公開，股票不再適用時保留舊報告但前端不顯示。
 
 每日 UTC 最多**嘗試 45 檔**，不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
 
@@ -146,6 +148,11 @@ Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal�
 
 AI 情境採用 W6 同一組適用條件及 EPS 口徑。Google News RSS 僅採用可由標題確認與公司相關的近期財經消息。SEC 10-K 分部營業利益須與基期對應的財報期間及幣別相符，且只用於約束盈餘損失假設。缺少可核對的分部盈餘證據（包括目前的台灣 MOPS 樣本）時保留低信心說明，估值欄留空。程式從基期 EPS 計算情境 EPS，財務頁採用 W6 有日期的可比較日 K 收盤價。報告存放於 `docs/report/conservative-pe/<KEY>.json`，generated owner 為 `conservativePeAi`。個別失敗後仍發布成功報告，超過門檻才發送失敗通知。PR 驗證使用假資料。
 
+
+#### 補值路線共用排名與替換規則
+
+各補值 workflow（ember、HY4 每小時 free fill）仍各自用自己的金鑰、額度與執行條件，但每次執行都讀同一份路線排名 [`config/conservative-pe-routes.json`](../config/conservative-pe-routes.json)（列出每條路線的模型、支援的推理等級（由高到低）、各等級 AA 分數（未知為 null）、是否固定等級、每日上限、用量帳與限時免費的 `freeUntil`）和目前的報告狀態。排名依最高等級分數，同分時 `freeUntil` 較早到期的優先，過期的限時免費路線自動移出且不再送請求。每條路線以最高等級執行；只有確認過推理參數（`reasoning.effort`）的路線在**請求逾時**時，同一檔改用下一個等級再試一次（計入上限，且替換在該等級仍須成立）。
+替換規則（`scripts/conservative_pe_replacement.py`）：缺的報告先補（任何路線都可補，不保留給較高排名路線）；既有報告在「寫作模型分數嚴格低於本路線分數」或「已 25 天以上沒更新」時才可替換，依「分數差 + 0.4 × 天數」排序（25 天約等於 10 分）。報告分數依其 `model` 與 `modelEffort` 對照路線排名，否則用 AA 快照，查不到為未知（只會因過期被替換）。`modelEffort` 為 `provider-default-unverified`（未送推理等級）的報告不借用 AA 快照，分數視為未知；OrcaRouter／Zro 的 DeepSeek V4.1 Flash 是 0910 版，分數未知。每日 Gemini/Qwen 管線（`conservative-pe-ai.yml`）已列入排名（固定等級），但選檔仍用自己的規則：缺的、提示版本或基期變動、30 天（`REFRESH_DAYS`，前端顯示期限也依此）以上的報告優先，之後才以即時 AA 排名替換低 3 分以上的報告。
 
 #### 美股營運分部快取（本機手動，每 1～3 個月）
 

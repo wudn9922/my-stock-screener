@@ -300,6 +300,7 @@ export function BreadthBody({
   const { all, twse, tpex } = data.segments;
   return (
     <>
+      {data.update && <p className="breadth-foot" role="status">{data.update.reason}</p>}
       <BreadthRow
         label="站上 MA20"
         ratio={all.ma20}

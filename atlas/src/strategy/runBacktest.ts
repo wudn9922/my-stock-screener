@@ -188,7 +188,15 @@ export function runBacktest(input: StrategyInput): StrategyResult {
         entryCosts: position.entryCosts,
       }
     : null;
-  const lastEquity = equity.at(-1)?.equity ?? input.initialCapital;
+  const last = equity.at(-1);
+  if (position && last && finalMarkPrice !== null) {
+    // This is an estimated liquidation for the terminal comparison only:
+    // do not pretend a strategy order was filled or add a closed trade.
+    last.equity = liquidationEquity(cash, position.quantity, finalMarkPrice, commissionRate, slippageRate, costs.sellTaxBps / 10_000);
+    const terminalPeak = equity.reduce((high, point) => Math.max(high, point.equity), input.initialCapital);
+    last.drawdown = checked((terminalPeak - last.equity) / terminalPeak, 'terminal drawdown');
+  }
+  const lastEquity = last?.equity ?? input.initialCapital;
   const grossWins = trades.filter((trade) => trade.pnl > 0)
     .reduce((sum, trade) => checked(sum + trade.pnl, 'gross wins'), 0);
   const grossLosses = trades.filter((trade) => trade.pnl < 0)
@@ -239,6 +247,13 @@ function currentEquity(cash: number, position: ActivePosition | null, markPrice:
   return cash + (position ? position.quantity * markPrice : 0);
 }
 
+function liquidationEquity(cash: number, signedQuantity: number, close: number, commission: number, slip: number, tax: number) {
+  const sell = signedQuantity > 0;
+  const fillPrice = close * (sell ? 1 - slip : 1 + slip);
+  const exitFee = Math.abs(signedQuantity) * fillPrice * (commission + (sell ? tax : 0));
+  return checked(cash + signedQuantity * fillPrice - exitFee, 'liquidation equity');
+}
+
 function checked(value: number, label: string): number {
   if (!Number.isFinite(value)) throw new Error(`Strategy calculation produced a non-finite ${label}`);
   return value;
@@ -250,8 +265,9 @@ function buyAndHold(bars:readonly Bar[], capital:number, commission:number, slip
   const quantity = capital / (bars[0].open * (1+slip) * (1+commission));
   let peak = capital, maxDrawdown = 0;
   const equity = bars.map(({time,close},index) => {
-    const exit = index === bars.length-1 ? (1-slip)*(1-commission-tax) : 1;
-    const equity = checked(quantity*close*exit, 'hold equity');
+    const equity = index === bars.length - 1
+      ? liquidationEquity(0, quantity, close, commission, slip, tax)
+      : checked(quantity * close, 'hold equity');
     peak = Math.max(peak,equity);
     const drawdown = (peak-equity)/peak;
     maxDrawdown = Math.max(maxDrawdown,drawdown);

@@ -113,7 +113,7 @@ REPORT_CORE_INDEX_NAMES = {
 
 REPORT_SCAN_GROUP_NAMES = {
     "tw_all": "台股-全市場潛伏",
-    "us_all": "美股-全市場潛伏"
+    "us_all": "美股-標普 500 成分股潛伏"
 }
 
 # 趨勢圖示 → bull / bear / neutral
@@ -936,7 +936,9 @@ def build_report_groups(
                 "maList": group_ma_list,
                 "count": len(items),
                 "unmatchedCount": len(unmatched_items),
-                "items": items + unmatched_items
+                "items": items + unmatched_items,
+                **({"scanRule": metadata["scanRule"], "scanRuleAsOf": metadata["scanRuleAsOf"]}
+                   if group_key == "us_all" and metadata.get("scanRule") == "daily-scan-v2" else {}),
             }
         )
 

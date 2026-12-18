@@ -348,3 +348,19 @@ test('US regime statistics do not show the Taiwan archive roster warning', async
   await expect(row(page, 'box20')).toContainText('目前市場：弱勢');
   await expect(card(page).getByText('台股寬度若需回算，採現行名單，可能有存活者偏差。', { exact: true })).toHaveCount(0);
 });
+
+
+test('NX1: each retained full-market report discloses its own day and failed coverage', async ({ page }) => {
+  const outcomes = JSON.parse(body);
+  const width = breadthFixture();
+  const reason = '美股覆蓋不足，沿用 2026-10-30（US 全市場有效日線 4643/5311，未達 90%）';
+  Object.assign(width.markets.us, { update: { status: 'retained', reason } });
+  const weekly = '美股覆蓋不足，沿用 ' + outcomes.markets.us.asOf;
+  outcomes.markets.us.update = { status: 'retained', reason: weekly };
+  await mockBreakouts(page, outcomes);
+  await page.route('**/report/breadth.json', route => route.fulfill({ json: width }));
+  await page.goto('./?page=markets&market=us');
+  await expect(card(page).getByText(weekly, { exact: true })).toBeVisible();
+  const breadth = page.getByRole('region', { name: '美股市場寬度', exact: true });
+  await expect(breadth.getByText(reason, { exact: true })).toBeVisible();
+});

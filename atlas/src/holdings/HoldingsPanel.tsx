@@ -33,6 +33,7 @@ import { DividendCashflowCard } from './DividendCashflowCard';
 import { PositionHistory } from './PositionHistory';
 import { HoldingsTotals } from './HoldingsTotals';
 import { accountPrincipal, principalByCurrency } from './principal';
+import { useOwnedCashLedgers } from './useOwnedCashLedgers';
 import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './PrincipalSummary';
 import { retainQuotes, retainRates } from './quoteRetention';
 import { useFuturesRefresh } from './useFuturesRefresh';
@@ -234,7 +235,9 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   });
   // Hidden holdings are a view preference: every total, subtotal and note below uses `all` (visible only).
   const all = evaluated.filter((row) => row.hidden === null);
-  const principalGroups = principalByCurrency(document.accounts.map((entry) => entry.account), all, pendingAccounts);
+  const cashLedgers = useOwnedCashLedgers(document, statementStatus === null || statementStatus.links.length > 0, statementRefresh);
+  const principalGroups = principalByCurrency(document.accounts.map((entry) => entry.account),
+    all, pendingAccounts, cashLedgers, evaluated);
   const hiddenRows = evaluated.filter(
     (row): row is (typeof evaluated)[number] & { hidden: HiddenReason } => row.hidden !== null,
   );
@@ -384,7 +387,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       {shownAccounts.map((entry) => {
         const accountRows = rowsOf(entry.account.id);
         const accountHidden = hiddenRows.filter((row) => row.holding.accountId === entry.account.id);
-        const principal = accountPrincipal(entry.account, accountRows, pendingAccounts);
+        const principal = accountPrincipal(entry.account, accountRows, pendingAccounts,
+          cashLedgers.get(entry.account.id), evaluated);
         return (
           <section
             className="holdings-account"
@@ -872,6 +876,14 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         <section className="console-card" aria-label="帳戶設定">
           <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account}
             disabled={blocked || editing || creating || connecting || mexcSnapshot.loading}
+            onAdjust={async (adjustment) => {
+              setBusy(true);
+              try {
+                await store.adjustCash(selected.account.id, adjustment);
+                if (selected.account.broker === 'mexc' && access.storageMode === 'cloud') await mexc.load();
+                setMessage('已調整現金。');
+              } finally { setBusy(false); }
+            }}
             onSave={async (principal) => {
               setBusy(true);
               try {

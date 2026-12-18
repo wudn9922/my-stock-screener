@@ -6,7 +6,10 @@ import json
 import os
 import tempfile
 import unittest
+from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import Mock, call, patch
 
 import pandas as pd
 
@@ -177,6 +180,34 @@ class UsSourcesTest(unittest.TestCase):
         self.assertEqual(excluded["etf"], 2)
         for reason in ("warrant", "preferred", "fixed-income", "right", "spac", "fund"):
             self.assertIn(reason, excluded)
+
+    def test_legacy_when_issued_needs_a_current_independent_regular_listing(self):
+        header = "Symbol|Security Name|Market Category|Test Issue|Financial Status|Round Lot Size|ETF|NextShares\n"
+        lines = ("CEG|Constellation Energy Corporation - Common Stock When-Issued|Q|N|N|40|N|N\n"
+                 "SNDK|Sandisk Corporation - Common Stock When-Issued|Q|N|N|10|N|N\n"
+                 "FOO.WI|Foo - Common Stock When-Issued|Q|N|N|100|N|N\n"
+                 "FILEV|New - Common Stock When-Issued|Q|N|N|100|N|N\n")
+        directory = header + lines + "File Creation Time: 1216202621:31|||||||\n"
+        def profile(name):
+            return {"name": name + " Common Stock", "lastSale": 9, "marketCap": 1_000_000}
+
+        candidates = {"CEG": profile("Constellation Energy Corporation"), "SNDK": profile("Sandisk Corporation"),
+                      "FOO": profile("Foo"), "FILEV": profile("New"), "AES": profile("AES")}
+        def parse(rows=candidates, today="2026-12-17", text=directory):
+            return us.parse_us_listed(text, "", current_screener=rows, today=today)
+
+        self.assertFalse(parse(None))
+        self.assertFalse(parse(today="2026-12-18"))
+        self.assertFalse(parse(today="2026-12-15"))
+        self.assertFalse(parse(text=header + lines))
+        self.assertEqual(set(parse()), {"SNDK", "CEG"})
+        self.assertEqual(parse()["SNDK"]["name"], "Sandisk Corporation")
+        for case in (profile("Different"), profile("Sandisk") | {"name": "Sandisk Corporation Preferred Stock"},
+                     profile("Sandisk Corporation") | {"lastSale": 0},
+                     profile("Sandisk Corporation") | {"marketCap": None}):
+            self.assertFalse(parse({"SNDK": case}))
+        for flags in ("Q|N|N|40|Y|N", "Q|N|N|40|N|Y", "Q|Y|N|40|N|N", "Q|N|D|40|N|N"):
+            self.assertNotIn("CEG", parse(text=directory.replace("Q|N|N|40|N|N", flags)))
 
     def test_symbol_normalization(self):
         self.assertEqual(us.normalize_us_symbol("BRK.B"), "BRK-B")
@@ -577,7 +608,78 @@ def next_bar(data, day, close=None, reference=None):
             "volume": 2e6, "reference": reference if reference is not None else last}
 
 
+class RecentCoverageQueueTest(unittest.TestCase):
+    def test_noon_budget_prefix_keeps_adjustments_and_makes_room_for_recent(self):
+        tasks = {"adjusted": [f"adjust{i}" for i in range(285)], "quality": [],
+                 "recent": [f"recent{i}" for i in range(177)], "full": ["new0", "new1"],
+                 "verify": [f"verify{i}" for i in range(400)]}
+        old, old_reserved = bu.chart_queue(tasks, set())
+        # The incident recorded 51 US.noSnapshot and no US.gap; the other
+        # recent requests were not all eligible for this reservation.
+        new, reserved = bu.chart_queue(tasks, set(tasks["recent"][:51]))
+        _, saturated = bu.chart_queue(tasks, set(tasks["recent"]))
+        self.assertEqual(old_reserved, 0)
+        self.assertEqual(Counter(reason for _, _, reason in old[:200]), {"adjusted": 200})
+        self.assertEqual(Counter(reason for _, _, reason in new[:200]), {"adjusted": 150, "recent": 50})
+        self.assertEqual(reserved, 51)
+        self.assertEqual(saturated, 64)
+        self.assertCountEqual(old, new)
+        for reason in ("adjusted", "recent", "new", "verify"):
+            self.assertEqual([r for r in new if r[2] == reason], [r for r in old if r[2] == reason])
+
+    def test_only_due_missing_completed_us_sessions_can_be_reserved(self):
+        def make(now, day="2026-10-13", quote_gap=False):
+            run = bu.Run.__new__(bu.Run)
+            run.now, run.today = now, "2026-10-14"
+            run.cache_dir = ".fixture-not-on-disk"
+            run.args = SimpleNamespace(archive_dir=".fixture-archive", report_dir=".fixture-report")
+            run.markets = ("TW", "US")
+            run.pending, run.stats, run.us_profiles = {}, Counter(), {}
+            run.save, run.log = lambda: None, lambda _: None
+            run.closed_dates = lambda _: set()
+            run.snapshots = {"TW": {"date": "2026-10-14"}, "US": {"date": day}}
+            run.calendars = {}
+            us = ["ALFA", "BETA", "CHARLIE", "DUE", "COOLDOWN", "CURRENT", "NEW"]
+            run.listing = {"US": dict.fromkeys(us), "TW": {"2330.TW": None}}
+            entries = {s: {"full": "2026-10-01", "last": "2026-10-12",
+                           "verified": run.today} for s in [*us, "2330.TW"]}
+            for symbol in ("ALFA", "BETA", "CHARLIE"):
+                entries[symbol]["archiveAdjustmentBlocked"] = True
+            entries["COOLDOWN"]["retryAfter"] = "2026-10-15"
+            entries["CURRENT"]["last"] = "2026-10-13"
+            entries["NEW"].pop("full")
+            if quote_gap:
+                entries["DUE"]["last"] = "2026-10-09"
+                run.snapshots["US"]["bars"] = {"DUE": {"date": day, "open": 100, "high": 101,
+                                                      "low": 99, "close": 100, "volume": 5_000}}
+            run.state = {"symbols": entries}
+            with (patch.object(report_metrics, "read_universe_json", return_value={}),
+                  patch.object(bu.os.path, "exists", side_effect=lambda p: "/bars/" in str(p))):
+                return run.plan(), entries
+
+        done, after = make(NOW)
+        self.assertEqual(done, [
+            ("ALFA", "full", "adjusted"), ("BETA", "full", "adjusted"), ("CHARLIE", "full", "adjusted"),
+            ("DUE", "recent", "recent"), ("2330.TW", "recent", "recent"), ("NEW", "full", "new"),
+        ])
+        self.assertEqual(after["COOLDOWN"]["retryAfter"], "2026-10-15")
+        with_quote_gap, _ = make(NOW, quote_gap=True)
+        self.assertEqual(with_quote_gap, done)
+        before_close, _ = make(datetime(2026, 10, 13, 18, 0, tzinfo=timezone.utc))
+        self.assertEqual(before_close, [*done[:3], done[4], done[3], done[5]])
+        holiday, _ = make(NOW, "2026-10-11")  # Sunday is never a completed exchange session.
+        self.assertEqual(holiday, [*done[:3], done[4], done[5]])
+
+    def test_no_reservable_data_leaves_every_lane_in_legacy_order(self):
+        tasks = {"adjusted": ["A", "B", "C", "D"], "quality": ["Q"],
+                 "recent": ["2330.TW", "SUSPECT"], "full": ["NEW"], "verify": ["V"]}
+        queue, reserved = bu.chart_queue(tasks, {"NOT_QUEUED"})
+        self.assertEqual(reserved, 0)
+        self.assertEqual([symbol for symbol, _, _ in queue], ["A", "B", "C", "D", "Q", "2330.TW", "SUSPECT", "NEW", "V"])
+
+
 class EndToEndTest(unittest.TestCase):
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.cache = os.path.join(self.tmp.name, "cache")
@@ -783,6 +885,35 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(cached.index[-1].strftime("%Y-%m-%d"), "2026-10-14", symbol)
         self.assertEqual(self.universe()["markets"]["TW"]["asOf"], "2026-10-14")
 
+        note = self.universe()["markets"]["TW"]["note"]
+        self.assertIn("上市 STOCK_DAY_ALL 資料日 2026-10-13，落後 2026-10-14", note)
+        self.assertIn("Yahoo 批次報價 0 檔、Yahoo 日 K 核驗流程 4 檔", note)
+        self.assertTrue(any("Yahoo 日 K 核驗流程 4 檔" in line for line in logs))
+
+    @patch.object(bu, "TW_BATCH_FALLBACK_MIN", 1)
+    def test_stale_twse_credit_only_fallbacks_that_reach_report_day(self):
+        data = world()
+        net = self.complete_cache(data)
+        net.today_bars = {s: next_bar(data[s], "2026-10-14" if s.endswith(".TWO") else "2026-10-13")
+                          for s in TW_SYMBOLS}
+        # One current batch quote; one old quote and two old daily histories
+        # must not be counted as successful fallback. TPEx is not TWSE either.
+        current = next_bar(data["2330.TW"], "2026-10-14")
+        quotes = {"quoteResponse": {"result": [
+            {"symbol": symbol, "regularMarketTime": int(datetime.fromisoformat(day + "T05:30:00+00:00").timestamp()),
+             "regularMarketOpen": current["open"], "regularMarketDayHigh": current["high"],
+             "regularMarketDayLow": current["low"], "regularMarketPrice": current["close"],
+             "regularMarketVolume": current["volume"]}
+            for symbol, day in [("2330.TW", "2026-10-14"), ("1101.TW", "2026-10-13")]
+        ]}}
+        with patch.object(net, "quote", return_value=quotes):
+            code, job, _ = self.run_job(net, now=datetime(2026, 10, 14, 10, tzinfo=timezone.utc), markets="TW")
+        self.assertEqual(code, 0, job.problems)
+        note = self.universe()["markets"]["TW"]["note"]
+        self.assertIn("2026-10-14 上市日線：Yahoo 批次報價 1 檔、Yahoo 日 K 核驗流程 0 檔", note)
+        self.assertEqual(job.entry("2330.TW")["last"], "2026-10-14")
+        self.assertEqual(job.entry("1101.TW")["last"], "2026-10-13")
+
     def test_equal_feed_dates_are_both_used(self):
         data = world()
         net = self.complete_cache(data)
@@ -790,6 +921,7 @@ class EndToEndTest(unittest.TestCase):
         code, job, _ = self.run_job(net, now=datetime(2026, 10, 15, 1, 0, tzinfo=timezone.utc), markets="TW")
         self.assertEqual(code, 0, job.problems)
         self.assertFalse(any("落後" in warning for warning in job.warnings))
+        self.assertNotIn("Yahoo 批次報價", self.universe()["markets"]["TW"]["note"])
         self.assertEqual(job.stats["TW.appended"], len(TW_SYMBOLS))
 
     def test_zero_volume_stock_is_excluded(self):
@@ -1154,10 +1286,6 @@ class CoexistenceTest(unittest.TestCase):
             self.assertEqual(document["reportDate"], "2026-10-14")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class NetworkTransportRetryTest(unittest.TestCase):
     """A transport error (curl's "HTTP/2 stream reset", seen on TPEx) is retried once over plain HTTP/1.1."""
 
@@ -1187,6 +1315,74 @@ class NetworkTransportRetryTest(unittest.TestCase):
         net.crumb = None
         return net
 
+    def test_tp_ex_cash_snapshot_retry_does_not_retry_rate_limit(self):
+        from requests.exceptions import ReadTimeout
+        run = bu.Run.__new__(bu.Run)
+        run.sleep = Mock()
+        run.log = Mock()
+        url = bu.TPEX_DAILY_URL
+        run.net = Mock()
+        run.net.get_json.side_effect = [bu.HttpError(522, url), ReadTimeout(), {"data": "complete"}]
+        self.assertEqual(run.fetch_json(url), ({"data": "complete"}, None))
+        self.assertEqual([c.args[0] for c in run.sleep.call_args_list], [3, 10])
+        run.net.get_json.reset_mock(side_effect=True)
+        run.net.get_json.side_effect = bu.RateLimited(429, url)
+        self.assertEqual(run.fetch_json(url), (None, "RateLimited, status=429"))
+        run.net.get_json.assert_called_once()
+
+    def cash_run(self, outcomes):
+        run = bu.Run.__new__(bu.Run)
+        run.sleep, run.log = Mock(), Mock()
+        primary, plain = Mock(), Mock()
+        primary.get.side_effect = outcomes
+        run.net = self.network(primary, plain)
+        return run, primary, plain
+
+    def test_tpex_cash_503_twice_then_clean_json(self):
+        for url in (bu.TPEX_DAILY_URL, bu.TPEX_COMPANIES_URL):
+            with self.subTest(url=url):
+                run, primary, plain = self.cash_run(
+                    [self.Response(503), self.Response(503), self.Response(200, '[{"data":"complete"}]')]
+                )
+                self.assertEqual(run.fetch_json(url), ([{"data": "complete"}], None))
+                self.assertEqual(primary.get.call_args_list, [call(url, params=None, headers=None, timeout=60)] * 3)
+                self.assertEqual(run.sleep.call_args_list, [call(3), call(10)])
+                plain.get.assert_not_called()
+
+    def test_tpex_cash_range_exhausts_three_attempts_without_retrying_after_cap(self):
+        for status in (*range(500, 505), *range(520, 528)):
+            with self.subTest(status=status):
+                run, primary, _ = self.cash_run([self.Response(status)] * 3)
+                self.assertEqual(run.fetch_json(bu.TPEX_DAILY_URL), (None, f"HttpError, status={status}"))
+                self.assertEqual(primary.get.call_count, 3)
+                self.assertEqual(run.sleep.call_args_list, [call(3), call(10)])
+
+    def test_tpex_cash_rate_limit_and_non_json_each_request_once(self):
+        for status, body, error in (
+            (429, "{}", "RateLimited, status=429"),
+            (200, "<html>unavailable</html>", "SourceFormatError, status=-"),
+            (505, "{}", "HttpError, status=505"),
+            (528, "{}", "HttpError, status=528"),
+        ):
+            with self.subTest(status=status):
+                run, primary, plain = self.cash_run([self.Response(status, body)])
+                self.assertEqual(run.fetch_json(bu.TPEX_DAILY_URL), (None, error))
+                primary.get.assert_called_once()
+                plain.get.assert_not_called()
+                run.sleep.assert_not_called()
+
+    def test_tpex_cash_retries_network_and_read_timeout_then_succeeds(self):
+        from requests.exceptions import ConnectionError, ReadTimeout
+
+        run, primary, plain = self.cash_run([ConnectionError(), ReadTimeout(), self.Response(200)])
+        # The existing HTTP/1.1 route also failed; only then does the outer
+        # public-read retry back off and make the next bounded attempt.
+        plain.get.side_effect = [ConnectionError(), ReadTimeout()]
+        self.assertEqual(run.fetch_json(bu.TPEX_DAILY_URL), ([], None))
+        self.assertEqual(primary.get.call_count, 3)
+        self.assertEqual(plain.get.call_count, 2)
+        self.assertEqual(run.sleep.call_args_list, [call(3), call(10)])
+
     def test_transport_error_falls_back_to_http11_once(self):
         primary = self.Session(RuntimeError("curl: (92) HTTP/2 stream 5 reset by server"))
         plain = self.Session(self.Response(200, '[{"a": 1}]'))
@@ -1200,3 +1396,7 @@ class NetworkTransportRetryTest(unittest.TestCase):
         with self.assertRaises(bu.HttpError):
             self.network(self.Session(self.Response(503)), plain).get("https://www.tpex.org.tw/x")
         self.assertEqual(plain.calls, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()

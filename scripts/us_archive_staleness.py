@@ -1,6 +1,7 @@
-"""Read-only audit of the checked-out archive against the active US listing, not the screener output."""
+"""Read-only audit of the checked-out US archive against active listings and recent signals."""
 
 from bisect import bisect_right
+from collections import Counter
 from datetime import date, timedelta
 import json
 import re
@@ -8,7 +9,7 @@ from pathlib import Path
 from zoneinfo import ZoneInfo
 
 from scripts.kline_instruments import url_path
-from scripts.market_holds import ARCHIVE_REASONS
+from scripts.market_holds import ARCHIVE_REASONS, retired_guard_recheck, revision_cooling, revision_detail
 
 THRESHOLD = 3
 NY = ZoneInfo("America/New_York")
@@ -43,16 +44,20 @@ def recent_scan_members(report_dir, now):
     members = set()
     present = 0
     for day in days:
-        path = root / f"US-{day}-daily-scan-v1.json"
-        if not path.is_file():
+        shards = [(kind, root / f"US-{day}-{kind}.json") for kind in ("daily-scan-v1", "daily-scan-v2")]
+        present_shards = [(kind, path) for kind, path in shards if path.is_file()]
+        if not present_shards:
             continue
+        if len(present_shards) != 1:
+            raise ValueError("two scan versions for one US trading session")
+        kind, path = present_shards[0]
         doc = json.loads(path.read_text(encoding="utf-8"))
         if (
             not isinstance(doc, dict)
             or doc.get("version") != 1
             or doc.get("market") != "US"
             or doc.get("triggerDate") != day
-            or doc.get("signalType") != "daily-scan-v1"
+            or doc.get("signalType") != kind
             or not isinstance(doc.get("rows"), list)
         ):
             raise ValueError("invalid recent US scan shard")
@@ -125,7 +130,8 @@ def inspect(archive_dir, roster, entries, journal, now, scan_members=()):
     return sorted(overdue, key=lambda r: (-r[2], r[0])), unknown
 
 
-def report(archive_dir, roster, entries, journal, now, log, report_dir):
+def report(archive_dir, roster, entries, journal, now, log, report_dir, *, observation=None, recovery=None):
+    present, total = 0, 21
     try:
         members, present, total = recent_scan_members(report_dir, now)
         if present != total:
@@ -134,13 +140,40 @@ def report(archive_dir, roster, entries, journal, now, log, report_dir):
         members = set()
         log("Archive freshness: daily-scan evidence unavailable; inspecting listed symbols")
     overdue, unknown = inspect(archive_dir, roster, entries, journal, now, members)
+    if observation is not None:
+        revisioned = {s: entries.get(s) or {} for s, *_, reason in overdue if reason == "us-source-revision"}
+        today = now.date().isoformat()
+        listed_revision = {s: e for s, e in revisioned.items() if s in roster}
+        observation.update({
+            "version": 1, "observedAt": now.isoformat(), "count": len(overdue),
+            "reasonCounts": dict(sorted(Counter(r[4] for r in overdue).items())),
+            "signalOnly": sum(symbol not in roster for symbol, *_ in overdue),
+            "unknownIndex": len(unknown), "scanSessions": present,
+            "sourceRevision": {
+                "reasonCounts": dict(sorted(Counter(revision_detail(e) for e in revisioned.values()).items())),
+                "cooldown": sum(revision_cooling(e, today) for e in listed_revision.values()),
+                "due": sum(not e.get("retryAfter") or (isinstance(e["retryAfter"], str)
+                           and e["retryAfter"] <= today) for e in listed_revision.values()),
+                "legacyEligible": sum(retired_guard_recheck(e, today) for e in listed_revision.values()),
+            },
+        })
+    if recovery is not None:
+        recovery.update((symbol, day) for symbol, day, *_ in overdue if symbol in roster)
     if overdue:
         log(
             f"::warning::{len(overdue)} listed/recent-signal US archives stale >{THRESHOLD} completed XNYS sessions at checkout"
         )
     for symbol, last, age, lower_bound, reason in overdue:
+        cache = entries.get(symbol) or {}
+        # Never print private error strings. A journal rejection is historical
+        # evidence, not a diagnosis of today's market price or listing status.
+        phase = ("recent-signal-only" if symbol not in roster else
+                 "adjustment-held" if cache.get("archiveAdjustmentBlocked") else
+                 "cooldown" if str(cache.get("retryAfter") or "") > now.date().isoformat() else
+                 "cache-ahead" if str(cache.get("last") or "") > last else
+                 "no-cache" if not cache.get("last") else "recheck")
         log(
-            f"archive_stale symbol={symbol} lastDate={last} sessions={'≥' if lower_bound else ''}{age} reason={reason} listed={symbol in roster}"
+            f"archive_stale symbol={symbol} lastDate={last} sessions={'≥' if lower_bound else ''}{age} reason={reason} listed={symbol in roster} state={phase}"
         )
     if unknown:
         log(f"Archive lastDate unavailable ({len(unknown)} monitored US symbols): {','.join(unknown)}")

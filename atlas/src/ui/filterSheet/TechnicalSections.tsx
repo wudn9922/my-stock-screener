@@ -1,10 +1,11 @@
 import type { Dispatch, SetStateAction } from 'react';
 import {
-  AMBUSH_MIN_VOLUME_TW, AMBUSH_MIN_TURNOVER_US, AMBUSH_PRESET_LABEL, AMOUNT_PRESETS, SHARE_VOLUME_PRESETS,
+  AMBUSH_PRESET_LABEL, AMOUNT_PRESETS, SHARE_VOLUME_PRESETS,
   TREND_FLAGS, TREND_LABELS, VOLATILITY_FILTERS, VOLATILITY_EDITOR_BOUNDS, VOLUME_PRESETS,
-  amountThresholdOf, amountUnit, ambushPreset, formatAmount, isCustomVolume, toggleVolume,
+  amountThresholdOf, amountUnit, dailyLatentPreset, formatAmount, isCustomVolume, toggleVolume,
   trendFlagUnavailable, volumeThresholdOf, type FilterState,
 } from '../../pages/screenerFilters';
+import { latentCriteria } from '../../pages/screenerLabels';
 import { formatMarketVolume, marketVolumeUnit, marketVolumeValue } from '../format';
 import { Choice, RangeSlider, Section, TermInput, type ChoiceOption } from './Controls';
 import type { FilterSectionProps, FilterSheetProps } from './types';
@@ -44,20 +45,21 @@ export function TechnicalSections(props: TechnicalSectionsProps) {
   const benchmark = market === 'US' ? 'S&P 500（SPY）' : '加權指數（^TWII）';
   // The preset needs the MA20 distance and slope; a group without them cannot show its result.
   const presetBlocked = trendFlagUnavailable('near20', availability) ?? trendFlagUnavailable('slope', availability)
-    ?? (market === 'US' ? availability.amt : null);
+    ?? availability.dayVol;
 
   return (
     <>
       <Section title="快速組合" unavailable={presetBlocked}>
         <div className="fs-chips" role="group" aria-label="快速組合">
-          <button type="button" className="fs-chip" disabled={invalidDraft} onClick={() => { if (!invalidDraft) props.onPreset(ambushPreset(market)); }}>
+          <button type="button" className="fs-chip" disabled={invalidDraft || !!presetBlocked} onClick={() => { if (!invalidDraft && !presetBlocked) props.onPreset(dailyLatentPreset(market)); }}>
             {AMBUSH_PRESET_LABEL}
           </button>
         </div>
         <p className="fs-hint">
-          貼近MA20＋MA20上彎{market === 'TW' ? `＋20 日均量 ≥${formatMarketVolume(AMBUSH_MIN_VOLUME_TW, market)}` : `＋20 日均額 ≥${formatAmount(AMBUSH_MIN_TURNOVER_US, market)}`}，依 RS 百分位由強到弱；會取代目前條件，各項之後可個別移除。
+          {latentCriteria(market)}會取代目前條件，各項可個別移除。
         </p>
       </Section>
+      {draft.dayVol != null && <p className="fs-hint">最新日 K 成交量 ≥{formatMarketVolume(draft.dayVol, market)} <button type="button" className="fs-chip" onClick={() => update({ dayVol: null })}>移除日成交量門檻</button></p>}
       <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股顯示整張（1 張＝1,000 股），不足一張顯示股數；自訂仍可輸入小數張數。美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">
         <Choice
           label="平均成交量門檻"
@@ -132,7 +134,7 @@ export function TechnicalSections(props: TechnicalSectionsProps) {
       </Section>
       <Section
         title="均線乖離"
-        hint="收盤價相對均線的百分比，高於為正、低於為負。預設 EMA20；有個股固定均線參數時，改用其中最小期數的 MA。各股票獨立判斷；滑到兩端代表不限。"
+        hint="收盤距 EMA20 的百分比，與表格的簡單 MA20（SMA20）不同。有個股固定均線參數時，這項篩選會用最小期數的固定 MA；EMA20 排序仍按 EMA20。滑到兩端代表不限。"
         unavailable={availability.ema20}
       >
         <RangeSlider label={props.hasFixedMAs ? '固定最小均線／EMA20' : 'EMA20'} value={draft.ema20 ?? undefined} onChange={(range) => update({ ema20: range ?? null })} />

@@ -2,6 +2,26 @@ import { z } from "zod";
 import { reportUrl } from "./loadReport";
 import { archiveHealthSchema } from "./archiveHealth";
 
+// Expected UTC slots in data-status.yml (08:35 / 18:35 / 23:35 Taipei).
+const STATUS_SLOT_MINUTES = [35, 10 * 60 + 35, 15 * 60 + 35] as const;
+const UTC_DAY_MS = 86_400_000;
+
+/**
+ * A snapshot keeps its freshness for one scheduled interval, not a fixed 15 hours.
+ * Anchor the interval to the actual snapshot time so event-driven or queued
+ * publications just before/after a scheduled slot do not become stale immediately.
+ */
+export function dataStatusSnapshotExpiresAt(generatedAt: string): number | null {
+  const snapshot = Date.parse(generatedAt);
+  if (!Number.isFinite(snapshot)) return null;
+  const utcDay = Math.floor(snapshot / UTC_DAY_MS) * UTC_DAY_MS;
+  const slots = [-1, 0, 1].flatMap(offset =>
+    STATUS_SLOT_MINUTES.map(minutes => utcDay + offset * UTC_DAY_MS + minutes * 60_000));
+  const preceding = slots.filter(slot => slot <= snapshot).at(-1);
+  const following = slots.find(slot => slot > snapshot);
+  return preceding === undefined || following === undefined ? null : snapshot + following - preceding;
+}
+
 export const DATA_STATUS_LABELS = {
   ok: "正常",
   late: "延遲",
@@ -70,6 +90,44 @@ const heldInput = z.object({
   (change === null || (change.delta === count - change.previousCount &&
     Date.parse(change.previousObservedAt) < Date.parse(observedAt))),
 );
+export const STALE_US_LABELS = {
+  ...HOLD_REASON_LABELS,
+  "nonpositive-or-nonfinite-price": "曾拒收非正或缺漏價格",
+  "nonpositive-or-nonfinite-price; alpaca:no-bar": "曾拒收價格且備援無資料",
+  "archive-adjustment-blocked": "封存調整待核對",
+  unknown: "尚無足夠紀錄判斷",
+} as const;
+export const SOURCE_REVISION_LABELS = {
+  "legacy-ohl": "舊規則：開高低差異",
+  "close-mismatch": "收盤價比對未通過",
+  "invalid-row": "來源或封存資料列無效",
+  "history-gap": "歷史交易日不完整",
+  "split-evidence": "拆併股比例或生效日待核對",
+  "source-evidence": "來源證據不足",
+  unclassified: "尚無細分紀錄",
+} as const;
+const sourceRevision = z.object({
+  reasonCounts: z.partialRecord(z.enum(Object.keys(SOURCE_REVISION_LABELS) as (keyof typeof SOURCE_REVISION_LABELS)[]), holdCount),
+  cooldown: holdCount, due: holdCount, legacyEligible: holdCount,
+});
+const staleUS = z.object({
+  observedAt: timestamp, count: holdCount, signalOnly: holdCount, unknownIndex: holdCount,
+  scanSessions: holdCount.max(21),
+  reasonCounts: z.partialRecord(z.enum(Object.keys(STALE_US_LABELS) as (keyof typeof STALE_US_LABELS)[]), holdCount),
+  sourceRevision: sourceRevision.optional().catch(undefined),
+}).refine(({ count, signalOnly, reasonCounts }) =>
+  signalOnly <= count && Object.values(reasonCounts).every(n => n > 0) &&
+  Object.values(reasonCounts).reduce((total, n) => total + n, 0) === count,
+).transform(audit => {
+  const detail = audit.sourceRevision;
+  const total = audit.reasonCounts["us-source-revision"] ?? 0;
+  if (!detail) return audit;
+  const counts = Object.values(detail.reasonCounts);
+  return counts.every(n => n > 0) && counts.reduce((sum, n) => sum + n, 0) === total
+    && detail.cooldown + detail.due <= total && detail.legacyEligible <= detail.cooldown
+    && detail.legacyEligible <= (detail.reasonCounts["legacy-ohl"] ?? 0)
+    ? audit : { ...audit, sourceRevision: undefined };
+});
 const optionalHeldInput = heldInput.nullable().optional().catch(null);
 const knownCadence = z.object({
   cron: z.array(z.string().regex(/^[0-9*,/ -]+$/).max(60)).min(1).max(12),
@@ -130,6 +188,7 @@ const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
   archiveHealth: archiveHealthSchema.optional().catch(undefined),
+  archiveStaleUS: staleUS.nullish().catch(null),
   artifactOutcomes: z.object({ stockDigest: digestOutcome.nullable().catch(null) }).optional().catch(undefined),
   sources: z
     .array(
@@ -218,6 +277,17 @@ export function parseDataStatus(value: unknown): DataStatusResult {
   slot.setUTCHours(8,47,0,0); // 16:47 Asia/Taipei
   slot.setUTCDate(slot.getUTCDate() - (slot.getUTCDay()+1)%7);
   if (slot > snapshot) slot.setUTCDate(slot.getUTCDate()-7);
+  // #741 reached main on 12/12 at 16:38:17 UTC, after that day's
+  // slot. Never reconstruct a missed delivery from a pre-launch snapshot.
+  if (slot < new Date('2026-12-19T08:47:00Z')) {
+    for (const run of parsed.data.workflows) {
+      if (run.file === "schedule-us-saturday.yml" && run.status === "late") {
+        run.status = "not_due";
+        run.reason = "尚未到首次排程（12/19）";
+      }
+    }
+    return { status: "ok", data: parsed.data };
+  }
   for (const run of parsed.data.workflows) {
     if (run.file !== "schedule-us-saturday.yml" || run.status !== "completed" || run.conclusion !== "success") continue;
     const published = run.delivery?.lastReceiptSlot ?? run.startedAt;

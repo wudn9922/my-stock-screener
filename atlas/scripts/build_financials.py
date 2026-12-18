@@ -66,7 +66,7 @@ import statistics
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
 
@@ -87,6 +87,13 @@ SOURCE_VALUES = (*OFFICIAL_SOURCES, "yahoo")
 # index.json item: date of the last SEC companyfacts check (seed_financials_sec.py --due). Kept apart from
 # checkedAt, which is the Yahoo check date; run_refresh and seed_financials_sec.update_index carry it over
 SEC_CHECKED_KEY = "secCheckedAt"
+SEC_MARKET_ATTEMPT_KEY = "secMarketAttemptedAt"
+SEC_MARKET_OUTCOME_KEY = "secMarketOutcome"
+SEC_MARKET_STATUS_KEY = "secMarketQuarterStatus"
+SEC_MARKET_ROTATION_KEY = "usSecMarketRotation"
+SEC_MARKET_OUTCOMES = ("advanced", "no-verified-new-quarter")
+SEC_MARKET_QUARTER_STATUSES = ("independent-basis", "stale", "usable", "unavailable")
+SEC_MARKET_RUN_STATUSES = ("checked", "no-request", "source-hold", "no-contact")
 REQUEST_DELAY = 0.15
 DEFAULT_BUDGET_SECONDS = 600
 MAX_CONSECUTIVE_FAILURES = 8
@@ -1256,7 +1263,7 @@ def fiscal_label_eligible_ends(annual, quarterly):
     return eligible
 
 
-def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_quarter_ends=None):
+def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_quarter_ends=None, *, prefer_sec=False):
     """Assign annual FYs and quarterly FY/FQs, using each actual annual end as the anchor.
 
     A quarter belongs to the first annual end on or after it, provided that end is within 371 days.
@@ -1264,13 +1271,20 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
     the latest annual end continue from that end's month. When there are no annual periods, retain
     the caller's existing month-based (or year-only) behavior.
     """
+    from us_fiscal_basis import row_actual_end
+
     anchors = []
+    confirmed = []
     for item in annual:
-        item["fy"] = fiscal_year(item["end"])
-        day = parse_day(item["end"])
+        end = (row_actual_end(item) if prefer_sec else item["end"])
+        item["fy"] = fiscal_year(end)
+        day = parse_day(end)
         if day is not None:
-            anchors.append((day, item["end"], item["fy"]))
-    anchors.sort(key=lambda anchor: anchor[0])
+            anchor = (day, end, item["fy"])
+            anchors.append(anchor)
+            if item.get("src") == "sec" or end != item["end"]:
+                confirmed.append(anchor)
+    anchors = sorted(confirmed if prefer_sec and confirmed else anchors)
 
     if not anchors:
         for item in quarterly:
@@ -1287,8 +1301,9 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
     for item in quarterly:
         if eligible is not None and item.get("end") not in eligible:
             continue
-        quarter_day = parse_day(item["end"])
-        effective_quarter = effective(item["end"])
+        end = row_actual_end(item) if prefer_sec else item["end"]
+        quarter_day = parse_day(end)
+        effective_quarter = effective(end)
         owner = next(
             (anchor for anchor in anchors
              if 0 <= (anchor[0] - quarter_day).days <= 371),
@@ -1582,12 +1597,15 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     adjusted = repair_split_eps([annual, quarterly], events) > 0 or adjusted
     adjusted = split_adjusted(adjusted, stored["adjusted"], annual + quarterly)
 
-    end_month = fy_end_month([p["end"] for p in annual])
+    from us_fiscal_basis import authoritative_fy_end_month
+
+    end_month = ((authoritative_fy_end_month(annual) if market == "US" else None)
+                 or fy_end_month([p["end"] for p in annual]))
     if end_month is None and market == "TW":
         end_month = 12     # Taiwan companies report on the calendar year
     eligible_ends = fiscal_label_eligible_ends(annual, quarterly) if market == "US" else None
     assign_fiscal_labels(
-        annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends,
+        annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends, prefer_sec=market == "US",
     )
 
     revisions = merge_revisions(stored["revisions"], revised_a + revised_q, annual, quarterly, renamed)
@@ -1876,6 +1894,34 @@ def index_item(document, checked=None, last_listed=None):
     }
 
 
+def carry_sec_market_checkpoint(item, previous, key, document, today):
+    """The Yahoo and SEC writers rebuild index rows, not the SEC rotation cursor."""
+    if (key != financials_key(key) or market_of(key) != "US"
+            or document.get("symbol") != key or document.get("market") != "US"):
+        return
+    stamp = previous.get(SEC_MARKET_ATTEMPT_KEY)
+    attempt = parse_day(stamp)
+    # Do not infer an attempt from an alias, another issuer, an outcome alone,
+    # or a future timestamp that would suppress genuinely due work.
+    if attempt is not None and attempt.isoformat() == stamp and attempt <= today:
+        item[SEC_MARKET_ATTEMPT_KEY] = stamp
+        outcome = previous.get(SEC_MARKET_OUTCOME_KEY)
+        if outcome in SEC_MARKET_OUTCOMES:
+            item[SEC_MARKET_OUTCOME_KEY] = outcome
+    status = previous.get(SEC_MARKET_STATUS_KEY)
+    if status in SEC_MARKET_QUARTER_STATUSES:
+        item[SEC_MARKET_STATUS_KEY] = status
+
+
+def previous_sec_market_rotation(index, today):
+    receipt = index.get(SEC_MARKET_ROTATION_KEY)
+    if not isinstance(receipt, dict) or receipt.get("status") not in SEC_MARKET_RUN_STATUSES:
+        return None
+    stamp = receipt.get("checkedOn")
+    checked = parse_day(stamp)
+    return receipt if checked is not None and checked.isoformat() == stamp and checked <= today else None
+
+
 def same_content(stored, document):
     """Equal apart from the run's timestamps."""
     def strip(value):
@@ -2086,12 +2132,17 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         if parse_day(checked):
             items[key]["incomeCheckedAt"] = checked
     if sec is not None and not stats["stopped"] and clock() < deadline:
-        from latest_quarter_income import supplement
+        from latest_quarter_income import missing_receipted_operating_income, supplement
         from sec_client import FetchError, SecForbidden, TooManyFailures
 
         due = [key for key in listed if key in documents and key not in observations
                and documents[key].get("symbol") == key and documents[key].get("currency") == "USD"
-               and partial_quarter_due(documents[key], today, items[key].get("incomeCheckedAt", "1970-01-01"))
+               and (partial_quarter_due(documents[key], today, items[key].get("incomeCheckedAt", "1970-01-01"))
+                    or (missing_receipted_operating_income(documents[key])
+                        and (end := parse_day(documents[key]["quarterly"]["end"][-1])) is not None
+                        and 0 <= (today - end).days <= REPORT_DUE_DAYS
+                        and (today - (parse_day(items[key].get("incomeCheckedAt")) or date(1970, 1, 1))).days
+                        >= PARTIAL_QUARTER_RECHECK_DAYS))
                and (documents[key]["quarterly"].get("fq") or [None])[-1] in (1, 2, 3)]
         due.sort(key=lambda k: items[k].get("incomeCheckedAt", ""))
         stats["secIncomeFilled"] = []
@@ -2142,16 +2193,19 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             for name in ("secGapCheckedAt", "secFillCheckedAt"):
                 if isinstance(previous.get(name), str):
                     item[name] = previous[name]
+            carry_sec_market_checkpoint(item, previous, key, documents[key], today)
             final[key] = item
         elif previous:
             final[key] = dict(previous, lastListed=last_listed)
     stats["misses"] = len(misses)
+    market_rotation = previous_sec_market_rotation(index, today)
     write_atomic(os.path.join(out_dir, "index.json"), {
         "version": VERSION,
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
         "items": final,
         "misses": dict(sorted(misses.items())),
         "failures": dict(sorted(failed.items())),
+        **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}
            if observations else {}),
     })

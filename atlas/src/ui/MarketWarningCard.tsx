@@ -1,3 +1,4 @@
+import { MarketDate } from './MarketDate';
 import { palette } from '../app/palette';
 import { useEffect, useId, useState } from 'react';
 import type { MarketWarnings } from '../report/schema';
@@ -75,12 +76,12 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       <span className="mw-summary-text"><b>多頭末期警示</b><small>{observed} 項觀察 · {unknown} 項資料不足</small></span>
       <span className="mw-summary-count">{correction ? <b>修正中</b> : <><b>{latest.warning_level}</b><small> 項亮燈</small></>}</span>
     </button>
-    {report.update?.status === 'retained' && <p className="mw-update-note" role="status">本市場未更新，保留 {report.asOf} 的已發布資料。原因：{report.update.reason}</p>}
+    {report.update?.status === 'retained' && <p className="mw-update-note" role="status">本市場未更新，保留 <MarketDate value={report.asOf} /> 的已發布資料。原因：{report.update.reason}</p>}
     {correction && <p className="mw-update-note" role="status">
-      目前為修正中，本警示用於多頭末期，暫不適用。{cfg.indices[0]} 距近 60 個有效交易日收盤高點 −{(drawdown * 100).toFixed(1)}% · 資料日 {report.asOf}
+      目前為修正中，本警示用於多頭末期，暫不適用。{cfg.indices[0]} 距近 60 個有效交易日收盤高點 −{(drawdown * 100).toFixed(1)}% · 資料日 <MarketDate value={report.asOf} />
     </p>}
     {(!compact || open) && <div className="mw-detail" id={detailId}>
-    <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{correction ? '修正中，僅列原始燈號' : unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><time>{report.asOf}</time></div>
+    <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{correction ? '修正中，僅列原始燈號' : unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><MarketDate value={report.asOf} /></div>
     <p className="mw-purpose">不是買賣訊號；回測顯示無法預測修正時點，但亮燈後下一次修正較深的比例較高</p>
     <ul className="mw-lights">{lights.map(light => <li key={light.label} data-state={light.na || light.value === null ? 'na' : light.value ? 'warning' : 'off'}>
       <i aria-hidden="true" /><span>{light.label}</span><b>{light.na ? '不適用（無歷史驗證）' : light.value === null ? (light.reason ?? '資料不足') : light.value ? '警示' : '未亮燈'}</b>
@@ -117,7 +118,7 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       {report.limitations.map(text => <p key={text}>{text}</p>)}
       {data.evidence.map(text => <p className="mw-evidence" key={text}>{text}</p>)}
       <details><summary>完整門檻設定</summary><pre>{JSON.stringify(params, null, 2)}</pre></details>
-      <p>資料日 {report.asOf} · 計算時間 {report.update?.generatedAt ?? data.generatedAt} · 有效 {report.evaluated}／{report.universeCount} 檔 · 名單日 {report.listingAsOf}</p>
+      <p>資料日 <MarketDate value={report.asOf} /> · 計算時間 <MarketDate value={report.update?.generatedAt ?? data.generatedAt} timestamp /> · 有效 {report.evaluated}／{report.universeCount} 檔 · 名單日 <MarketDate value={report.listingAsOf} /></p>
     </ResearchNote>
     </div>}
   </>;

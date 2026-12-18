@@ -6,6 +6,8 @@ import {
   holdingDecimal,
   replaceAccount,
   validateHoldingsDocument,
+  validateCashAdjustmentInput,
+  type CashAdjustment,
   type HoldingAccount,
   type Holding,
   type HoldingsDocument,
@@ -79,6 +81,8 @@ export class HoldingsStore {
     const account = { ...previous.account };
     if (principal === null) delete account.principal;
     else account.principal = holdingDecimal(principal);
+    account.principalSetAt = new Date().toISOString(); // An actual local edit, never legacy decode.
+    delete account.principalOpening; // Device accounts have no linked statement source.
     const next = validateHoldingsDocument({
       version: 1,
       accounts: this.snapshot.document.accounts.map((entry) =>
@@ -87,6 +91,22 @@ export class HoldingsStore {
     });
     await this.write(next, 'holdings.setPrincipal', { accountId: id, principal, expectedRevision: previous.revision });
   }
+  async adjustCash(id: string, input: Omit<CashAdjustment, 'at'>) {
+    this.active();
+    const previous = this.snapshot.document.accounts.find(entry => entry.account.id === id);
+    if (!previous?.account.principal) throw new Error('請先設定本金。');
+    const adjustment = validateCashAdjustmentInput(input);
+    const existing = previous.account.cashAdjustments?.find(item => item.id === adjustment.id);
+    if (existing && existing.note===adjustment.note && existing.amount===adjustment.amount) return;
+    const account = {...previous.account,
+      cashAdjustments:[...(previous.account.cashAdjustments ?? []), {...adjustment,at:new Date().toISOString()}]};
+    const next = validateHoldingsDocument({
+      version:1,accounts:this.snapshot.document.accounts.map(entry=>
+        entry.account.id===id ? {...entry,account,revision:entry.revision+1} : entry),
+    });
+    await this.write(next,'holdings.adjustCash',{accountId:id,adjustment,expectedRevision:previous.revision});
+  }
+
   async removeAccount(id: string) {
     this.active();
     const previous = this.snapshot.document.accounts.find((a) => a.account.id === id);

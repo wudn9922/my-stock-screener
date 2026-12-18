@@ -17,10 +17,11 @@ const DEVICE = 'atlasdev.' + 'a'.repeat(43);
 const SESSION_STORAGE_KEY = 'sb-bxhqpfeberqbtxymghyt-auth-token';
 const OTP = '453291';
 
-async function setup(page: Page, { legacy = false, conflict = false } = {}) {
+async function setup(page: Page, { legacy = false, conflict = false, cloud = false } = {}) {
   let accountKey: string | null = null;
   let lineUserId: string | null = null;
   let attempts = 0;
+  let digestEnabled = false;
   const actions: string[] = [];
   const sends: boolean[] = [];
   const refreshes: string[] = [];
@@ -103,7 +104,12 @@ async function setup(page: Page, { legacy = false, conflict = false } = {}) {
       return route.fulfill({ json: accessEnvelope(LINE, 'device') });
     expect(bearer).toBe(`Bearer ${AUTH_TOKEN}`);
     expect(body).not.toHaveProperty('idToken');
-    if (body.action === 'access.get' && accountKey) return route.fulfill({ json: accessEnvelope(accountKey, 'device') });
+    if (body.action === 'access.get' && accountKey) return route.fulfill({ json: accessEnvelope(accountKey, cloud ? 'cloud' : 'device') });
+    if (cloud && body.action === 'push.status') return route.fulfill({ json: { ok: true, data: { devices: [], configured: true, limit: 10 } } });
+    if (cloud && ['push.eventDigest.status', 'push.eventDigest.save'].includes(body.action)) {
+      if (body.action === 'push.eventDigest.save') digestEnabled = body.enabled;
+      return route.fulfill({ json: { ok: true, data: { available: true, enabled: digestEnabled } } });
+    }
     if (body.action === 'account.createEmailAccount') accountKey = E_KEY;
     if (body.action === 'account.linkLine') {
       expect(body.lineIdToken).toBe(LINE_TOKEN);
@@ -239,4 +245,20 @@ test('new email account keeps its storage when LINE is added and removed after a
   expect(fx.actions).toContain('account.unlinkLine');
   await page.getByRole('button', { name: '登出', exact: true }).click();
   await expect(page.getByRole('form', { name: '信箱登入' })).toBeVisible();
+});
+
+test('email without LINE or Web Push receives a warning after enabling event reminders', async ({ page }) => {
+  const fx = await setup(page, { cloud: true });
+  await page.goto('./?page=console');
+  await enterEmail(page);
+  await page.getByRole('button', { name: '建立新帳號' }).click();
+  await expect(page.getByText('LINE 尚未連結', { exact: true })).toBeVisible();
+  await page.goto('./?page=console&view=notifications');
+  const toggle = page.getByRole('switch', { name: /持股／觀察清單事件提醒/ });
+  await expect(toggle).toBeEnabled();
+  await expect(page.getByText(/目前沒有可送達的通知管道/)).toHaveCount(0);
+  await toggle.click();
+  await expect(toggle).toBeChecked();
+  await expect(page.getByText(/目前沒有可送達的通知管道/)).toBeVisible();
+  expect(fx.actions.filter(action => action === 'push.eventDigest.save')).toHaveLength(1);
 });

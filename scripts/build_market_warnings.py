@@ -21,6 +21,7 @@ import build_breakouts as bo
 import build_full_market_breakouts as full
 from build_breadth import write_json_atomic
 from market_warnings_log import append_observations
+from market_retention import InsufficientCoverage, retained
 from swing_cohort import COUNTING_MODEL, included, swing_attempts
 from market_sessions import UNKNOWN_VOLUME_DATES, market_prices, primary_reference
 from breakout_outcomes import BARRIER_PCT, CLOSE_BUFFER_ATR, GATE_ATR_PERIOD, OBSERVATION_DAYS
@@ -308,7 +309,7 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     cfg = params["markets"][market]
     frames = spec["frames"]
     if not frames:
-        raise ValueError(f"{market} 沒有完整名單日線")
+        raise InsufficientCoverage(f"{market} 沒有完整名單日線")
     start = min(min(frame.index) for frame in frames.values())
     start = min(start, *(min(indices[symbol].index) for symbol in cfg["indices"]))
     calendar = completed_calendar(market, now, start)
@@ -319,13 +320,13 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     clipped, closed = market_prices(clipped,reference,spec.get('closedSessions',()),market=market,official=spec.get('officialSessions'))
     calendar = calendar[~calendar.strftime("%Y-%m-%d").isin(closed)]
     if not clipped:
-        raise ValueError(f"{market} 沒有已收盤有效日線")
+        raise InsufficientCoverage(f"{market} 沒有已收盤有效日線")
     as_of = bo.as_of_date(clipped)
     calendar = calendar[calendar <= as_of]
     close, volume, valid = stock_matrices(clipped, calendar)
     evaluated = int(valid.iloc[-1].sum())
     if evaluated / spec["listed"] < params["minCoverage"] or evaluated < params["minEvaluated"]:
-        raise ValueError(f"{market.upper()} 全市場有效日線 {evaluated}/{spec['listed']}，覆蓋不足，保留舊檔")
+        raise InsufficientCoverage(f"{market.upper()} 全市場有效日線 {evaluated}/{spec['listed']}，覆蓋不足，保留舊檔")
     leaders = leader_membership(close, volume, market, params)
     events = market_attempts(clipped, valid, calendar, market, params)
     successes = matured_rates(events, leaders, calendar, cfg["successWindow"], params)
@@ -455,6 +456,17 @@ def build_payload(inputs, indices, now, previous=None, archive_dir=None):
             markets[key]["update"] = {"status": "updated", "checkedAt": now.isoformat(),
                                        "generatedAt": now.isoformat(), "reason": None}
             updated += 1
+        except InsufficientCoverage as exc:
+            # An unusable or mismatched prior must not turn a failed calculation
+            # into a successful update. The immutable log ignores retained rows.
+            if (not prior or previous.get("version") != 1
+                    or not PARAMS["minEvaluated"] <= prior["evaluated"] <= prior["universeCount"]
+                    or prior["evaluated"] < PARAMS["minCoverage"] * prior["universeCount"]
+                    or prior["latest"] != prior["series"][-1] or prior["latest"]["date"] != prior["asOf"]
+                    or any(prior["indices"][symbol]["latest"]["date"] != prior["asOf"]
+                           for symbol in cfg["indices"])):
+                raise
+            markets[key] = retained(key, prior, previous["generatedAt"], now.isoformat(), str(exc))
         except IndexDailyError as exc:
             reason = str(exc)
             if prior and "asOf" in prior:
@@ -468,7 +480,7 @@ def build_payload(inputs, indices, now, previous=None, archive_dir=None):
             print(f"Market warnings {key.upper()} 未更新：{reason}；" +
                   (f"保留 {prior['asOf']} 已發布資料" if prior and "asOf" in prior else "尚無可保留的已發布資料"), flush=True)
     if not updated:
-        raise IndexDailyError("兩個市場的指數日線都未取得，保留整份舊檔")
+        raise IndexDailyError("兩個市場都無法更新，保留整份舊檔")
     return {"version": 1, "generatedAt": now.isoformat(),
             "params": {**PARAMS, "swingCountingModel": COUNTING_MODEL}, "evidence": EVIDENCE, "markets": markets}
 

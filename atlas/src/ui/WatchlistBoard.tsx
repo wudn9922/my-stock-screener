@@ -1,3 +1,4 @@
+import { stockDisplayName } from './format';
 import {metric,orderRows,useColumns,MetricCell} from './MarketColumns';
 import {useCompactLayout} from './useCompactLayout';
 import {loadUniverse} from '../report/universe';
@@ -196,7 +197,8 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const waitingForQuote = awaitingLive || (hidingOldDaily && !failure);
   const quoteDayId = useId(), sparkId = useId();
   const ticker = displayTicker(row.symbol);
-  const fullName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
+  const rawName = row.name !== row.symbol ? row.name : resolvedName?.symbol === row.symbol ? resolvedName.name : null;
+  const fullName = rawName ? stockDisplayName(row.symbol, rawName) : null;
   const tone = toneClass(quote?.changePct);
   return (
     <li ref={ref}>
@@ -206,7 +208,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
         data-quote-history-window="6mo"
         href={`?page=chart&symbol=${encodeURIComponent(row.symbol)}`}
         aria-describedby={quoteDay ? quoteDayId : sparkId}
-        aria-label={`${row.name === row.symbol ? ticker : `${row.name} ${ticker}`} 行情，開啟個股`}
+        aria-label={`${fullName ? `${fullName} ${ticker}` : ticker} 行情，開啟個股`}
         onClick={(event) => {
           if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
           event.preventDefault();

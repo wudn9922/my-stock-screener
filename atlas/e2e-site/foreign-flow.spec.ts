@@ -29,6 +29,21 @@ async function switchStock(page: Page, symbol: string) {
   await expect(page.getByTestId('active-symbol')).toHaveText(symbol);
 }
 
+async function pickFlowTimeframe(page: Page, timeframe: '1D' | '1W' | '1M', isMobile: boolean) {
+  // Focus/viewport and the chart dock can be rebuilt when the preceding
+  // symbol or period loads. Activate only after the current chart is ready.
+  await expect(page.locator('.chart-loading')).toBeHidden();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await settleLayout(page);
+  const button = page.getByRole('button', { name: `週期 ${timeframe}`, exact: true });
+  if (isMobile) await button.tap();
+  else await button.click();
+  // An input action can finish without selecting the period. Separate input
+  // acknowledgement from the condition being tested (removal of the pane).
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(new RegExp(`[?&]tf=${timeframe}(?:&|$)`));
+}
+
 async function openForeignDetails(flow: ReturnType<Page['getByRole']>) {
   const disclosure = flow.locator('.foreign-flow-disclosure');
   if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'false') {
@@ -129,6 +144,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await test.info().attach('390px 外資日線副圖', { body: await page.screenshot(), contentType: 'image/png' });
   }
   await openForeignDetails(flow);
+  await expect(flow.getByTestId('otc-holding-range')).toHaveText(`持股自 ${days[8]} · 缺日不連線`);
   await expect(readout).toHaveText(/資料至 2026-10-07/);
   const plot = page.getByTestId('chart');
   await plot.scrollIntoViewIfNeeded();
@@ -197,14 +213,20 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     expect(value).toBe(sample.text);
     await expect(header).toContainText(`O ${sample.open}`);
   }
-  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  await pickFlowTimeframe(page, '1W', isMobile);
   await expect(flow).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1M', exact: true }).click();
+  await pickFlowTimeframe(page, '1M', isMobile);
   await expect(flow).toHaveCount(0);
   await switchStock(page, '2330.TW');
-  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  // The ticker appears before the listed stock and fixed dock have settled.
+  // Prove this is the new stock's daily chart and that its pane was mounted.
+  await expect(header).toContainText(`O ${candlePrice.format(dailyBars('2330.TW').at(-1)!.open)}`);
+  await expect(flow).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '搜尋股票' })).toBeHidden();
+  await pickFlowTimeframe(page, '1W', isMobile);
   await expect(flow).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await pickFlowTimeframe(page, '1D', isMobile);
+  await expect(flow).toBeVisible();
   await openForeignDetails(flow);
   await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();
@@ -275,7 +297,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   }
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');
-  await expect(flow).toContainText('資料自 2026-10-20 · 資料至 2026-10-22 · 2 日');
+  await expect(flow).toContainText('資料自 2026-10-20 · 買賣超資料至 2026-10-22 · 2 日');
   await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
 
@@ -346,7 +368,7 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   expect(listedFlowReads).toBe(0);
 });
 
-test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through loading, error, hover and latest', async ({ page, isMobile }) => {
+test('[foreign-flow] OTC compact loading/error and native legend do not reflow through hover and latest', async ({ page, isMobile }) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '1240.TWO';
@@ -399,7 +421,20 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   const plot = page.getByTestId('chart');
   const readout = details.locator('.foreign-flow-value');
   const widths = [320, 375, 390] as const;
-  const starting = new Map<number, { flowHeight: number; plotTop: number }>();
+  const leavePlot = async () => {
+    // Recovery can scroll the chart under (1, 1), so leave the actual chart
+    // for a hit-tested point on the fixed site navigation rather than a
+    // coordinate that may now be a valid historical K-line hover.
+    const nav = (await page.locator('.site-tabbar').boundingBox())!;
+    const point = { x: nav.x + nav.width / 4, y: nav.y + nav.height / 2 };
+    const outside = await page.evaluate(({ x, y }) => {
+      const target = document.elementFromPoint(x, y);
+      return !!target?.closest('.site-tabbar') && !target.closest('.chart-host');
+    }, point);
+    expect(outside).toBe(true);
+    await page.mouse.move(point.x, point.y);
+  };
+  const starting = new Map<string, { flowHeight: number; plotTop: number }>();
   async function collapsed() {
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     await expect(details).toBeHidden();
@@ -414,12 +449,15 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const textRows: DOMRect[] = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-        if (!node.textContent?.trim()) continue;
+        if (!node.textContent?.trim() || getComputedStyle(node.parentElement!).clipPath !== 'none') continue;
         const range = document.createRange();
         range.selectNodeContents(node);
         textRows.push(...[...range.getClientRects()].filter(rect => rect.width > 1 && rect.height > 1));
       }
+      const native = wrapper.querySelector('.foreign-pane-readout[data-native-pane]') !== null;
+      const pane = document.querySelector('[data-atlas-pane="foreign"]')?.getBoundingClientRect();
       return {
+        native, sourceAtNativePane: !!pane && buttonBox.top >= pane.top - 1 && buttonBox.bottom <= pane.bottom + 1,
         flowHeight: box.height,
         plotTop: chart.top - ohlc.top,
         horizontalOverflow: document.scrollingElement!.scrollWidth - innerWidth,
@@ -431,8 +469,10 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   }
   async function checkCollapsed(width: number) {
     const current = await collapsed();
-    const baseline = starting.get(width);
+    const state = width + ':' + current.native;
+    const baseline = starting.get(state);
     expect(current.flowHeight).toBeLessThanOrEqual(46);
+    if (current.native) expect(current.sourceAtNativePane).toBe(true);
     expect(current.horizontalOverflow).toBeLessThanOrEqual(0);
     expect(current.inlineOverflow).toBeLessThanOrEqual(1);
     expect(current.clippedText).toBeLessThanOrEqual(1);
@@ -440,7 +480,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     if (baseline) {
       expect(Math.abs(current.flowHeight - baseline.flowHeight)).toBeLessThanOrEqual(1);
       expect(Math.abs(current.plotTop - baseline.plotTop)).toBeLessThanOrEqual(1);
-    } else starting.set(width, current);
+    } else starting.set(state, current);
   }
 
   for (const width of widths) {
@@ -470,7 +510,14 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
   await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
   for (const width of widths) {
     await page.setViewportSize({ width, height: 844 });
-    await page.mouse.move(1, 1);
+    if (width === widths[0]) {
+      const before = await page.evaluate(() => ({
+        mainScrollTop: document.querySelector('.site-main')?.scrollTop,
+        oldPointInsideChart: !!document.elementFromPoint(1, 1)?.closest('.chart-host'),
+      }));
+      await test.info().attach('chart recovery scroll and former exit coordinate', { body: JSON.stringify(before), contentType: 'application/json' });
+    }
+    await leavePlot();
     if (!isMobile) await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
     await expect(disclosure).not.toContainText('末筆無資料');
     await expect(disclosure).toHaveAccessibleName(/0\.00%/);
@@ -502,11 +549,11 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
     await expect(details.getByRole('link', { name: '外資及陸資持股比例' })).toBeVisible();
     await expect(details).toContainText('每日淨買賣張數（不含外資自營商）');
     await expect(details).toContainText('2026-10-06，較舊快照');
-    await expect(details).toContainText(`資料自 ${day(bars[0]!.time)} · 資料至 ${day(bars.at(-2)!.time)} · 99 日`);
+    await expect(details).toContainText(`資料自 ${day(bars[0]!.time)} · 買賣超資料至 ${day(bars.at(-2)!.time)} · 99 日`);
     await expect(details.locator('.foreign-flow-value')).toContainText(/\d{4}-\d{2}-\d{2} · (?:無資料|[+\-\d,]+ 張)/);
     await disclosure.click();
     await checkCollapsed(width);
-    await page.mouse.move(1, 1);
+    await leavePlot();
     // Changing timeline or viewport must not reopen the panel.
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
   }
@@ -514,7 +561,7 @@ test('[foreign-flow] OTC summary stays on one row at 320, 375 and 390px through 
 });
 
 
-test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375 and 390px', async ({ page }) => {
+test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native source and dock visible at 375 and 390px', async ({ page }) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '2745.TWO';
@@ -564,17 +611,20 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     await settleLayout(page);
     return pane(0).evaluate(canvas => {
       const rect = canvas.getBoundingClientRect();
-      const host = canvas.closest('.chart-host')!.getBoundingClientRect();
+      const host = canvas.closest('.chart-host')!;
       const headerBox = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
       const toolbar = document.querySelector('.chart-toolbar')!.getBoundingClientRect();
       const disclosure = document.querySelector('.foreign-flow-disclosure')?.getBoundingClientRect();
+      const flowPane = host.querySelector('[data-atlas-pane="foreign"]')?.getBoundingClientRect();
+      const nav = document.querySelector('.site-tabbar')!.getBoundingClientRect();
       return {
         paneY: rect.top - headerBox.top,
         paneH: rect.height,
-        toolbarGap: toolbar.top - host.bottom,
+        toolbarGap: toolbar.top - host.getBoundingClientRect().bottom,
         plotAfterHeader: rect.top >= headerBox.bottom,
         controlsAfterPlot: toolbar.top >= rect.bottom,
-        disclosureAfterToolbar: disclosure === undefined || disclosure.top >= toolbar.bottom - 1,
+        sourceInsideFlow: !disclosure || !!flowPane && disclosure.top >= flowPane.top - 1 && disclosure.bottom <= flowPane.bottom + 1,
+        dockBeforeNav: toolbar.bottom <= nav.top + 1,
         overflow: document.scrollingElement!.scrollWidth - innerWidth,
       };
     });
@@ -607,7 +657,7 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     const without = await geometry();
     const before = await visibleBars();
     await setForeign(true);
-    await expect.poll(async () => Math.abs((await geometry()).paneH - without.paneH)).toBeLessThanOrEqual(1);
+    await expect.poll(async () => (await geometry()).sourceInsideFlow).toBe(true);
     const withFlow = await geometry();
     await test.info().attach(`2745.TWO ${width}px main pane bounds`, {
       body: JSON.stringify({ disabled: without, enabled: withFlow }),
@@ -617,7 +667,11 @@ test('[foreign-flow] enabling the OTC pane preserves the same candle plot at 375
     expect(Math.abs(withFlow.toolbarGap)).toBeLessThanOrEqual(2);
     expect(withFlow.plotAfterHeader).toBe(true);
     expect(withFlow.controlsAfterPlot).toBe(true);
-    expect(withFlow.disclosureAfterToolbar).toBe(true);
+    // The fixed viewport is shared among natives panes, not expanded behind the
+    // site nav. Adding one must leave a usable majority for prices.
+    expect(withFlow.paneH).toBeGreaterThan(without.paneH * .7);
+    expect(withFlow.sourceInsideFlow).toBe(true);
+    expect(withFlow.dockBeforeNav).toBe(true);
     expect(withFlow.overflow).toBeLessThanOrEqual(0);
     expect(await visibleBars()).toEqual(before);
     await setForeign(false);
@@ -800,15 +854,18 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await openForeignDetails(region);
   await expect(region).toContainText('FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究');
   await expect(region).toContainText('資料至 ' + dates[3]);
+  const summary = region.getByTestId('listed-flow-summary');
+  await expect(summary).toContainText('資料至 ' + dates[3] + ' · 3 日 · 持股 3.20%');
+  await expect(region.locator('.foreign-flow-details').getByText(/資料至/)).toHaveCount(1);
   const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
-  await expect(panes).toHaveCount(2);
+  await expect(panes).toHaveCount(3); // price, paired flow/holding, separate volume
   const flow = region.locator('.foreign-flow-value');
   await expect(flow).toHaveText(dates[3] + ' · +3,289 張');
   await expect(region.getByRole('button', { name: '總持股趨勢' })).toHaveAttribute('aria-pressed', 'true');
   const total = region.getByLabel('外資總持股（張）');
   await expect(total).toHaveText(dates[3] + ' · 80,103 張');
   await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[3]!.slice(5).replace('-', '/')} 外資 +3,289 張 · 持股 80,103 張（3.20%）`);
-  await expect(panes).toHaveCount(2);
+  await expect(panes).toHaveCount(3); // price, paired flow/holding, separate volume
   for (const [i, amount] of [[2, '0 張'], [1, '無資料'], [0, '-1,100 張']] as const) {
     await total.press('ArrowLeft');
     await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 張');
@@ -833,8 +890,97 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect.poll(() => requests.at(-1)).toBe('2317.TW');
   await expect(region).toContainText('授權待確認');
   await expect(region).not.toContainText('80,103');
-  await expect(panes).toHaveCount(1);
+  await expect(region.locator('.foreign-pane-readout')).toHaveCount(0);
+  await expect(page.getByTestId('chart').locator('[data-atlas-pane="foreign"]')).toHaveCount(0);
+  // A compact stock chart keeps its ordinary volume pane even without access
+  // to private foreign data. No foreign pane or values may survive sign-out.
+  await expect(panes).toHaveCount((page.viewportSize()?.width ?? 1440) <= 480 ? 2 : 1);
   expect(leaks).toEqual([]);
+});
+
+const batch18Viewports = [
+  { width: 1440, height: 900 }, { width: 1194, height: 834 }, { width: 834, height: 1194 }, { width: 390, height: 844 },
+];
+
+test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating the report date', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
+  try {
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    const listed = '2330.TW';
+    const listedDays = dailyBars(listed).slice(-4).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+    await page.route('**/market-chart?listedFlow=2330.TW', route => route.fulfill({ json: {
+      symbol: listed, status: 'ok',
+      flow: listedDays.map(date => ({ date, net: -9502000 })),
+      holdings: listedDays.map(date => ({ date, count: 17489871000, pct: 67.39 })),
+    } }));
+    const region = page.getByRole('region', { name: '外資買賣超' });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openPersonalChart(page);
+    await openForeignDetails(region);
+    const summary = region.getByTestId('listed-flow-summary');
+    await expect(summary).toContainText('持股 67.39%');
+    // Use an ordinary desktop context for 1440, not an oversized DPR-3 iPhone.
+    for (const viewport of batch18Viewports) {
+      await page.setViewportSize(viewport);
+      await settleLayout(page);
+      await openForeignDetails(region);
+      await expect(summary).toBeVisible();
+      if (viewport.width >= 834) {
+        const box = (await summary.boundingBox())!;
+        expect(box.height).toBeLessThanOrEqual(17);
+      }
+    }
+  } finally { await page.close(); }
+});
+
+test('[foreign-flow] B18 K2/CH5: OTC price, flow and volume use distinct pane bounds', async ({ browser, baseURL, browserName }, info) => {
+  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
+  try {
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    const otc = '6488.TWO';
+    const index = JSON.parse(researchFixtureBody('institutions.json').toString());
+    const storage = index.storage.markets.TWO;
+    const sample = JSON.parse(researchFixtureBody('institutions/TWO.json').toString())[0];
+    const field = (row: unknown[], name: string) => storage.shapes[String(row[0])].indexOf(name) + 1;
+    sample[field(sample, 'symbol')] = otc;
+    const rowsAt = field(sample, 'rows');
+    const example = sample[rowsAt][1];
+    sample[rowsAt] = [null, ...dailyBars(otc).slice(-4).map(bar => {
+      const row = structuredClone(example);
+      row[field(row, 'date')] = new Date(bar.time * 1000).toISOString().slice(0, 10);
+      return row;
+    })];
+    const body = JSON.stringify(sample);
+    storage.records[otc] = [2, Buffer.byteLength(body), 0];
+    await page.route('**/research/institutions.json', route => route.fulfill({ json: index }));
+    await page.route('**/research/institutions/TWO.json', route => route.fulfill({ status: 206, body, contentType: 'application/json' }));
+
+    const panes = page.getByTestId('chart').locator('.tv-lightweight-charts tr:not(:last-child):has(td:nth-child(2) canvas)');
+    const region = page.getByRole('region', { name: '外資買賣超' });
+    await page.goto(`./?page=chart&symbol=${otc}&tf=1D`);
+    await expect(region.locator('.foreign-pane-readout')).not.toHaveText('');
+    await expect(panes).toHaveCount(3);
+    for (const viewport of [...batch18Viewports, { width: 500, height: 844 }, { width: 834, height: 992 }]) {
+      await page.setViewportSize(viewport);
+      await settleLayout(page);
+      // After a responsive portal remount, wait for all three native panes
+      // and measure them in one frame instead of mixing two resize states.
+      await expect.poll(() => panes.evaluateAll(rows => {
+        const [price, foreign, volume] = rows.map(row => row.getBoundingClientRect());
+        return {
+          count: rows.length,
+          priceAboveFlow: !!price && !!foreign && price.bottom <= foreign.top + 1,
+          flowAboveVolume: !!foreign && !!volume && foreign.bottom <= volume.top + 1,
+          usableVolumeHeight: (volume?.height ?? 0) > 20,
+        };
+      })).toEqual({ count: 3, priceAboveFlow: true, flowAboveVolume: true, usableVolumeHeight: true });
+      if (viewport.width === 390 && browserName === 'chromium' && info.project.name.startsWith('desktop-')) {
+        await page.getByTestId('chart').screenshot({ path: info.outputPath('batch18-foreign-volume-390.png'), scale: 'css' });
+      }
+    }
+  } finally { await page.close(); }
 });
 
 test('[foreign-flow] quota and empty do not appear as zero; hidden listed indicator makes no request', async ({ page }) => {
@@ -1023,7 +1169,8 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
   const otcFlow = page.getByRole('region', { name: '外資買賣超' });
   await openForeignDetails(otcFlow);
   await expect(otcFlow.locator('.foreign-flow-value')).toHaveText('資料至 2026-10-07 · -2,738 張');
-  await expect(otcFlow.getByText(/資料自 .* · 資料至 2026-10-07/)).toBeVisible();
+  await expect(otcFlow.getByText(/資料自 .* · 買賣超資料至 2026-10-07/)).toBeVisible();
+  await expect(otcFlow.getByTestId('otc-holding-range')).toHaveText('持股自 ' + dates.at(-3));
   await page.setViewportSize({ width: 600, height: 992 });
   await settleLayout(page);
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-07-tpex-flow-600.png')});

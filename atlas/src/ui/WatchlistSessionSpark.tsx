@@ -7,9 +7,9 @@ import type { Bar, Quote } from '../market-data/MarketDataProvider';
 import { confirmedRegularSessionPoints, queueSessionSeed, sessionPath, sessionSeed, watchlistClosePublication, watchlistPrint, type Sample } from './watchlistSession';
 import { formatDateTime, toneClass } from './format';
 
-/** Row change wins for both daily and intraday charts; use the path only when no row change exists. */
-export function watchlistSparkTone(change: number | null | undefined, trend: number | null | undefined) {
-  return toneClass(typeof change === 'number' && Number.isFinite(change) ? change : trend);
+/** Only the intraday line follows the row quote; a daily-history fallback represents its own period. */
+export function watchlistSparkTone(change: number | null | undefined, trend: number | null | undefined, intraday = true) {
+  return toneClass(intraday && typeof change === 'number' && Number.isFinite(change) ? change : trend);
 }
 
 const serverAccess = { status: 'pending' } as const;
@@ -28,7 +28,7 @@ export function WatchlistSessionSpark({
   change,
 }: {
   symbol: string;
-  /** The row’s change against the previous close; either sparkline takes the same colour. */
+  /** The row’s change against the previous close, shared with the verified intraday line. */
   change?: number | null;
   active: boolean;
   descriptionId: string;
@@ -107,7 +107,7 @@ export function WatchlistSessionSpark({
   return (
     <span className="wb-spark-cell" title={note}>
       <svg
-        className={'wb-spark ' + watchlistSparkTone(change, path?.trend ?? history?.trend)}
+        className={'wb-spark ' + watchlistSparkTone(change, path?.trend ?? history?.trend, !!path)}
         viewBox="0 0 72 24"
         role="img"
         aria-label={note}

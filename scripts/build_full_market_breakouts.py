@@ -22,6 +22,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import build_breakouts as bo  # noqa: E402
 import breakout_regimes as regimes  # noqa: E402
 import universe_cache as uc  # noqa: E402
+from market_retention import resolve_coverage  # noqa: E402
 from build_breadth import load_daily_bars, write_json_atomic  # noqa: E402
 from market_sessions import archive_primary, archive_official_days, market_prices, read_policy, POLICY_FILE  # noqa: E402
 
@@ -173,14 +174,36 @@ def build_payload(inputs, generated_at):
     return payload
 
 
-def insufficient_markets(payload):
-    problems = bo.insufficient_markets(payload)
-    for key, market in payload["markets"].items():
-        listed = market["universeCount"]
-        coverage = market["evaluated"] / listed if listed else 0
-        if coverage < MIN_COVERAGE:
-            problems.append(f"{key.upper()} 全市場有效日線 {market['evaluated']}/{listed}（{coverage:.1%}），未達 {MIN_COVERAGE:.0%}")
+def coverage_problems(payload):
+    problems = {}
+    for key in ("tw", "us"):
+        issues = bo.insufficient_markets(payload, expected=(key,))
+        market = payload["markets"].get(key)
+        if market:
+            listed = market["universeCount"]
+            coverage = market["evaluated"] / listed if listed else 0
+            if not MIN_COVERAGE <= coverage <= 1:
+                issues.append(f"{key.upper()} 全市場有效日線 {market['evaluated']}/{listed}（{coverage:.1%}），未達 {MIN_COVERAGE:.0%}")
+        if issues:
+            problems[key] = "；".join(issues)
     return problems
+
+
+def insufficient_markets(payload):
+    return list(coverage_problems(payload).values())
+
+
+def verified_prior(key, market):
+    coverage = market["coverage"]
+    latest = market["monthly"]["points"][-1]
+    return (market["universe"] == LABELS[key]
+            and not coverage_problems({"markets": {key: market}}).get(key)
+            and coverage["loaded"] + coverage["missing"] == market["universeCount"]
+            and coverage["loaded"] - market["evaluated"] == market["stale"]
+            and min(market["stale"], coverage["missing"]) >= 0
+            and latest["status"] == "ok" and latest["asOf"] == market["asOf"] == market["monthly"]["referenceDate"]
+            and set(market["windows"]["1m"]["strategies"]) == set(ACTIVE_STRATEGIES)
+            and latest["strategies"] == market["windows"]["1m"]["strategies"])
 
 
 def archive_snapshot(report_path, as_of):
@@ -246,15 +269,16 @@ def main(argv=None):
     parser.add_argument("--out", default=bo.DEFAULT_OUT)
     parser.add_argument("--breadth-dir", type=Path, default=Path(bo.DEFAULT_OUT).parent,
                         help="Published breadth.json and breadth-us-history.csv (independent of output path)")
+    parser.add_argument("--previous", help="Read-only published baseline for offline replay")
     args = parser.parse_args(argv)
     now = datetime.now(timezone.utc).replace(microsecond=0)
     try:
         inputs = load_inputs(args.cache_dir, now.date().isoformat())
         attach_regime_histories(inputs, args.breadth_dir, Path(args.cache_dir).parent / "kline-archive")
         payload = build_payload(inputs, now.isoformat())
-        problems = insufficient_markets(payload)
-        if problems:
-            raise ValueError("；".join(problems))
+        problems = coverage_problems(payload)
+        resolve_coverage(payload, args.previous or args.out, problems, verified_prior)
+        payload["asOf"] = max(m["asOf"] for m in payload["markets"].values())
     except (OSError, ValueError, TypeError) as exc:
         print(f"❌ 全市場進場成功率未更新，保留原檔：{exc}")
         # Existing saved results remain discoverable even if today's coverage
@@ -266,7 +290,8 @@ def main(argv=None):
         return 1
     try:
         write_json_atomic(args.out, payload)
-        snapshot = archive_snapshot(args.out, payload["asOf"])
+        # A partial refresh is not a new immutable paired measurement.
+        snapshot = None if problems else archive_snapshot(args.out, payload["asOf"])
         if snapshot:
             print(f"✅ 已保留 20 日勝率快照：{snapshot}")
         write_archive_index(args.out)
@@ -274,6 +299,8 @@ def main(argv=None):
         print(f"❌ 全市場進場成功率／快照發布失敗（既有快照不變）：{exc}")
         return 1
     for key, market in payload["markets"].items():
+        if key in problems:
+            continue
         print(f"✅ {key.upper()} 全市場進場成功率：{market['asOf']}，有效日線 {market['evaluated']}/{market['universeCount']} 檔，"
               f"缺漏 {market['coverage']['missing']}、未成交／停更 {market['stale']} 檔")
         for window_key, window in market["windows"].items():

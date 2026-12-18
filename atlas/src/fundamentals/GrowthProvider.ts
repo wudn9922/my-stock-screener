@@ -24,6 +24,8 @@ const originOf = (value: unknown): GrowthOrigin | null => ORIGINS.find((origin) 
 export interface GrowthRecord {
   /** EPS YoY % per quarter (up to 12), index 0 = latest; null when the year-ago EPS was ≤ 0 or missing. */
   epsYoY: (number | null)[];
+  /** Two published EPS values used on a common share basis for exceptionally small bases/rates. */
+  epsLatestPair?: { current: number; prior: number; basis: 'basic' | 'diluted' };
   /** Revenue YoY % per quarter (up to 12), index 0 = latest. */
   revYoY: (number | null)[];
   /** Latest quarter turned from a loss (year-ago EPS ≤ 0) to a profit. */
@@ -93,6 +95,13 @@ const maskFlags = (mask: unknown, length: number): boolean[] => {
   return Array.from({ length }, (_, slot) => ((bits >> slot) & 1) === 1);
 };
 const dateText = (value: unknown) => (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : null);
+
+function latestEpsPair(raw: unknown): GrowthRecord['epsLatestPair'] {
+  if (!Array.isArray(raw)) return undefined;
+  const [current, prior, basis] = raw as unknown[];
+  return typeof current === 'number' && Number.isFinite(current) && typeof prior === 'number' && Number.isFinite(prior)
+    && (basis === undefined || basis === 1) ? { current, prior, basis: basis === 1 ? 'basic' : 'diluted' } : undefined;
+}
 
 /** Tolerant per-symbol parse; null for anything that is not an object. */
 export function parseGrowthRecord(value: unknown): GrowthRecord | null {
@@ -166,6 +175,7 @@ export function parseReportGrowthRow(row: unknown, fields: readonly string[] = R
     symbol,
     {
       epsYoY: yoyList(get('epsQ')),
+      epsLatestPair: latestEpsPair(get('epQ')),
       revYoY: yoyList(get('revQ')),
       epsTurn: epsTurnQ[0] === true,
       epsTurnQ,
@@ -246,6 +256,7 @@ export function mergeGrowth(yahoo: GrowthFile | null | undefined, financials: Gr
     items.set(key, {
       ...f,
       epsYoY: useEps ? y.epsYoY : f.epsYoY,
+      epsLatestPair: useEps ? y.epsLatestPair : f.epsLatestPair,
       epsTurn: useEps ? y.epsTurn : f.epsTurn,
       epsTurnQ: useEps ? y.epsTurnQ : f.epsTurnQ,
       excludedEpsQ: useEps ? y.excludedEpsQ : f.excludedEpsQ,

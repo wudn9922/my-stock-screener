@@ -155,6 +155,16 @@ class QuarterlyAlignmentTest(unittest.TestCase):
 
 
 class EpsRulesTest(unittest.TestCase):
+    def test_small_eps_base_carries_only_the_two_values_used_for_the_rate(self):
+        result = row_of(document([q(2025, 2, 0.06, basic=2), q(2026, 2, 0.09, basic=3)]))
+        self.assertEqual(result["epsQ"], [50.0])
+        self.assertEqual(result["epQ"], [0.09, 0.06])
+        mixed = [
+            (quarter_end(2025, 2), 2025, 2, None, 0.06, 100, None),
+            (quarter_end(2026, 2), 2026, 2, 0.09, None, 120, None),
+        ]
+        self.assertNotIn("epQ", row_of(document(mixed)))
+
     def test_turnaround_is_flagged_and_yoy_stays_null(self):
         rows = [q(2025, 1, -0.5), q(2025, 2, 0.0), q(2026, 1, 0.4), q(2026, 2, 0.3)]
         result = row_of(document(rows))
@@ -598,7 +608,10 @@ class RepoDataTest(unittest.TestCase):
         self.assertEqual(markets, {"TW", "US"})
         limits = {"epsQ": growth.QUARTER_SLOTS, "revQ": growth.QUARTER_SLOTS, "epsY": growth.YEAR_SLOTS, "revY": growth.YEAR_SLOTS}
         for row in data["rows"]:
-            self.assertEqual(len(row), len(growth.FIELDS))
+            self.assertIn(len(row), (len(growth.FIELDS) - 1, len(growth.FIELDS)))
+            if len(row) == len(growth.FIELDS):
+                self.assertIn(len(row[-1]), (2, 3))
+                self.assertTrue(all(growth.finite_number(value) is not None for value in row[-1][:2]))
             for name, limit in limits.items():
                 value = row[SLOT[name]]
                 self.assertTrue(all(v is None or isinstance(v, (int, float)) for v in value))
@@ -632,7 +645,7 @@ class EpsGradeTests(unittest.TestCase):
         self.assertEqual(result["qEnd"], "2025-12-31")
         self.assertEqual(result["gQ"], 0b01)
         self.assertEqual(result["epsQ"], [None, 50.0])
-        self.assertEqual(growth.FIELDS[-1], "gQ")
+        self.assertEqual(growth.FIELDS[13], "gQ")  # legacy position must remain stable
 
     def test_c_b_and_d_never_count_for_us_filers(self):
         for grade in ("B", "C", "D"):

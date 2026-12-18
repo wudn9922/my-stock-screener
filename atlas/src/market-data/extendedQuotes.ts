@@ -7,6 +7,8 @@ export interface ExtendedPrice {
   price: number;
   asOf: number;
   source?: string;
+  /** A changing Yahoo extended minute bar without volume is a reference, not a verified print. */
+  indicative?: true;
 }
 const slot = z.object({
   status: z.enum(["ok", "stale", "unavailable"]),
@@ -117,7 +119,7 @@ const validExtended = (value: ExtendedPrice | undefined, now: number): value is 
 export function inlineExtended(symbol: string, mode: 'pre' | 'post', quote: Quote | null | undefined, live?: LiveExtendedPrices | null, now = Date.now() / 1000): ExtendedPrice | undefined {
   const candidates = [live?.symbol === symbol ? live[mode] : undefined, quote?.symbol === symbol ? quote.extended?.[mode] : undefined]
     .filter((value): value is ExtendedPrice => validExtended(value, now));
-  return candidates.sort((a, b) => b.asOf - a.asOf)[0];
+  return candidates.sort((a, b) => b.asOf - a.asOf || Number(!!a.indicative) - Number(!!b.indicative))[0];
 }
 /**
  * Reject invalid/future observations before choosing the freshest source, then freshest session.
@@ -135,7 +137,8 @@ export function selectExtendedQuote(symbol: string, quote: Quote | null | undefi
     const inline = inlineExtended(symbol, mode, quote, live, now);
     const slot = snapshot?.symbol === symbol ? snapshot[mode] : undefined;
     const recorded = slot?.status !== 'unavailable' && slot?.price && slot.asOf ? { price: slot.price, asOf: Date.parse(slot.asOf) / 1000, source: snapshot?.source } : undefined;
-    const value = valid(inline) && (!valid(recorded) || inline.asOf >= recorded.asOf) ? { ...inline, source: 'Yahoo 延遲行情' } : valid(recorded) ? recorded : undefined;
+    const value = valid(inline) && (!valid(recorded) || inline.asOf > recorded.asOf || (inline.asOf === recorded.asOf && !inline.indicative))
+      ? { ...inline, source: 'Yahoo 延遲行情' } : valid(recorded) ? recorded : undefined;
     if (!value || (notBefore !== undefined && value.asOf < notBefore) || extendedSuperseded(value, quote, symbol)) continue;
     // A daily bar is date evidence even without a regular print. Compare venue dates,
     // not UTC: a 19:59 New York trade in December falls on the next UTC day.

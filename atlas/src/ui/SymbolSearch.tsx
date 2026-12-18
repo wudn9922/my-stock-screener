@@ -1,5 +1,5 @@
 import { watchlistStore } from '../watchlists/store';
-import { taiwanAdrs } from '../market-data/taiwanAdrs';
+import { matchTaiwanEnglishNames, taiwanAdrs } from '../market-data/taiwanAdrs';
 import { INITIAL_IPOS } from '../ipo/initial';
 import { loadIpos, matchIpos, type IpoCompany } from '../ipo/ipoWatch';
 import { IpoDetails } from './IpoDetails';
@@ -7,7 +7,7 @@ import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, useSyncExt
 import { ArrowUpRight, Clock, Search, X } from 'lucide-react';
 import { sitePreferences, type RecentSearch } from '../app/sitePreferences';
 import { isCanonicalSymbol, isIndexSymbol, MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
-import { displayTicker } from './format';
+import { displayTicker, stockDisplayName } from './format';
 import { worldAssetFor } from '../market-data/worldAssets';
 import { matchLocalSymbols, type LocalSymbol } from './searchRanking';
 
@@ -26,10 +26,6 @@ export interface SearchResult {
 }
 
 const resultKey = (result: SearchResult) => `${result.kind}:${result.ipo?.id ?? result.symbol}`;
-/** A bare word can be either a US ticker or a full company name. It is not an exact result yet. */
-const unverifiedBareTicker = (result: SearchResult) =>
-  result.kind === 'direct' && /^[A-Z][A-Z0-9]*$/.test(result.symbol);
-
 /** An IPO filing without a proposed ticker carries only an internal id. */
 const unlistedIpo = (result: SearchResult) => result.kind === 'ipo' && !result.ipo?.symbol;
 /** Numeric (Taiwan) codes share their first digits, so those rows use the first character of the name. */
@@ -141,12 +137,19 @@ export function SymbolSearch({
       const symbols = [...new Set(lists.flatMap(list=>list.symbols))].filter(symbol=>!unsupportedMainlandSymbol(symbol));
       const previous = recent.filter(item=>!unsupportedMainlandSymbol(item.symbol));
       const first = previous.length ? previous : symbols.map(symbol=>({symbol,name:localSymbols.find(item=>item.symbol===symbol)?.name ?? symbol}));
-      return [...first.slice(0,5).map(item=>({...item,badge:previous.length?'最近':'自選',kind:'recent' as const})), ...ipoResults];
+      return [...first.slice(0,5).map(item=>({...item,name:stockDisplayName(item.symbol,item.name),badge:previous.length?'最近':'自選',kind:'recent' as const})), ...ipoResults];
     }
     const aliases = taiwanAdrs.filter(a=>a.name.includes(trimmed)||a.symbol===trimmed.toUpperCase()).flatMap(a=>[
       ...(a.name.includes(trimmed)?[{symbol:a.ticker+'.TW',name:a.name,kind:'stock' as const,badge:'台股'}]:[]),
       {symbol:a.symbol,name:a.name,badge:'ADR · '+a.ticker,kind:'stock' as const}
     ]);
+    const english = matchTaiwanEnglishNames(trimmed).flatMap(row => {
+      const adr = taiwanAdrs.find(item => item.ticker === row.ticker);
+      const tw = { symbol: row.ticker + '.TW', name: row.name, badge: '上市', kind: 'stock' as const };
+      if (!adr) return [tw];
+      const us = { symbol: adr.symbol, name: row.name, badge: 'ADR · ' + row.ticker, kind: 'stock' as const };
+      return adr.symbol === trimmed.toUpperCase() ? [us, tw] : [tw, us];
+    });
     const local = matchLocalSymbols(trimmed, localSymbols).map((item) => ({
       symbol: item.symbol,
       name: item.name,
@@ -157,10 +160,10 @@ export function SymbolSearch({
     const merged: SearchResult[] = [...ipoResults];
     const remoteResults = remote?.query === trimmed ? remote.results : [];
     // Indices from the report first, then the full stock directory.
-    for (const item of [...local.filter((r) => r.kind === 'index'), ...aliases, ...remoteResults, ...local])
+    for (const item of [...local.filter((r) => r.kind === 'index'), ...english, ...aliases, ...remoteResults, ...local])
       if (!unsupportedMainlandSymbol(item.symbol) && !seen.has(item.symbol)) {
         seen.add(item.symbol);
-        merged.push(item);
+        merged.push({ ...item, name: stockDisplayName(item.symbol, item.name) });
       }
     const upper = trimmed.toUpperCase();
     if (!ipoResults.some(item => item.symbol.toUpperCase() === upper) && !seen.has(upper) && isCanonicalSymbol(upper) && !/^\d+$/.test(upper))
@@ -169,14 +172,14 @@ export function SymbolSearch({
   }, [trimmed, recent, lists, localSymbols, remote, ipos, listedUs]);
   const currentRemote = remote?.query === trimmed ? remote : null;
   const pending = !!trimmed && !unsupportedMainlandSymbol(trimmed) && !currentRemote?.complete;
-  const mayAutoSelect = (result: SearchResult) => !pending || !unverifiedBareTicker(result);
+  const mayAutoSelect = (result: SearchResult) => result.kind !== 'direct';
   const selectedIndex = selection === null ? -1 : results.findIndex((result) => resultKey(result) === selection);
   const activeIndex = selectedIndex >= 0 ? selectedIndex : results.findIndex(mayAutoSelect);
   const activeResult = results[activeIndex];
-  // A partial directory response must not supersede the highlighted IPO, index or local stock.
-  // The only visible row may be a speculative spelling (e.g. NVIDIA rather than NVDA).
-  const enterTarget = activeResult && (!pending || !unverifiedBareTicker(activeResult) ||
-    (selectedIndex >= 0 && results.length > 1)) ? activeResult : currentRemote?.results[0];
+  // Only an explicit click/highlight can open an unverified spelling. Enter
+  // while the directory is loading queues the verified lookup instead.
+  const enterTarget = activeResult && (activeResult.kind !== 'direct' || (!pending && selectedIndex >= 0))
+    ? activeResult : undefined;
   const moveSelection = (direction: 1 | -1) => {
     queuedEnter.current = null;
     if (!results.length) return;

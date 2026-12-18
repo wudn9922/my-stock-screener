@@ -2,10 +2,13 @@ import { useEffect, useState } from "react";
 import {
   DATA_STATUS_LABELS,
   HOLD_REASON_LABELS,
+  STALE_US_LABELS,
+  SOURCE_REVISION_LABELS,
   WORKFLOW_CADENCE_LABELS,
   workflowDeliveryEvidence,
   formatWorkflowInterval,
   dailyReportPublicationLabel,
+  dataStatusSnapshotExpiresAt,
   fetchDataStatus,
   groupDataStatus,
   statusSummary,
@@ -38,6 +41,33 @@ const heldLabels = {
   archiveUS: "美股 K 線封存調整暫停",
   financialCurrency: "美股財報幣別變更待確認或保留",
 } as const;
+
+function ArchiveStaleUS({ audit }: { audit: NonNullable<DataStatus["archiveStaleUS"]> }) {
+  const counts = audit.reasonCounts;
+  return (
+    <section className="console-card" aria-label="美股封存落後原因">
+      <h3>美股封存落後超過 3 個交易日</h3>
+      <p>收集前共 <b>{audit.count.toLocaleString("zh-TW")} 檔</b> · 檢查時間 {taipei(audit.observedAt)}（台北）</p>
+      <p>現行名單 {(audit.count - audit.signalOnly).toLocaleString("zh-TW")} 檔，另有近期訊號 {audit.signalOnly} 檔不在名單內，不計入全市場分母。</p>
+      {audit.count > 0 && <ul className="data-status-list">
+        {(Object.keys(counts) as (keyof typeof STALE_US_LABELS)[]).map(reason =>
+          <li key={reason}>{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
+      </ul>}
+      {audit.sourceRevision && (counts["us-source-revision"] ?? 0) > 0 && (
+        <HelpDisclosure label="來源修正暫緩細分">
+          <p>以下是上次拒收原因，不代表已查明是除息或拆併股。</p>
+          <ul className="data-status-list">
+            {(Object.entries(audit.sourceRevision.reasonCounts) as [keyof typeof SOURCE_REVISION_LABELS, number][]).map(([reason, count]) =>
+              <li key={reason}>{SOURCE_REVISION_LABELS[reason]} {count.toLocaleString("zh-TW")} 檔</li>)}
+          </ul>
+          <p>現行名單中：等待重試 {audit.sourceRevision.cooldown.toLocaleString("zh-TW")} 檔 · 已可重試 {audit.sourceRevision.due.toLocaleString("zh-TW")} 檔。
+            其中等待重試的 {audit.sourceRevision.legacyEligible.toLocaleString("zh-TW")} 檔曾被舊開高低規則擋住，可優先重新核對，不代表資料已回補。</p>
+        </HelpDisclosure>
+      )}
+      <p>依封存最後日期與已完成的紐約交易日計算，不等同本輪未更新檔數。近期訊號紀錄 {audit.scanSessions}/21 日，另有 {audit.unknownIndex} 檔無法判定封存日期。</p>
+    </section>
+  );
+}
 
 function HeldInputs({ holds }: { holds: DataStatus["heldInputs"] }) {
   return (
@@ -94,6 +124,11 @@ function DigestOutcome({ outcome }: { outcome: NonNullable<DataStatus["artifactO
 export function DataStatusPanel() {
   const [state, setState] = useState<DataStatusResult>();
   const [attempt, setAttempt] = useState(0);
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   useEffect(() => {
     const abort = new AbortController();
     setState(undefined);
@@ -113,6 +148,8 @@ export function DataStatusPanel() {
       />
     );
   const { data } = state;
+  const expiresAt = dataStatusSnapshotExpiresAt(data.generatedAt);
+  const snapshotStale = expiresAt !== null && now > expiresAt;
   const counts = statusSummary(data.sources, data.workflows);
   const total = counts.ok + counts.late + counts.stale + counts.missing + counts.retained;
   const allOk = counts.ok === total;
@@ -121,6 +158,10 @@ export function DataStatusPanel() {
   return (
     <section className="data-status-panel" aria-label="資料狀態">
       <div className="console-card data-status-summary">
+        {snapshotStale && <p role="alert">
+          <strong className="data-status-badge is-stale">狀態快照過期</strong>
+          {" "}以下是上次發布時的狀態，不能代表工作目前仍在執行。
+        </p>}
         <p className="data-status-summary-label" role="status">
           {allOk
             ? (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
@@ -140,6 +181,7 @@ export function DataStatusPanel() {
         </button>
       </div>
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
+      {data.archiveStaleUS && <ArchiveStaleUS audit={data.archiveStaleUS} />}
       <HeldInputs holds={data.heldInputs} />
       {data.artifactOutcomes && <DigestOutcome outcome={data.artifactOutcomes.stockDigest} />}
       {groupDataStatus(data.sources)
@@ -177,7 +219,7 @@ export function DataStatusPanel() {
                         <p>季度資料；此處為擷取覆蓋狀態，不是最新財報季度。</p>
                       ) : source.id === 'breakouts-tw' || source.id === 'breakouts-us' ? (
                         <p>每週六更新，平日沿用最近一次週報資料。</p>
-                      ) : source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
+                      ) : source.id === "upcoming-events" || source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
                         <>
                           <p>每週更新 · 最近應更新週 {source.expectedDate ?? "無法判定"}</p>
                           <p>距資料日 {source.ageCalendarDays ?? "未知"} 個日曆日（僅供參考）</p>

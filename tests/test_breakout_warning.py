@@ -221,6 +221,37 @@ class WarningOutcomesTest(unittest.TestCase):
 
 
 class EndToEndTest(unittest.TestCase):
+    def test_same_run_tw_stock_and_index_are_replayed_without_mutating_archive(self):
+        import kline_archive as archive
+
+        days = pd.bdate_range(end="2026-12-15", periods=420)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bw, "MIN_STOCKS", 1), patch.dict(bw.PARAMS, minSignals=1):
+            root, staged, out = Path(tmp) / "archive", Path(tmp) / "payload", Path(tmp) / "tw.json"
+            (staged / "tw").mkdir(parents=True)
+            plan = {"version": 1, "mode": "daily", "symbols": []}
+            for symbol, seed, kind in (("^TWII", 1, "index"), ("2330.TW", 15, "stock")):
+                frame = trend_frame(days, seed)
+                frame["High"] = frame[["High", "Open"]].max(axis=1)
+                frame["Low"] = frame[["Low", "Open"]].min(axis=1)
+                write_symbol(root, "tw", symbol, frame, kind)
+                for path in (root / "tw" / symbol).glob("*.csv"):
+                    path.write_text(archive.csv_text(archive.read_rows(path)))
+            args = ["--archive-dir", str(root), "--markets", "tw", "--out", str(out), "--workers", "1",
+                    "--staged-payload", str(staged)]
+            for symbol in ("^TWII", "2330.TW"):
+                name = f"tw/{symbol}.csv"
+                body = archive.csv_text([archive.normalize(("2026-12-16", 100, 104, 95, 102, 500000))]).encode()
+                (staged / name).write_bytes(body)
+                plan["symbols"].append(dict(symbol=symbol, file=name, sha256=archive.digest(body), correction=None))
+                (staged / "operations.json").write_text(json.dumps(plan))
+                code = bw.main(args)
+                if symbol == "^TWII":
+                    self.assertEqual(code, 1)
+                    self.assertFalse(out.exists())
+            self.assertEqual(code, 0)
+            self.assertEqual(json.loads(out.read_text())["markets"]["tw"]["asOf"], "2026-12-16")
+            self.assertEqual(bw.load_bars(root, "tw", "2330.TW").index[-1], days[-1])
+
     def test_same_run_accepted_stock_and_index_bars_advance_us_warning_without_mutating_archive(self):
         import kline_archive as archive
 

@@ -51,6 +51,113 @@ class FakeSec:
 
 
 class ProducerTest(unittest.TestCase):
+    def test_date_quarantine_through_action_entrypoint_and_recovery(self):
+        class MixedSec(FakeSec):
+            user_agent = "Test Contact fixture@example.invalid"
+            requests = 0
+            bad = True
+
+            def get(self, url):
+                raw = super().get(url)
+                if not self.bad:
+                    return raw
+                if url.endswith("form.20261127.idx"):
+                    return raw + raw.splitlines()[-1].replace(b"20261127", b"20260230").replace(
+                        b"-26-000001", b"-26-000002") + b"\n"
+                return raw.replace(b"<value>2026-11-24", b"<value>2026-02-30")
+
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()) as log:
+            root = Path(directory)
+            universe, report, cache = (root / name for name in ("universe.json", "report.json", "cache.sqlite"))
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            sec = MixedSec()
+            with patch("build_insider_buys_us.previous_edgar_date", return_value=DAY), \
+                 patch("build_insider_buys_us.Client", return_value=sec):
+                self.assertEqual(main(["--cache", str(cache), "--report", str(report), "--universe", str(universe),
+                                       "--github-output", str(root / "out")]), 0)
+            self.assertEqual((root / "out").read_text(), "complete=true\n")
+            result = json.loads(report.read_text())
+            self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 735)
+            self.assertEqual(result["invalidDatesSkipped"], {"index.dateFiled": 1, "xml.transactionDate/value": 1})
+            self.assertIn("raw='20260230'", log.getvalue())
+            self.assertIn("row=1 raw='2026-02-30'", log.getvalue())
+            self.assertIn("skipped=2", log.getvalue())
+            self.assertNotIn("EXAMPLE OWNER", log.getvalue())
+            sec.bad = False
+            clean = build(client=sec, cache=cache, universe=universe, report=report, as_of=DAY)
+            self.assertEqual(clean["stocks"]["EXMP"]["totalAmount"], 1785)
+            self.assertNotIn("invalidDatesSkipped", clean)
+
+    def test_bad_company_date_does_not_relax_radar_or_identity_checks(self):
+        from build_insider_buys_us import _parse_company
+        from insider_form4 import DateAudit, FormError
+        from sec_daily_index import company_rows
+
+        audit = DateAudit(lambda _: None)
+        index = (b"Company Name   Form Type   CIK       Date Filed  File Name\n-----\n"
+                 b"Example        4           1090001   20261127    edgar/data/1090001/0001090001-26-000001.txt\n"
+                 b"Example        4           1090001   20261327    edgar/data/1090001/0001090001-26-000002.txt\n")
+        self.assertEqual(list(_parse_company(index, DAY, audit=audit)), ["0001090001-26-000001"])
+        self.assertEqual(audit.skipped, {"index.dateFiled": 1})
+        with self.assertRaisesRegex(ValueError, "index date"):
+            list(company_rows(index, DAY))
+        for invalid in (index.replace(b"20261127", b"20261327"), index.replace(b"1090001/", b"1090002/"),
+                        index.replace(b"20261127", b"20261128")):
+            with self.assertRaises(FormError):
+                _parse_company(invalid, DAY, audit=audit)
+
+    def test_undated_amendment_quarantines_issuer_not_unrelated_filings(self):
+        class AmendmentSec(FakeSec):
+            def get(self, url):
+                row = INDEX.splitlines()[-1]
+                if url.endswith("form.20261127.idx"):
+                    other = row.replace(b"1090001", b"1090002")
+                    correction = row.replace(b"4 ", b"4/A ", 1).replace(b"20261127", b"20261131")
+                    return INDEX + other + b"\n" + correction.replace(b"-26-000001", b"-26-000003") + b"\n"
+                if url.endswith("000003.txt"):
+                    return FORM.read_bytes().replace(b"<documentType>4<", b"<documentType>4/A<")
+                if url.endswith("0001090002-26-000001.txt"):
+                    return FORM.read_bytes().replace(b"EXMP", b"KEEP").replace(b"1090001", b"1090002")
+                return super().get(url)
+
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            universe = root / "universe.json"
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"], ["KEEP"]]}}}))
+            result = build(client=AmendmentSec(), cache=root / "cache", universe=universe,
+                           report=root / "report.json", as_of=DAY)
+            self.assertEqual(list(result["stocks"]), ["KEEP"])
+            self.assertEqual(result["invalidDatesSkipped"], {"index.dateFiled": 1})
+
+    def test_bad_date_does_not_publish_false_zero_or_leave_unresolved_original(self):
+        from insider_form4 import FormError
+
+        class FixtureSec(FakeSec):
+            def get(self, url):
+                if url.endswith("form.20261127.idx") and amendment:
+                    return INDEX + INDEX.splitlines()[-1].replace(b"4 ", b"4/A ", 1).replace(
+                        b"-26-000001", b"-26-000002") + b"\n"
+                if url.endswith("000002.txt") or (not amendment and url.endswith("000001.txt")):
+                    return xml
+                return super().get(url)
+
+        raw = FORM.read_bytes()
+        amended = raw.replace(b"<documentType>4</documentType>", b"<documentType>4/A</documentType>"
+                              b"<dateOfOriginalSubmission>2026-11-27</dateOfOriginalSubmission>")
+        for amendment, xml in ((False, raw.replace(b"<periodOfReport>2026-11-24", b"<periodOfReport>")),
+                               (False, raw.replace(b"<transactionDate><value>", b"<transactionDate><value>0")),
+                               (True, amended.replace(b"2026-11-27", b"")),
+                               (True, amended.replace(b"<value>2026-11-24", b"<value>"))):
+            with self.subTest(amendment=amendment, fixtureBytes=len(xml)), TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+                root = Path(directory)
+                universe, report, cache = (root / name for name in ("universe.json", "report.json", "cache.sqlite"))
+                universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+                old = b'{"asOf":"2026-11-25","keep":true}'
+                report.write_bytes(old)
+                with self.assertRaisesRegex(FormError, "previous report retained"):
+                    build(client=FixtureSec(), cache=cache, universe=universe, report=report, as_of=DAY)
+                self.assertEqual(report.read_bytes(), old)
+
     def test_collection_resumes_without_refetching_indexes_and_preserves_report_on_error(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

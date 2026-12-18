@@ -111,6 +111,24 @@ class StaleArchive(TestCase):
                 ([("CEG", "2026-11-20", 9, False, "unknown")], []),
             )
 
+    def test_new_daily_scan_keeps_recent_members_without_counting_both_versions(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "signal-ledger"
+            folder.mkdir()
+            stamp = "2026-12-01"
+            for version in ("v2", "v1"):
+                kind = f"daily-scan-{version}"
+                (folder / f"US-{stamp}-{kind}.json").write_text(json.dumps({
+                    "version": 1, "market": "US", "signalType": kind, "triggerDate": stamp, "rows": [["ABC", 9]],
+                }))
+                now = datetime(2026, 12, 4, 23, tzinfo=timezone.utc)
+                if version == "v2":
+                    self.assertEqual(recent_scan_members(root, now), ({"ABC"}, 1, 21))
+                else:
+                    with self.assertRaisesRegex(ValueError, "two scan versions"):
+                        recent_scan_members(root, now)
+
     def test_report_is_read_only_discloses_known_hold_and_does_not_print_private_error(
         self,
     ):
@@ -134,7 +152,15 @@ class StaleArchive(TestCase):
                     ("BAD", "private-error-detail"),
                 ]
             }
-            self.assertEqual(report(tmp, set(entries), entries, {}, now, logs.append, tmp), 2)
+            observation, recovery = {}, {}
+            self.assertEqual(report(tmp, set(entries), entries, {}, now, logs.append, tmp,
+                                    observation=observation, recovery=recovery), 2)
+            self.assertEqual(observation, {
+                "version": 1, "observedAt": now.isoformat(), "count": 2, "signalOnly": 0, "unknownIndex": 0,
+                "scanSessions": 0, "reasonCounts": {"inconsistent-history": 1, "archive-adjustment-blocked": 1},
+                "sourceRevision": {"reasonCounts": {}, "cooldown": 0, "due": 0, "legacyEligible": 0},
+            })
+            self.assertEqual(recovery, {"GOOD": "2026-11-20", "BAD": "2026-11-20"})
             self.assertIn(
                 "symbol=GOOD lastDate=2026-11-20 sessions=4 reason=inconsistent-history",
                 "\n".join(logs),
