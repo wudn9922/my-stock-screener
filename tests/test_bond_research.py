@@ -32,8 +32,10 @@ class BondResearchTests(unittest.TestCase):
 
     def test_boj_policy_reports_verification_window_without_fabricating_a_change(self):
         points = {"2026-12-16": 2.75}
-        before = br.japan_payload(points.copy(), None, date(2026, 12, 17), "stamp", [])
-        after = br.japan_payload(points.copy(), None, date(2026, 12, 18), "stamp", [])
+        # Replay the old, not-yet-reviewed deadline independently of the new release.
+        with patch.object(br, "BOJ_VERIFIED_THROUGH", "2026-10-30"), patch.object(br, "BOJ_REVIEW_ON", "2026-12-18"):
+            before = br.japan_payload(points.copy(), None, date(2026, 12, 17), "stamp", [])
+            after = br.japan_payload(points.copy(), None, date(2026, 12, 18), "stamp", [])
         self.assertEqual(before["policy"], after["policy"])
         self.assertEqual(after["policy"]["date"], "2026-09-24")
         self.assertEqual(after["policy"]["value"], 1.25)
@@ -71,6 +73,30 @@ class BondResearchTests(unittest.TestCase):
         self.assertAlmostEqual(data['spreadPp'], 1.65)
         self.assertEqual(data['daily']['series']['BOJ_TARGET'], [1., 1.25])
         self.assertIsNone(br.japan_payload({}, None, date(2026, 10, 29), 'now', []))
+
+    def test_december_policy_changes_at_effective_date_not_at_announced_or_generated_date(self):
+        for day in ('2026-12-18', '2026-12-19', '2026-12-20'):
+            self.assertEqual(br.policy_on(day), ('2026-09-24', 1.25))
+        self.assertEqual(br.policy_on('2026-12-21'), ('2026-12-21', 1.50))
+        points = {'2026-12-18': 2.8, '2026-12-21': 2.8}
+        # Hypothetical same 10Y yield: the change applies only at the observation's date.
+        before = br.japan_payload(points.copy(), None, date(2026, 12, 18), 'now', [])
+        self.assertEqual(before['policy']['value'], 1.25)
+        self.assertEqual(before['policyReview']['verifiedThrough'], '2026-12-18')
+        self.assertEqual(before['policyReview']['status'], 'ok')
+        self.assertEqual(before['spreadPp'], 1.55)
+        still_prior = br.japan_payload({'2026-12-18': 2.8}, None, date(2026, 12, 21), 'now', [])
+        self.assertEqual(still_prior['policy']['value'], 1.25)
+        after = br.japan_payload(points.copy(), None, date(2026, 12, 21), 'now', [])
+        self.assertEqual(after['spreadPp'], 1.3)
+        self.assertEqual(after['policy']['value'], 1.5)
+        self.assertTrue(after['policy']['source'].endswith('k261218a.pdf'))
+        self.assertEqual(after['daily']['series']['BOJ_TARGET'], [1.25, 1.50])
+        for day, expected in [(21, 'ok'), (22, 'stale')]:
+            with self.subTest(review_day=day):
+                later = br.japan_payload(points.copy(), None, date(2027, 1, day), 'now', [])
+                self.assertEqual(later['policyReview']['status'], expected)
+                self.assertEqual(later['policyReview']['reviewOn'], '2027-01-22')
 
     def test_daily_run_updates_only_new_reports_and_keeps_attached_parameters_in_same_month(self):
         calls = []

@@ -307,6 +307,8 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   await history.scrollIntoViewIfNeeded();
   await expect(history.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
   await expect(history.locator('canvas').first()).toBeVisible();
+  await expect(history.getByTestId('weekly-pe-basis')).toBeVisible();
+  await expect(history.getByTestId('weekly-pe-basis')).toHaveText(/(週收盤|週 K 參考價|收盤日未確認) · [\d.]+ · (近四季|年度) EPS [\d.]+/);
   await settleLayout(page);
   const explanation = history.locator('details.help-disclosure');
   await explanation.locator('summary', { hasText: /^本益比計算與資料說明$/ }).click();
@@ -326,6 +328,52 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
 });
 
+test('historic P/E crosshair never labels an older point with the latest weekly basis', async ({ page, isMobile }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
+  const plot = history.getByRole('img', { name: /歷史本益比折線圖/ });
+  await history.scrollIntoViewIfNeeded(); // Start the lazy load before looking for the canvas.
+  await expect(plot).toBeVisible();
+  await plot.scrollIntoViewIfNeeded();
+  const headings = history.locator('.chart-pe-heading');
+  const readout = headings.locator('span').first();
+  const basis = history.getByTestId('weekly-pe-basis');
+  await expect(readout).toHaveText(/^\d+(?:\.\d+)?x$/);
+  await expect(basis).toBeVisible();
+  const initial = await readout.innerText();
+  const initialBasis = await basis.innerText();
+  const pane = plot.locator('canvas').first();
+  await expect(pane).toBeVisible();
+  await expect(history.getByLabel('顯示資料點數')).toHaveText(/^[1-9]\d*$/);
+  await settleLayout(page);
+  const box = (await pane.boundingBox())!;
+  const plotBox = (await plot.boundingBox())!;
+
+  // A real pane pointer event must choose a plotted historical point, not
+  // change text via a DOM helper or dispatch a pretend subscriber callback.
+  await plot.hover({ position: {
+    x: box.x - plotBox.x + box.width * 0.48,
+    y: box.y - plotBox.y + box.height * 0.48,
+  } });
+  await expect(readout).toHaveText(/^\d{4}-\d{2}-\d{2} · \d+(?:\.\d+)?x$/);
+  await expect(basis).toBeHidden();
+  await history.getByRole('heading', { name: '本益比走勢', exact: true }).hover();
+  await expect(readout).toHaveText(initial);
+  await expect(basis).toBeVisible();
+  await expect(basis).toHaveText(initialBasis);
+
+  // Zoom is the existing touch / keyboard control; it must not hide the
+  // truthful default quote and basis in the absence of a crosshair.
+  const zoom = history.getByRole('button', { name: '放大圖表' });
+  if (isMobile) await zoom.tap();
+  else { await zoom.focus(); await page.keyboard.press('Enter'); }
+  await expect(readout).toHaveText(initial);
+  await expect(basis).toHaveText(initialBasis);
+  await expect(basis).toBeVisible();
+});
+
 test('a currently loss-making stock keeps historical P/E and explicitly says current P/E is inapplicable', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await setup(page);
@@ -343,6 +391,21 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   await expect(section.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
   await expect(section.locator('.chart-pe-heading')).toContainText('虧損');
   await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
+});
+
+test('a company with mostly negative historical quarters shows the loss-specific P/E empty state', async ({ page }) => {
+  await mockMarketLogin(page);
+  await setup(page);
+  const history = JSON.parse(readFileSync(new URL('../../docs/report/financials/AAPL.json', import.meta.url), 'utf8'));
+  for (const series of [history.annual, history.quarterly]) for (const field of ['epsDiluted', 'epsBasic']) {
+    series.values[field] = series.values[field].map(() => -2);
+  }
+  await page.route('**/my-stock-screener/report/financials/AAPL.json', route => route.fulfill({ json: history }));
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const section = page.getByRole('region', { name: 'AAPL 本益比走勢' });
+  await section.scrollIntoViewIfNeeded();
+  await expect(section.getByRole('status')).toHaveText('多數期間虧損，無法畫出本益比河流');
+  await expect(section.getByRole('img')).toHaveCount(0);
 });
 
 test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E chart; unknown Taiwan listing keeps missing-data state', async ({ page }) => {
@@ -461,7 +524,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await expect(control).not.toBeChecked();
   await control.check();
   await closePanel(page);
-  await expect(valuation).toContainText(/日收盤.*\d{4}-\d{2}-\d{2} · \d+\.\d+ 倍/);
+  await expect(valuation).toContainText(/日收盤.*\d{4}\/\d{2}\/\d{2} · \d+\.\d+ 倍/);
   await expectDailyOtcPanes(panes, true, true);
   await settleLayout(page);
   const chartBox = (await chart.boundingBox())!;
@@ -505,7 +568,7 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await openPanel(page, 'indicators');
   await control.check();
   await closePanel(page);
-  await expect(valuation).toContainText(/週收盤.*\d{4}-\d{2}-\d{2} 當週 · \d+\.\d+ 倍/);
+  await expect(valuation).toContainText(/週收盤.*\d{4}\/\d{2}\/\d{2} 當週 · \d+\.\d+ 倍/);
   await expect(panes).toHaveCount(2);
   for (const timeframe of ['1M', '5m']) {
     await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();

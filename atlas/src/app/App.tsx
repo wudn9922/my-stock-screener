@@ -1,3 +1,4 @@
+import { useTabletLayout } from '../ui/useCompactLayout';
 import { afterChartInteraction } from '../chart/afterInteraction';
 import { isKnownFund } from '../market-data/fundIdentity';
 import { taiwanTradingStatus } from '../market-data/taiwanTradingStatus';
@@ -454,13 +455,21 @@ export function App({
     setWatchlistDock(tab === 'watchlist');
     if (tab !== 'watchlist') store.updateApp({ workspace: { ...store.getSnapshot().app.workspace, rightTab: tab } });
   };
-  const tablet = mobile && window.innerWidth >= 768;
-  const modal = active && ((!!sheet && !tablet) || help || drawingPickerOpen || quickEditing);
+  const chartFocus = useChartFocus<HTMLDivElement>(active);
+  const tablet = useTabletLayout();
+  const shownSheet = mobile || chartFocus.isFocused ? sheet : null;
+  useLayoutEffect(() => {
+    if (mobile || chartFocus.isFocused || !sheet) return;
+    // The open tab is already the selected dock tab. Rotate without leaving
+    // a desktop modal or burrowing the chart and toolbar behind a backdrop.
+    store.updateApp({ workspace: { ...store.getSnapshot().app.workspace, rightOpen: true } });
+    setSheet(null);
+  }, [mobile, chartFocus.isFocused, sheet, store]);
+  const modal = active && ((!!shownSheet && !tablet) || help || drawingPickerOpen || quickEditing);
   const inertBackground = modal || (active && listPickerOpen);
   const errors = useSyncExternalStore(errorLog.subscribe, errorLog.getSnapshot);
   const alertSession = useRef('');
   useDialogFocus(modal, drawingPickerOpen ? 'drawing-tool-picker' : undefined);
-  const chartFocus = useChartFocus<HTMLDivElement>(active);
   const hostRef = useRef<HTMLDivElement>(null),
     headerRef = useRef<HTMLDivElement>(null),
     legendRef = useRef<HTMLDivElement>(null),
@@ -1445,7 +1454,7 @@ export function App({
           refreshDaily={market.market === 'TW' && tf === '1D' && providerId !== 'demo' && 'refreshBars' in providers[providerId]
             ? (signal) => readWorkspaceBars(providers[providerId], symbol, '1D', signal, false, true) : undefined} />
       ) : panel === 'alerts' ? (
-        symbolNotFound ? <p role="status">查無此代號，無法建立價格提醒。</p> : <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
+        symbolNotFound ? <p role="status">查無此代號，無法建立價格提醒。</p> : <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} precision={asset?.precision} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
       ) : (
         <>
           <label className="provider-field">
@@ -1710,7 +1719,7 @@ export function App({
   return (
     <div
       ref={chartFocus.containerRef}
-      className={`app-shell ${tablet && sheet ? 'tablet-context-open' : ''} ${chartFocus.isFocused ? 'chart-focus' : ''} ${stockView !== 'chart' ? 'stock-view-open' : ''} ${stockView === 'volume' ? 'stock-volume-open' : ''}`}
+      className={`app-shell ${tablet && shownSheet ? 'tablet-context-open' : ''} ${chartFocus.isFocused ? 'chart-focus' : ''} ${stockView !== 'chart' ? 'stock-view-open' : ''} ${stockView === 'volume' ? 'stock-volume-open' : ''}`}
     >
       {mobile ? compactHeader : <header className="ws-header" inert={inertBackground} aria-hidden={inertBackground}>
         <StockHeaderSymbol chart ticker={ticker} name={companyName} market={marketLabel} onSearch={onOpenSearch} />
@@ -2181,7 +2190,7 @@ export function App({
           onZoomOut={() => engine.current?.zoom(1.25)}
         />
       )}
-      {sheet && active && (
+      {shownSheet && active && (
         <div
           className={`sheet-backdrop ${tablet ? 'tablet-context' : ''}`}
           onClick={() => setSheet(null)}
@@ -2190,7 +2199,7 @@ export function App({
             className="bottom-sheet"
             role="dialog"
             aria-modal={!tablet}
-            aria-label={`${panelNames[sheet]}面板`}
+            aria-label={`${panelNames[shownSheet]}面板`}
             onClick={(e) => e.stopPropagation()}
           >
             <div className="sheet-handle" />
@@ -2207,8 +2216,8 @@ export function App({
                   type="button"
                   role="tab"
                   aria-label={panelNames[id]}
-                  aria-selected={sheet === id}
-                  className={sheet === id ? 'active' : ''}
+                  aria-selected={shownSheet === id}
+                  className={shownSheet === id ? 'active' : ''}
                   onClick={() => {
                     setSheet(id);
                     setRightTab(id);
@@ -2219,7 +2228,7 @@ export function App({
                 </button>
               ))}
             </div>
-            {renderPanel(sheet)}
+            {renderPanel(shownSheet)}
           </div>
         </div>
       )}

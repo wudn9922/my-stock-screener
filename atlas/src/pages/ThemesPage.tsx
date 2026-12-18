@@ -9,6 +9,7 @@ import type { PageProps } from './pageProps';
 import { PageState } from '../ui/PageState';
 import ThemesMap from './ThemesMap';
 import { useMapSource } from './useMapSource';
+import type { MapSource } from './industryModel';
 import { INDUSTRY_PERIODS, clampIndustryPeriod } from './industryModel';
 import { ThemeDetail } from '../ui/ThemeDetail';
 import {
@@ -143,7 +144,7 @@ function Tile({
   );
 }
 
-function columnsFor(label: string): { key: ListSortKey; label: string; hint?: string }[] {
+function columnsFor(label: string, period: PeriodKey): { key: ListSortKey; label: string; hint?: string }[] {
   return [
     { key: 'd1', label: PERIOD_LABELS.d1 },
     { key: 'w1', label: PERIOD_LABELS.w1 },
@@ -151,7 +152,7 @@ function columnsFor(label: string): { key: ListSortKey; label: string; hint?: st
     { key: 'm3', label: PERIOD_LABELS.m3 },
     { key: 'm6', label: PERIOD_LABELS.m6 },
     { key: 'ytd', label: PERIOD_LABELS.ytd },
-    { key: 'rs3m', label: `3月相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
+    { key: 'relative', label: `${PERIOD_LABELS[period]}相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
     { key: 'breadth', label: '站上 50 日線', hint: '題材內有幾成的股票股價在 50 日均線之上，越高代表漲勢越普遍' },
     { key: 'momentum', label: '動能', hint: `綜合 1 週、1 月、3 月報酬與相對${label}的分數，用來排名` },
   ];
@@ -180,21 +181,25 @@ function ThemeTable({
   onSort,
   onOpen,
   columns,
+  period,
+  ranks,
 }: {
   themes: Theme[];
   data: ThemesData;
-  sort: { key: ListSortKey; direction: Direction } | null;
+  sort: { key: ListSortKey; direction: Direction };
+  period: PeriodKey;
+  ranks: ReadonlyMap<string, number>;
   onSort: (key: ListSortKey) => void;
   onOpen: (key: string) => void;
   columns: ReturnType<typeof columnsFor>;
 }) {
   const header = (key: ListSortKey, label: string, className = '', hint?: string) => {
-    const active = sort?.key === key;
+    const active = sort.key === key;
     return (
-      <th scope="col" className={className} aria-sort={active ? (sort?.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
+      <th scope="col" className={className} aria-sort={active ? (sort.direction === 'asc' ? 'ascending' : 'descending') : 'none'}>
         <button type="button" className={active ? 'active' : ''} onClick={() => onSort(key)} title={hint}>
           {label}
-          {active && (sort?.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
+          {active && (sort.direction === 'asc' ? <ArrowUp size={12} /> : <ArrowDown size={12} />)}
         </button>
       </th>
     );
@@ -203,7 +208,8 @@ function ThemeTable({
     <table className="themes-table">
       <thead>
         <tr>
-          {header('rank', '動能排名', 'col-rank', MOMENTUM_RANK_HINT)}
+          {sort.key === 'rank' ? header('rank', '動能排名', 'col-rank', MOMENTUM_RANK_HINT) :
+            <th scope="col" className="col-rank" title="與上方磚格使用同一個期間與指標">所選指標排名</th>}
           {header('name', '題材', 'col-name')}
           {columns.map((column) => header(column.key, column.label, '', column.hint))}
         </tr>
@@ -211,7 +217,7 @@ function ThemeTable({
       <tbody>
         {themes.map((theme) => (
           <tr key={theme.key} tabIndex={0} onClick={() => onOpen(theme.key)} onKeyDown={(e) => e.key === 'Enter' && onOpen(theme.key)}>
-            <td className="col-rank num muted">{isRanked(theme) ? theme.rank : '—'}</td>
+            <td className="col-rank num muted">{(sort.key === 'rank' ? (isRanked(theme) ? theme.rank : null) : ranks.get(theme.key)) ?? '—'}</td>
             <th scope="row" className="col-name">
               <b>{theme.name}</b>
               <small>{data.parents.find((p) => p.key === theme.parent)?.name ?? ''}</small>
@@ -222,7 +228,7 @@ function ThemeTable({
               </td>
             ))}
             <td>
-              <Value value={theme.rs.m3} />
+              <Value value={metricValue(theme, data, period, 'rel')} />
             </td>
             <td>
               <BreadthBar value={theme.breadth50} />
@@ -237,7 +243,11 @@ function ThemeTable({
   );
 }
 
-function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string; onOpen: (key: string) => void }) {
+function ThemeCards({ themes, data, period, mode, ranks, byMomentum, onOpen }: {
+  themes: Theme[]; data: ThemesData; period: PeriodKey; mode: Mode;
+  ranks: ReadonlyMap<string, number>; byMomentum: boolean; onOpen: (key: string) => void;
+}) {
+  const rankLabel = `${PERIOD_LABELS[period]}${mode === 'rel' ? '相對' : '報酬'}`;
   return (
     <ul className="themes-cards">
       {themes.map((theme) => (
@@ -245,7 +255,8 @@ function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string;
           <button type="button" className="theme-card" onClick={() => onOpen(theme.key)}>
             <span className="card-top">
               <span className="card-title">
-                {isRanked(theme) && <i className="card-rank" title={MOMENTUM_RANK_HINT}>動能 #{theme.rank}</i>}
+                {byMomentum ? (isRanked(theme) && <i className="card-rank" title={MOMENTUM_RANK_HINT}>動能 #{theme.rank}</i>) :
+                  (ranks.has(theme.key) && <i className="card-rank" title="與上方磚格使用同一個期間與指標">{rankLabel} #{ranks.get(theme.key)}</i>)}
                 <b>{theme.name}</b>
               </span>
               <ChevronRight size={16} aria-hidden="true" />
@@ -260,7 +271,7 @@ function ThemeCards({ themes, label, onOpen }: { themes: Theme[]; label: string;
             </span>
             <span className="card-foot">
               <span>
-                3 月相對{label} <Value value={theme.rs.m3} />
+                {PERIOD_LABELS[period]}相對{data.benchmark.label} <Value value={metricValue(theme, data, period, 'rel')} />
               </span>
               <span>
                 站上 50 日線 <b className="num">{theme.breadth50 === null ? '—' : `${Math.round(theme.breadth50)}%`}</b>
@@ -277,16 +288,18 @@ function ThemesView({
   data,
   theme,
   view,
+  mapSource,
   navigate,
   openChart,
-}: { data: ThemesData; theme?: string; view?: ThemesViewKey } & Pick<PageProps, 'navigate' | 'openChart'>) {
+}: { data: ThemesData; theme?: string; view?: ThemesViewKey; mapSource: MapSource } & Pick<PageProps, 'navigate' | 'openChart'>) {
   const market = data.market;
   const label = data.benchmark.label;
-  const columns = useMemo(() => columnsFor(label), [label]);
   const [prefs, setPrefs] = useState<ViewPrefs>(readPrefs);
   const [parent, setParent] = useState<string | null>(null);
   const [sort, setSort] = useState<{ key: ListSortKey; direction: Direction } | null>(null);
   const { period, mode } = prefs;
+  const columns = useMemo(() => columnsFor(label, period), [label, period]);
+  const periodSort = { key: mode === 'rel' ? 'relative' : period, direction: 'desc' } as const;
   const update = (patch: Partial<ViewPrefs>) => {
     const next = { ...prefs, ...patch };
     setPrefs(next);
@@ -301,22 +314,22 @@ function ThemesView({
   const open = useCallback((key: string) => navigate({ ...themesRoute(market, view), theme: key }), [navigate, market, view]);
   const close = useCallback(() => navigate(themesRoute(market, view)), [navigate, market, view]);
   const isMap = view === 'map';
-  const mapSource = useMapSource(market, isMap);
   const industryMap = isMap && mapSource.kind !== 'themes';
   const shownPeriods = industryMap ? PERIODS.filter((key) => (INDUSTRY_PERIODS as readonly string[]).includes(key)) : PERIODS;
   const shownPeriod = industryMap ? clampIndustryPeriod(period) : period;
   const visible = useMemo(() => filterByParent(data.themes, parent), [data, parent]);
   const tiles = useMemo(() => tileOrder(visible, data, period, mode), [visible, data, period, mode]);
-  const rows = useMemo(() => sort ? sortThemes(visible, data, sort.key, sort.direction) : tiles, [tiles, visible, data, sort]);
+  const rows = useMemo(() => sort ? sortThemes(visible, data, sort.key, sort.direction, period) : tiles, [tiles, visible, data, sort, period]);
   const tileRanks = useMemo(() => rankedThemeMetric(tiles, data, period, mode), [tiles, data, period, mode]);
   const parentsWithThemes = data.parents.filter((p) => data.themes.some((t) => t.parent === p.key));
   const benchValue = data.benchmark.returns[period];
   const onSort = (key: ListSortKey) =>
-    setSort((current) =>
-      current?.key === key
-        ? { key, direction: current.direction === 'asc' ? 'desc' : 'asc' }
-        : { key, direction: defaultDirection(key) },
-    );
+    setSort((current) => {
+      const previous = current ?? periodSort;
+      return { key, direction: previous.key === key
+        ? previous.direction === 'asc' ? 'desc' : 'asc'
+        : defaultDirection(key) };
+    });
 
   return (
     <>
@@ -423,8 +436,9 @@ function ThemesView({
               </select>
             </label>
           </div>
-          <ThemeTable themes={rows} data={data} sort={sort} onSort={onSort} onOpen={open} columns={columns} />
-          <ThemeCards themes={rows} label={label} onOpen={open} />
+          <ThemeTable themes={rows} data={data} sort={sort ?? periodSort} onSort={onSort} onOpen={open}
+            columns={columns} period={period} ranks={tileRanks} />
+          <ThemeCards themes={rows} data={data} period={period} mode={mode} ranks={tileRanks} byMomentum={sort?.key === 'rank'} onOpen={open} />
         </section>
 
         </>
@@ -499,6 +513,8 @@ export default function ThemesPage({
   view,
 }: PageProps & { theme?: string; market?: ThemesMarket; view?: ThemesViewKey }) {
   const { state, reload } = useThemes(market);
+  const mapSource = useMapSource(market, view === 'map' && state.status === 'ok');
+  const mapDate = mapSource.kind === 'industry' ? mapSource.model.asOf : mapSource.kind === 'themes' && state.status === 'ok' ? state.data.asOf : null;
   const meta = THEMES_MARKET_META[market];
   const age = state.status === 'ok' ? dataAgeDays(state.data.asOf, new Date()) : null;
   const tabRefs = useRef<Partial<Record<ThemesMarket, HTMLButtonElement | null>>>({});
@@ -532,9 +548,14 @@ export default function ThemesPage({
               {age !== null && age > 6 ? `（已 ${age} 天未更新）` : ''} · 基準 {state.data.benchmark.label}
             </p>
           )}
+          {view === 'map' && mapDate && (
+            <p className="page-sub" data-testid="heatmap-data-date">
+              {mapSource.kind === 'industry' ? '產業熱力圖資料日' : '替代題材資料日'} <time dateTime={mapDate}>{formatDateTime(mapDate, false)}</time>
+            </p>
+          )}
           <PageFooterNote><p className="page-sub">
             {view === 'map'
-              ? `${meta.name}產業分類 · 資料範圍與日期見熱力圖計算說明`
+              ? `${meta.name}產業分類 · 資料範圍見熱力圖計算說明`
               : state.status === 'ok'
               ? market === 'us'
                 ? `${meta.name} ${state.data.themes.length} 個題材`
@@ -576,7 +597,7 @@ export default function ThemesPage({
           <PageState kind="loading" title="載入題材資料…" />
         ) : state.status === 'ok' ? (
           // Keyed by market so the parent filter and sort order start over when the market changes.
-          <ThemesView key={market} data={state.data} theme={theme} view={view} navigate={navigate} openChart={openChart} />
+          <ThemesView key={market} data={state.data} theme={theme} view={view} mapSource={mapSource} navigate={navigate} openChart={openChart} />
         ) : (
           <PageState
             kind={state.status === 'error' ? 'error' : 'empty'}

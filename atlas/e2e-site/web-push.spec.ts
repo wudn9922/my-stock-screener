@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page, type Route } from '@playwright/test';
 import { accessEnvelope } from './account-fixture';
-import { isCompactConsole } from './console-nav';
+import { isCompactConsole, openConsoleSection } from './console-nav';
 import { buildReport, mockSite } from './mocks';
 
 import { ANDROID_CHROME, browser, cloudAccount, ENDPOINT, IPHONE_SAFARI, seedTapInbox, simulatePushBackground, simulatePushResume, tapNotification, TOKEN } from './web-push-fixture';
@@ -9,13 +9,20 @@ import { ANDROID_CHROME, browser, cloudAccount, ENDPOINT, IPHONE_SAFARI, seedTap
 const SCREENSHOT_DIR = process.env.ATLAS_PUSH_SCREENSHOT_DIR;
 
 async function openPanel(page: Page) {
-  await page.goto('./?page=console&view=notifications');
+  if (isCompactConsole(page)) {
+    await page.goto('./?page=console&view=notifications');
+  } else {
+    await page.goto('./?page=console');
+    await openConsoleSection(page,'display');
+  }
   const panel = page.getByRole('region', { name: '手機通知', exact: true });
   await expect(panel).toBeVisible();
   return panel;
 }
 
-test.beforeEach(({ page }) => { test.skip(!isCompactConsole(page), '手機通知 is a 我的 sub-view on phones'); });
+test.beforeEach(({ page }, info) => {
+  test.skip(!isCompactConsole(page) && !info.tags.includes('@inbox-all-widths'), '手機通知 is a 我的 sub-view on phones');
+});
 
 test('iPhone Safari shows the Home Screen steps instead of a toggle that cannot work', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, push: false });
@@ -207,16 +214,21 @@ async function mockInbox(page: Page, enabled: boolean) {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
   await mockSite(page);
   await cloudAccount(page, false);
-  const state = { enabled, failStatus: false, failUnread: false, failSave: false, unreadRequests: 0, saves: [] as boolean[] };
+  const state = { enabled, failStatus: false, failUnread: false, failSave: false, unreadRequests: 0, reads: [] as string[], notices: [unreadNotice], saves: [] as boolean[] };
   await page.route('**/functions/v1/user-settings', route => {
-    const { action, idToken, enabled } = route.request().postDataJSON();
+    const { action, idToken, enabled, eventId } = route.request().postDataJSON();
     if (!action.startsWith('push.inbox.')) return route.fallback();
     expect(idToken).toBe(TOKEN);
     const fail = () => route.fulfill({ status: 503, json: { ok: false, error: '暫時無法使用' } });
     if (action === 'push.inbox.unread') {
       state.unreadRequests++;
       if (state.failUnread) return fail();
-      return route.fulfill({ json: { ok: true, data: [unreadNotice] } });
+      return route.fulfill({ json: { ok: true, data: state.notices } });
+    }
+    if (action === 'push.inbox.read' || action === 'push.inbox.readAll') {
+      state.reads.push(eventId ?? 'all');
+      state.notices = eventId ? state.notices.filter(item => item.eventId !== eventId) : [];
+      return route.fulfill({ json: { ok: true, data: true } });
     }
     if (action === 'push.inbox.save') {
       state.saves.push(enabled);
@@ -342,7 +354,7 @@ test('leaving inbox settings prevents a late save from refreshing the next view'
   await expect(panel.getByRole('alert')).toHaveCount(0);
 });
 
-test('foreground inbox confirms a visible reminder and keeps it unread through chart navigation', async ({ page }) => {
+test('foreground inbox keeps a painted reminder unread until the user opens its chart', { tag: '@inbox-all-widths' }, async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true, subscribed: true });
   await mockSite(page, { report: buildReport(20) });
   await cloudAccount(page, true);
@@ -366,18 +378,23 @@ test('foreground inbox confirms a visible reminder and keeps it unread through c
       shown = true;
     }
     if (body.action === 'push.inbox.unread') data = read ? [] : [notice];
-    if (body.action === 'push.inbox.read') read = true;
+    if (body.action === 'push.inbox.read') {
+      expect(body).toMatchObject({ eventId: notice.eventId, idToken: TOKEN });
+      read = true;
+      data = true;
+    }
     await route.fulfill({ json: { ok: true, data } });
   });
   await openPanel(page);
   const toast = page.getByRole('status', { name: '站內提醒' });
   await expect(toast).toBeVisible();
   await expect.poll(() => shown).toBe(true);
+  await expect(page.getByRole('region', { name: '未讀站內通知' })).toContainText(notice.title);
+  expect(read).toBe(false);
   await toast.getByRole('link').click();
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await openPanel(page);
-  await expect(page.getByRole('region', { name: '未讀站內通知' })).toContainText(notice.title);
-  await page.getByRole('button', { name: '標為已讀' }).click();
+  expect(read).toBe(true);
   await expect(page.getByRole('region', { name: '未讀站內通知' })).toHaveCount(0);
 });
 
@@ -472,4 +489,19 @@ test('two tabs take one offer and switching accounts removes the displayed remin
   await expect(toggle).not.toBeChecked();
   await expect(page.getByText(notice.title)).toHaveCount(0);
   await otherTab.close();
+});
+
+
+test('inbox mark read and read-all use the verified owner session', { tag: '@inbox-all-widths' }, async ({ page }) => {
+  const state = await mockInbox(page, false);
+  state.notices = [unreadNotice, { ...unreadNotice, eventId: '00000000-0000-4000-8000-000000000042', title: '另一則未讀提醒' }];
+  await openPanel(page);
+  const inbox = page.getByRole('region', { name: '未讀站內通知' });
+  const row = inbox.getByRole('listitem').filter({ hasText: unreadNotice.title });
+  await row.getByRole('button', { name: '標為已讀', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  await expect(inbox).toContainText('另一則未讀提醒');
+  await inbox.getByRole('button', { name: '全部標為已讀' }).click();
+  await expect(inbox).toHaveCount(0);
+  expect(state.reads).toEqual([unreadNotice.eventId, 'all']);
 });

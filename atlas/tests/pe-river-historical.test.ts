@@ -83,7 +83,7 @@ describe('historical Q4 confirmation is not retroactive', () => {
     expect(epsAt(dateToSec('2023-04-14'), periods({ ...raw, annual: {} }))).toBeNull();
   });
 
-  it('normal late filings, unmatched receipts, different field dates and Taiwan retain their exact prior timing', () => {
+  it('rejects unmatched receipts or dates and keeps Taiwan timing; ordinary US date-only evidence waits until after that day', () => {
     const c = cases[0]!;
     const raw = sample(c);
     const claim = raw.q4EpsSources[c.end]!;
@@ -109,7 +109,9 @@ describe('historical Q4 confirmation is not retroactive', () => {
       partial.quarterly.values[field][4] = null;
       const normal = periods({ ...partial, q4EpsSources: {} });
       expect(periods(partial)).toEqual(normal);
-      expect(epsAt(dateToSec(c.confirmed), normal)?.usedBasic).toBe(field === 'epsDiluted');
+      const available = dateToSec(c.confirmed) + DAY_SECONDS + 5 * 3600;
+      expect(epsAt(available - 1, normal)).toMatchObject({ basis: 'annual' });
+      expect(epsAt(available, normal)?.usedBasic).toBe(field === 'epsDiluted');
     }
     const tw = { ...raw, symbol: '2330.TW', market: 'TW', currency: 'TWD' };
     expect(periods(tw)).toEqual(periods({ ...tw, q4EpsSources: {} }));
@@ -174,7 +176,7 @@ describe('reviewed SEC statement EPS uses only disclosed completed periods', () 
     ]) {
       const parsed = periods({ ...raw, annual: { ...a, epsFiling: [null, { ...proof, ...change }] } });
       expect(parsed.annuals.at(-1)?.blankFromSec).toBeUndefined();
-      expect(parsed.annuals.at(-1)?.availSec).toBe(dateToSec('2024-03-18'));
+      expect(parsed.annuals.at(-1)?.availSec).toBe(REVIEWED_AVAILABLE);
     }
   });
 

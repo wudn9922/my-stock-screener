@@ -40,6 +40,8 @@ import {
   windowStart,
   worldIndexClose,
   worldIndexDayReturn,
+  worldRoundedDailyMove,
+  formatWorldDayMove,
   withWorldConfirmedClose,
   worldSessionDay,
   type CloseBar,
@@ -264,7 +266,8 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
         status: load?.status ?? 'loading',
         ...worldIndexClose(index, history, archiveDate),
         ...worldIndexDayReturn(index, history, archiveDate),
-        ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null } : {}),
+        ...(final ? { ...final, dayStamp: final.stamp } : repeated ? { r1d: null, dayStamp: null }
+          : worldRoundedDailyMove(index, history, archiveDate, repeated) ?? {}),
         closeTitle: final && 'sourceDayOnly' in final ? `完成日 K 資料日 ${final.day} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : final ? `收盤報價 ${formatDateTime(final.asOf)} · 更新 ${formatDateTime(final.retrievedAt)}（台北）` : undefined,
         repeated,
         performanceThrough: performanceDay && selectedDay && performanceDay < selectedDay ? performanceDay : null,
@@ -433,7 +436,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   </td>
                   {row.status === 'error' ? (
                     <>
-                      <td className={`num ${toneClass(row.r1d)}`}>{formatPercent(row.r1d)}
+                      <td className={`num ${toneClass(row.r1d)}`}>{formatWorldDayMove(row.r1d)}
                         {row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                       </td>
                       <td className="num no-data" colSpan={3}>
@@ -443,7 +446,7 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
                   ) : (
                     (['r1d', 'r1w', 'r1m', 'ytd'] as const).map((key) => (
                       <td key={key} className={`num ${toneClass(row[key])}`}>
-                        {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' && row.repeated ? '資料缺漏' : formatPercent(row[key])}
+                        {row.status === 'loading' && key !== 'r1d' ? <span className="skeleton inline" /> : key === 'r1d' ? row.repeated ? '資料缺漏' : formatWorldDayMove(row.r1d) : formatPercent(row[key])}
                         {key === 'r1d' && row.dayStamp && row.dayStamp !== row.stamp && <small className="index-price-stamp">{row.dayStamp}</small>}
                         {key !== 'r1d' && row[key] != null && row.performanceThrough &&
                           <small className="index-price-stamp">至 {row.performanceThrough.slice(5).replace('-', '/')}</small>}
@@ -485,6 +488,9 @@ export default function WorldPage({ report, reload, navigate, openChart, view }:
       <div className="page-head world-page-head">
         <div>
           <h2 className="page-title world-view-title">{rates ? '美債與利率' : view === 'jp-bonds' ? '日本國債利差' : view === 'commodities' ? '原物料' : view === 'fx' ? '匯率' : '世界指數'}</h2>
+          {rates && report.status === 'ok' && report.report.reportDate && (
+            <p className="page-sub">每日報告日 <time dateTime={report.report.reportDate}>{formatDateTime(report.report.reportDate, false)}</time> · 美債觀測日另列</p>
+          )}
           {view === 'indices' && report.status === 'ok' && (
             <PageFooterNote><p className="page-sub">
               報告日 {formatDateTime(report.report.reportDate, false)} · 延遲行情

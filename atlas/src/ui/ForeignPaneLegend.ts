@@ -3,7 +3,10 @@ import type { IPanePrimitive, IPanePrimitivePaneView, IPrimitivePaneRenderer, Pa
 import { palette } from '../app/palette';
 import { AXIS_FONT_FAMILY, axisFontSize } from '../chart/AxisAppearance';
 
-export type LegendPart = { text: string; color: string; date?: string };
+export type LegendPart = { text: string; color: string; date?: string; isDataDate?: boolean };
+
+export const FOREIGN_INFO_SPACE = 52;
+const fullDate = (date: string) => date.replaceAll('-', '/');
 
 const lot = 1000;
 const signed = new Intl.NumberFormat('zh-TW', { signDisplay: 'exceptZero', maximumFractionDigits: 0 });
@@ -33,7 +36,8 @@ export class ForeignPaneLegend implements IPanePrimitive {
   private text = '';
   private drawn = '';
   private frame = 0;
-  constructor(private readonly onText?: (text: string) => void, private readonly visible = () => true) {
+  constructor(private readonly onText?: (text: string) => void, private readonly visible = () => true,
+    private readonly hasInfo = () => false) {
     const renderer: IPrimitivePaneRenderer = { draw: target => this.draw(target) };
     this.views = [{ zOrder: () => 'top', renderer: () => renderer }];
   }
@@ -47,10 +51,10 @@ export class ForeignPaneLegend implements IPanePrimitive {
   setFlow(part: LegendPart | null) { this.flow = part; this.changed(); }
   setHolding(part: LegendPart | null) { this.holding = part; this.changed(); }
   private parts() {
-    const short = (date: string) => date.slice(5).replace('-', '/');
-    const flow = this.flow?.date ? { ...this.flow, text: short(this.flow.date) + ' ' + this.flow.text } : this.flow;
+    const flow = this.flow?.date ? { ...this.flow,
+      text: (this.flow.isDataDate ? '資料日 ' : '') + fullDate(this.flow.date) + ' ' + this.flow.text } : this.flow;
     const holding = this.holding?.date && this.holding.date !== this.flow?.date
-      ? { ...this.holding, text: this.holding.text + '（' + short(this.holding.date) + '）' } : this.holding;
+      ? { ...this.holding, text: this.holding.text + '（' + fullDate(this.holding.date) + '）' } : this.holding;
     return [flow, holding].filter((part): part is LegendPart => !!part);
   }
   private changed() {
@@ -80,22 +84,33 @@ export class ForeignPaneLegend implements IPanePrimitive {
       context.font = `600 ${size}px ${AXIS_FONT_FAMILY}`;
       context.textBaseline = 'middle';
       const gap = context.measureText(' · ').width, padX = 5, height = size + 6, x = 4, y = 3;
-      const widths = parts.map(part => context.measureText(part.text).width);
-      const width = widths.reduce((sum, w) => sum + w, 0) + gap * (parts.length - 1) + padX * 2;
-      // Keep the complete one-line headline inside the plot, even between two wide axes.
-      context.scale(Math.min(1, (mediaSize.width - 2) / (width + x)), 1);
-      context.fillStyle = palette.overlay;
-      context.fillRect(x, y, width, height);
-      let left = x + padX;
-      parts.forEach((part, i) => {
-        context.fillStyle = part.color;
-        context.fillText(part.text, left, y + height / 2);
-        left += widths[i]!;
-        if (i < parts.length - 1) {
-          context.fillStyle = palette.secondary;
-          context.fillText(' · ', left, y + height / 2);
-          left += gap;
-        }
+      const rowWidth = (row: readonly LegendPart[]) => row.reduce((width, part) =>
+        width + context.measureText(part.text).width, padX * 2 + gap * (row.length - 1));
+      const available = mediaSize.width - (this.hasInfo() ? FOREIGN_INFO_SPACE : 2);
+      // A lagged flow can carry a different holding date. If there is room
+      // vertically, keep those two dates legible instead of squeezing them.
+      const rows = this.hasInfo() && this.flow?.isDataDate && parts.length > 1
+        && rowWidth(parts) + x > available && mediaSize.height >= y + height * 2
+        ? parts.map(part => [part]) : [parts];
+      rows.forEach((row, n) => {
+        context.save();
+        const width = rowWidth(row);
+        const top = y + n * height;
+        context.scale(Math.max(0, Math.min(1, available / (width + x))), 1);
+        context.fillStyle = palette.overlay;
+        context.fillRect(x, top, width, height);
+        let left = x + padX;
+        row.forEach((part, i) => {
+          context.fillStyle = part.color;
+          context.fillText(part.text, left, top + height / 2);
+          left += context.measureText(part.text).width;
+          if (i < row.length - 1) {
+            context.fillStyle = palette.secondary;
+            context.fillText(' · ', left, top + height / 2);
+            left += gap;
+          }
+        });
+        context.restore();
       });
       context.restore();
     });

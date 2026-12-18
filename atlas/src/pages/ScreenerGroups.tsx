@@ -100,8 +100,16 @@ function GroupChips({
   );
 }
 
-export function useScreenerGroup(report: Report, requested?: string, appliedFilter?: string) {
+export function useScreenerGroup(report: Report, groupParam?: string, appliedFilter?: string, routeMarket?: UniverseMarketKey) {
   const groups = report.groups;
+  // Resolve the deep link before activating any group-specific data hook. A
+  // known explicit group (including a private list) remains authoritative.
+  const explicitGroup = groupParam && (groupParam === LINE_TRENDING_GROUP_KEY || universeMarketOf(groupParam) ||
+    isScreenerWatchlistKey(groupParam) || groups.some(group => group.key === groupParam));
+  // No market parameter keeps the original implicit private-list selection:
+  // passing the report's first key here would silently skip the account's list.
+  const requested = explicitGroup || !routeMarket ? groupParam
+    : groups.find(group => group.market === routeMarket)?.key ?? UNIVERSE_GROUP_KEYS[routeMarket];
   const store = watchlistStore();
   const { document: watchlists, error: watchlistError } = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const manualLists = watchlists.lists.filter(list => list.kind === 'manual');
