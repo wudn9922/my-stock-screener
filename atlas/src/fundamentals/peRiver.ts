@@ -1,6 +1,8 @@
-import type { CapitalReductionEvent, FinancialHistory, FinancialSeries, StockDividendEvent } from './FinancialHistory';
+import { actualFiscalEnd, type CapitalReductionEvent, type FinancialHistory, type FinancialSeries, type StockDividendEvent } from './FinancialHistory';
 import { adjustEps } from './stockDividendAdjust';
 import { epsAdjustments } from './epsBasis';
+import { getMarketProfile } from '../market-data/MarketProfile';
+import { peObservationTime, type PeSessionCalendar } from '../market-data/peSessionTiming';
 
 /**
  * P/E river (本益比河流圖): price against EPS(TTM) × a set of P/E multiples taken from the stock's own
@@ -9,7 +11,7 @@ import { epsAdjustments } from './epsBasis';
  *  1. EPS(TTM) of a date = sum of the latest four *published* single-quarter EPS that are consecutive
  *     fiscal quarters; if that is impossible the latest *published* annual EPS is used instead
  *     (basis 'annual'); if neither exists the date has no P/E.
- *  2. No look-ahead: a period's EPS is usable only from `period end + publish delay` (constants below).
+ *  2. No look-ahead: use a verified SEC release time or the conservative fiscal end + delay.
  *  3. Splits: prices from the provider are split-adjusted, so EPS must be on the same share basis
  *     (`split.adjusted`). Unadjusted files drop the periods that end before their last split; any period still on a
  *     pre-split basis by its implied share count is divided by that split ratio (epsBasis.ts, e.g. Taiwan par-value
@@ -28,7 +30,7 @@ export const DAY_SECONDS = 86_400;
 
 /**
  * Days after a period's end before its EPS may be used. Quarterly 45 days is the 10-Q / Taiwan Q1 & Q3
- * deadline. For US Q4/annual periods, 60 days remains the floor when a filing date is known; a missing
+ * deadline. For reviewed historical US Q4/annual fills, 60 days stays the floor; a missing
  * filing date uses 90 days to cover smaller filers. Taiwan's annual report is due after 90 days and its
  * semi-annual (Q2) report after 60 days. These delays are intentionally conservative to avoid look-ahead.
  */
@@ -39,7 +41,7 @@ export const PUBLISH_DELAY_DAYS = {
 /** US year-end reports without a recorded filing date may come from filers with a 90-day deadline. */
 const US_UNFILED_YEAR_END_FALLBACK_DAYS = 90;
 
-/** A weekly bar is judged at its Friday (bar start + 4 days); the in-progress bar at the data date. */
+/** Legacy Taiwan weekly observation offset; US uses the verified final session close. */
 export const BAR_OBSERVATION_OFFSET_DAYS = 4;
 /** Consecutive fiscal quarters end 3 months apart (52/53-week calendars: ~91 days). */
 export const QUARTER_GAP_DAYS = { min: 60, max: 130 } as const;
@@ -101,6 +103,24 @@ export interface EpsPoint {
 }
 
 export const dateToSec = (day: string): number => Date.parse(`${day}T00:00:00Z`) / 1000;
+const newYorkFilingDate = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit',
+});
+const afterUsFilingDay = (daySec: number): number => daySec + DAY_SECONDS + 5 * 3600;
+
+function actualUsPublication(end: string, day: string | undefined, filedAt: string | undefined): number {
+  const daySec = day && day >= end ? dateToSec(day) : NaN;
+  const instant = filedAt ? Date.parse(filedAt) / 1000 : NaN;
+  if (Number.isFinite(instant)) {
+    const parts = newYorkFilingDate.formatToParts(instant * 1000);
+    const part = (kind: 'year' | 'month' | 'day') => parts.find(item => item.type === kind)?.value;
+    const date = [part('year'), part('month'), part('day')].join('-');
+    if (date >= end && (day === undefined || Number.isFinite(daySec) && date === day)) return instant;
+  }
+  // A date-only SEC report first becomes eligible after the full filing day in New York.
+  // 05:00 UTC is after NY midnight in both EST and EDT, before the next regular session.
+  return afterUsFilingDay(daySec);
+}
 
 /** Publish delay (days) of a period of this market; `yearEnd` for fiscal Q4 and annual figures. */
 export function publishDelayDays(market: 'US' | 'TW', kind: 'quarter' | 'annual', fq: number | null, yearEnd = false): number {
@@ -142,8 +162,9 @@ function splitBasis(history: FinancialHistory, kind: 'annual' | 'quarterly'): Pe
 
 function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 'US' | 'TW', annualEnds: ReadonlySet<string>, cutoff: string | null, basis?: readonly PeriodBasis[]): EpsPeriod[] {
   const out: EpsPeriod[] = [];
-  series.end.forEach((end, index) => {
-    if (cutoff !== null && end < cutoff) return;
+  series.end.forEach((keyEnd, index) => {
+    if (cutoff !== null && keyEnd < cutoff) return;
+    const end = actualFiscalEnd(series, index);
     const periodBasis = basis?.[index] ?? 1;
     const splitFactor = typeof periodBasis === 'number' ? periodBasis : 1;
     const evidence = series.epsQuality?.[index];
@@ -154,20 +175,27 @@ function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 
     const raw = diluted ?? basicValue;
     const eps =
       raw === null || Number.isNaN(splitFactor) ? null : typeof periodBasis !== 'number' ? periodBasis.eps : splitFactor === 1 ? raw : raw / splitFactor;
-    // a value cannot be known before it was filed (look-ahead guard)
     const filed = diluted !== null ? evidence?.epsDilutedFiled : evidence?.epsBasicFiled;
-    const isYearEnd = kind === 'annual' || series.fq[index] === 4 || annualEnds.has(end);
-    const delay = publishDelayDays(market, kind, kind === 'quarter' ? (series.fq[index] ?? null) : null, annualEnds.has(end));
+    const filedAt = diluted !== null ? evidence?.epsDilutedFiledAt : evidence?.epsBasicFiledAt;
+    const reviewed = evidence?.historicalBlankQ4 || evidence?.historicalBlankStatement || evidence?.reviewedDateOnly;
+    // A receipt for a supplemental income statement verified diluted, not basic, Yahoo EPS.
+    const supplement = market === 'US' && !reviewed && diluted !== null && series.fieldSrc?.[index]?.epsDiluted === 'yahoo'
+      ? series.secIncomeFiling?.[index] : null;
+    const publication = market === 'US' && !reviewed && raw !== null
+      ? actualUsPublication(end, filed ?? supplement?.filed, filed || filedAt ? filedAt : supplement?.filedAt)
+      : NaN;
+    const isYearEnd = kind === 'annual' || series.fq[index] === 4 || annualEnds.has(keyEnd);
+    const delay = publishDelayDays(market, kind, kind === 'quarter' ? (series.fq[index] ?? null) : null, annualEnds.has(keyEnd));
     const endSec = dateToSec(end);
-    const filingSec = filed ? dateToSec(filed) : NaN;
-    // Known US filing dates retain the existing 60-day floor and actual filed date. Only missing
-    // year-end filing dates use 90 days, covering small filers without shifting known filings.
-    const defaultDelay = market === 'US' && isYearEnd && !Number.isFinite(filingSec) ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay;
+    const dateSec = filed && filed >= end ? dateToSec(filed) : NaN;
+    // Preserve separate, stricter confirmation behavior for reviewed historical fills and prior TW policy.
+    const keptFilingSec = reviewed && evidence?.reviewedDateOnly ? afterUsFilingDay(dateSec)
+      : market === 'TW' || reviewed ? dateSec : NaN;
+    const missing = !Number.isFinite(publication) && !Number.isFinite(keptFilingSec);
+    const defaultDelay = market === 'US' && isYearEnd && missing ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay;
     const defaultAvailableSec = endSec + defaultDelay * DAY_SECONDS;
-    // Date-only SEC receipts become available after the entire filing day in New York.
-    // 05:00 UTC the next day is no earlier than either EST or EDT midnight.
-    const guardedFilingSec = evidence?.reviewedDateOnly ? filingSec + DAY_SECONDS + 5 * 3600 : filingSec;
-    const availSec = Number.isFinite(guardedFilingSec) ? Math.max(defaultAvailableSec, guardedFilingSec) : defaultAvailableSec;
+    const availSec = Number.isFinite(publication) ? publication
+      : Number.isFinite(keptFilingSec) ? Math.max(defaultAvailableSec, keptFilingSec) : defaultAvailableSec;
     const period: EpsPeriod = { end, endSec, availSec, eps, basic: diluted === null && basicValue !== null };
     if ((isQ4 && evidence?.historicalBlankQ4) || evidence?.historicalBlankStatement) {
       const blankFromSec = endSec + (isYearEnd ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay) * DAY_SECONDS;
@@ -338,6 +366,8 @@ export type PeRiverResult =
 export interface PriceBar {
   time: number;
   close: number;
+  /** Verified/conservative weekly publication cutoff calculated with the price snapshot. */
+  observedAt?: number;
 }
 
 export interface PeRiverOptions {
@@ -345,6 +375,7 @@ export interface PeRiverOptions {
   asOfSec: number;
   /** `BarResult.priceBasis`; anything but 'split-adjusted' makes the river unavailable. */
   priceBasis: string | undefined;
+  calendar?: PeSessionCalendar;
 }
 
 export const INSUFFICIENT_MESSAGE = '歷史資料不足，無法畫出本益比河流';
@@ -426,9 +457,12 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
   const valid: number[] = [];
   let usedBasic = false;
   let firstValid: number | null = null;
+  const profile = getMarketProfile(history.symbol);
   for (const bar of sorted) {
-    const observation = Math.min(bar.time + BAR_OBSERVATION_OFFSET_DAYS * DAY_SECONDS, options.asOfSec);
-    const point = epsAt(observation, periods);
+    const observation = history.market === 'US'
+      ? Math.min(bar.observedAt ?? peObservationTime(bar.time, '1W', profile, options.asOfSec, options.calendar), options.asOfSec)
+      : Math.min(bar.time + BAR_OBSERVATION_OFFSET_DAYS * DAY_SECONDS, options.asOfSec);
+    const point = Number.isFinite(observation) ? epsAt(observation, periods) : null;
     if (!point) {
       excluded['no-eps']++;
       points.push({ time: bar.time, close: bar.close, eps: null, basis: null, periodEnd: null, pe: null, excluded: 'no-eps' });

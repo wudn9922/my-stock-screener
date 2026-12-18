@@ -1,7 +1,9 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { type FinancialHistory } from '../../fundamentals/FinancialHistory';
-import { PUBLISH_DELAY_DAYS, ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
+import { ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
+import { marketCalendar } from '../../market-data/MarketCalendar';
+import { peObservationTime } from '../../market-data/peSessionTiming';
 import { calendarDate, getMarketProfile } from '../../market-data/MarketProfile';
 import { PanelBoundary } from '../PanelBoundary';
 import { FoldCard } from './FoldCard';
@@ -24,17 +26,25 @@ export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Pro
   try {
     const { marketProvider } = await import('../../app/dataSources');
     const provider = marketProvider();
+    const market = getMarketProfile(symbol);
+    const calendar = market.market === 'US' ? marketCalendar.ensure(Date.now()) : Promise.resolve();
     let result = await provider.getBars(symbol, '1W', undefined, signal);
     if (result.archive && provider.getOlderBars) {
       try { result = await provider.getOlderBars(symbol, '1W', result, signal); }
       catch (error) { signal.throwIfAborted(); void error; /* retain the available archive */ }
     }
+    await calendar;
+    signal.throwIfAborted();
     const last = result.bars.at(-1);
+    const asOfSec = result.quote?.asOf ?? result.asOf ?? last?.time ?? 0;
     return {
       status: 'ok',
-      bars: result.bars.map((bar) => ({ time: bar.time, close: bar.close })),
+      bars: result.bars.map((bar) => ({
+        time: bar.time, close: bar.close,
+        ...(market.market === 'US' ? { observedAt: peObservationTime(bar.time, '1W', market, asOfSec, marketCalendar) } : {}),
+      })),
       priceBasis: result.priceBasis,
-      asOfSec: result.quote?.asOf ?? result.asOf ?? last?.time ?? 0,
+      asOfSec,
       stale: result.cacheStatus === 'stale',
     };
   } catch (error) {
@@ -219,7 +229,7 @@ function riverSummary(load: PriceLoad, result: ReturnType<typeof buildPeRiver> |
   if (result && result.status === 'ok') {
     const current = result.model.current;
     const basisNote = market === 'US' && current?.basis === 'ttm'
-      ? `。河流圖為避免提前使用財報，季末至少 ${PUBLISH_DELAY_DAYS.US.quarter} 天後才納入 EPS；圖表標頭採最新估值快照，可能已含新一季。` : '';
+      ? '。河流圖依該週收盤前可用的 EPS 計算；圖表標頭採最新估值快照，價格與 EPS 口徑可能不同。' : '';
     return current ? `${priceDate} · ${currentBasisLabel(current)} ${formatMultiple(current.pe)} · EPS 期末 ${current.epsPeriodEnd} · ${percentileText(current)}${basisNote}` : '河流圖已計算，目前沒有可用的本益比';
   }
   return result?.message ?? '資料不足，無法計算河流圖';

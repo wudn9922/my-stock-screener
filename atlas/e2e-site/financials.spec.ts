@@ -511,14 +511,36 @@ test('tracked US file exposes all annual periods and retains the quarterly optio
   await expect(page.locator('.fin-table-note')).toContainText('所有已取得期別');
 });
 
-test('SEC actual period end is visible beside the aligned NVDA FY2026 date', async ({ page }) => {
+test('SEC actual period end is the displayed fiscal date without the aligned NVDA FY2026 date', async ({ page }) => {
   await mockFinancials(page, {}, { NVDA: trackedNVDA });
   await page.goto('./?page=financials&symbol=NVDA&p=a');
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const header = page.locator('.fin-table thead th').filter({ hasText: 'FY2026' });
   await header.scrollIntoViewIfNeeded();
-  await expect(header).toContainText('2026/01/31');
-  await expect(header).toContainText('SEC 2026-01-25');
+  await expect(header.getByTitle('SEC 申報的實際期末日')).toHaveText('2026/01/25');
+  await expect(header).not.toContainText('2026/01/31');
+});
+
+test('NVDA FY2027 Q3 uses October 25 in its headline and statement without changing the fiscal key', async ({ page }) => {
+  const report = {
+    version: 1, symbol: 'NVDA', market: 'US', currency: 'USD', fyEndMonth: 1,
+    quarterly: {
+      end: ['2026-07-26', '2026-10-31'],
+      secEnd: ['2026-07-26', '2026-10-25'],
+      fy: [2027, 2027], fq: [2, 3], src: ['sec', 'sec'],
+      values: { epsDiluted: [2.46, 2.70], revenue: [60_000_000_000, 63_000_000_000] },
+    },
+  };
+  await page.clock.setFixedTime(new Date('2026-12-16T02:18:00Z'));
+  await mockFinancials(page, {}, { NVDA: JSON.stringify(report) });
+  await page.goto('./?page=financials&symbol=NVDA&p=q');
+  const strip = page.getByRole('region', { name: '當季財報' });
+  await expect(strip).toContainText('FY2027 Q3');
+  await expect(strip).toContainText('2026/10/25');
+  await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
+  const header = page.getByRole('columnheader', { name: /^FY27 Q3\b/ });
+  await expect(header.getByTitle('SEC 申報的實際期末日')).toHaveText('2026/10/25');
+  await expect(header).not.toContainText('2026/10/31');
 });
 
 test('restated AD keeps its quarterly basis warning and original-value audit visible', async ({ page }) => {
