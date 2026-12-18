@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": "Yahoo Finance US trending · LINE 財經報告",
+  "fetchedAt": "2026-12-18T18:24:31.431271+00:00",
+  "sentAt": "2026-12-18T18:24:40.898478+00:00",
+  "symbols": [
+    "MU",
+    "PLTR",
+    "PANW",
+    "CCL",
+    "NKE"
+  ]
+}

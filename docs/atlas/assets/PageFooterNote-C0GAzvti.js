@@ -1,0 +1,1 @@
+import{r as t,n as r,b7 as n,j as c}from"./index-eMWX7jQH.js";function g({children:s}){const[e,a]=t.useState(null),o=r();return t.useEffect(()=>a(document.getElementById("site-page-notes")),[]),e&&o?n.createPortal(c.jsx("div",{className:"page-footer-note",children:s}),e):null}export{g as P};
