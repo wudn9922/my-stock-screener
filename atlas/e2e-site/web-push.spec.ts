@@ -1,6 +1,6 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page, type Route } from '@playwright/test';
-import { accessEnvelope, DEVICE_USER_ID, mockEmptyCloudDrawings } from './account-fixture';
+import { accessEnvelope } from './account-fixture';
 import { isCompactConsole, openConsoleSection } from './console-nav';
 import { buildReport, mockSite } from './mocks';
 
