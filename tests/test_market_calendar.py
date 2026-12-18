@@ -1,5 +1,8 @@
+import ast
+from itertools import product
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -84,14 +87,58 @@ class MarketCalendarTests(unittest.TestCase):
         for job in ("calendar", "delivery-slot"):
             self.assertIn("vars.GENERATED_BRANCH_MODE == '1'", workflow["jobs"][job]["if"])
 
+    def test_market_extras_workflow_publishes_only_qualified_session_outputs(self):
+        root = Path(__file__).resolve().parents[1]
+        workflow = yaml.safe_load((root / ".github/workflows/market-extras.yml").read_text())
+        steps = workflow["jobs"]["refresh"]["steps"]
+        session = next(step for step in steps if step.get("id") == "session")
+        restore = next(step for step in steps if step.get("run") == "python scripts/generated_branch.py restore")
+        collect = next(step for step in steps if step.get("id") == "collect_quotes")
+        publish = next(step for step in steps if step.get("id") == "publish_quotes")
+        receipt = next(step for step in steps if step.get("name", "").startswith("Scheduled delivery receipt "))
+        self.assertEqual([steps.index(step) for step in (session, restore, collect, publish, receipt)],
+                         sorted(steps.index(step) for step in (session, restore, collect, publish, receipt)))
+        self.assertIn("--is-session US --github-output", session["run"])
+        self.assertIn('--github-output "$GITHUB_OUTPUT"', collect["run"])
+        self.assertIn("publish marketExtras --exclude-path docs/report/ipo-watch.json", publish["run"])
+
+        def condition(step, inputs):
+            # Evaluate this narrow Actions subset without executing arbitrary expressions.
+            def comparison(match):
+                field, operator, expected = match.groups()
+                return str((inputs[field] == expected) == (operator == "=="))
+
+            expr = step["if"].removeprefix("${{").removesuffix("}}").strip()
+            expr = re.sub(r"([\w.-]+)\s*(==|!=)\s*'([^']*)'", comparison, expr)
+            parsed = ast.parse(expr.replace("&&", " and ").replace("||", " or "), mode="eval")
+
+            def evaluate(node):
+                if isinstance(node, ast.Constant) and type(node.value) is bool:
+                    return node.value
+                if isinstance(node, ast.BoolOp) and isinstance(node.op, (ast.And, ast.Or)):
+                    values = [evaluate(value) for value in node.values]
+                    return all(values) if isinstance(node.op, ast.And) else any(values)
+                self.fail(f"Unrecognized workflow gate: {step['if']}")
+
+            return evaluate(parsed.body)
+
+        for trading_day, delivery, published, scheduled in product(
+                (False, True), ("", "partial", "complete", "invalid"), (False, True), (False, True)):
+            with self.subTest(trading_day=trading_day, delivery=delivery, published=published, scheduled=scheduled):
+                inputs = {"steps.session.outputs.is_session": str(trading_day).lower(),
+                          "steps.collect_quotes.outputs.delivery": delivery,
+                          "steps.publish_quotes.outcome": "success" if published else "failure",
+                          "needs.delivery-slot.outputs.slot": "2026-12-18T01:41:00Z" if scheduled else ""}
+                self.assertEqual(condition(restore, inputs), trading_day)
+                self.assertEqual(condition(collect, inputs), trading_day)
+                self.assertEqual(condition(publish, inputs), trading_day and delivery in ("partial", "complete"))
+                self.assertEqual(condition(receipt, inputs), trading_day and published and scheduled and delivery == "complete")
+
     def test_only_generated_owner_and_workflow_gates(self):
         root = Path(__file__).resolve().parents[1]
         config = json.loads((root / ".github/generated-paths.json").read_text())
         self.assertEqual(config["owners"]["calendar"], ["docs/report/market-calendar.json"])
         self.assertNotIn("calendar", config["records"])
-        workflow = (root / ".github/workflows/market-extras.yml").read_text()
-        self.assertIn("--is-session US --github-output", workflow)
-        self.assertEqual(workflow.count("if: steps.session.outputs.is_session == 'true'"), 3)
         daily = (root / ".github/workflows/schedule.yml").read_text()
         self.assertNotIn("publish calendar", daily)
         self.assertNotIn("  calendar:", daily)

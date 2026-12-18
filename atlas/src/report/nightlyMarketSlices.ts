@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { forgetOptionalArtifactMissing, recordOptionalArtifactError, recordOptionalArtifactSuccess, rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { reportUrl } from './loadReport';
 
 const session = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -25,15 +26,27 @@ let memo: { until: number; request: Promise<NightlyMarketSlices | null> } | null
 /** Optional transitional data; its absence must never hide the canonical report. */
 export function loadNightlyMarketSlices(refresh = false): Promise<NightlyMarketSlices | null> {
   if (!refresh && memo && memo.until > Date.now()) return memo.request;
+  const url = new URL('nightly-market-slices.json', reportUrl()).href;
+  if (!refresh && wasOptionalArtifactMissing(url)) return Promise.resolve(null);
+  const label = '晚間市場指標';
   const request = (async () => {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 1500);
     try {
-      const response = await fetch(new URL('nightly-market-slices.json', reportUrl()), {
+      const response = await fetch(url, {
         cache: 'no-cache', signal: controller.signal,
       });
-      return response.ok ? parseNightlyMarketSlices(await response.json()) : null;
+      if (response.status === 404) {
+        rememberOptionalArtifactMissing(url);
+        return null;
+      }
+      if (!response.ok) { recordOptionalArtifactError(label, response.status); return null; }
+      const slice = parseNightlyMarketSlices(await response.json().catch(() => null));
+      if (slice) { forgetOptionalArtifactMissing(url); recordOptionalArtifactSuccess(label, slice.asOf); }
+      else recordOptionalArtifactError(label, 'invalid');
+      return slice;
     } catch {
+      recordOptionalArtifactError(label, 'network');
       return null;
     } finally {
       clearTimeout(timeout);

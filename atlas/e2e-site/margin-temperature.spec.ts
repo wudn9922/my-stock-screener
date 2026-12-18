@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { test } from '../e2e-support/test';
-import { expect } from '@playwright/test';
+import { expect, type Locator } from '@playwright/test';
 import { mockSite } from './mocks';
 
 // Immutable supplied golden fixture: scheduled updates never make this UI test stale.
@@ -40,17 +40,31 @@ test('Taiwan margin temperature displays exact latest values, history and phone-
   await expect(card.locator('.mt-price-chart')).toBeVisible();
   await expect(card.locator('.mt-spark').nth(1).locator('.mt-plot-scale span')).toHaveText(['0%', '-100%']);
   await expect(card.locator('.mt-spark-caption').nth(1)).toContainText('過冷門檻 −30%');
+  const activate = (control: Locator) => info.project.use.hasTouch ? control.tap() : control.click();
   const notes = card.locator('details.mt-notes');
   await expect(notes.locator('p').first()).toBeHidden();
-  await notes.locator('summary').click();
+  await activate(notes.locator('summary'));
+  await expect(notes).toHaveJSProperty('open', true);
   await expect(notes.locator('p').first()).toBeVisible();
-  await notes.locator('summary').click();
+  await activate(notes.locator('summary'));
+  await expect(notes).toHaveJSProperty('open', false);
+  await expect(notes.locator('p').first()).toBeHidden();
   await expect(card.locator('.mt-chart-legend').first()).toContainText('過熱週');
   await expect(card.locator('.mt-chart-legend').first()).toContainText('過冷週');
-  await card.getByRole('combobox', { name: '融資溫度歷史區間' }).selectOption('3y');
+  const range = card.locator('.mt-chart-tools').getByRole('combobox', { name: '融資溫度歷史區間' });
+  await range.selectOption('3y');
+  await expect(range).toHaveValue('3y');
   await expect(card.locator('.mt-price-chart')).toBeVisible();
-  await card.getByText('表格檢視', { exact: false }).click();
-  await expect(card.locator('tbody tr')).toHaveCount(1022);
+  const table = card.locator('details.mt-data-table');
+  const summary = table.locator('summary');
+  const records = table.locator('tbody tr');
+  await expect(summary).toHaveText('表格檢視 · 全部 1022 週資料');
+  await expect(table).toHaveJSProperty('open', false);
+  await expect(records).toHaveCount(0);
+  await activate(summary);
+  await expect(table).toHaveJSProperty('open', true);
+  await expect(records).toHaveCount(1022);
+  await expect(records.first()).toBeVisible();
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
   if (info.project.name === 'iphone-webkit') {
     await card.scrollIntoViewIfNeeded();

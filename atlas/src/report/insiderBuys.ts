@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { forgetOptionalArtifactMissing, recordOptionalArtifactError, recordOptionalArtifactSuccess, rememberOptionalArtifactMissing, wasOptionalArtifactMissing } from './optionalArtifact';
 import { reportUrl } from './loadReport';
 
 const date = z.iso.date();
@@ -32,9 +33,17 @@ export function insiderBuysFor(file: InsiderBuys | null | undefined, symbol: str
 }
 
 let pending: Promise<InsiderBuys | null> | null = null;
-export function loadInsiderBuys(): Promise<InsiderBuys | null> {
-  return pending ??= fetch(new URL('insider-buys-us.json', reportUrl()), { cache: 'no-cache' })
-    .then(async response => response.ok ? parseInsiderBuys(await response.json()) : null)
-    .catch(() => null)
+export function loadInsiderBuys(refresh = false): Promise<InsiderBuys | null> {
+  const url = new URL('insider-buys-us.json', reportUrl()).href;
+  if (!refresh && wasOptionalArtifactMissing(url)) return Promise.resolve(null);
+  const label = '美股內部人買進';
+  return pending ??= fetch(url, { cache: 'no-cache' }).then(async response => {
+    if (response.status === 404) { rememberOptionalArtifactMissing(url); return null; }
+    if (!response.ok) { recordOptionalArtifactError(label, response.status); return null; }
+    const file = parseInsiderBuys(await response.json().catch(() => null));
+    if (file) { forgetOptionalArtifactMissing(url); recordOptionalArtifactSuccess(label, file.asOf); }
+    else recordOptionalArtifactError(label, 'invalid');
+    return file;
+  }).catch(() => { recordOptionalArtifactError(label, 'network'); return null; })
     .finally(() => { pending = null; });
 }

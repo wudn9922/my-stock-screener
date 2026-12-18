@@ -20,20 +20,20 @@ import os
 import statistics
 import sys
 import time
-from datetime import date, datetime, timezone
+from datetime import date, datetime, time as clock_time, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import jsonio  # noqa: E402
+from market_sessions import latest_completed_session  # noqa: E402
 from themes_us import BENCHMARK, PARENTS, THEMES  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_OUT = os.path.join(ROOT, "docs", "report", "themes.json")
 MARKETS = ("us", "tw")
 OUT_FILES = {"us": "themes.json", "tw": "themes-tw.json"}
-# Where a market's regular session ends (zone, local hour/minute plus a small delay for data vendors).
-# Bars dated "today" are partial before that time and are dropped by drop_open_session().
-SESSION_CLOSE = {"us": ("America/New_York", (16, 15)), "tw": ("Asia/Taipei", (13, 45))}
+SETTLE_MINUTES = 15  # existing vendor delay after the actual regular close
 
 PERIOD_BARS = {"d1": 1, "w1": 5, "m1": 21, "m3": 63, "m6": 126}
 PERIOD_KEYS = ["d1", "w1", "m1", "m3", "m6", "ytd"]
@@ -299,7 +299,10 @@ def build_payload(prices, config, today, turnover=None):
     # into a false one-day recovery return. Only trim unsupported sessions at the end.
     calendar = [day for day, _ in bench_bars]
     while calendar and present and coverage_by_day.get(calendar[-1], 0) * 2 < len(present):
-        calendar.pop()
+        day = calendar.pop()
+        observed = coverage_by_day.get(day, 0)
+        print(f"{bench_symbol} pruned {day}: {observed}/{len(present)} observed constituents "
+              f"({observed/len(present):.1%}, below 50%)", flush=True)
     if len(calendar) < PERIOD_BARS["m6"] + 1:
         raise InsufficientData(f"{bench_symbol} calendar with constituent data too short ({len(calendar)} days)")
     last_date = calendar[-1]
@@ -553,22 +556,21 @@ def download_prices(symbols, downloader=None, sleep=time.sleep, turnover=None):
     return prices
 
 
-def drop_open_session(prices, now, market="us"):
-    """Removes today's bar while the market's session may still be open (a delayed run would see partial prices)."""
-    zone_name, cutoff = SESSION_CLOSE[market]
-    try:
-        from zoneinfo import ZoneInfo
+def theme_session(now, market):
+    if market == "us":
+        return latest_completed_session(market, now, settle_minutes=SETTLE_MINUTES)
+    # Keep the Taiwan publisher's existing 13:45 local policy; this change
+    # concerns US regular sessions, holidays and early closes.
+    local = now.astimezone(ZoneInfo("Asia/Taipei"))
+    return (local.date() - timedelta(days=1) if local.weekday() < 5 and local.time() < clock_time(13, 45)
+            else local.date()).isoformat()
 
-        local = now.astimezone(ZoneInfo(zone_name))
-    except Exception:  # noqa: BLE001 - no tz database: keep the data as downloaded
-        return prices
-    if local.weekday() >= 5 or (local.hour, local.minute) >= cutoff:
-        return prices
-    today = local.date().isoformat()
-    trimmed = {}
-    for symbol, bars in prices.items():
-        trimmed[symbol] = bars[:-1] if bars and bars[-1][0] == today else bars
-    return trimmed
+
+def drop_open_session(prices, now, market="us"):
+    """Exclude every bar beyond the last completed regular trading session."""
+    anchor = theme_session(now, market)
+    return {symbol: [(day, value) for day, value in bars if day <= anchor]
+            for symbol, bars in prices.items()}
 
 
 def write_atomic(path, value):
@@ -607,7 +609,12 @@ def main(argv=None):
     turnover = {}
     prices = download_prices(symbols, turnover=turnover)
     now = datetime.now(timezone.utc)
+    anchor = theme_session(now, market)
+    bench = config.get("benchmark", BENCHMARK)
+    before = (prices.get(bench) or [(None, None)])[-1][0]
     prices = drop_open_session(prices, now, market)
+    after = (prices.get(bench) or [(None, None)])[-1][0]
+    print(f"[{market}] completed={anchor}; {bench} benchmark {before} -> {after}", flush=True)
     try:
         payload = build_payload(prices, config, now, turnover)
     except InsufficientData as exc:

@@ -19,6 +19,54 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_us_sec_rotation_held_count_is_not_an_outage_or_proof_of_a_run(self):
+        at = now("2026-12-16T20:00:00Z")
+        valid = {"checkedOn": "2026-12-16", "listed": 4_900, "held": 3_001,
+                 "status": "checked", "requested": 32, "updated": 2}
+        cases = (
+            ("checked", {}, "ok", "3,001 檔過期或未取得"),
+            ("no-request", {"status": "no-request", "requested": 0, "updated": 0}, "ok", "3,001 檔"),
+            ("source-hold", {"status": "source-hold", "held": 0}, "late", "SEC 來源中斷"),
+            ("no-contact", {"status": "no-contact", "requested": 0, "updated": 0}, "late", "未能連線 SEC"),
+            ("unverified", {"status": "unchecked"}, "missing", "缺少可驗證"),
+            ("malformed", {"held": "3001"}, "missing", "缺少可驗證"),
+            ("false contact", {"status": "no-contact"}, "missing", "缺少可驗證"),
+            ("future", {"checkedOn": "2026-12-17"}, "missing", "日期在未來"),
+            ("old", {"checkedOn": "2026-12-01"}, "stale", "3,001 檔"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "docs/report/financials/index.json"
+            index.parent.mkdir(parents=True)
+            for name, patch_values, expected, detail in cases:
+                with self.subTest(name=name):
+                    index.write_text(json.dumps({"version": 1, "usSecMarketRotation": valid | patch_values}))
+                    history = []
+                    result = build(directory, at, history=history)
+                    row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+                    self.assertEqual(row["status"], expected, row["reason"])
+                    self.assertIn(detail, row["reason"])
+                    journal = next(row for row in history if row["id"] == "us-sec-market-rotation")
+                    self.assertEqual(journal["status"], expected)
+                    if expected in ("late", "missing"):
+                        self.assertIsNone(journal["lastSuccessAt"])
+
+            # A UTC check after midnight is not a record from the future
+            # just because the NYSE calendar is still on the previous date.
+            after_utc_midnight = now("2026-12-17T00:20:00Z")
+            index.write_text(json.dumps({"version": 1, "usSecMarketRotation": valid | {
+                "checkedOn": "2026-12-17",
+            }}))
+            result = build(directory, after_utc_midnight)
+            row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+            self.assertEqual(row["status"], "ok", row["reason"])
+            self.assertEqual(row["dataDate"], "2026-12-17")
+
+            index.write_text(json.dumps({"version": 1, "generatedAt": at.isoformat()}))
+            result = build(directory, at)
+            row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+            self.assertEqual(row["status"], "missing")
+            self.assertIn("尚無可驗證", row["reason"])
+
     def test_history_retains_thirty_taipei_calendar_days_across_midnight(self):
         source = {"kind": "source", "id": "rates", "status": "ok",
                   "reasonCode": "within-window", "lastSuccessAt": "2026-10-31"}
@@ -522,22 +570,28 @@ class DataStatusTests(unittest.TestCase):
                 self.assertEqual(update_history(Path(directory) / FILENAME, now(at), history), 0)
             return row
 
-        at = "2026-12-13T00:42:33Z"
-        self.assertEqual(lookup("2026-12-12T08:46:59Z", [])["status"], "not_due")
+        at = "2026-12-19T09:42:33Z"
+        for before in ("2026-12-12T08:47:00Z", "2026-12-13T00:42:33Z", "2026-12-19T08:46:59Z"):
+            self.assertEqual(lookup(before, [])["status"], "not_due")
         self.assertEqual(lookup(at, None)["status"], "unknown")
         late = lookup(at, [])
         self.assertEqual((late["status"], late["cadence"]["status"]), ("late", "late"))
-        self.assertIn("2026-12-12 08:47 UTC", late["reason"])
+        self.assertIn("2026-12-19 08:47 UTC", late["reason"])
         with tempfile.TemporaryDirectory() as directory:
             status = build(directory, now(at), workflows=[late])
             self.assertEqual(status["summary"]["late"], 1)
         preview = {"display_title": "Saturday US preview", "status": "completed", "conclusion": "success",
-                   "created_at": "2026-12-12T09:00:00Z", "updated_at": "2026-12-12T09:30:00Z"}
+                   "created_at": "2026-12-19T09:00:00Z", "updated_at": "2026-12-19T09:30:00Z"}
+        earlier_preview = {**preview, "created_at": "2026-12-13T09:00:00Z", "updated_at": "2026-12-13T09:30:00Z"}
+        waiting = lookup("2026-12-19T08:46:59Z", [earlier_preview])
+        self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
+        self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2026-12-19）")
+        self.assertEqual(lookup(at, [earlier_preview])["status"], "late")
         self.assertEqual(lookup(at, [preview])["status"], "late")
         run = {**preview, "display_title": "Saturday US publication"}
         self.assertEqual(lookup(at, [preview, run])["conclusion"], "success")
         self.assertEqual(lookup(at, [{**run, "conclusion": "failure"}])["conclusion"], "failure")
-        self.assertEqual(lookup("2026-12-19T09:00:00Z", [run])["status"], "late")
+        self.assertEqual(lookup("2026-12-26T09:00:00Z", [run])["status"], "late")
 
     def test_us_warning_waiting_for_archive_then_rebuild(self):
         at = now("2026-12-13T00:42:33Z")
@@ -578,10 +632,24 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
         self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2027-01-01）")
         self.assertIsNone(waiting["cadence"]["lastSuccessAt"])
-        self.assertEqual(lookup("2027-01-01T08:00:00Z", [])["cadence"]["status"], "missing")
+        crossed = lookup("2027-01-01T08:00:00Z", [])
+        self.assertEqual(crossed["cadence"]["status"], "missing")
+        self.assertIn("已到首次排程（2027-01-01 16:00 台北）", crossed["reason"])
         self.assertEqual(lookup(before, None)["cadence"]["status"], "unknown")
         failed = lookup(before, [{"status": "completed", "conclusion": "failure"}])
         self.assertEqual((failed["conclusion"], failed["cadence"]["status"]), ("failure", "missing"))
+
+    def test_japan_fit_warns_after_policy_review_even_if_the_fit_is_fresh(self):
+        source = next(s for s in SOURCES if s.id == "jp-band")
+        data = {"generatedAt": "2026-12-17T04:00:00Z",
+                "monthlyFit": {"asOf": "2026-12-17", "status": "ok"},
+                "policyReview": {"verifiedThrough": "2026-10-30", "reviewOn": "2026-12-18", "status": "ok"}}
+        self.assertEqual(evaluate(source, data, now("2026-12-17T06:00:00Z"))["status"], "ok")
+        # A retained snapshot's status field is still 'ok' but its review date is past.
+        after = evaluate(source, data, now("2026-12-18T06:00:00Z"))
+        self.assertEqual(after["status"], "stale")
+        self.assertIn("日銀政策利率需複核", after["reason"])
+        self.assertIn("2026-10-30", after["reason"])
 
     def test_real_shapes_and_conservative_fetch_coverage(self):
         at = now("2026-10-28T12:00:00Z")

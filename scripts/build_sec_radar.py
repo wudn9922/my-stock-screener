@@ -12,7 +12,8 @@ from http.client import HTTPException
 from email.utils import parsedate_to_datetime
 import math
 import os
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from html.parser import HTMLParser
 from pathlib import Path
 import re
@@ -563,7 +564,7 @@ def build(args):
     )
 
 
-if __name__ == "__main__":
+def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path, default=ROOT / "docs/report/research")
     p.add_argument("--cache", type=Path, default=ROOT / ".cache/research")
@@ -571,5 +572,12 @@ if __name__ == "__main__":
     p.add_argument("--budget", type=int, default=240)
     p.add_argument("--limit", type=int, default=30)
     p.add_argument("--symbols", default="AAPL,MSFT,NVDA,TSLA,AMD,META,AMZN,GOOGL")
-    p.add_argument("--as-of", type=date.fromisoformat, default=date.today())
+    # SEC daily indexes are partitioned by their US Eastern filing date.
+    p.add_argument(
+        "--as-of", type=date.fromisoformat, default=datetime.now(ZoneInfo("America/New_York")).date()
+    )
     build(p.parse_args())
+
+
+if __name__ == "__main__":
+    main()

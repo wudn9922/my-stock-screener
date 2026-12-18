@@ -41,6 +41,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
 from scripts import us_revision_evidence as us_revision  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
+from tpex_retry import tpex_read
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
 from universe_eligibility_policy import STALE_TRADING_DAYS  # noqa: E402
@@ -504,6 +505,17 @@ class Run:
         return frozenset(self.closures[key])
 
     def fetch_json(self, url, params=None, headers=None, label=None):
+        if url in (TPEX_DAILY_URL, TPEX_COMPANIES_URL):
+            from requests import exceptions as http
+            try:
+                return tpex_read(lambda target: self.net.get_json(target, params, headers, timeout=60), url,
+                                 wait=self.sleep, delays=(3, 10), extra=(http.Timeout, http.ConnectionError),
+                                 retry_origin_5xx=True), None
+            except (HttpError, OSError, src.SourceFormatError) as exc:
+                # Report only the provider class; an invalid body or 429 is not retried.
+                message = f"{type(exc).__name__}, status={getattr(exc, 'status', None) or '-'}"
+                self.log(f"⚠️ {label or 'TPEx'} 失敗：{message}")
+                return None, message
         return with_retries(lambda: self.net.get_json(url, params, headers, timeout=60), label or url, self.log,
                             sleep=self.sleep)
 

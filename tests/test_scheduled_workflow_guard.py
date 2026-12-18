@@ -336,6 +336,23 @@ class WorkflowGuardTests(unittest.TestCase):
         self.assertEqual(set(scheduled), set(guard.POLICIES))
         self.assertEqual(scheduled, {name: crons for name, (_, crons) in guard.SCHEDULES.items()})
 
+    def test_ma_publisher_job_recognizes_real_current_and_historical_monthly_receipts(self):
+        policy = guard.POLICIES["ma-recommendations.yml"]
+        slot = stamp("2026-12-01T00:00:00Z")
+        finished = "2026-12-02T08:22:00Z"
+        self.assertEqual(policy.receipt_jobs, {"build", "publish"})
+        for publisher in ("build", "publish"):
+            with self.subTest(publisher=publisher):
+                real = job(publication_step(name=guard.RECEIPT + " " + slot.isoformat(),
+                                            completed_at=finished), name=publisher)
+                self.assertTrue(policy.present([real], slot, receipt_slots={slot}))
+                self.assertFalse(policy.present([real], slot, receipt_slots={slot}, external=True))
+                self.assertTrue(policy.present([external_marker(), real], slot,
+                                               receipt_slots={slot}, external=True))
+                self.assertFalse(policy.present([real], slot, receipt_slots=set()))
+        build_only = job(publication_step(name="Build recommendations", completed_at=finished), name="build")
+        self.assertFalse(policy.present([build_only], slot, receipt_slots={slot}))
+
     def test_archive_receipt_cannot_combine_publishers_from_different_attempts(self):
         workflow = "universe-full.yml"
         clock = guard.CronClock(("17 3 * * 1-6",))

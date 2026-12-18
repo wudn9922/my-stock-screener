@@ -28,7 +28,7 @@ SCHEDULES = {
     "insider-buys-us.yml": ("美股內部人買進", ("13 8 * * 2-6",)),
     "margin-temperature.yml": ("融資溫度", ("30 14 * * 1-5",)),
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
-    "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
+    "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "17 3 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
     "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_SEC_ONLY_CRON, RESEARCH_BTC_ONLY_CRON)),
     "refresh-us-rates.yml": ("美國利率", ("13 1 * * 1-5",)),
     "schedule.yml": ("每日報告", ("47 8 * * 0-5",)),

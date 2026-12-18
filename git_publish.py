@@ -1,3 +1,4 @@
+import logging
 import os
 import subprocess
 from datetime import datetime
@@ -57,7 +58,8 @@ def get_csv_last_date(csv_path):
             "%Y-%m-%d"
         )
 
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError) as exc:
+        logging.getLogger(__name__).warning("Cannot read the last CSV date (%s)", type(exc).__name__)
         return None
 
 
