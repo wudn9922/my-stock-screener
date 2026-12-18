@@ -33,6 +33,12 @@ const bodyOf = (raw: unknown) => {
   if (!result.data) throw new Error(result.error);
   return renderToStaticMarkup(createElement(TemperatureBody, { data: result.data }));
 };
+it('保留完整表格的週數，但折疊時不建立或格式化所有歷史列', () => {
+  const html = bodyOf(payload);
+  expect(html).toContain('<summary>表格檢視 · 全部 2 週資料</summary>');
+  expect(html).not.toContain('<table>');
+  expect(html).not.toContain('<tbody>');
+});
 const hotPayload = { version: 1, asOf: hotRow.date, provisional: false, scope: 'TWSE listed only', ...extra, latest: hotLatest, rows: [{ ...earlier, ratioPct: 50, relHot: false, hotWeeks: 45 }, hotLatest] };
 describe('融資溫度新增欄位', () => {
   it('同時接受舊檔（無新欄位）與新檔', () => {

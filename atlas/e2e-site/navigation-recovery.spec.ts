@@ -79,3 +79,70 @@ test('a missing old deployment bundle offers reload into the new deployment and 
   await expect(page.locator('.research-world-tabs')).toBeVisible();
   await expect(fallback).toHaveCount(0);
 });
+
+for (const stillBroken of [false, true]) {
+  test(`expired chart chunks reload the same symbol and timeframe only once (new build broken: ${stillBroken})`, async ({ page }) => {
+    await fixtures(page);
+    const oldEntry = 'index-OLDTEST1.js';
+    const newEntry = 'index-NEWTEST1.js';
+    const publishedEntry = stillBroken ? 'index-NEWTEST2.js' : newEntry;
+    const oldChart = 'ChartPage-OLDTEST1.js';
+    const newChart = 'ChartPage-NEWTEST1.js';
+    let actualEntry = '';
+    let actualChart = '';
+    const charts = new Set<string>();
+    const navigations: string[] = [];
+    const probes: Array<{ url: string; referrer: string | null }> = [];
+    await page.route('**/asset-generations.json', async route => {
+      probes.push({ url: route.request().url(), referrer: route.request().headers().referer ?? null });
+      await route.fulfill({ json: { version: 1, generations: [[publishedEntry, newChart]] } });
+    });
+    await page.route(url => url.pathname.endsWith('/atlas/') && url.searchParams.has('page'), async route => {
+      navigations.push(route.request().url());
+      const response = await route.fetch();
+      const html = await response.text();
+      const entry = /src="([^"]*\/assets\/index-[\w-]+\.js)"/.exec(html)?.[1];
+      if (!entry) throw new Error('Could not locate the production entry script');
+      actualEntry = entry;
+      const alias = navigations.length > 1 ? newEntry : oldEntry;
+      await route.fulfill({ response, body: html.replace(entry, entry.replace(/[^/]+$/, alias)) });
+    });
+    await page.route(url => url.pathname.endsWith('/' + oldEntry) || url.pathname.endsWith('/' + newEntry), async route => {
+      const response = await route.fetch({ url: new URL(actualEntry, route.request().url()).href });
+      const alias = new URL(route.request().url()).pathname.endsWith('/' + newEntry) ? newChart : oldChart;
+      const body = (await response.text()).replace(/ChartPage-[\w-]+\.js/g, match => { actualChart = match; return alias; });
+      await route.fulfill({ response, body });
+    });
+    await page.route(url => url.pathname.endsWith('/' + oldChart) || url.pathname.endsWith('/' + newChart), async route => {
+      const alias = new URL(route.request().url()).pathname.split('/').pop()!;
+      charts.add(alias);
+      if (alias === oldChart || stillBroken) await route.fulfill({ status: 404, body: 'fixture: expired chart bundle' });
+      else await route.fulfill({ response: await route.fetch({ url: new URL(actualChart, route.request().url()).href }) });
+    });
+    await page.goto('./?page=markets&market=tw');
+    await expect(page.locator('.site')).toHaveAttribute('data-page', 'markets');
+    // Deliver the already-resolved chart target into the open tab through its
+    // normal history listener (no real push, no auth/token fixtures needed).
+    const target = await page.evaluate(() => {
+      history.replaceState(history.state, '', '?page=chart&symbol=2330.TW&tf=1W#mock-opaque-handoff');
+      dispatchEvent(new PopStateEvent('popstate', { state: history.state }));
+      return location.href;
+    });
+    await expect.poll(() => navigations.length).toBe(2);
+    await expect.poll(() => [...charts]).toEqual([oldChart, newChart]);
+    const reloadedTarget = new URL(target);
+    reloadedTarget.hash = ''; // HTTP requests never transmit a fragment.
+    expect(navigations[1]).toBe(reloadedTarget.href);
+    expect(probes).toEqual([{ url: new URL('asset-generations.json', navigations[0]).href, referrer: null }]);
+    await expect(page).toHaveURL(target);
+    if (stillBroken) {
+      await expect(page.getByRole('alert').filter({ hasText: '此頁暫時無法開啟' })
+        .getByRole('button', { name: '重新載入', exact: true })).toBeVisible();
+    } else {
+      await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
+      await expect(page.locator('canvas').first()).toBeVisible();
+    }
+    expect(navigations).toHaveLength(2);
+    expect(probes).toHaveLength(1);
+  });
+}

@@ -1,9 +1,10 @@
 import { Component, type ReactNode } from 'react';
 import { reportError } from '../errors/UserErrors';
 import { PageState } from '../ui/PageState';
+import { reloadExpiredAtlasChunk } from './expiredAtlasChunk';
 
 /** Keep navigation available if a page render or an old lazy chunk fails. */
-export class RouteBoundary extends Component<{ children: ReactNode; resetKey?: unknown }, { failed: boolean; reason: string }> {
+export class RouteBoundary extends Component<{ children: ReactNode; resetKey?: unknown; active?: boolean }, { failed: boolean; reason: string }> {
   state = { failed: false, reason: '' };
 
   /** A kept page that failed renders afresh when it is opened again (as an unmounted page would). */
@@ -18,7 +19,14 @@ export class RouteBoundary extends Component<{ children: ReactNode; resetKey?: u
       : '此頁面執行時發生錯誤。請重新載入，或切換到其他頁面。' };
   }
 
-  componentDidCatch(error: Error) { reportError('ui', error); }
+  private mounted = true;
+
+  componentWillUnmount() { this.mounted = false; }
+
+  componentDidCatch(error: Error) {
+    reportError('ui', error);
+    void reloadExpiredAtlasChunk(error, () => this.mounted && this.state.failed && this.props.active !== false);
+  }
 
   render() {
     return this.state.failed ? (
