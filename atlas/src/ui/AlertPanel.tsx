@@ -29,6 +29,7 @@ export function AlertPanel({
   drawings,
   anchor,
   currentPrice,
+  precision,
 }: {
   store: AppStore;
   symbol: string;
@@ -36,6 +37,7 @@ export function AlertPanel({
   drawings: Drawing[];
   anchor?: PriceAlertAnchor;
   currentPrice?: number | null;
+  precision?: number;
 }) {
   const dateText = (value: number | null) => value === null ? '尚未' : barDateText(value, symbol, timeframe);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
@@ -50,7 +52,7 @@ export function AlertPanel({
   const levelErrorId = useId();
   const hintId = useId();
   const listHeadingId = useId();
-  const shownPrice = validAlertPrice(currentPrice ?? undefined) ? formatPrice(currentPrice) : '';
+  const shownPrice = validAlertPrice(currentPrice ?? undefined) ? formatPrice(currentPrice, precision) : '';
   // Number inputs require an ungrouped decimal; use exactly the digits in the chart header.
   const suggestedLevel = shownPrice.replaceAll(',', '');
   const canUseSuggested = validAlertPrice(Number(suggestedLevel));

@@ -4,6 +4,8 @@ import { mockSite, yahooChart } from './mocks';
 import { accessEnvelope, installLineAccount, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { closePanel, closeStockMenu, openPanel, openStockMenu } from '../e2e/site-helpers';
 import { archives } from './archive-fixture';
+import { researchFixtureBody } from './research-fixtures';
+import { researchDrawingSymbol } from '../src/market-data/researchIdentity';
 
 for (const mode of ['guest', 'none', 'device', 'cloud'] as const) test(`A5 ${mode}: price alert offers Discord only through the existing cloud horizontal drawing`, async ({ page }, info) => {
   await mockSite(page);
@@ -203,4 +205,32 @@ test('batch17 C4/C5 use the displayed price explicitly and identify each empty a
       await expect(scopedGroup).toContainText('此週期尚無均線或畫線提醒。');
     }
   }
+});
+
+test('batch17 C4 use current price preserves all four EUR/USD digits without creating an alert', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-11T09:10:00Z'));
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/research/**', route => {
+    const path = new URL(route.request().url()).pathname.split('/research/')[1]!;
+    if (path === 'candles/eurusd.json') return route.fulfill({ json: { version: 1, symbol: 'FX-EURUSD', interval: '1D', bars: [
+      ['2026-12-09', 1.0851, 1.0866, 1.0831, 1.0841, null],
+      ['2026-12-10', 1.0841, 1.0855, 1.0829, 1.0834, null],
+    ] } });
+    const body = JSON.parse(researchFixtureBody(path).toString());
+    if (path === 'world-assets.json') Object.assign(body.series.eurusd, { status: 'ok', asOf: '2026-12-10', latest: 1.0834 });
+    return route.fulfill({ json: body });
+  });
+  await page.goto('./?page=chart&symbol=' + encodeURIComponent(researchDrawingSymbol('world:FX-EURUSD')) + '&tf=1D');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('1.0834');
+  await openPanel(page, 'alerts');
+  const panel = page.locator('.alert-panel').filter({ visible: true });
+  const price = panel.getByRole('spinbutton', { name: '提醒價格' });
+  const create = panel.getByRole('button', { name: '建立提醒', exact: true });
+  await expect(price).toHaveValue('');
+  await expect(create).toBeDisabled();
+  await expect(price).toHaveAttribute('placeholder', '1.0834');
+  await panel.getByRole('button', { name: '使用目前價格 1.0834', exact: true }).click();
+  await expect(price).toHaveValue('1.0834');
+  await expect(create).toBeEnabled();
+  await expect(panel.locator('.alert-card')).toHaveCount(0);
 });
