@@ -60,6 +60,92 @@ class MarketExtrasTests(unittest.TestCase):
             next_queue = quote_queue(dest, stocks, len(CORE_QUOTES) + 1, NOW + timedelta(hours=1))
             self.assertEqual(next_queue[-1][0], stocks[39 - len(CORE_QUOTES)])
 
+    def test_partial_ipo_outage_retries_never_attempted_before_observed_timeout_or_stale(self):
+        for error in ('timeout', 'stale'):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                dest = root / 'docs/report'
+                quotes = dest / 'extended-quotes'
+                quotes.mkdir(parents=True)
+                candidates = ['AAA', 'BBB', 'CCC']  # Same LINE priority, no stored post attempt.
+                (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': candidates}))
+                ipo = dest / 'ipo-watch.json'
+                previous_ipo = b'{ "version":1, "companies":[] }\n'
+                ipo.write_bytes(previous_ipo)
+                original = {}
+                for symbol in candidates:
+                    old = {'version': 1, 'symbol': symbol, 'checkedAt': '2026-11-03T01:00:00+00:00',
+                           'post': {'status': 'ok', 'price': 100, 'asOf': '2026-11-03T00:40:00+00:00'}}
+                    original[symbol] = (json.dumps(old) + '\n').encode()
+                    (quotes / f'{symbol}.json').write_bytes(original[symbol])
+                requested = []
+
+                def fetch(url, error=error, requested=requested):
+                    if '/ipo/' in url:
+                        raise requests.ReadTimeout()
+                    symbol = url.split('/quote/')[1].split('/')[0]
+                    requested.append(symbol)
+                    if symbol in CORE_QUOTES:
+                        return {'data': None}
+                    if symbol == 'AAA':
+                        if error == 'timeout':
+                            raise requests.ReadTimeout()
+                        data = payload()
+                        data['data']['lastUpdateInfo'] = ['Data last updated Nov 2, 2026 08:00 PM ET.']
+                        data['data']['tradeDetailTable']['rows'][0]['time'] = '19:20:00'
+                        return data
+                    return payload()
+
+                def run(when, extra, requested=requested, root=root, fetch=fetch):
+                    requested.clear()
+                    with (patch.object(builder, 'QUOTE_WORKERS', 1),
+                          patch.object(builder.time, 'monotonic',
+                                       side_effect=lambda: 151 if len(requested) >= len(CORE_QUOTES) + extra else 0)):
+                        return collect(root, fetch, when, limit=len(CORE_QUOTES) + 3, modes=('post',))
+
+                self.assertEqual(run(NOW, 2), builder.PARTIAL)
+                self.assertEqual(requested, [*CORE_QUOTES, 'AAA', 'BBB'])
+                self.assertEqual((quotes / 'AAA.json').read_bytes(), original['AAA'])
+                self.assertEqual((quotes / 'CCC.json').read_bytes(), original['CCC'])
+                self.assertNotEqual((quotes / 'BBB.json').read_bytes(), original['BBB'])
+                self.assertEqual(ipo.read_bytes(), previous_ipo)
+
+                status = json.loads((dest / 'extended-quotes-status.json').read_text())
+                self.assertEqual(status['rotationAttemptAt']['post']['AAA'], NOW.isoformat())
+                self.assertNotIn('BBB', status['rotationAttemptAt']['post'])  # Its quote stores the receipt.
+                self.assertNotIn('CCC', status['rotationAttemptAt']['post'])  # Never sent.
+                self.assertEqual(status['rotationAttemptAt']['pre'], {})
+
+                no_requests = Mock(side_effect=AssertionError('no retained symbols or IPO requests expected'))
+                interim = collect(root, no_requests, NOW + timedelta(minutes=5), cohort='retained')
+                self.assertEqual(interim, builder.COMPLETE)
+                no_requests.assert_not_called()
+                retained_status = json.loads((dest / 'extended-quotes-status.json').read_text())
+                self.assertEqual(retained_status['rotationAttemptAt'], status['rotationAttemptAt'])
+
+                second = run(NOW + timedelta(minutes=10), 1)
+                self.assertEqual(requested, [*CORE_QUOTES, 'CCC'])
+                self.assertEqual(second, builder.PARTIAL)
+                self.assertEqual((quotes / 'AAA.json').read_bytes(), original['AAA'])
+                self.assertNotEqual((quotes / 'CCC.json').read_bytes(), original['CCC'])
+                self.assertEqual(ipo.read_bytes(), previous_ipo)
+
+    def test_rotation_cursor_is_bounded_independent_by_mode_and_expires(self):
+        before = NOW - timedelta(hours=1)
+        status = {'version': 1, 'rotationAttemptAt': {
+            'post': {'AAA': NOW.isoformat(), 'BBB': before.isoformat(), 'CCC': (NOW - timedelta(days=8)).isoformat(),
+                     'FUTURE': (NOW + timedelta(seconds=1)).isoformat(), 'BAD/ID': NOW.isoformat(),
+                     'BROKEN': 'not a time'},
+            'pre': {'AAA': before.isoformat(), 'DDD': '2026-11-03T18:00:00'},
+            'regular': {'BBB': NOW.isoformat()},
+        }}
+        self.assertEqual(builder.read_rotation_cursor(status, NOW),
+                         {('AAA', 'post'): NOW, ('BBB', 'post'): before, ('AAA', 'pre'): before})
+        with patch.object(builder, 'ROTATION_CURSOR_MAX_SLOTS', 1):
+            self.assertEqual(builder.read_rotation_cursor(status, NOW), {('AAA', 'post'): NOW})
+        self.assertEqual(builder.read_rotation_cursor(status, NOW + timedelta(days=8)), {})
+        self.assertEqual(builder.read_rotation_cursor({'rotationAttemptAt': status['rotationAttemptAt']}, NOW), {})
+
     def test_failed_ipo_does_not_create_placeholder_and_needs_verified_session_to_publish(self):
         for case in ('timeout', 'malformed', 'old-session', 'deadline', 'qualified'):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:

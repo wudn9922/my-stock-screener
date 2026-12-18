@@ -239,6 +239,11 @@ MIN_REQUEST_SECONDS = 2
 QUOTE_WORKERS = 6
 SERIES_CHECK_MAX_AGE = timedelta(hours=48)
 RETAINED_CHECK_MAX_AGE = timedelta(days=7)
+# The attempt-only cursor is not a quote or a listing receipt. Keep a bounded
+# working set across the largest rotation window, including weekends.
+ROTATION_CURSOR_MAX_AGE = RETAINED_CHECK_MAX_AGE
+ROTATION_CURSOR_MAX_SLOTS = 2000
+NO_ATTEMPT = datetime.min.replace(tzinfo=timezone.utc)
 INDEX_ROSTER_MAX_AGE = timedelta(days=7)
 ROSTER_MAX_AGE = timedelta(days=7)
 QUOTE_SOURCE = 'Nasdaq 公開延長時段成交快照（非即時）'
@@ -346,6 +351,30 @@ def last_attempt(snapshot, mode):
     slot = snapshot.get(mode)
     return slot.get('attemptedAt') if isinstance(slot, dict) and isinstance(slot.get('attemptedAt'), str) else ''
 
+def trim_rotation_cursor(cursor, now):
+    recent = ((stamp, symbol, mode) for (symbol, mode), stamp in cursor.items()
+              if timedelta(0) <= now - stamp <= ROTATION_CURSOR_MAX_AGE)
+    return {(symbol, mode): stamp for stamp, symbol, mode in sorted(recent, reverse=True)[:ROTATION_CURSOR_MAX_SLOTS]}
+
+
+def read_rotation_cursor(status, now):
+    saved = status.get('rotationAttemptAt')
+    if status.get('version') != 1 or not isinstance(saved, dict):
+        return {}
+    cursor = {}
+    for mode in MODES:
+        rows = saved.get(mode)
+        if isinstance(rows, dict):
+            cursor.update({(symbol, mode): stamp for symbol, value in rows.items()
+                           if isinstance(symbol, str) and SYMBOL.fullmatch(symbol)
+                           and (stamp := instant(value, now)) is not None})
+    return trim_rotation_cursor(cursor, now)
+
+
+def rotation_attempt(cursor, symbol, snapshot, mode, now):
+    return max(cursor.get((symbol, mode), NO_ATTEMPT), instant(last_attempt(snapshot, mode), now) or NO_ATTEMPT)
+
+
 def retention_anchor(snapshot, now):
     """Bootstrap legacy snapshots once; former-tier attempts must not extend eligibility."""
     if any(not isinstance(snapshot.get(mode, {}), dict) for mode in MODES):
@@ -435,7 +464,8 @@ def active_index_roster(prior, now, loader):
     return saved, checked.isoformat() if saved and checked else None
 
 
-def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=False, modes=MODES):
+def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=False, modes=MODES, cursor=None):
+    cursor = cursor or {}
     current = safe_us_symbols([*CORE_QUOTES, *priority, *candidates])
     previous = {}
     for s in current:
@@ -443,10 +473,9 @@ def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=Fals
         previous[s] = saved if isinstance(saved, dict) and saved.get('version') == 1 and saved.get('symbol') == s else {}
 
     def oldest(entry):
-        floor = datetime.min.replace(tzinfo=timezone.utc)
-        old = entry[1]
-        return (min(instant(last_attempt(old, mode), now) or floor for mode in modes),
-                instant(old.get('checkedAt'), now) or floor)
+        symbol, old, _ = entry
+        return (min(rotation_attempt(cursor, symbol, old, mode, now) for mode in modes),
+                instant(old.get('checkedAt'), now) or NO_ATTEMPT)
 
     # A None anchor denotes a current symbol. Only an actual attempt updates the slot cursor.
     # A skipped symbol keeps its old timestamp and heads the next run's rotation.
@@ -512,7 +541,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         data.get("version") == 1 and (stamp := instant(data.get(field), now)) is not None and now - stamp <= ROSTER_MAX_AGE
         for data, field in ((trending, 'fetchedAt'), (report, 'generatedAt'))
     ) and (sp500_loader is None or bool(sp500))
-    queue = quote_queue(dest, symbols, limit, now, priority=hot, retained_only=cohort == 'retained', modes=modes)
+    cursor = read_rotation_cursor(prior_status, now)
+    queue = quote_queue(dest, symbols, limit, now, priority=hot, retained_only=cohort == 'retained',
+                        modes=modes, cursor=cursor)
     calendar = read(dest / 'market-calendar.json')
     started = time.monotonic()
     deadline = started + budget
@@ -555,7 +586,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             futures = {
                 pool.submit(one, symbol, mode, old): (symbol, mode)
                 for symbol, old, _ in queue for mode in sorted(
-                    modes, key=lambda m: instant(last_attempt(old, m), now) or datetime.min.replace(tzinfo=timezone.utc))
+                    modes, key=lambda m: rotation_attempt(cursor, symbol, old, m, now))
             }
             for future in as_completed(futures):
                 result = future.result()
@@ -582,7 +613,16 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         return FAILED
 
     for symbol, old, anchor in queue:
-        fresh = qualified[symbol] if ipo_error_type else attempts[symbol]
+        attempted = attempts[symbol]
+        fresh = qualified[symbol] if ipo_error_type else attempted
+        for mode, row in attempted.items():
+            if mode in fresh:
+                cursor.pop((symbol, mode), None)  # This actual attempt is in the quote snapshot.
+            else:
+                # A partial publish cannot change a stale quote file. Still
+                # retain that an attempt happened, so an untried symbol goes first.
+                stamp = datetime.fromisoformat(row['attemptedAt'])
+                cursor[(symbol, mode)] = max(stamp, cursor.get((symbol, mode), NO_ATTEMPT))
         if not fresh:
             continue
         last = max(row['attemptedAt'] for row in fresh.values())
@@ -625,6 +665,12 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 'delivery': 'partial' if ipo_error_type else 'complete', 'ipo': ipo_status,
                 'quotes': {'state': 'verified' if current_trade_slots else 'no-verified-current-trade',
                            'verifiedSlots': current_trade_slots}}
+    cursor = trim_rotation_cursor(cursor, finished)
+    if cursor:
+        coverage['rotationAttemptAt'] = {
+            mode: {symbol: stamp.isoformat() for (symbol, slot), stamp in cursor.items() if slot == mode}
+            for mode in MODES
+        }
     write(dest / 'extended-quotes-status.json', coverage)
     completed = counts[len(modes)]
     print(f'Market extras ({cohort}, {"/".join(modes)}): {completed} planned slots complete, {sum(counts[1:len(modes)])} partial, '
