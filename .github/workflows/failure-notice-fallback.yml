@@ -93,7 +93,7 @@ jobs:
           event: ${{ github.event.workflow_run.event }}
           discord-webhook: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
           line-access-token: ${{ secrets.LINE_ACCESS_TOKEN }}
-          line-user-id: ${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}
+          line-user-id: ${{ secrets.SYSTEM_FAILURE_LINE_USER_ID }}
           github-token: ${{ github.token }}
           check-superseded: 'true'
           run-conclusion: ${{ github.event.workflow_run.conclusion }}

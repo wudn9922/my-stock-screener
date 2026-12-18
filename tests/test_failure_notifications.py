@@ -86,6 +86,14 @@ class CompositeDeliveryTest(unittest.TestCase):
         self.assertIn('台北', embed['fields'][-1]['value'])
         self.assertEqual(embed['url'], RUN)
 
+    def test_missing_dedicated_line_recipient_warns_even_when_discord_delivers(self):
+        result, output, raw = self.execute(NOTICE_LINE_USER='')
+        self.assertEqual(result['calls'], ['discord'])
+        self.assertIn('delivered=true', output)
+        warnings = [line for line in raw.splitlines() if line.startswith('::warning::')]
+        self.assertEqual(len(warnings), 1, warnings)
+        self.assertIn('SYSTEM_FAILURE_LINE_USER_ID', warnings[0])
+
     def test_discord_gets_a_non_default_agent_and_a_trimmed_webhook(self):
         result, output, _ = self.execute(webhook=WEBHOOK + '\n')
         self.assertEqual(result['calls'], ['discord'])
@@ -102,6 +110,7 @@ class CompositeDeliveryTest(unittest.TestCase):
         self.assertEqual(result['calls'], ['discord'])
         self.assertIn('delivered=false', output)
         self.assertNotIn('invalid-offline-recipient', raw)
+        self.assertIn('SYSTEM_FAILURE_LINE_USER_ID', raw)
 
     def test_both_failed_only_warn_and_exit_zero(self):
         result, output, raw = self.execute('both-fail')
@@ -260,7 +269,7 @@ class WorkflowCoverageTest(unittest.TestCase):
         common = yaml.load((base / 'notify-failure.yml').read_text(), Loader=yaml.BaseLoader)
         sender = next(step for step in common['jobs']['notify']['steps'] if step.get('id') == 'notice')
         self.assertEqual(sender['with']['line-user-id'],
-                         '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}')
+                         '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID }}')
         for file in ['daily-watchdog.yml', 'startup-failure-watchdog.yml', 'failure-notice-fallback.yml']:
             doc = yaml.load((base / file).read_text(), Loader=yaml.BaseLoader)
             senders = [step for job in doc['jobs'].values() for step in job.get('steps', [])
@@ -268,7 +277,23 @@ class WorkflowCoverageTest(unittest.TestCase):
             self.assertTrue(senders, file)
             for step in senders:
                 self.assertEqual(step['with']['line-user-id'],
-                         '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}')
+                         '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID }}')
+
+    def test_conservative_pe_failure_jobs_pass_the_dedicated_repository_secret(self):
+        base = ROOT / '.github/workflows'
+        common = yaml.load((base / 'notify-failure.yml').read_text(), Loader=yaml.BaseLoader)
+        self.assertIn('LINE_USER_ID', common['on']['workflow_call']['secrets'])
+        for filename in ('conservative-pe-ai.yml', 'conservative-pe-free-fill.yml', 'conservative-pe-ember-fill.yml'):
+            with self.subTest(workflow=filename):
+                doc = yaml.load((base / filename).read_text(), Loader=yaml.BaseLoader)
+                callers = [job for job in doc['jobs'].values()
+                           if job.get('uses') == './.github/workflows/notify-failure.yml']
+                self.assertEqual(len(callers), 1)
+                self.assertEqual(callers[0]['secrets']['SYSTEM_FAILURE_LINE_USER_ID'],
+                                 '${{ secrets.SYSTEM_FAILURE_LINE_USER_ID }}')
+                self.assertNotIn('LINE_USER_ID', callers[0]['secrets'])
+        for path in base.glob('*.yml'):
+            self.assertNotIn('vars.SYSTEM_FAILURE_LINE_USER_ID', path.read_text(), path.name)
 
     def test_cancelled_run_fallback_uses_trusted_main_and_skips_reviews_and_sent_receipts(self):
         path = ROOT / '.github/workflows/failure-notice-fallback.yml'

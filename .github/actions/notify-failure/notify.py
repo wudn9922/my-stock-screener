@@ -129,6 +129,9 @@ def notify(env, opener=None, now=None):
             return False
         if decision['reason'] == 'metadata-unavailable':
             print('::warning::無法確認取消是否被取代，保守通知一次。')
+    line_user_valid = bool(re.fullmatch(r"U[0-9a-f]{32}", line_user))
+    if not line_user_valid:
+        print('::warning::未設定正確的系統故障 LINE 收件人（SYSTEM_FAILURE_LINE_USER_ID）；不會使用 LINE 備援。')
     rows = [env.get('NOTICE_SUMMARY', ''), *summaries(needs), *job_summary(run_url, github_token, opener)]
     detail = clean('\n'.join(dict.fromkeys(str(r) for r in rows if r)), hidden, 1000) or '執行失敗／取消；請查看執行紀錄。'
     taipei = now.astimezone(ZoneInfo('Asia/Taipei')).strftime('%Y-%m-%d %H:%M:%S 台北')
@@ -148,7 +151,7 @@ def notify(env, opener=None, now=None):
         discord_allowed = False
     if discord_allowed and post(webhook, {'embeds': [embed], 'allowed_mentions': {'parse': []}}, {}, opener):
         return True
-    if line_token and re.fullmatch(r"U[0-9a-f]{32}", line_user):
+    if line_token and line_user_valid:
         text = f'{title}\nWorkflow：{workflow}\n觸發：{event}\n{detail}\n{run_url}\n{taipei}'
         if post('https://api.line.me/v2/bot/message/push', {'to': line_user, 'messages': [{'type': 'text', 'text': text}]},
                 {'Authorization': f'Bearer {line_token}'}, opener):

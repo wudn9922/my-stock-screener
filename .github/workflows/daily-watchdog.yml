@@ -69,7 +69,7 @@ jobs:
           event: ${{ github.event_name }}
           discord-webhook: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
           line-access-token: ${{ secrets.LINE_ACCESS_TOKEN }}
-          line-user-id: ${{ secrets.SYSTEM_FAILURE_LINE_USER_ID || vars.SYSTEM_FAILURE_LINE_USER_ID }}
+          line-user-id: ${{ secrets.SYSTEM_FAILURE_LINE_USER_ID }}
           github-token: ${{ github.token }}
       - name: External delivery notice accepted ${{ steps.health.outputs.delivery_notice_day }}
         if: steps.health.outputs.delivery_notice_day != '' && steps.health_notice.outputs.delivered == 'true'
