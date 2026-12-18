@@ -752,6 +752,29 @@ class GeneratedStorageTests(unittest.TestCase):
         self.assertEqual(self.git("rev-parse", published + "^"), competing)
         self.assertEqual([self.body(published, path) for path in paths], [b"fresh complete bundle"] * 3)
 
+    def test_breadth_rollout_pins_its_actual_source_and_publishes_only_the_bundle(self):
+        inputs, outputs = gb.BREADTH_INPUTS, gb.BREADTH_BUNDLE
+        for path in (*inputs, *outputs):
+            self.write(path, b"previous verified")
+        self.store.publish("universe")
+        self.store.restore()
+        for path in outputs:
+            self.write(path, b"auto rollout")
+        self.write("docs/report/market-warnings.json", b"out of rollout scope")
+        competing = self.concurrent_generated({inputs[0]: b"later upstream source"})
+        with self.assertRaisesRegex(ValueError, "Breadth input or calibration bundle changed"):
+            self.store.publish_breadth_rollout()
+        self.assertEqual(self.remote("generated"), competing)
+        self.assertEqual([self.body(competing, path) for path in outputs], [b"previous verified"] * 3)
+        self.store.restore()
+        for path in outputs:
+            self.write(path, b"fresh rollout")
+        self.write("docs/report/market-warnings.json", b"out of rollout scope")
+        self.store.publish_breadth_rollout()
+        final = self.remote("generated")
+        self.assertEqual([self.body(final, path) for path in outputs], [b"fresh rollout"] * 3)
+        self.assertNotIn("docs/report/market-warnings.json", self.store.entries(final))
+
     def test_storage_helper_and_journal_union_need_only_the_standard_library(self):
         # q4-8k runs a copy of main's helper beside its copied dependency.
         folder = Path(self.temp.name) / "standalone"

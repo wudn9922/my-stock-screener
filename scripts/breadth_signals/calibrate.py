@@ -28,6 +28,7 @@ import pandas as pd
 
 from . import rules as R
 from .core import barrier_base_rate, breadth_history, zigzag_lows
+from .provenance import file_digest
 
 if __package__ == "breadth_signals":  # PYTHONPATH=scripts python -m breadth_signals.calibrate
     import http_fetch
@@ -225,7 +226,9 @@ def main(argv=None):
     os.makedirs(a.out_dir, exist_ok=True)
     hist_out = hist[["pct20", "pct60", "total20", "total60", "count"]].copy()
     hist_out.index.name = "date"
-    hist_out.to_csv(os.path.join(a.out_dir, "breadth-us-history.csv"), float_format="%.1f")
+    history_path = Path(a.out_dir) / "breadth-us-history.csv"
+    hist_out.to_csv(history_path, float_format="%.1f")
+    cal["historySha256"] = file_digest(history_path)
     with open(os.path.join(a.out_dir, "breadth-us-calibration.json"), "w", encoding="utf-8") as f:
         json.dump(cal, f, ensure_ascii=False, indent=1)
     print(json.dumps({k: cal[k] for k in ("sample", "thresholds")}, ensure_ascii=False, indent=1))

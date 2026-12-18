@@ -9,6 +9,7 @@ import pytest
 import yaml
 
 from scripts.breadth_signals import calibrate, rollout, rules
+from scripts.breadth_signals.provenance import file_digest, make_receipt, record_publication
 from scripts.build_full_market_breadth import full
 from scripts.indicator_liquidity import coverage
 
@@ -23,8 +24,9 @@ def event():
         "id": 123, "run_attempt": 1, "status": "completed", "conclusion": "success",
         "name": "Full-Market Universe", "path": ".github/workflows/universe-full.yml",
         "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
-        "head_branch": "main", "event": "workflow_run",
-        "created_at": "2026-12-18T00:30:00Z", "updated_at": "2026-12-18T02:00:00Z",
+        "head_branch": "main", "event": "workflow_run", "head_sha": "a" * 40,
+        "created_at": "2026-12-18T00:30:00Z", "run_started_at": "2026-12-18T00:35:00Z",
+        "updated_at": "2026-12-18T02:00:00Z",
     }}
 
 
@@ -40,6 +42,16 @@ def current():
             "history": {"dates": [DAY], "ma20Pct": [50], "ma60Pct": [50]},
         },
     }}
+
+
+SOURCE = "b" * 64
+
+
+def plan(invocation, report, cal, now=NOW, *, receipt=None, **options):
+    run = invocation["workflow_run"]
+    signed = make_receipt(report, SOURCE, run["id"], run["run_attempt"], run["head_sha"])
+    return rollout.transition_plan(invocation, REPO, report, cal, now, source_hash=SOURCE,
+                                   receipt=signed if receipt is None else receipt, **options)
 
 
 @pytest.mark.parametrize("condition", [
@@ -74,19 +86,20 @@ def test_rollout_only_for_fresh_new_rule_verified_market(condition):
     elif condition == "outside-repo":
         args["workflow_run"]["head_repository"]["full_name"] = "someone/fork"
         with pytest.raises(ValueError, match="Unsupported upstream"):
-            rollout.transition_plan(args, REPO, report, cal, NOW)
+            plan(args, report, cal)
         return
 
-    assert rollout.transition_plan(args, REPO, report, cal, NOW)[0] is None
+    assert plan(args, report, cal)[0] is None
 
 
 def test_breadth_claiming_an_incomplete_session_is_not_promoted_after_the_close():
     report, invocation = current(), event()
     report["generatedAt"] = "2026-12-17T20:50:00Z"
     invocation["workflow_run"]["created_at"] = "2026-12-17T20:00:00Z"
+    invocation["workflow_run"]["run_started_at"] = "2026-12-17T20:05:00Z"
     invocation["workflow_run"]["updated_at"] = "2026-12-17T21:25:00Z"
     now = datetime(2026, 12, 17, 21, 30, tzinfo=timezone.utc)
-    assert rollout.transition_plan(invocation, REPO, report, {}, now)[0] is None
+    assert plan(invocation, report, {}, now)[0] is None
 
 
 def write_json(path, payload):
@@ -98,11 +111,12 @@ def candidate(staged, *, trades=50, count=90):
     h = pd.DataFrame({"pct20": 50.0, "pct60": 50.0, "total20": 90, "total60": 90, "count": count}, index=idx)
     h.rename_axis("date").to_csv(staged / rollout.HISTORY)
     cal = {"liquidityRule": rollout.RULE, "rulesVersion": rules.RULES_VERSION,
-           "generatedAt": "2026-12-18T03:02:00Z",
+           "generatedAt": "2026-12-18T02:15:00Z",
            "sample": {"start": str(idx[0].date()), "end": DAY, "days": len(idx)},
            "thresholds": {f"ma{n}": {f"p{int(q * 100)}": round(q * 100, 1) for q in rules.ZONE_QUANTILES}
                           for n in (20, 60)},
-           "indices": {s: {"trades": trades} for s in rules.INDICES}}
+           "indices": {s: {"trades": trades, "hitRate": .65, "baseRate": .55} for s in rules.INDICES},
+           "historySha256": file_digest(staged / rollout.HISTORY)}
     write_json(staged / rollout.CALIBRATION, cal)
     b = pd.DataFrame({"Open": np.linspace(90, 110, len(idx)), "High": 120, "Low": 80,
                       "Close": np.linspace(90, 110, len(idx))}, index=idx)
@@ -119,17 +133,18 @@ def test_real_daily_signal_switches_only_valid_staged_artifacts(tmp_path):
         (old / key).write_bytes(value)
     breadth = old / "breadth.json"
     write_json(breadth, current())
-    assert rollout.transition_plan(event(), REPO, current(), {}, NOW)[0] == DAY
+    assert plan(event(), current(), {})[0] == DAY
     cal = candidate(staged)
     rollout.build_staged(staged, breadth, DAY)
     result = json.loads((staged / rollout.SIGNALS).read_text())
+    result["generatedAt"] = "2026-12-18T02:20:00Z"  # Replay the historical simulated clock.
     assert result["markets"]["us"]["asOf"] == DAY
     assert result["markets"]["us"]["calibration"]["liquidityRule"] == rollout.RULE
-    assert rollout.transition_plan(event(), REPO, current(), cal, NOW)[0] is None
+    assert plan(event(), current(), cal, history=staged / rollout.HISTORY, previous_signal=result)[:2] == (None, None)
     assert {key: (old / key).read_bytes() for key in original} == original
 
 
-@pytest.mark.parametrize("failure", ["trades", "wrong-rule", "short-sample", "provider-coverage", "signals"])
+@pytest.mark.parametrize("failure", ["trades", "wrong-rule", "short-sample", "provider-coverage", "signals", "sp-warn"])
 def test_incomplete_calibration_or_signals_leave_prior_bundle_untouched(tmp_path, failure):
     old, staged = tmp_path / "live", tmp_path / "staged"
     old.mkdir()
@@ -143,6 +158,8 @@ def test_incomplete_calibration_or_signals_leave_prior_bundle_untouched(tmp_path
                     count=89 if failure == "provider-coverage" else 90)
     if failure == "wrong-rule":
         cal["liquidityRule"] = "legacy"
+    if failure == "sp-warn":
+        cal["indices"]["^GSPC"]["hitRate"] = .45
     if failure == "short-sample":
         cal["sample"]["start"] = "2021-01-04"
     write_json(staged / rollout.CALIBRATION, cal)
@@ -169,10 +186,12 @@ def test_automatic_rollout_reuses_scoped_proof_and_publishes_only_complete_bundl
     assert jobs["plan-rollout"]["permissions"] == {"contents": "read"}
     run = jobs["calibrate"]
     assert "&& 'breadth-calibration-rollout' || 'universe-full'" in workflow["concurrency"]["group"]
-    assert "&& 'universe-full'" in run["concurrency"]["group"]
-    assert not workflow["concurrency"]["cancel-in-progress"] and not run["concurrency"]["cancel-in-progress"]
+    assert "concurrency" not in run
+    assert not workflow["concurrency"]["cancel-in-progress"]
     steps = {step["id"]: step for step in run["steps"] if "id" in step}
-    assert "steps.rollout.outputs.day != ''" in steps["outcome"]["if"]
+    assert "steps.rollout.outputs.mode == 'full'" in steps["outcome"]["if"]
+    assert "steps.rollout.outputs.mode == 'signals'" in steps["validated"]["if"]
+    assert "publish-breadth-rollout" in steps["publish_generated"]["run"]
     assert steps["install"]["if"] == "steps.validated.outcome == 'success'"
     assert all("steps.install.outcome == 'success'" in steps[key]["if"]
                for key in ("publish_generated", "publish_legacy"))
@@ -219,3 +238,56 @@ def test_long_calibration_clips_both_provider_inputs_to_verified_session(tmp_pat
     monkeypatch.setattr(calibrate, "calibrate", statistics)
     assert calibrate.main(["--as-of", DAY, "--out-dir", str(tmp_path)]) == 0
     assert calls == [("stocks", "2026-12-18"), ("indices", "2026-12-18")]
+
+
+def test_real_receipt_cannot_be_replayed_by_another_attempt_or_same_age_file(tmp_path):
+    snapshot = current()
+    path = tmp_path / "breadth.json"
+    write_json(path, snapshot)
+    assert record_publication(tmp_path, 123, 1, "a" * 40,
+                              datetime(2026, 12, 18, 2, 1, tzinfo=timezone.utc))
+    got = json.loads((tmp_path / "breadth-us-publication.json").read_text())
+    assert got["sha256"] == file_digest(path)
+    assert not record_publication(tmp_path, 124, 2, "a" * 40,
+                                  datetime(2026, 12, 18, 2, 2, tzinfo=timezone.utc))
+    assert json.loads((tmp_path / "breadth-us-publication.json").read_text()) == got
+    assert rollout.transition_plan(event(), REPO, snapshot, {}, NOW, receipt=got,
+                                   source_hash=file_digest(path))[:2] == (DAY, "full")
+    assert rollout.transition_plan(event(), REPO, snapshot, {}, NOW, receipt=got | {"attempt": True},
+                                   source_hash=file_digest(path))[:2] == (None, None)
+    later = event()
+    later["workflow_run"].update(id=124, run_attempt=2)
+    assert rollout.transition_plan(later, REPO, snapshot, {}, NOW, receipt=got,
+                                   source_hash=file_digest(path))[:2] == (None, None)
+    assert plan(event(), snapshot, {}, receipt=got)[:2] == (None, None)
+    record = make_receipt(snapshot, SOURCE, 123, 2, "a" * 40)
+    assert plan(event(), snapshot, {}, receipt=record)[:2] == (None, None)
+    snapshot["markets"]["us"]["update"] = {"status": "retained"}
+    write_json(path, snapshot)
+    assert not record_publication(tmp_path, 124, 1, "a" * 40, NOW)
+    assert json.loads((tmp_path / "breadth-us-publication.json").read_text()) == got
+
+
+def test_missing_signal_repairs_verified_pair_without_a_long_refetch(tmp_path):
+    published, staged = tmp_path / "published", tmp_path / "staged"
+    published.mkdir()
+    cal = candidate(published)
+    breadth = published / "breadth.json"
+    write_json(breadth, current())
+    hist = published / rollout.HISTORY
+    assert plan(event(), current(), cal, history=hist,
+                previous_signal={"markets": {"us": {"asOf": DAY}}})[:2] == (DAY, "signals")
+
+    def no_long_fetch(args):
+        assert "--bars-file" not in args  # Normal daily index reader only, never the long calibrator.
+        return rollout.daily.main(args + ["--bars-file", str(published / "index-bars.pkl")])
+
+    rollout.build_staged(staged, breadth, DAY, run_daily=no_long_fetch, reuse_from=published)
+    result = json.loads((staged / rollout.SIGNALS).read_text())
+    result["generatedAt"] = "2026-12-18T02:20:00Z"  # Replay the historical simulated clock.
+    assert (staged / rollout.CALIBRATION).read_bytes() == (published / rollout.CALIBRATION).read_bytes()
+    assert plan(event(), current(), cal, history=staged / rollout.HISTORY, previous_signal=result)[:2] == (None, None)
+    with (staged / rollout.HISTORY).open("a", encoding="utf-8") as changed:
+        changed.write("\n")
+    assert plan(event(), current(), cal, history=staged / rollout.HISTORY,
+                previous_signal=result)[:2] == (None, None)

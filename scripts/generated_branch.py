@@ -30,6 +30,9 @@ WARNINGS_LOG = "docs/report/market-warnings-log.csv"
 # Written by both the daily report (main.py) and the full-market job; each keeps
 # the other's markets, so a concurrent write merges per market instead of failing.
 UNIVERSE = "docs/report/universe.json"
+BREADTH_INPUTS = ("docs/report/breadth.json", "docs/report/breadth-us-publication.json")
+BREADTH_BUNDLE = ("docs/report/breadth-us-calibration.json", "docs/report/breadth-us-history.csv",
+                  "docs/report/breadth-signals.json")
 RELAY = ".github/workflows/generated-pages-relay.yml"
 RELAY_BODY = b"""# Storage-branch relay; implementation always comes from main.
 name: Generated Pages relay
@@ -256,8 +259,9 @@ class Storage:
                 new[path] = ("100755" if file.stat().st_mode & 0o111 else "100644", sha)
         return {p: new.get(p) for p in old.keys() | new.keys() if old.get(p) != new.get(p)}, old
 
-    def publish_one(self, branch, base, patterns, message):
+    def publish_one(self, branch, base, patterns, message, *, fixed_paths=()):
         delta, original = self.changed(base, patterns)
+        baseline = self.entries(base) if fixed_paths else {}
         if WARNINGS_LOG in delta:
             # Other producers also run a copied standalone helper. They do not
             # need this new standard-library-only dependency unless publishing it.
@@ -279,6 +283,8 @@ class Storage:
                     continue
                 reason = date_regression(original[path][1], entry[1])
                 if reason:
+                    if fixed_paths:
+                        raise ValueError("Refusing a partial breadth calibration switch: " + reason)
                     print(f"::warning::Kept published {path}: {reason}")
                     del delta[path]
         if not delta:
@@ -289,6 +295,8 @@ class Storage:
             current = self.entries(head)
             if branch == "generated":
                 self.validate(current)
+            if fixed_paths and any(current.get(path) != baseline.get(path) for path in fixed_paths):
+                raise ValueError("Breadth input or calibration bundle changed; no rollout outputs were published")
             conflicts = [p for p, e in delta.items()
                          if current.get(p) != original.get(p) and current.get(p) != e]
             if conflicts:
@@ -368,6 +376,19 @@ class Storage:
             temporary.write_text(json.dumps(state))
             temporary.replace(self.state)
 
+    def publish_breadth_rollout(self):
+        """The automatic switch may publish only its complete US breadth bundle."""
+        owner_paths = self.config["owners"]["universe"]
+        if not all(path in owner_paths and Path(path).is_file() for path in (*BREADTH_INPUTS, *BREADTH_BUNDLE)):
+            raise ValueError("Missing required breadth rollout input or output")
+        base = json.loads(self.state.read_text())["generated"]
+        entries = self.entries(base)
+        if any(path not in entries or git("hash-object", "--", path).decode().strip() != entries[path][1]
+               for path in BREADTH_INPUTS):
+            raise ValueError("Local breadth inputs differ from the restored generated snapshot")
+        return self.publish_one("generated", base, BREADTH_BUNDLE, "Switch US breadth calibration and signals",
+                                fixed_paths=(*BREADTH_INPUTS, *BREADTH_BUNDLE))
+
     def squash(self):
         for attempt in range(5):
             head = self.fetch()
@@ -437,6 +458,7 @@ def main():
     publish.add_argument("owner")
     publish.add_argument("--exclude-path", action="append", default=[],
                          help="Keep a literal generated path already owned by this publisher unchanged")
+    sub.add_parser("publish-breadth-rollout")
     sub.add_parser("squash")
     rollback = sub.add_parser("rollback-branch")
     rollback.add_argument("--branch", required=True)
@@ -449,7 +471,7 @@ def main():
     verify.add_argument("--dest", type=Path)
     args = parser.parse_args()
     store = Storage(args.config)
-    if args.action in ("restore", "publish", "squash") and os.environ.get("GENERATED_BRANCH_MODE") != "1":
+    if args.action in ("restore", "publish", "publish-breadth-rollout", "squash") and os.environ.get("GENERATED_BRANCH_MODE") != "1":
         print("GENERATED_BRANCH_MODE is not 1; legacy behavior remains active")
         return
     if args.action == "seed":
@@ -466,6 +488,8 @@ def main():
         store.restore()
     elif args.action == "publish":
         store.publish(args.owner, exclude_paths=args.exclude_path)
+    elif args.action == "publish-breadth-rollout":
+        store.publish_breadth_rollout()
     elif args.action == "squash":
         store.squash()
     elif args.action == "rollback-branch":

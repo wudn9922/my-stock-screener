@@ -256,6 +256,11 @@ jobs:
         timeout-minutes: 15
         run: python -u scripts/build_full_market_breadth.py --cache-dir .cache/universe-full
 
+      - name: Stamp the successful same-attempt US breadth publication
+        if: always() && !cancelled() && github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && steps.breadth_full.outcome == 'success'
+        continue-on-error: true
+        run: python -u -m scripts.breadth_signals.rollout stamp
+
       # Failure leaves breadth.json untouched and must not prevent that report's
       # existing generated-path publication.
       - id: notice_soft_05
@@ -312,6 +317,7 @@ jobs:
           if [ -f docs/report/universe.json ]; then git add -f -- docs/report/universe.json; fi
           if [ -f docs/report/breakouts.json ]; then git add -f -- docs/report/breakouts.json; fi
           if [ -f docs/report/breadth.json ]; then git add -f -- docs/report/breadth.json; fi
+          if [ -f docs/report/breadth-us-publication.json ]; then git add -f -- docs/report/breadth-us-publication.json; fi
           if [ -f docs/report/market-warnings.json ]; then git add -f -- docs/report/market-warnings.json; fi
           if [ -f docs/report/breakout-warning.json ]; then git add -f -- docs/report/breakout-warning.json; fi
           if [ -f docs/report/market-closures.json ]; then git add -f -- docs/report/market-closures.json; fi

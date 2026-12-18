@@ -18,12 +18,14 @@ import os
 import sys
 import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from scripts import jsonio
 from . import rules as R
+from .provenance import file_digest
 
 SCHEMA_VERSION = 1
 CHART_DAYS = 250
@@ -282,6 +284,8 @@ def main(argv=None, bars_loader=fetch_bars):
         validate_index_bars(bars, hist.index[-1])
         payload = build(cal, hist, bars, check, datetime.now(timezone.utc).replace(microsecond=0).isoformat())
         write_csv_atomic(a.history, hist)
+        if cal.get("liquidityRule"):
+            payload["markets"]["us"]["calibration"]["historySha256"] = file_digest(Path(a.history))
         write_json_atomic(a.out, payload)
     except Exception as exc:
         print(f"❌ 寬度訊號未更新，保留原檔：{exc}", flush=True)
