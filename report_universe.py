@@ -27,6 +27,10 @@ def same_session_us_rank_source(published, universe):
     source = markets.get("US")
     fields = published.get("fields") or []
     stamp = (universe or {}).get("asOf")
+    if isinstance(source, dict) and "rsLiquidity" in source:
+        # The modern adopter checks exact dates/rows/coverage and suppresses the
+        # local fallback when the marker is present but not verifiable.
+        return published
     if source and stamp and source.get("asOf") == stamp and "asOf" in fields:
         column = fields.index("asOf")
         rows = [r for r in source.get("rows", []) if len(r) > column and r[column] == stamp]
