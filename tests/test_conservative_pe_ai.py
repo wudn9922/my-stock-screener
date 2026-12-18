@@ -23,8 +23,8 @@ NEWS = [{"url": "https://news.google.com/rss/articles/a", "date": "2026-11-25", 
 SEGMENT_EXCERPT = "Segment operating income: 40 USD; consolidated 100 USD"
 SEGMENTS = dict(url="https://www.sec.gov/Archives/edgar/test.htm", date="2026-02-05",
                 periodEnd="2025-12-31", facts={SEGMENT_EXCERPT: 0.4})
-ANSWER = dict(concern="風險", evidence="假設該部門的營業利益下滑；財報分部原數 40 [Q1]。",
-              affectedEarningsRatio=0.3, confidence="high",
+ANSWER = dict(concern="風險", evidence="假設該部門的營業利益下滑；財報分部原數 40 USD [Q1]。",
+              affectedEarningsRatio=0.2, confidence="high",
               news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence=SEGMENT_EXCERPT,
               riskEvidence=None, quantitativeEvidence=[{"id": "Q1", "number": "40"}])
 PUBLIC = dict(symbol="TEST", market="US", companyName="Test Inc.", baseline=BASELINE)
@@ -58,7 +58,7 @@ class ScenarioTests(unittest.TestCase):
         result = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
         self.assertEqual(result["confidence"], "low")
         self.assertEqual(result["segment"]["maxRatio"], 0.4)
-        self.assertEqual(result["affectedEarningsRatio"], 0.3)
+        self.assertEqual(result["affectedEarningsRatio"], 0.2)
 
     def test_missing_segment_suppresses_numeric_valuation(self):
         answer = dict(ANSWER, segmentEvidence=None)
@@ -157,7 +157,7 @@ class ScenarioTests(unittest.TestCase):
         session.post.return_value = response(payload={"candidates": [{"finishReason": "STOP",
             "content": {"parts": [{"text": "private reasoning", "thought": True}, {"text": json.dumps(ANSWER)}]}}]})
         result = self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
-        self.assertEqual(result["affectedEarningsRatio"], 0.3)
+        self.assertEqual(result["affectedEarningsRatio"], 0.2)
         self.assertNotIn("private reasoning", json.dumps(result))
         self.assertEqual(session.post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"], False)
 
@@ -178,7 +178,7 @@ class ScenarioTests(unittest.TestCase):
             path = Path(directory) / "TEST.json"
             answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
             m.write_report(path, PUBLIC, dict(answer, provider="gemini-hydrogen", model="gemini-4-hydrogen"), NOW)
-            self.assertEqual(json.loads(path.read_text())["scenarioEps"], 7)
+            self.assertEqual(json.loads(path.read_text())["scenarioEps"], 8)
             self.assertTrue(m.recent(path, NOW + dt.timedelta(days=29), BASELINE))
             self.assertFalse(m.recent(path, NOW + dt.timedelta(days=29), dict(BASELINE, eps=11)))
             self.assertFalse(m.recent(path, NOW + dt.timedelta(days=30), BASELINE))
@@ -266,7 +266,7 @@ class ScenarioTests(unittest.TestCase):
             result = m.probe({"TEST": PUBLIC}, Mock(), sec, provider, current=lambda: NOW)
         write.assert_not_called()
         publish.assert_not_called()
-        self.assertIn("0.3 / low", result)
+        self.assertIn("0.2 / low", result)
         self.assertEqual(session.post.call_count, 4)
         bodies = [c.kwargs["json"] for c in session.post.call_args_list]
         prompts = [b["contents"][0]["parts"][0]["text"] if "contents" in b else b["messages"][0]["content"] for b in bodies]
@@ -316,7 +316,7 @@ class ScenarioTests(unittest.TestCase):
             ({"concern": private + " https://example.com"}, "concern-text"),
             ({"evidence": None}, "evidence-text"),
             ({"confidence": private}, "confidence"),
-            ({"news": [], "segmentEvidence": None, "quantitativeEvidence": []}, "news-count"),
+            ({"news": [], "segmentEvidence": None, "quantitativeEvidence": []}, "missing-clickable-source"),
             ({"news": [{"url": private}]}, "citation-schema"),
             ({"news": [{"url": "https://example.com", "date": NEWS[0]["date"]}]}, "citation-not-in-input"),
             ({"segmentEvidence": private}, "segment-not-in-input"),
@@ -327,14 +327,14 @@ class ScenarioTests(unittest.TestCase):
                 with self.subTest(family=family, reason=reason, mode=mode):
                     session = Mock()
                     attempts = 3 if reason in ("http-503", "timeout", "connection") else 1
-                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input"):
+                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source"):
                         attempts = 2  # One corrective request; a twice-invalid answer stays a hard failure.
                     session.post.side_effect = [outcome] * attempts
                     config = [row for row in m.load_providers() if row["id"] ==
                               ("gemini-hydrogen" if family == "gemini" else "groq-qwen")]
                     provider = self.provider(session, {config[0]["secret"]: secret}, config=config)
                     key = config[0]["id"]
-                    verified = None if reason == "validation:news-count" else SEGMENTS
+                    verified = None if reason == "validation:missing-clickable-source" else SEGMENTS
                     with patch.object(m, "evidence_for", return_value=(public, NEWS, verified)):
                         if mode == "probe":
                             content = m.probe({"TEST": public}, Mock(), Mock(), provider, current=lambda: NOW)
@@ -502,7 +502,7 @@ class ScenarioTests(unittest.TestCase):
                     "message": {"reasoning": "secret reasoning", "content": "<think>{bad}</think>" + raw}}]})
             provider = self.provider(session, config=[row])
             result = provider.analyze(PUBLIC, NEWS, SEGMENTS)
-            self.assertEqual(result["affectedEarningsRatio"], 0.3)
+            self.assertEqual(result["affectedEarningsRatio"], 0.2)
             self.assertNotIn("secret reasoning", json.dumps(result))
             kwargs = session.post.call_args.kwargs
             self.assertEqual(kwargs["timeout"], timeout)

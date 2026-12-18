@@ -64,10 +64,11 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(m.validate_answer(json.dumps(ANSWER | {"riskEvidence": RISK}), NEWS, SOURCES)["confidence"], "low")
 
     def test_filing_cap_is_the_cited_segment_and_excess_leaves_a_narrative(self):
-        answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.4)
+        answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.2)
         result = m.validate_answer(json.dumps(answer), NEWS, SOURCES)
-        self.assertEqual((result["affectedEarningsRatio"], result["news"], result["confidence"]), (0.4, [], "low"))
-        excess = m.validate_answer(json.dumps(answer | {"affectedEarningsRatio": 0.40001}), NEWS, SOURCES)
+        self.assertEqual((result["affectedEarningsRatio"], result["news"], result["confidence"]), (0.2, [], "low"))
+        self.assertEqual(result["riskSource"]["url"], SOURCES["url"])
+        excess = m.validate_answer(json.dumps(answer | {"affectedEarningsRatio": 0.20001}), NEWS, SOURCES)
         self.assertIsNone(excess["affectedEarningsRatio"])
         self.assertEqual(excess["concern"], answer["concern"])
         with self.assertRaisesRegex(m.ProviderInvalid, "validation:citation-not-in-input"):
@@ -76,7 +77,7 @@ class RiskTests(unittest.TestCase):
 
     def test_prompt_requires_numeric_receipts_and_exact_news_copying(self):
         prompt, _, _ = m.build_prompt(PUBLIC, NEWS, SOURCES)
-        for rule in ("its exact number", "quantitativeSources record", "SAME input news item",
+        for rule in ("matching number and unit", "quantitativeSources [Qn]", "SAME input news item",
                      "operating event is a proxy capped at 10%", "Omit title"):
             self.assertIn(rule, prompt)
 

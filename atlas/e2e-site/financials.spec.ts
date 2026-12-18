@@ -1351,6 +1351,28 @@ test('AI conservative PE keeps a source-linked unquantified narrative when the e
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
+test('AI conservative PE hides an archived-looking report without a verifiable working citation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const report = {
+    version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
+    baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31',
+      currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
+    scenarioEps: null, affectedEarningsRatio: null, concern: '沒有可核對出處的測試敘述',
+    evidence: '未附原申報連結的文字', riskEvidence: '風險文字不是可以查的出處',
+    confidence: 'low', news: [], segment: null, quantitativeCitations: [],
+  };
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  await expect(card).toContainText('目前沒有能核對來源的情境報告');
+  await expect(card).not.toContainText(report.concern);
+  await expect(card.getByRole('region', { name: '市場擔憂情境' })).toHaveCount(0);
+});
+
 test('AI conservative PE uses the financial period and suppresses a stale scenario at 390px', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));

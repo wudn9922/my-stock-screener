@@ -307,12 +307,12 @@ class ProviderAccountingTests(unittest.TestCase):
     def test_no_filing_prompt_requires_real_citation_even_for_a_null_report(self):
         public = dict(PUBLIC, symbol="1737.TW", market="TW")
         prompt, refs, segments = m.build_prompt(public, NEWS, None)
-        self.assertIn("news MUST cite at least one supplied item", prompt)
-        self.assertIn("closest supplied headline as context only", prompt)
-        self.assertIn("affectedEarningsRatio to null", prompt)
+        self.assertIn("Use at least one clickable supplied news link", prompt)
+        self.assertIn("Use headlines for context only", prompt)
+        self.assertIn("ratio to null", prompt)
         answer = dict(ANSWER, segmentEvidence=None, affectedEarningsRatio=None)
         self.assertIsNone(m.validate_answer(json.dumps(answer), refs, segments)["affectedEarningsRatio"])
-        with self.assertRaisesRegex(m.ProviderInvalid, "validation:news-count"):
+        with self.assertRaisesRegex(m.ProviderInvalid, "validation:missing-clickable-source"):
             m.validate_answer(json.dumps(dict(answer, news=[])), refs, segments)
 
     def test_refresh_classifies_real_fallback_errors_and_keeps_validation_actionable(self):

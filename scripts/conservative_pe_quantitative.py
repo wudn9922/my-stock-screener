@@ -9,11 +9,19 @@ import unicodedata
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from scripts.conservative_pe_citation_numbers import cited_number
+
 ROOT = Path(__file__).resolve().parents[1] / "docs/report"
 ISSUER_WITNESSES = ROOT.parents[1] / "config/conservative-pe-issuer-evidence.json"
 TAIPEI = ZoneInfo("Asia/Taipei")
 MAX_FACTS = 8
 CUSTOMER_CAP = .15
+FILING_ONLY_MAX_SHARE = .5
+OFFICIAL_CORROBORATION = {
+    "official-monthly": {"https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+                         "https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O"},
+    "official-quarterly": {"https://mops.twse.com.tw/mops/web/t163sb04"},
+}
 REVENUE_CAP = .10
 OFFICIAL_HOSTS = {"www.sec.gov", "mops.twse.com.tw", "mopsov.twse.com.tw", "openapi.twse.com.tw", "www.tpex.org.tw"}
 PERCENT = r"(?P<number>[0-9]{1,3}(?:\.[0-9]{1,4})?[%％])"
@@ -71,6 +79,10 @@ def public_url(value):
         return host
     except ValueError:
         return None
+
+
+def sec_filing_url(value):
+    return public_url(value) == "www.sec.gov" and bool(re.fullmatch(r"/Archives/edgar/[^ ]+\.(?:html?|txt)", urlsplit(value).path, re.I))
 
 
 def contextual_number(text, number):
@@ -313,21 +325,42 @@ def prompt_facts(news, segments):
 
 
 def cited_facts(references, facts, evidence, ratio, segment_excerpt):
-    """Invalid numbers/caps affect the estimate only, never authorize a citation."""
+    """A call-local Q id binds the model to its exact trusted prompt row."""
     if not isinstance(references, list) or len(references) > MAX_FACTS:
         return [], False
-    known = {row["id"]: row for row in facts}
+    rows_by_id = {row["id"]: row for row in facts}
+    if len(rows_by_id) != len(facts):
+        return [], False
+    seen = set()
     selected = {}
+    all_valid = True
     for ref in references:
         if not (isinstance(ref, dict) and ref.keys() == {"id", "number"} and isinstance(ref["id"], str)):
-            return [], False
-        row = known.get(ref["id"])
-        if (row is None or row["number"] != ref["number"]
+            all_valid = False
+            continue
+        key = ref["id"]
+        row = rows_by_id.get(key)
+        if (key in seen or row is None or not public_url(row["url"]) or not iso_day(row["date"])
                 or not contextual_number(row["excerpt"], row["number"])
-                or f"[{row['id']}]" not in evidence or not contextual_number(evidence, row["number"])
-                or row["kind"] == "segment" and row["excerpt"] != segment_excerpt):
-            return [], False
-        selected[row["id"]] = row
+                or not cited_number(row, ref["number"], evidence)
+                or (row["kind"] == "segment" and row["excerpt"] != segment_excerpt)):
+            all_valid = False
+            seen.add(key)
+            continue
+        seen.add(key)
+        selected[key] = row
     rows = list(selected.values())
-    valid = bool(rows) and type(ratio) in (int, float) and 0 <= ratio <= 1 and math.isfinite(ratio)
+    valid = bool(rows) and all_valid and type(ratio) in (int, float) and 0 <= ratio <= 1 and math.isfinite(ratio)
     return rows, valid and ratio <= min(row["cap"] for row in rows)
+
+
+def supported_segment_cap(segment, citations):
+    # Only a separately sourced, cited downside measurement corroborates.
+    # RSS titles, annual risk text, and non-adverse revenue mix do not.
+    filing = segment["url"].split("#", 1)[0]
+    corroborated = any(
+        row["url"].split("#", 1)[0] != filing and row["kind"] == "revenue-proxy"
+        and (row["url"] in OFFICIAL_CORROBORATION.get(row["source"], ()) or row["source"] == "article" and row["corroborates"])
+        for row in citations
+    )
+    return segment["maxRatio"] * (1 if corroborated else FILING_ONLY_MAX_SHARE)

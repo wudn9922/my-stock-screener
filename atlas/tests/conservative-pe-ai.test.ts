@@ -65,10 +65,10 @@ describe('scenario PE', () => {
     const withheld = scenarioSchema.parse(base);
     expect(withheld).toMatchObject({ scenarioEps: null, affectedEarningsRatio: null, concern: sample.concern,
       evidence: base.evidence, confidence: 'low', quantitativeCitations: [source] });
-    expect(scenarioSchema.parse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001,
-      quantitativeCitations: [{ ...source, number: '9%' }] })).toMatchObject({ scenarioEps: null, quantitativeCitations: [] });
-    expect(scenarioSchema.parse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001,
-      evidence: '引用 [Q1] 119%，然後做假設。' })).toMatchObject({ scenarioEps: null });
+    expect(scenarioSchema.safeParse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001,
+      quantitativeCitations: [{ ...source, number: '9%' }] }).success).toBe(false);
+    expect(scenarioSchema.parse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001, news: sample.news,
+      evidence: '引用 [Q1] 119%，然後做假設。' })).toMatchObject({ scenarioEps: null, quantitativeCitations: [] });
   });
 
   it('hides legacy filing-only estimates above half the cited segment ceiling', () => {
@@ -118,8 +118,60 @@ describe('scenario PE', () => {
       baseline: { ...sample.baseline, currency: 'TWD', shareBasis: 'tw-restated' }, scenarioEps: 9.2,
       affectedEarningsRatio: .08, evidence: '[Q1] 假設 100 TWD 支持討論。', quantitativeCitations: [citation] };
     expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.08);
-    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [{ ...citation, date: '2026-12-19' }] }).affectedEarningsRatio).toBeNull();
-    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly' }] }).affectedEarningsRatio).toBeNull();
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, date: '2026-12-19' }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly' }] }).success).toBe(false);
+  });
+
+  it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
+    const base = { ...sample, news: [], segment: null, scenarioEps: null,
+      affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };
+    expect(scenarioSchema.safeParse(base).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...base, quantitativeCitations: [] }).success).toBe(false);
+    const riskSource = { source: 'official-sec-filing', url: sample.segment.url, date: sample.segment.date,
+      periodEnd: sample.segment.periodEnd };
+    expect(scenarioSchema.parse({ ...base, riskSource, quantitativeCitations: [] }).riskSource).toEqual(riskSource);
+    expect(scenarioSchema.safeParse({ ...base, riskSource: { ...riskSource, url: 'https://example.net/filing.htm' },
+      quantitativeCitations: [] }).success).toBe(false);
+    expect(scenarioSchema.parse({ ...base, news: sample.news, quantitativeCitations: [] }).riskEvidence).toBeNull();
+  });
+
+  it('binds an exact normalized amount to its own uppercase marker, period and currency', () => {
+    const q = { id: 'Q1', kind: 'revenue-proxy', source: 'official-quarterly', url: 'https://mops.twse.com.tw/mops/web/t163sb04',
+      date: '2026-11-17', period: '2026Q3', excerpt: '2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元',
+      number: '1,234,567', cap: .1, corroborates: false };
+    const input = { ...sample, segment: null, news: sample.news, scenarioEps: 9.4,
+      affectedEarningsRatio: .06, quantitativeCitations: [q] };
+    for (const evidence of ['2026Q3 [Q1] 1,234.567 百萬元（假設）', '假設 1234567 千元 [Q1]。', '假設 [Q1] 1,234,567,000 TWD。']) {
+      expect(scenarioSchema.parse({ ...input, evidence }).affectedEarningsRatio).toBe(.06);
+    }
+    for (const evidence of ['假設 [Q1] 1,234.568 百萬元。', '假設 [Q1] 1,234.567 百萬美元。',
+      '假設 [q1] 1,234.567 百萬元。', '假設 [Q1] 1,234.567。', '假設 2025Q3 [Q1] 1,234.567 百萬元。', '假設 2026 年第 4 季 [Q1] 1,234.567 百萬元。',
+      '假設 [Q1]；[Q2] 1,234.567 百萬元。']) {
+      expect(scenarioSchema.parse({ ...input, evidence }).affectedEarningsRatio).toBeNull();
+    }
+    const portion = { ...q, number: '8%', excerpt: '8% 相對下滑' };
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [portion],
+      evidence: '假設 [Q1] 比例 0.08。' }).affectedEarningsRatio).toBe(.06);
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [portion],
+      evidence: '假設 [Q1] 0.08。' }).affectedEarningsRatio).toBeNull();
+  });
+
+  it('caps a current annual segment at half without distinct corroboration, including RSS-only', () => {
+    const segment = { ...sample.segment, excerpt: 'Operating income 40 USD; consolidated 500 USD', maxRatio: .08 };
+    const filed = { id: 'Q1', kind: 'segment', source: 'official-filing', url: segment.url, date: segment.date,
+      period: segment.periodEnd, excerpt: segment.excerpt, number: '40', cap: .08, corroborates: false };
+    const input = { ...sample, segment, evidence: '假設 [Q1] 40 USD。', quantitativeCitations: [filed] };
+    for (const ratio of [.0399, .04, .0401]) {
+      expect(scenarioSchema.parse({ ...input, affectedEarningsRatio: ratio, scenarioEps: 10 * (1 - ratio) })
+        .affectedEarningsRatio).toBe(ratio <= .04 ? ratio : null);
+    }
+    const adverse = { id: 'Q2', kind: 'revenue-proxy', source: 'article',
+      url: 'https://publisher.example.org/issuer-operations', date: '2026-11-25', period: '2026-11-25',
+      excerpt: 'issuer declined 8%', number: '8%', cap: .08, corroborates: true };
+    const both = { ...input, evidence: '假設 [Q1] 40 USD；獨立資料 [Q2] 8%。', affectedEarningsRatio: .08, scenarioEps: 9.2 };
+    expect(scenarioSchema.parse({ ...both, quantitativeCitations: [filed, adverse] }).affectedEarningsRatio).toBe(.08);
+    expect(scenarioSchema.parse({ ...both, quantitativeCitations: [filed, { ...adverse, url: segment.url + '#other' }] })
+      .affectedEarningsRatio).toBeNull();
   });
 
   it('withholds valuation for stale reports and changed periods, EPS or shares', () => {

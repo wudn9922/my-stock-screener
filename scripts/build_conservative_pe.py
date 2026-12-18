@@ -805,7 +805,8 @@ def validate_answer(raw, news, segments):
     for ref in refs:
         if not isinstance(ref, dict) or set(ref) != {"url", "date"} or not isinstance(ref["url"], str) or not isinstance(ref["date"], str):
             raise ProviderInvalid("validation:citation-schema")
-    allowed = {(x["url"], x["date"]): x for x in news}
+    allowed = {(x["url"], x["date"]): x for x in news
+               if quantitative.public_url(x["url"]) and quantitative.iso_day(x["date"])}
     selected = {}
     for ref in refs:
         pair = (ref["url"], ref["date"])
@@ -816,8 +817,15 @@ def validate_answer(raw, news, segments):
         raise ProviderInvalid("validation:segment-not-in-input")
     risks = {row["text"]: row for row in getattr(news, "risks", [])}
     cited_risk = risks.get(risk)
-    if risk is not None and not cited_risk and (not segments or risk not in segments.get("riskFactors", [])):
+    filing_risk = risk is not None and segments and risk in segments.get("riskFactors", [])
+    if risk is not None and not cited_risk and not filing_risk:
         raise ProviderInvalid("validation:risk-not-in-input")
+    risk_source = None
+    if cited_risk and quantitative.public_url(cited_risk.get("url")) in {"doc.twse.com.tw", "investor.tsmc.com"}:
+        risk_source = {k: v for k, v in cited_risk.items() if k != "text"}
+    elif (filing_risk and quantitative.sec_filing_url(segments.get("url"))
+          and quantitative.iso_day(segments.get("periodEnd")) and quantitative.iso_day(segments.get("date"))):
+        risk_source = {k: segments[k] for k in ("url", "date", "periodEnd")} | {"source": "official-sec-filing"}
     announcement_refs = answer.get("officialAnnouncements", [])
     allowed_announcements = {row["id"]: row for row in getattr(news, "announcements", [])}
     if (not isinstance(announcement_refs, list) or len(announcement_refs) > 4
@@ -828,8 +836,8 @@ def validate_answer(raw, news, segments):
              else quantitative.prompt_facts(news, segments))
     citations, can_quantify = quantitative.cited_facts(
         answer.get("quantitativeEvidence", []), facts, answer["evidence"], ratio, excerpt)
-    if not selected and not risk and not facts and not selected_announcements:
-        raise ProviderInvalid("validation:news-count")
+    if not selected and not risk_source and not citations:
+        raise ProviderInvalid("validation:missing-clickable-source")
     segment = None
     if excerpt:
         maximum = segments["facts"][excerpt]
@@ -838,15 +846,16 @@ def validate_answer(raw, news, segments):
     # The matched narrative must describe a hypothesis, not a forecast or
     # confirmation. Numeric failures never erase the grounded narrative.
     if (not can_quantify or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", answer["evidence"], re.I)
-            or (segment is not None and ratio is not None and ratio > segment["maxRatio"])):
+            or (segment is not None and ratio is not None
+                and ratio > quantitative.supported_segment_cap(segment, citations))):
         ratio = None
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"
                   and any(row["corroborates"] for row in citations) else "low")
     validated = dict(concern=answer["concern"], evidence=answer["evidence"], affectedEarningsRatio=ratio,
-                     confidence=confidence, news=list(selected.values()), segment=segment, riskEvidence=risk,
-                     quantitativeCitations=citations)
-    if cited_risk:
-        validated["riskSource"] = {k: v for k, v in cited_risk.items() if k != "text"}
+                     confidence=confidence, news=list(selected.values()), segment=segment,
+                     riskEvidence=risk if risk_source else None, quantitativeCitations=citations)
+    if risk_source:
+        validated["riskSource"] = risk_source
     if selected_announcements:
         validated["officialAnnouncements"] = selected_announcements
     coverage = getattr(news, "announcement_coverage", None)
@@ -1357,10 +1366,12 @@ def refund_provider(state, row, reserved_at, publish):
 # each hint no longer than the original preserves the exact trimmed evidence,
 # including each URL/date pair, without requiring a larger free-token budget.
 NEWS_COPY_RULE = "Copy url and date verbatim from the SAME input news item. Omit title and never rewrite citations."
-RISK_COPY_RULE = "For a filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key."
+RISK_COPY_RULE = "Copy a full supplied riskFactors entry verbatim if it supports the concern."
+SOURCE_COPY_RULE = "Use at least one clickable supplied news link, sourced original filing risk, or valid quantitative citation."
 EVIDENCE_REPAIR = {
     "validation:citation-not-in-input": (NEWS_COPY_RULE, "Retry: use the EXACT url AND date from the SAME news item. Do not rewrite either."),
-    "validation:risk-not-in-input": (RISK_COPY_RULE, "Retry: copy a WHOLE riskFactors entry verbatim, not a paraphrase; if inapplicable use null."),
+    "validation:risk-not-in-input": (RISK_COPY_RULE, "Retry: copy a full supplied riskFactors entry or use null."),
+    "validation:missing-clickable-source": (SOURCE_COPY_RULE, "Retry: cite a supplied news link, exact filed risk, or valid [Qn]; never invent a source."),
 }
 
 
@@ -1373,17 +1384,19 @@ def build_prompt(public, news, segments, row=None):
               "Use only supplied public sources; do not invent risks, events or verified figures. Write Traditional Chinese. "
               "Explain the assumed decline and how it could affect total net earnings, not just revenue. "
               "Clearly label hypothetical inputs (假設) and keep reported numbers distinct. Every quantified estimate must cite "
-              "at least one quantitativeSources record: put [Qn] and its exact number in evidence and add {id,number} "
-              "to quantitativeEvidence. Neither dates, ticker IDs nor headlines justify a ratio. "
-              "Cap the estimated net-earnings loss by the lowest cited cap. A segment/product cap is its verified share; "
+              "a supplied quantitativeSources [Qn], its matching number and unit in its own evidence clause, plus {id,number}. "
+              "Separate citations with semicolons. Commas and exact same-currency unit conversions are allowed. "
+              "Dates, ticker IDs and headlines cannot prove an amount. Cap by the lowest cited limit. "
+              "Without separate verified adverse numeric news or official evidence, at most half the cited annual segment share. "
+              "A product cap is its verified share; "
               "customer share is additionally capped at 15%; company revenue or an operating event is a proxy capped at 10%. "
               "A numeric recent full-text adverse event must be cited for medium confidence; otherwise use low. "
               "If not supported use null for affectedEarningsRatio, but keep the narrative; do not calculate EPS or PE. "
               "JSON only: concern, evidence, affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
               "news (array of {url,date}), segmentEvidence (exact facts key or null), "
               "riskEvidence (exact full riskFactors entry or null), quantitativeEvidence (array of {id,number}, or []). "
-              f"{NEWS_COPY_RULE} {RISK_COPY_RULE} "
-              "Without verified numeric/filing evidence, news MUST cite at least one supplied item; use the closest supplied headline as context only and set affectedEarningsRatio to null. "
+              f"{NEWS_COPY_RULE} {RISK_COPY_RULE} {SOURCE_COPY_RULE} "
+              "Use headlines for context only; without substantiated numbers set the ratio to null. "
               "URLs belong only in structured sources. Input:\n")
     included = None
     if segments:
@@ -1397,14 +1410,9 @@ def build_prompt(public, news, segments, row=None):
     evidence = dict(company=company, news=list(news), segments=included, quantitativeSources=verified)
     if risks or announcements or any(row["source"] in {"official-mops-annual", "official-issuer-annual"} for row in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix.replace("Without verified numeric/filing evidence, news MUST cite at least one supplied item;",
-                                 "Cite verified filing/original risk, a supplied official announcement, or supplied news;")
-                  .replace("For a filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key.",
-                           "For a US segment-based filing-only estimate, cite BOTH the exact full riskFactors entry and exact segment facts key.")
-                  + " Taiwan annual riskEvidence must exactly copy one supplied riskFactors entry. "
-                  "Use officialAnnouncements (array of A identifiers, or []) to cite Taiwan official notices. "
-                  "These dated headlines/summaries are context, not quantitative grounds or verified news-body confidence. "
-                  "Coverage counts available open daily receipts, not all notices or a proved empty period. Input:\n" + delimiter)
+        prompt = (prefix + " OfficialAnnouncements (array of A identifiers, or []) adds official context. "
+                  "Announcement summaries and receipt coverage cannot replace a clickable supporting citation or numeric evidence. "
+                  "Input:\n" + delimiter)
     if risks:
         evidence["taiwanAnnualRisks"] = {"riskFactors": risks}
     if announcements:
@@ -1427,15 +1435,15 @@ def build_prompt(public, news, segments, row=None):
             included["riskFactors"].pop()
         elif len(verified) > 1:
             verified.pop()
-        elif evidence["news"] and (verified or risks or announcements or included and included["riskFactors"]):
+        elif evidence["news"] and (verified or risks or included and included["riskFactors"]):
             evidence["news"].pop()
-        elif announcements and (verified or risks):
+        elif announcements and (verified or risks or evidence["news"]):
             announcements.pop()
         elif risks and verified:
             risks.pop()
         else:
             raise Skipped("Public evidence is too large for the free-tier request")
-    if not evidence["news"] and not verified and not risks and not announcements and not (included and included["riskFactors"]):
+    if not evidence["news"] and not verified and not risks and not (included and included["riskFactors"]):
         raise Skipped("No recent public evidence")
     # The validator sees only the evidence the provider saw under the free request budgets.
     return candidate, quantitative.EvidenceNews(evidence["news"], verified, risks=risks, announcements=announcements,

@@ -41,7 +41,7 @@ class QuantitativeReports(unittest.TestCase):
         self.assertFalse(q.curated_issuer_receipts(DELTA, date(2027, 3, 1)))
         self.assertFalse(q.curated_issuer_receipts(TSMC | {"symbol": "2330.TWO"}, NOW.date()))
         self.assertFalse(q.curated_issuer_receipts(TSMC | {"market": "US"}, NOW.date()))
-        # Delta FY2025 audited note 14(3)(4), page 111, in NT$1,000. These
+        # Delta FY2025 audited note 21, PDF page 77, in NT$1,000. These
         # exact figures are a reference calculation, not a released-today
         # input: Feb 25 is authorization, not a verified PDF publication day.
         numerator, denominator = 181_995_608, 554_885_168
@@ -67,11 +67,11 @@ class QuantitativeReports(unittest.TestCase):
                 self.assertIsNone(too_high["affectedEarningsRatio"])
                 self.assertEqual(too_high["concern"], score["concern"])
                 self.assertEqual(too_high["quantitativeCitations"], score["quantitativeCitations"])
-                invented, _ = self.validate(company, facts, .03, "4%", evidence="假設是 34% [Q1]")
+                invented, _ = self.validate(company, facts, .03, "4%", news=[HEADLINE], evidence="假設是 34% [Q1]")
                 self.assertEqual((invented["affectedEarningsRatio"], invented["quantitativeCitations"]), (None, []))
-                mismatched, _ = self.validate(company, facts, .03, literal, source="Q2")
+                mismatched, _ = self.validate(company, facts, .03, literal, news=[HEADLINE], source="Q2")
                 self.assertIsNone(mismatched["affectedEarningsRatio"])
-                missing, _ = self.validate(company, facts, .03, literal, evidence="假設但沒有括號或原數")
+                missing, _ = self.validate(company, facts, .03, literal, news=[HEADLINE], evidence="假設但沒有括號或原數")
                 self.assertIsNone(missing["affectedEarningsRatio"])
 
     def test_raw_publisher_body_can_corroborate_medium_not_title_or_other_issuer(self):

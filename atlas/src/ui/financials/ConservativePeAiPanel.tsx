@@ -24,7 +24,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
   }, [symbol, eligible]);
   if (!baseline) return <p>未取得符合盈餘穩定與股數基準的財報。</p>;
   if (loaded?.symbol !== symbol) return <p>載入市場擔憂情境…</p>;
-  if (!loaded.data) return <p>尚未產生{loaded.error ? '（資料暫時無法取得）' : ''}</p>;
+  if (!loaded.data) return <p>{loaded.error ? '目前沒有能核對來源的情境報告，請等下次更新。' : '尚未產生'}</p>;
   const data = loaded.data;
   const current = scenarioIsCurrent(data);
   if (!current) return <p>AI 分析已逾期，等待重新分析。</p>;
@@ -45,8 +45,9 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
       <a href={data.segment.url} target="_blank" rel="noreferrer">{data.segment.periodEnd} 財報</a><p>{data.segment.excerpt}</p></details>
       : null}
     {data.riskEvidence && <p><strong>引用的風險因素：</strong>{data.riskEvidence}{data.riskSource && <> ·
-      <a href={data.riskSource.url} target="_blank" rel="noreferrer">{data.riskSource.periodEnd} {data.riskSource.source === 'official-mops-annual'
-        ? '公開資訊觀測站年報' : '公司公開年報'}，PDF 第 {data.riskSource.page} 頁</a>（公布日 {data.riskSource.date}）</>}</p>}
+      <a href={data.riskSource.url} target="_blank" rel="noreferrer">{data.riskSource.periodEnd} {data.riskSource.source === 'official-sec-filing'
+        ? 'SEC 申報文件' : `${data.riskSource.source === 'official-mops-annual'
+          ? '公開資訊觀測站年報' : '公司公開年報'}，PDF 第 ${data.riskSource.page} 頁`}</a>（公布日 {data.riskSource.date}）</>}</p>}
     {data.officialAnnouncements && data.officialAnnouncements.length > 0 && <details><summary>引用的交易所重大訊息</summary><ul>
       {data.officialAnnouncements.map(item => <li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">
         {item.date} {item.title}</a>{item.summary && <>：{item.summary}</>}<br />
