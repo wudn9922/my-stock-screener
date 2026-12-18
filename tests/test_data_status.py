@@ -410,6 +410,8 @@ class DataStatusTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"asOf": "2026-12-15", "generatedAt": at.isoformat(), "stocks": {}}))
             self.assertNotIn("尚未取得", insider()["reason"])
+            path.write_text(json.dumps({**json.loads(path.read_text()), "permanentlySkipped404": ["0001090001-26-000002"]}))
+            self.assertIn("1 份 Form 4 申報超過 7 天仍回傳 404，已永久略過", insider()["reason"])
 
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:

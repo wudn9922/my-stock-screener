@@ -836,6 +836,9 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         insider["reason"] += "部分 Form 4 申報尚未取得；未列出不代表沒有買進。"
         if insider["status"] == "ok":
             insider["status"] = "late"
+    skipped = insider_report.get("permanentlySkipped404") if isinstance(insider_report, dict) else None
+    if insider and isinstance(skipped, list) and skipped:
+        insider["reason"] += f"有 {len(skipped)} 份 Form 4 申報超過 7 天仍回傳 404，已永久略過；未列出不代表沒有買進。"
     report_index, _ = loaded.get("financials/index.json", (None, None))
     basis_row = by_id.get("financial-basis-review")
     basis = report_index.get("financialBasisDiagnostics") if isinstance(report_index, dict) else None
