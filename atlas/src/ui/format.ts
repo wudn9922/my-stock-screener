@@ -91,7 +91,10 @@ export function displayTicker(symbol: string): string {
 export function marketVolumeUnit(symbolOrMarket: string): '張' | '股' | '口' | 'BTC' | '單位' {
   const asset = worldAssetFor(symbolOrMarket);
   if (asset) return asset.id === 'btcusdt' ? 'BTC' : asset.kind === 'commodities' ? '口' : '單位';
-  return /^(?:TW|TWO|TWSE|TPEX|\^TWII|\^TWOII)$|\.(?:TW|TWO)$/i.test(symbolOrMarket) ? '張' : '股';
+  // Yahoo's archived Taiwan Weighted index volume is a source-specific
+  // quantity, not certified exchange shares or lots. TPEx is normalized to shares.
+  if (symbolOrMarket.toUpperCase() === '^TWII') return '單位';
+  return /^(?:TW|TWO|TWSE|TPEX|\^TWOII)$|\.(?:TW|TWO)$/i.test(symbolOrMarket) ? '張' : '股';
 }
 
 /** Exact conversion for numeric inputs; never use a rounded display value for filters. */
@@ -118,7 +121,7 @@ export function formatMarketVolume(shares: number | null | undefined, symbolOrMa
   }
   // Shares and lots are whole units: averages such as MA20 drop their fraction.
   if (unit === '張' || unit === '股') return `${volumeNumber(shares, 0)} 股`;
-  return `${volumeNumber(shares, digits)} ${unit}`;
+  return `${volumeNumber(shares, symbolOrMarket.toUpperCase() === '^TWII' ? 0 : digits)} ${unit}`;
 }
 
 /** Preserve the original share count in detailed readouts when the overview rounds lots. */

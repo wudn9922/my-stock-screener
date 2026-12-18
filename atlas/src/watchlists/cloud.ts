@@ -16,7 +16,7 @@ export async function refreshCloudWatchlist(local: SavedWatchlist): Promise<Save
   const identity = await requireCloudAccess();
   if (identity.userId !== local.cloud.userId) return local;
   assertCurrent(context);
-  const rows = await settingsApi<CloudWatchlist[]>('watchlists.list');
+  const rows = await settingsApi<CloudWatchlist[]>('watchlists.list', { id: local.id });
   assertCurrent(context);
   const row = rows.find((entry) => entry.id === local.id);
   if (!row) throw new Error('此清單已從雲端刪除；本機副本保留，請確認後再同步或解除連結。');
@@ -39,7 +39,7 @@ export async function pushCloudWatchlist(list: SavedWatchlist): Promise<SavedWat
   assertCurrent(context);
   if (list.cloud && list.cloud.userId !== identity.userId) throw new Error('此清單連結到其他 LINE 帳號；請切回原帳號後同步。');
   const expected = list.cloud?.userId === identity.userId ? list.cloud.version : null;
-  const row = await settingsApi<CloudWatchlist>('watchlists.save', { definition: list, expectedUpdatedAt: expected });
+  const row = await settingsApi<Pick<CloudWatchlist, 'id' | 'updated_at'>>('watchlists.save', { definition: list, expectedUpdatedAt: expected });
   assertCurrent(context);
   return { ...list, cloud: { userId: identity.userId, version: row.updated_at } };
 }

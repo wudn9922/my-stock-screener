@@ -1,6 +1,7 @@
 """Offline, exchange-calendar-shaped fixtures. No production workflows or APIs."""
 import copy
 from datetime import datetime, timedelta
+from http.client import IncompleteRead
 import io
 import json
 import os
@@ -32,6 +33,189 @@ def sources(day='2026-11-05'):
             {'lastDate' if name == 'archive' else 'asOf': day}
             for market in markets}}
             for name, (_, _, markets) in health.DATASETS.items()}
+
+
+class ProducerHealthTest(unittest.TestCase):
+    def test_full_coverage_floor_retention_and_missing_data_do_not_claim_recovery(self):
+        data = {'breadth': {'markets': {
+            'tw': {'scope': 'full', 'asOf': '2026-11-05', 'universeCount': 100, 'segments': {'all': {'count': 90}}},
+            'us': {'scope': 'full', 'asOf': '2026-11-05', 'universeCount': 100, 'segments': {'all': {'count': 89}}},
+        }}}
+        issues, checked = health.producer_coverage_issues(calendar(), data, clock())
+        self.assertEqual(checked, {'coverage/breadth/TW', 'coverage/breadth/US'})
+        self.assertEqual(set(issues), {'coverage/breadth/US'})
+        self.assertIn('89/100', issues['coverage/breadth/US'])
+        row = data['breadth']['markets']['us']
+        row['segments']['all']['count'] = 92  # This is the prior successful file.
+        row['update'] = {'status': 'retained', 'reason': 'fixture not safe to echo'}
+        issues, _ = health.producer_coverage_issues(calendar(), data, clock())
+        self.assertIn('沿用 2026-11-05', issues['coverage/breadth/US'])
+        self.assertNotIn('92', str(issues))
+        self.assertNotIn('fixture', str(issues))
+        row['scope'] = 'partial'
+        self.assertNotIn('coverage/breadth/US', health.producer_coverage_issues(calendar(), data, clock())[1])
+
+    def test_failed_event_producer_does_not_call_retained_data_current(self):
+        old = {'version': 1, 'generatedAt': '2026-11-05T10:00:00Z', 'events': []}
+        receipt = {'version': 1, 'status': 'kept', 'checkedAt': '2026-11-06T01:00:00Z'}
+        issue, checked = health.upcoming_events_receipt_issue(old, receipt, clock())
+        self.assertEqual(checked, {'upcoming-events'})
+        self.assertIn('沿用舊資料', issue['upcoming-events'])
+        self.assertEqual(health.upcoming_events_receipt_issue(old, None, clock()), ({}, set()))
+        receipt.update(status='updated', artifactGeneratedAt=old['generatedAt'])
+        self.assertEqual(health.upcoming_events_receipt_issue(old, receipt, clock()), ({}, {'upcoming-events'}))
+
+
+class WarrantProducerHealthTest(unittest.TestCase):
+    NOW = clock('2026-11-06T14:00:00Z')
+    KEY = 'producer/warrants'
+    HELD = 'Warrant catalogue held (official source unavailable)'
+    PUBLISH = 'Publish the warrant-owned files'
+    OLD_SLOT = '2026-11-05T12:24:00+00:00'
+    NEW_SLOT = '2026-11-06T12:24:00+00:00'
+
+    @staticmethod
+    def run_row(run_id, day, *, event='schedule', attempt=1, created='12:25:00'):
+        return dict(id=run_id, head_branch='main', status='completed', conclusion='success',
+                    run_attempt=attempt, event=event,
+                    created_at=f'{day}T{created}Z', updated_at=f'{day}T13:00:00Z')
+
+    @staticmethod
+    def step(name, created, at='12:55:00', conclusion='success'):
+        return dict(name=name, status='completed', conclusion=conclusion,
+                    completed_at=f'{created["created_at"][:10]}T{at}Z')
+
+    @staticmethod
+    def job(row, steps, *, name='refresh'):
+        return dict(name=name, status='completed', conclusion='success',
+                    run_id=row['id'], run_attempt=row['run_attempt'], steps=steps)
+
+    def lookup(self, row):
+        return self.job(row, [self.step('External scheduled delivery opt-in', row, '12:24:05')],
+                        name='delivery-slot / lookup')
+
+    def held_jobs(self, row):
+        return [self.job(row, [self.step(self.HELD, row), self.step(self.PUBLISH, row, conclusion='skipped')])]
+
+    def published_jobs(self, row, slot=NEW_SLOT, *, publish=PUBLISH, receipt='success'):
+        return [self.job(row, [self.step(publish, row, '12:56:00'),
+                self.step('Scheduled delivery receipt ' + slot, row, '12:57:00', receipt)])]
+
+    def fixture(self, runs, by_attempt, *, total_count=None):
+        calls = []
+
+        def fetch(path):
+            calls.append(path)
+            if path.startswith('actions/workflows/warrant-data.yml/runs?'):
+                query = parse_qs(urlsplit(path).query)
+                self.assertEqual(query['branch'], ['main'])
+                self.assertEqual(query['status'], ['completed'])
+                self.assertTrue(query['created'][0].startswith('>='))
+                return {'total_count': len(runs) if total_count is None else total_count, 'workflow_runs': runs}
+            for (run_id, attempt), jobs in by_attempt.items():
+                if path == f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=30':
+                    return jobs if isinstance(jobs, dict) else {'total_count': len(jobs), 'jobs': jobs}
+            self.fail(f'Unexpected metadata request: {path}')
+
+        return fetch, calls
+
+    def assert_held(self, fetch):
+        issues, checked = health.warrant_publication_issue(fetch, self.NOW)
+        self.assertEqual(checked, {self.KEY})
+        self.assertIn('保留舊主檔', issues[self.KEY])
+
+    def test_shared_publish_label_matches_actual_workflow_and_new_receipt_clears_old_hold(self):
+        source = (ROOT / '.github/workflows/warrant-data.yml').read_text()
+        self.assertIn(f'name: {self.PUBLISH}\n', source)
+        self.assertIn('name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"', source)
+        self.assertEqual(health.scheduled_workflow_guard.WARRANT_PUBLISH_STEP, self.PUBLISH)
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        fetch, _ = self.fixture([older, newer], {(16, 1): self.held_jobs(older), (19, 1): self.published_jobs(newer)})
+        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
+
+    def test_recovery_rejects_legacy_publish_label_and_missing_or_skipped_receipt(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        for jobs in (self.published_jobs(newer, publish='Publish warrant-owned files'),
+                     [self.job(newer, [self.step(self.PUBLISH, newer)])],
+                     self.published_jobs(newer, receipt='skipped')):
+            with self.subTest(jobs=jobs):
+                fetch, _ = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 1): jobs})
+                self.assert_held(fetch)
+
+    def test_receipt_cannot_be_borrowed_from_another_job_in_the_same_attempt(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        refresh = [self.job(newer, [self.step(self.PUBLISH, newer)])]
+        other = self.job(newer, [self.step('Scheduled delivery receipt ' + self.NEW_SLOT, newer)], name='verify')
+        fetch, _ = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 1): [*refresh, other]})
+        self.assert_held(fetch)
+
+    def test_manual_preview_cannot_clear_hold_without_formal_opt_in_in_same_attempt(self):
+        older = self.run_row(16, '2026-11-05')
+        manual = self.run_row(19, '2026-11-06', event='workflow_dispatch', created='12:22:00')
+        jobs = self.published_jobs(manual)
+        fetch, _ = self.fixture([manual, older], {(16, 1): self.held_jobs(older), (19, 1): jobs})
+        self.assert_held(fetch)
+        fetch, _ = self.fixture([manual, older], {(16, 1): self.held_jobs(older),
+                                                 (19, 1): [self.lookup(manual), *jobs]})
+        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, {self.KEY}))
+
+    def test_does_not_query_an_old_attempt_or_accept_a_mixed_attempt(self):
+        older = self.run_row(16, '2026-11-05')
+        newer = self.run_row(19, '2026-11-06', attempt=2)
+        saved = self.run_row(19, '2026-11-06')
+        jobs = self.published_jobs(newer, receipt='skipped')
+        fetch, calls = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 2): jobs,
+                                                    (19, 1): self.published_jobs(saved)})
+        self.assert_held(fetch)
+        self.assertNotIn('actions/runs/19/attempts/1/jobs?per_page=30', calls)
+        fetch, _ = self.fixture([newer, older], {(19, 2): self.published_jobs(saved), (16, 1): self.held_jobs(older)})
+        self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+
+    def test_replayed_slot_and_out_of_order_receipt_cannot_clear_hold(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        reversed_steps = self.published_jobs(newer)
+        reversed_steps[0]['steps'][1]['completed_at'] = '2026-11-06T12:50:00Z'
+        for jobs in (self.published_jobs(newer, self.OLD_SLOT), reversed_steps):
+            fetch, _ = self.fixture([newer, older], {(16, 1): self.held_jobs(older), (19, 1): jobs})
+            self.assert_held(fetch)
+
+    def test_retry_of_older_slot_cannot_hide_the_later_hold(self):
+        old_retry = self.run_row(16, '2026-11-05', attempt=3)
+        old_retry['updated_at'] = '2026-11-06T13:05:00Z'
+        old_jobs = self.published_jobs(old_retry, self.OLD_SLOT)
+        old_jobs[0]['steps'][0]['completed_at'] = '2026-11-06T13:01:00Z'
+        old_jobs[0]['steps'][1]['completed_at'] = '2026-11-06T13:03:00Z'
+        new_hold = self.run_row(19, '2026-11-06')
+        fetch, _ = self.fixture([old_retry, new_hold], {(16, 3): old_jobs, (19, 1): self.held_jobs(new_hold)})
+        self.assert_held(fetch)
+
+    def test_truncated_or_incomplete_api_metadata_never_predicts_recovery(self):
+        older, newer = self.run_row(16, '2026-11-05'), self.run_row(19, '2026-11-06')
+        good, held = self.published_jobs(newer), self.held_jobs(older)
+        def interrupted_response(_path):
+            raise IncompleteRead(b'{}', 80)
+
+        for fetch in (
+            interrupted_response,
+            self.fixture([newer, older], {(16, 1): held, (19, 1): good}, total_count=3)[0],
+            self.fixture([newer, older], {(16, 1): held, (19, 1): {'total_count': 2, 'jobs': good}})[0],
+            self.fixture([newer, older], {(16, 1): held, (19, 1): {'jobs': good}})[0],
+        ):
+            self.assertEqual(health.warrant_publication_issue(fetch, self.NOW), ({}, set()))
+
+
+class PublishedArtifactHealthTest(unittest.TestCase):
+    def test_partial_coverage_and_stale_published_indices_are_distinct(self):
+        samples = {
+            'financials-index': {'version': 1, 'generatedAt': '2026-11-01T00:00:00Z', 'items': ['fixture']},
+            'ma-index': {'version': 3, 'generatedAt': '2026-10-01T00:00:00Z'},
+            'pe-stress': {'version': 1, 'generatedAt': '2026-11-04T00:00:00Z', 'rows': {}},
+        }
+        errors, checked, partial = health.artifact_age_issues(samples, clock())
+        self.assertEqual(checked, {'artifact/financials-index', 'artifact/ma-index'})
+        self.assertEqual(set(errors), {'artifact/ma-index'})
+        self.assertEqual(partial, {'pe-ai-coverage', 'pe-stress'})
+        self.assertNotIn('fixture', str(errors))
 
 
 class SourceDateTest(unittest.TestCase):
@@ -270,6 +454,13 @@ class DedupeRecoveryTest(unittest.TestCase):
         data = sources('2026-11-02')
         by_path = {path: data[name] for name, (_, path, _) in health.DATASETS.items()}
         by_path['docs/report/market-calendar.json'] = calendar()
+        by_path['docs/report/breadth.json'] = None  # Older fixture does not expose typed coverage.
+        by_path['docs/report/upcoming-events.json'] = {'version': 1, 'events': [], 'generatedAt': '2026-11-05T10:00:00Z'}
+        by_path['docs/report/upcoming-events-status.json'] = {'version': 1, 'status': 'updated',
+            'checkedAt': '2026-11-05T10:00:00Z', 'artifactGeneratedAt': '2026-11-05T10:00:00Z'}
+        by_path['docs/report/financials/index.json'] = {'version': 1, 'generatedAt': '2026-11-05T10:00:00Z', 'items': ['fixture']}
+        by_path['docs/report/ma-selector/index.json'] = {'version': 3, 'generatedAt': '2026-11-05T10:00:00Z'}
+        by_path['docs/report/conservative-pe-stress.json'] = {'version': 1, 'generatedAt': '2026-11-05T10:00:00Z', 'rows': {'MOCK': {}}}
         current = {"status": "ok", "asOf": "2026-11-05"}
         by_path['docs/report/research/world-assets.json'] = {'series': dict.fromkeys(health.research.ASSET_NAMES, current)}
         by_path['docs/report/research/sec-radar.json'] = current
@@ -287,6 +478,8 @@ class DedupeRecoveryTest(unittest.TestCase):
             with patch.dict(os.environ, env), patch.object(health, 'github_json', side_effect=fetch), \
                  patch.object(health, 'github_text', return_value=None), \
                  patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
+                 patch.object(health.workflow_incidents, 'check', return_value=({}, set())), \
+                 patch.object(health, 'warrant_publication_issue', return_value=({}, set())), \
                  patch.object(health.workflow_delivery_status, 'observe_expected', return_value={}):
                 self.assertEqual(health.main(args), 0)
                 first = health.read_json(root / 'events.json')
@@ -314,6 +507,8 @@ class ExternalDeliveryNoticeTest(unittest.TestCase):
             modules = health.workflow_delivery_status
             with patch.dict(os.environ, env, clear=True), patch.object(health, 'github_json', return_value=None), \
                  patch.object(health, 'github_daily_runs', return_value=[{'head_branch': 'main', 'conclusion': 'success'}]), \
+                 patch.object(health.workflow_incidents, 'check', return_value=({}, set())), \
+                 patch.object(health, 'warrant_publication_issue', return_value=({}, set())), \
                  patch.object(modules, 'observe_expected', return_value=observations), \
                  patch.object(health.scheduled_workflow_guard, 'github_request', return_value=lambda _: None), \
                  patch.object(modules, 'notice_already_accepted') as notified:

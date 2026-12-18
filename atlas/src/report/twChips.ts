@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
+import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 
 /**
  * Taiwan chips (`report/tw-chips.json`, written by scripts/build_tw_chips.py): foreign ownership ratio and
@@ -328,7 +329,8 @@ export function loadTwChips(refresh = false): Promise<TwChipsLoadResult> {
 
 // -- Staleness and formatting (pure; `today` is injectable for tests)
 
-const isoOf = (date: Date) => `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+const taiwan = getMarketProfile('2330.TW');
+const isoOf = (date: Date) => sessionDate(date.getTime() / 1000, taiwan);
 const dayNumber = (iso: string) => Math.floor(Date.parse(`${iso}T00:00:00Z`) / 86_400_000);
 
 /** Monday–Friday days in (from, to]; holidays are not known here, so this over-counts after long closures. */

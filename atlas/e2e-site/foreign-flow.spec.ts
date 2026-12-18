@@ -29,6 +29,21 @@ async function switchStock(page: Page, symbol: string) {
   await expect(page.getByTestId('active-symbol')).toHaveText(symbol);
 }
 
+async function pickFlowTimeframe(page: Page, timeframe: '1D' | '1W' | '1M', isMobile: boolean) {
+  // Focus/viewport and the chart dock can be rebuilt when the preceding
+  // symbol or period loads. Activate only after the current chart is ready.
+  await expect(page.locator('.chart-loading')).toBeHidden();
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await settleLayout(page);
+  const button = page.getByRole('button', { name: `週期 ${timeframe}`, exact: true });
+  if (isMobile) await button.tap();
+  else await button.click();
+  // An input action can finish without selecting the period. Separate input
+  // acknowledgement from the condition being tested (removal of the pane).
+  await expect(button).toHaveAttribute('aria-pressed', 'true');
+  await expect(page).toHaveURL(new RegExp(`[?&]tf=${timeframe}(?:&|$)`));
+}
+
 async function openForeignDetails(flow: ReturnType<Page['getByRole']>) {
   const disclosure = flow.locator('.foreign-flow-disclosure');
   if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'false') {
@@ -198,14 +213,20 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     expect(value).toBe(sample.text);
     await expect(header).toContainText(`O ${sample.open}`);
   }
-  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  await pickFlowTimeframe(page, '1W', isMobile);
   await expect(flow).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1M', exact: true }).click();
+  await pickFlowTimeframe(page, '1M', isMobile);
   await expect(flow).toHaveCount(0);
   await switchStock(page, '2330.TW');
-  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  // The ticker appears before the listed stock and fixed dock have settled.
+  // Prove this is the new stock's daily chart and that its pane was mounted.
+  await expect(header).toContainText(`O ${candlePrice.format(dailyBars('2330.TW').at(-1)!.open)}`);
+  await expect(flow).toBeVisible();
+  await expect(page.getByRole('dialog', { name: '搜尋股票' })).toBeHidden();
+  await pickFlowTimeframe(page, '1W', isMobile);
   await expect(flow).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
+  await pickFlowTimeframe(page, '1D', isMobile);
+  await expect(flow).toBeVisible();
   await openForeignDetails(flow);
   await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('link', { name: '證交所日報' })).toBeVisible();

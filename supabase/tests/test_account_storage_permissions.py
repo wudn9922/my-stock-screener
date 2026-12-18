@@ -854,6 +854,16 @@ class AccountSearchSqlTests(_PostgresFixture):
         )
         self.assertIn("Invalid account query", invalid)
 
+class MonitorStateReadTests(_PostgresFixture):
+    def test_shares_one_read_with_owner_policy_and_scopes_by_group(self):
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        self.run_sql("grant select on public.breakout_alert_state to service_role;")
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_monitor_state_read_batch.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql(Path(__file__).with_name("monitor_state_read.sql").read_text())
+
 
 class PublicApiPrivilegesTests(_PostgresFixture):
     def test_project_defaults_commit_under_a_non_owner_of_the_managed_extension(self):

@@ -2,8 +2,9 @@ import { readFileSync } from 'node:fs';
 import { mockMarketLogin } from './account-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 import { researchFixtureBody } from './research-fixtures';
+import { settleLayout } from './layout';
 import { closeStockMenu, openStockMenu } from '../e2e/site-helpers';
 
 const tabs = (page: Page) => page.locator('.ws-stock-controls').getByRole('navigation', { name: '個股頁面' });
@@ -147,4 +148,68 @@ test('volume analysis can retry a rejected whole-market response without hiding 
   await analysis.getByRole('button', { name: '重試' }).click();
   await expect(analysis.getByText('上漲縮量比例', { exact: true })).toBeVisible();
   await expect(volume.locator('.same-time-volume')).toBeVisible();
+});
+
+test('C4: a directly opened financials page has a regular quote and one row of stock actions', async ({ page }, info) => {
+  const width = page.viewportSize()!.width;
+  if (width === 390) await page.setViewportSize({ width, height: 844 });
+  const symbol = '2330.TW';
+  await page.clock.setFixedTime(new Date('2026-10-08T14:30:00+08:00'));
+  await fixtures(page);
+  await page.route('**/report/financials/2330.TW.json', route => route.fulfill({
+    contentType: 'application/json', body: readFileSync(new URL('../tests/fixtures/financials/tsmc-twd.json', import.meta.url)),
+  }));
+  const payload = yahooChart(symbol, '1d');
+  const raw = payload.chart.result[0]!;
+  raw.meta.regularMarketTime = Date.parse('2026-10-08T13:30:00+08:00') / 1000;
+  await page.route('**/functions/v1/market-chart?**', route => {
+    const query = new URL(route.request().url()).searchParams;
+    if (!query.get('quotes')?.split(',').includes(symbol)) return route.fallback();
+    return route.fulfill({ json: { results: { [symbol]: payload }, errors: {} } });
+  });
+  await page.goto('./?page=financials&symbol=2330.TW');
+  const actions = page.locator('.fin-stock-header .ws-header-actions');
+  const more = actions.getByRole('button', { name: '更多操作' });
+  const tools = page.locator('.fin-head-tools');
+  const quality = tools.getByRole('button', { name: '歷史品質佳' });
+  await expect(more).toBeVisible();
+  await expect(quality).toBeVisible();
+  await expect(tools.locator('.fin-other-queries')).toHaveCount(0);
+  await settleLayout(page);
+  const price = page.getByTestId('financials-header-quote');
+  try {
+    await expect(price.locator('strong')).toHaveText(raw.meta.regularMarketPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+    await expect(price).toContainText('%');
+    await expect(price.locator('small')).toContainText('10/08');
+  } finally {
+    const evidence = await page.screenshot({ path: info.outputPath('fin-header-' + width + '.png'), scale: 'css' });
+    await info.attach('financials header at ' + width + 'px', { body: evidence, contentType: 'image/png' });
+  }
+  if (width === 390) {
+    const head = await page.locator('.fin-head').boundingBox();
+    const quote = await price.boundingBox();
+    const tabs = await page.getByRole('navigation', { name: '個股頁面' }).boundingBox();
+    expect(head!.height).toBeLessThanOrEqual(149);
+    const lines = await quality.evaluate(button => {
+      const label = Array.from(button.childNodes).find(node => node.nodeType === Node.TEXT_NODE && node.textContent?.trim());
+      if (!label) return 0;
+      const range = document.createRange();
+      range.selectNodeContents(label);
+      return new Set(Array.from(range.getClientRects(), rect => Math.round(rect.top))).size;
+    });
+    expect(lines).toBe(1);
+    expect(quote!.y).toBeLessThan(tabs!.y + tabs!.height);
+    expect(tabs!.x + tabs!.width).toBeLessThanOrEqual(quote!.x);
+  }
+  const [star, share, menu] = await Promise.all([
+    actions.getByTestId('list-star').boundingBox(),
+    actions.getByRole('button', { name: '分享個股連結' }).boundingBox(),
+    more.boundingBox(),
+  ]);
+  if (!star || !share || !menu) throw new Error('Missing stock actions');
+  expect(Math.max(star.y, share.y, menu.y) - Math.min(star.y, share.y, menu.y)).toBeLessThanOrEqual(1);
+  expect(star.y).toBeGreaterThanOrEqual(0);
+  expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+  await more.click();
+  await expect(page.getByRole('button', { name: '開啟 K 線圖表' })).toBeVisible();
 });
