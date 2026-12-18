@@ -1308,6 +1308,8 @@
   .fin-head-tools { gap: 2px; flex: 0 1 auto; min-width: 0; }
   .fin-head-tools .fin-other-queries,
   .fin-head-tools .fin-quality { min-inline-size: 0; flex: 0 1 50%; }
+  /* A single control need not leave half the group empty. */
+  .fin-head-tools > :only-child { flex-basis: auto; }
   .fin-head-tools .fin-quality,
   .fin-head-tools .fin-other-queries > summary {
     font-size: .75rem;
