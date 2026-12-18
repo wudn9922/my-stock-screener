@@ -184,7 +184,7 @@ class WorkflowGuardTests(unittest.TestCase):
         start = stamp("2026-01-01T00:00:00Z").date()
         for workflow in guard.POLICIES:
             clock = guard.clock_for(workflow)
-            crons = guard.SCHEDULES[workflow][1] + guard.DISPATCH_SLOTS.get(workflow, ())
+            crons = guard.delivery_crons(workflow)
             ticks = {tick for cron in crons for offset in range(365)
                      for tick in guard.parse_cron(cron).times_for(start + timedelta(days=offset))}
             self.assertTrue(ticks, workflow)
@@ -298,15 +298,20 @@ class WorkflowGuardTests(unittest.TestCase):
                 guard.main()
             self.assertEqual(output.read_text(), "skip=false\n")
 
-    def test_all_cron_workflows_have_a_serial_publication_guard_and_proof_policy(self):
+    def test_all_delivery_workflows_have_a_serial_publication_guard_and_proof_policy(self):
         workflows = Path(__file__).resolve().parents[1] / ".github/workflows"
-        scheduled = {}
+        scheduled, manual_only = {}, set()
         for filename in workflows.glob("*.yml"):
             workflow = yaml.safe_load(filename.read_text())
             on = workflow[True]
-            if not isinstance(on, dict) or not on.get("schedule"):
+            native = on.get("schedule") if isinstance(on, dict) else None
+            if filename.name in guard.DISPATCH_ONLY_SLOTS:
+                self.assertIsNone(native, filename.name)
+                manual_only.add(filename.name)
+            elif native:
+                scheduled[filename.name] = tuple(row["cron"] for row in native)
+            else:
                 continue
-            scheduled[filename.name] = tuple(row["cron"] for row in on["schedule"])
             self.assertTrue(workflow["concurrency"]["group"])
             self.assertIs(workflow["concurrency"]["cancel-in-progress"], False)
             jobs = workflow["jobs"]
@@ -333,8 +338,45 @@ class WorkflowGuardTests(unittest.TestCase):
                 for job_id, step in alternative:
                     names = [entry.get("name", "").split(" ${{")[0] for entry in jobs[job_id].get("steps", ())]
                     self.assertIn(step, names, (filename.name, job_id))
-        self.assertEqual(set(scheduled), set(guard.POLICIES))
+        self.assertEqual(manual_only, set(guard.DISPATCH_ONLY_SLOTS))
+        self.assertEqual(set(scheduled) | manual_only, set(guard.POLICIES))
         self.assertEqual(scheduled, {name: crons for name, (_, crons) in guard.SCHEDULES.items()})
+
+    def test_expired_free_fill_native_cadence_does_not_remove_manual_delivery_dedup(self):
+        file = "conservative-pe-free-fill.yml"
+        slot = stamp("2026-12-18T09:37:00Z")
+        self.assertNotIn(file, guard.SCHEDULES)
+        self.assertEqual(guard.cron_for_slot(file, slot), "")
+        early = "2026-12-18T09:35:00Z"
+        self.assertEqual(guard.dispatch_slot(guard.clock_for(file, external=True), stamp(early)), slot)
+        prior = run(9, early, event="workflow_dispatch")
+        final = receipt(slot.isoformat(), "fill", completed_at="2026-12-18T09:38:00Z")
+        marker = external_marker(completed_at="2026-12-18T09:36:00Z")
+        for proof, expected in (([marker, final], 9), ([final], None), ([marker], None)):
+            with self.subTest(proof=proof):
+                chosen, seen = self.decide("2026-12-18T09:42:00Z", [prior],
+                                           {"actions/runs/9/attempts/1/jobs": proof}, workflow=file,
+                                           clock=guard.clock_for(file, external=True),
+                                           publication=guard.POLICIES[file], opted_in_dispatch=True)
+                self.assertEqual((chosen, seen), (slot, expected))
+
+    def test_free_fill_retired_cron_is_safe_for_queued_old_events_only(self):
+        workflow = Path(__file__).resolve().parents[1] / ".github/workflows/conservative-pe-free-fill.yml"
+        spec = yaml.safe_load(workflow.read_text())
+        steps = spec["jobs"]["fill"]["steps"]
+        commands = next(step["run"] for step in steps if step.get("id") == "fill")
+        guard_only = commands.split("flags=(", 1)[0]
+        at_cutoff = int(stamp("2026-12-18T09:00:00Z").timestamp())
+        for event, now, should_continue in (("schedule", at_cutoff - 1, True),
+                                            ("schedule", at_cutoff, False),
+                                            ("schedule", at_cutoff + 60, False),
+                                            ("workflow_dispatch", at_cutoff + 60, True)):
+            with self.subTest(event=event, now=now):
+                shell = 'date() { if [ "$*" = "-u +%s" ]; then echo ' + str(now) + '; else command date "$@"; fi; }\n'
+                shell += f"export GITHUB_EVENT_NAME={event}\n"
+                shell += guard_only + "echo would-continue-with-manual-policy\n"
+                run = subprocess.run(["bash", "-e", "-c", shell], check=True, text=True, capture_output=True)
+                self.assertEqual("would-continue-with-manual-policy" in run.stdout, should_continue)
 
     def test_ma_publisher_job_recognizes_real_current_and_historical_monthly_receipts(self):
         policy = guard.POLICIES["ma-recommendations.yml"]
