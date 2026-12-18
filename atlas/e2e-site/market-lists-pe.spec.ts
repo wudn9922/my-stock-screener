@@ -302,7 +302,15 @@ test('historical P/E follows the full-height K-line with an actual zoomable time
   const main = (await page.locator('#main').boundingBox())!;
   expect(shell.height).toBeGreaterThanOrEqual(main.height - 2);
   const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
-  await history.getByText('本益比計算與資料說明', {exact:true}).click();
+  // Scrolling starts the lazy P/E read. Wait for the chart to occupy its
+  // final space before pressing the native summary below it.
+  await history.scrollIntoViewIfNeeded();
+  await expect(history.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
+  await expect(history.locator('canvas').first()).toBeVisible();
+  await settleLayout(page);
+  const explanation = history.locator('details.help-disclosure');
+  await explanation.locator('summary', { hasText: /^本益比計算與資料說明$/ }).click();
+  await expect(explanation).toHaveJSProperty('open', true);
   await expect(history.getByText(/此處的長期走勢用每週收盤價.*日 K 為每日/)).toBeVisible();
   await page.getByTestId('valuation-help-toggle').click();
   await page.getByRole('button', { name: '查看下方本益比圖表' }).click();
@@ -353,6 +361,8 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
+  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('ETF 持有一籃子資產');
+  await expect(page.getByTestId('valuation')).toHaveCount(0);
   await expect(page.getByRole('button', { name: '查看下方本益比圖表' })).toHaveCount(0);
   expect(financialSymbols).not.toContain('0050.TW.json');
 

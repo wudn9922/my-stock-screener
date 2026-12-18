@@ -150,3 +150,12 @@
   .ws-header-compact .ws-market-tag,
   .ws-header-compact .ws-symbol-icon { display: none; }
 }
+
+/* Allow familiar company names to fit before truncating the whole symbol button. */
+@media (min-width: 1100px) {
+  .app-shell > .ws-header:not(.ws-header-compact) > .ws-symbol { min-width: 172px; }
+}
+@media (max-width: 410px) {
+  .ws-header-compact .ws-symbol-icon { display: none; }
+  .ws-header-compact .ws-symbol-text { gap: 4px; }
+}

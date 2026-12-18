@@ -633,7 +633,11 @@ class RunTest(unittest.TestCase):
             # DGS10 broken: nothing is written, previous files stay byte-identical
             code, output = self.run_build(tmp, self.fred_http(broken={"DGS10"}))
             self.assertEqual(code, 1)
+            self.assertIn("DGS10: using values from the previous file", output)
+            self.assertIn("rates.json not updated:", output)
             self.assertNotIn(SECRET, output)
+            self.assertNotIn("##[warning]", output)
+            self.assertNotIn("::warning::", output)
             with open(os.path.join(tmp, "rates.json"), encoding="utf-8") as file:
                 self.assertEqual(file.read(), first)
             self.assertEqual(sorted(os.listdir(tmp)), names)  # no stray .tmp files

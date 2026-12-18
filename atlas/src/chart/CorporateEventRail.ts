@@ -47,7 +47,7 @@ type Group = {
 const TARGET = 26;
 
 /** CSS-pixel layout: one finger target per cluster, without throwing away any source events. */
-export function eventGroups(locations: Located[], width: number): Group[] {
+export function eventGroups(locations: Located[], width: number, compact = false): Group[] {
   if (width < TARGET) return [];
   const groups: Group[] = [];
   for (const item of locations
@@ -58,6 +58,7 @@ export function eventGroups(locations: Located[], width: number): Group[] {
     if (last && x - last.x < TARGET + 2) last.entries.push(item.event);
     else groups.push({ x, entries: [item.event], width: 0, mode: "dot" });
   }
+  if (compact) return groups.map(group => ({ ...group, mode: "dot", width: TARGET }));
   for (const [i, group] of groups.entries()) {
     const left = groups[i - 1],
       right = groups[i + 1];
@@ -119,6 +120,7 @@ export class CorporateEventRail {
   constructor(
     private chart: IChartApi,
     host: HTMLElement,
+    private compactRail = () => false,
   ) {
     this.rail.className = "corporate-event-rail";
     this.rail.setAttribute("role", "group");
@@ -160,12 +162,14 @@ export class CorporateEventRail {
   }
   private paint() {
     const scale = this.chart.timeScale();
+    this.rail.toggleAttribute("data-compact", this.compactRail());
     const groups = eventGroups(
       this.items.flatMap(({ time, event }) => {
         const x = scale.timeToCoordinate(time as UTCTimestamp);
         return x === null ? [] : [{ x, event }];
       }),
       scale.width(),
+      this.compactRail(),
     );
     const retained = new Set<string>();
     for (const group of groups) {
@@ -178,13 +182,13 @@ export class CorporateEventRail {
         b.type = "button";
         b.append(document.createElement("i"), document.createElement("span"));
         b.onpointerenter = (e) => {
-          if (!this.pinned && e.pointerType === "mouse") this.describe(b);
+          if (!this.compactRail() && !this.pinned && e.pointerType === "mouse") this.describe(b);
         };
         b.onpointerleave = () => {
           if (!this.pinned && document.activeElement !== b)
             this.tip.hidden = true;
         };
-        b.onfocus = () => this.describe(b);
+        b.onfocus = () => { if (!this.compactRail()) this.describe(b); };
         b.onblur = () => {
           this.pinned = null;
           this.tip.hidden = true;
