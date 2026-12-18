@@ -11,6 +11,7 @@ from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
+import yaml
 
 ROOT=Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
@@ -56,10 +57,26 @@ class ClosureRulesTest(unittest.TestCase):
         workflow=(ROOT/'.github/workflows/universe-full.yml').read_text()
         before=workflow.split('- name: Build market closure evidence from read-only archive',1)[0]
         self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
-        atlas=(ROOT/'.github/workflows/atlas-review.yml').read_text()
-        report=atlas.split('\n  full-market-report:',1)[1]
-        before=report.split('python scripts/build_full_market_breakouts.py',1)[0]
-        self.assertIn("'exchange-calendars>=4.5,<5.0'",before)
+        atlas=yaml.safe_load((ROOT/'.github/workflows/atlas-review.yml').read_text())
+        steps=atlas['jobs']['full-market-report']['steps']
+        fixture=[i for i, step in enumerate(steps) if 'scripts/ci_full_market_fixture.py' in step.get('run', '')]
+        self.assertEqual(len(fixture), 1, 'the real full-market-report job must run the offline fixture')
+        fixture_index=fixture[0]
+        before=steps[:fixture_index]
+        self.assertTrue(before, 'the fixture must have earlier setup steps')
+        self.assertTrue(any(step.get('run') == 'pip install -c requirements.txt numpy pandas exchange-calendars'
+                            for step in before))
+        self.assertIn('exchange-calendars>=4.5,<5.0', (ROOT/'requirements.txt').read_text().splitlines())
+        self.assertEqual(steps[fixture_index]['run'],
+                         'python scripts/ci_full_market_fixture.py --output "$RUNNER_TEMP/full-market-fixture"')
+        self.assertNotIn('if', steps[fixture_index])
+        self.assertNotIn('continue-on-error', steps[fixture_index])
+        uploads=[step['with'] for step in steps[fixture_index + 1:]
+                 if step.get('uses', '').startswith('actions/upload-artifact@')
+                 and step.get('with', {}).get('name') == 'full-market-fixture-reports']
+        self.assertEqual(len(uploads), 1, 'the fixture reports must be uploaded exactly once')
+        self.assertEqual(uploads[0]['path'], '${{ runner.temp }}/full-market-fixture/reports')
+        self.assertEqual(uploads[0]['if-no-files-found'], 'error')
         review=(ROOT/'.github/workflows/kline-archive-review.yml').read_text()
         before=review.split('- name: Offline append, correction, retention, resume and Git retry contracts',1)[0]
         self.assertIn('group: archive-review',before)

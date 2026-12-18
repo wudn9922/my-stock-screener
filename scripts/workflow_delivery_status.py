@@ -42,8 +42,8 @@ def matured_slots(filename, now, *, track_optional=False):
     clock = guard.clock_for(filename)
     expected = {}
     for cron in (*guard.SCHEDULES[filename][1], *guard.DISPATCH_SLOTS.get(filename, ())):
-        # The Sunday/Monday BTC-only run is a native cadence, not a cron-job.org delivery.
-        if filename == "research-data.yml" and cron == guard.RESEARCH_BTC_ONLY_CRON:
+        # Native-only collections do not require a cron-job.org receipt.
+        if guard.native_only_cron(filename, cron):
             continue
         # One cron may encode multiple independent times, e.g. UTC 17:23
         # *and* 20:23. A single containing_slot(cron) would keep only one.

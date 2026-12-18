@@ -272,9 +272,10 @@ def upcoming_events_receipt_issue(payload, receipt, now, calendar=None):
 
 
 WARRANT_WORKFLOW = 'warrant-data.yml'
-WARRANT_HELD_STEP = 'Warrant catalogue held (official source unavailable)'
 WARRANT_RUN_LIMIT = 12
 WARRANT_JOB_LIMIT = 30
+# Bound the total Actions jobs requests; a partial scan cannot replace verified health.
+WARRANT_ATTEMPT_SCAN_LIMIT = 36
 
 
 def _complete_warrant_listing(payload, key, limit):
@@ -326,7 +327,7 @@ def _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
     steps = _warrant_steps(refresh[0])
     publish_step = scheduled_workflow_guard.WARRANT_PUBLISH_STEP
     published = _warrant_step_at(steps, publish_step, created, updated)
-    held = _warrant_step_at(steps, WARRANT_HELD_STEP, created, updated)
+    held = _warrant_step_at(steps, scheduled_workflow_guard.WARRANT_HELD_STEP, created, updated)
     receipt = _warrant_step_at(steps, f'{scheduled_workflow_guard.RECEIPT} {slot.isoformat()}', created, updated)
     if published and receipt and not held and (opted_in_at or created) <= published <= receipt:
         return receipt, 'published'
@@ -347,6 +348,7 @@ def warrant_publication_issue(fetch, now):
     query = urllib.parse.urlencode({'branch': 'main', 'status': 'completed', 'created': '>=' + since.strftime('%Y-%m-%dT%H:%M:%SZ'),
                                     'per_page': WARRANT_RUN_LIMIT})
     outcomes, seen = [], set()
+    requests = 0
     try:
         inventory = fetch(f'actions/workflows/{WARRANT_WORKFLOW}/runs?{query}')
         for run in _complete_warrant_listing(inventory, 'workflow_runs', WARRANT_RUN_LIMIT):
@@ -366,11 +368,19 @@ def warrant_publication_issue(fetch, now):
                 raise ValueError('Warrant run outside inventory window')
             external = event == 'workflow_dispatch'
             slot = scheduled_workflow_guard.dispatch_slot(clock, created) if external else clock.containing_slot(created)
-            path = f'actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={WARRANT_JOB_LIMIT}'
-            jobs = _complete_warrant_listing(fetch(path), 'jobs', WARRANT_JOB_LIMIT)
-            if result := _warrant_outcome(jobs, run_id, attempt, external, slot, created, updated):
-                at, outcome = result
-                outcomes.append((slot, at, run_id, outcome))
+            # A rerun with no effective publication or hold doesn't erase the
+            # latest affirmative evidence for this run/slot. As in published_run,
+            # read attempts newest first and stop at the first proven outcome.
+            for number in range(attempt, 0, -1):
+                requests += 1
+                if requests > WARRANT_ATTEMPT_SCAN_LIMIT:
+                    raise ValueError('Warrant attempt scan limit exceeded')
+                path = f'actions/runs/{run_id}/attempts/{number}/jobs?per_page={WARRANT_JOB_LIMIT}'
+                jobs = _complete_warrant_listing(fetch(path), 'jobs', WARRANT_JOB_LIMIT)
+                if result := _warrant_outcome(jobs, run_id, number, external, slot, created, updated):
+                    at, outcome = result
+                    outcomes.append((slot, at, run_id, outcome))
+                    break
     except (OSError, HTTPException, ValueError, TypeError, KeyError, AttributeError):
         return {}, set()  # Unknown or truncated evidence cannot clear or invent a hold.
     if not outcomes:
