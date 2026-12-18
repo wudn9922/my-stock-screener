@@ -560,7 +560,7 @@ test('OTC research defaults to TPEx but keeps an explicit TAIEX choice and tradi
   const benchmark = panel.getByLabel('比較基準', { exact: true });
   await expect(benchmark).toHaveValue('^TWOII');
   await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWOII');
-  await expect(panel.getByTestId('research-return-range')).toHaveText(/起點 \d{4}-\d{2}-\d{2} · 至 \d{4}-\d{2}-\d{2}/);
+  await expect(panel.getByTestId('research-return-range')).toHaveText(/起點 \d{4}\/\d{2}\/\d{2} · 至 \d{4}\/\d{2}\/\d{2}/);
   await benchmark.selectOption('^TWII');
   await expect(benchmark).toHaveValue('^TWII');
   await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWII');

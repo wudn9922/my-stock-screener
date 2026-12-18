@@ -8,6 +8,7 @@ import os
 import tempfile
 import unittest
 from datetime import date, datetime, timedelta
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -145,6 +146,38 @@ class LoadDailyBarsTest(unittest.TestCase):
                 file.write("Date,Open\n2026-10-08,1\n")
             self.assertIsNone(bb.load_daily_bars(path))
             self.assertIsNone(bb.load_daily_bars(os.path.join(tmp, "missing.csv")))
+
+    def test_unexpected_symbol_failure_does_not_stop_the_next_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            write_csv(tmp, "GOOD.csv", [100] * 20)
+            read_csv = bb.pd.read_csv
+
+            def read_one(path):
+                if path.endswith("BAD.csv"):
+                    raise RuntimeError("fixture: do not disclose provider or input contents")
+                return read_csv(path)
+
+            with patch.object(bb.pd, "read_csv", side_effect=read_one), self.assertLogs(bb.__name__, level="WARNING") as logs:
+                frames = bb.load_frames(tmp, ["BAD", "GOOD"])
+        self.assertEqual(list(frames), ["GOOD"])
+        self.assertEqual(logs.output, [f"WARNING:{bb.__name__}:Skipping an unreadable breadth input (RuntimeError)"])
+
+    def test_symbol_normalization_failure_reports_its_class_only(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = write_csv(tmp, "AAPL.csv", [100] * 20)
+            with (
+                patch.object(bb, "tw_adjusted_analysis", side_effect=AttributeError("fixture: do not disclose input contents")),
+                self.assertLogs(bb.__name__, level="WARNING") as logs,
+            ):
+                self.assertIsNone(bb.load_daily_bars(path))
+        self.assertEqual(logs.output, [f"WARNING:{bb.__name__}:Skipping an unreadable breadth input (AttributeError)"])
+
+    def test_keyboard_interrupt_and_market_computation_errors_still_escape(self):
+        with patch.object(bb.pd, "read_csv", side_effect=KeyboardInterrupt), self.assertRaises(KeyboardInterrupt):
+            bb.load_daily_bars("interrupted.csv")
+        with patch.object(bb, "build_market", side_effect=RuntimeError("market-level failure")):
+            with self.assertRaisesRegex(RuntimeError, "market-level failure"):
+                bb.build_breadth_payload({"us": {"frames": {"AAPL": make_frame([100])}, "universe": "verified"}}, "fixture")
 
 
 class SnapshotTest(unittest.TestCase):
