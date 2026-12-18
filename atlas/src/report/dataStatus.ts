@@ -321,6 +321,18 @@ export function statusSummary(sources: readonly DataSourceStatus[], workflows: D
   counts.late += workflows.filter(run => run.status === "late" || missedSaturday(run)).length;
   return counts;
 }
+
+/** Only a delay can be explained by the snapshot being taken outside extended hours. */
+export function snapshotStatusSummary(
+  { generatedAt, sources, workflows }: Pick<DataStatus, "generatedAt" | "sources" | "workflows">,
+  calendar: SessionCalendar,
+) {
+  const inactive = sources.find(source => source.id === "extended-quotes" && source.status === "late"
+    && isOutsideKnownExtendedWindow(Date.parse(generatedAt), calendar));
+  const counts = statusSummary(sources.filter(source => source !== inactive), workflows);
+  return { counts, inactive };
+}
+
 export function groupDataStatus(sources: readonly DataSourceStatus[]) {
   return STATUS_MARKETS.map((market) => ({
     market,

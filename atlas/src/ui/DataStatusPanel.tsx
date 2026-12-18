@@ -11,9 +11,8 @@ import {
   dataStatusSnapshotExpiresAt,
   fetchDataStatus,
   groupDataStatus,
-  statusSummary,
+  snapshotStatusSummary,
   sourceDeadlineText,
-  isOutsideKnownExtendedWindow,
   missedSaturday, workflowLabel,
   type DataStatus,
   type DataStatusResult,
@@ -159,11 +158,7 @@ export function DataStatusPanel() {
   const { data } = state;
   const expiresAt = dataStatusSnapshotExpiresAt(data.generatedAt);
   const snapshotStale = expiresAt !== null && now > expiresAt;
-  const notExtended = isOutsideKnownExtendedWindow(now, marketCalendar);
-  const inactive = (source: DataStatus["sources"][number]) => source.id === "extended-quotes" &&
-    source.status !== "missing" && notExtended;
-  const inactiveStatus = data.sources.some(inactive);
-  const counts = statusSummary(data.sources.filter(source => !inactive(source)), data.workflows);
+  const { counts, inactive } = snapshotStatusSummary(data, marketCalendar);
   const total = counts.ok + counts.late + counts.stale + counts.missing + counts.retained;
   const allOk = counts.ok === total;
   const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
@@ -177,14 +172,14 @@ export function DataStatusPanel() {
         </p>}
         <p className="data-status-summary-label" role="status">
           {total === 0 ? "目前沒有適用的即時狀態檢查" : allOk
-            ? (inactiveStatus ? "其餘時效檢查正常" : (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
+            ? (inactive ? "其餘時效檢查正常" : (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常"))
             : (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </p>
         <p>
           正常 {counts.ok}／共 {total} 項 · 檢查時間{" "}
           {taipei(data.generatedAt)}（台灣時間）
-          {inactiveStatus && " · 延長盤時段外，該列不計入即時狀態"}
+          {inactive && " · 檢查時為非延長盤，該列不計入摘要"}
         </p>
         <button
           type="button"
@@ -213,8 +208,8 @@ export function DataStatusPanel() {
                   <details className="data-status-source">
                     <summary>
                       <span className="data-status-name">{source.name}</span>
-                      <span className={`data-status-badge${inactive(source) ? "" : " is-" + source.status}`}>
-                        {inactive(source) ? "非延長盤" : source.id === "universe-us" && source.status === "ok" && source.name.includes("收盤差異警示")
+                      <span className={`data-status-badge${source === inactive ? "" : " is-" + source.status}`}>
+                        {source === inactive ? "非延長盤" : source.id === "universe-us" && source.status === "ok" && source.name.includes("收盤差異警示")
                           ? "資料日期正常 · 比對注意" : DATA_STATUS_LABELS[source.status]}
                       </span>
                       <span className="data-status-dates">
@@ -225,7 +220,7 @@ export function DataStatusPanel() {
                       </span>
                     </summary>
                     <div className="data-status-reason">
-                      {inactive(source) && <p>僅在美股盤前或盤後檢查時效。上次檢查：{DATA_STATUS_LABELS[source.status]}。</p>}
+                      {source === inactive && <p>僅在美股盤前或盤後計入延遲。上次檢查：{DATA_STATUS_LABELS[source.status]}。</p>}
                       <p>{source.reason}</p>
                       {source.id === 'chips-twse' && !source.reason.includes('FinMind') && (
                         <p>這是公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源另計。</p>

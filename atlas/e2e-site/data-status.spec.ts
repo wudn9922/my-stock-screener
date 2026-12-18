@@ -663,7 +663,7 @@ test('C10: a missing optional nightly report is not requested on every navigatio
 });
 
 
-test("extended-price age is scoped to eligible periods without changing the preceding result", async ({ page }) => {
+test("extended-price delays follow the snapshot session even after the viewer crosses the boundary", async ({ page }) => {
   const before = new Date("2026-12-15T13:49:00Z"); // Taipei 21:49 (US premarket)
   const later = Date.parse("2026-12-15T15:42:00Z"); // Taipei 23:42 (US regular hours)
   await page.clock.install({ time: before });
@@ -676,14 +676,20 @@ test("extended-price age is scoped to eligible periods without changing the prec
     dataDate: "2026-12-14", generatedAt: "2026-12-15T13:45:00Z", expectedDate: "2026-12-15" };
   const signal = { ...sources[0], id: "signal-prices-tw", name: "台股訊號績效所需價格",
     dataDate: "2026-12-15", expectedDate: "2026-12-14" };
+  let generatedAt = "2026-12-15T13:46:00Z";
   await page.route("**/report/data-status.json", route => route.fulfill({
-    json: { ...payload, generatedAt: "2026-12-15T13:46:00Z", sources: [extended, signal], workflows: [] },
+    json: { ...payload, generatedAt, sources: [extended, signal], workflows: [] },
   }));
   await page.goto("./?page=console&view=status");
   await openConsoleSection(page, "status");
   const row = page.locator(".data-status-source").filter({ has: page.getByText(extended.name, { exact: true }) });
   await expect(row.locator(".data-status-badge")).toHaveText("延遲");
   await page.clock.fastForward(later - before.getTime());
+  await expect(row.locator(".data-status-badge")).toHaveText("延遲");
+  await expect(page.locator(".data-status-summary")).toContainText("1 項延遲");
+  generatedAt = "2026-12-15T15:40:00Z";
+  await page.getByRole("button", { name: "重新載入狀態" }).click();
+  await expect(page.locator(".data-status-summary")).toContainText("正常 1／共 1 項");
   await expect(row.locator(".data-status-badge")).toHaveText("非延長盤");
   await row.locator("summary").click();
   await expect(row).toContainText("上次檢查：延遲");
@@ -691,4 +697,30 @@ test("extended-price age is scoped to eligible periods without changing the prec
   const price = page.locator(".data-status-source").filter({ has: page.getByText(signal.name, { exact: true }) });
   await price.locator("summary").click();
   await expect(price).toContainText("依排程至少應有 2026-12-14 · 已有更新資料");
+});
+
+test("Taipei daytime keeps stale and retained extended quotes in the summary", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-16T06:00:00Z") }); // 14:00 Taipei
+  await mockSite(page);
+  await page.route("**/report/market-calendar.json", route => route.fulfill({
+    contentType: "application/json",
+    body: readFileSync(new URL("../tests/fixtures/market-calendar.json", import.meta.url), "utf8"),
+  }));
+  const extended = { ...sources[1], id: "extended-quotes", name: "美股延長盤報價",
+    status: "stale", dataDate: "2026-12-10", expectedDate: "2026-12-15", lagTradingDays: 3 };
+  await page.route("**/report/data-status.json", route => route.fulfill({
+    json: { ...payload, generatedAt: "2026-12-16T05:42:00Z", sources: [sources[0], extended], workflows: [] },
+  }));
+  await page.goto("./?page=console&view=status");
+  await openConsoleSection(page, "status");
+  const row = page.locator(".data-status-source").filter({ hasText: extended.name });
+  const summary = page.locator(".data-status-summary");
+  await expect(row.locator(".data-status-badge")).toHaveText("過期");
+  await expect(summary).toContainText("1 項過期");
+  await expect(summary).toContainText("正常 1／共 2 項");
+  Object.assign(extended, { status: "retained", dataDate: "2026-12-15", lagTradingDays: 0 });
+  await page.getByRole("button", { name: "重新載入狀態" }).click();
+  await expect(row.locator(".data-status-badge")).toHaveText("更新失敗、資料仍有效");
+  await expect(summary).toContainText("1 項更新失敗但仍有效");
+  await expect(summary).toContainText("正常 1／共 2 項");
 });

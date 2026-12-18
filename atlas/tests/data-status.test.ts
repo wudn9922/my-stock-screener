@@ -8,6 +8,7 @@ import {
   groupDataStatus,
   parseDataStatus,
   statusSummary,
+  snapshotStatusSummary,
   isOutsideKnownExtendedWindow, sourceDeadlineText,
   workflowLabel,
   workflowDeliveryEvidence,
@@ -342,6 +343,23 @@ it('ignores a saved missed Saturday slot that predated the workflow', () => {
   expect(parsed.status === 'ok' && statusSummary([], parsed.data.workflows).late).toBe(0);
 });
 
+
+it.each(["ok", "stale", "retained", "missing", "late"] as const)(
+  "includes %s extended quotes in the Taipei daytime summary unless only delayed",
+  status => {
+    const generatedAt = "2026-12-16T14:00:00+08:00"; // 01:00 New York
+    const extended = { ...source("extended-quotes", "US", status), lagTradingDays: status === "stale" ? 3 : null };
+    const parsed = parseDataStatus({ ...statusFixture, generatedAt, sources: [statusFixture.sources[0], extended] });
+    if (parsed.status !== "ok") throw new Error("invalid snapshot");
+    const calendar = { sessionForDate: () => ({
+      open: Date.parse("2026-12-16T14:30:00Z") / 1000,
+      close: Date.parse("2026-12-16T21:00:00Z") / 1000, earlyClose: false,
+    }) };
+    const { counts, inactive } = snapshotStatusSummary(parsed.data, calendar);
+    expect(inactive?.id).toBe(status === "late" ? "extended-quotes" : undefined);
+    expect(counts[status]).toBe(status === "late" ? 0 : status === "ok" ? 2 : 1);
+  },
+);
 
 it("does not treat US normal hours or a known holiday as expected extended-hour activity", () => {
   const ms = (timestamp: string) => Date.parse(timestamp);
