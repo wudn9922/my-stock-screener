@@ -1,17 +1,26 @@
-"""Offline sender contract: build, gated publish, stable keys and receipt."""
+"""Offline LINE journey: publish, authoritative receipts, safe retry, scope."""
+from contextlib import redirect_stdout
 from datetime import datetime
+from io import StringIO
 import json
 from pathlib import Path
 import tempfile
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs, urlparse
 from uuid import UUID
 
 from scripts import report_line_delivery as line
+from scripts import report_line_receipts as receipts
+from scripts.scheduled_workflow_guard import PUBLISH
 
+REPO = "verified-owner/atlas"
 NOW = datetime.fromisoformat("2026-12-17T09:30:00+00:00")
 DAY = "2026-12-17"
+OK = SimpleNamespace(status_code=200, headers={})
+DUPLICATE = SimpleNamespace(status_code=409, headers={"x-line-accepted-request-id": "fake-provider-receipt"})
+REJECTED = SimpleNamespace(status_code=503, headers={})
 
 
 class ReportLineDeliveryTests(unittest.TestCase):
@@ -22,84 +31,218 @@ class ReportLineDeliveryTests(unittest.TestCase):
             "ATLAS_LINE_OUTBOX": directory.name, "GITHUB_REF": "refs/heads/main",
             "ATLAS_LINE_PUBLISHED": "true", "ATLAS_LINE_SLOT": "2026-12-17T08:47:00+00:00",
             "GITHUB_EVENT_NAME": "schedule", "LINE_USER_ID": "private-mock-owner",
-            "LINE_ACCESS_TOKEN": "private-mock-token",
+            "LINE_ACCESS_TOKEN": "private-mock-token", "GITHUB_REPOSITORY": REPO,
+            "GITHUB_RUN_ID": "90", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_ACTOR": "verified-owner",
         }
         self.resolve = Mock(return_value="test-recipient")
         self.session = Mock()
-        self.session.post.return_value = SimpleNamespace(status_code=200, headers={})
+        self.session.post.return_value = OK
         self.latest = Path(directory.name) / "latest.fixture.json"
-        self.write_dates("2026-12-16", "2026-12-16")
-        line.record_baseline(self.env, self.latest)
         self.write_dates(DAY, "2026-12-16")
+        self.rows = []
+        self.run_jobs = {}
+        self.add_history(50, self.seed())
+        self.explicit = {"ATLAS_LINE_EXPLICIT": "true", "GITHUB_EVENT_NAME": "workflow_dispatch",
+                         "ATLAS_LINE_SLOT": "", "GITHUB_RUN_ID": "91"}
+
+    def key(self):
+        return receipts.recipient_secret(self.env["LINE_ACCESS_TOKEN"], REPO,
+                                         self.env["LINE_USER_ID"], "test-recipient")
+
+    def seed(self, *, tw="2026-12-16", us="2026-12-15"):
+        return receipts.seal(["s", 50, 1, "2026-12-16", {"TW": tw, "US": us},
+                              int(datetime.fromisoformat("2026-12-16T09:30:00+00:00").timestamp()), ""], self.key())
+
+    def add_history(self, run, marker, *, completed="2026-12-17T09:24:00+00:00", actor="verified-owner",
+                    event=None, path=receipts.WORKFLOW_PATH, published=None):
+        event = event or ("workflow_dispatch" if run == 50 else "schedule")
+        pub = run != 50 if published is None else published
+        if run not in self.run_jobs:
+            self.rows.append({"id": run, "run_attempt": 1, "head_branch": "main", "event": event, "path": path,
+                              "repository": {"full_name": REPO}, "head_repository": {"full_name": REPO},
+                              "actor": {"login": actor}})
+            self.run_jobs[run] = []
+        names = [*([] if not pub else [PUBLISH]), marker]
+        self.run_jobs[run].extend({"name": name, "status": "completed", "conclusion": "success",
+                                   "completed_at": completed} for name in names)
+
+    def fetch(self, path):
+        part = urlparse(path)
+        params = parse_qs(part.query)
+        self.assertEqual(params["per_page"], ["100"])
+        if part.path == "actions/workflows/schedule.yml/runs":
+            self.assertEqual(params["branch"], ["main"])
+            return {"total_count": len(self.rows), "workflow_runs": self.rows}
+        run, attempt = part.path.split("/")[2:5:2]
+        self.assertEqual(attempt, "1")
+        return {"total_count": 1, "jobs": [{"name": "build", "steps": self.run_jobs[int(run)]}]}
 
     def write_dates(self, tw, us):
         self.latest.write_text(json.dumps({"scanCoverage": {"TW": {"asOf": tw}, "US": {"asOf": us}},
                                            "reportDate": DAY, "generatedAt": NOW.isoformat()}))
 
-    def run_sender(self, **env):
-                return line.publish("daily", {**self.env, **env}, now=NOW, resolve=self.resolve,
+    def prepare(self, now=NOW, **env):
+        return line.prepare({**self.env, **env}, now=now, resolve=self.resolve, fetch=self.fetch,
+                            report_path=self.latest)
+
+    def send(self, marker, now=NOW, **env):
+        return line.publish("daily", {**self.env, "ATLAS_LINE_INTENT_RECORDED": "true",
+                                     "ATLAS_LINE_INTENT": marker, **env}, now=now, resolve=self.resolve,
                             session=self.session, report_path=self.latest)
 
-    def test_no_publish_or_without_opt_in_is_preview_with_no_recipient_lookup(self):
-        self.assertTrue(line.stage_daily(DAY, ["sample"], env=self.env))
-        for changed in (
-            {"ATLAS_LINE_PUBLISHED": "false"}, {"GITHUB_REF": "refs/heads/offline"},
-            {"ATLAS_LINE_SLOT": "", "GITHUB_EVENT_NAME": "workflow_dispatch"},
-            {"ATLAS_LINE_SLOT": "", "GITHUB_EVENT_NAME": "schedule", "ATLAS_LINE_EXPLICIT": "true"},
-        ):
-            self.assertEqual(self.run_sender(**changed), "skipped")
+    def test_preview_or_missing_publication_never_resolves_recipient(self):
+        line.stage_daily(DAY, ["sample"], env=self.env)
+        with self.assertRaisesRegex(receipts.ReceiptError, "publication"):
+            self.prepare(ATLAS_LINE_PUBLISHED="false")
+        with self.assertRaisesRegex(receipts.ReceiptError, "publication"):
+            self.prepare(GITHUB_REF="refs/heads/offline")
+        self.assertEqual(self.prepare(ATLAS_LINE_SLOT="", GITHUB_EVENT_NAME="workflow_dispatch"), ("skipped", ""))
+        self.assertEqual(self.prepare(ATLAS_LINE_SLOT="", ATLAS_LINE_EXPLICIT="true"), ("skipped", ""))
         self.session.post.assert_not_called()
         self.resolve.assert_not_called()
 
-    def test_late_slot_is_labeled_taipei_intended_day_and_never_delivered_as_today(self):
-        line.stage_daily(DAY, ["new"], env=self.env)
-        yesterday = {"ATLAS_LINE_SLOT": "2026-12-16T08:47:00+00:00"}
-        self.assertEqual(line.intended_day(yesterday, NOW).isoformat(), "2026-12-16")
-        self.assertEqual(self.run_sender(**yesterday), "skipped")
-        self.assertEqual(self.run_sender(**yesterday, GITHUB_EVENT_NAME="workflow_dispatch",
-                                         ATLAS_LINE_EXPLICIT="true"), "skipped")
-        self.session.post.assert_not_called()
-        self.resolve.assert_not_called()
+    def test_saturday_publication_is_not_a_line_receipt_and_sunday_sends_once(self):
+        # Friday Taipei push saw the US Thursday close 12/17. Saturday publishes Friday's US close
+        # but does not send LINE. Sunday's published sessions are identical to Saturday's latest.json.
+        self.rows.clear()
+        self.run_jobs.clear()
+        fri = "2026-12-18T09:30:00+00:00"
+        record = ["i", 60, 1, "2026-12-18", {"TW": "2026-12-18", "US": "2026-12-17"},
+                  int(datetime.fromisoformat(fri).timestamp()), receipts.fingerprint(["fake-Friday"], self.key())]
+        for evidence in (record, ["a", *record[1:]]):
+            self.add_history(60, receipts.seal(evidence, self.key()), completed=fri)
+        self.write_dates("2026-12-18", "2026-12-18")  # Saturday's latest file
+        self.write_dates("2026-12-18", "2026-12-18")  # Sunday's published file is the same
+        sunday = "2026-12-20"
+        now = datetime.fromisoformat(sunday + "T08:47:00+00:00")
+        env = {"ATLAS_LINE_SLOT": now.isoformat()}
+        line.stage_daily(sunday, ["Sunday"], env=self.env)
+        result, intent = self.prepare(now=now, **env)
+        self.assertEqual(result, "ready")
+        self.add_history(90, intent, completed=now.isoformat())
+        accepted, receipt = self.send(intent, now=now, **env)
+        self.assertEqual(accepted, "accepted")
+        self.add_history(90, receipt, completed=now.isoformat())
+        self.assertEqual(self.prepare(now=now, **env, GITHUB_RUN_ID="92"), ("skipped", ""))
+        self.session.post.assert_called_once()
 
-    def test_rebuilt_report_without_a_new_market_session_is_not_delivered(self):
+    def test_delay_crosses_taipei_midnight_but_never_the_next_expected_slot(self):
+        delayed = datetime.fromisoformat("2026-12-16T19:07:00+00:00")
+        env = {**self.env, "ATLAS_LINE_SLOT": "2026-12-16T08:47:00+00:00"}
+        self.assertEqual(line.delivery_day(env, delayed), "2026-12-16")
+        before_next = datetime.fromisoformat("2026-12-17T08:46:59+00:00")
+        self.assertEqual(line.delivery_day(env, before_next), "2026-12-16")
+        boundary = datetime.fromisoformat("2026-12-17T08:47:00+00:00")
+        self.assertIsNone(line.delivery_day(env, boundary))
+        with self.assertRaisesRegex(receipts.ReceiptError, "window"):
+            self.prepare(now=boundary, ATLAS_LINE_SLOT=env["ATLAS_LINE_SLOT"])
+        friday = {**env, "ATLAS_LINE_SLOT": "2026-12-18T08:47:00+00:00"}
+        self.assertEqual(line.delivery_day(friday, datetime.fromisoformat("2026-12-19T09:00:00+00:00")), "2026-12-18")
+        self.assertIsNone(line.delivery_day(friday, datetime.fromisoformat("2026-12-20T08:47:00+00:00")))
+
+    def test_no_send_for_same_session_or_regressing_any_market(self):
         line.stage_daily(DAY, ["same sessions, newer render"], env=self.env)
-        self.write_dates("2026-12-16", "2026-12-16")
-        self.assertEqual(self.run_sender(), "skipped")
+        self.write_dates("2026-12-16", "2026-12-15")
+        self.assertEqual(self.prepare(), ("skipped", ""))
         self.write_dates("2026-12-15", DAY)
-        self.assertEqual(self.run_sender(), "skipped")
-        self.assertFalse(self.resolve.called)
+        with self.assertRaisesRegex(receipts.ReceiptError, "regress"):
+            self.prepare()
         self.write_dates("2026-12-16", DAY)
-        self.assertEqual(self.run_sender(), "accepted")
+        self.assertEqual(self.prepare()[0], "ready")
+        self.session.post.assert_not_called()
 
-    def test_stable_accepted_retry_receipt_and_explicit_day_share_same_key(self):
-        line.stage_daily(DAY, ["brief"], env=self.env)
-        self.assertEqual(self.run_sender(), "accepted")
-        first = self.session.post.call_args.kwargs
-        key = first["headers"]["X-Line-Retry-Key"]
-        self.assertEqual(UUID(key).version, 5)
-        self.assertEqual(first["json"]["to"], "test-recipient")
-        self.assertFalse(first["allow_redirects"])
-        self.session.post.return_value = SimpleNamespace(
-            status_code=409, headers={"x-line-accepted-request-id": "test-accepted-id"}
-        )
-        self.assertEqual(self.run_sender(ATLAS_LINE_SLOT="", ATLAS_LINE_EXPLICIT="true",
-                                         GITHUB_EVENT_NAME="workflow_dispatch"), "accepted")
-        self.assertEqual(self.session.post.call_args.kwargs["headers"]["X-Line-Retry-Key"], key)
-        self.assertEqual(self.session.post.call_count, 2)
-        staged = line.outbox("daily", self.env).read_text()
-        for marker in ("private-mock-owner", "private-mock-token", "test-recipient"):
-            self.assertNotIn(marker, staged)
+    def test_partial_multi_batch_retry_reuses_uuid5_in_order_and_cannot_deliver_twice(self):
+        batch = [{"type": "text", "text": f"secret part {i}"} for i in range(7)]
+        line.stage("daily", DAY, batch, env=self.env)
+        _, intent = self.prepare()
+        self.add_history(90, intent, completed=NOW.isoformat())
+        self.session.post.side_effect = [OK, REJECTED, DUPLICATE, OK]
+        with self.assertRaisesRegex(receipts.ReceiptError, "503"):
+            self.send(intent)
+        with patch.object(line, "latest_has_new_session", side_effect=AssertionError("retry must skip new-session check")):
+            result, replay = self.prepare(**self.explicit)
+        self.assertEqual((result, replay), ("retry", intent))
+        accepted, receipt = self.send(replay, **self.explicit)
+        self.assertEqual(accepted, "accepted")
+        self.add_history(91, receipt, completed=NOW.isoformat(), event="workflow_dispatch")
+        self.assertEqual(self.prepare(**(self.explicit | {"GITHUB_RUN_ID": "92"})), ("already-accepted", ""))
+        calls = [item.kwargs for item in self.session.post.call_args_list]
+        keys = [item["headers"]["X-Line-Retry-Key"] for item in calls]
+        self.assertEqual([UUID(k).version for k in keys], [5] * 4)
+        self.assertEqual(keys[:2], keys[2:])
+        self.assertNotEqual(keys[0], keys[1])
+        self.assertEqual([len(c["json"]["messages"]) for c in calls], [5, 2, 5, 2])
+        self.assertEqual([c["json"]["messages"] for c in calls[:2]], [batch[:5], batch[5:]])
+        self.assertEqual([c["json"] for c in calls[:2]], [c["json"] for c in calls[2:]])
+        self.assertTrue(all(c["json"]["to"] == "test-recipient" and not c["allow_redirects"] for c in calls))
+        serialized = receipts.unseal(receipt, self.key())
+        for forbidden in ("private-mock-owner", "private-mock-token", "test-recipient", "secret part"):
+            self.assertNotIn(forbidden, str(serialized))
         self.assertEqual(Path(line.outbox("daily", self.env)).stat().st_mode & 0o777, 0o600)
 
-    def test_messages_batch_to_five_without_truncation_retry_receipt_is_authoritative(self):
-        batch = [{"type": "text", "text": f"part {i}"} for i in range(7)]
-        self.assertTrue(line.stage("daily", DAY, batch, env=self.env))
-        self.assertEqual(self.run_sender(), "accepted")
-        self.assertEqual([len(call.kwargs["json"]["messages"]) for call in self.session.post.call_args_list], [5, 2])
-        keys = [call.kwargs["headers"]["X-Line-Retry-Key"] for call in self.session.post.call_args_list]
-        self.assertEqual(len(set(keys)), 2)
+    def test_ambiguous_replay_holds_changed_scope_order_content_or_expired_key(self):
+        now = datetime.fromisoformat("2026-12-18T06:30:00+00:00")  # Taipei next calendar day, still within 24h.
+        line.stage_daily(DAY, ["original"], env=self.env)
+        _, intent = self.prepare()
+        self.add_history(90, intent, completed=NOW.isoformat())
+        self.assertEqual(self.prepare(now=now, **self.explicit), ("retry", intent))
+        with self.assertRaisesRegex(receipts.ReceiptError, "recipient"):
+            self.prepare(**(self.explicit | {"LINE_USER_ID": "other-owner"}))
+        with self.assertRaisesRegex(receipts.ReceiptError, "publication"):
+            self.prepare(**(self.explicit | {"GITHUB_ACTOR": "not-owner"}))
+        with self.assertRaisesRegex(receipts.ReceiptError, "safe retry-key window"):
+            self.prepare(now=datetime.fromisoformat("2026-12-18T09:30:00+00:00"), **self.explicit)
+        line.stage_daily(DAY, ["new-render"], env=self.env)
+        with self.assertRaisesRegex(receipts.ReceiptError, "ordered LINE payload"):
+            self.prepare(**self.explicit)
+        with self.assertRaisesRegex(receipts.ReceiptError, "publication"):
+            self.prepare(**(self.explicit | {"GITHUB_TRIGGERING_ACTOR": "not-owner"}))
+        self.session.post.assert_not_called()
+
+    def test_no_success_without_verified_provider_409_acceptance(self):
         self.session.post.return_value = SimpleNamespace(status_code=409, headers={})
-        self.assertEqual(self.run_sender(), "failed")
+        line.stage_daily(DAY, ["ordinary"], env=self.env)
+        _, intent = self.prepare()
+        with self.assertRaisesRegex(receipts.ReceiptError, "409"):
+            self.send(intent)
+
+    def test_one_time_owner_migration_never_treats_legacy_latest_or_publication_as_ack(self):
+        self.rows.clear()
+        self.run_jobs.clear()
+        self.add_history(70, "Record daily LINE delivery receipt")  # pre-v2 marker lacks dates / recipient
+        line.stage_daily(DAY, ["new"], env=self.env)
+        with self.assertRaisesRegex(receipts.ReceiptError, "owner-confirmed migration"):
+            self.prepare()
+        migrate = {"ATLAS_LINE_SLOT": "", "GITHUB_EVENT_NAME": "workflow_dispatch", "ATLAS_LINE_PUBLISHED": "false",
+                   "GITHUB_RUN_ID": "50", "ATLAS_LINE_RECEIPT_SEED": "TW=2026-12-16,US=2026-12-15"}
+        result, seed = self.prepare(**migrate)
+        self.assertEqual(result, "seed")
+        self.add_history(50, seed, completed=NOW.isoformat())
+        self.assertEqual(self.prepare()[0], "ready")
+        self.session.post.assert_not_called()
+        with self.assertRaisesRegex(receipts.ReceiptError, "cannot replace"):
+            self.prepare(**(migrate | {"GITHUB_RUN_ID": "92"}))
+
+    def test_reject_wrong_workflow_faulty_reads_or_unsigned_success(self):
+        self.rows[0]["path"] = ".github/workflows/schedule-us-saturday.yml"
+        with self.assertRaisesRegex(receipts.ReceiptError, "expected main workflow"):
+            self.prepare()
+        self.rows[0]["path"] = receipts.WORKFLOW_PATH
+        self.run_jobs[50][0]["name"] += "00"
+        with self.assertRaisesRegex(receipts.ReceiptError, "invalid or could not be bound"):
+            self.prepare()
+        self.session.post.assert_not_called()
+
+    def test_operational_refusal_warns_and_fails_soft_step(self):
+        stdout = StringIO()
+        output = Path(self.env["ATLAS_LINE_OUTBOX"]) / "workflow-output"
+        with patch.dict(line.os.environ, {**self.env, "GITHUB_OUTPUT": str(output)}, clear=True), \
+                patch.object(line, "prepare", side_effect=receipts.ReceiptError("scheduled LINE window expired")), \
+                patch("sys.argv", ["report_line_delivery", "prepare"]), redirect_stdout(stdout):
+            self.assertEqual(line.main(), 1)
+        self.assertIn("::warning::Atlas LINE prepare: scheduled LINE window expired", stdout.getvalue())
+        self.assertEqual(output.read_text(), "result=failed\nreason=scheduled LINE window expired\n")
+        self.session.post.assert_not_called()
 
 
 if __name__ == "__main__":

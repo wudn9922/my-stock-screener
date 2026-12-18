@@ -1,8 +1,9 @@
 """Build output is staged privately; only an approved delivery step sends LINE."""
 import argparse
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 import json
 import os
+import re
 from pathlib import Path
 import tempfile
 from uuid import NAMESPACE_URL, uuid5
@@ -12,6 +13,10 @@ import requests
 
 from line_messaging import resolve_line_recipient
 from report_line_messages import split_line_text
+from .report_line_receipts import (
+    REPLAY_WINDOW, ReceiptError, fingerprint, read_history, recipient_secret, seal, unseal,
+)
+from .scheduled_workflow_guard import DAILY, EARLY_DISPATCH, github_request, parse_timestamp
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 KINDS = ("daily", "dify")
@@ -57,18 +62,42 @@ def intended_day(env=None, now=None):
     return slot_day(env.get("ATLAS_LINE_SLOT")) or (now or datetime.now(TAIPEI)).astimezone(TAIPEI).date()
 
 
+def manual(env):
+    return (env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and env.get("ATLAS_LINE_EXPLICIT") == "true" and not env.get("ATLAS_LINE_SLOT"))
+
+
+def owner_dispatch(env):
+    repository = env.get("GITHUB_REPOSITORY", "")
+    actor = env.get("GITHUB_ACTOR", "").casefold()
+    trigger = env.get("GITHUB_TRIGGERING_ACTOR", actor).casefold()
+    return (env.get("GITHUB_REF") == "refs/heads/main" and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+            and re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
+            and repository.split("/")[0].casefold() == actor == trigger)
+
+
 def delivery_day(env, now=None):
-    today = intended_day({}, now)
+    now = now or datetime.now(TAIPEI)
     if env.get("GITHUB_REF") != "refs/heads/main" or env.get("ATLAS_LINE_PUBLISHED") != "true":
         return None
     event = env.get("GITHUB_EVENT_NAME")
     if event not in {"schedule", "workflow_dispatch"}:
         return None
     if env.get("ATLAS_LINE_SLOT"):
-        # A missed prior-date slot cannot become today's notice; the provider's
-        # retry receipt also expires after 24h. An explicit opt-in is not a bypass.
-        return today.isoformat() if slot_day(env["ATLAS_LINE_SLOT"]) == today else None
-    return today.isoformat() if event == "workflow_dispatch" and env.get("ATLAS_LINE_EXPLICIT") == "true" else None
+        try:
+            slot = parse_timestamp(env["ATLAS_LINE_SLOT"])
+            lead = EARLY_DISPATCH if event == "workflow_dispatch" else timedelta(0)
+            # The same clock drives the actual Sunday–Friday 16:47 Taipei
+            # deliveries and the 17:00 external dispatch. Midnight is not
+            # a boundary. Friday's next LINE slot is Sunday, not Saturday.
+            if slot <= now + lead and DAILY.containing_slot(max(now, slot)) == slot:
+                return slot.astimezone(TAIPEI).date().isoformat()
+        except (TypeError, ValueError):
+            pass
+        return None
+    if manual(env) and owner_dispatch(env):
+        return now.astimezone(TAIPEI).date().isoformat()
+    return None
 
 
 def date_marker(value):
@@ -101,35 +130,16 @@ def read_market_dates(path):
     return market_dates(payload)
 
 
-def record_baseline(env=None, report_path=REPORT_PATH):
-    dest = outbox("daily", env)
-    if dest is None:
-        return
-    baseline = dest.with_name("baseline.json")
-    try:
-        dates = read_market_dates(report_path) or None
-    except FileNotFoundError:
-        dates = {}
-    except (OSError, ValueError):
-        dates = None
-    baseline.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    baseline.write_text(json.dumps(dates), encoding="utf-8")
-
-
-def latest_has_new_session(dest, report_path=REPORT_PATH):
-    try:
-        prior = json.loads(dest.with_name("baseline.json").read_text(encoding="utf-8"))
-        current = read_market_dates(report_path)
-        if not isinstance(prior, dict) or not current:
-            return False
-        if not prior:
-            return True  # first valid publication
-        if prior.keys() != current.keys():
-            return max(current.values()) > max(prior.values())
-        return (all(current[key] >= prior[key] for key in prior)
-                and any(current[key] > prior[key] for key in prior))
-    except (OSError, ValueError, TypeError, AttributeError):
+def latest_has_new_session(prior, current):
+    if not current or not prior:
         return False
+    if prior.keys() != current.keys():
+        # Maps of different shapes cannot establish that each market retained
+        # or advanced its actual session. Compare only like-for-like evidence.
+        raise ReceiptError("market session shape differs from the last successful LINE receipt")
+    if any(current[key] < prior[key] for key in prior):
+        raise ReceiptError("published market sessions would regress a successful LINE receipt")
+    return any(current[key] > prior[key] for key in prior)
 
 
 def retry_key(kind, day, batch):
@@ -141,56 +151,164 @@ def accepted(response):
             or (response.status_code == 409 and bool(response.headers.get("x-line-accepted-request-id"))))
 
 
+def authorization(env, resolve):
+    token = env.get("LINE_ACCESS_TOKEN", "").strip()
+    account = env.get("LINE_USER_ID", "").strip()
+    recipient = (resolve or resolve_line_recipient)(account) if token and account else None
+    if not recipient:
+        raise ReceiptError("configured LINE recipient could not be verified")
+    return token, recipient, recipient_secret(token, env.get("GITHUB_REPOSITORY", ""), account, recipient)
+
+
+def read_bundle(kind, dest):
+    if dest is None or not dest.is_file():
+        raise ReceiptError("the published run did not stage a LINE bundle")
+    bundle = json.loads(dest.read_text(encoding="utf-8"))
+    messages = bundle["messages"]
+    if (bundle["version"] != 1 or bundle["kind"] != kind
+            or date_marker(bundle["day"]) is None
+            or not isinstance(messages, list) or not 1 <= len(messages) <= 30
+            or any(not isinstance(obj, dict) or obj.get("type") not in ("text", "flex", "image")
+                   for obj in messages)):
+        raise ReceiptError("invalid staged LINE bundle")
+    return bundle
+
+
+def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
+    """Return an intent for this completed publication or a trusted original retry."""
+    seed = env.get("ATLAS_LINE_RECEIPT_SEED", "").strip()
+    if seed:
+        if not owner_dispatch(env) or manual(env) or env.get("ATLAS_LINE_SLOT"):
+            raise ReceiptError("receipt migration requires the repository owner's separate manual dispatch")
+    else:
+        if not env.get("ATLAS_LINE_SLOT") and not manual(env):
+            return "skipped", ""
+        if not delivery_day(env, now):
+            raise ReceiptError("publication, owner or scheduled LINE window could not be verified")
+    _, _, key = authorization(env, resolve)
+    repo = env["GITHUB_REPOSITORY"]
+    run, attempt = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])
+    fetch = fetch or github_request(repo, env.get("GH_TOKEN"))
+    last, pending = read_history(fetch, repository=repo, key=key, now=now, run_id=run, attempt=attempt)
+    if seed:
+        if last or pending:
+            raise ReceiptError("receipt migration cannot replace an existing LINE receipt or unresolved attempt")
+        match = re.fullmatch(r"TW=(\d{4}-\d{2}-\d{2}),US=(\d{4}-\d{2}-\d{2})", seed)
+        today = now.astimezone(TAIPEI).date()
+        if not match or any(date_marker(d) is None or not 0 <= (today - date.fromisoformat(d)).days <= 14
+                            for d in match.groups()):
+            raise ReceiptError("enter the recent, personally verified last LINE market dates as TW=YYYY-MM-DD,US=YYYY-MM-DD")
+        dates = dict(zip(("TW", "US"), match.groups(), strict=True))
+        return "seed", seal(["s", run, attempt, today.isoformat(), dates, int(now.timestamp()), ""], key)
+
+    current = read_market_dates(report_path)
+    if not current:
+        raise ReceiptError("publication has no verifiable market sessions")
+    if manual(env):
+        if not pending:
+            if last and last[0] == "a" and last[4] == current:
+                return "already-accepted", ""
+            raise ReceiptError("no verified original daily LINE attempt to retry")
+        # Do not check whether the session is new, but never change which
+        # published session, recipient, message contents or UUID are retried.
+        bundle = read_bundle("daily", outbox("daily", env))
+        ensure_replay(pending, current, bundle["messages"], key, now)
+        return "retry", seal(pending, key)
+
+    if not last:
+        raise ReceiptError("no verified prior LINE receipt; an owner-confirmed migration is required")
+    if pending:
+        raise ReceiptError("an earlier LINE attempt is unresolved; use the explicit daily LINE retry")
+    if not latest_has_new_session(last[4], current):
+        return "skipped", ""
+    bundle = read_bundle("daily", outbox("daily", env))
+    day = delivery_day(env, now)
+    if bundle["day"] != day:
+        raise ReceiptError("the staged LINE bundle is not for the scheduled slot")
+    return "ready", seal(["i", run, attempt, day, current, int(now.timestamp()),
+                           fingerprint(bundle["messages"], key)], key)
+
+
+def ensure_replay(intent, dates, messages, key, now):
+    if not 0 <= now.timestamp() - intent[5] < REPLAY_WINDOW.total_seconds():
+        raise ReceiptError("original LINE attempt is outside the safe retry-key window")
+    if dates != intent[4] or fingerprint(messages, key) != intent[6]:
+        raise ReceiptError("published sessions or ordered LINE payload differ from the original attempt")
+
+
+def send_parts(kind, day, messages, token, recipient, http, *, check_window=None):
+    for start in range(0, len(messages), 5):
+        if check_window:
+            check_window()
+        response = http.post(LINE_ENDPOINT, json={"to": recipient, "messages": messages[start:start + 5]},
+                             headers={"Authorization": f"Bearer {token}",
+                                      "X-Line-Retry-Key": retry_key(kind, day, start // 5)},
+                             timeout=15, allow_redirects=False)
+        if not accepted(response):
+            status = response.status_code
+            raise ReceiptError(f"LINE did not accept the batch (HTTP {status})")
+
+
 def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path=REPORT_PATH):
-    """Use no credentials on preview/failed builds. A batch keeps its UUID on retry."""
+    """No send without publication plus a durably recorded original daily intent."""
     env = os.environ if env is None else env
-    day = delivery_day(env, now=now)
-    dest = outbox(kind, env)
-    if not day or dest is None or not dest.is_file():
-        return "skipped"
-    if kind == "daily" and not latest_has_new_session(dest, report_path):
-        print("ℹ️ 每日 LINE 通知略過：沒有新的台／美交易資料日。")
-        return "skipped"
-    try:
-        bundle = json.loads(dest.read_text(encoding="utf-8"))
-        messages = bundle["messages"]
-        if (bundle["version"] != 1 or bundle["kind"] != kind or bundle["day"] != day
-                or not isinstance(messages, list) or not 1 <= len(messages) <= 30
-                or any(not isinstance(obj, dict) or obj.get("type") not in ("text", "flex", "image")
-                       for obj in messages)):
-            return "skipped"
-        token = env.get("LINE_ACCESS_TOKEN", "").strip()
-        account = env.get("LINE_USER_ID", "").strip()
-        recipient = (resolve or resolve_line_recipient)(account) if token and account else None
-        if not recipient:
-            return "failed"
-        http = requests if session is None else session
-        for start in range(0, len(messages), 5):
-            response = http.post(LINE_ENDPOINT, json={"to": recipient, "messages": messages[start:start + 5]},
-                                 headers={"Authorization": f"Bearer {token}",
-                                          "X-Line-Retry-Key": retry_key(kind, day, start // 5)},
-                                 timeout=15, allow_redirects=False)
-            if not accepted(response):
-                print(f"⚠️ LINE 日報未獲接受：HTTP {response.status_code}")
-                return "failed"
-    except (requests.RequestException, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        print(f"⚠️ LINE 日報傳送失敗：{type(exc).__name__}")
-        return "failed"
-    return "accepted"
+    clock = (lambda: now) if now is not None else (lambda: datetime.now(TAIPEI))
+    day = delivery_day(env, clock())
+    if day is None:
+        raise ReceiptError("publication, owner or scheduled LINE window could not be verified")
+    bundle = read_bundle(kind, outbox(kind, env))
+    token, recipient, key = authorization(env, resolve)
+    messages = bundle["messages"]
+    http = requests if session is None else session
+    if kind == "dify":
+        if manual(env) or bundle["day"] != day:
+            raise ReceiptError("the staged news report is not for this scheduled delivery")
+        send_parts(kind, day, messages, token, recipient, http)
+        return "accepted", ""
+    if env.get("ATLAS_LINE_INTENT_RECORDED") != "true":
+        raise ReceiptError("original LINE intent was not durably recorded")
+    record = unseal(env.get("ATLAS_LINE_INTENT", ""), key)
+    if record[0] != "i":
+        raise ReceiptError("the recorded LINE marker is not an intent")
+    if not manual(env) and (record[1:3] != [int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])]
+                            or record[3] != day or bundle["day"] != day):
+        raise ReceiptError("LINE intent is not for this scheduled delivery attempt")
+    dates = read_market_dates(report_path)
+
+    def check_window():
+        ensure_replay(record, dates, messages, key, clock())
+        if not manual(env) and delivery_day(env, clock()) != day:
+            raise ReceiptError("the next expected LINE delivery window has started")
+
+    send_parts(kind, record[3], messages, token, recipient, http, check_window=check_window)
+    return "accepted", seal(["a", *record[1:]], key)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("kind", choices=(*KINDS, "baseline"))
+    parser.add_argument("kind", choices=(*KINDS, "prepare"))
     args = parser.parse_args()
-    if args.kind == "baseline":
-        record_baseline()
-        return 0
-    result = publish(args.kind)
+    reason = ""
+    try:
+        result, marker = (prepare(os.environ, now=datetime.now(TAIPEI)) if args.kind == "prepare"
+                          else publish(args.kind))
+    except ReceiptError as error:
+        reason = str(error)
+        print(f"::warning::Atlas LINE {args.kind}: {reason}")
+        result, marker = "failed", ""
+    except (requests.RequestException, OSError, ValueError, KeyError, TypeError, RuntimeError, AttributeError) as error:
+        # Never print responses, exception arguments, provider tokens or account IDs.
+        reason = f"could not verify delivery ({type(error).__name__})"
+        print(f"::warning::Atlas LINE {args.kind}: {reason}")
+        result, marker = "failed", ""
     if os.environ.get("GITHUB_OUTPUT"):
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             output.write(f"result={result}\n")
-    print(f"LINE daily delivery: {result}")
+            if marker:
+                output.write(f"marker={marker}\n")
+            if reason:
+                output.write(f"reason={reason}\n")
+    print(f"LINE {args.kind} delivery: {result}")
     return 1 if result == "failed" else 0
 
 
