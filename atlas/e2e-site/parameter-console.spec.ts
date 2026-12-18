@@ -254,3 +254,26 @@ test('[b14-b] reset-only stock stays out of the parameter table; grouped default
   await expect(region.getByRole('button', { name: '新增股票參數' })).toBeVisible();
   expect(cloud.requests.filter(body => body.action === 'stocks.delete' || body.action === 'stocks.save')).toEqual([]);
 });
+
+test('batch17 C6 distinguishes no saved parameters from filters with no matches', async ({ page }) => {
+  const cloud = await mockConsole(page);
+  cloud.stocks.splice(0);
+  await page.goto('./?page=console');
+  await openConsoleSection(page, 'parameters');
+  const inventory = page.getByRole('region', { name: '已有參數股票清單' });
+  await expect(inventory).toContainText('還沒有個股均線參數。');
+  const ticker = page.getByRole('textbox', { name: '參數股票代號' });
+  const add = page.getByRole('button', { name: '新增股票參數' });
+  await expect(add).toBeDisabled();
+  await ticker.fill('   ');
+  await expect(add).toBeDisabled();
+  await ticker.fill('AAPL');
+  await expect(add).toBeEnabled();
+  await add.click();
+  await expect(inventory).toContainText('AAPL');
+  await expect(inventory.getByText('還沒有個股均線參數。')).toHaveCount(0);
+  await expect(add).toBeDisabled();
+  await page.getByRole('searchbox', { name: '搜尋已有參數股票' }).fill('TSM');
+  await expect(inventory).toContainText('沒有符合搜尋與組別的股票。');
+  expect(cloud.requests.filter(request => request.action === 'stocks.save')).toHaveLength(1);
+});

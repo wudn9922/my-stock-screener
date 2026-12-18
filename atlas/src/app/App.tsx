@@ -1445,7 +1445,7 @@ export function App({
           refreshDaily={market.market === 'TW' && tf === '1D' && providerId !== 'demo' && 'refreshBars' in providers[providerId]
             ? (signal) => readWorkspaceBars(providers[providerId], symbol, '1D', signal, false, true) : undefined} />
       ) : panel === 'alerts' ? (
-        symbolNotFound ? <p role="status">查無此代號，無法建立價格提醒。</p> : <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
+        symbolNotFound ? <p role="status">查無此代號，無法建立價格提醒。</p> : <AlertPanel store={store} symbol={symbol} timeframe={tf} drawings={activeDrawings} currentPrice={headerPrice} precision={asset?.precision} anchor={!loading && currentSeries && result?.bars.length ? { time: result.bars.at(-1)!.time, logical: result.bars.length - 1, timeframe: tf } : undefined} />
       ) : (
         <>
           <label className="provider-field">
