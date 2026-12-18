@@ -99,11 +99,23 @@ jobs:
         run: python -u atlas/scripts/fill_financial_q4.py --target "$Q4_TARGET"
 
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
+      - name: Rotate through full-market US SEC statements
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/refresh_financials_us_rotation.py
+
       - name: Build screener growth data (EPS / revenue YoY)
         id: growth
         if: always()
         working-directory: atlas
         run: python -u scripts/build_growth.py
+
+      - name: Record financial consistency review without changing statements
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
+        working-directory: atlas
+        run: python -u scripts/financial_basis_review.py
 
       - name: Publish owned outputs to generated and durable records to main
         if: (always()) && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'

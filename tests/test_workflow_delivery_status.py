@@ -189,6 +189,16 @@ class DeliveryStatus(TestCase):
                                    "fundamentals.yml", stamp("2026-12-04T22:00:00Z"))
         self.assertEqual((observed["status"], observed["missingSlots"]), ("missing", [early, late]))
 
+    def test_retained_market_extras_slot_is_native_only(self):
+        workflow = "market-extras.yml"
+        native = stamp("2026-12-04T03:17:00Z")
+        earlier = stamp("2026-12-04T01:41:00Z")
+        now = stamp("2026-12-04T04:55:00Z")
+        self.assertEqual(guard.clock_for(workflow).containing_slot(now), native)
+        self.assertEqual(guard.clock_for(workflow, external=True).containing_slot(now), earlier)
+        self.assertEqual(guard.cron_for_slot(workflow, native), "17 3 * * 2-6")
+        self.assertNotIn(native, monitor.matured_slots(workflow, now))
+
     def test_native_market_extras_run_holds_only_its_own_matured_slot(self):
         now = stamp("2026-12-04T14:15:00Z")
         early = "2026-12-04T01:41:00Z"
