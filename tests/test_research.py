@@ -782,6 +782,44 @@ class AlertHistoryCorrections(unittest.TestCase):
                             with self.assertRaises(OutputRejected):
                                 alert_coverage(out["sources"], day)
 
+    def test_tpex_notice_timeout_recovers_only_with_proven_overlapping_short_window(self):
+        from types import SimpleNamespace
+        from build_research import ALERT_URLS, alerts
+
+        url = ALERT_URLS["TWO:notice"]
+        old_history = ("https://www.tpex.org.tw/www/zh-tw/bulletin/attention"
+                       "?startDate=2026/09/08&endDate=2026/12/12&response=json")
+        primary = [{"Date": "2026-12-12", "SecuritiesCompanyCode": "6488", "TradingInfoForAttention": "主公告"}]
+        rows = parse_alerts(primary, "TWO", "notice", url, "previous")
+        old = {"status": "ok", "historyFrom": "2026-09-08", "asOf": "2026-12-12", "historyUrl": old_history}
+
+        def response(value):
+            stream = io.BytesIO(json.dumps(value).encode())
+            stream.headers = {}
+            return stream
+
+        for old_rows, outcome in [(rows, "ok"), ([], "stale")]:
+            with self.subTest(outcome=outcome), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory)
+                state = path / "alerts.json"
+                write(state, {"sources": {"TWO:notice": old}, "events": old_rows})
+                history = {"tables": [{"fields": ["證券代號", "公告日期", "注意交易資訊"],
+                                       "data": [["6488", "115/12/12", "公告"]]}]}
+                attempts = [response(primary), TimeoutError(), TimeoutError()]
+                if outcome == "ok":
+                    attempts.append(response(history))
+                with patch("build_research.ALERT_URLS", {"TWO:notice": url}), \
+                        patch("urllib.request.urlopen", side_effect=attempts) as fetch, patch("time.sleep"):
+                    alerts(SimpleNamespace(out=path, as_of=date(2026, 12, 13), days=95))
+                got = read(state)["sources"]["TWO:notice"]
+                self.assertEqual(got["status"], outcome)
+                self.assertEqual(fetch.call_count, len(attempts))
+                self.assertTrue(all(c.kwargs["timeout"] == 50 for c in fetch.call_args_list))
+                if outcome == "ok":
+                    self.assertIn("startDate=2026/12/12", got["historyUrl"])
+                else:
+                    self.assertNotIn("latestWithRetainedHistory", got)
+
     def test_current_tpex_disposals_bridge_verified_history_during_520(self):
         from types import SimpleNamespace
         from unittest.mock import patch

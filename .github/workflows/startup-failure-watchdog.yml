@@ -1,0 +1,109 @@
+name: Workflow startup failure watchdog
+# This is the sole startup_failure sender: GitHub may not emit a usable
+# workflow_run event when the producer has not even started.
+on:
+  schedule:
+    - cron: '43 */3 * * *'
+  workflow_dispatch:
+    inputs:
+      delivery:
+        description: 'Inspect the current scheduled slot; manual runs do not send'
+        type: boolean
+        default: false
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: startup-failure-watchdog
+  cancel-in-progress: false
+jobs:
+  delivery-slot:
+    if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery)
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/scheduled-slot-guard.yml
+    with:
+      file: startup-failure-watchdog.yml
+  scan:
+    needs: delivery-slot
+    if: >-
+      ${{ !cancelled() && github.ref == 'refs/heads/main' &&
+          (needs.delivery-slot.result == 'skipped' ||
+           (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      send: ${{ steps.scan.outputs.send }}
+      matrix: ${{ steps.scan.outputs.matrix }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Check main for no-job startup failures and trusted receipts
+        id: scan
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const {scan} = require('./.github/actions/notify-failure/startup_watchdog.js');
+            try {
+              await scan({github, context, core});
+            } catch {
+              core.setFailed('無法列出預設分支的工作流程啟動失敗，未送出通知。');
+            }
+      - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
+        if: needs.delivery-slot.outputs.slot != '' && steps.scan.outcome == 'success'
+        run: echo 'Verified startup failure inventory was scanned'
+  notify:
+    needs: scan
+    if: github.event_name == 'schedule' && needs.scan.outputs.send == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix: ${{ fromJSON(needs.scan.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Notify trusted no-job startup failure
+        id: notice
+        uses: ./.github/actions/notify-failure
+        with:
+          title: 工作流程未啟動
+          workflow: ${{ matrix.name }}
+          event: 啟動檢查
+          summary: GitHub 在任何工作啟動前拒絕這次執行。請檢查工作流程語法、重用工作流程的權限，以及執行頁的註解。
+          run-url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ matrix.run_id }}
+          discord-webhook: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+          line-access-token: ${{ secrets.LINE_ACCESS_TOKEN }}
+          line-user-id: ${{ secrets.LINE_USER_ID }}
+          run-conclusion: startup_failure
+      - name: Record accepted startup failure notice
+        if: steps.notice.outputs.delivered == 'true'
+        run: printf 'accepted\n' > startup-notice.txt
+      - name: Save workflow-and-head startup failure receipt
+        if: steps.notice.outputs.delivered == 'true'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ${{ matrix.receipt }}
+          path: startup-notice.txt
+          if-no-files-found: error
+          retention-days: 7
+  notify-system-failure:
+    needs: [delivery-slot, scan, notify]
+    if: ${{ always() && github.event_name == 'schedule' && (failure() || cancelled()) }}
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/notify-failure.yml
+    with:
+      title: "Workflow startup failure watchdog · 執行失敗"
+      needs-json: ${{ toJSON(needs) }}
+    secrets:
+      DISCORD_WEBHOOK_URL1: ${{ secrets.DISCORD_WEBHOOK_URL1 }}
+      LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+      LINE_USER_ID: ${{ secrets.LINE_USER_ID }}

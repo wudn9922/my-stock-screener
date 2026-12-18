@@ -46,6 +46,7 @@ describe('linked cloud observation sync', () => {
     const remote = recordWatchlistData(local, members('AAPL', 'NVDA'), '2026-10-09', '2026-10-08');
     vi.mocked(settingsApi).mockResolvedValue([{ id: local.id, definition: remote, updated_at: '2026-10-09T09:00:00Z' }]);
     const refreshed = await refreshCloudWatchlist(local);
+    expect(settingsApi).toHaveBeenCalledWith('watchlists.list', { id: local.id });
     const opened = visitWatchlist(refreshed, members('AAPL', 'NVDA'), '2026-10-09', 2);
     expect(opened.previousDate).toBe('2026-10-08');
     expect(opened.entered.map((entry) => entry.symbol)).toEqual(['NVDA']);
@@ -194,6 +195,7 @@ describe('automatic setting writes and deletion', () => {
       .mockResolvedValueOnce([{ id: list.id, updated_at: 'orphan-version' }])
       .mockResolvedValueOnce([]);
     await sync.remove(list.id);
+    expect(settingsApi).toHaveBeenNthCalledWith(1, 'watchlists.list', { id: list.id, metadataOnly: true });
     expect(settingsApi).toHaveBeenLastCalledWith('watchlists.delete', {
       id: list.id,
       expectedUpdatedAt: 'orphan-version',
