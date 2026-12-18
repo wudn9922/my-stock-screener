@@ -11,3 +11,6 @@ pythonpath = [
     "docs/report/sec-q4-eps-stage2",
     "docs/report/sec-q4-eps-stage3",
 ]
+
+[tool.ruff]
+target-version = "py312"

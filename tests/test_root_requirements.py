@@ -19,6 +19,31 @@ CI_VERSIONS = {
 
 
 class RootRequirementsTest(unittest.TestCase):
+    def test_market_runtime_uses_verified_versions_with_no_unused_browser_dependency(self):
+        repo = Path(__file__).resolve().parents[1]
+
+        def rows(path):
+            return (repo / path).read_text().splitlines()
+
+        expected = "exchange-calendars==4.13.2"
+        self.assertIn(expected, rows("requirements.txt"))
+        self.assertIn(expected, rows("sinopac_sync/requirements.txt"))
+        pins = rows("requirements/market-workflows.txt")
+        self.assertIn(f"yfinance=={CI_VERSIONS['yfinance']}", pins)
+        self.assertIn("playwright==1.63.0", pins)
+        for workflow in ("schedule", "schedule-us-saturday", "breadth-calibration", "universe-full"):
+            with self.subTest(workflow=workflow):
+                install = "\n".join(row for row in rows(f".github/workflows/{workflow}.yml") if "pip install" in row)
+                self.assertIn("-c requirements/market-workflows.txt", install)
+                self.assertEqual("playwright" in install, workflow == "schedule")
+        for workflow in ("atlas-review", "kline-archive-tw-gaps", "data-status", "universe-full"):
+            for row in rows(f".github/workflows/{workflow}.yml"):
+                if "pip install" in row and "exchange-calendars" in row:
+                    self.assertIn("-c requirements.txt", row, workflow)
+        for profile in ("archive-official", "archive-yahoo"):
+            self.assertIn("-c ../requirements.txt", rows(f"requirements/{profile}.txt"))
+            self.assertIn("exchange-calendars", rows(f"requirements/{profile}.txt"))
+
     def test_current_major_line_accepts_ci_and_does_not_freeze_minor_updates(self):
         path = Path(__file__).resolve().parents[1] / "requirements.txt"
         requirements = [Requirement(line) for line in path.read_text(encoding="utf-8").splitlines()

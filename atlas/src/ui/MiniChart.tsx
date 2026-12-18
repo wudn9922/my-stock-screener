@@ -326,7 +326,7 @@ export function MiniChart({
   return (
     <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-ma-periods={maKey} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} title={sourceNote}>
       {interactive && <div className="mini-chart-controls" role="group" aria-label={`${symbol} 圖表縮放`}>
-        <span>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? ' · 成交量' : ''}</span>
+        <span>日 K{volumeUnverified ? ' · 量能無法驗證' : drawVolume ? (symbol === '^TWII' ? ' · 來源量（口徑待確認）' : ' · 成交量') : ''}</span>
         <button type="button" aria-label="縮小圖表" title="縮小（顯示更多 K 線）" disabled={status !== 'ready'} onClick={() => zoom(1.5)}>−</button>
         <button type="button" aria-label="放大圖表" title="放大（顯示較少 K 線）" disabled={status !== 'ready'} onClick={() => zoom(2 / 3)}>＋</button>
         <button type="button" disabled={status !== 'ready'} onClick={() => {

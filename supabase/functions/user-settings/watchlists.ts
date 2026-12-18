@@ -36,6 +36,8 @@ export function watchlistVersion(value: unknown): string {
   if (!Number.isFinite(Date.parse(result))) throw new Error('雲端版本不正確，請重新載入雲端清單');
   return result;
 }
+const HISTORY_BYTES_MAX = 256 * 1024;
+
 export function validateWatchlist(value: unknown) {
   const raw = object(value);
   const id = watchlistId(raw.id);
@@ -87,6 +89,9 @@ export function validateWatchlist(value: unknown) {
       }),
     };
   }
+  // Reject a new oversized write; don't silently delete or shorten existing histories.
+  if (new TextEncoder().encode(JSON.stringify({ history, lastViewed })).byteLength > HISTORY_BYTES_MAX)
+    throw new Error('雲端清單歷史超過 256 KiB；請先備份，再縮短歷史後重試。舊雲端資料會保留。');
   return {
     id,
     name,

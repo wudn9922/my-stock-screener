@@ -114,3 +114,31 @@ test('an outage in the current premarket can only expose yesterday’s post as h
   await expect(details).toContainText('12/15 19:59');
   await expect(details).toContainText('非目前時段');
 });
+
+test('a direct guest ANT chart accepts a retained post trade when the delayed calendar arrives', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-17T08:01:00Z') });
+  await mockSite(page);
+  let releaseCalendar!: () => void;
+  const calendarReady = new Promise<void>(resolve => { releaseCalendar = resolve; });
+  await page.route('**/report/market-calendar.json', async route => {
+    await calendarReady;
+    return route.fulfill({ json: calendar });
+  });
+  await page.route('**/report/extended-quotes/ANT.json', route => route.fulfill({
+    json: {
+      version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-17T08:00:00Z',
+      pre: { status: 'unavailable' },
+      post: { status: 'ok', price: 133.38, asOf: '2026-12-17T00:59:53Z' },
+    },
+  }));
+  const request = page.waitForRequest('**/report/market-calendar.json');
+  try {
+    await page.goto('./?page=chart&symbol=ANT', { waitUntil: 'domcontentloaded' });
+    const label = page.getByTestId('extended-quotes-toggle');
+    await expect(label).toHaveText('查看歷史延長時段報價');
+    await request;
+    releaseCalendar();
+    await expect(label).toContainText('盤後 133.38');
+    await expect(label).toContainText('19:59 紐約');
+  } finally { releaseCalendar(); }
+});
