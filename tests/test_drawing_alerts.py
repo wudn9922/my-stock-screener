@@ -477,7 +477,8 @@ class EngineTest(unittest.TestCase):
                 self.assertEqual(summary.get("alert_sent", 0), 0)
                 self.assertEqual(len(calls), attempted)
                 if not attempted:
-                    discord.session.post.assert_not_called()
+                    # Without the ledger, Discord still decides (pre-ledger rule); no phone push after its rejection.
+                    self.assertEqual(discord.session.post.call_count, 1)
                     installation["missing"] = False
                 discord.session.post.side_effect = None
                 discord.session.post.return_value.status_code = 204
@@ -486,7 +487,34 @@ class EngineTest(unittest.TestCase):
                 self.assertEqual(calls[0]["eventId"],
                                  event_identity(owner, "2330.TW", "drawing", "1D:h1#h", "breakout_up", "2026-10-09"))
                 self.assertTrue(all(message["action"] == "push.notifyStable" for message in calls))
-                self.assertEqual(discord.session.post.call_count, 0 if failure == "legacy-0/0" else attempted + int(known))
+                self.assertEqual(discord.session.post.call_count, 0 if failure == "legacy-0/0" else 1 + int(known))
+
+    def test_uninstalled_ledger_sends_discord_and_one_pre_ledger_phone_push(self):
+        from unittest.mock import Mock
+        from breakout_alert.web_push import PushingNotifier, WebPushClient
+
+        discord = object.__new__(DiscordNotifier)
+        discord.webhook_url = "https://discord.invalid/fixture"
+        discord.session = Mock()
+        discord.session.post.return_value.status_code = 204
+        transport, calls = Mock(), []
+
+        def post(url, **args):
+            if url.endswith('/rest/v1/rpc/atlas_stable_alert_claim'):
+                return SimpleNamespace(status_code=404, json=lambda: {"code": "PGRST202"})
+            calls.append(args["json"])
+            return SimpleNamespace(status_code=200, json=lambda: {"ok": True, "data": {"sent": 1, "devices": 1}})
+        transport.post.side_effect = post
+        push = WebPushClient("https://fixture.supabase.co/settings", "offline-key", session=transport)
+        self.engine = da.DrawingAlertEngine(self.store, PushingNotifier(discord, push, "U" + "1" * 32))
+        self.cycle(98)
+        self.cycle(101)
+        self.assertEqual(self.cycle(101.2).get("alert_sent", 0), 1)
+        for _ in range(2):
+            self.cycle(101.5)
+        self.assertEqual(discord.session.post.call_count, 1)
+        self.assertEqual([message["action"] for message in calls], ["push.notify"])
+        self.assertNotIn("stableDelivery", calls[0])
 
     def test_no_write_when_nothing_changed(self):
         self.cycle(98)

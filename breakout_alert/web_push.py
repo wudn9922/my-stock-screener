@@ -45,6 +45,10 @@ def event_identity(owner, ticker, kind, rule, direction, session_date):
 
 class ClaimResult(Enum):
     HELD = "held"
+    # The ledger answered "no": another attempt holds (or held) this event.
+    TAKEN = "taken"
+    # No answer: this attempt may or may not have been recorded. Nothing has
+    # been sent yet, so a later run may ask again and the ledger decides.
     UNKNOWN = "unknown"
     NOT_INSTALLED = "not-installed"
 
@@ -58,6 +62,9 @@ class AlertClaim:
     event_id: str
     session_start: str
     attempt: str
+    # The ledger migration is not applied yet: keep the pre-ledger behavior
+    # (Discord decides; mobile is sent once, only after Discord accepted).
+    legacy: bool = False
 
 
 def discord_delivery(send, *args, **kwargs):
@@ -195,13 +202,18 @@ class WebPushClient:
                 "account": line_user_id, "event": claim.event_id, "scope": "monitor",
                 "session_start": claim.session_start, "attempt": claim.attempt, "operation": operation,
             })
-            if response.status_code == 200 and response.json() is True:
-                return ClaimResult.HELD
+            if response.status_code == 200:
+                answer = response.json()
+                if answer is True:
+                    return ClaimResult.HELD
+                if answer is False:
+                    return ClaimResult.TAKEN
+                return ClaimResult.UNKNOWN
             if operation == "claim" and response.status_code == 404:
                 error = response.json()
                 if isinstance(error, dict) and error.get("code") == "PGRST202":
                     # PostgREST could not find the RPC. It did not admit this attempt.
-                    print("⚠️ 通知登記尚未安裝，本輪未發送")
+                    print("⚠️ 通知登記尚未安裝；沿用 Discord 送達後才發手機通知")
                     return ClaimResult.NOT_INSTALLED
         except Exception as exc:  # noqa: BLE001 - an unconfirmed atomic claim cannot authorize delivery
             print(f"⚠️ 通知保留未確認：{type(exc).__name__}")
@@ -290,9 +302,19 @@ class PushingNotifier:
         outcome = self._push.monitor_claim(self._line_user_id, claim, "claim")
         if outcome is ClaimResult.HELD:
             return claim
-        return Delivery.FAILED if outcome is ClaimResult.NOT_INSTALLED else Delivery.UNCONFIRMED
+        if outcome is ClaimResult.NOT_INSTALLED:
+            # Deploy order must not silence Discord: without the ledger, fall
+            # back to the pre-ledger rule (a failed Discord send sends nothing).
+            return AlertClaim(claim.event_id, claim.session_start, claim.attempt, legacy=True)
+        if outcome is ClaimResult.UNKNOWN:
+            # Nothing was sent; the next run asks the ledger again, which either
+            # admits it or reports this lost claim as TAKEN. Never a resend.
+            return Delivery.FAILED
+        return Delivery.UNCONFIRMED
 
     def settle(self, claim, discord, mobile):
+        if claim.legacy:
+            return discord
         outcome = combined_delivery(discord, mobile)
         if outcome is not Delivery.FAILED:
             return outcome
@@ -306,12 +328,15 @@ class PushingNotifier:
         if isinstance(claim, Delivery):
             return claim
         discord = discord_delivery(self._notifier.send_breakout, **kwargs)
+        if claim.legacy and discord is not Delivery.ACCEPTED:
+            return discord
         mobile = self._attempt_push(breakout_message, kwargs, claim)
         return self.settle(claim, discord, mobile)
 
     def _attempt_push(self, render, kwargs, claim):
+        stable = {} if claim.legacy else {"stableDelivery": True, "sessionStartAt": claim.session_start}
         try:
-            message = {**render(**kwargs), "eventId": claim.event_id, "stableDelivery": True, "sessionStartAt": claim.session_start}
+            message = {**render(**kwargs), "eventId": claim.event_id, **stable}
         except Exception as exc:  # noqa: BLE001
             print(f"⚠️ 手機通知內容建立失敗：{type(exc).__name__}")
             return Delivery.FAILED

@@ -12,7 +12,9 @@ NEW_YORK_TIMEZONE = ZoneInfo("America/New_York")
 
 TW_CALENDAR_NAME = "XTAI"
 US_CALENDAR_NAME = "XNYS"
-RULE_LIST_MAX_SESSION_AGE = 7
+# V1 accepted a rule-list snapshot up to seven calendar days old. Anchor that
+# tolerance at the last completed session so weekends/holidays are not charged.
+RULE_LIST_MAX_SNAPSHOT_AGE_DAYS = 7
 
 TW_REGULAR_OPEN = time(9, 0)
 TW_REGULAR_CLOSE = time(13, 30)
@@ -500,7 +502,12 @@ def get_market_decisions(
 
 
 def completed_market_sessions(now_utc=None, markets=("TW", "US"), *, include_rule_history=False):
-    """Expected completed exchange session, optionally with seven earlier sessions."""
+    """Expected completed exchange session.
+
+    With include_rule_history, also the earlier sessions at most seven calendar
+    days before it (newest first): a rule list may use its latest snapshot not
+    newer than the last completed session and not older than that window.
+    """
     now = normalize_utc_datetime(now_utc)
     result = {}
     calendars = {"TW": (TW_CALENDAR_NAME, TAIPEI_TIMEZONE),
@@ -518,9 +525,12 @@ def completed_market_sessions(now_utc=None, markets=("TW", "US"), *, include_rul
             if not include_rule_history:
                 result[market] = day.date().isoformat()
                 continue
-            accepted = [day.date().isoformat()]
-            for _ in range(RULE_LIST_MAX_SESSION_AGE):
+            latest = day.date()
+            accepted = [latest.isoformat()]
+            while True:
                 day = calendar.previous_session(day)
+                if (latest - day.date()).days > RULE_LIST_MAX_SNAPSHOT_AGE_DAYS:
+                    break
                 accepted.append(day.date().isoformat())
             result[market] = tuple(accepted)
         except (RuntimeError, ValueError, KeyError) as exc:

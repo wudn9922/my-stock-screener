@@ -1465,7 +1465,10 @@ class DrawingAlertEngine:
             for index in indexes:
                 alert = alerts[index]
                 claim = claims[index] if claims else None
-                mobile = push_alert(self.notifier, alert, claim)
+                if claim is not None and claim.legacy and discord is not Delivery.ACCEPTED:
+                    mobile = Delivery.FAILED  # Pre-ledger rule: mobile only after Discord accepted.
+                else:
+                    mobile = push_alert(self.notifier, alert, claim)
                 outcome = (self.notifier.settle(claim, discord, mobile) if claim is not None
                            else combined_delivery(discord, mobile))
                 if outcome == Delivery.FAILED:

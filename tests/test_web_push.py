@@ -45,11 +45,14 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response=None, error=None, *, claims=None, missing_ledger=False):
+    def __init__(self, response=None, error=None, *, claims=None, missing_ledger=False, claim_reply_lost=None):
         self.calls = []
         self.claim_calls = []
         self.ledger, self.ledger_lock = ({}, Lock()) if claims is None else claims
         self.missing_ledger = missing_ledger
+        # None: normal reply. "before": the claim never reached the ledger.
+        # "after": the ledger recorded the claim but the reply was lost.
+        self.claim_reply_lost = claim_reply_lost
         self.response = response or FakeResponse()
         self.error = error
         self.closed = False
@@ -59,6 +62,8 @@ class FakeSession:
             self.claim_calls.append((url, kwargs))
             if self.missing_ledger:
                 return FakeResponse(404, {"code": "PGRST202"})
+            if self.claim_reply_lost == "before":
+                raise requests.ConnectionError("private ledger fixture")
             body = kwargs["json"]
             key = (body["account"], body["event"], body["scope"])
             with self.ledger_lock:
@@ -70,6 +75,8 @@ class FakeSession:
                     won = self.ledger.get(key) == body["attempt"]
                     if won:
                         del self.ledger[key]
+            if self.claim_reply_lost == "after":
+                raise requests.ReadTimeout("private ledger fixture")
             return FakeResponse(data=won)
         self.calls.append((url, kwargs))
         if self.error:
@@ -373,7 +380,8 @@ class WebPushTests(unittest.TestCase):
                     self.assertIn("站內通知已存入", output)
                 if stage in {"connect-timeout", "missing-ledger", "unsupported-edge"}:
                     if stage == "missing-ledger":
-                        self.assertEqual((discord.calls, len(session.calls)), (0, 0))
+                        # Discord still decides; a failed Discord send sends no mobile push.
+                        self.assertEqual((discord.calls, len(session.calls)), (1, 0))
                         session.missing_ledger = False
                     if stage == "unsupported-edge":
                         self.assertEqual(len(session.calls), 1)
@@ -389,6 +397,52 @@ class WebPushTests(unittest.TestCase):
                     self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
                     self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], ["claim"])
                     self.assertEqual(len(session.calls), 1)
+
+    def test_missing_ledger_keeps_discord_and_sends_mobile_once_after_discord_accepts(self):
+        from breakout_alert.breakout_engine import BreakoutEngine
+
+        session = FakeSession(missing_ledger=True)
+        discord = FakeDiscord()
+        state = self.State()
+        engine = BreakoutEngine(state, PushingNotifier(discord,
+            WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER))
+        result, output = self.quiet(engine.process_config, **self.breakout_inputs())
+        self.assertEqual(result[0].action, "alert_sent")
+        self.assertIn("通知登記尚未安裝", output)
+        self.assertEqual(discord.calls, 1)
+        self.assertEqual(len(session.calls), 1)
+        payload = session.calls[0][1]["json"]
+        # Pre-ledger action, accepted by the currently deployed and the new Edge.
+        self.assertEqual(payload["action"], "push.notify")
+        self.assertNotIn("stableDelivery", payload)
+        self.assertNotIn("sessionStartAt", payload)
+        self.assertEqual(payload["eventId"], event_identity(USER, "2330.TW", "ma", "sma:1D:20", "breakout_up", "2026-12-17"))
+        self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], ["claim"])
+        self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
+        self.assertEqual((discord.calls, len(session.calls)), (1, 1))
+
+    def test_unanswered_claim_sends_nothing_and_the_ledger_decides_the_retry(self):
+        from breakout_alert.breakout_engine import BreakoutEngine
+
+        for lost, retried in (("before", "alert_sent"), ("after", "alert_unconfirmed")):
+            with self.subTest(lost=lost):
+                session = FakeSession(claim_reply_lost=lost)
+                discord = FakeDiscord()
+                state = self.State()
+                engine = BreakoutEngine(state, PushingNotifier(discord,
+                    WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER))
+                result, output = self.quiet(engine.process_config, **self.breakout_inputs())
+                self.assertEqual(result[0].action, "alert_failed")
+                self.assertNotIn("private ledger fixture", output)
+                self.assertEqual((discord.calls, len(session.calls)), (0, 0))
+                self.assertEqual(state.row["previous_side"], "below")
+                session.claim_reply_lost = None
+                self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, retried)
+                sent = 1 if retried == "alert_sent" else 0
+                self.assertEqual((discord.calls, len(session.calls)), (sent, sent))
+                # No third attempt either way.
+                self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
+                self.assertEqual((discord.calls, len(session.calls)), (sent, sent))
 
     def test_close_closes_both(self):
         session, discord = FakeSession(), FakeDiscord()
