@@ -220,6 +220,14 @@
   white-space: normal;
   line-height: 1.35;
 }
+@media (min-width: 1100px) {
+  /* Taipei date + time adds a full token group to four-digit prices.
+     Keep it in the existing row, letting the adjacent indicator strip scroll. */
+  .chart-overlay[data-tw-intraday] .ohlc-header {
+    flex: 0 0 auto;
+    max-width: 70%;
+  }
+}
 .indicator-chips {
   display: flex;
   align-items: center;
@@ -291,6 +299,11 @@
     line-height: 16px;
   }
   .indicator-chips .indicator-average { grid-column: 1 / -1; }
+  /* As on phones, keep the two lot-volume lines at the start of the
+     scroller so longer OHLC text does not hide their numbers. */
+  .chart-overlay[data-lot-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
+    order: -1;
+  }
 }
 .hidden-indicator {
   color: var(--text-3);
@@ -2213,21 +2226,26 @@
 @media (min-width: 1100px) and (max-width: 1439px) {
   .ws-header > .ws-symbol,
   .ws-header > .ws-stock-statistics { flex-shrink: 0; }
-  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 120px; }
-  .ws-header > .ws-price-block { min-width: 240px; }
+  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 164px; }
+  .ws-header > .ws-price-block { min-width: 210px; }
 }
 @media (min-width: 1100px) {
-  /* Long timestamps can reach the search icon even at 1440px. */
+  /* Reserve the actual width of the valuation controls. Shrinking this box
+     does not shrink the EPS labels; it otherwise pushes Help onto K線. */
+  .app-shell > .ws-header > .ws-stock-statistics { flex: none; }
+  /* Long timestamps reflow inside the smaller quote column rather than
+     covering the valuation controls or a stock tab. */
   .ws-header > .ws-price-block > .ws-quote { max-width: 100%; flex-wrap: wrap; justify-content: flex-end; row-gap: 0; }
+  .ws-header > .ws-price-block > .ws-extended-line { max-width: 100%; white-space: normal; }
 }
 @media (min-width: 1100px) and (max-width: 1279px) {
   /* The shared workspace and stock header can load in separate lazy CSS chunks. */
   .app-shell > .ws-header { gap: 8px; }
-  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 90px; }
+  .ws-header > .ws-symbol .ws-symbol-text small { max-width: 140px; }
 }
 /* Below 1180px the refresh button keeps only its icon (its name stays in aria-label and title). */
 @media (min-width: 1100px) and (max-width: 1179px) {
-  .ws-header > .ws-price-block { min-width: 228px; }
+  .ws-header > .ws-price-block { min-width: 184px; }
   .ws-header-actions .ws-refresh-button { width: 40px; gap: 0; padding: 0; justify-content: center; font-size: 0; }
 }
 
@@ -2453,11 +2471,11 @@
 
   /* Give the default MA and volume their full row instead of clipping the
      volume midway through a number. Intraday coverage keeps its own scroller. */
-  .chart-overlay:not([data-index-day], [data-share-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
+  .chart-overlay:not([data-index-day], [data-share-day], [data-lot-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
     display: grid;
     grid-template: 'ohlc' auto 'indicators' 20px / minmax(0, 1fr);
   }
-  .chart-overlay:not([data-index-day], [data-share-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
+  .chart-overlay:not([data-index-day], [data-share-day], [data-lot-day]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
     width: 100%;
     height: 20px;
   }
@@ -2633,10 +2651,29 @@
 }
 .chart-overlay[data-share-day] .indicator-average { grid-column: 1 / -1; }
 @media (max-width: 1099px) {
-  .chart-overlay[data-share-day]:has(.indicator-average):not([data-index-day]) {
+  .chart-overlay:is([data-share-day], [data-lot-day]):has(.indicator-average):not([data-index-day]) {
     display: grid;
     grid-template: 'ohlc' auto 'indicators' 32px / minmax(0, 1fr);
   }
+  .chart-overlay[data-lot-day] .indicator-chips:has(.indicator-average) {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: max-content;
+    grid-template-rows: repeat(2, 16px);
+    justify-content: start;
+    row-gap: 0;
+    height: 32px;
+  }
+  .chart-overlay[data-lot-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
+    order: -1;
+    grid-row: 1 / -1;
+    display: inline-grid;
+    grid-template-columns: auto auto;
+    row-gap: 0;
+    line-height: 16px;
+  }
+  .chart-overlay[data-lot-day] .indicator-average { grid-column: 1 / -1; }
+
 }
 
 .default-ma-chip {
@@ -2701,3 +2738,20 @@
 
 /* Today's volume ratio must never sit beside a historical candle's OHLC and volume. */
 .indicator-chips[data-historical-candle] [data-latest-volume-comparison] { display: none; }
+
+@media (max-width: 480px) {
+  .app-shell:not(.chart-focus) > .chart-toolbar {
+    padding-inline: 6px;
+    gap: 4px;
+  }
+  .app-shell:not(.chart-focus) > .chart-toolbar .toolbar-button {
+    flex: 0 0 auto;
+    padding-inline: 7px;
+  }
+  .chart-stage:has([data-testid="pe-history-pane"]) .chart-host #tv-attr-logo,
+  .chart-host[data-compact-volume-pane] #tv-attr-logo {
+    left: auto !important;
+    right: -58px;
+    bottom: -20px;
+  }
+}

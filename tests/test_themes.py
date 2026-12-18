@@ -454,6 +454,14 @@ class UsRegressionTest(unittest.TestCase):
         self.assertEqual(set(payload["benchmark"]), {"symbol", "returns", "series"})
         self.assertEqual(payload["benchmark"]["symbol"], "SPY")
 
+    def test_us_session_anchor_uses_actual_early_close_and_ignores_non_session_tail(self):
+        bars = [("2026-11-25", 100), ("2026-11-27", 101),
+                ("2026-11-28", 102), ("2026-11-30", 103)]
+        before = datetime.fromisoformat("2026-11-27T18:14:59+00:00")  # Black Friday 13:00 ET
+        after = datetime.fromisoformat("2026-11-27T18:15:00+00:00")
+        self.assertEqual(build_themes.drop_open_session({"A": bars}, before)["A"], bars[:1])
+        self.assertEqual(build_themes.drop_open_session({"A": bars}, after)["A"], bars[:2])
+
     def test_us_session_cutoff_is_unchanged_by_default(self):
         bars = [("2026-10-08", 1.0), ("2026-10-09", 2.0)]
         during = datetime(2026, 10, 9, 16, 47, tzinfo=timezone.utc)

@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { fetchNewsDigest, newsImageUrl, staleSnapshot, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
+import { fetchNewsDigest, newsImageUrl, newsSnapshotDisplay, staleSnapshot, type NewsDigestResult, type NewsImage } from '../report/newsDigest';
 import './newsDigest.css';
 
 function NewsThumbnail({ image, onOpen }: { image: NewsImage; onOpen: () => void }) {
@@ -85,7 +85,11 @@ export function NewsDigestCard() {
   };
   const entries = load.status === 'ready' ? load.entries : null;
   const entry = entries?.find(row => row.generatedAt === selected) ?? entries?.[0];
-  const images = entry?.screenshots ?? ('images' in load ? load.images : []);
+  const snapshots = entry?.screenshots ?? ('images' in load ? load.images : []);
+  const historical = !!entry && entry.generatedAt !== entries?.[0]?.generatedAt;
+  const now = Date.now();
+  const images = snapshots.filter(item => newsSnapshotDisplay(item, now, historical) === 'image');
+  const hidden = snapshots.filter(item => newsSnapshotDisplay(item, now, historical) !== 'image');
   const latestLabel = entry ? new Date(entry.generatedAt).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }) : '';
   return <section className={`card news-digest-card${open ? ' open' : ''}`} aria-label="華爾街新聞">
     <h2><button type="button" className="news-digest-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => setOpen(value => !value)}>
@@ -101,19 +105,25 @@ export function NewsDigestCard() {
       </select></label>
       <p className="news-digest-text">{entry.text}</p>
     </> : load.status === 'unpublished' ? <>
-      <p role="status">{load.images.length ? '文字摘要尚未發布，以下是最近已公開的新聞截圖。' : '文字摘要尚未發布，目前沒有可用的公開截圖。'}</p>
+      <p role="status">{images.length ? '文字摘要尚未發布，以下是可用的公開新聞截圖。' : '文字摘要尚未發布，目前沒有可用的公開截圖。'}</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : load.status === 'error' || load.status === 'summary-error' ? <>
-      <p role="alert">{load.status === 'summary-error' ? '文字摘要載入失敗，以下是最近已公開的新聞截圖。' : '新聞載入失敗，請稍後重試。'}</p>
+      <p role="alert">{load.status === 'summary-error' ? (images.length ? '文字摘要載入失敗，以下是可用的公開新聞截圖。' : '文字摘要載入失敗，且沒有可用的公開截圖。') : '新聞載入失敗，請稍後重試。'}</p>
       <button type="button" className="ghost-button" onClick={retry}>重新載入新聞</button>
     </> : <p role="status">{load.status === 'ready' ? '目前沒有新聞報告。' : '正在載入新聞…'}</p>}
+    {hidden.length > 0 && <ul aria-label="暫無可用的新聞截圖">{hidden.map(item => <li key={item.file}>
+      {item.source} · {newsSnapshotDisplay(item, now) === 'expired' && item.snapshot
+        ? <>快照 {new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' })} · 超過 36 小時，已隱藏截圖</>
+        : '快照時間未核實，已隱藏截圖'}
+      {' · 上次成功發布 ' + new Date(item.sentAt).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}
+    </li>)}</ul>}
     {images.length > 0 &&
       <div className="news-digest-images">{images.map(item => <figure key={`${entry?.generatedAt ?? 'public'}:${item.file}`}>
         <NewsThumbnail image={item} onOpen={() => setImage(item)} />
         <figcaption>{item.source} · {item.snapshot ? '快照 ' + new Date(item.snapshot).toLocaleString('zh-TW', { timeZone: 'Asia/Taipei' }) : '快照時間未提供'} {staleSnapshot(item) ? '（舊）· 截圖已過期，超過 36 小時' : ''}
-          {!entry && staleSnapshot(item) && <> · 上次成功發布 {new Date(item.sentAt).toLocaleDateString('zh-TW', { timeZone: 'Asia/Taipei' })}</>}</figcaption>
+        </figcaption>
       </figure>)}</div>}
     </div>
-    {image && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
+    {image && images.includes(image) && <ImageViewer key={image.file} image={image} onClose={() => setImage(null)} />}
   </section>;
 }

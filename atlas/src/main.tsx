@@ -4,7 +4,7 @@ import { AccessBoundary } from './auth/AccessBoundary';
 import { applyColorConvention } from './app/sitePreferences';
 import { SCREENER_HOSTING } from './app/HostingMode';
 import { finishEmailLineLink, linkingLineCallback } from './auth/emailLineLink';
-import { accessState, initializeAccess } from './auth/access';
+import { accessState, currentIdentity, initializeAccess } from './auth/access';
 import { retireScreenerWorker } from './auth/retireWorker';
 import { DEFAULT_LIFF_ID, hasLineLoginCallback, needsLineIdentityBeforeRouting, startLineIdentity } from './cloud/lineIdentity';
 import { completeRememberAfterRedirect } from './cloud/deviceSession';
@@ -29,7 +29,14 @@ if (
   });
 
 applyColorConvention();
-const finishPushNavigation = startPushNavigation();
+const finishPushNavigation = startPushNavigation({
+  current: () => {
+    const access = accessState.getSnapshot();
+    return access.settled && access.storageMode === 'cloud' && access.userId && currentIdentity()
+      ? { userId: access.userId, epoch: access.epoch } : null;
+  },
+  subscribe: accessState.subscribe,
+});
 
 /** Upper bound on how long LINE login may delay the first render. */
 const LIFF_START_TIMEOUT_MS = 4000;
@@ -81,7 +88,10 @@ async function render() {
     void retireScreenerWorker(new URL(import.meta.env.BASE_URL, location.origin).href).catch(console.error);
   }
   // Notification taps route an already open Atlas window to the alert's chart (push-only worker, no caching).
-  finishPushNavigation();
+  let tapTimer: ReturnType<typeof setTimeout> | undefined;
+  // A ready tap wins the very first chart render; storage/WebKit must not delay startup indefinitely.
+  await Promise.race([finishPushNavigation(), new Promise(resolve => { tapTimer = setTimeout(resolve, 180); })]);
+  clearTimeout(tapTimer);
   // The chart workspace loads its axis font itself; the landing page renders immediately.
   createRoot(document.getElementById('root')!).render(<AccessBoundary />);
 }

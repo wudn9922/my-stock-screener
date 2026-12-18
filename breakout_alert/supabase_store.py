@@ -1,4 +1,4 @@
-﻿from datetime import datetime, timezone
+from datetime import datetime, timezone
 
 import requests
 import os
@@ -9,7 +9,7 @@ from breakout_alert.config import (
     get_supabase_service_key,
     get_supabase_user_id,
 )
-from breakout_alert.account_permissions import require_cloud_storage
+from breakout_alert.account_permissions import CloudStorageDenied, require_cloud_storage
 
 
 GROUP_NAME_TO_KEY = {
@@ -1070,6 +1070,37 @@ class SupabaseStore:
         group_id,
         ticker
     ):
+        group_id, ticker = str(group_id), str(ticker)
+        # One service-only RPC checks the same owner policy in the database and
+        # reads all needed MA rows atomically. Do not use a TTL for revoked grants.
+        if not getattr(self, "_legacy_monitor_read", False):
+            response = self.session.post(
+                f"{self.rest_url}/rpc/atlas_monitor_read_states",
+                json={"owner_key": self.user_id, "stock_group": group_id, "stock_symbol": ticker},
+                timeout=25,
+            )
+            try:
+                data = response.json()
+            except (ValueError, TypeError):
+                data = None
+            code = data.get("code") if isinstance(data, dict) else None
+            if response.status_code < 400:
+                rows = data.get("rows") if isinstance(data, dict) else None
+                if not isinstance(rows, list) or any(
+                    not isinstance(row, dict) or row.get("line_user_id") != self.user_id
+                    or str(row.get("group_id")) != group_id or row.get("ticker") != ticker
+                    for row in rows
+                ):
+                    raise SupabaseRequestError("Invalid monitor state result")
+                return rows
+            if response.status_code in (401, 403) or code == "42501":
+                raise CloudStorageDenied("Monitor storage permission not granted")
+            if response.status_code != 404 or code not in {"PGRST202", "42883"}:
+                raise SupabaseRequestError("Monitor state RPC unavailable", status_code=response.status_code)
+            # Deployable in either order. Only a known missing migration can
+            # fall back, and the older _request still checks permission every time.
+            self._legacy_monitor_read = True
+
         rows = self._request(
             "GET",
             "breakout_alert_state",
@@ -1093,7 +1124,7 @@ class SupabaseStore:
             list
         ) else []
 
-    def upsert_alert_state(
+    def _alert_state_payload(
         self,
         *,
         group_id,
@@ -1161,6 +1192,10 @@ class SupabaseStore:
             if value is not None:
                 payload[key] = value
 
+        return payload
+
+    def upsert_alert_state(self, **state):
+        payload = self._alert_state_payload(**state)
         rows = self._request(
             "POST",
             "breakout_alert_state",
@@ -1188,6 +1223,43 @@ class SupabaseStore:
             return rows[0]
 
         return None
+
+    def upsert_alert_baselines(self, states):
+        """A bounded batch of initialized/unchanged rows, never delivery receipts."""
+        if not states:
+            return
+        if any(key.startswith("last_alert_") for state in states for key in state):
+            raise ValueError("Alert delivery states must be written separately")
+        payloads = [self._alert_state_payload(**state) for state in states]
+        owners = {(row["line_user_id"], row["group_id"], row["ticker"]) for row in payloads}
+        periods = {row["ma_period"] for row in payloads}
+        if len(payloads) > 16 or len(owners) != 1 or len(periods) != len(payloads):
+            # Do not batch unrelated keys or repeated rows. Legacy order applies.
+            for state in states:
+                self.upsert_alert_state(**state)
+            return
+        try:
+            self._request(
+                "POST", "breakout_alert_state",
+                params={"on_conflict": "line_user_id,group_id,ticker,ma_period"},
+                json_body=payloads,
+                extra_headers={"Prefer": "resolution=merge-duplicates,return=minimal"},
+            )
+        except SupabaseRequestError as exc:
+            # Only an explicit bad-row/conflict rejection proves the batch did
+            # not commit. Do not silently retry denial, a timeout or a 5xx.
+            if exc.status_code not in (400, 409):
+                raise
+            rejected = False
+            for state in states:
+                try:
+                    self.upsert_alert_state(**state)
+                except SupabaseRequestError as item:
+                    if item.status_code not in (400, 409):
+                        raise
+                    rejected = True
+            if rejected:
+                raise SupabaseRequestError("A neutral monitor baseline was rejected", status_code=400) from None
 
     def update_regular_volume_cache(
         self,

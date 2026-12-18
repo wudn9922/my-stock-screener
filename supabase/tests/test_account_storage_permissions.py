@@ -154,6 +154,36 @@ class _PostgresFixture(unittest.TestCase):
         )
 
 class EventDigestSqlTests(_PostgresFixture):
+    def test_cover_foreign_keys_without_exposing_digest_rows(self):
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_foreign_key_indexes.sql")
+        sql = migration.read_text()
+        self.run_sql(sql)  # Both opt-in digest tables missing: applies as a no-op.
+        self.assertEqual(self.run_sql("select to_regclass('public.atlas_event_digest_scans_owner_fk_idx') is null;"), 't')
+        self.run_sql("create table public.atlas_event_digest_scans(line_user_id text);")
+        self.run_sql(sql)  # Only one of the two tables exists.
+        self.assertEqual(self.run_sql("select to_regclass('public.atlas_event_digest_scans_owner_fk_idx') is not null;"), 't')
+        self.assertEqual(self.run_sql("select to_regclass('public.atlas_event_digest_receipts_owner_fk_idx') is null;"), 't')
+        self.run_sql("drop table public.atlas_event_digest_scans;")
+        self.run_sql((MIGRATION.parent / "atlas_event_digest.sql").read_text())
+        self.run_sql(sql)
+        self.run_sql(sql)
+        self.run_sql(Path(__file__).with_name("event_digest_foreign_keys.sql").read_text())
+
+    def test_cron_limits_opportunities_and_retains_recent_job_details(self):
+        root = Path(__file__).parent
+        self.run_sql((root / "event_digest_cron_fixture.sql").read_text())
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_cron_budget.sql")
+        sql = migration.read_text()
+        # Every run_sql opens a new psql session. A setting executed by the
+        # fixture connection cannot satisfy the migration's real session guard.
+        guard = "Cron must already use UTC/GMT; no global setting is changed"
+        self.assertIn(guard, self.run_sql(sql, success=False))
+        self.assertIn(guard, self.run_sql("set cron.timezone='Asia/Taipei';\n" + sql, success=False))
+        self.assertEqual(self.run_sql("select schedule from cron.job where jobid=1;"), '5-59 12 * * *')
+        for timezone in ('UTC', 'GMT'):
+            self.run_sql(f"set cron.timezone='{timezone}';\n" + sql)
+        self.run_sql((root / "event_digest_cron.sql").read_text())
+
     def test_retry_budget_fairness_claims_receipts_and_next_day(self):
         self.grant("cloud", USER)
         self.grant("cloud", OTHER)
@@ -824,6 +854,86 @@ class AccountSearchSqlTests(_PostgresFixture):
         )
         self.assertIn("Invalid account query", invalid)
 
+class MonitorStateReadTests(_PostgresFixture):
+    def test_shares_one_read_with_owner_policy_and_scopes_by_group(self):
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        self.run_sql("grant select on public.breakout_alert_state to service_role;")
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_monitor_state_read_batch.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql(Path(__file__).with_name("monitor_state_read.sql").read_text())
+
+
+class PublicApiPrivilegesTests(_PostgresFixture):
+    def test_project_defaults_commit_under_a_non_owner_of_the_managed_extension(self):
+        root = Path(__file__).parent
+        self.run_sql((root / "net_http_execute_privileges_fixture.sql").read_text())
+        self.run_sql("alter table public.index_configs owner to atlas_public_migration_fixture;")
+        as_migration_owner = "set role atlas_public_migration_fixture;\n"
+        self.run_sql(as_migration_owner + (root / "public_api_privileges_fixture.sql").read_text())
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_tighten_public_api_privileges.sql")
+        sql = as_migration_owner + migration.read_text()
+        self.run_sql(sql)
+        self.run_sql(sql)
+        self.run_sql(as_migration_owner + (root / "public_api_privileges.sql").read_text())
+        self.assertEqual(self.run_sql("select has_function_privilege('anon','net.http_post(text)','EXECUTE');"), 't')
+        self.run_sql("create role inherited_fixture; grant inherited_fixture to anon;"
+                     "grant execute on function public.atlas_alert_settings_updated_at() to inherited_fixture;")
+        self.assertIn("retain EXECUTE", self.run_sql(sql, success=False))
+
+
+class OptionalNetPrivilegesTests(_PostgresFixture):
+    def test_optional_extension_revoke_verifies_authority_and_preserves_trusted_callers(self):
+        root = Path(__file__).parent
+        sql = (MIGRATION.parent / "net_http_execute_privileges.sql").read_text()
+        self.run_sql(sql)  # No pg_net schema: there is nothing to change.
+        self.run_sql((root / "net_http_execute_privileges_fixture.sql").read_text())
+        ordinary = "set role atlas_public_migration_fixture;\n"
+        as_extension_owner = "set role pgnet_extension_owner_fixture;\n"
+        err = self.run_sql(ordinary + sql, success=False)
+        self.assertRegex(err, r"retain EXECUTE|permission denied")
+        self.assertEqual(self.run_sql("select has_function_privilege('anon','net.http_post(text)','EXECUTE');"), 't')
+
+        self.run_sql(as_extension_owner + "revoke execute on function net.http_post(text) from service_role;")
+        self.assertIn("would remove existing EXECUTE for trusted role service_role",
+                      self.run_sql(as_extension_owner + sql, success=False))
+        self.assertEqual(self.run_sql("select has_function_privilege('anon','net.http_post(text)','EXECUTE');"), 't')
+        self.run_sql(as_extension_owner + "grant execute on function net.http_post(text) to service_role;")
+        self.run_sql(as_extension_owner + sql)
+        self.run_sql(as_extension_owner + sql)
+        for role in ("anon", "authenticated", "service_role"):
+            expected = 't' if role == 'service_role' else 'f'
+            for method in ("get", "post", "delete"):
+                self.assertEqual(self.run_sql(
+                    f"select has_function_privilege('{role}','net.http_{method}(text)','EXECUTE');"), expected)
+        self.run_sql("create role inherited_net_fixture; grant inherited_net_fixture to anon;"
+                     "grant execute on function net.http_post(text) to inherited_net_fixture;")
+        self.assertIn("retain EXECUTE", self.run_sql(as_extension_owner + sql, success=False))
+
+
+
+class BreakoutPollIndexTests(_PostgresFixture):
+    def test_drop_only_plain_poll_index(self):
+        self.run_sql("""
+          alter table public.breakout_alert_state add column last_checked_at timestamptz,
+            add column market text, add column last_alert_at timestamptz,
+            add column last_regular_checked_at timestamptz;
+          create index breakout_alert_state_checked_at_idx on public.breakout_alert_state(last_checked_at);
+          create index breakout_alert_state_market_idx on public.breakout_alert_state(market);
+          create index breakout_alert_state_alert_at_idx on public.breakout_alert_state(last_alert_at);
+          create index breakout_alert_state_regular_lookup_idx on public.breakout_alert_state(line_user_id,last_regular_checked_at);
+        """)
+        root = Path(__file__).parent
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_breakout_state_poll_index.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(migration.read_text())
+        self.run_sql((root / "breakout_poll_index.sql").read_text())
+        self.run_sql("create unique index breakout_alert_state_checked_at_idx on public.breakout_alert_state(last_checked_at);")
+        self.run_sql(migration.read_text())
+        self.assertEqual(self.run_sql(
+            "select indisunique from pg_index where indexrelid='public.breakout_alert_state_checked_at_idx'::regclass;"
+        ), "t")
 
 if __name__ == "__main__":
     unittest.main()
