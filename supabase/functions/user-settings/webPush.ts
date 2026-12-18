@@ -307,10 +307,15 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
     }
   }
   // Preserve legacy preflight, including its not-configured result.
-  const legacyKeys = offered ? null : await vapid(deps.env);
+  const inboxOnly = { devices: 0, sent: 0, removed: 0, failed: 0, inboxStored: true, deliveryUnknown: true };
+  const legacyKeys = !stable && !offered ? await vapid(deps.env) : null;
   if (offered) await new Promise(resolve => setTimeout(resolve, 3000));
   // Resolve subscriptions after the offer window so a removed subscription cannot receive a fallback.
-  const targets = await rpc(deps.db, 'targets', lineUserId) as Target[] | null;
+  const targets = await rpc(deps.db, 'targets', lineUserId).catch(error => {
+    if (stable && offered) return undefined; // Preserve the successful inbox offer independently of push.
+    throw error;
+  }) as Target[] | null | undefined;
+  if (targets === undefined && stable && offered) return inboxOnly;
   const devices = Array.isArray(targets) ? targets.slice(0, MAX_SUBSCRIPTIONS_PER_USER) : [];
   const attempt = crypto.randomUUID();
   let handled: unknown, busy: unknown;
@@ -322,7 +327,7 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
       if (stable && (!Array.isArray(handled) || !Array.isArray(busy)))
         throw new WebPushError(503, '站內通知暫時無法確認。');
     }
-    catch (error) { if (stable) throw error; }
+    catch { if (stable) return { ...inboxOnly, devices: devices.length }; }
   }
   const pending = devices.filter(device => !(Array.isArray(handled) && handled.includes(device.id)));
   const list = pending.filter(device => !(Array.isArray(busy) && busy.includes(device.id)));
@@ -330,7 +335,17 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   const inFlight = pending.length - list.length;
   if (!list.length) return { devices: devices.length, sent: displayed, removed: 0, failed: inFlight,
     ...(offered ? { inboxStored: true } : {}), ...(stable ? { deliveryUnknown: inFlight > 0 } : {}) };
-  const keys = legacyKeys ?? await vapid(deps.env);
+  const keys = legacyKeys ?? await vapid(deps.env).catch(error => {
+    if (stable) return null; // No provider POST can have happened at this point.
+    throw error;
+  });
+  if (!keys) {
+    if (offered) {
+      try { await inbox(deps, lineUserId, 'release', { eventId, attempt }); } catch { /* no provider POST */ }
+    }
+    return { devices: devices.length, sent: displayed, removed: 0, failed: list.length + inFlight,
+      deliveryUnknown: inFlight > 0, ...(offered ? { inboxStored: true } : {}) };
+  }
   const topic = await topicFor(tag);
   const tagClass = tagForLog(tag);
   const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, payload, topic, tagClass)));
@@ -346,7 +361,9 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
   }
   try { await rpc(deps.db, 'report', lineUserId, report); } catch { /* delivery already happened; bookkeeping retries next time */ }
   return { devices: devices.length, sent: displayed + report.ok.length, removed: report.gone.length,
-    failed: inFlight + report.failed.length, ...(stable ? { deliveryUnknown: inFlight > 0 || uncertain.length > 0 } : {}) };
+    failed: inFlight + report.failed.length, ...(stable ? {
+      deliveryUnknown: inFlight > 0 || uncertain.length > 0, ...(offered ? { inboxStored: true } : {}),
+    } : {}) };
 }
 
 const serviceName = (host: string) => SERVICE_NAMES.find(([pattern]) => pattern.test(host))?.[1] ?? '瀏覽器';
@@ -435,6 +452,19 @@ export async function requirePushServerKey(request: Request, deps: PushDeps) {
     throw new WebPushError(401, 'Unauthorized', 'unauthorized');
 }
 
+async function stableClaim(deps: PushDeps, parameters: Record<string, unknown>) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      deps.db.rpc('atlas_stable_alert_claim', parameters),
+      new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 750); }),
+    ]);
+    return result?.error === null && result.data === true;
+  } catch {
+    return false;
+  } finally { clearTimeout(timeout); }
+}
+
 /** Cloud Run alert sender. Authorization is a Supabase server key: constant-time match, else verified by PostgREST. */
 export async function handlePushNotify(
   request: Request, body: Record<string, unknown>, deps: PushDeps,
@@ -451,19 +481,35 @@ export async function handlePushNotify(
   const stable = body.stableDelivery === true;
   if (stable && !message.eventId) throw new WebPushError(400, 'Stable eventId required');
   if (!stable && !sendLine) return sendToUser(deps, lineUserId, message);
-  buildPayload(message, deps.now?.() ?? Date.now());
+  const now = deps.now?.() ?? Date.now();
+  buildPayload(message, now);
   const stableEventId = stable ? message.eventId : undefined;
-  const start = typeof body.sessionStartAt === 'string' && body.sessionStartAt.length === 24 ? body.sessionStartAt : undefined;
-  const sessionStartAt = stable && start && Date.parse(start) <= (deps.now?.() ?? Date.now()) ? start : undefined;
+  const start = typeof body.sessionStartAt === 'string' ? body.sessionStartAt : '';
+  const clock = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(start) ? Date.parse(start) : NaN;
+  if (stable && (!Number.isFinite(clock) || new Date(clock).toISOString() !== start
+      || clock > now || now - clock > 72 * 60 * 60_000))
+    throw new WebPushError(400, 'Valid stable sessionStartAt required');
+  const claim = stable ? { account: lineUserId, event: stableEventId, scope: 'edge', session_start: start, attempt: crypto.randomUUID() } : null;
+  if (claim && !await stableClaim(deps, { ...claim, operation: 'claim' })) {
+    // A concurrent attempt (or a lost claim receipt) is not a proven provider delivery.
+    return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'ambiguous', deliveryUnknown: true };
+  }
   const [web, line] = await Promise.allSettled([
     sendToUser(deps, lineUserId, message, stable),
-    sendLine ? sendLine(lineUserId, message, stableEventId, sessionStartAt) : Promise.resolve('not-configured' as const),
+    sendLine ? sendLine(lineUserId, message, stableEventId, stable ? start : undefined) : Promise.resolve('not-configured' as const),
   ]);
   if (!stable) {
     if (web.status === 'rejected') throw web.reason;
     return web.value;
   }
   const outcome = line.status === 'fulfilled' && line.value ? line.value : 'ambiguous';
-  const result = web.status === 'fulfilled' ? web.value : { devices: 0, sent: 0, removed: 0, failed: 0, deliveryUnknown: true };
-  return { ...result, line: outcome, deliveryUnknown: result.deliveryUnknown === true || outcome === 'ambiguous' };
+  const result = web.status === 'fulfilled' ? web.value : {
+    devices: 0, sent: 0, removed: 0, failed: 0, deliveryUnknown: true, inboxStored: false,
+  };
+  let unknown = result.deliveryUnknown === true || outcome === 'ambiguous';
+  if (claim && !unknown && !result.inboxStored && !result.sent && outcome !== 'accepted') {
+    // Only the request that owns the claim can release it; no expiry-based resend of a possibly accepted event.
+    unknown = !await stableClaim(deps, { ...claim, operation: 'release' });
+  }
+  return { ...result, line: outcome, deliveryUnknown: unknown };
 }

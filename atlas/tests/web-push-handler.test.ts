@@ -25,13 +25,17 @@ const VAPID = { pub: 'BP4z9KsN6nGRTbVYI_c7VJSPQTBtkgcy27mlmlMoZIIgDll6e3vCYLocIn
 const UA = { p256dh: 'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4', auth: 'BTBZMqHH6r4Tts7J_aSIgg' };
 const CHART = 'https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol=2330.TW';
 type Row = Record<string, unknown>;
+const STABLE_EVENT = 'faa01234-ff00-5000-aaaa-bb1234567890';
+const STABLE_START = '2026-12-16T16:00:00.000Z';
+const STABLE_NOW = Date.parse('2026-12-18T00:00:00.000Z');
 const ENV: Record<string, string> = {
   SUPABASE_URL: 'https://offline.invalid', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY, ADMIN_LINE_USER_ID: OWNER, LINE_LOGIN_CHANNEL_ID: '2000000000',
   WEB_PUSH_VAPID_PUBLIC_KEY: VAPID.pub, WEB_PUSH_VAPID_PRIVATE_KEY: VAPID.priv, WEB_PUSH_SUBJECT: 'mailto:alerts@example.invalid',
 };
 
 /** An offline stand-in for public.atlas_web_push plus the storage-policy table and the push services. */
-function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string>; lineResponse?: (key: string) => Response; lostReservation?: boolean } = {}) {
+function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string>; lineResponse?: (key: string) => Response; lostReservation?: boolean; missingClaim?: boolean; beforePush?: () => Promise<void>;
+  inboxEnabled?: boolean; clock?: () => number; failClaimRelease?: boolean } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
@@ -39,6 +43,8 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   const logs: unknown[][] = [];
   const probes: string[] = [];
   const lineCalls: { key: string; to: string }[] = [];
+  const stableClaims = new Map<string, unknown>();
+  const inboxEvents = new Map<string, boolean>();
   const db = {
     from: (table: string) => {
       const query = {
@@ -48,7 +54,37 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
       return query;
     },
     rpc: async (name: string, parameters: Row) => {
+      if (name === 'atlas_stable_alert_claim') {
+        if (options.missingClaim) return { data: null, error: { code: 'PGRST202' } };
+        expect(parameters.scope).toBe('edge');
+        expect(Date.parse(String(parameters.session_start))).toBeLessThanOrEqual(options.clock?.() ?? STABLE_NOW);
+        const key = JSON.stringify([parameters.account, parameters.event, parameters.scope]);
+        if (parameters.operation === 'claim') {
+          if (stableClaims.has(key)) return { data: false, error: null };
+          stableClaims.set(key, parameters.attempt);
+          return { data: true, error: null };
+        }
+        expect(parameters.operation).toBe('release');
+        if (options.failClaimRelease) return { data: null, error: { code: 'offline' } };
+        const owned = stableClaims.get(key) === parameters.attempt;
+        if (owned) stableClaims.delete(key);
+        return { data: owned, error: null };
+      }
       if (name === 'atlas_notification_inbox') {
+        if (options.inboxEnabled) {
+          const payload = parameters.payload as Row;
+          const key = String(payload.eventId);
+          if (parameters.operation === 'offer') {
+            if (!inboxEvents.has(key)) inboxEvents.set(key, false);
+            return { data: true, error: null };
+          }
+          if (parameters.operation === 'readAll') {
+            for (const event of inboxEvents.keys()) inboxEvents.set(event, true);
+            return { data: true, error: null };
+          }
+          if (parameters.operation === 'reservePush') return { data: { handled: [], busy: [] }, error: null };
+          return { data: true, error: null };
+        }
         if (options.lostReservation) {
           if (parameters.operation === 'offer') return { data: true, error: null };
           expect(parameters.operation).toBe('reservePush');
@@ -78,16 +114,20 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
     }
     const headers = init!.headers as Record<string, string>;
     sent.push({ url, headers, body: new Uint8Array(init!.body as ArrayBuffer) });
+    await options.beforePush?.();
     const status = typeof options.status === 'function' ? options.status(url, headers) : options.status ?? 201;
     return new Response(status >= 400 && options.reason ? JSON.stringify({ reason: options.reason(url) }) : null, { status });
   };
-  const deps: webPush.PushDeps = { db, env: (name) => env[name], fetch: pushFetch, now: () => 1_800_000_000_000 };
+  const deps: webPush.PushDeps = { db, env: (name) => env[name], fetch: pushFetch, now: options.clock ?? (() => 1_800_000_000_000) };
   let serve!: (request: Request) => Promise<Response>;
   const source = readFileSync(new URL('../../supabase/functions/user-settings/index.ts', import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       manageFugleSelfGrant,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
     sendLinePushResult,
+    handlePushNotify: (req: Request, body: Row, runtime: webPush.PushDeps,
+      requireCloud: Parameters<typeof webPush.handlePushNotify>[3], line: Parameters<typeof webPush.handlePushNotify>[4]) =>
+      webPush.handlePushNotify(req, body, { ...runtime, now: options.clock ?? (() => STABLE_NOW) }, requireCloud, line),
     Deno: { env: { get: (name: string) => env[name] }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => db,
     // LINE verification for browser actions; every other fetch is a push service.
@@ -109,7 +149,7 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
     const response = await serve(new Request('https://offline.invalid/', { method: 'POST', headers, body: JSON.stringify(body) }));
     return { status: response.status, body: await response.json() };
   };
-  return { devices, rpcCalls, sent, logs, probes, deps, request, lineCalls };
+  return { devices, rpcCalls, sent, logs, probes, deps, request, lineCalls, stableClaims, inboxEvents };
 }
 
 const subscription = (endpoint = 'https://fcm.googleapis.com/fcm/send/abc') => ({ endpoint, keys: UA });
@@ -253,58 +293,107 @@ describe('push.notify server-to-server authentication', () => {
   });
 
 
-  it('counts only genuinely accepted LINE with zero subscriptions and scopes retries to the recipient', async () => {
-    const eventId = 'faa01234-ff00-5000-aaaa-bb1234567890';
+  it('counts only a real LINE acceptance and scopes the actual retry key to the recipient', async () => {
+    const eventId = STABLE_EVENT;
     const settings = (account: string) => ({
       grants: [{ line_user_id: account, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
       env: { ATLAS_LINE_CHANNEL_ACCESS_TOKEN: 'fixture-token' },
     });
-    const accepted = new Set<string>();
-    let dropReceipt = false;
-    const offline = fixture({ ...settings(A), lineResponse: (key) => {
-      if (accepted.has(key)) return new Response(null, { status: 409,
-        headers: dropReceipt ? undefined : { 'x-line-accepted-request-id': 'fixture-acceptance' } });
-      accepted.add(key);
-      return new Response(null, { status: 200 });
-    } });
-    const request = () => offline.request(notify({ stableDelivery: true, eventId }), bearer());
+    const accepted = fixture({ ...settings(A), lineResponse: () => new Response(null, { status: 409,
+      headers: { 'x-line-accepted-request-id': 'fixture-acceptance' } }) });
+    const withoutReceipt = fixture({ ...settings(A), lineResponse: () => new Response(null, { status: 409 }) });
+    const event = { stableDelivery: true, eventId, sessionStartAt: STABLE_START };
+    const request = () => accepted.request(notify(event), bearer());
     expect((await request()).body.data).toMatchObject({ sent: 0, devices: 0, line: 'accepted', deliveryUnknown: false });
-    expect((await request()).body.data.line).toBe('accepted');
-    expect(accepted.size).toBe(1);
-    expect(offline.lineCalls[0]).toEqual(offline.lineCalls[1]);
-    expect(offline.lineCalls[0].key).not.toBe(eventId);
-    dropReceipt = true;
-    expect((await request()).body.data.line).toBe('failed');
+    expect((await request()).body.data).toMatchObject({ sent: 0, line: 'ambiguous', deliveryUnknown: true });
+    expect(accepted.lineCalls).toHaveLength(1);
+    expect(accepted.lineCalls[0].key).not.toBe(eventId);
+    expect((await withoutReceipt.request(notify(event), bearer())).body.data.line).toBe('failed');
+    expect(withoutReceipt.lineCalls[0]).toEqual(accepted.lineCalls[0]);
     const other = 'U22222222222222222222222222222222';
     const otherUser = fixture({ ...settings(other), lineResponse: () => new Response(null, { status: 200 }) });
-    const otherResult = await otherUser.request(notify({ line_user_id: other, stableDelivery: true, eventId }), bearer());
+    const otherResult = await otherUser.request(notify({ ...event, line_user_id: other }), bearer());
     expect(otherResult.body.data.line).toBe('accepted');
     expect(otherUser.lineCalls[0].to).toBe(other);
-    expect(otherUser.lineCalls[0].key).not.toBe(offline.lineCalls[0].key);
+    expect(otherUser.lineCalls[0].key).not.toBe(accepted.lineCalls[0].key);
     const linked = 'E33333333333333333333333333333333';
     const previousLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: A, updated_at: '2026-12-15T00:00:00Z' }],
       lineResponse: () => new Response(null, { status: 200 }) });
-    const nextLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: other, updated_at: '2026-12-16T23:01:00Z' }],
+    const nextLink = fixture({ ...settings(linked), links: [{ account_key: linked, line_user_id: other, updated_at: '2026-12-16T16:00:00.000001Z' }],
       lineResponse: () => new Response(null, { status: 200 }) });
-    const linkedEvent = { line_user_id: linked, stableDelivery: true, eventId, sessionStartAt: '2026-12-16T16:00:00.000Z' };
+    const linkedEvent = { ...event, line_user_id: linked };
     await previousLink.request(notify(linkedEvent), bearer());
     expect(previousLink.lineCalls[0].to).toBe(A);
     expect((await nextLink.request(notify(linkedEvent), bearer())).body.data.line).toBe('no-target');
-    expect((await nextLink.request(notify({ ...linkedEvent, sessionStartAt: undefined }), bearer())).body.data.line).toBe('no-target');
+    expect((await nextLink.request(notify({ ...linkedEvent, sessionStartAt: undefined }), bearer())).status).toBe(400);
     expect(nextLink.lineCalls).toHaveLength(0);
     await nextLink.request(notify({ ...linkedEvent, eventId: 'faa01234-ff00-5001-aaaa-bb1234567890',
       sessionStartAt: '2026-12-17T16:00:00.000Z' }), bearer());
     expect(nextLink.lineCalls[0].to).toBe(other);
     expect(previousLink.lineCalls[0].key).not.toBe(nextLink.lineCalls[0].key);
-    expect((await offline.request(notify({ stableDelivery: true, eventId: 'invalid' }), bearer())).status).toBe(400);
-    expect(offline.lineCalls).toHaveLength(3);
+    expect((await accepted.request(notify({ ...event, eventId: 'invalid' }), bearer())).status).toBe(400);
+    expect(accepted.sent).toHaveLength(0);
+  });
+
+  it('admits exactly one concurrent physical push even with inbox disabled, with owner- and event-scoped receipts', async () => {
+    let started!: () => void;
+    let release!: () => void;
+    const entered = new Promise<void>(resolve => { started = resolve; });
+    const held = new Promise<void>(resolve => { release = resolve; });
+    let at = STABLE_NOW;
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      clock: () => at, beforePush: async () => { started(); await held; } });
+    offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    const first = offline.request(notify(event), bearer());
+    try {
+      await Promise.race([entered, first.then(result => { throw new Error(`provider POST was not entered: ${result.status}`); })]);
+      const overlap = await offline.request(notify(event), bearer());
+      expect(overlap.body.data).toMatchObject({ sent: 0, deliveryUnknown: true });
+      expect(offline.sent).toHaveLength(1);
+    } finally { release(); }
+    expect((await first).body.data).toMatchObject({ sent: 1, deliveryUnknown: false });
+    at += 5 * 60_000; // exceed the legacy inbox provider lease before retrying the same event
+    expect((await offline.request(notify(event), bearer())).body.data.deliveryUnknown).toBe(true);
+    expect(offline.sent).toHaveLength(1);
+    expect(offline.inboxEvents.size).toBe(0);
+    expect(offline.stableClaims.size).toBe(1);
+  });
+
+  it('does not reactivate read inbox-only events or report them as physical sends', async () => {
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+      inboxEnabled: true });
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    const first = await offline.request(notify(event), bearer());
+    expect(first.body.data).toMatchObject({ devices: 0, sent: 0, inboxStored: true, deliveryUnknown: false });
+    expect(offline.inboxEvents.get(STABLE_EVENT)).toBe(false);
+    expect((await offline.request({ action: 'push.inbox.readAll', idToken: 'line-token' })).status).toBe(200);
+    expect((await offline.request(notify(event), bearer())).body.data.deliveryUnknown).toBe(true);
+    expect(offline.inboxEvents.get(STABLE_EVENT)).toBe(true);
     expect(offline.sent).toHaveLength(0);
+    expect(offline.lineCalls).toHaveLength(0);
+  });
+
+  it('fails closed without the claim migration and retries only a confirmed pre-delivery failure', async () => {
+    let status = 400;
+    const event = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
+    for (const mode of ['missing', 'release lost', 'released'] as const) {
+      status = 400;
+      const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }],
+        missingClaim: mode === 'missing', failClaimRelease: mode === 'release lost', status: () => status });
+      offline.devices.push({ id: 'device-a', account: A, endpoint: subscription().endpoint, ...UA });
+      expect((await offline.request(notify(event), bearer())).body.data.deliveryUnknown).toBe(mode !== 'released');
+      status = 201;
+      expect((await offline.request(notify(event), bearer())).body.data.sent).toBe(mode === 'released' ? 1 : 0);
+      expect(offline.sent).toHaveLength(mode === 'missing' ? 0 : mode === 'release lost' ? 1 : 2);
+      expect((await offline.request(notify({ ...event, sessionStartAt: '2026-12-11T16:00:00.000Z' }), bearer())).status).toBe(400);
+    }
   });
 
   it('labels a post-send provider error as unconfirmed rather than a proven rejection', async () => {
     const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }], status: 500 });
     offline.devices.push({ id: 'device-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/uncertain', ...UA });
-    const { body } = await offline.request(notify({ stableDelivery: true, eventId: 'faa01234-ff00-5000-aaaa-bb1234567890' }), bearer());
+    const { body } = await offline.request(notify({ stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START }), bearer());
     expect(body.data).toMatchObject({ devices: 1, sent: 0, line: 'not-configured', deliveryUnknown: true });
     expect(offline.sent).toHaveLength(1);
   });
@@ -316,7 +405,7 @@ describe('push.notify server-to-server authentication', () => {
       lineResponse: () => new Response(null, { status: 200 }),
     });
     offline.devices.push({ id: 'device-a', account: A, endpoint: 'https://fcm.googleapis.com/fcm/send/uncertain', ...UA });
-    const { body } = await offline.request(notify({ stableDelivery: true, eventId: 'faa01234-ff00-5000-aaaa-bb1234567890' }), bearer());
+    const { body } = await offline.request(notify({ stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START }), bearer());
     expect(body.data).toMatchObject({ sent: 0, line: 'accepted', deliveryUnknown: true });
     expect(offline.sent).toHaveLength(0);
     expect(offline.lineCalls).toHaveLength(1);

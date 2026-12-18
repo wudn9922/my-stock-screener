@@ -2,6 +2,8 @@
 import io
 import uuid
 import unittest
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event, Lock
 from contextlib import redirect_stdout
 from types import SimpleNamespace
 
@@ -43,13 +45,32 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response=None, error=None):
+    def __init__(self, response=None, error=None, *, claims=None, missing_ledger=False):
         self.calls = []
+        self.claim_calls = []
+        self.ledger, self.ledger_lock = ({}, Lock()) if claims is None else claims
+        self.missing_ledger = missing_ledger
         self.response = response or FakeResponse()
         self.error = error
         self.closed = False
 
     def post(self, url, **kwargs):
+        if url.endswith('/rest/v1/rpc/atlas_stable_alert_claim'):
+            self.claim_calls.append((url, kwargs))
+            if self.missing_ledger:
+                return FakeResponse(404, {"code": "PGRST202"})
+            body = kwargs["json"]
+            key = (body["account"], body["event"], body["scope"])
+            with self.ledger_lock:
+                if body["operation"] == "claim":
+                    won = key not in self.ledger
+                    if won:
+                        self.ledger[key] = body["attempt"]
+                else:
+                    won = self.ledger.get(key) == body["attempt"]
+                    if won:
+                        del self.ledger[key]
+            return FakeResponse(data=won)
         self.calls.append((url, kwargs))
         if self.error:
             raise self.error
@@ -73,7 +94,9 @@ class FakeDiscord:
         return self.sent
 
     def send_drawing_breakout(self, content):
-        return True
+        if self.error:
+            raise self.error
+        return self.sent
 
     def close(self):
         self.closed = True
@@ -217,31 +240,36 @@ class WebPushTests(unittest.TestCase):
             candidate[index] = value
             self.assertNotEqual(reference, event_identity(*candidate))
 
+    @staticmethod
+    def breakout_inputs(group="fixture"):
+        from datetime import datetime
+        from breakout_alert.market_clock import get_market_decisions
+
+        return dict(
+            config={"ticker": "2330.TW", "group_id": group, "group_name": group, "market": "TW", "ma_list": [20]},
+            quote=SimpleNamespace(price=1050, display_name="", source="fixture", quoted_at=""),
+            analysis=SimpleNamespace(ma_values={"20": 1000}, volume_ratio=None, current_cumulative_volume=None,
+                                     previous_cumulative_volume=None, current_session_date="2026-12-17",
+                                     previous_session_date="2026-12-16", volume_source=None, volume_cutoff_minute=None),
+            decision=get_market_decisions(datetime.fromisoformat("2026-12-17T06:00:00+00:00"))["TW"],
+        )
+
+    class State:
+        def __init__(self, drop_final=False):
+            self.row = {"ma_period": 20, "previous_side": "below"}
+            self.drop_final = drop_final
+
+        def get_states_for_stock(self, *_):
+            return [dict(self.row)]
+
+        def upsert_alert_state(self, **state):
+            if self.drop_final and state.get("last_alert_at"):
+                raise RuntimeError("fixture refuses final receipt")
+            self.row = {**self.row, **state}
+
     def test_ma_monitor_durable_claim_blocks_second_round_after_timeout_or_legacy_0_0(self):
         from breakout_alert.breakout_engine import BreakoutEngine
-        from breakout_alert.market_clock import get_market_decisions
-        from datetime import datetime
 
-        class State:
-            def __init__(self, drop_final):
-                self.row = {"ma_period": 20, "previous_side": "below"}
-                self.drop_final = drop_final
-
-            def get_states_for_stock(self, *_):
-                return [self.row]
-
-            def upsert_alert_state(self, **state):
-                if self.drop_final and state.get("last_alert_at"):
-                    raise RuntimeError("fixture refuses final receipt")
-                self.row = {**self.row, **state}
-
-        config = {"ticker": "2330.TW", "group_id": "fixture", "group_name": "fixture",
-                  "market": "TW", "ma_list": [20]}
-        quote = SimpleNamespace(price=1050, display_name="", source="fixture", quoted_at="")
-        analysis = SimpleNamespace(ma_values={"20": 1000}, volume_ratio=None, current_cumulative_volume=None,
-                                   previous_cumulative_volume=None, current_session_date="2026-12-17",
-                                   previous_session_date="2026-12-16", volume_source=None, volume_cutoff_minute=None)
-        decision = get_market_decisions(datetime.fromisoformat("2026-12-17T06:00:00+00:00"))["TW"]
         for failure, drop_final in (("timeout", False), ("legacy", False), ("final-write", True)):
             with self.subTest(failure=failure):
                 if failure == "timeout":
@@ -253,10 +281,12 @@ class WebPushTests(unittest.TestCase):
                 else:
                     session, discord = FakeSession(), FakeDiscord(sent=False)
                 push = WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session)
-                state = State(drop_final)
+                state = self.State(drop_final)
                 engine = BreakoutEngine(state, PushingNotifier(discord, push, USER))
+
                 def step(engine=engine):
-                    return self.quiet(engine.process_config, config=config, quote=quote, analysis=analysis, decision=decision)[0][0]
+                    return self.quiet(engine.process_config, **self.breakout_inputs())[0][0]
+
                 if drop_final:
                     with self.assertRaisesRegex(RuntimeError, "final receipt"):
                         step()
@@ -267,7 +297,75 @@ class WebPushTests(unittest.TestCase):
                 self.assertEqual(len(session.calls), 1)
                 self.assertEqual(session.calls[0][1]["json"]["eventId"],
                                  event_identity(USER, "2330.TW", "ma", "sma:1D:20", "breakout_up", "2026-12-17"))
+                claim = session.claim_calls[0][1]
+                self.assertEqual(claim["json"]["event"], session.calls[0][1]["json"]["eventId"])
+                self.assertEqual(claim["json"]["scope"], "monitor")
+                self.assertFalse(claim["allow_redirects"])
                 self.assertNotIn("last_alert_at", state.row)
+
+    def test_two_owner_readers_and_different_groups_share_one_outbound_claim(self):
+        from breakout_alert.breakout_engine import BreakoutEngine
+
+        claimed, unblock = Event(), Event()
+
+        class HeldDiscord(FakeDiscord):
+            def send_breakout(self, **kwargs):
+                claimed.set()
+                if not unblock.wait(3):
+                    raise AssertionError("second reader did not complete")
+                return super().send_breakout(**kwargs)
+
+        ledger = ({}, Lock())
+        states = [self.State(), self.State()]
+        sessions = [FakeSession(claims=ledger), FakeSession(claims=ledger)]
+        notifiers = [HeldDiscord(), FakeDiscord()]
+        engines = [BreakoutEngine(state, PushingNotifier(discord,
+                    WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER))
+                   for state, discord, session in zip(states, notifiers, sessions, strict=True)]
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            winner = executor.submit(engines[0].process_config, **self.breakout_inputs("A"))
+            try:
+                self.assertTrue(claimed.wait(3))
+                loser = executor.submit(engines[1].process_config, **self.breakout_inputs("B"))
+                self.assertEqual(loser.result(timeout=3)[0].action, "alert_unconfirmed")
+            finally:
+                unblock.set()
+            self.assertEqual(winner.result(timeout=3)[0].action, "alert_sent")
+        self.assertEqual([s.row["previous_side"] for s in states], ["above", "above"])
+        self.assertIn("last_alert_at", states[0].row)
+        self.assertNotIn("last_alert_at", states[1].row)
+        self.assertEqual([d.calls for d in notifiers], [1, 0])
+        self.assertEqual([len(s.calls) for s in sessions], [1, 0])
+        self.assertEqual(sessions[0].claim_calls[0][1]["json"]["event"], sessions[1].claim_calls[0][1]["json"]["event"])
+
+    def test_monitor_known_rejection_can_retry_but_discord_timeout_cannot_and_inbox_accepts(self):
+        from breakout_alert.breakout_engine import BreakoutEngine
+
+        for stage, expected in (("read-timeout", "alert_unconfirmed"), ("connect-timeout", "alert_failed"),
+                                ("inbox", "alert_sent"), ("missing-ledger", "alert_unconfirmed")):
+            with self.subTest(stage=stage):
+                reply = FakeResponse(data={"ok": True, "data": {"devices": 0, "sent": 0, "line": "no-target",
+                    "deliveryUnknown": False, "inboxStored": stage == "inbox"}})
+                session = FakeSession(reply, missing_ledger=stage == "missing-ledger")
+                error = (requests.ReadTimeout("private-task") if stage == "read-timeout" else
+                         requests.ConnectTimeout("private-task") if stage == "connect-timeout" else None)
+                discord = FakeDiscord(sent=False, error=error)
+                engine = BreakoutEngine(self.State(), PushingNotifier(discord,
+                    WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER))
+                result, output = self.quiet(engine.process_config, **self.breakout_inputs())
+                self.assertEqual(result[0].action, expected)
+                self.assertNotIn("private-task", output)
+                if stage == "inbox":
+                    self.assertIn("站內通知已存入", output)
+                if stage == "connect-timeout":
+                    discord.error, discord.sent = None, True
+                    self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "alert_sent")
+                    self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], ["claim", "release", "claim"])
+                    self.assertEqual(len(session.calls), 2)
+                else:
+                    self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
+                    self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], ["claim"])
+                    self.assertEqual(len(session.calls), 0 if stage == "missing-ledger" else 1)
 
     def test_close_closes_both(self):
         session, discord = FakeSession(), FakeDiscord()

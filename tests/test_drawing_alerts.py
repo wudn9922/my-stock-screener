@@ -10,6 +10,8 @@ import os
 import subprocess
 import sys
 import unittest
+
+import requests
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
@@ -103,7 +105,7 @@ class FakeNotifier:
 
     def send_drawing_breakout(self, content):
         if self.fail:
-            raise RuntimeError("discord down")
+            raise requests.ConnectTimeout("discord down")
         self.messages.append(content)
         return True
 
@@ -422,35 +424,61 @@ class EngineTest(unittest.TestCase):
             self.cycle(101.5)
         self.assertEqual(len(self.notifier.messages), 1)
 
-    def test_unconfirmed_phone_drawing_is_not_repeated_after_discord_failed_or_unset(self):
+    def test_drawing_uncertain_or_known_failure_preserves_the_correct_retry_state(self):
         from unittest.mock import Mock
-        import requests
         from breakout_alert.web_push import PushingNotifier, WebPushClient, event_identity
 
-        for failure in ("timeout", "legacy-0/0"):
+        for failure in ("phone-timeout", "legacy-0/0", "discord-timeout", "discord-503", "confirmed-no-delivery"):
             with self.subTest(failure=failure):
                 self.store = FakeStore()
-                discord, http = Mock(), Mock()
-                if failure == "timeout":
-                    discord.send_drawing_breakout.side_effect = RuntimeError("fixture Discord exception")
-                    http.post.side_effect = requests.ReadTimeout("fixture Edge receipt lost")
-                else:
-                    discord.send_drawing_breakout.return_value = False
-                    http.post.return_value.status_code = 200
-                    http.post.return_value.json.return_value = {"ok": True, "data": {"sent": 0, "devices": 0}}
+                discord = object.__new__(DiscordNotifier)
+                discord.webhook_url = "https://discord.invalid/fixture"
+                discord.session = Mock()
+                discord.session.post.return_value.status_code = 503 if failure == "discord-503" else 404
+                if failure == "discord-timeout":
+                    discord.session.post.side_effect = requests.ReadTimeout("fixture Discord receipt lost")
+                if failure == "legacy-0/0":
+                    discord.webhook_url = None
+                transport, calls = Mock(), []
+                ledger = {}
+                def post(url, ledger=ledger, calls=calls, failure=failure, **args):
+                    payload = args["json"]
+                    if url.endswith('/rest/v1/rpc/atlas_stable_alert_claim'):
+                        if payload["operation"] == "claim":
+                            won = not ledger
+                            if won:
+                                ledger.update(payload)
+                        else:
+                            won = ledger["attempt"] == payload["attempt"]
+                            if won:
+                                ledger.clear()
+                        value = won
+                    else:
+                        calls.append(payload)
+                        if failure == "phone-timeout":
+                            raise requests.ReadTimeout("fixture Edge receipt lost")
+                        value = {"ok": True, "data": {"sent": 0, "devices": 0}}
+                        if failure != "legacy-0/0":
+                            value["data"].update(line="no-target", deliveryUnknown=False)
+                    return SimpleNamespace(status_code=200, json=lambda: value)
+                transport.post.side_effect = post
                 owner = "U" + "1" * 32
-                push = WebPushClient("https://fixture.supabase.co/settings", "offline-key", session=http)
+                push = WebPushClient("https://fixture.supabase.co/settings", "offline-key", session=transport)
                 self.engine = da.DrawingAlertEngine(self.store, PushingNotifier(discord, push, owner))
                 self.cycle(98)
                 self.cycle(101)
                 summary = self.cycle(101.2)
-                self.assertEqual(summary["alert_unconfirmed"], 1)
+                known = failure == "confirmed-no-delivery"
+                self.assertEqual(summary["alert_failed" if known else "alert_unconfirmed"], 1)
                 self.assertEqual(summary.get("alert_sent", 0), 0)
-                self.assertEqual(self.cycle(101.5).get("alert_sent", 0), 0)
-                discord.send_drawing_breakout.assert_called_once()
-                http.post.assert_called_once()
-                self.assertEqual(http.post.call_args.kwargs["json"]["eventId"],
+                self.assertEqual(len(calls), 1)
+                self.assertEqual(calls[0]["eventId"],
                                  event_identity(owner, "2330.TW", "drawing", "1D:h1#h", "breakout_up", "2026-10-09"))
+                discord.session.post.side_effect = None
+                discord.session.post.return_value.status_code = 204
+                self.assertEqual(self.cycle(101.5).get("alert_sent", 0), int(known))
+                self.assertEqual(len(calls), 1 + int(known))
+                self.assertEqual(discord.session.post.call_count, 0 if failure == "legacy-0/0" else 1 + int(known))
 
     def test_no_write_when_nothing_changed(self):
         self.cycle(98)
@@ -747,7 +775,9 @@ class NotifierTest(unittest.TestCase):
         posted = []
 
         class Session:
-            def post(self, url, json, timeout):
+            def post(self, url, json, timeout, *, allow_redirects):
+                if allow_redirects:
+                    raise AssertionError("Discord webhook must not forward a POST to a redirect")
                 posted.append(json)
                 return responses.pop(0)
 
@@ -767,7 +797,9 @@ class NotifierTest(unittest.TestCase):
 
     def test_send_drawing_breakout_raises_on_error(self):
         class Session:
-            def post(self, url, json, timeout):
+            def post(self, url, json, timeout, *, allow_redirects):
+                if allow_redirects:
+                    raise AssertionError("Discord webhook must not forward a POST to a redirect")
                 return SimpleNamespace(status_code=500, json=lambda: {}, text="boom")
 
         notifier = DiscordNotifier.__new__(DiscordNotifier)

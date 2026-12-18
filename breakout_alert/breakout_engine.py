@@ -2,7 +2,7 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
-from breakout_alert.web_push import Delivery, PushingNotifier
+from breakout_alert.web_push import Delivery, DiscordDeliveryUnknown, PushingNotifier
 
 
 # 向上突破需高於均線 1%
@@ -540,10 +540,12 @@ class BreakoutEngine:
                 )
             except Exception as exc:
                 failure_message = type(exc).__name__
-                sent = Delivery.UNCONFIRMED if claimed else Delivery.FAILED
+                sent = Delivery.UNCONFIRMED if claimed or isinstance(exc, DiscordDeliveryUnknown) else Delivery.FAILED
                 print(f"⚠️ 通知狀態：{failure_message}")
 
             if sent is Delivery.UNCONFIRMED:
+                if not claimed:
+                    self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
                 results.append(BreakoutResult(
                     ticker=ticker, group_id=group_id, ma_period=ma_period,
                     previous_side=previous_side, current_side=current_side,

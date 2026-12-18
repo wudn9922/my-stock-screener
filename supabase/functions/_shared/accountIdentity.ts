@@ -97,8 +97,9 @@ export async function resolveStableLineRecipient(database: Pick<Database, 'from'
   const start = Date.parse(sessionStartAt);
   if (!Number.isFinite(start) || new Date(start).toISOString() !== sessionStartAt) return null;
   const row = await readLink(database, 'account_key', accountKey, true);
+  // Date.parse truncates sub-ms DB timestamps; equality is not proof the link predates midnight.
   const changed = Date.parse(row?.updated_at ?? '');
-  return row?.account_key === accountKey && row.line_user_id && Number.isFinite(changed) && changed <= start
+  return row?.account_key === accountKey && row.line_user_id && Number.isFinite(changed) && changed < start
     ? row.line_user_id : null;
 }
 
