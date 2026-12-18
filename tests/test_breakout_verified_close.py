@@ -106,8 +106,9 @@ class VerifiedCloseTests(TestCase):
             ("yahoo_1m", "2026-12-17T04:49:00+00:00"),
         ]
         self.provider.get_market_quotes = Mock(return_value={
-            code:PriceQuote(code,"TW",200,source,stamp)
-            for code,(source,stamp) in zip(codes,timed,strict=True)
+            code: PriceQuote(code, "TW", 200, source, stamp,
+                             _batch_received_at=self.now if source == "yahoo_1m" else None)
+            for code, (source, stamp) in zip(codes, timed, strict=True)
         })
         result = self.provider.get_due_quotes([{"ticker":code,"market":"TW"} for code in codes], {"TW":session})
         self.assertEqual(set(result), {"2330.TW"})
@@ -149,7 +150,8 @@ class VerifiedCloseTests(TestCase):
             "6488.TWO":"2026-12-16T02:15:35+00:00",
         }
         self.provider.get_market_quotes = Mock(return_value={
-            symbol:PriceQuote(symbol,"TW",200,"yahoo_1m",stamp) for symbol,stamp in stamps.items()
+            symbol: PriceQuote(symbol, "TW", 200, "yahoo_1m", stamp, _batch_received_at=self.now)
+            for symbol, stamp in stamps.items()
         })
         quotes = self.provider.get_due_quotes([{"ticker":s,"market":"TW"} for s in stamps], {"TW":session})
         self.assertEqual(set(quotes), {"2330.TW"})
@@ -158,17 +160,81 @@ class VerifiedCloseTests(TestCase):
         mis = PriceQuote("2330.TW","TW",200,"twse_mis",stamps["2330.TW"])
         self.assertFalse(valid_monitor_trade(us,self.now,"2026-12-17"))
         self.assertFalse(valid_monitor_trade(mis,self.now,"2026-12-17"))
-        stamps = {"2330.TW":"2026-12-17T00:59:59+00:00"}
-        self.provider.get_market_quotes.return_value = {
-            "2330.TW": PriceQuote("2330.TW","TW",200,"twse_mis",stamps["2330.TW"])
-        }
-        self.now = instant("2026-12-17T01:00:04+00:00")
-        configs = [{"ticker":"2330.TW","market":"TW"}]
-        self.assertEqual(self.provider.get_due_quotes(configs, {"TW":get_tw_market_decision(self.now)}), {})
+        self.now = instant("2026-12-17T01:15:04+00:00")
+        opening = get_tw_market_decision(self.now)
+        self.assertTrue(opening.should_run)
+        configs = [{"ticker": "2330.TW", "market": "TW"}]
+        for source in ("twse_mis", "yahoo_1m"):
+            with self.subTest(source=source):
+                self.provider.get_market_quotes.return_value = {
+                    "2330.TW": PriceQuote("2330.TW", "TW", 200, source, "2026-12-17T00:59:59+00:00",
+                                          _batch_received_at=self.now if source == "yahoo_1m" else None),
+                }
+                self.assertEqual(self.provider.get_due_quotes(configs, {"TW": opening}), {})
         self.provider.get_market_quotes.reset_mock()
         closed = get_tw_market_decision(instant("2026-12-19T02:15:00+00:00"))
         self.assertEqual(self.provider.get_due_quotes(configs, {"TW":closed}), {})
         self.provider.get_market_quotes.assert_not_called()
+
+    def test_each_yahoo_batch_uses_its_own_receipt_despite_later_batches_and_fast_info(self):
+        self.now = instant("2026-12-17T02:15:00+00:00")
+        session = get_tw_market_decision(self.now)
+        self.provider.http.get.return_value = response({"msgArray": [
+            {"c": "2330", "ex": "tse", "d": "20261217", "t": "10:14:50", "z": "998"},
+        ]})
+        expected_first = "2026-12-17T01:55:00+00:00"
+        first = pd.DataFrame({
+            ("Close", "2308.TW"): [100, None],
+            ("Close", "2454.TW"): [None, 1750],
+        }, index=pd.DatetimeIndex([expected_first, "2026-12-17T02:15:26+00:00"]))
+        second = pd.DataFrame({
+            ("Close", "1101.TW"): [50],
+            ("Close", "6488.TWO"): [None],
+        }, index=pd.DatetimeIndex(["2026-12-17T01:56:00+00:00"]))
+        first.columns = pd.MultiIndex.from_tuples(first.columns)
+        second.columns = pd.MultiIndex.from_tuples(second.columns)
+
+        def batch(*, tickers, **kwargs):
+            if tickers == ["2308.TW", "2454.TW"]:
+                self.now = instant("2026-12-17T02:15:25+00:00")
+                return first  # 2308 is 20m25s old; 2454 is not yet observable.
+            self.assertEqual(tickers, ["1101.TW", "6488.TWO"])
+            self.now = instant("2026-12-17T02:17:25+00:00")
+            return second  # Two minutes later; 1101 is genuinely 21m25s old.
+
+        def slow_fast_info(ticker, market, session_type):
+            self.now = instant("2026-12-17T02:19:25+00:00")
+            return PriceQuote(ticker, market, 800, "yahoo_fast_info", self.now.isoformat())
+
+        configs = [{"ticker": symbol, "market": "TW"}
+                   for symbol in ("2330.TW", "2308.TW", "2454.TW", "1101.TW", "6488.TWO")]
+        with (
+            patch("breakout_alert.price_provider.YAHOO_CHUNK_SIZE", 2),
+            patch("breakout_alert.price_provider.yf.download", side_effect=batch) as download,
+            patch.object(self.provider, "get_fast_info_quote", side_effect=slow_fast_info) as fast_info,
+            patch("breakout_alert.price_provider.fill_missing_names", side_effect=lambda http, quotes: quotes),
+        ):
+            quotes = self.provider.get_due_quotes(configs, {"TW": session})
+
+        self.assertEqual(set(quotes), {"2330.TW", "2308.TW"})
+        self.assertEqual(quotes["2330.TW"].source, "twse_mis")
+        self.assertEqual(quotes["2308.TW"].source, "yahoo_1m")
+        self.assertEqual(quotes["2308.TW"].quoted_at, expected_first)
+        self.assertNotIn("_batch_received_at", quotes["2308.TW"].to_dict())
+        self.assertEqual(download.call_count, 2)
+        fast_info.assert_called_once_with("6488.TWO", "TW", "regular")
+
+    def test_yahoo_requires_aware_batch_receipt_at_or_after_scheduling(self):
+        session = get_tw_market_decision(instant("2026-12-17T02:15:00+00:00"))
+        self.now = instant("2026-12-17T02:15:35+00:00")
+        code = "2330.TW"
+        stamp = "2026-12-17T01:55:00+00:00"
+        config = [{"ticker": code, "market": "TW"}]
+        for received in (None, instant("2026-12-17T02:15:35"), instant("2026-12-17T02:14:59+00:00")):
+            with self.subTest(received=received):
+                quote = PriceQuote(code, "TW", 200, "yahoo_1m", stamp, _batch_received_at=received)
+                self.provider.get_market_quotes = Mock(return_value={code: quote})
+                self.assertEqual(self.provider.get_due_quotes(config, {"TW": session}), {})
 
     def test_yahoo_preserves_provider_time_marks_delay_and_never_fakes_timestamp(self):
         prices = pd.DataFrame({"Close":[949], "Volume":[1000]},
