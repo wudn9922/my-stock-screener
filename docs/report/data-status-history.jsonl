@@ -755,3 +755,11 @@
 {"kind":"workflow","id":"breadth-calibration.yml","status":"skipped","lastSuccessAt":"2026-12-18T19:30:31+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T05:04:51.649716+00:00"}
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"failure","lastSuccessAt":"2026-12-18T10:14:03+00:00","reasonCode":"schedule-late","observedAt":"2026-12-19T05:04:51.649716+00:00"}
 {"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-18T22:27:07+00:00","reasonCode":"schedule-late","observedAt":"2026-12-19T05:04:51.649716+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-19T05:44:33+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"workflow","id":"insider-buys-us.yml","status":"in_progress","lastSuccessAt":"2026-12-18T15:38:07+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"workflow","id":"market-extras.yml","status":"success","lastSuccessAt":"2026-12-19T06:56:46+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"workflow","id":"schedule-us-saturday.yml","status":"late","lastSuccessAt":null,"reasonCode":"schedule-late","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"source","id":"world-brent","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-18","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"source","id":"world-gold","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-18","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"source","id":"world-silver","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-18","observedAt":"2026-12-19T08:49:30.587529+00:00"}
+{"kind":"source","id":"world-copper","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-18","observedAt":"2026-12-19T08:49:30.587529+00:00"}
