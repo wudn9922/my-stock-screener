@@ -1,8 +1,9 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { EmptyWatchlist, WatchlistBoard } from '../src/ui/WatchlistBoard';
 import { liveQuotes } from '../src/market-data/LiveQuotes';
 import { createWatchlist } from '../src/watchlists/model';
+import { marketProxyAccess } from '../src/market-data/marketProxyAccess';
 
 it('A1 renders the live receive time inside the existing toolbar, with its stable test id', () => {
   const feed = liveQuotes(), before = feed.lastUpdatedAt;
@@ -38,4 +39,16 @@ it('keeps the view switch but does not render inert quotation tabs in holdings m
   expect(html).not.toContain('行情來源');
   expect(html).not.toContain('突破訊號');
   expect(html).not.toContain('LINE 熱門');
+});
+
+it('a populated US board can render without reading a browser market account', () => {
+  const access = vi.spyOn(marketProxyAccess, 'getSnapshot').mockReturnValue({ status: 'ready' });
+  try {
+    const list = createWatchlist({ name: 'US', market: 'US', kind: 'manual', group: 'universe-us', filters: '', symbols: ['ANT'] });
+    const html = renderToStaticMarkup(<WatchlistBoard onCreate={() => undefined} list={list} lists={[list]} parameters={[]} parametersReady
+      onSelectList={() => undefined} openChart={() => undefined} navigate={() => undefined} />);
+    expect(html).toContain('ANT 行情，開啟個股');
+    expect(html).not.toContain('board-extended-quote');
+    expect(access).not.toHaveBeenCalled();
+  } finally { access.mockRestore(); }
 });

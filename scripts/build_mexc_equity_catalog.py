@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Publish public MEXC pair -> verified equity identities. No holdings, keys or quotes."""
+from __future__ import annotations
+
+import argparse
+import csv
+from datetime import datetime, timezone
+import io
+import json
+from pathlib import Path
+import re
+from urllib.parse import urlparse
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from zoneinfo import ZoneInfo
+
+from lxml import etree, html
+
+ORIGIN = 'https://www.mexc.com'
+LISTINGS = ORIGIN + '/announcements/new-listings/stocks-52'
+SPOT = 'https://api.mexc.com/api/v3/exchangeInfo'
+FUTURES = 'https://api.mexc.com/api/v1/contract/detail/country'
+ONDO = 'https://raw.githubusercontent.com/ondoprotocol/ondo-global-markets-token-list/main/tokenlist.json'
+NYSE_NASDAQ = 'https://www.nasdaqtrader.com/dynamic/SymDir/'
+PATH = Path('docs/report/mexc-equity-catalog.json')
+ARTICLE = re.compile(r'/announcements/article/[a-z0-9-]{1,180}-[0-9]{8,20}')
+TITLE = re.compile(r'(?:First in Market: )?MEXC to List ([A-Z]{1,8}) Stock Futures on [A-Za-z]{3} \d{1,2}')
+ONDO_NOTICE = re.compile(r'MEXC to (?:Launch|List) .*Ondo.*Tokenized Stock.*Spot', re.I)
+PAIR = re.compile(r'([A-Z0-9]{1,20})_USDT')
+EVM = re.compile(r'0x[0-9a-fA-F]{40}')
+US_TICKER = re.compile(r'[A-Z]{1,8}(?:-[A-Z]{1,2})?')
+TW_TICKER = re.compile(r'[0-9]{4,6}[A-Z]?\.(?:TW|TWO)')
+AMBIGUOUS_FUTURES = {'ARGXSTOCK_USDT'}  # Nasdaq ADSs and Euronext Brussels ordinary shares.
+CORE = {'spot': {'BTC/USDT', 'ETH/USDT', 'AAPLON/USDT'}, 'futures': {'BTC_USDT', 'ETH_USDT', 'AAPLSTOCK_USDT'}}
+MAX_ROWS = 3000
+MAX_SOURCE_BYTES = 16 * 1024 * 1024
+MAX_NOTICES = 12
+MAX_REPORT = 512_000
+
+
+class InvalidSource(ValueError):
+    """A transport or structural failure must leave the published catalogue unchanged."""
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def get(url):
+    request = Request(url, headers={'User-Agent': 'Atlas public MEXC mapping/1.0'})
+    with build_opener(NoRedirect()).open(request, timeout=12) as response:
+        if response.status != 200:
+            raise InvalidSource('public source did not return 200')
+        body = response.read(MAX_SOURCE_BYTES + 1)
+        if len(body) > MAX_SOURCE_BYTES:
+            raise InvalidSource('public source exceeded its size budget')
+    return body.decode('utf-8')
+
+
+def text(node):
+    return ' '.join(node.text_content().split())
+
+
+def exact_path(value, pattern):
+    parsed = urlparse(value)
+    if (parsed.scheme, parsed.netloc) not in {('', ''), ('https', 'www.mexc.com')} or not parsed.path.startswith('/'):
+        return None
+    return parsed.path if pattern.fullmatch(parsed.path) else None
+
+
+def listing_links(raw):
+    doc = html.fromstring(raw)
+    all_articles = set()
+    futures = {}
+    for link in doc.xpath('//a[@href]'):
+        path = exact_path(link.get('href', ''), ARTICLE)
+        if path:
+            all_articles.add(path)
+            title = text(link)
+            match = TITLE.search(title)
+            if match:
+                futures.setdefault(path, match[1])
+            elif ONDO_NOTICE.search(title):
+                futures.setdefault(path, None)
+    if len(all_articles) < 4:  # block/error/template responses must not be mistaken for a listings page
+        raise InvalidSource('incomplete stock announcements index')
+    return list(futures.items())
+
+
+def issuer_words(name):
+    # Normalize only formatting/legal suffixes, not issuer or share class words.
+    return [word for word in re.findall(r'[a-z0-9]+', name.casefold())
+            if word not in {'inc', 'incorporated', 'corp', 'corporation', 'plc', 'limited', 'ltd', 'the'}]
+
+
+def future_listing(raw, ticker, now, security_name):
+
+    doc = html.fromstring(raw)
+    if not any((match := TITLE.fullmatch(text(node))) and match[1] == ticker for node in doc.xpath('//h1')):
+        return None
+    headings = [node for node in doc.xpath('//h2|//h3') if text(node).rstrip('?') == f'What Is {ticker}']
+    # A confirmed US directory ticker alone does not prove the issuer/share class.
+    # Reject non-ordinary descriptions such as depositary shares unless an exact
+    # existing review maps them. An uncatalogued foreign pair remains MEXC-only.
+    name = re.split(r'\s+[-–]\s+', security_name, maxsplit=1)
+    if len(name) == 2 and not re.fullmatch(r'(?:common stock|ordinary shares|common shares|etf)', name[1], re.I):
+        return None
+    display = issuer_words(name[0])
+    if len(headings) != 1 or not display:
+        return None
+    description = headings[0].getnext()
+    if description is None:
+        return None
+    # Announcements start the description with an issuer followed by a comma or
+    # a linking verb. Use equality, not substring, prefix or fuzzy-name matching.
+    raw_name = re.split(r',?\s+(?:is|engages|operates|provides|focuses|designs)\b', text(description), maxsplit=1)[0]
+    parts = raw_name.strip(' ,').split(',')
+    names = {tuple(issuer_words(parts[0]))}
+    if len(parts) > 1 and not issuer_words(parts[1]):
+        names.add(tuple(issuer_words(','.join(parts[:2]))))
+    if tuple(display) not in names:
+        return None
+    pairs = set()
+    for table in doc.xpath('//table'):
+        listing_date = None
+        links = []
+        for row in table.xpath('.//tr'):
+            cells = row.xpath('./td|./th')
+            if len(cells) != 2:
+                continue
+            label, detail = text(cells[0]).casefold(), cells[1]
+            if label == 'listing time':
+                try:
+                    listing_date = datetime.strptime(text(detail), '%b %d, %Y, %H:%M (UTC)').replace(tzinfo=timezone.utc)
+                except ValueError:
+                    continue
+            if label == 'trading pair':
+                links.extend(detail.xpath('.//a[@href]'))
+        if listing_date is None or listing_date > now:
+            continue
+        for link in links:
+            path = exact_path(link.get('href', ''), re.compile(r'/futures/[A-Z0-9]{1,20}_USDT'))
+            if path and text(link) in {ticker + 'USDT', ticker + '/USDT'}:
+                pairs.add(path.removeprefix('/futures/'))
+    return next(iter(pairs)) if len(pairs) == 1 else None
+
+
+def announced_spot(raw):
+    """The exchange's explicit spot pair + ERC-20 contract, never strip a ticker suffix."""
+    doc = html.fromstring(raw)
+    if not any(ONDO_NOTICE.search(text(node)) for node in doc.xpath('//h1')):
+        return
+    for table in doc.xpath('//table'):
+        rows = table.xpath('.//tr')
+        header = [text(c).casefold() for c in rows[0].xpath('./th|./td')] if rows else []
+        if not {'trading pair', 'smart contracts'} <= set(header):
+            continue
+        for row in rows[1:]:
+            pairs, addresses = set(), set()
+            for link in row.xpath('./td//a[@href]'):
+                href = link.get('href', '')
+                path = exact_path(href, re.compile(r'/exchange/[A-Z0-9]{1,20}_USDT'))
+                if path:
+                    pair = path.removeprefix('/exchange/').replace('_', '/')
+                    if text(link) == pair:
+                        pairs.add(pair)
+                parsed = urlparse(href)
+                parts = parsed.path.split('/')
+                if (parsed.scheme == 'https' and parsed.netloc == 'etherscan.io' and len(parts) == 3
+                        and parts[1] == 'token' and EVM.fullmatch(parts[2])):
+                    addresses.add(parts[2].lower())
+            if len(pairs) == len(addresses) == 1:
+                yield next(iter(pairs)), next(iter(addresses))
+
+
+def listed_us(raw, field):
+    rows = csv.DictReader(io.StringIO(raw), delimiter='|')
+    if not {field, 'ETF', 'Test Issue', 'Security Name'} <= set(rows.fieldnames or []):
+        raise InvalidSource('unknown Nasdaq Trader directory')
+    result = {}
+    duplicate = set()
+    for row in rows:
+        symbol = (row.get(field) or '').replace('.', '-')
+        name = row.get('Security Name') or ''
+        if (US_TICKER.fullmatch(symbol) and row.get('Test Issue') == 'N' and row.get('ETF') in {'Y', 'N'}
+                and name and not re.search(r'\b(?:warrants?|rights?|units?)(?:\b|$)', name, re.I)):
+            if symbol in result and result[symbol] != name:
+                duplicate.add(symbol)
+            result[symbol] = name
+    for symbol in duplicate:
+        del result[symbol]
+    if len(result) < 700 or 'File Creation Time:' not in raw:
+        raise InvalidSource('partial Nasdaq Trader directory')
+    return result
+
+
+def markets(doc, market, now):
+    if not isinstance(doc, dict):
+        raise InvalidSource('unrecognized MEXC catalogue')
+    if market == 'spot':
+        rows = doc.get('symbols')
+        when = doc.get('serverTime')
+        if type(when) is not int or abs(now.timestamp() - when / 1000) > 3600:
+            raise InvalidSource('spot catalogue timestamp unavailable or stale')
+    else:
+        rows = doc.get('data') if doc.get('success') is True and type(doc.get('code')) is int and doc['code'] == 0 else None
+    if not isinstance(rows, list) or not 80 <= len(rows) <= 20_000:
+        raise InvalidSource('incomplete MEXC catalogue')
+    active, offline, ambiguous = {}, set(), set()
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict):
+            raise InvalidSource('invalid MEXC catalogue item')
+        base, quote = ((row.get('baseAsset'), row.get('quoteAsset')) if market == 'spot'
+                       else (row.get('baseCoin'), row.get('quoteCoin')))
+        if quote != 'USDT' or not isinstance(base, str) or not re.fullmatch(r'[A-Z0-9]{1,20}', base) or base == 'USDT':
+            continue
+        if row.get('symbol') != base + ('USDT' if market == 'spot' else '_USDT'):
+            continue
+        pair = base + ('/USDT' if market == 'spot' else '_USDT')
+        if pair in seen:
+            ambiguous.add(pair)
+            continue
+        seen.add(pair)
+        if market == 'spot':
+            status = row.get('status')
+            address = row.get('contractAddress')
+            if str(status) == '1':
+                # A plain crypto market is counted for coverage but never eligible without matching issuer contract.
+                active[pair] = address.lower() if isinstance(address, str) and EVM.fullmatch(address) else ''
+            elif str(status) == '3':
+                offline.add(pair)
+        elif type(row.get('state')) is int:
+            if (row['state'] == 0 and row.get('futureType') == 1 and row.get('settleCoin') == 'USDT'
+                    and row.get('preMarket') is not True and type(row.get('id')) is int and row['id'] > 0):
+                opening = row.get('openingTime', 0)
+                if type(opening) is int and opening <= now.timestamp() * 1000:
+                    active[pair] = str(row['id'])
+            elif row['state'] in {2, 3}:
+                offline.add(pair)
+    for pair in ambiguous:
+        active.pop(pair, None)
+        offline.discard(pair)
+    if not CORE[market] <= active.keys():
+        raise InvalidSource('MEXC catalogue omitted liquid baseline pairs')
+    return active, offline, ambiguous
+
+
+def issuer_tokens(doc):
+    rows = doc.get('tokens') if isinstance(doc, dict) else None
+    if not isinstance(rows, list) or not 25 <= len(rows) <= 20_000:
+        raise InvalidSource('incomplete Ondo issuer list')
+    result = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            raise InvalidSource('invalid Ondo token row')
+        symbol, address, name = row.get('symbol'), row.get('address'), row.get('name')
+        if (not isinstance(symbol, str) or not re.fullmatch(r'[A-Za-z0-9-]{2,12}on', symbol)
+                or not isinstance(address, str) or not EVM.fullmatch(address)
+                or row.get('chainId') != 1 or not isinstance(name, str) or not name.endswith(' (Ondo Tokenized)')):
+            continue
+        result.setdefault(address.lower(), set()).add(symbol)
+    if len(result) < 20:
+        raise InvalidSource('insufficient verified Ethereum Ondo issuer entries')
+    return result
+
+
+def previous_rows(previous):
+    if not isinstance(previous, dict) or previous.get('version') != 1 or not isinstance(previous.get('rows'), list):
+        raise InvalidSource('invalid previous catalogue')
+    result = {}
+    for row in previous['rows']:
+        if not isinstance(row, dict):
+            raise InvalidSource('invalid previous catalogue item')
+        market, pair, stock, identity, security = (
+            row.get(k) for k in ('market', 'pair', 'stock', 'identity', 'security'))
+        pattern = r'[A-Z0-9]{1,20}/USDT' if market == 'spot' else PAIR
+        if (market not in ('spot', 'futures') or not isinstance(pair, str) or not re.fullmatch(pattern, pair)
+                or (market, pair) in result or not isinstance(stock, str)
+                or not (US_TICKER.fullmatch(stock) or TW_TICKER.fullmatch(stock))
+                or not isinstance(identity, str) or not re.fullmatch(r'\d{1,20}|0x[0-9a-f]{40}', identity)
+                or not isinstance(security, str) or not 0 < len(security) <= 250):
+            raise InvalidSource('invalid previous pair identity')
+        result[market, pair] = row
+    return result
+
+
+def build(getter, now, previous):
+    prior = previous_rows(previous)
+    spot, _, _ = markets(json.loads(getter(SPOT)), 'spot', now)
+    futures, _, _ = markets(json.loads(getter(FUTURES)), 'futures', now)
+    issuer = issuer_tokens(json.loads(getter(ONDO)))
+    nasdaq = listed_us(getter(NYSE_NASDAQ + 'nasdaqlisted.txt'), 'Symbol')
+    other = listed_us(getter(NYSE_NASDAQ + 'otherlisted.txt'), 'ACT Symbol')
+    listed = {**nasdaq, **other}
+    for symbol in {s for s in nasdaq.keys() & other.keys() if nasdaq[s] != other[s]}:
+        del listed[symbol]
+    reference = {ticker: ' '.join(issuer_words(name)) for ticker, name in listed.items()}
+    candidates = {}
+
+    def add_spot(pair, address):
+        source = issuer.get(address, set())
+        if pair not in spot or spot[pair] not in ('', address) or len(source) != 1:
+            return
+        token = next(iter(source))
+        # The publisher explicitly documents the on suffix; derive the stock only after
+        # matching the actual MEXC/issuer contract address and the full published token.
+        stock = token.removesuffix('on').upper()
+        if pair == token.upper() + '/USDT' and stock in listed:
+            candidates.setdefault(('spot', pair), set()).add((stock, address, reference[stock]))
+
+    for pair, address in spot.items():
+        add_spot(pair, address)
+    seen_articles = set()
+    categories = {'spot': 0, 'futures': 0}
+    for page in (LISTINGS, LISTINGS + '?page=2'):
+        for article, ticker in listing_links(getter(page)):
+            market = 'spot' if ticker is None else 'futures'
+            if (article in seen_articles or ticker is not None and ticker not in listed
+                    or categories[market] >= MAX_NOTICES // 2):
+                continue
+            seen_articles.add(article)
+            categories[market] += 1
+            raw = getter(ORIGIN + article)
+            if ticker is None:
+                for pair, address in announced_spot(raw):
+                    add_spot(pair, address)
+                continue
+            pair = future_listing(raw, ticker, now, listed[ticker])
+            if pair in futures and pair not in AMBIGUOUS_FUTURES:
+                candidates.setdefault(('futures', pair), set()).add((ticker, futures[pair], reference[ticker]))
+    # Revalidate a retained pair by its exact broker instrument identity and still-listed
+    # stock. A renamed/recycled contract cannot inherit the previous pair's linkage.
+    for key, row in prior.items():
+        market, pair = key
+        if (market, pair) in candidates:
+            continue
+        if (reference.get(row['stock']) == row['security'] and market == 'futures' and pair not in AMBIGUOUS_FUTURES
+                and futures.get(pair) == row['identity']):
+            candidates[key] = {(row['stock'], row['identity'], row['security'])}
+        if market == 'spot' and pair in spot and spot[pair] in ('', row['identity']):
+            add_spot(pair, row['identity'])
+    result = []
+    for key in sorted(candidates.keys() | prior.keys()):
+        market, pair = key
+        evidence = candidates.get(key, set())
+        old = prior.get(key)
+        if len(evidence) == 1:
+            stock, identity, security = next(iter(evidence))
+            if old and (stock, identity, security) != (old['stock'], old['identity'], old['security']):
+                # A reused name/changed issuer requires exact new discovery and review before a relink.
+                result.append({**old, 'symbol': None})
+                continue
+            result.append({'market': market, 'pair': pair, 'stock': stock, 'identity': identity, 'security': security, 'symbol': stock})
+        elif old:
+            result.append({**old, 'symbol': None})
+    if not result or len(result) > MAX_ROWS:
+        raise InvalidSource('no verified equity route evidence within the output budget')
+    as_of = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
+    if isinstance(previous.get('asOf'), str) and as_of < previous['asOf']:
+        raise InvalidSource('catalogue date regressed')
+    return {'version': 1, 'asOf': as_of, 'rows': result}
+
+
+def refresh(path, getter=get, now=None):
+    now = now or datetime.now(timezone.utc)
+    try:
+        previous = json.loads(path.read_text()) if path.exists() else {'version': 1, 'rows': []}
+        result = build(getter, now, previous)
+        body = json.dumps(result, ensure_ascii=True, separators=(',', ':')) + '\n'
+        if len(body) > MAX_REPORT:
+            raise InvalidSource('verified catalogue exceeded the output budget')
+    except (OSError, ValueError, etree.ParserError) as error:
+        print(f'::warning::MEXC stock catalogue held ({type(error).__name__}); last known routes are unchanged')
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix('.tmp')
+    temp.write_text(body)
+    temp.replace(path)
+    print(f'MEXC stock catalogue verified: {sum(row["symbol"] is not None for row in result["rows"])} active mappings')
+    return True
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--output', type=Path, default=PATH)
+    parser.add_argument('--github-output', type=Path)
+    args = parser.parse_args()
+    ready = refresh(args.output)
+    if args.github_output:
+        with args.github_output.open('a') as saved:
+            saved.write('ready=' + ('true' if ready else 'false') + '\n')
+
+
+if __name__ == '__main__':
+    main()

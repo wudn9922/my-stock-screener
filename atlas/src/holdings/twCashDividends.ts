@@ -7,6 +7,8 @@ const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).refine(d => {
 });
 const cashDividend = z.object({
   exDate: day, paymentDate: day.nullable(), perShare: z.number().finite().positive(), year: z.string(),
+  // Optional for older snapshots; null means a known share event could not be validated.
+  perCurrentShare: z.number().finite().positive().nullable().optional().catch(null),
 }).refine(row => row.paymentDate === null || row.paymentDate >= row.exDate);
 const stock = z.object({ checked: day.nullable(), events: z.array(cashDividend) });
 const symbol = z.string().regex(/^\d{4,6}[A-Z]?\.(TW|TWO)$/);

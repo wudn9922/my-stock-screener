@@ -2784,3 +2784,5 @@
     bottom: -20px;
   }
 }
+
+.ws-extended-login { display: block; color: var(--text-2); font-size: 11px; line-height: 1.4; }

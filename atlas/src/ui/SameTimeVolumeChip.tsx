@@ -1,5 +1,5 @@
 import type { SameTimeVolume } from '../market-data/SameTimeVolume';
-import type { IntradayIndexVolume } from '../market-data/IntradayVolume';
+import { TWII_SOURCE_VOLUME_NOTE, type IntradayIndexVolume } from '../market-data/IntradayVolume';
 import { formatMarketVolumeDetail } from './format';
 
 /**
@@ -17,6 +17,9 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
 }) {
   const showRatio = ratio?.status === 'ok' && !ratio.stale;
   const showMissing = indexVolumeMissing && indexVolume?.status === 'unavailable';
+  const quantity = (volume: number) => formatMarketVolumeDetail(volume, symbol);
+  // A valid within-feed ratio cannot prove the absolute ^TWII unit.
+  const volumeMethod = symbol === '^TWII' ? TWII_SOURCE_VOLUME_NOTE : '';
   const showUnverified = ratio?.status === 'unavailable' && ratio.volumeUnverified;
   if (!showRatio && !showMissing && !showUnverified) return null;
   // The Taiwan MIS index rows are a different source/unit, not an explanation
@@ -28,11 +31,11 @@ export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMiss
   return <>
     {showRatio && <div className="volume-readout-chip" data-latest-volume-comparison data-testid="same-time-volume"
       title={ratio.comparison === 'full-session'
-        ? `${ratio.date} 全日成交量 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，${ratio.previousDate} 全日成交量 ${formatMarketVolumeDetail(ratio.previousVolume, symbol)}；包含收盤集合競價，不使用 5 分 K 加總。`
-        : `今日 ${ratio.date} 開盤至 ${ratio.cutoff}（交易所時間）累計 ${formatMarketVolumeDetail(ratio.currentVolume, symbol)}，` +
-        `${ratio.previousSessionVerified ? '前一交易日' : '最近有資料的對照日（未驗證為前一交易日）'} ${ratio.previousDate} 同時段 ${formatMarketVolumeDetail(ratio.previousVolume, symbol)}。` +
+        ? `${ratio.date} 全日成交量 ${quantity(ratio.currentVolume)}，${ratio.previousDate} 全日成交量 ${quantity(ratio.previousVolume)}；包含收盤集合競價，不使用 5 分 K 加總。${volumeMethod}`
+        : `今日 ${ratio.date} 開盤至 ${ratio.cutoff}（交易所時間）累計 ${quantity(ratio.currentVolume)}，` +
+        `${ratio.previousSessionVerified ? '前一交易日' : '最近有資料的對照日（未驗證為前一交易日）'} ${ratio.previousDate} 同時段 ${quantity(ratio.previousVolume)}。` +
         (ratio.delayMinutes ? `資料約延遲 ${ratio.delayMinutes} 分鐘（以累計截止時間計）。` : '') +
-        '只用已完成的正常交易時段 5 分 K；資料不足時不顯示。'}>
+        '只用已完成的正常交易時段 5 分 K；資料不足時不顯示。' + volumeMethod}>
       <span className="indicator-name">{ratio.comparison === 'full-session' ? '量比（全日）' : '量比(同時間)'}</span>
       <span className="indicator-value">{ratio.ratio.toFixed(2)}×</span>
     </div>}

@@ -1,5 +1,6 @@
 import { isIndexSymbol } from '../market-data/MarketProfile';
 import type { Holding, HoldingAccount } from './model';
+import type { MexcCatalog } from './mexcCatalog';
 import { mexcUnderlying } from './mexcEquities';
 import { validMexcPair, type MexcMarket } from './mexcPair';
 
@@ -15,19 +16,23 @@ export type HoldingChartTarget =
 const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC'], ['IVV', '^GSPC'], ['DIA', '^DJI']]);
 
 /** Compare complete exchange identifiers, never infer an equity from a coin's name or suffix. */
-export function mexcChartTarget(market: MexcMarket, pair: string): HoldingChartTarget | null {
+export function mexcChartTarget(market: MexcMarket, pair: string, catalog?: MexcCatalog | null): HoldingChartTarget | null {
   if (!validMexcPair(market, pair)) return null;
-  const underlying = mexcUnderlying(market, pair);
+  const published = catalog?.byPair[market].get(pair);
+  if (published === null) return null; // The published catalogue verified this pair is offline.
+  const seed = mexcUnderlying(market, pair);
+  // A live automated discovery must not silently overwrite a reviewed benchmark/venue.
+  const underlying = published && (!seed || published === seed) ? published : seed;
   return underlying
     ? { kind: 'chart', symbol: INDEX_BY_BENCHMARK_ETF.get(underlying) ?? underlying }
     : { kind: 'mexc', market, pair };
 }
 
 export function holdingChartTarget(
-  holding: Pick<Holding, 'market' | 'symbol'>, broker?: HoldingAccount['broker'],
+  holding: Pick<Holding, 'market' | 'symbol'>, broker?: HoldingAccount['broker'], catalog?: MexcCatalog | null,
 ): HoldingChartTarget | null {
   if (holding.market === 'CRYPTO') {
-    if (broker === 'mexc') return mexcChartTarget('spot', holding.symbol);
+    if (broker === 'mexc') return mexcChartTarget('spot', holding.symbol, catalog);
     return holding.symbol === 'BTC/USDT' ? { kind: 'world' } : null;
   }
   return holding.symbol.includes('/') ? null : { kind: 'chart', symbol: holding.symbol };

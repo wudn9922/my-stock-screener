@@ -46,8 +46,6 @@ FIXED_STOCK_GROUP_ID = "ungrouped"
 ADMIN_INDEX_GROUP_ID = "admin_index"
 ADMIN_INDEX_GROUP_NAME = "大盤指數"
 # 大盤指數的確認門檻：突破 0.3%、跌破 0.5%（股票為 1%／1.5%）。
-# 放在這裡而不是 breakout_engine：Discord 查詢服務的映像
-# 只複製 supabase_store 等少數檔案，不含 breakout_engine。
 INDEX_BREAKOUT_UP_RATIO = 0.003
 INDEX_BREAKOUT_DOWN_RATIO = 0.005
 INDEX_MARKETS = {
@@ -61,7 +59,7 @@ INDEX_MARKETS = {
 }
 
 # Atlas 畫線警示的狀態列使用 atlas_ 開頭的 group_id，
-# 均線孤兒清理與 Discord /量比 都必須排除這些列。
+# 均線孤兒清理必須排除這些列。
 ATLAS_STATE_GROUP_PREFIX = "atlas_"
 ATLAS_LINES_GROUP_ID = "atlas_lines"
 
@@ -1279,135 +1277,6 @@ class SupabaseStore:
             if rejected:
                 raise SupabaseRequestError("A neutral monitor baseline was rejected", status_code=400) from None
 
-    def update_regular_volume_cache(
-        self,
-        *,
-        group_id,
-        ticker,
-        current_cumulative_volume,
-        previous_cumulative_volume,
-        volume_ratio,
-        checked_at=None
-    ):
-        """
-        更新最近一次正常盤量比。
-
-        只在正常盤且量比有效時呼叫，
-        因此盤前、盤後不會覆蓋既有快取。
-        """
-        try:
-            valid_volume_ratio = float(
-                volume_ratio
-            )
-        except (TypeError, ValueError):
-            return None
-
-        if (
-            valid_volume_ratio <= 0
-            or current_cumulative_volume is None
-            or previous_cumulative_volume is None
-            or int(current_cumulative_volume) <= 0
-            or int(previous_cumulative_volume) <= 0
-        ):
-            return None
-
-        checked_at = (
-            checked_at
-            or utc_now_string()
-        )
-
-        payload = {
-            "last_regular_current_cumulative_volume": (
-                current_cumulative_volume
-            ),
-            "last_regular_previous_cumulative_volume": (
-                previous_cumulative_volume
-            ),
-            "last_regular_volume_ratio": (
-                valid_volume_ratio
-            ),
-            "last_regular_checked_at": checked_at
-        }
-
-        return self._request(
-            "PATCH",
-            "breakout_alert_state",
-            params={
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "group_id": (
-                    f"eq.{group_id}"
-                ),
-                "ticker": (
-                    f"eq.{ticker}"
-                )
-            },
-            json_body=payload,
-            extra_headers={
-                "Prefer": "return=minimal"
-            }
-        )
-
-    def get_cached_ticker_states(
-        self,
-        ticker
-    ):
-        """
-        供 Discord /量比 查詢使用。
-
-        此方法只讀取 Supabase 快取，
-        不呼叫 Yahoo 或 TWSE MIS。
-        """
-        ticker = str(
-            ticker or ""
-        ).strip().upper()
-
-        if not ticker:
-            return []
-
-        rows = self._request(
-            "GET",
-            "breakout_alert_state",
-            params={
-                "select": (
-                    "group_id,ticker,ma_period,"
-                    "market,session_type,"
-                    "previous_side,last_price,"
-                    "last_ma_value,price_source,"
-                    "last_checked_at,"
-                    "last_regular_current_cumulative_volume,"
-                    "last_regular_previous_cumulative_volume,"
-                    "last_regular_volume_ratio,"
-                    "last_regular_checked_at,"
-                    "metadata"
-                ),
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "ticker": f"eq.{ticker}",
-                # Atlas 畫線狀態列不是均線快取
-                "group_id": (
-                    f"not.like.{ATLAS_STATE_GROUP_PREFIX}*"
-                ),
-                "order": (
-                    "group_id.asc,"
-                    "ma_period.asc"
-                )
-            }
-        )
-
-        if not isinstance(rows, list):
-            return []
-
-        return [
-            row
-            for row in rows
-            if isinstance(row, dict)
-            and not is_atlas_state_row(row)
-        ]
-
-
     def prune_orphan_states(
         self,
         monitor_configs,
@@ -1418,8 +1287,7 @@ class SupabaseStore:
 
         在設定頁刪除股票、移除群組，或修改均線天數後，
         舊的 (group_id, ticker, ma_period) 狀態列不會再被
-        突破判斷使用，卻仍會被量比快取更新，也會出現在
-        Discord /量比 查詢中，並讓資料表持續變大。
+        突破判斷使用，卻會讓資料表持續變大。
 
         monitor_configs 必須是「全部市場」的設定，
         不能只傳入本次到執行時間的市場。

@@ -1,4 +1,4 @@
-import { hasVerifiedIntradayIndexVolume } from '../market-data/IntradayVolume';
+import { INTRADAY_VOLUME_NOTE, isReconstructedIntradayIndexVolume, TWII_SOURCE_VOLUME_NOTE } from '../market-data/IntradayVolume';
 import { chartVolumeScope } from '../market-data/chartVolumeScope';
 import { palette } from '../app/palette';
 import { usGridMinutes, usGridStart } from '../market-data/usIntradayGrid';
@@ -1025,7 +1025,8 @@ export class ChartEngine {
     const bar = this.ohlcBar;
     // This readout is always about the latest session, not the crosshair day.
     this.legend.toggleAttribute('data-historical-candle', bar?.time !== this.bars.at(-1)?.time);
-    const verifiedTaiwanIndexVolume = this.symbol === '^TWII' && hasVerifiedIntradayIndexVolume(bar);
+    const taiwanWeighted = this.symbol === '^TWII';
+    const reconstructed = taiwanWeighted && isReconstructedIntradayIndexVolume(bar);
     const auctionWithoutSize = !!bar && this.loadedResult?.sessionCloseObservations?.includes(bar.time) && bar.volume === 0;
     const volumeScope = this.loadedResult && chartVolumeScope(this.loadedResult, this.symbol, bar?.time);
     const setValue = (
@@ -1036,12 +1037,11 @@ export class ChartEngine {
     ) => {
       if (!target) return;
       const average = target.hasAttribute('data-volume-average');
-      const confirmedShares = format === 'volume' && verifiedTaiwanIndexVolume && !average;
-      const volumeSymbol = confirmedShares ? 'TW' : this.symbol;
+      const volumeSymbol = this.symbol;
       const taiwanLots = format === 'volume' && marketVolumeUnit(volumeSymbol) === '張';
       const name = target.parentElement?.querySelector('[data-indicator-volume-label]');
       if (format === 'volume' && !average && name) {
-        const label = this.symbol === '^TWII' && !confirmedShares ? '來源量（口徑待確認）' : '成交量';
+        const label = taiwanWeighted ? '來源量（口徑待確認）' : '成交量';
         if (name.textContent !== label) name.textContent = label;
       }
       target.textContent = hidden
@@ -1061,7 +1061,7 @@ export class ChartEngine {
       if (unknownTaiwanIndex || incompleteOtcAverage) target.textContent = '—';
       else if (observation) target.textContent = '量未提供';
       const title = incompleteOtcAverage ? '近 20 個交易日沒有完整、同口徑的成交量，無法計算 MA20。'
-        : measured && this.symbol === '^TWII' && !confirmedShares ? '來源量的單位未能和證交所全市場成交股數核對；未轉成股或張。'
+        : measured && taiwanWeighted ? (reconstructed && !average ? `${INTRADAY_VOLUME_NOTE}。` : '') + TWII_SOURCE_VOLUME_NOTE
         : unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
         : observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
         : measured ? [taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, volumeSymbol) : null, volumeScope].filter(Boolean).join(' · ') : '';

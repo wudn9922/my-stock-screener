@@ -179,7 +179,7 @@ def send_line_report(message, image_urls):
 
 
 def build_daily_dify():
-    # 1. 截取 WSJ 與 Barron's；與上次相同或失敗的來源改列「今日無新聞」
+    # 1. 只使用新取得且不重複的截圖，其餘說明實際擷取狀態。
     captured_news, no_news = capture_prepare_and_publish()
 
     # 2. 取得熱門商品，並只保留美國交易所掛牌股票
@@ -238,8 +238,7 @@ def build_daily_dify():
                 f"{stocks_live}"
             )
 
-    # 沒有新圖的來源（與上次相同或截圖失敗）只列一行「今日無新聞」，
-    # 不再每天重複同樣的失敗警告
+    # 區分擷取未取得新圖與同圖不重送，不把缺圖當成沒有新聞。
     if no_news:
         report_text = (
             f"{no_news_lines(no_news)}\n\n{report_text}"

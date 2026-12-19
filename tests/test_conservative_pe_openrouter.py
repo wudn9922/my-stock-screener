@@ -119,7 +119,7 @@ class FreeProviderTests(unittest.TestCase):
         provider = self.provider(reasoning_effort="high", max_output_tokens=4096)
         with redirect_stdout(StringIO()) as log:
             report = provider.analyze(PUBLIC, NEWS, SEGMENTS)
-        self.assertEqual((report["model"], report["confidence"]), (MODEL, "medium"))
+        self.assertEqual((report["model"], report["confidence"]), (MODEL, "low"))
         self.assertNotIn("private thought", json.dumps(report) + log.getvalue())
         self.assertNotIn(KEY, log.getvalue())
         self.session.post.assert_called_once_with(

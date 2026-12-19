@@ -4,7 +4,7 @@
 #
 #   git clone https://github.com/wudn9922/my-stock-screener.git && cd my-stock-screener
 #   bash scripts/setup-cloud-run-deploy.sh                       # 先列出現有的 Cloud Run 服務
-#   REGION=asia-east1 BREAKOUT_SERVICE=<突破監控服務名稱> DISCORD_SERVICE=<Discord 查詢服務名稱，可省略> \
+#   REGION=asia-east1 BREAKOUT_SERVICE=<突破監控服務名稱> \
 #     bash scripts/setup-cloud-run-deploy.sh
 #
 # 會做的事（重複執行是安全的）：
@@ -32,8 +32,8 @@ if [ -z "${REGION:-}" ] || [ -z "${BREAKOUT_SERVICE:-}" ]; then
   gcloud run services list --project "${PROJECT_ID}" \
     --format='table(metadata.name:label=服務名稱,region:label=區域,spec.template.spec.containers[0].image:label=映像)'
   echo
-  echo "找出突破監控（以及 Discord 查詢）的服務名稱與區域後，再執行："
-  echo "  REGION=<區域> BREAKOUT_SERVICE=<服務名稱> DISCORD_SERVICE=<服務名稱或省略> bash $0"
+  echo "找出突破監控的服務名稱與區域後，再執行："
+  echo "  REGION=<區域> BREAKOUT_SERVICE=<服務名稱> bash $0"
   exit 0
 fi
 
@@ -66,7 +66,7 @@ for role in roles/run.developer roles/artifactregistry.writer; do
 done
 
 declare -A IMAGES=()
-for service in "${BREAKOUT_SERVICE}" ${DISCORD_SERVICE:+"${DISCORD_SERVICE}"}; do
+for service in "${BREAKOUT_SERVICE}"; do
   image=$(describe "${service}" 'spec.template.spec.containers[0].image')
   runtime_sa=$(describe "${service}" 'spec.template.spec.serviceAccountName')
   runtime_sa="${runtime_sa:-${PROJECT_NUMBER}-compute@developer.gserviceaccount.com}"
@@ -104,9 +104,5 @@ printf '  %-28s %s\n' GCP_PROJECT_ID "${PROJECT_ID}"
 printf '  %-28s %s\n' GCP_REGION "${REGION}"
 printf '  %-28s %s\n' CLOUD_RUN_BREAKOUT_SERVICE "${BREAKOUT_SERVICE}"
 printf '  %-28s %s\n' CLOUD_RUN_BREAKOUT_IMAGE "${IMAGES[${BREAKOUT_SERVICE}]}"
-if [ -n "${DISCORD_SERVICE:-}" ]; then
-  printf '  %-28s %s\n' CLOUD_RUN_DISCORD_SERVICE "${DISCORD_SERVICE}"
-  printf '  %-28s %s\n' CLOUD_RUN_DISCORD_IMAGE "${IMAGES[${DISCORD_SERVICE}]}"
-fi
 echo
 echo "之後到 Actions → Deploy Cloud Run (breakout alert) → Run workflow 手動部署一次確認。"

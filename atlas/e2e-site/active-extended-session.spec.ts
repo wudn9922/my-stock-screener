@@ -138,7 +138,264 @@ test('a direct guest ANT chart accepts a retained post trade when the delayed ca
     await expect(label).toHaveText('查看歷史延長時段報價');
     await request;
     releaseCalendar();
-    await expect(label).toContainText('盤後 133.38');
+    await expect(label).toContainText('盤後快照 133.38');
     await expect(label).toContainText('19:59 紐約');
   } finally { releaseCalendar(); }
+});
+
+test('the visible watchlist receives distinct post trades across UTC midnight without waking the regular feed', async ({ page }) => {
+  const beforeMidnight = '2026-12-16T23:59:30Z';
+  await setup(page, 'ANT', beforeMidnight);
+  const polls: string[] = [];
+  let regularBatch = 0;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') {
+      if (params.has('quotes')) regularBatch++;
+      return route.fallback();
+    }
+    const symbol = params.get('symbol')!;
+    polls.push(symbol);
+    const chart = yahooChart('ANT', '1m');
+    const row = chart.chart.result[0]!;
+    row.timestamp = [sec('2026-12-16T23:59:00Z'), sec('2026-12-17T00:00:00Z')].slice(0, polls.length);
+    const price = [132.75, 133.38].slice(0, polls.length);
+    row.indicators.quote = [{ open: price, high: price, low: price, close: price, volume: price.map(() => 10) }];
+    return route.fulfill({ json: chart });
+  });
+  await page.goto('./?page=watchlist');
+  const row = page.locator('.wb-row').first();
+  const extended = row.getByTestId('board-extended-quote');
+  await expect(extended).toContainText('盤後 132.75');
+  await expect.poll(() => regularBatch).toBeGreaterThan(0);
+  const initial = regularBatch;
+  await page.clock.fastForward(61_000);
+  await expect(extended).toContainText('盤後 132.75');
+  expect(polls).toEqual(['ANT']);
+  await page.clock.fastForward(240_000);
+  await expect(extended).toContainText('盤後 133.38');
+  await expect(extended).toHaveAttribute('title', /19:00紐約/);
+  expect(polls).toEqual(['ANT', 'ANT']);
+  expect(regularBatch).toBe(initial);
+});
+
+test('a guest watchlist shows a public post snapshot without starting protected polling', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-16T23:59:30Z') });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: '2026-12-16T23:50:00Z', sentAt: '2026-12-16T23:50:00Z', symbols: ['ANT'] },
+  }));
+  let protectedRequests = 0;
+  await page.route('**/market-chart**', route => {
+    protectedRequests++;
+    return route.fulfill({ status: 401 });
+  });
+  await page.route('**/report/extended-quotes/ANT.json', route => route.fulfill({
+    json: { version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-16T23:59:00Z',
+      pre: { status: 'unavailable' }, post: { status: 'ok', price: 132.75, asOf: '2026-12-16T23:58:00Z' } },
+  }));
+  await page.goto('./?page=watchlist');
+  const row = page.getByRole('link', { name: /ANT.*行情，開啟個股/ });
+  const price = row.getByTestId('board-extended-quote');
+  await expect(price).toContainText('盤後快照 132.75');
+  await expect(price).toHaveAttribute('title', /18:58紐約/);
+  await expect(row.getByText('盤後價需登入才會即時更新')).toBeVisible();
+  await page.clock.fastForward(61_000);
+  await expect(price).toContainText('盤後快照 132.75');
+  expect(protectedRequests).toBe(0);
+});
+
+test('a guest chart refreshes only the public snapshot on the visible five-minute cycle', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-16T23:59:30Z') });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  let snapshots = 0;
+  let protectedRequests = 0;
+  await page.route('**/market-chart**', route => {
+    protectedRequests++;
+    return route.fulfill({ status: 401 });
+  });
+  await page.route('**/report/extended-quotes/ANT.json', route => {
+    snapshots++;
+    return route.fulfill({ json: {
+      version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-16T23:59:00Z',
+      pre: { status: 'unavailable' },
+      post: { status: 'ok', price: snapshots === 1 ? 132.75 : 133.38,
+        asOf: snapshots === 1 ? '2026-12-16T23:58:00Z' : '2026-12-17T00:04:00Z' },
+    } });
+  });
+  await page.goto('./?page=chart&symbol=ANT');
+  const label = page.getByTestId('extended-quotes-toggle');
+  await expect(label).toContainText('盤後快照 132.75');
+  await expect(page.getByText('盤後價需登入才會即時更新')).toBeVisible();
+  await expect(label).not.toHaveClass(/with-post-axis/);
+  await page.clock.fastForward(301_000);
+  await expect(label).toContainText('盤後快照 133.38');
+  await expect(label).toContainText('19:04 紐約');
+  expect(snapshots).toBe(2);
+  expect(protectedRequests).toBe(0);
+});
+
+test('watchlist quotes and their Taiwan timestamp are contained inside the row', async ({ page }, info) => {
+  if (info.project.name !== 'desktop-chromium') await page.setViewportSize({ width: 390, height: 844 });
+  await setup(page, 'ANT', post);
+  await page.goto('./?page=watchlist');
+  const row = page.locator('.wb-row').first();
+  const extended = row.getByTestId('board-extended-quote');
+  await expect(extended).toContainText('132.75');
+  const quote = row.locator('.wb-quote');
+  const date = quote.locator('.wb-quote-date');
+  const change = quote.locator('.wb-change');
+  const time = extended.locator('time');
+  await expect(date).toHaveText('日線 12/16');
+  await expect(change).toContainText('%');
+  await expect(time).toHaveText('12/17 08:30 台北');
+  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  const rects = await row.evaluate(el => {
+    const selectors = [
+      '.wb-quote', '.wb-quote > b', '.wb-quote-date', '.wb-change',
+      '.wb-extended-value', '.wb-extended-time',
+    ];
+    const shell = el.getBoundingClientRect();
+    return selectors.map(selector => {
+      const child = el.querySelector(selector)!.getBoundingClientRect();
+      return {
+        selector, top: child.top - shell.top, bottom: shell.bottom - child.bottom,
+        left: child.left - shell.left, right: shell.right - child.right,
+      };
+    });
+  });
+  for (const { selector, top, bottom, left, right } of rects) {
+    expect(top, selector + ' top inset').toBeGreaterThanOrEqual(3);
+    expect(bottom, selector + ' bottom inset').toBeGreaterThanOrEqual(3);
+    expect(left, selector + ' left inset').toBeGreaterThanOrEqual(0);
+    expect(right, selector + ' right inset').toBeGreaterThanOrEqual(0);
+  }
+  const regularPrice = rects.find(item => item.selector === '.wb-quote > b')!;
+  expect(regularPrice.top).toBeGreaterThanOrEqual(4);
+  expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+});
+
+
+test('visible LINE watchlist rows pace one shared protected extended request at a time', async ({ page }) => {
+  const at = '2026-12-17T00:15:30Z';
+  const tickers = ['ANT', 'NVDA', 'AAPL', 'MSFT', 'META'];
+  await setup(page, 'ANT', at);
+  await page.route('**/report/trending-stocks.json', route => route.fulfill({
+    json: { version: 1, source: 'line', fetchedAt: at, sentAt: at, symbols: tickers },
+  }));
+  const polls: string[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') return route.fallback();
+    const symbol = params.get('symbol')!;
+    polls.push(symbol);
+    const value = yahooChart(symbol, '1m'), row = value.chart.result[0]!;
+    row.timestamp = [Math.floor(Date.parse(at) / 1000) - 30];
+    row.indicators.quote = [{ open: [132.75], high: [132.75], low: [132.75], close: [132.75], volume: [20] }];
+    return route.fulfill({ json: value });
+  });
+  await page.goto('./?page=watchlist');
+  const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
+  await expect(rows).toHaveCount(5);
+  await expect.poll(() => polls).toEqual(['ANT']);
+  await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
+  // One shared list request roughly every three minutes in the postmarket, whatever the row count.
+  await page.clock.fastForward(61_000);
+  expect(polls).toEqual(['ANT']);
+  await page.clock.fastForward(90_000);
+  expect(polls).toEqual(['ANT']);
+  await page.clock.fastForward(30_000);
+  await expect.poll(() => polls.length).toBe(2);
+  expect(polls[1]).not.toBe('ANT');
+  await page.clock.fastForward(181_000);
+  await expect.poll(() => polls.length).toBe(3);
+  expect(new Set(polls).size).toBe(3);
+});
+
+test('visible public snapshots do not poll after the New York extended session ends', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-17T00:56:00Z') });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  let snapshots = 0, protectedRequests = 0;
+  await page.route('**/market-chart**', route => { protectedRequests++; return route.fulfill({ status: 401 }); });
+  await page.route('**/report/extended-quotes/ANT.json', route => {
+    snapshots++;
+    return route.fulfill({ json: { version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-17T00:55:00Z',
+      pre: { status: 'unavailable' }, post: { status: 'ok', price: 133.38, asOf: '2026-12-17T00:54:00Z' } } });
+  });
+  await page.goto('./?page=chart&symbol=ANT');
+  await expect(page.getByTestId('extended-quotes-toggle')).toContainText('盤後快照 133.38');
+  expect(snapshots).toBe(1);
+  await page.clock.fastForward(16 * 60_000);
+  expect(snapshots).toBe(1);
+  expect(protectedRequests).toBe(0);
+});
+
+test('a visible guest starts early-close public snapshots after the calendar recovers without a focus event', async ({ page }) => {
+  const day = '2026-12-16';
+  const early = { ...calendar, markets: { ...calendar.markets, US: { ...calendar.markets.US, sessions: {
+    ...calendar.markets.US.sessions, [day]: { open: sec(day + 'T14:30:00Z'), close: sec(day + 'T18:00:00Z'), earlyClose: true },
+  } } } };
+  await page.clock.install({ time: new Date(day + 'T17:50:00Z') }); // 12:50 New York
+  await mockSite(page);
+  let calendars = 0, snapshots = 0, protectedRequests = 0;
+  await page.route('**/report/market-calendar.json', route => ++calendars === 1
+    ? route.fulfill({ status: 503 }) : route.fulfill({ json: early }));
+  await page.route('**/market-chart**', route => { protectedRequests++; return route.fulfill({ status: 401 }); });
+  await page.route('**/report/extended-quotes/ANT.json', route => {
+    const observations = [
+      { price: 132.75, asOf: '2026-12-15T21:50:00Z' },
+      { price: 133.38, asOf: day + 'T18:00:00Z' },
+      { price: 134.12, asOf: day + 'T18:04:30Z' },
+    ];
+    const observation = observations[Math.min(snapshots++, observations.length - 1)]!;
+    return route.fulfill({ json: { version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: observation.asOf,
+      pre: { status: 'unavailable' }, post: { status: 'ok', ...observation } } });
+  });
+  await page.goto('./?page=chart&symbol=ANT');
+  const label = page.getByTestId('extended-quotes-toggle');
+  await expect(label).toContainText('查看歷史延長時段報價');
+  expect(calendars).toBe(1);
+  expect(snapshots).toBe(1);
+  await page.clock.fastForward(2 * 60_000);
+  await expect.poll(() => calendars).toBe(2);
+  expect(snapshots).toBe(1);
+  await page.clock.fastForward(7 * 60_000);
+  await expect(label).toContainText('查看歷史延長時段報價');
+  expect(snapshots).toBe(1);
+  await page.clock.fastForward(61_000); // 13:00 ET: no visibility/focus or other interaction
+  await expect(label).toContainText('盤後快照 133.38');
+  expect(snapshots).toBe(2);
+  await page.clock.fastForward(301_000);
+  await expect(label).toContainText('盤後快照 134.12');
+  await expect(label).not.toHaveClass(/with-post-axis/);
+  expect(snapshots).toBe(3);
+  expect(protectedRequests).toBe(0);
+});
+
+test('a verified New York holiday does not refresh public quotes at weekday fallback times', async ({ page }) => {
+  const day = '2026-12-16';
+  const sessions = Object.fromEntries(Object.entries(calendar.markets.US.sessions).filter(([date]) => date !== day));
+  const holiday = { ...calendar, markets: { ...calendar.markets, US: { ...calendar.markets.US, sessions } } };
+  await page.clock.install({ time: new Date(day + 'T17:50:00Z') });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: holiday }));
+  let snapshots = 0, protectedRequests = 0;
+  await page.route('**/market-chart**', route => { protectedRequests++; return route.fulfill({ status: 401 }); });
+  await page.route('**/report/extended-quotes/ANT.json', route => {
+    snapshots++;
+    return route.fulfill({ json: { version: 1, symbol: 'ANT', source: 'Nasdaq', checkedAt: '2026-12-15T21:50:00Z',
+      pre: { status: 'unavailable' }, post: { status: 'ok', price: 132.75, asOf: '2026-12-15T21:50:00Z' } } });
+  });
+  await page.goto('./?page=chart&symbol=ANT');
+  const label = page.getByTestId('extended-quotes-toggle');
+  // The last real trade remains readable as a dated snapshot through the holiday.
+  await expect(label).toContainText('盤後快照 132.75（12/15 16:50 紐約）');
+  expect(snapshots).toBe(1); // retained history on entry only
+  await page.clock.fastForward(4 * 60 * 60_000); // crosses the ordinary 16:00 ET fallback
+  await expect(label).toContainText('盤後快照 132.75（12/15 16:50 紐約）');
+  expect(snapshots).toBe(1);
+  expect(protectedRequests).toBe(0);
 });

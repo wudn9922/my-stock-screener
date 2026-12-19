@@ -25,6 +25,7 @@ export default defineConfig(({ mode }) => {
     // Shared CI runners can stall a worker for several seconds (a pure fixture
     // parse once took 5.27s); 5s defaults turned that into spurious failures.
     testTimeout: 20_000,
+    setupFiles: ['./tests/block-production-network.ts'],
   },
   server: { host: '0.0.0.0', port: 5173 },
   preview: { port: 4173 },

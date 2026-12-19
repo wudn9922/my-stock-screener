@@ -52,7 +52,7 @@ class EvidenceRepairTests(unittest.TestCase):
                 company = dict(PUBLIC, symbol=symbol)
                 result = provider.analyze(company, many_news, FILING)
                 self.assertEqual(result["provider"], "groq-qwen")
-                self.assertEqual(result["affectedEarningsRatio"], .3)
+                self.assertEqual(result["affectedEarningsRatio"], .2)
                 self.assertEqual(self.session.post.call_count, 2)
                 first, second = self.session.post.call_args_list
                 self.assertEqual(first.args[0], second.args[0])
@@ -69,6 +69,22 @@ class EvidenceRepairTests(unittest.TestCase):
                 self.assertIn(why, log.getvalue())
                 self.assertNotIn(PRIVATE, log.getvalue())
                 self.assertIn("eligible=1, posted=1, validated=1, unresolved=0", m.provider_failure_summary(provider))
+
+    def test_no_clickable_citation_gets_at_most_one_same_provider_repair(self):
+        empty = ANSWER | {"news": [], "riskEvidence": None, "quantitativeEvidence": []}
+        for alternatives, result_type in (((empty, ANSWER), "valid"), ((empty, empty), "invalid")):
+            with self.subTest(outcome=result_type), redirect_stdout(StringIO()):
+                p = self.setup_case([model_answer("groq", json.dumps(x)) for x in alternatives])
+                if result_type == "valid":
+                    self.assertEqual(p.analyze(PUBLIC, NEWS, FILING)["affectedEarningsRatio"], .2)
+                else:
+                    with self.assertRaises(m.UnresolvedEvidence):
+                        p.analyze(PUBLIC, NEWS, FILING)
+                self.assertEqual(self.session.post.call_count, 2)
+                first, second = [call.kwargs["json"]["messages"][0]["content"] for call in self.session.post.call_args_list]
+                self.assertEqual(first.split("Input:\n", 1)[1], second.split("Input:\n", 1)[1])
+                self.assertIn("Retry: cite a supplied news link", second)
+                self.assertLessEqual(len(second.encode()), len(first.encode()))
 
     def test_invalid_twice_provider_error_and_quota_preserve_prior_report_and_actionable_original_reason(self):
         for symbol, why, invalid in MISMATCHES:
@@ -125,7 +141,7 @@ class EvidenceRepairTests(unittest.TestCase):
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                    "GITHUB_OUTPUT": str(tmp / "outputs"), "GITHUB_STEP_SUMMARY": str(tmp / "summary")}
             sec = Mock()
-            sec.segments.return_value = None
+            sec.segments.return_value = FILING | {"metric": "operating-income"}
             with (patch.dict(os.environ, env, clear=True),
                   patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "mock"]),
                   patch.object(m, "now", return_value=NOW),

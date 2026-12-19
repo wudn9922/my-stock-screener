@@ -86,23 +86,3 @@ def get_discord_webhook_url():
     return require_env(
         "DISCORD_WEBHOOK_URL"
     )
-
-def get_discord_public_key():
-    public_key = require_env(
-        "DISCORD_PUBLIC_KEY"
-    ).lower()
-
-    if len(public_key) != 64:
-        raise RuntimeError(
-            "DISCORD_PUBLIC_KEY 長度不正確"
-        )
-
-    try:
-        bytes.fromhex(public_key)
-
-    except ValueError as exc:
-        raise RuntimeError(
-            "DISCORD_PUBLIC_KEY 必須是十六進位格式"
-        ) from exc
-
-    return public_key

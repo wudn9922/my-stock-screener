@@ -745,15 +745,6 @@ class StoreFilterTest(unittest.TestCase):
         self.assertEqual(delete[0], "DELETE")
         self.assertEqual(delete[2]["id"], "in.(2)")
 
-    def test_cached_ticker_states_exclude_atlas_rows(self):
-        store = self.make_store([[
-            {"group_id": "tw_g1", "ticker": "2330.TW"},
-            {"group_id": "atlas_lines", "ticker": "2330.TW"},
-        ]])
-        rows = store.get_cached_ticker_states("2330.tw")
-        self.assertEqual(rows, [{"group_id": "tw_g1", "ticker": "2330.TW"}])
-        self.assertEqual(store.calls[0][2]["group_id"], "not.like.atlas_*")
-
     def test_get_atlas_drawings_query(self):
         store = self.make_store([[{"ticker": "AAPL", "drawings": []}]])
         self.assertEqual(store.get_atlas_drawings(), [{"ticker": "AAPL", "drawings": []}])

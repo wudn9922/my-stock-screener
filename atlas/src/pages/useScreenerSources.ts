@@ -3,7 +3,7 @@ import { type GroupItem } from '../report/schema';
 import { getScreenerPeFigures, type ScreenerPeFigures } from '../app/dataSources';
 import { fetchTrendingStocks, type TrendingStocksResult } from '../report/trendingStocks';
 import { loadUniverse, type UniverseLoadResult, type UniverseMarketKey } from '../report/universe';
-import { growthSourceStatus, loadMarketGrowth, type GrowthFile } from '../fundamentals/GrowthProvider';
+import type { GrowthFile } from '../fundamentals/growthData';
 import { loadPeRiverFile, type PeRiverFile } from '../fundamentals/peRiverRank';
 
 export type UniverseState = { status: 'idle' } | { status: 'loading' } | UniverseLoadResult;
@@ -51,8 +51,9 @@ export function useGrowth(wanted: boolean, market: 'TW' | 'US', attempt = 0) {
     // An explicit retry bypasses the provider's failed-request cooldown.
     const refresh = attempt !== lastAttempt.current;
     lastAttempt.current = attempt;
-    void loadMarketGrowth(market, refresh)
-      .then(file => {
+    void import('../fundamentals/GrowthProvider')
+      .then(async ({ loadMarketGrowth, growthSourceStatus }) => {
+        const file = await loadMarketGrowth(market, refresh);
         const { reportFailed, yahooFailed } = growthSourceStatus();
         if (live) setLoaded({ market, attempt, file, sourceFailed: reportFailed || (market === 'US' && yahooFailed) });
       })

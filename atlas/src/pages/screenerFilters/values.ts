@@ -1,6 +1,6 @@
 import type { GroupItem, MetricMa } from '../../report/schema';
 import { maDistance, maValue } from '../../ui/format';
-import { growthKey, type GrowthFile, type GrowthRecord } from '../../fundamentals/GrowthProvider';
+import { growthKey, type GrowthFile, type GrowthRecord } from '../../fundamentals/growthData';
 import {
   MAX_STREAK_YEARS, SHARE_DEFAULT, enoughPeriods, type AccelPeriod, type FixedScreenerMas, type FundamentalKind,
 } from './state';

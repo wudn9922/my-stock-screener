@@ -76,6 +76,19 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(aa.report_score(ranking(), {"provider": "groq-qwen", "model": None}, rows), 30)
         self.assertIsNone(aa.report_score(ranking(), {"provider": "x", "model": "y"}, rows))
 
+    def test_verified_1214_report_uses_highest_exact_score_without_borrowing_effort_or_revision(self):
+        report = {"provider": "orcarouter-aa", "model": aa.ORCA_1214_ECHO,
+                  "modelRevision": "261214", "modelEffort": "high"}
+        matching = [item("deepseek-v4-1-flash-1214-high", "DeepSeek V4.1 Flash (High)", 35),
+                    item("deepseek-v4-1-flash-261214-high", "DeepSeek V4.1 Flash (High)", 41)]
+        unrelated = [item("deepseek-v4-1-flash-1214-max", "DeepSeek V4.1 Flash (Max)", 80),
+                     item("deepseek-v4-1-flash-0910-high", "DeepSeek V4.1 Flash (High)", 90)]
+        for entries in (matching + unrelated, list(reversed(matching + unrelated))):
+            r = aa.Ranking("4", aa.parse_entries(entries), {}, "ok")
+            self.assertEqual(aa.report_score(r, report, {}), 41)
+            self.assertIsNone(aa.report_score(r, report | {"modelRevision": "0910"}, {}))
+            self.assertIsNone(aa.report_score(r, report | {"modelEffort": "low"}, {}))
+
     def test_free_openrouter_models_require_zero_prices(self):
         rows = [
             {"id": "meta/muse-ember-1.1:free", "pricing": {"prompt": "0", "completion": "0", "request": "0"}},
@@ -382,6 +395,7 @@ class MainTests(unittest.TestCase):
                   patch("scripts.conservative_pe_catalog.read_catalog", return_value=(0, catalog_rows)),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
@@ -430,6 +444,7 @@ class MainTests(unittest.TestCase):
                   patch.object(m, "Providers", return_value=provider),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")

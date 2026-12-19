@@ -5,15 +5,17 @@ import {loadUniverse} from '../report/universe';
 import type {GroupItem} from '../report/schema';
 import {getPeFigures,screenerPeValue} from '../fundamentals/peFigures';
 import { listSnapshot } from '../watchlists/listSnapshot';
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type { OpenChartOptions } from '../app/Site';
 import type { Route } from '../app/routes';
 import { getLegacyDailyResult, getWatchlistDailyResult, searchStocks } from '../app/dataSources';
 import { mergeArchiveDaily } from '../market-data/KlineArchive';
 import type { Bar, Quote } from '../market-data/MarketDataProvider';
-import { inRegularSession, liveQuotes, mergeDailyBars } from '../market-data/LiveQuotes';
+import { inRegularSession, isLiveSymbol, liveQuotes, mergeDailyBars } from '../market-data/LiveQuotes';
+import { defaultMarketProxyUrl } from '../market-data/EdgeYahooProvider';
+import { useLiveExtendedQuote } from './useLiveExtendedQuote';
 import { ExtendedQuoteLine } from './ExtendedQuotes';
-import { calendarDate, getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, isIndexSymbol, sessionDate, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { indexZone } from '../market-data/foreignIndex';
 import { worldAssetFor } from '../market-data/worldAssets';
@@ -26,7 +28,7 @@ import './watchlistBoard.css';
 import { MonitorSignals } from './MonitorSignals';
 import { monitorMembership } from '../report/monitorSignals';
 import { loadFailureReason } from '../market-data/loadFailureReason';
-import { isMarketLoginRequired } from '../market-data/marketProxyAccess';
+import { isMarketLoginRequired, marketProxyAccess, type MarketAccessSnapshot } from '../market-data/marketProxyAccess';
 import { MarketLoginPrompt } from './MarketLogin';
 import { WatchlistDetailTable } from './WatchlistDetailTable';
 import { WatchlistSessionSpark } from './WatchlistSessionSpark';
@@ -44,6 +46,11 @@ interface BoardRow {
 
 const FIRST_ROWS = 20;
 const SPARK_BARS = 126;
+
+// Static markup and the first hydration pass have no browser account. Never
+// reuse a process-global client token or quota status when rendering a row.
+const INITIAL_MARKET_ACCESS: Readonly<MarketAccessSnapshot> = Object.freeze({ status: 'pending' });
+const serverMarketAccess = () => INITIAL_MARKET_ACCESS;
 
 /**
  * Read-only rows of a saved list: the last recorded result (manual lists keep their own order).
@@ -87,13 +94,13 @@ function useNear<T extends Element>() {
       setVisible(true);
       return;
     }
-    const observer = new IntersectionObserver((entries) => {
-      const shown = entries.some((entry) => entry.isIntersecting);
-      setVisible(shown);
-      if (shown) setNear(true);
+    const nearObserver = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) { setNear(true); nearObserver.disconnect(); }
     }, { rootMargin: '200px' });
-    observer.observe(element);
-    return () => observer.disconnect();
+    const visibleObserver = new IntersectionObserver(entries => setVisible(entries.some(entry => entry.isIntersecting)));
+    nearObserver.observe(element);
+    visibleObserver.observe(element);
+    return () => { nearObserver.disconnect(); visibleObserver.disconnect(); };
   }, []);
   return { ref, near, visible };
 }
@@ -190,6 +197,9 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   const awaitingLive = live && !liveSettled && !failure;
   const cachedQuote = Array.isArray(bars) ? rowQuote(bars) : null;
   const profile = getMarketProfile(row.symbol);
+  const supportsExtended = profile.market === 'US' && !isIndexSymbol(row.symbol) && !worldAssetFor(row.symbol) && isLiveSymbol(row.symbol);
+  const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
+  const extended = useLiveExtendedQuote(row.symbol, live && supportsExtended && access.status === 'ready' && !!defaultMarketProxyUrl(), 'board');
   const cachedDay = cachedQuote?.time == null ? null : calendarDate(cachedQuote.time, profile);
   const hidingOldDaily = calendarPending || watchlistDailyIsStale(cachedDay, cutoff);
   const quote = hidingOldDaily ? null : cachedQuote;
@@ -229,7 +239,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
               {failure && !bars ? '載入失敗' : quote?.changePct == null ? '…' : `${tone === 'up' ? '▲ ' : tone === 'down' ? '▼ ' : ''}${formatPercent(quote.changePct).replace(/^[+-]/, '')}`}
             </small>
           </span>
-          {profile.market === 'US' && !isIndexSymbol(row.symbol) && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
+          {supportsExtended && !calendarPending && <ExtendedQuoteLine symbol={row.symbol} live={extended} signedOut={access.status === 'signed-out'} quote={regularQuote} dailyDate={quoteDay} closeQuotes={[historyQuote]} notBefore={cutoff?.lastCompletedClose} active={live} compact />}
           {failure && <small className="wb-error" role="status">{failure}</small>}
         </span>
         {row.mode && <>
@@ -302,21 +312,32 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const pageActive = usePageActive();
   const [checkedCalendar, setCheckedCalendar] = useState<string>();
   const now = Date.now();
-  const calendarDay = new Date(now).toISOString().slice(0, 10);
   useEffect(() => {
     if (!pageActive || holdingsActive || tab === 'signals') return;
     let mounted = true;
+    let validatedKey: string | undefined;
     const refresh = () => {
+      if (document.hidden) return;
       const time = Date.now();
+      const key = [getMarketProfile('2330.TW'), getMarketProfile()].map(profile => sessionDate(time / 1000, profile)).join('|');
+      if (validatedKey === key && marketCalendar.validThrough) return;
       void marketCalendar.ensure(time).then(() => {
-        if (mounted) setCheckedCalendar(new Date(time).toISOString().slice(0, 10));
+        if (mounted) { validatedKey = key; setCheckedCalendar(key); }
       });
     };
     refresh();
     window.addEventListener('focus', refresh);
-    return () => { mounted = false; window.removeEventListener('focus', refresh); };
-  }, [pageActive, holdingsActive, tab, calendarDay]);
-  const calendarPending = checkedCalendar !== calendarDay;
+    document.addEventListener('visibilitychange', refresh);
+    const timer = setInterval(refresh, 60_000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+      window.removeEventListener('focus', refresh);
+      document.removeEventListener('visibilitychange', refresh);
+    };
+  }, [pageActive, holdingsActive, tab]);
+  // A date boundary must not discard an already rendered row while the calendar refreshes.
+  const calendarPending = !checkedCalendar;
   const cutoffs = {
     TW: watchlistMarketCutoff('TW', now),
     US: watchlistMarketCutoff('US', now),
