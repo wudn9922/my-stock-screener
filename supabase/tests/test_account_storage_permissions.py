@@ -221,6 +221,9 @@ class WebPushSqlTests(_PostgresFixture):
         migration = (MIGRATION.parent / "atlas_notification_inbox.sql").read_text()
         self.run_sql(migration)
         self.run_sql(migration)
+        followup, = (MIGRATION.parent.parent / "migrations").glob("*_inbox_read_claim_retention.sql")
+        self.run_sql(followup.read_text())
+        self.run_sql(followup.read_text())
         self.run_sql(Path(__file__).with_name("notification_inbox.sql").read_text())
 
     def test_browsers_cannot_reach_the_table_or_function(self):
@@ -863,6 +866,78 @@ class MonitorStateReadTests(_PostgresFixture):
         self.run_sql(migration.read_text())
         self.run_sql(migration.read_text())
         self.run_sql(Path(__file__).with_name("monitor_state_read.sql").read_text())
+
+
+class StableAlertClaimsTests(_PostgresFixture):
+    def test_concurrent_cloud_alerts_claim_once_and_only_their_own_token_can_release(self):
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        sql, = (MIGRATION.parent.parent / "migrations").glob("*_stable_alert_claim.sql")
+        self.run_sql(sql.read_text())
+        self.run_sql(sql.read_text())
+
+        event = "8dc7147b-b142-5114-8d03-08a4658bef37"
+        first_token = "11111111-1111-4111-8111-111111111111"
+        second_token = "22222222-2222-4222-8222-222222222222"
+        session = self.run_sql("select date_trunc('day', statement_timestamp());")
+        epoch = f"timestamptz '{session}'"
+
+        def call(token, *, account=USER, scope="monitor", operation="claim", day=epoch):
+            return f"select public.atlas_stable_alert_claim('{account}','{event}','{scope}',{day},'{token}','{operation}');"
+
+        def wait_event(application, predicate):
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline:
+                observed = self.run_sql(f"select exists(select 1 from pg_stat_activity where application_name='{application}' and {predicate});")
+                if observed == "t":
+                    return
+                time.sleep(0.02)
+            self.fail(f"did not observe the expected separate PostgreSQL transaction: {application}")
+
+        psql = dict(stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        one = subprocess.Popen(self.psql, **psql)  # noqa: S603 - fixed local socket fixture argv
+        two = None
+        try:
+            one.stdin.write("set application_name='atlas_claim_first';\n"
+                            "begin; set local role service_role;\n" + call(first_token) + "\n")
+            one.stdin.flush()
+            wait_event("atlas_claim_first", "state='idle in transaction'")
+            two = subprocess.Popen(self.psql, **psql)  # noqa: S603 - fixed local socket fixture argv
+            two.stdin.write("set application_name='atlas_claim_second';\n"
+                            "set role service_role;\n" + call(second_token) + "\n")
+            two.stdin.flush()
+            wait_event("atlas_claim_second", "wait_event_type='Lock'")
+            first_out, first_err = one.communicate("commit;\n", timeout=10)
+            self.assertEqual((one.returncode, first_err, first_out.splitlines()[-2:]), (0, "", ["t", "COMMIT"]))
+            second_out, second_err = two.communicate(timeout=10)
+            self.assertEqual((two.returncode, second_err, second_out.splitlines()[-1:]), (0, "", ["f"]))
+        finally:
+            for process in (one, two):
+                if process is not None and process.poll() is None:
+                    process.kill()
+                    process.communicate(timeout=10)
+
+        def service(statement):
+            return self.run_sql("set role service_role;" + statement).splitlines()[-1]
+
+        self.assertEqual(service(call(second_token, operation="release")), "f")
+        self.assertEqual(service(call(second_token, account=OTHER)), "t")
+        self.assertEqual(service(call(second_token, scope="edge")), "t")
+        self.assertEqual(service(call(first_token, operation="release")), "t")
+        self.assertEqual(service(call(second_token)), "t")
+        self.assertEqual(service(call(first_token, day="clock_timestamp()-interval '73 hours'")), "f")
+        self.assertEqual(service(call(first_token, day="clock_timestamp()+interval '1 hour'")), "f")
+        self.assertEqual(service(call(first_token, account="E" + "9" * 32)), "f")
+        expired = "d8cbcb72-c91d-508e-b1e0-2cc2631e1a2c"
+        self.run_sql(f"insert into atlas_private.stable_alert_claims values ('{USER}','{expired}','edge',"
+                     f"'{first_token}',clock_timestamp()-interval '8 days');")
+        service(call(first_token))
+        self.assertEqual(self.run_sql(f"select count(*) from atlas_private.stable_alert_claims where event_id='{expired}';"), "0")
+        for role in ("anon", "authenticated"):
+            self.assertEqual(self.run_sql(f"select has_function_privilege('{role}',"
+                "'public.atlas_stable_alert_claim(text,uuid,text,timestamptz,uuid,text)','EXECUTE');"), "f")
+            self.assertEqual(self.run_sql(f"select has_table_privilege('{role}',"
+                "'atlas_private.stable_alert_claims','SELECT,INSERT,UPDATE,DELETE');"), "f")
 
 
 class PublicApiPrivilegesTests(_PostgresFixture):

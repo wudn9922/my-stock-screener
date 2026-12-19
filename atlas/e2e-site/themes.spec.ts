@@ -248,3 +248,37 @@ test('batch 13 themes share the selected metric order, accessible controls and o
   await expect(rotation.locator('thead th').nth(1)).toHaveText('狀態');
   await expect(rotation.getByRole('columnheader', { name: '近 21 交易日相對報酬' })).toBeVisible();
 });
+
+test('batch17 T2 reports relative return and accessible sorting for the selected period', async ({ page }, info) => {
+  await mockThemes(page);
+  await page.goto('./?page=themes');
+  const period = page.getByRole('group', { name: '期間' });
+  await period.getByRole('button', { name: '1月', exact: true }).click();
+  const list = page.getByRole('region', { name: '題材明細' });
+  const sort = list.getByRole('combobox', { name: '排序' });
+  await expect(sort).toHaveValue('current');
+  const tile = page.locator('.theme-tile').first();
+  const firstName = await tile.locator('.tile-name').innerText();
+  const firstValue = await tile.locator('.tile-value').innerText();
+  if (info.project.name === 'desktop-chromium') {
+    const table = list.getByRole('table');
+    const col = table.getByRole('columnheader', { name: '1月相對SPY' });
+    await expect(col).toHaveAttribute('aria-sort', 'descending');
+    const first = table.locator('tbody tr').first();
+    await expect(first.getByRole('rowheader')).toContainText(firstName);
+    await expect(first.locator('.col-rank')).toHaveText('1');
+    await expect(first.getByRole('cell').nth(7)).toHaveText(firstValue);
+    await col.getByRole('button').click();
+    await expect(col).toHaveAttribute('aria-sort', 'ascending');
+    await expect(first.getByRole('rowheader')).not.toContainText(firstName);
+  } else {
+    const cards = list.locator('.themes-cards .theme-card');
+    await expect(cards.first().locator('.card-rank')).toHaveText('1月相對 #1');
+    await expect(cards.first().locator('.card-foot')).toContainText(`1月相對SPY ${firstValue}`);
+    await expect(cards.first().locator('.card-title b')).toHaveText(firstName);
+  }
+  await period.getByRole('button', { name: '3月', exact: true }).click();
+  await expect(sort).toHaveValue('current');
+  await expect(sort.locator('option[value=relative]')).toHaveText('3月相對SPY');
+  await expect(sort.getByRole('option', { name: '1月相對SPY', exact: true })).toHaveCount(0);
+});

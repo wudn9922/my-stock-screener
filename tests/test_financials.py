@@ -18,6 +18,7 @@ SCRIPTS = os.path.join(ROOT, "atlas", "scripts")
 TESTS = os.path.join(ROOT, "tests")
 FIXTURES = os.path.join(ROOT, "tests", "fixtures", "financials")
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
+from test_sec_quarter_aliases import QuarterAliasTests  # noqa: F401 (run in Atlas financials CI)
 
 import build_financials as fin  # noqa: E402
 import financials_synth as synth  # noqa: E402
@@ -1854,6 +1855,75 @@ class LatestQuarterIncomeTest(unittest.TestCase):
         self.assertEqual(supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW), receipted)
         self.assertIsNone(supplement(receipted, NVDA_CIK, data, NVDA_NOW))
 
+    def test_nvda_adds_matching_balance_and_tax_but_never_nine_month_cash_flow(self):
+        data = nvda_facts()
+        gaap = data["facts"]["us-gaap"]
+        q3 = gaap["NetIncomeLoss"]["units"]["USD"][0]
+        def usd(tag, value, **context):
+            gaap[tag] = {"units": {"USD": [q3 | {"val": value} | context]}}
+
+        # SEC 10-Q pp. 3, 5, 8; amount in USD (rather than reported millions).
+        usd("OperatingIncomeLoss", 77_520_000_000)
+        usd("IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest", 79_017_000_000)
+        usd("IncomeTaxExpenseBenefit", 13_730_000_000)
+        usd("NetCashProvidedByUsedInOperatingActivities", 122_675_000_000, start="2026-01-26")
+        usd("PaymentsToAcquireProductiveAssets", 8_856_000_000, start="2026-01-26")
+        for tag, value in {
+            "Assets": 372_188_000_000,
+            "StockholdersEquity": 266_666_000_000,
+            "LongTermDebtNoncurrent": 32_371_000_000,
+            "DebtCurrent": 0,
+            "CashAndCashEquivalentsAtCarryingValue": 29_089_000_000,
+            "MarketableSecuritiesCurrent": 24_423_000_000,
+        }.items():
+            usd(tag, value)
+            del gaap[tag]["units"]["USD"][0]["start"]
+        prior = supplement(nvda_quarter(), NVDA_CIK, nvda_facts(), NVDA_NOW)
+        # A previously accepted source cell must not be overwritten by the retrofit.
+        prior["quarterly"]["values"]["taxProvision"] = [11_819_000_000, 13_700_000_000]
+        prior["quarterly"]["fieldSrc"][-1]["taxProvision"] = "yahoo"
+        result = supplement(prior, NVDA_CIK, data, NVDA_NOW)
+        q = result["quarterly"]
+        expected = {
+            "operatingIncome": 77_520_000_000, "pretaxIncome": 79_017_000_000,
+            "taxProvision": 13_700_000_000, "equity": 266_666_000_000,
+            "totalAssets": 372_188_000_000, "totalDebt": 32_371_000_000, "cash": 53_512_000_000,
+        }
+        self.assertEqual({key: q["values"][key][-1] for key in expected}, expected)
+        fresh = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)
+        self.assertEqual(fresh["quarterly"]["values"]["taxProvision"][-1], 13_730_000_000)
+        self.assertNotIn("operatingCashFlow", q["values"])
+        self.assertNotIn("capex", q["values"])
+        self.assertEqual(q["fieldSrc"], prior["quarterly"]["fieldSrc"])
+        self.assertIsNone(supplement(result, NVDA_CIK, data, NVDA_NOW))
+
+        for tag, update in (
+            ("Assets", {"accn": "0001045810-26-000102"}),
+            ("StockholdersEquity", {"end": "2026-10-31"}),
+            ("LongTermDebtNoncurrent", {"segment": "data center"}),
+            ("MarketableSecuritiesCurrent", {"start": "2026-07-27"}),
+            ("IncomeTaxExpenseBenefit", {"filed": "2026-12-10"}),
+        ):
+            gaap[tag]["units"]["USD"][0].update(update)
+        rejected = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)["quarterly"]["values"]
+        for key in ("totalAssets", "equity", "totalDebt", "cash", "taxProvision"):
+            self.assertNotIn(key, rejected)
+
+    def test_accept_exact_single_quarter_cash_flow_and_ignore_conflicting_assets(self):
+        data = nvda_facts()
+        gaap = data["facts"]["us-gaap"]
+        q3 = gaap["NetIncomeLoss"]["units"]["USD"][0]
+        # Synthetic direct three-month values, independently of NVDA's nine-month cash flow.
+        gaap["NetCashProvidedByUsedInOperatingActivities"] = {"units": {"USD": [
+            q3 | {"val": 1}, q3 | {"val": 900, "start": "2026-01-26"},
+        ]}}
+        gaap["PaymentsToAcquirePropertyPlantAndEquipment"] = {"units": {"USD": [q3 | {"val": -2}]}}
+        instant = {k: v for k, v in q3.items() if k != "start"}
+        gaap["Assets"] = {"units": {"USD": [instant | {"val": 300}, instant | {"val": 301}]}}
+        values = supplement(nvda_quarter(), NVDA_CIK, data, NVDA_NOW)["quarterly"]["values"]
+        self.assertEqual((values["operatingCashFlow"][-1], values["capex"][-1]), (1, 2))
+        self.assertNotIn("totalAssets", values)
+
     def test_no_cross_filing_cross_period_or_partial_writes(self):
         for change in [{"fy": 2026}, {"fp": "Q2"}, {"start": "2026-01-26"}, {"end": "2026-10-26"},
                        {"accn": "0001045810-26-000102"}, {"val": None}, {"segment": "other"}, {"form": "10-K"}]:
@@ -1896,3 +1966,28 @@ class LatestQuarterIncomeTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FiledFiscalTransitionTests(unittest.TestCase):
+    def test_ferg_10kt_anchors_next_full_year_not_yahoo_or_stub_duration(self):
+        from build_financials import assign_fiscal_labels, period
+        from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
+        prior = period("2025-07-31", {"revenue": 30}, "sec")
+        stub = period("2025-12-31", {"revenue": 13}, "yahoo")
+        annual = [prior, stub]
+        quarters = [period(end, {}) for end in ("2025-07-31", "2026-03-31", "2026-06-30", "2026-09-30", "2026-12-31")]
+        assign_fiscal_labels(annual, quarters, prefer_sec=True)
+        self.assertEqual((quarters[3]["fy"], quarters[3]["fq"]), (2027, 1))
+        self.assertIsNone(fiscal_transition("FERG", "2026-02-26"))
+        self.assertIsNone(fiscal_transition("OTHER", "2026-12-18"))
+        receipt = fiscal_transition("FERG", "2026-12-18")
+        self.assertEqual(receipt["form"], "10-KT")
+        self.assertEqual(authoritative_fy_end_month(annual), 7)
+        self.assertEqual(authoritative_fy_end_month(annual, receipt), 12)
+        # Existing quarters outside the mismatch detector also qualify.
+        assign_fiscal_labels(annual, quarters, eligible_quarter_ends=set(), prefer_sec=True, transition=receipt)
+        self.assertEqual([(q["fy"], q["fq"]) for q in quarters], [(2025, 4), (2026, 1), (2026, 2), (2026, 3), (2026, 4)])
+        self.assertEqual(stub["src"], "yahoo")
+        self.assertEqual(stub["values"], {"revenue": 13})
+        later = period("2026-12-31", {"revenue": 31}, "sec")
+        self.assertEqual(authoritative_fy_end_month([*annual, later], receipt), 12)

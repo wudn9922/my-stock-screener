@@ -271,6 +271,72 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await expect(page.getByRole('region', {name:'前一交易日同時間量比'})).toContainText('2026-12-08 分 K 加總與同場累計不符');
 });
 
+test('NVDA recovers a cached same-day volume conflict after the provider matches the exact regular cutoff', async ({ page }) => {
+  await mockDeviceAccount(page);
+  const start = Date.parse('2026-12-08T14:30:00Z') / 1000;
+  await page.clock.setFixedTime(new Date((start + 920) * 1000));
+  await mockSite(page);
+  await mockCalendar(page);
+  let reconciled = false;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'NVDA' || params.get('interval') !== '5m') return route.fallback();
+    const payload = fiveMinute('NVDA', [
+      { date: '2026-12-07', buckets: 4, volume: () => 1000 },
+      { date: '2026-12-08', buckets: reconciled ? 4 : 3, volume: () => 1500 },
+    ]);
+    Object.assign(payload.chart.result[0]!.meta, { currency: 'USD', exchangeTimezoneName: 'America/New_York',
+      instrumentType: 'EQUITY', dataGranularity: '5m', regularMarketTime: start + (reconciled ? 1200 : 900),
+      regularMarketVolume: reconciled ? 6000 : 4000, currentTradingPeriod: { regular: { start, end: start + 390 * 60 } } });
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+
+  reconciled = true;
+  await page.clock.setFixedTime(new Date((start + 1220) * 1000));
+  await page.reload();
+  await expect(page.getByTestId('same-time-volume')).toContainText('1.50×');
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('1.50');
+});
+
+test('NVDA half-day source evidence excludes a 13:00 after-hours bucket from the restored ratio', async ({ page }) => {
+  await mockDeviceAccount(page);
+  const start = Date.parse('2026-11-27T14:30:00Z') / 1000, close = start + 42 * 300;
+  await page.clock.setFixedTime(new Date((close + 1) * 1000));
+  await mockSite(page);
+  // The chart must honor the same regular window supplied by the 5m source even
+  // if the exchange calendar temporarily cannot be read. No network is used.
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ status: 503 }));
+  let reconciled = false;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'NVDA' || params.get('interval') !== '5m') return route.fallback();
+    const payload = fiveMinute('NVDA', [
+      { date: '2026-11-25', buckets: 43, volume: () => 100 },
+      { date: '2026-11-27', buckets: reconciled ? 43 : 42, volume: i => i === 42 ? 8_000 : 100 },
+    ]);
+    Object.assign(payload.chart.result[0]!.meta, {
+      currency: 'USD', exchangeTimezoneName: 'America/New_York', instrumentType: 'EQUITY',
+      dataGranularity: '5m', regularMarketTime: close, regularMarketVolume: reconciled ? 4_200 : 4_000,
+      currentTradingPeriod: { regular: { start, end: close } },
+    });
+    return route.fulfill({ json: payload });
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  reconciled = true;
+  await page.clock.setFixedTime(new Date((close + 310) * 1000));
+  await page.reload();
+  const chip = page.getByTestId('same-time-volume');
+  await expect(chip).toHaveText('量比(同時間)1.00×');
+  await expect(chip).toHaveAttribute('title', /開盤至 13:00.*累計 4,200 股.*同時段 4,200 股/);
+  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+});
+
 test('background tabs do not request further same-time volume bars', async ({ page }) => {
   const requests = await chart(page, '2330.TW', [
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },

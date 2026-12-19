@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { liquidityDescription } from '../report/indicatorLiquidity';
 import { ArrowUpRight, GitBranch, Layers, Rocket, ShieldCheck, Target, Timer } from 'lucide-react';
 import {
   DEFAULT_BREAKOUT_PARAMS, OUTCOME_RULES, SUCCESS_MODEL, loadBreakouts, loadBreakoutsHistory, fetchBreakoutSnapshot,
@@ -111,6 +112,8 @@ function Methodology({ data, current, params }: { data: BreakoutMarket; current:
     <li><b>資料涵蓋</b>{data.universe}；全市場名單 {count(data.universeCount)} 檔，資料日有效日線 {count(data.evaluated)} 檔，歷史缺漏 {count(data.coverage?.missing ?? 0)} 檔，未成交／停更 {count(data.stale)} 檔。
       本統計的有效日線須在本卡資料日有成交量，且最高、最低與收盤價均大於零；市場寬度可能使用不同資料日，僅根據當日收盤與正成交量計入總檔數。
       {data.listingAsOf ? ` 名單日期 ${formatDateTime(data.listingAsOf, false)}。` : ''}{data.listingSource ? ` 來源 ${data.listingSource}。` : ''}</li>
+    {data.liquidity && <li><b>流動性樣本</b>{liquidityDescription(data.liquidity)}</li>}
+    {data.regimeNote && <li>{data.regimeNote}</li>}
     <li><b>價格與限制</b>波段理論進場為 max(開盤價, 關鍵點)，箱型與 20EMA為訊號日收盤。日線無法證明實際成交，未模擬最小跳動、滑價與交易成本。
       無成交與缺日不補價，週末K線不採用（本次 {count(data.weekendBars)} 根）；收盤跳價超過 {params.jumpLimitPct ?? 30}% 時只用最後異常日之後的資料。
       名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。快取最多 320 根日線，股利未還原，結果僅供研究。歷史有效日線覆蓋未達 90% 或沒有完整樣本時不畫百分比。</li>
@@ -126,7 +129,7 @@ function BreakoutBody({ data, params }: { data: BreakoutMarket; params: Breakout
   const rule = OUTCOME_RULES.find(entry => entry.key === selectedRule)!;
   const complete = Object.values(current.strategies).some(stats => stats.comparison?.completeN);
   const points: BreakoutMonthlyPoint[] = data.monthly?.points ?? (data.asOf ? [{ targetDate: data.asOf, asOf: data.asOf,
-    evaluated: data.evaluated, universeCount: data.universeCount, status: 'ok', strategies: current.strategies }] : []);
+    evaluated: data.evaluated, universeCount: data.liquidity?.coverageUniverse ?? data.universeCount, status: 'ok', strategies: current.strategies }] : []);
   const historicalCount = points.filter(point => point.asOf && point.asOf !== data.asOf && point.status === 'ok').length;
   return <>
     <div className="bo-toolbar"><span className="bo-overline">3 種進場法 · 回看 21 個交易日</span>
@@ -182,8 +185,12 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   }, [activeDate, latest?.url]);
   const result = activeDate === 'latest' ? latest : archived?.asOf === activeDate ? archived.result : null;
   const data = result?.status === 'ok' ? result.data.markets[market] : undefined;
-  const newest = latest?.status === 'ok' ? latest.data.generatedAt : null;
-  const latestLabel = newest ? formatDateTime(newest, false).slice(-5) : null;
+  const newest = latest?.status === 'ok' ? latest.data : null;
+  const newestDataDay = newest?.markets[market]?.asOf;
+  const newestTestDay = newest?.generatedAt;
+  const latestLabel = newestDataDay && newestTestDay
+    ? `${formatDateTime(newestDataDay, false).slice(-5)} 資料（${formatDateTime(newestTestDay, false).slice(-5)} 測試）`
+    : '最新一次';
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
   return <section className="card breakout-card" aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
@@ -193,7 +200,7 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
       <p className="bo-note">每週更新一次（週六）；平日顯示上次完成的計算結果。</p>
       <div className="bo-history">
         <label>測試紀錄<select aria-label="突破條件測試日期" value={activeDate} onChange={event => setSelectedDate(event.target.value)}>
-          <option value="latest">最新一次{latestLabel ? `（${latestLabel}）` : ''}</option>
+          <option value="latest">{latestLabel}</option>
           {snapshots.map(entry => <option key={entry.asOf} value={entry.asOf}>{formatDateTime(entry.asOf, false)} 保存結果</option>)}
         </select></label>
         {result?.status === 'ok' && result.data.generatedAt ? <small>測試時間 {formatDateTime(result.data.generatedAt)}</small> : null}

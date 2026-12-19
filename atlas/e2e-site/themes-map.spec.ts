@@ -319,3 +319,14 @@ test('an old stored 成交值 preference in an authorized account still selects 
   await page.goto('./?page=themes&market=tw&v=map');
   await expect(page.getByRole('group', { name: '大小' }).getByRole('button', { name: '市值' })).toHaveAttribute('aria-pressed', 'true');
 });
+
+for (const entry of ['profile', 'missing'] as const) test(`batch17 T3 identifies the displayed heatmap data date (${entry})`, async ({ page }) => {
+  await mockMap(page, entry);
+  await page.goto('./?page=themes&market=tw&v=map');
+  const heading = page.locator('.themes-page .page-head').getByTestId('heatmap-data-date');
+  const industry = entry === 'profile';
+  await expect(heading).toBeVisible();
+  await expect(heading).toContainText(industry ? '產業熱力圖資料日' : '替代題材資料日');
+  await expect(heading.locator('time')).toHaveAttribute('datetime', industry ? '2026-10-13' : '2026-10-09');
+  await expect(page.locator('.themes-map > .help-disclosure .help-disclosure-body')).toBeHidden();
+});

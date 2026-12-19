@@ -1,6 +1,6 @@
 import type { Bar, Timeframe } from '../market-data/MarketDataProvider';
 import { calendarDate, type MarketProfile } from '../market-data/MarketProfile';
-import { barEndTime } from '../market-data/MarketTiming';
+export { peObservationTime } from '../market-data/peSessionTiming';
 
 export const pePaneTimeframe = (timeframe: Timeframe): timeframe is '1D' | '1W' =>
   timeframe === '1D' || timeframe === '1W';
@@ -14,11 +14,6 @@ export interface PePanePoint {
   time: number;
   label: string;
   value: number;
-}
-
-/** When a candle's close became known: the end of its session (or week), never after the data date. */
-export function peObservationTime(time: number, timeframe: '1D' | '1W', market: MarketProfile, asOf: number): number {
-  return Math.min(barEndTime(time, timeframe, market), asOf);
 }
 
 /**

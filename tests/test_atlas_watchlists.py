@@ -3,10 +3,11 @@ import os
 import ast
 from pathlib import Path
 import unittest
-from datetime import datetime, timezone
 from unittest.mock import Mock, patch
 
 from breakout_alert.supabase_store import SupabaseStore, fixed_parameter_map
+
+COMPLETED = '2026-12-16'
 
 LIST_ID = 'd93f0aa6-c873-4f97-8cf9-45a7b55b6439'
 
@@ -15,6 +16,7 @@ class WatchlistMonitorTests(unittest.TestCase):
     def setUp(self):
         self.store = SupabaseStore.__new__(SupabaseStore)
         self.store.user_id = 'U-test'
+        self.store.rule_session_dates = {"US": COMPLETED}
         self.store._request = Mock()
         self.enabled = patch.dict(os.environ, {'ATLAS_WATCHLIST_SYNC_ENABLED': '1'})
         self.enabled.start()
@@ -24,7 +26,7 @@ class WatchlistMonitorTests(unittest.TestCase):
         definition = {
             'id': LIST_ID, 'name': '成長股', 'market': 'US',
             'kind': 'rules', 'monitorBreakouts': True, 'maList': [20, 50],
-            'history': [{'date': datetime.now(timezone.utc).date().isoformat(), 'members': [{'symbol': 'NVDA'}, {'symbol': 'AAPL'}]}],
+            'history': [{'date': COMPLETED, 'members': [{'symbol': 'NVDA'}, {'symbol': 'AAPL'}]}],
         }
         definition.update(changes)
         return {'id': LIST_ID, 'line_user_id': 'U-test', 'definition': definition}
@@ -43,6 +45,17 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.assertEqual(configs[0]['ma_list'], [20, 50])
         self.assertTrue(self.store.watchlists_loaded)
         self.assertEqual(self.store._request.call_args.kwargs['params']['line_user_id'], 'eq.U-test')
+
+    def test_last_completed_snapshot_only_never_today_before_close_or_older(self):
+        good = {"date": COMPLETED, "members": [{"symbol": "NVDA"}]}
+        old = {"date": "2026-12-15", "members": [{"symbol": "AAPL"}]}
+        in_progress = {"date": "2026-12-17", "members": [{"symbol": "MSFT"}]}
+        self.store._request.return_value = [self.row(history=[in_progress, old, good])]
+        self.assertEqual([row["ticker"] for row in self.store.get_watchlist_monitor_configs()], ["NVDA"])
+        for history in ([old, in_progress], [good, good], []):
+            self.store._request.return_value = [self.row(history=history)]
+            self.assertEqual(self.store.get_watchlist_monitor_configs(), [])
+            self.assertFalse(self.store.watchlists_loaded)
 
     def test_disabled_and_other_users_lists_cannot_send_alerts(self):
         other = self.row()
@@ -88,7 +101,7 @@ class WatchlistMonitorTests(unittest.TestCase):
         self.store._request.return_value = [self.row()]
         configs = self.store.get_watchlist_monitor_configs({'NVDA': [13, 34], 'MSFT': [200]})
         self.assertEqual([(row['ticker'], row['ma_list']) for row in configs], [('NVDA', [13, 34]), ('AAPL', [20, 50])])
-        self.store._request.return_value = [self.row(history=[{'date': datetime.now(timezone.utc).date().isoformat(), 'members': [{'symbol': 'AAPL'}]}])]
+        self.store._request.return_value = [self.row(history=[{'date': COMPLETED, 'members': [{'symbol': 'AAPL'}]}])]
         self.assertEqual([row['ticker'] for row in self.store.get_watchlist_monitor_configs({'NVDA': [13, 34]})], ['AAPL'])
 
     def test_fixed_parameters_are_user_scoped_and_not_standalone_monitors(self):

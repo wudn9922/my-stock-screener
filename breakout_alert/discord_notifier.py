@@ -8,6 +8,7 @@ from breakout_alert.breakout_engine import (
     BREAKOUT_DOWN_RATIO,
     BREAKOUT_UP_RATIO,
 )
+from breakout_alert.web_push import DiscordDeliveryUnknown
 from breakout_alert.config import (
     get_discord_webhook_url,
 )
@@ -144,9 +145,13 @@ def build_other_ma_text(
 
 class DiscordNotifier:
     def __init__(self):
-        self.webhook_url = (
-            get_discord_webhook_url()
-        )
+        try:
+            self.webhook_url = get_discord_webhook_url()
+        except RuntimeError:
+            # A disabled/unconfigured channel is not a monitor startup error.
+            # Other independently configured destinations can still receive.
+            self.webhook_url = None
+            print("ℹ️ Discord 提醒未設定")
 
         self.session = requests.Session()
 
@@ -165,6 +170,9 @@ class DiscordNotifier:
         up_ratio=BREAKOUT_UP_RATIO,
         down_ratio=BREAKOUT_DOWN_RATIO
     ):
+        if not self.webhook_url:
+            return False
+
         if direction == "breakout_up":
             icon = "🚨"
             direction_text = (
@@ -226,11 +234,7 @@ class DiscordNotifier:
         }
 
         for _attempt in range(3):
-            response = self.session.post(
-                self.webhook_url,
-                json=payload,
-                timeout=15
-            )
+            response = self._post(payload)
 
             if response.status_code == 204:
                 print(
@@ -270,24 +274,20 @@ class DiscordNotifier:
 
                 continue
 
-            raise RuntimeError(
-                "Discord 發送失敗，"
-                f"HTTP {response.status_code}："
-                f"{response.text[:300]}"
-            )
+            return self._rejected(response.status_code)
 
-        raise RuntimeError(
-            "Discord 發送失敗："
-            "超過重試次數"
-        )
+        return False  # All attempts received an explicit rate-limit rejection.
 
     def send_drawing_breakout(self, content):
         """
         發送 Atlas 畫線警示。
 
         content 由 drawing_alerts 組好（單則或合併多則）；
-        失敗時拋出例外，由呼叫端回復狀態。
+        確定被拒絕才允許呼叫端回復狀態。
         """
+        if not self.webhook_url:
+            return False
+
         payload = {
             "content": str(content)[:1990],
             "allowed_mentions": {
@@ -296,11 +296,7 @@ class DiscordNotifier:
         }
 
         for _attempt in range(3):
-            response = self.session.post(
-                self.webhook_url,
-                json=payload,
-                timeout=15
-            )
+            response = self._post(payload)
 
             if response.status_code in {200, 204}:
                 print("✅ Discord 畫線提醒成功")
@@ -338,16 +334,26 @@ class DiscordNotifier:
 
                 continue
 
-            raise RuntimeError(
-                "Discord 畫線提醒發送失敗，"
-                f"HTTP {response.status_code}："
-                f"{response.text[:300]}"
-            )
+            return self._rejected(response.status_code)
 
-        raise RuntimeError(
-            "Discord 畫線提醒發送失敗："
-            "超過重試次數"
-        )
+        return False  # All attempts received an explicit rate-limit rejection.
+
+    def _post(self, payload):
+        try:
+            return self.session.post(self.webhook_url, json=payload, timeout=15, allow_redirects=False)
+        except requests.ConnectTimeout:
+            raise  # No webhook connection; Cloud Run can safely try this event again.
+        except requests.RequestException:
+            # Other network exceptions can be raised after Discord has accepted the request.
+            raise DiscordDeliveryUnknown("Discord delivery unconfirmed") from None
+
+    @staticmethod
+    def _rejected(status):
+        print(f"⚠️ Discord 提醒回覆：HTTP {status}")
+        # 5xx, gateway timeouts, and unexpected statuses can follow an accepted POST.
+        if status in {400, 401, 403, 404, 405, 413, 415, 422, 429}:
+            return False
+        raise DiscordDeliveryUnknown("Discord delivery unconfirmed")
 
     def close(self):
         self.session.close()

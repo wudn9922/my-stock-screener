@@ -193,6 +193,7 @@ const us = z.object({
   history,
   calibration: z
     .object({
+      liquidityRule: z.string().optional(),
       generatedAt: optionalText,
       sample: z
         .object({ start: optionalText, end: optionalText })

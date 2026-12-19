@@ -74,7 +74,14 @@ test('2308: an outlying SMA, a late foreign report and a large restored forecast
   const screenshot = await page.screenshot({ scale: 'css', path: info.outputPath('layout-' + width + '.png') });
   await info.attach('2308 ' + width + 'px', { body: screenshot, contentType: 'image/png' });
   await expect(panes).toHaveCount(3);
-  await expect(region.locator('.listed-report-date')).toHaveText('外資資料日 12/15，最新日 K 12/17');
+  if (width <= 480) {
+    await expect(region.locator('.foreign-pane-readout')).toHaveAttribute('data-native-pane', 'true');
+    await expect(region.locator('.foreign-pane-readout')).toContainText('資料日 2026/12/15 外資 +1,329 張');
+    await expect(page.getByTestId('ohlc-header')).toContainText('2026/12/17 · O ');
+    await expect(region.locator('.listed-report-date')).toHaveCount(0);
+  } else {
+    await expect(region.locator('.listed-report-date')).toHaveText('外資資料日 12/15，最新日 K 12/17');
+  }
   const [price, flow, volume] = await panes.evaluateAll(rows => rows.map(row => {
     const { top, bottom, height, left } = row.getBoundingClientRect();
     return { top, bottom, height, left };

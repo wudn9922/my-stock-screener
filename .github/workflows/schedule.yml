@@ -12,6 +12,14 @@ on:
         description: 'Opt in to the normal scheduled recipe and its delivery slot'
         type: boolean
         default: false
+      send_line:
+        description: 'After a successful main publication: retry the unresolved daily LINE attempt (same payload and key) within 24h, else send these sessions once if LINE has not accepted them; same recipient'
+        type: boolean
+        default: false
+      line_receipt_seed:
+        description: 'One-time migration only: last actually received LINE sessions (TW=YYYY-MM-DD,US=YYYY-MM-DD); no send'
+        type: string
+        default: ''
       force:
         description: '手動維護強制執行；不可搭配 delivery'
         type: boolean
@@ -50,11 +58,25 @@ jobs:
 
       - name: Check publication for this delivery slot
         id: guard
-        if: (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.delivery))
+        if: >-
+          github.event_name == 'schedule' ||
+          (github.event_name == 'workflow_dispatch' && inputs.delivery) ||
+          (github.event_name == 'workflow_dispatch' && inputs.line_receipt_seed != '')
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
+          LINE_SEED: ${{ inputs.line_receipt_seed }}
+          LINE_RETRY: ${{ inputs.send_line }}
+          EXTERNAL_DELIVERY: ${{ inputs.delivery }}
         run: |
+          if [ -n "$LINE_SEED" ]; then
+            if [ "$FORCE" = "true" ] || [ "$LINE_RETRY" = "true" ] || [ "$EXTERNAL_DELIVERY" = "true" ]; then
+              echo 'LINE receipt migration must be the only selected operation.'
+              exit 1
+            fi
+            echo 'skip=true' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
           if [ "$FORCE" = "true" ]; then
             echo 'Use manual maintenance without delivery to force the run.'
             exit 1
@@ -75,11 +97,15 @@ jobs:
         run: python scripts/generated_branch.py restore
 
       - name: Set up Python
-        if: steps.guard.outputs.skip != 'true'
+        if: steps.guard.outputs.skip != 'true' || (steps.guard.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.line_receipt_seed != '')
         uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
           
+      - name: Set up read-only LINE receipt migration
+        if: steps.guard.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.line_receipt_seed != ''
+        run: python -m pip install -c requirements.txt requests
+
       - name: Install dependencies
         if: steps.guard.outputs.skip != 'true'
         run: |
@@ -95,9 +121,10 @@ jobs:
       - name: Run Screener
         if: steps.guard.outputs.skip != 'true'
         env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
           ALPACA_API_KEY_ID: ${{ secrets.ALPACA_API_KEY_ID }}
           ALPACA_API_SECRET_KEY: ${{ secrets.ALPACA_API_SECRET_KEY }}
-          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
           ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID || 'Ua0037dbd5037b64fc76804c60520ad76' }}
@@ -112,13 +139,16 @@ jobs:
 
       # ✨ 已修改：注入 Imgur 金鑰，讓自動截圖流能順利上傳並傳入 LINE
       - name: Run Dify Wall Street Report
+        id: notice_soft_dify_build
+        continue-on-error: true
         if: steps.guard.outputs.skip != 'true'
         env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
           DIFY_API_KEY: ${{ secrets.DIFY_API_KEY }}
           SUPABASE_USER_ID: ${{ secrets.SUPABASE_USER_ID }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
           LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
           ADMIN_LINE_USER_ID: ${{ vars.ADMIN_LINE_USER_ID || 'Ua0037dbd5037b64fc76804c60520ad76' }}
           FRED_API_KEY: ${{ secrets.FRED_API_KEY }}
@@ -195,6 +225,84 @@ jobs:
           done
           exit 1
 
+      - name: Verify daily LINE delivery window and receipts
+        id: notice_soft_daily_line_prepare
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          ((steps.guard.outcome == 'success' && github.event_name == 'workflow_dispatch' && inputs.line_receipt_seed != '') ||
+          ((steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') &&
+          (steps.guard.outputs.slot != '' || (github.event_name == 'workflow_dispatch' && inputs.send_line))))
+        continue-on-error: true
+        env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_PUBLISHED: ${{ steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success' }}
+          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
+          ATLAS_LINE_EXPLICIT: ${{ inputs.send_line }}
+          ATLAS_LINE_RECEIPT_SEED: ${{ inputs.line_receipt_seed }}
+          GH_TOKEN: ${{ github.token }}
+          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m scripts.report_line_delivery prepare
+
+      # Actions records step names as immutable run/attempt evidence. These
+      # markers contain only market dates and signed, recipient-scoped metadata.
+      - name: "${{ steps.notice_soft_daily_line_prepare.outputs.marker }}"
+        id: daily_line_intent
+        if: steps.notice_soft_daily_line_prepare.outcome == 'success' && steps.notice_soft_daily_line_prepare.outputs.result == 'ready'
+        run: echo 'Original daily LINE intent recorded before sending.'
+
+      - name: "${{ steps.notice_soft_daily_line_prepare.outputs.marker }}"
+        if: steps.notice_soft_daily_line_prepare.outcome == 'success' && steps.notice_soft_daily_line_prepare.outputs.result == 'seed'
+        run: echo 'Owner-confirmed legacy LINE receipt recorded without sending.'
+
+      - name: Deliver completed daily report to LINE
+        id: notice_soft_daily_line
+        if: >-
+          github.ref == 'refs/heads/main' &&
+          (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') &&
+          (steps.guard.outputs.slot != '' || (github.event_name == 'workflow_dispatch' && inputs.send_line)) &&
+          steps.notice_soft_daily_line_prepare.outcome == 'success' &&
+          (steps.daily_line_intent.outcome == 'success' || steps.notice_soft_daily_line_prepare.outputs.result == 'retry')
+        continue-on-error: true
+        env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_PUBLISHED: 'true'
+          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
+          ATLAS_LINE_EXPLICIT: ${{ inputs.send_line }}
+          ATLAS_LINE_INTENT: ${{ steps.notice_soft_daily_line_prepare.outputs.marker }}
+          ATLAS_LINE_INTENT_RECORDED: ${{ steps.daily_line_intent.outcome == 'success' || steps.notice_soft_daily_line_prepare.outputs.result == 'retry' }}
+          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m scripts.report_line_delivery daily
+
+      - name: "${{ steps.notice_soft_daily_line.outputs.marker }}"
+        if: steps.notice_soft_daily_line.outcome == 'success' && steps.notice_soft_daily_line.outputs.result == 'accepted'
+        run: echo 'LINE Platform accepted every batch of the daily report.'
+
+      - name: Deliver completed news report to LINE
+        id: notice_soft_dify_line
+        if: >-
+          github.ref == 'refs/heads/main' && steps.notice_soft_dify_build.outcome == 'success' &&
+          (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') &&
+          steps.guard.outputs.slot != ''
+        continue-on-error: true
+        env:
+          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_PUBLISHED: 'true'
+          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
+          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
+          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+        run: python -m scripts.report_line_delivery dify
+      - name: Record news LINE delivery receipt
+        if: steps.notice_soft_dify_line.outputs.result == 'accepted'
+        run: echo 'LINE Platform accepted the news batch.'
+
       - name: "Scheduled delivery receipt ${{ steps.guard.outputs.slot }}"
         if: steps.guard.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
         run: echo 'Scheduled delivery publication was verified.'
@@ -211,13 +319,22 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication"}'
+          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line_prepare": "Verify daily LINE delivery window and receipts", "notice_soft_daily_line": "Deliver completed daily report to LINE", "notice_soft_dify_build": "Run Dify Wall Street Report", "notice_soft_dify_line": "Deliver completed news report to LINE"}'
         run: |
           python - <<'PY'
-          import json, os
+          import json, os, re
           steps = json.loads(os.environ['NOTIFY_STEP_RESULTS'])
           names = json.loads(os.environ['NOTIFY_STEP_NAMES'])
-          failed = [label for key, label in names.items() if steps.get(key, {}).get('outcome') == 'failure']
+          failed = []
+          for key, label in names.items():
+              step = steps.get(key, {})
+              if step.get('outcome') != 'failure':
+                  continue
+              if key in ('notice_soft_daily_line_prepare', 'notice_soft_daily_line'):
+                  reason = step.get('outputs', {}).get('reason', '')
+                  if re.fullmatch(r'[A-Za-z0-9=,./ ();:_-]{1,160}', reason):
+                      label += ': ' + reason
+              failed.append(label)
           with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
               stream.write('has_partial=' + str(bool(failed)).lower() + '\n')
               stream.write('summary=' + json.dumps(failed, ensure_ascii=False) + '\n')
