@@ -442,11 +442,16 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
     for item in implied:
         del item["values"]["dilutedShares"]
 
-    # Fiscal labels exactly as build_financials.update_document
-    end_month = fy_end_month([p["end"] for p in annual])
+    # A filed transition also anchors the next full year in the SEC seeder.
+    from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
+
+    transition = fiscal_transition(key, today_iso)
+    end_month = (authoritative_fy_end_month(annual, transition) if transition else None) or fy_end_month(
+        [p["end"] for p in annual])
     eligible_ends = fiscal_label_eligible_ends(annual, quarterly)
     assign_fiscal_labels(
         annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends,
+        prefer_sec=transition is not None, transition=transition,
     )
     counts["droppedDuplicate"] = _dedupe_labels(annual, quarterly)
     # Q4 EPS on the basis the periods hold now (split adjusted, fiscal labels set): extraction could not derive
@@ -547,6 +552,8 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
             audit.append(revision_entry)
         preserve_quality(document, previous, audit, today_iso)
         info["issues"] = list(document["quality"]["issues"])
+    if transition:
+        document["fiscalCalendarFiling"] = transition
     return document, info
 
 

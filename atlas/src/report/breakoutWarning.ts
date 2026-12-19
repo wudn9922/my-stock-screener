@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { retainedUpdate } from './breadth';
+import { indicatorLiquiditySchema, liquidityMatches } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
 import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
@@ -81,6 +83,8 @@ const marketSchema = z.object({
   asOf: date,
   index: z.object({ symbol: z.string(), name: z.string() }),
   stocks: z.number().int().nonnegative(),
+  update: retainedUpdate,
+  liquidity: indicatorLiquiditySchema.optional().catch(undefined),
   failedStocks: z.number().int().nonnegative(),
   note: z.string().nullable(),
   methods: z.partialRecord(z.enum(['swing', 'ema20']), methodSchema),
@@ -123,8 +127,12 @@ export function parseBreakoutWarning(raw: unknown): BreakoutWarningResult {
   const result = warningSchema.safeParse(raw);
   if (!result.success) return { error: '突破達成率警示資料格式錯誤，保留其他指標顯示。' };
   const data = result.data, limit = data.params.lowPercentile;
-  for (const market of [data.markets.tw, data.markets.us]) {
+  for (const key of ['tw', 'us'] as const) {
+    const market = data.markets[key];
     if (!market) continue;
+    // Warning series can still be readable if a cohort disclosure is not.
+    // Only show a receipt that belongs to this market and its own data date.
+    if (!liquidityMatches(market.liquidity, key, market.asOf, market.stocks)) delete market.liquidity;
     if (!ascending(market.closes)) return { error: '突破達成率警示的指數資料日期不一致。' };
     for (const method of Object.values(market.methods)) {
       if (!method) continue;

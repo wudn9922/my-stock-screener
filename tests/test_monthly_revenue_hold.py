@@ -1,5 +1,7 @@
 """Offline replay of a recoverable TPEx interruption and exact old-file hold."""
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
+import io
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -73,6 +75,87 @@ class MonthlyRevenueHold(unittest.TestCase):
         self.assertIn("資料月 2026-11", row["reason"])
         self.assertIn("12/17 23:26 台北", row["reason"])
         self.assertIn("不是新的月營收交付", row["reason"])
+
+    def test_direct_requests_connection_error_retries_then_publishes_without_exception_text(self):
+        results = iter((requests.ConnectionError("private-exception-fixture"), data()["TWO"]))
+
+        def read():
+            result = next(results)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        fetch, calls = self.outage(read)
+        waits, log = [], io.StringIO()
+        with redirect_stdout(log):
+            result = monthly.run(
+                self.output, fetch=fetch, hold_output=self.note, now=NOW, wait=waits.append)
+        self.assertEqual(result["generatedAt"], NOW.isoformat())
+        self.assertEqual(calls, [monthly.SOURCES["TW"], monthly.SOURCES["TWO"], monthly.SOURCES["TWO"]])
+        self.assertEqual(waits, [2])
+        self.assertFalse(self.note.exists())
+        self.assertNotIn("private-exception-fixture", log.getvalue())
+
+    def test_direct_requests_connection_error_exhaustion_uses_unchanged_snapshot_and_hold(self):
+        def read():
+            raise requests.ConnectionError("private-exception-fixture")
+
+        fetch, calls = self.outage(read)
+        waits, log = [], io.StringIO()
+        with redirect_stdout(log):
+            self.assertIsNone(monthly.run(
+                self.output, fetch=fetch, hold_output=self.note, now=NOW, wait=waits.append))
+        self.assertEqual(calls, [monthly.SOURCES["TW"], *([monthly.SOURCES["TWO"]] * 3)])
+        self.assertEqual(waits, [2, 5])
+        self.assertEqual(self.output.read_bytes(), self.previous)
+        expected = {"month": "2026-11", "generatedAt": self.prior["generatedAt"], "checkedAt": NOW.isoformat()}
+        self.assertEqual(outcome.verified_hold(self.report, NOW), expected)
+        self.assertEqual(json.loads(self.note.read_bytes())["reason"], "tpex-read-interrupted")
+        self.assertNotIn("private-exception-fixture", log.getvalue())
+        self.assertNotIn(b"private-exception-fixture", self.note.read_bytes())
+
+    def test_direct_requests_connection_error_cannot_hide_ineligible_prior_or_listed_failure(self):
+        def read():
+            raise requests.ConnectionError("private-exception-fixture")
+
+        for case in ("ineligible-prior", "listed-invalid"):
+            with self.subTest(case=case):
+                prior = json.loads(self.previous)
+                if case == "ineligible-prior":
+                    prior["coverageByMarket"]["TWO"]["reported"] = 16
+                    self.output.write_text(json.dumps(prior), encoding="utf-8")
+                else:
+                    self.output.write_bytes(self.previous)
+                before = self.output.read_bytes()
+                fetch, calls = self.outage(read, listed=[] if case == "listed-invalid" else None)
+                waits = []
+                with self.assertRaises(monthly.OutputRejected) as raised:
+                    monthly.run(self.output, fetch=fetch, hold_output=self.note, now=NOW, wait=waits.append)
+                self.assertEqual(waits, [2, 5])
+                self.assertEqual(calls, [monthly.SOURCES["TW"], *([monthly.SOURCES["TWO"]] * 3)])
+                self.assertEqual(self.output.read_bytes(), before)
+                self.assertFalse(self.note.exists())
+                if case == "listed-invalid":
+                    self.assertIn("TW empty or invalid response", str(raised.exception))
+                else:
+                    self.assertIsInstance(raised.exception, monthly.TpexUnavailable)
+
+    def test_requests_ssl_and_proxy_errors_still_fail_without_retry_or_hold(self):
+        for kind in (requests.exceptions.SSLError, requests.exceptions.ProxyError):
+            with self.subTest(kind=kind.__name__):
+                def read(kind=kind):
+                    raise kind("private-exception-fixture")
+
+                fetch, calls = self.outage(read)
+                waits = []
+                with self.assertRaises(monthly.OutputRejected) as raised:
+                    monthly.run(self.output, fetch=fetch, hold_output=self.note, now=NOW, wait=waits.append)
+                self.assertIn(kind.__name__, str(raised.exception))
+                self.assertNotIn("private-exception-fixture", str(raised.exception))
+                self.assertEqual(waits, [])
+                self.assertEqual(calls, [monthly.SOURCES["TW"], monthly.SOURCES["TWO"]])
+                self.assertEqual(self.output.read_bytes(), self.previous)
+                self.assertFalse(self.note.exists())
 
     def test_http_525_retries_and_recovered_source_publishes_normally(self):
         queue = [525, None]

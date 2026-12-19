@@ -47,5 +47,29 @@ class RunAuthorizationTests(unittest.TestCase):
                 runner.assert_called_once_with()
 
 
+    def test_partial_run_has_explicit_status_and_no_private_counts(self):
+        with patch.dict(os.environ, {"RUN_TOKEN": "test-run-token"}):
+            with patch.object(monitor_app, "run_breakout_monitor", return_value={"partial": True, "private": "ignored"}):
+                result = self.client.post("/run", headers={"X-Run-Token": "test-run-token"})
+        self.assertEqual(result.status_code, 207)
+        self.assertEqual(result.get_json()["status"], "partial")
+        self.assertNotIn("private", result.get_json())
+
+    def test_hard_failure_keeps_raw_upstream_message_and_untrusted_trace_out(self):
+        with patch.dict(os.environ, {"RUN_TOKEN": "test-run-token"}):
+            with patch.object(monitor_app, "run_breakout_monitor", side_effect=RuntimeError("inert-fake-error")):
+                with self.assertLogs("breakout_alert", level="ERROR") as kept:
+                    result = self.client.post("/run", headers={
+                        "X-Run-Token": "test-run-token", "X-Cloud-Trace-Context": "untrusted-trace-fixture",
+                    })
+        self.assertEqual(result.status_code, 500)
+        self.assertEqual(result.get_json()["status"], "error")
+        self.assertIn("RuntimeError", str(kept.output))
+        self.assertNotIn("RuntimeError", result.get_data(as_text=True))
+        for marker in ("inert-fake-error", "untrusted-trace-fixture"):
+            self.assertNotIn(marker, result.get_data(as_text=True))
+            self.assertNotIn(marker, str(kept.output))
+
+
 if __name__ == "__main__":
     unittest.main()

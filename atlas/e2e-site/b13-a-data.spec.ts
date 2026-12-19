@@ -100,16 +100,21 @@ test('Atlas 13 A: current account key is masked in the layout and copy requires 
   expect(await page.evaluate(() => (window as Window & { copied?: string }).copied)).toBe(DEVICE_USER_ID);
 });
 
-test('Atlas 13 A: My data status identifies the previous Taiwan trading day', async ({ page }) => {
-  await page.clock.install({ time: new Date('2026-12-15T06:00:00Z') });
+test('Atlas 13 A: My data status shows separate Taipei and New York trading dates', async ({ page }) => {
+  await page.clock.install({ time: new Date('2026-12-15T15:42:00Z') });
   const report = buildReport(2);
-  report.reportDate = '2026-12-14';
+  report.reportDate = '2026-12-15';
+  report.markets = [
+    { key: 'tw', indices: [{ symbol: '^TWII', name: '加權', asOf: '2026-12-15' }] },
+    { key: 'us', indices: [{ symbol: '^GSPC', name: '標普', asOf: '2026-12-14' }] },
+  ];
   await mockSite(page, { report });
   const calendar = readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8');
   await page.route('**/report/market-calendar.json', route => route.fulfill({ contentType: 'application/json', body: calendar }));
   await page.goto(isCompactConsole(page) ? './?page=console' : './?page=console&view=status');
-  await expect(page.getByText('報告日 12/14（上一交易日）', { exact: true }))
+  await expect(page.getByText('台股 12/15（今日）／美股 12/14（上一交易日）', { exact: true }))
     .toBeVisible();
+  await expect(page.getByText('報告日 12/15（上一交易日）', { exact: true })).toHaveCount(0);
 });
 
 test('Atlas 13 A: stock volume and relative strength include a verified same-day close', async ({ page }, info) => {

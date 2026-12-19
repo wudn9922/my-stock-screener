@@ -24,12 +24,16 @@ _INDEX_FIELDS = re.compile(r"\s([0-9]{1,10})\s+(\S+)\s+(\S+)\s*$")
 _OWNERSHIP = re.compile(rb"<(?:[\w.-]+:)?ownershipDocument(?:\s[^>]*|)>.*?</(?:[\w.-]+:)?ownershipDocument\s*>", re.S)
 _PLAN = re.compile(r"\b10b5[\s\-‐‑–—]*1\b", re.I)
 _DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{8}")
+_XML_DATE = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?:Z|[+-](?:(?:0[0-9]|1[0-3]):[0-5][0-9]|14:00))")
 _CENT = Decimal(".01")
 
 
-def parse_date(text: str) -> date:
+def parse_date(text: str, *, ownership_xml=False) -> date:
     # EDGAR Ownership XML uses YYYY-MM-DD; daily indexes/SGML use YYYYMMDD.
     # Do not guess locale, accept a mixed separator, or truncate a timestamp.
+    if ownership_xml and isinstance(text, str) and (match := _XML_DATE.fullmatch(text)):
+        # xs:date denotes a calendar date; do not shift it through UTC.
+        text = match[1]
     if isinstance(text, str) and _DATE.fullmatch(text):
         try:
             return date.fromisoformat(text)
@@ -49,7 +53,7 @@ class DateAudit:
 
     def read(self, value, field, accession, row=0):
         try:
-            return parse_date(value.strip())
+            return parse_date(value.strip(), ownership_xml=field.startswith("xml."))
         except FormError:
             self.skipped[field] += 1
             if self.skipped.total() <= 8:
@@ -175,7 +179,7 @@ def parse_filing(raw: bytes, record: dict, *, audit=None) -> dict | None:
     def xml_date(node, field, row=0):
         value = node.findtext(field) or ""
         if audit is None:
-            return parse_date(value.strip())
+            return parse_date(value.strip(), ownership_xml=True)
         return audit.read(value, "xml." + field, record["accession"], row)
 
     amended = record["form"] == "4/A"
