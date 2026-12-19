@@ -1,5 +1,5 @@
 import { MarketsPage, WorldPage, ThemesPage, SentimentPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
-import { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
 import { DEFAULT_PAGE, NAV, pageTitleOf } from './siteNavigation';
@@ -21,8 +21,7 @@ import './siteNav.css';
 import { DataHealthPanel } from '../ui/DataHealthPanel';
 import { StorageNotice } from '../auth/StorageNotice';
 import { MarketQuotaNotice } from '../ui/MarketLogin';
-import { StorageModeNotice } from '../ui/StorageAdminPanel';
-import { LegacyImportCard } from '../ui/LegacyImportCard';
+import { StorageModeNotice } from '../ui/StorageModeNotice';
 import { RouteBoundary } from './RouteBoundary';
 import { DisplaySettings } from '../ui/DisplaySettings';
 import { MarketSectionNav } from '../ui/MarketSectionNav';
@@ -36,6 +35,8 @@ import {
 import { chartListFor, listPosition, listState, rememberChartList, type ChartListContext, type ChartListItem } from './listContext';
 import { ListNavBar } from '../ui/ListNavBar';
 import { requestWatchlistActions, watchlistActionsRequest } from './watchlistActionsRequest';
+
+const LegacyImportCard = lazy(() => import('../ui/LegacyImportCard').then(module => ({ default: module.LegacyImportCard })));
 
 const mobileQuery = window.matchMedia('(max-width: 1099px)');
 const subscribeMobile = (callback: () => void) => {
@@ -480,7 +481,11 @@ export function Site() {
         )}
         <div className="site-data-footer">
           <div id="site-page-notes" />
-          {route.page === 'console' && !(mobile && route.view) && <LegacyImportCard />}
+          {route.page === 'console' && !(mobile && route.view) && (
+            <RouteBoundary errorTitle="舊版資料暫時無法開啟">
+              <Suspense fallback={null}><LegacyImportCard /></Suspense>
+            </RouteBoundary>
+          )}
           {/* Phones and tablets keep the storage mode and data health under 我的 › 資料狀態, not under every page. */}
           {!mobile && route.page === 'console' && <StorageModeNotice />}
           {!mobile && route.page !== 'sentiment' && <DataHealthPanel report={reportState} />}
