@@ -709,7 +709,10 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
       // Deliberately different from a re-derived offset window: use the reported dates verbatim.
       const window = publishWindow ? { start: '2025-12-01', end: '2027-03-20' } : undefined;
       return route.fulfill({ json: { version: 1, generatedAt: '2026-12-09T01:27:32Z', window, stocks: {
-        '2330.TW': { checked, events: [{ exDate: '2026-12-10', paymentDate: null, perShare: 20, year: '2026' }] },
+        '2330.TW': { checked, events: [
+          { exDate: '2026-07-16', paymentDate: null, perShare: 25.5, perCurrentShare: 2.55, year: '2026' },
+          { exDate: '2026-12-10', paymentDate: null, perShare: 20, year: '2026' },
+        ] },
         '6488.TWO': { checked, events: [] },
         '2454.TW': { checked, events: [{ exDate: 'bad', perShare: 3 }] },
       } } });
@@ -732,6 +735,7 @@ test('Taiwan dividend cashflow converts imported lots once and stays local', asy
   await expect(missingRecord).toContainText('股利資料未涵蓋');
   await expect(missingRecord).not.toContainText('內無除息');
   await expect(yields.getByRole('listitem').filter({ hasText: '2330.TW' })).not.toContainText('內無除息');
+  await expect(yields.getByRole('listitem').filter({ hasText: '2330.TW' })).toContainText('0.31%');
   await expect(yields).toContainText('完整歷史另行保存。');
   expect(requests).toHaveLength(1);
   expect(requests[0]).not.toMatch(/2330|2454|6488|812\.34567|PRIVATE-LOCAL-ONLY|quantity/);

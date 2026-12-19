@@ -90,7 +90,8 @@ def limit_reason(session, key):
 
 
 def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
-        explain=None, rss_stop=None, still=None, effort=None, lower=None, bounded_429_step=None):
+        explain=None, rss_stop=None, still=None, effort=None, lower=None, bounded_429_step=None,
+        input_holds=None):
     """chosen: list of (kind, company). Returns per-kind counters and result rows.
 
     still(kind, path) -> bool is checked right before the model request and right before
@@ -131,7 +132,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         posts_before = providers.used.get(route, 0) if bounded_429_step is not None else None
         path = None
         try:
-            public, news, segments = pe.evidence_for(company, session, sec, stamp)
+            public, news, segments = pe.public_evidence_with_hold(company, session, sec, stamp, input_holds)
             path = output / (public["symbol"] + ".json")
             if check is not None and not check(kind, path):
                 raise pe.Skipped("Prior analysis retained")

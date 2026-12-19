@@ -127,6 +127,10 @@ class Skipped(Exception):
     """No usable recent public evidence, not a provider failure."""
 
 
+class MissingCompanyName(Skipped):
+    """The validated directory/issuer receipt has no usable name."""
+
+
 class NoEvidence(Skipped):
     """The stock has no applicable evidence, before provider-specific trimming."""
 
@@ -234,6 +238,8 @@ def news_items(session, symbol, market, name, today):
     if response.status_code != 200 or len(response.content) > 2_000_000:
         raise Invalid("RSS unavailable")
     root = ET.fromstring(response.content)
+    if root.tag != "rss" or root.find("channel") is None:
+        raise Invalid("RSS unavailable")
     found = {}
     for item in root.findall("./channel/item"):
         url, title = item.findtext("link", ""), item.findtext("title", "").strip()
@@ -775,6 +781,23 @@ def segment_coverage(companies, sec, today):
     return f"US stocks attempted with usable segment data: {covered}/{len(us)}"
 
 
+INTERNAL_NARRATIVE = {
+    "segments": "分部資料", "riskFactors": "財報揭露的風險因素",
+    "affectedEarningsRatio": "盈餘減損比例", "scenarioEps": "情境 EPS",
+    "segmentEvidence": "分部資料依據", "riskEvidence": "引用的風險因素",
+}
+INTERNAL_NARRATIVE_TOKENS = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(INTERNAL_NARRATIVE) + r")(?![A-Za-z0-9_])")
+
+
+def naturalize_scenario_narrative(value):
+    # Leave citations untouched: their literal text is checked against the
+    # filing/news inputs. Only the model's plain-language commentary changes.
+    result = re.sub(r"\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?", "沒有可核對的分部資料", value)
+    result = re.sub(r"(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?",
+                    "無法估計盈餘減損比例", result)
+    return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
+
+
 def validate_answer(raw, news, segments):
     from scripts import conservative_pe_quantitative as quantitative
 
@@ -853,7 +876,8 @@ def validate_answer(raw, news, segments):
         ratio = None
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"
                   and any(row["corroborates"] for row in citations) else "low")
-    validated = dict(concern=answer["concern"], evidence=answer["evidence"], affectedEarningsRatio=ratio,
+    validated = dict(concern=naturalize_scenario_narrative(answer["concern"]),
+                     evidence=naturalize_scenario_narrative(answer["evidence"]), affectedEarningsRatio=ratio,
                      confidence=confidence, news=list(selected.values()), segment=segment,
                      riskEvidence=risk if risk_source else None, quantitativeCitations=citations)
     if risk_source:
@@ -2443,7 +2467,7 @@ def evidence_for(public, session, sec, current):
     try:
         name = sec.company_name(public)
     except (Invalid, KeyError):
-        raise Skipped("Public company name unavailable") from None
+        raise MissingCompanyName("Public company name unavailable") from None
     public = dict(public, companyName=name)
     segments = sec.segments(public, current.date())
     from scripts import conservative_pe_tw_mops as tw_mops
@@ -2461,7 +2485,7 @@ def evidence_for(public, session, sec, current):
         news = news_items(session, public["symbol"], public["market"], name, current.date())
     except Invalid as error:
         if str(error) == "Public company name unavailable":
-            raise Skipped("Public company name unavailable") from None
+            raise MissingCompanyName("Public company name unavailable") from None
         raise
     except requests.Timeout:
         if not facts and not filing_context:
@@ -2486,6 +2510,28 @@ def evidence_for(public, session, sec, current):
         raise NoEvidence("No recent public evidence")
     return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
                                             announcement_coverage=tw.coverage_days if public["market"] == "TW" else None), segments
+
+
+def load_input_holds(current):
+    from scripts.conservative_pe_input_holds import CACHE, InputHolds
+    return InputHolds(CACHE if os.environ.get("PE_INPUT_HOLDS") == "1" else None, current.date())
+
+
+def public_evidence_with_hold(company, session, sec, current, holds):
+    if holds is None:
+        return evidence_for(company, session, sec, current)
+    symbol = company["symbol"]
+    try:
+        evidence = evidence_for(company, session, sec, current)
+    except MissingCompanyName:
+        holds.remember(symbol, "missing-name", current.date())
+        raise
+    except NoEvidence as error:
+        if str(error) == "No recent public evidence":
+            holds.remember(symbol, "empty-public-evidence", current.date())
+        raise
+    holds.clear(symbol, current.date())
+    return evidence
 
 
 def stock_failure_reason(error):
@@ -2556,7 +2602,7 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None,
-                    aa_thresholds=None):
+                    aa_thresholds=None, input_holds=None):
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     no_evidence = set()
@@ -2601,7 +2647,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         counts["attempted"] += 1
         stop = False
         try:
-            public, news, segments = evidence_for(company, session, sec, stamp)
+            public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds)
             path = output / (public["symbol"] + ".json")
             if old is not None:
                 reserve_upgrade(public, news, segments, providers, state, publish)
@@ -2883,6 +2929,10 @@ def main():
     # complete selection for the independent mechanical stress publisher.
     eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
                 if private else selected)
+    input_holds = load_input_holds(current)
+    deferred = {symbol: hold for symbol, company in eligible.items()
+                if (hold := input_holds.active(company, current.date(), sec))}
+    eligible = {symbol: company for symbol, company in eligible.items() if symbol not in deferred}
     chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader)
     extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
@@ -2900,11 +2950,12 @@ def main():
     changes_from = len(REPORT_CHANGES)
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
                              upgrade=eligible if extra and not private else None,
-                             aa_thresholds=upgrader.thresholds if upgrader else None)
+                             aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds)
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
+               f'Public evidence recheck deferred for {len(deferred)} stocks (3 days at most).\n\n'
                f'Published narratives without a verified quantitative downside: {counts.get("unquantified", 0)}\n\n'
                f'Proven ineligible legacy reports retired: {len(retired)} ({", ".join(retired) or "-"})\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '

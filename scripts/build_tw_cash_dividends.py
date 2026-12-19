@@ -1,6 +1,7 @@
 """Independent public cash dividends snapshot. Reads only Taiwan financial records."""
 import argparse
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 import json
 import math
 from pathlib import Path
@@ -19,7 +20,43 @@ def iso(value):
     return value
 
 
-def stock_block(block, start, end):
+PAR = "TaiwanStockParValueChange"
+SPLIT = "TaiwanStockSplitPrice"
+
+
+def cash_share_basis(split_block, today):
+    """Only observed, price-verified events to today's share basis; ambiguous is null."""
+    if not isinstance(split_block, dict) or not isinstance(split_block.get("events"), list):
+        return {}
+    factors = {}
+    for row in split_block["events"]:
+        if not isinstance(row, dict) or row.get("dataset") not in {PAR, SPLIT}:
+            continue
+        try:
+            day = iso(row.get("date"))
+        except ValueError:
+            continue
+        if day > today:
+            continue
+        raw = row.get("raw")
+        fields = ("before_close", "after_ref_close") if row["dataset"] == PAR else ("before_price", "after_price")
+        before, after = (raw.get(key) if isinstance(raw, dict) else None for key in fields)
+        ratio = row.get("ratio")
+        kind = row.get("kind")
+        usable = (split_block.get("source") == "FinMind TaiwanStockSplitPrice + TaiwanStockParValueChange"
+                  and row.get("applied") is True and type(ratio) in (int, float) and math.isfinite(ratio)
+                  and (ratio >= 1.5 or 0 < ratio <= 1 / 1.5)
+                  and (kind == "par" if row["dataset"] == PAR else kind == ("split" if ratio > 1 else "reverse"))
+                  and all(type(v) in (int, float) and math.isfinite(v) and v > 0 for v in (before, after))
+                  and math.isclose(before / after, ratio, rel_tol=.01))
+        candidate = Decimal(str(ratio)) if usable else None
+        if day in factors and factors[day] != candidate:
+            candidate = None
+        factors[day] = candidate
+    return factors
+
+
+def stock_block(block, start, end, *, factors=None):
     if not isinstance(block, dict) or not isinstance(block.get("cashEvents"), list):
         raise ValueError("Missing cash dividend rows")
     checked = block.get("checked")
@@ -37,7 +74,16 @@ def stock_block(block, start, end):
             if payment < stamp:
                 raise ValueError("Payment before ex-dividend date")
         if start <= stamp <= end:
-            events.append(dict(exDate=stamp, perShare=per_share, paymentDate=payment, year=str(item.get("year", ""))))
+            event = dict(exDate=stamp, perShare=per_share, paymentDate=payment, year=str(item.get("year", "")))
+            later = [factor for day, factor in (factors or {}).items() if stamp < day]
+            if later:
+                if None in later:
+                    event["perCurrentShare"] = None
+                else:
+                    # Original payment amount stays on the ex-date share basis.
+                    # Only historical comparison to current position is restated.
+                    event["perCurrentShare"] = float(Decimal(str(per_share)) / math.prod(later))
+            events.append(event)
     return dict(checked=checked, events=events)
 
 
@@ -57,7 +103,8 @@ def build(report, now):
             block = doc.get("stockDividends")
             if not isinstance(block, dict) or "cashEvents" not in block:
                 continue
-            stocks[path.stem] = stock_block(block, start, end)
+            factors = cash_share_basis(doc.get("twSplits"), today.isoformat())
+            stocks[path.stem] = stock_block(block, start, end, factors=factors)
         except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError):
             skipped += 1
     if not financial_count or (not stocks and skipped):

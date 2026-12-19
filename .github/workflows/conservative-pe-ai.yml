@@ -94,7 +94,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with:
           python-version: '3.12'
-      - run: python -m pip install requests lxml
+      - run: python -m pip install requests lxml pyyaml
       - run: python -m unittest discover -s tests -p 'test_conservative_pe*.py' -v
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
@@ -218,11 +218,19 @@ jobs:
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         if: steps.budget.outputs.analyze != 'false'
         working-directory: atlas
+      - name: Restore public evidence cooldown
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/conservative-pe-input-holds.json
+          key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: conservative-pe-input-holds-v1-
       - name: Analyze eligible public financial records
         id: analyze
         if: steps.budget.outputs.analyze != 'false'
         run: python -u scripts/build_conservative_pe.py --selector /tmp/conservative-pe-selector.mjs --mode "$ANALYSIS_MODE"
         env:
+          PE_INPUT_HOLDS: ${{ inputs.mode != 'probe' && '1' || '0' }}
           PROJECT_CONFIRMED: ${{ inputs.confirm_project && '1' || '0' }}
           PROJECT_OBSERVATION: ${{ inputs.project_observation }}
           PROJECT_DELIVERY: ${{ inputs.delivery && '1' || '0' }}
@@ -243,6 +251,12 @@ jobs:
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
           CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
           CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
+      - name: Save public evidence cooldown
+        if: ${{ !cancelled() && steps.analyze.outcome != 'skipped' && inputs.mode != 'probe' && hashFiles('.cache/conservative-pe-input-holds.json') != '' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/conservative-pe-input-holds.json
+          key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Publish completed reports even after a partial failure
         id: reports
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_reports == 'true'
