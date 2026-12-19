@@ -21,6 +21,33 @@ describe('market warnings strict contract', () => {
     expect(tw.latest.warning_complete).toBe(false);
     expect(tw.indices['^TWII']!.series).toHaveLength(126);
   });
+  it('uses only a verified liquidity denominator without dropping unknowns or altering Taiwan', () => {
+    const market = { ...sample.markets.us, universeCount: 5312, evaluated: 4764 };
+    const liquidity = {
+      rule: 'prior-completed-sessions-v1', market: 'us', asOf: market.asOf,
+      windowSessions: 20, minObservations: 16, minAverageShares: 5000,
+      listed: 5312, excludedLow: 73, unknown: 291, qualified: 4948, coverageUniverse: 5239,
+    };
+    const withUs = (us: typeof market & { liquidity?: unknown }) => ({
+      ...sample, markets: { ...sample.markets, us },
+    });
+    const loaded = parseMarketWarnings(withUs({ ...market, liquidity }));
+    expect(loaded.data?.markets.tw).toEqual(marketWarningsSchema.parse(sample).markets.tw);
+    expect(loaded.data?.markets.us).toMatchObject({ evaluated: 4764, liquidity });
+    expect(parseMarketWarnings(withUs(market)).data).toBeUndefined(); // 4764/5312 < 90%
+    expect(parseMarketWarnings(withUs({ ...market, liquidity, evaluated: 4716 })).data).toBeDefined();
+    expect(parseMarketWarnings(withUs({ ...market, liquidity, evaluated: 4715 })).data).toBeUndefined();
+    for (const invalid of [
+      { ...liquidity, market: 'tw' }, { ...liquidity, asOf: '2026-01-01' },
+      { ...liquidity, listed: 5311 }, { ...liquidity, unknown: 0 },
+      { ...liquidity, coverageUniverse: liquidity.qualified },
+      { ...liquidity, minObservations: 15 }, { ...liquidity, minAverageShares: 6000 },
+      { ...liquidity, windowSessions: 21 }, { ...liquidity, evaluated: 4763 },
+      { ...liquidity, unknown: 500, qualified: 4739 },
+      { ...liquidity, excludedLow: 5312, unknown: 0, qualified: 0, coverageUniverse: 0 },
+      null,
+    ]) expect(parseMarketWarnings(withUs({ ...market, liquidity: invalid })).data).toBeUndefined();
+  });
   it('keeps prior sample counts optional, including a known zero distinct from unknown', () => {
     expect(available(marketWarningsSchema.parse(sample).markets.tw).countP30PriorSamples).toBeUndefined();
     const withCount = (count: number) => ({
