@@ -769,3 +769,5 @@
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"success","lastSuccessAt":"2026-12-19T09:32:25+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T10:43:38.059608+00:00"}
 {"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-19T05:44:33+00:00","reasonCode":"schedule-late","observedAt":"2026-12-19T10:43:38.059608+00:00"}
 {"kind":"source","id":"ma-selector","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-02T11:31:29+00:00","observedAt":"2026-12-19T10:43:38.059608+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-19T12:46:17+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T14:49:42.052385+00:00"}
+{"kind":"source","id":"news-shot-barrons","status":"stale","lastSuccessAt":"2026-12-18T18:20:55.207067+00:00","reasonCode":"stale-source","observedAt":"2026-12-19T14:49:42.052385+00:00"}
