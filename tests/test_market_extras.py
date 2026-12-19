@@ -2,12 +2,15 @@ import json
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import tempfile
+import sys
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import requests
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
-from build_market_extras import CORE_QUOTES, collect, extended_quote, ipo_companies, ipo_watch_rows, merge_ipos
+import build_market_extras as builder
+from scheduled_workflow_guard import POLICIES, parse_timestamp
+from build_market_extras import CORE_QUOTES, active_index_roster, collect, quote_queue, extended_quote, ipo_companies, ipo_watch_rows, merge_ipos
 
 NOW = datetime(2026, 11, 4, 2, tzinfo=timezone.utc)
 def payload(mode='post'):
@@ -16,6 +19,268 @@ def calendar(**sections):
     return {'data': {'filed': {'rows': []}, 'upcoming': {'upcomingTable': {'rows': []}}, 'priced': {'rows': []}, **sections}}
 
 class MarketExtrasTests(unittest.TestCase):
+    def test_failed_ipo_publishes_only_current_quotes_and_does_not_advance_201_skips(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            quotes = dest / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            ipo = dest / 'ipo-watch.json'
+            ipo_before = b'{ "version": 1, "companies": [], "generatedAt": "kept" }\n'
+            ipo.write_bytes(ipo_before)
+            stocks = [f'ZZ{i:03d}' for i in range(240 - len(CORE_QUOTES))]
+            (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': stocks}))
+            skipped = quotes / f'{stocks[-1]}.json'
+            old = (json.dumps({'version': 1, 'symbol': stocks[-1], 'checkedAt': '2026-11-03T01:00:00+00:00',
+                               'post': {'price': 100, 'status': 'ok'}}) + '\n').encode()
+            skipped.write_bytes(old)
+            requests_made = []
+
+            def fetch(url):
+                if '/ipo/' in url:
+                    raise requests.ReadTimeout()
+                requests_made.append(url)
+                return payload('pre' if url.endswith('=pre') else 'post')
+
+            with (patch.object(builder, 'QUOTE_WORKERS', 1),
+                  patch.object(builder.time, 'monotonic', side_effect=lambda: 151 if len(requests_made) >= 78 else 0)):
+                self.assertEqual(collect(root, fetch, NOW), builder.PARTIAL)
+            self.assertEqual(len(requests_made), 78)
+            self.assertEqual(ipo.read_bytes(), ipo_before)
+            self.assertEqual(skipped.read_bytes(), old)
+            self.assertEqual(len(list(quotes.glob('*.json'))), 40)
+            aapl = json.loads((quotes / 'AAPL.json').read_text())
+            self.assertEqual(aapl['checkedAt'], NOW.isoformat())
+            self.assertEqual(aapl['post']['asOf'], '2026-11-04T00:59:53+00:00')
+            status = json.loads((dest / 'extended-quotes-status.json').read_text())
+            self.assertEqual(status['ipo'], {'state': 'retained', 'checkedAt': NOW.isoformat(), 'failureType': 'ReadTimeout'})
+            self.assertEqual(status['delivery'], 'partial')
+            self.assertEqual(status['quotes'], {'state': 'verified', 'verifiedSlots': 78})
+            self.assertEqual((status['symbolsSkipped'], status['slotsAttempted']), (201, 78))
+            next_queue = quote_queue(dest, stocks, len(CORE_QUOTES) + 1, NOW + timedelta(hours=1))
+            self.assertEqual(next_queue[-1][0], stocks[39 - len(CORE_QUOTES)])
+
+    def test_partial_ipo_outage_retries_never_attempted_before_observed_timeout_or_stale(self):
+        for error in ('timeout', 'stale'):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                dest = root / 'docs/report'
+                quotes = dest / 'extended-quotes'
+                quotes.mkdir(parents=True)
+                candidates = ['AAA', 'BBB', 'CCC']  # Same LINE priority, no stored post attempt.
+                (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': candidates}))
+                ipo = dest / 'ipo-watch.json'
+                previous_ipo = b'{ "version":1, "companies":[] }\n'
+                ipo.write_bytes(previous_ipo)
+                original = {}
+                for symbol in candidates:
+                    old = {'version': 1, 'symbol': symbol, 'checkedAt': '2026-11-03T01:00:00+00:00',
+                           'post': {'status': 'ok', 'price': 100, 'asOf': '2026-11-03T00:40:00+00:00'}}
+                    original[symbol] = (json.dumps(old) + '\n').encode()
+                    (quotes / f'{symbol}.json').write_bytes(original[symbol])
+                requested = []
+
+                def fetch(url, error=error, requested=requested):
+                    if '/ipo/' in url:
+                        raise requests.ReadTimeout()
+                    symbol = url.split('/quote/')[1].split('/')[0]
+                    requested.append(symbol)
+                    if symbol in CORE_QUOTES:
+                        return {'data': None}
+                    if symbol == 'AAA':
+                        if error == 'timeout':
+                            raise requests.ReadTimeout()
+                        data = payload()
+                        data['data']['lastUpdateInfo'] = ['Data last updated Nov 2, 2026 08:00 PM ET.']
+                        data['data']['tradeDetailTable']['rows'][0]['time'] = '19:20:00'
+                        return data
+                    return payload()
+
+                def run(when, extra, requested=requested, root=root, fetch=fetch):
+                    requested.clear()
+                    with (patch.object(builder, 'QUOTE_WORKERS', 1),
+                          patch.object(builder.time, 'monotonic',
+                                       side_effect=lambda: 151 if len(requested) >= len(CORE_QUOTES) + extra else 0)):
+                        return collect(root, fetch, when, limit=len(CORE_QUOTES) + 3, modes=('post',))
+
+                self.assertEqual(run(NOW, 2), builder.PARTIAL)
+                self.assertEqual(requested, [*CORE_QUOTES, 'AAA', 'BBB'])
+                self.assertEqual((quotes / 'AAA.json').read_bytes(), original['AAA'])
+                self.assertEqual((quotes / 'CCC.json').read_bytes(), original['CCC'])
+                self.assertNotEqual((quotes / 'BBB.json').read_bytes(), original['BBB'])
+                self.assertEqual(ipo.read_bytes(), previous_ipo)
+
+                status = json.loads((dest / 'extended-quotes-status.json').read_text())
+                self.assertEqual(status['rotationAttemptAt']['post']['AAA'], NOW.isoformat())
+                self.assertNotIn('BBB', status['rotationAttemptAt']['post'])  # Its quote stores the receipt.
+                self.assertNotIn('CCC', status['rotationAttemptAt']['post'])  # Never sent.
+                self.assertEqual(status['rotationAttemptAt']['pre'], {})
+
+                no_requests = Mock(side_effect=AssertionError('no retained symbols or IPO requests expected'))
+                interim = collect(root, no_requests, NOW + timedelta(minutes=5), cohort='retained')
+                self.assertEqual(interim, builder.COMPLETE)
+                no_requests.assert_not_called()
+                retained_status = json.loads((dest / 'extended-quotes-status.json').read_text())
+                self.assertEqual(retained_status['rotationAttemptAt'], status['rotationAttemptAt'])
+
+                second = run(NOW + timedelta(minutes=10), 1)
+                self.assertEqual(requested, [*CORE_QUOTES, 'CCC'])
+                self.assertEqual(second, builder.PARTIAL)
+                self.assertEqual((quotes / 'AAA.json').read_bytes(), original['AAA'])
+                self.assertNotEqual((quotes / 'CCC.json').read_bytes(), original['CCC'])
+                self.assertEqual(ipo.read_bytes(), previous_ipo)
+
+    def test_rotation_cursor_is_bounded_independent_by_mode_and_expires(self):
+        before = NOW - timedelta(hours=1)
+        status = {'version': 1, 'rotationAttemptAt': {
+            'post': {'AAA': NOW.isoformat(), 'BBB': before.isoformat(), 'CCC': (NOW - timedelta(days=8)).isoformat(),
+                     'FUTURE': (NOW + timedelta(seconds=1)).isoformat(), 'BAD/ID': NOW.isoformat(),
+                     'BROKEN': 'not a time'},
+            'pre': {'AAA': before.isoformat(), 'DDD': '2026-11-03T18:00:00'},
+            'regular': {'BBB': NOW.isoformat()},
+        }}
+        self.assertEqual(builder.read_rotation_cursor(status, NOW),
+                         {('AAA', 'post'): NOW, ('BBB', 'post'): before, ('AAA', 'pre'): before})
+        with patch.object(builder, 'ROTATION_CURSOR_MAX_SLOTS', 1):
+            self.assertEqual(builder.read_rotation_cursor(status, NOW), {('AAA', 'post'): NOW})
+        self.assertEqual(builder.read_rotation_cursor(status, NOW + timedelta(days=8)), {})
+        self.assertEqual(builder.read_rotation_cursor({'rotationAttemptAt': status['rotationAttemptAt']}, NOW), {})
+
+    def test_failed_ipo_does_not_create_placeholder_and_needs_verified_session_to_publish(self):
+        for case in ('timeout', 'malformed', 'old-session', 'deadline', 'qualified'):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                dest = root / 'docs/report'
+                old_status = b'{"version":1,"generatedAt":"prior"}\n'
+                dest.mkdir(parents=True)
+                path = dest / 'extended-quotes-status.json'
+                path.write_bytes(old_status)
+
+                def fetch(url, case=case):
+                    if '/ipo/' in url or case == 'timeout':
+                        raise requests.ReadTimeout()
+                    if case == 'malformed':
+                        return {'data': {}}
+                    value = payload()
+                    if case == 'old-session':
+                        value['data']['lastUpdateInfo'] = ['Data last updated Nov 2, 2026 08:00 PM ET.']
+                    return value
+
+                result = collect(root, fetch, NOW, limit=1, modes=('post',), budget=0 if case == 'deadline' else 150)
+                self.assertFalse((dest / 'ipo-watch.json').exists())
+                if case == 'qualified':
+                    self.assertEqual(result, builder.PARTIAL)
+                    status = json.loads(path.read_text())
+                    self.assertEqual(status['ipo']['state'], 'missing')
+                    self.assertEqual(status['quotes']['verifiedSlots'], 1)
+                else:
+                    self.assertEqual(result, builder.FAILED)
+                    self.assertEqual(path.read_bytes(), old_status)
+                    self.assertFalse((dest / 'extended-quotes').exists())
+
+    def test_github_output_and_guard_do_not_treat_partial_publish_as_complete_receipt(self):
+        workflow = (Path(__file__).resolve().parents[1] / '.github/workflows/market-extras.yml').read_text()
+        self.assertIn('publish marketExtras --exclude-path docs/report/ipo-watch.json', workflow)
+        receipt = workflow.split('      - name: "Scheduled delivery receipt', 1)[1].splitlines()[1]
+        self.assertIn("steps.publish_quotes.outcome == 'success'", receipt)
+        self.assertIn("steps.collect_quotes.outputs.delivery == 'complete'", receipt)
+        with tempfile.TemporaryDirectory() as tmp:
+            output = Path(tmp) / 'output'
+            for outcome, value in ((builder.COMPLETE, 'complete'), (builder.PARTIAL, 'partial'), (builder.FAILED, None)):
+                output.unlink(missing_ok=True)
+                with (patch.object(sys, 'argv', ['build_market_extras', '--github-output', str(output)]),
+                      patch.dict(sys.modules, ticker_lists=Mock()),
+                      patch.object(builder, 'collect', return_value=outcome)):
+                    self.assertEqual(builder.main(), 0 if value else 1)
+                if value:
+                    self.assertEqual(output.read_text(), f'delivery={value}\n')
+                else:
+                    self.assertFalse(output.exists())
+
+        step = dict(status='completed', conclusion='success', completed_at='2026-11-04T02:00:00+00:00')
+        slot = parse_timestamp('2026-11-04T01:41:00+00:00')
+        published = POLICIES['market-extras.yml']
+        steps = [dict(step, name='External scheduled delivery opt-in'),
+                 dict(step, name='Publish only new display snapshots'),
+                 dict(step, name=f'Scheduled delivery receipt {slot.isoformat()}', conclusion='skipped')]
+        jobs = [dict(name='refresh', status='completed', conclusion='success', steps=steps)]
+        for external in (False, True):
+            self.assertFalse(published.present(jobs, slot, receipt_slots={slot}, external=external))
+        steps[-1]['conclusion'] = 'success'
+        for external in (False, True):
+            self.assertTrue(published.present(jobs, slot, receipt_slots={slot}, external=external))
+
+    def test_sp500_source_requires_full_roster_and_keeps_verified_recent_membership(self):
+        members = [f'SP{i:03d}' for i in range(500)]
+        self.assertEqual(active_index_roster({}, NOW, lambda: members), (members, NOW.isoformat()))
+        legacy = {'sp500Roster': members, 'sp500CheckedAt': (NOW - timedelta(days=2)).isoformat()}
+        self.assertEqual(active_index_roster(legacy, NOW, lambda: ['AAPL', 'MSFT', 'NVDA']),
+                         (members, legacy['sp500CheckedAt']))
+        invalid = dict(legacy, sp500CheckedAt=(NOW - timedelta(days=8)).isoformat())
+        self.assertEqual(active_index_roster(invalid, NOW, lambda: ['AAPL']), ([], None))
+
+    def test_retained_slot_only_collects_eligible_former_no_active_or_ipo_calls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            quotes = dest / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            stamp = (NOW - timedelta(days=2)).isoformat()
+            (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': ['ANT']}))
+            (dest / 'universe.json').write_text(json.dumps({
+                'version': 1, 'fields': ['symbol'], 'markets': {'US': {'rows': [['CEG'], ['GOOG']]}}
+            }))
+            for symbol in ['CEG', 'GOOG', 'DELISTED']:
+                (quotes / f'{symbol}.json').write_text(json.dumps({
+                    'version': 1, 'symbol': symbol, 'checkedAt': stamp,
+                    'lastActiveAttemptAt': stamp,
+                    'pre': {'attemptedAt': stamp}, 'post': {'price': 123, 'asOf': stamp, 'attemptedAt': stamp}
+                }))
+            attempted = []
+
+            def get(url):
+                self.assertNotIn('/ipo/', url)
+                attempted.append(url.split('/quote/')[1].split('/')[0])
+                return payload('pre' if url.endswith('=pre') else 'post')
+
+            def run(when, budget=150):
+                attempted.clear()
+                self.assertEqual(collect(root, get, when, limit=1, budget=budget, cohort='retained'), 0)
+                return list(attempted)
+
+            self.assertEqual(run(NOW, budget=0), [])
+            self.assertEqual(run(NOW), ['CEG', 'CEG'])
+            self.assertEqual(run(NOW + timedelta(hours=1)), ['GOOG', 'GOOG'])
+            self.assertEqual(json.loads((quotes / 'CEG.json').read_text())['lastActiveAttemptAt'], stamp)
+            status = json.loads((dest / 'extended-quotes-status.json').read_text())
+            self.assertEqual((status['cohort'], status['slotsAttempted'], status['maxUnattemptedHours']), ('retained', 2, 48))
+
+    def test_scheduled_post_slot_does_not_request_pre_or_downgrade_last_pre_trade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report/extended-quotes'
+            dest.mkdir(parents=True)
+            path = dest / 'AAPL.json'
+            pre = {'status': 'ok', 'price': 105, 'asOf': '2026-11-03T14:10:00+00:00',
+                   'attemptedAt': '2026-11-03T14:20:00+00:00'}
+            path.write_text(json.dumps({'version': 1, 'symbol': 'AAPL', 'pre': pre, 'post': {'status': 'unavailable'}}))
+
+            def get(url):
+                if '/ipo/' in url:
+                    return calendar()
+                self.assertTrue(url.endswith('markettype=post'))
+                return payload()
+
+            self.assertEqual(collect(root, get, NOW, limit=1, modes=('post',)), 0)
+            doc = json.loads(path.read_text())
+            self.assertEqual(doc['pre'], pre)
+            self.assertEqual(doc['post']['price'], 123.45)
+
+    def test_high_use_roster_is_not_displaced_by_an_unattempted_sp500_tail(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            names = [s for s, *_ in quote_queue(Path(tmp), ['AA', 'AB', 'ANT'], 9, NOW, priority=['ANT'])]
+            self.assertEqual(names, [*CORE_QUOTES, 'ANT', 'AA'])
+
     def test_december_12_calendar_disclosures_and_retirement(self):
         # Deal IDs, listing fields and dates from the 2026-12-12 01:47 UTC snapshot.
         rows = [
@@ -357,6 +622,27 @@ class MarketExtrasTests(unittest.TestCase):
         self.assertEqual(value['price'], 123.45)
         self.assertEqual(value['asOf'], '2026-11-04T00:59:53+00:00')
         self.assertEqual(extended_quote(payload('pre'), 'AAPL', 'post', NOW)['status'], 'unavailable')
+    def test_early_close_accepts_actual_post_and_keeps_new_york_date_after_utc_midnight(self):
+        now = datetime(2026, 11, 28, 1, 5, tzinfo=timezone.utc)
+        early = {'version': 1, 'validFrom': '2026-11-25', 'validTo': '2026-11-28', 'markets': {
+            'US': {'timezone': 'America/New_York', 'sessions': {'2026-11-27': {
+                'open': int(datetime(2026, 11, 27, 14, 30, tzinfo=timezone.utc).timestamp()),
+                'close': int(datetime(2026, 11, 27, 18, tzinfo=timezone.utc).timestamp()), 'earlyClose': True,
+            }}},
+        }}
+        raw = payload('post')
+        for clock, expected in [('12:59:00', 'unavailable'), ('13:00:00', 'ok'), ('16:59:00', 'ok'), ('17:00:00', 'unavailable')]:
+            with self.subTest(clock=clock):
+                raw['data']['lastUpdateInfo'] = ['Data last updated Nov 27, 2026 05:00 PM ET.']
+                raw['data']['tradeDetailTable']['rows'][0]['time'] = clock
+                val = extended_quote(raw, 'ANT', 'post', now, early)
+                self.assertEqual(val['status'], expected)
+                if expected == 'ok':
+                    self.assertTrue(val['asOf'].startswith('2026-11-27'))
+        raw['data']['lastUpdateInfo'] = ['Data last updated Nov 26, 2026 08:00 PM ET.']
+        raw['data']['tradeDetailTable']['rows'][0]['time'] = '19:30:00'
+        self.assertEqual(extended_quote(raw, 'ANT', 'post', now, early)['status'], 'unavailable')
+
     def test_ipo_extended_windows_exclude_regular_open_and_after_hours_end(self):
         for mode, time, expected in [('pre', '04:00:00', 'ok'), ('pre', '09:30:00', 'unavailable'),
                                      ('post', '16:00:00', 'ok'), ('post', '20:00:00', 'unavailable')]:
@@ -385,10 +671,14 @@ class MarketExtrasTests(unittest.TestCase):
                 return calendar() if '/ipo/' in url else payload('pre' if url.endswith('=pre') else 'post')
             collect(root, get, NOW, limit=1)
             path = report / 'extended-quotes/AAPL.json'; before = json.loads(path.read_text())
-            def fail(url): raise requests.ConnectionError('sensitive raw response')
-            collect(root, fail, NOW, limit=1)
+            def fail(url):
+                if '/ipo/' in url:
+                    return calendar()
+                raise requests.ConnectionError('sensitive raw response')
+            self.assertEqual(collect(root, fail, NOW, limit=1), builder.COMPLETE)
             after = json.loads(path.read_text())
-            collect(root, lambda url: {'data': {}}, NOW, limit=1)
+            self.assertEqual(collect(root, lambda url: {'data': {}}, NOW, limit=1), builder.FAILED)
+            self.assertEqual(json.loads(path.read_text()), after)
             empty = json.loads(path.read_text())
             self.assertEqual(empty['post']['asOf'], before['post']['asOf'])
             self.assertEqual(empty['post']['status'], 'stale')
@@ -446,7 +736,11 @@ class MarketExtrasTests(unittest.TestCase):
             before = path.read_bytes()
             for bad in ({}, [], None, {'data': {}}, calendar(filed={}), calendar(priced={'rows': 0}), calendar(upcoming={'rows': 'bad'}), calendar(filed=None), calendar(priced=[]), calendar(upcoming={'upcomingTable': {}}), {'data': {'filed': {'rows': []}, 'priced': {'rows': []}}}):
                 with self.subTest(bad=bad):
-                    self.assertEqual(collect(root, lambda url, bad=bad: bad if '/ipo/' in url else payload(), NOW, limit=1), 1)
+                    self.assertEqual(collect(root, lambda url, bad=bad: bad if '/ipo/' in url else payload(), NOW, limit=1),
+                                     builder.PARTIAL)
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertEqual(collect(root, lambda url, bad=bad: bad if '/ipo/' in url else {}, NOW, limit=1),
+                                     builder.FAILED)
                     self.assertEqual(path.read_bytes(), before)
             self.assertEqual(collect(root, lambda url: calendar() if '/ipo/' in url else payload(), NOW, limit=1), 0)
             self.assertEqual(json.loads(path.read_text())['companies'], json.loads(before)['companies'])

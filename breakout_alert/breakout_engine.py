@@ -2,6 +2,8 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
+from breakout_alert.web_push import Delivery, DiscordDeliveryUnknown, PushingNotifier
+
 
 # 向上突破需高於均線 1%
 BREAKOUT_UP_RATIO = 0.01
@@ -262,6 +264,19 @@ class BreakoutEngine:
         decision
     ):
         results = []
+        queued_baselines = []
+        batch = getattr(type(self.store), "upsert_alert_baselines", None)
+
+        def save_baseline(**state):
+            if batch is None:
+                self.store.upsert_alert_state(**state)
+            else:
+                queued_baselines.append(state)
+
+        def flush_baselines():
+            if queued_baselines:
+                batch(self.store, queued_baselines)
+                queued_baselines.clear()
 
         ticker = config["ticker"]
         group_id = config["group_id"]
@@ -360,6 +375,13 @@ class BreakoutEngine:
                 current_side=current_side
             )
 
+            prior_metadata = (state or {}).get("metadata")
+            prior_claims = prior_metadata.get("mobileDeliverySessions") if isinstance(prior_metadata, dict) else None
+            mobile_claims = {direction: prior_claims[direction] for direction in ("breakout_up", "breakout_down")
+                             if isinstance(prior_claims, dict) and isinstance(prior_claims.get(direction), str)}
+            if mobile_claims:
+                metadata["mobileDeliverySessions"] = mobile_claims
+
             common_state_values = {
                 "group_id": group_id,
                 "ticker": ticker,
@@ -404,7 +426,7 @@ class BreakoutEngine:
                     )
                 )
 
-                self.store.upsert_alert_state(
+                save_baseline(
                     **common_state_values,
                     previous_side=baseline_side
                 )
@@ -446,7 +468,7 @@ class BreakoutEngine:
                     )
                 )
 
-                self.store.upsert_alert_state(
+                save_baseline(
                     **common_state_values,
                     previous_side=persisted_side
                 )
@@ -472,28 +494,36 @@ class BreakoutEngine:
 
                 continue
 
+            # Never defer unrelated pending baselines past a notification.
+            # Crossing state / delivery ordering below stays deliberately unchanged.
+            flush_baselines()
             display_name = (
                 quote.display_name
                 or config.get("display_name")
                 or ""
             )
 
+            # Keep a lost mobile receipt or failed final database write from
+            # repeating a transport attempt. Claim the crossing before delivery.
+            claimed = isinstance(self.notifier, PushingNotifier)
+            if claimed:
+                if mobile_claims.get(direction) == decision.session_date:
+                    save_baseline(**common_state_values, previous_side=current_side)
+                    results.append(BreakoutResult(
+                        ticker=ticker, group_id=group_id, ma_period=ma_period,
+                        previous_side=previous_side, current_side=current_side,
+                        action="unchanged", direction=direction, message="此方向本交易日已處理",
+                    ))
+                    continue
+                metadata["mobileDeliverySessions"] = {**mobile_claims, direction: decision.session_date}
+                self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
+
+            failure_message = "所有已設定的提醒管道皆未送達"
             try:
-                configured_ma_values = {}
-
-                for configured_ma in config["ma_list"]:
-                    configured_ma = int(
-                        configured_ma
-                    )
-
-                    configured_ma_values[
-                        str(configured_ma)
-                    ] = (
-                        analysis.ma_values.get(
-                            str(configured_ma)
-                        )
-                    )
-
+                configured_ma_values = {
+                    str(int(period)): analysis.ma_values.get(str(int(period)))
+                    for period in config["ma_list"]
+                }
                 sent = self.notifier.send_breakout(
                     ticker=ticker,
                     display_name=display_name,
@@ -502,55 +532,40 @@ class BreakoutEngine:
                     ma_value=ma_value,
                     ma_values=configured_ma_values,
                     price=quote.price,
-                    volume_ratio=(
-                        analysis.volume_ratio
-                    ),
+                    volume_ratio=analysis.volume_ratio,
                     direction=direction,
                     up_ratio=up_ratio,
-                    down_ratio=down_ratio
+                    down_ratio=down_ratio,
+                    **({"session_date": decision.session_date, "session_market": market} if claimed else {}),
                 )
-
             except Exception as exc:
-                # Discord 失敗時不更新 previous_side，
-                # 下次執行仍會重新嘗試提醒。
-                results.append(
-                    BreakoutResult(
-                        ticker=ticker,
-                        group_id=group_id,
-                        ma_period=ma_period,
-                        previous_side=previous_side,
-                        current_side=current_side,
-                        action="alert_failed",
-                        direction=direction,
-                        message=(
-                            f"{type(exc).__name__}: "
-                            f"{exc}"
-                        )
-                    )
-                )
+                failure_message = type(exc).__name__
+                sent = Delivery.UNCONFIRMED if claimed or isinstance(exc, DiscordDeliveryUnknown) else Delivery.FAILED
+                print(f"⚠️ 通知狀態：{failure_message}")
 
-                print(
-                    f"❌ {ticker} MA{ma_period}"
-                    "｜Discord 提醒失敗"
-                    f"｜{type(exc).__name__}: {exc}"
-                )
-
+            if sent is Delivery.UNCONFIRMED:
+                if not claimed:
+                    self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period,
+                    previous_side=previous_side, current_side=current_side,
+                    action="alert_unconfirmed", direction=direction,
+                    message="通知已嘗試但未確認；本次跨越不重送",
+                ))
                 continue
 
             if not sent:
-                results.append(
-                    BreakoutResult(
-                        ticker=ticker,
-                        group_id=group_id,
-                        ma_period=ma_period,
-                        previous_side=previous_side,
-                        current_side=current_side,
-                        action="alert_failed",
-                        direction=direction,
-                        message="Discord 回傳失敗"
-                    )
-                )
-
+                if claimed:
+                    if mobile_claims:
+                        metadata["mobileDeliverySessions"] = mobile_claims
+                    else:
+                        metadata.pop("mobileDeliverySessions", None)
+                    self.store.upsert_alert_state(**common_state_values, previous_side=previous_side)
+                results.append(BreakoutResult(
+                    ticker=ticker, group_id=group_id, ma_period=ma_period,
+                    previous_side=previous_side, current_side=current_side,
+                    action="alert_failed", direction=direction, message=failure_message,
+                ))
                 continue
 
             alert_time = utc_now_string()
@@ -576,7 +591,7 @@ class BreakoutEngine:
                     current_side=current_side,
                     action="alert_sent",
                     direction=direction,
-                    message="Discord 提醒成功"
+                    message="至少一個提醒管道已送達"
                 )
             )
 
@@ -587,6 +602,7 @@ class BreakoutEngine:
                 f"｜{direction}"
             )
 
+        flush_baselines()
         # 正常盤且量比有效時，另外保存最近一次
         # 正常盤快取。盤前及盤後不會執行此區塊，
         # 因此不會把正常盤量比覆蓋成空值。
@@ -701,8 +717,7 @@ class BreakoutEngine:
                         current_side="unknown",
                         action="processing_failed",
                         message=(
-                            f"{type(exc).__name__}: "
-                            f"{exc}"
+                            type(exc).__name__
                         )
                     )
                 )

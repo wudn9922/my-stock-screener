@@ -90,15 +90,17 @@ def limit_reason(session, key):
 
 
 def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
-        explain=None, rss_stop=None, still=None, effort=None, lower=None, input_holds=None):
+        explain=None, rss_stop=None, still=None, effort=None, lower=None, bounded_429_step=None,
+        input_holds=None):
     """chosen: list of (kind, company). Returns per-kind counters and result rows.
 
     still(kind, path) -> bool is checked right before the model request and right before
     the write; a report that left its planned kind meanwhile is kept. effort is the
     reasoning effort the route sends, recorded as modelEffort on every written report.
     lower: (effort, still) of the route's next lower reasoning level, or None. After a
-    request TIMEOUT only (never a refusal, 429 or 5xx) the same stock is asked once more at
-    that level, if its still() holds there; the retry is a normal request under the same cap.
+    request timeout the same stock is asked once more at that level, if its still() holds
+    there. Only the pinned 1214 caller supplies a bounded_429_step wait (or None to stop)
+    instead of the ordinary 429 retries. A step never bypasses the per-run budget.
     """
     counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
     rows = []
@@ -127,13 +129,17 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         stop = False
         limited_before = providers.failures.get(route, {}).get("http-429", 0)
         timeouts_before = providers.failures.get(route, {}).get("timeout", 0)
+        posts_before = providers.used.get(route, 0) if bounded_429_step is not None else None
         path = None
         try:
             public, news, segments = pe.public_evidence_with_hold(company, session, sec, stamp, input_holds)
             path = output / (public["symbol"] + ".json")
             if check is not None and not check(kind, path):
                 raise pe.Skipped("Prior analysis retained")
-            answer = providers.analyze(public, news, segments)
+            if stepped and bounded_429_step is not None:
+                answer = providers.analyze(public, news, segments, one_post=True)
+            else:
+                answer = providers.analyze(public, news, segments)
             if used_effort and "modelEffort" not in answer:
                 answer = dict(answer, modelEffort=used_effort)
             # Another route may have written or replaced this report meanwhile; never overwrite it.
@@ -153,14 +159,22 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
             status, reason = "failed", "RSS unavailable"
         limited = status == "failed" and providers.failures.get(route, {}).get("http-429", 0) > limited_before
         timed_out = status == "failed" and providers.failures.get(route, {}).get("timeout", 0) > timeouts_before
-        if (timed_out and not limited and not tried_lower and lower is not None and path is not None
+        if (not tried_lower and lower is not None and path is not None
+                and (timed_out and not limited or limited and bounded_429_step is not None)
+                and (posts_before is None or providers.used.get(route, 0) == posts_before + 1)
                 and (lower[1] is None or lower[1](kind, path))):
-            stepped = tried_lower = True
-            row["reasoning_effort"] = lower[0]
-            providers.disabled.discard(route)
-            providers.cooling.pop(route, None)
-            print(f"timeout_step_down symbol={pe.normalize(symbol) or '-'} effort={lower[0]}", flush=True)
-            continue  # Same stock once more at the lower level; the timed-out attempt stays counted.
+            wait = bounded_429_step() if limited else 0
+            if wait is not None and (bounded_429_step is None
+                                     or pe.provider_available(providers.state, row, providers.current())):
+                if wait:
+                    sleep(wait)
+                stepped = tried_lower = True
+                row["reasoning_effort"] = lower[0]
+                providers.disabled.discard(route)
+                providers.cooling.pop(route, None)
+                reason_tag = "rate_limit" if limited else "timeout"
+                print(f"{reason_tag}_step_down symbol={pe.normalize(symbol) or '-'} effort={lower[0]}", flush=True)
+                continue  # Same stock once more, under the same request cap.
         if stepped:
             stepped = False
             row["reasoning_effort"] = top_effort
@@ -172,7 +186,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
             wait = RATE_LIMIT_WAITS[streak] if streak < len(RATE_LIMIT_WAITS) else None
             print(f"rate_limited symbol={pe.normalize(symbol) or '-'} free_left={'unknown' if left is None else left[0]} "
                   f"wait={wait if wait is not None else 'none'}", flush=True)
-            if (wait is not None and left is not None and left[0] > 0
+            if (bounded_429_step is None and wait is not None and left is not None and left[0] > 0
                     and providers.deadline - providers.clock() >= wait + pe.MIN_REMAINING):
                 streak += 1
                 sleep(wait)

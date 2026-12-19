@@ -30,6 +30,19 @@ class BondResearchTests(unittest.TestCase):
         self.assertEqual(br.policy_on('2024-08-01'), ('2024-08-01', .25))
         self.assertIsNone(br.policy_on('2000-01-01'))
 
+    def test_boj_policy_reports_verification_window_without_fabricating_a_change(self):
+        points = {"2026-12-16": 2.75}
+        # Replay the old, not-yet-reviewed deadline independently of the new release.
+        with patch.object(br, "BOJ_VERIFIED_THROUGH", "2026-10-30"), patch.object(br, "BOJ_REVIEW_ON", "2026-12-18"):
+            before = br.japan_payload(points.copy(), None, date(2026, 12, 17), "stamp", [])
+            after = br.japan_payload(points.copy(), None, date(2026, 12, 18), "stamp", [])
+        self.assertEqual(before["policy"], after["policy"])
+        self.assertEqual(after["policy"]["date"], "2026-09-24")
+        self.assertEqual(after["policy"]["value"], 1.25)
+        self.assertEqual(before["policyReview"]["status"], "ok")
+        self.assertEqual(after["policyReview"]["status"], "stale")
+        self.assertEqual(after["policyReview"]["verifiedThrough"], "2026-10-30")
+
     def test_attachment_ols_residual_and_spread_degrees_of_freedom(self):
         rows = [{'date': f'2020-0{i+1}-01', 'pol': x, 'y10': y} for i, (x, y) in enumerate(zip(range(5), [2.1, 2.5, 3.5, 4., 5.3], strict=False))]
         p = br.fit_band(rows)
@@ -60,6 +73,30 @@ class BondResearchTests(unittest.TestCase):
         self.assertAlmostEqual(data['spreadPp'], 1.65)
         self.assertEqual(data['daily']['series']['BOJ_TARGET'], [1., 1.25])
         self.assertIsNone(br.japan_payload({}, None, date(2026, 10, 29), 'now', []))
+
+    def test_december_policy_changes_at_effective_date_not_at_announced_or_generated_date(self):
+        for day in ('2026-12-18', '2026-12-19', '2026-12-20'):
+            self.assertEqual(br.policy_on(day), ('2026-09-24', 1.25))
+        self.assertEqual(br.policy_on('2026-12-21'), ('2026-12-21', 1.50))
+        points = {'2026-12-18': 2.8, '2026-12-21': 2.8}
+        # Hypothetical same 10Y yield: the change applies only at the observation's date.
+        before = br.japan_payload(points.copy(), None, date(2026, 12, 18), 'now', [])
+        self.assertEqual(before['policy']['value'], 1.25)
+        self.assertEqual(before['policyReview']['verifiedThrough'], '2026-12-18')
+        self.assertEqual(before['policyReview']['status'], 'ok')
+        self.assertEqual(before['spreadPp'], 1.55)
+        still_prior = br.japan_payload({'2026-12-18': 2.8}, None, date(2026, 12, 21), 'now', [])
+        self.assertEqual(still_prior['policy']['value'], 1.25)
+        after = br.japan_payload(points.copy(), None, date(2026, 12, 21), 'now', [])
+        self.assertEqual(after['spreadPp'], 1.3)
+        self.assertEqual(after['policy']['value'], 1.5)
+        self.assertTrue(after['policy']['source'].endswith('k261218a.pdf'))
+        self.assertEqual(after['daily']['series']['BOJ_TARGET'], [1.25, 1.50])
+        for day, expected in [(21, 'ok'), (22, 'stale')]:
+            with self.subTest(review_day=day):
+                later = br.japan_payload(points.copy(), None, date(2027, 1, day), 'now', [])
+                self.assertEqual(later['policyReview']['status'], expected)
+                self.assertEqual(later['policyReview']['reviewOn'], '2027-01-22')
 
     def test_daily_run_updates_only_new_reports_and_keeps_attached_parameters_in_same_month(self):
         calls = []
@@ -107,7 +144,13 @@ class BondResearchTests(unittest.TestCase):
             out = Path(tmp)
             (out / "yield-band-params.json").write_text(json.dumps(params))
             for day in (10, 10, 11, 12):
-                br.run(out, get=get, today=date(2026, 12, day))
+                with patch("builtins.print") as log:
+                    br.run(out, get=get, today=date(2026, 12, day))
+                warnings = [call.args[0] for call in log.call_args_list
+                            if call.args and str(call.args[0]).startswith("::warning::")]
+                self.assertEqual(warnings, [
+                    "::warning::JP: monthly fit waiting since 2026-12-10; retaining 2026-11-17"
+                ] if day == 12 else [])
                 fit = json.loads((out / "jp-rates.json").read_text())["monthlyFit"]
                 self.assertEqual(fit["status"], "stale" if day == 12 else "ok")
                 self.assertEqual(fit["reason"], "waiting")

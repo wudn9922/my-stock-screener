@@ -41,6 +41,7 @@ for path in (ROOT, os.path.join(ROOT, "scripts")):
 from scripts import us_revision_evidence as us_revision  # noqa: E402
 import archive_block_age as block_age  # noqa: E402
 import report_metrics  # noqa: E402
+from tpex_retry import tpex_read
 import universe_cache as uc  # noqa: E402
 import universe_sources as src  # noqa: E402
 from universe_eligibility_policy import STALE_TRADING_DAYS  # noqa: E402
@@ -504,6 +505,17 @@ class Run:
         return frozenset(self.closures[key])
 
     def fetch_json(self, url, params=None, headers=None, label=None):
+        if url in (TPEX_DAILY_URL, TPEX_COMPANIES_URL):
+            from requests import exceptions as http
+            try:
+                return tpex_read(lambda target: self.net.get_json(target, params, headers, timeout=60), url,
+                                 wait=self.sleep, delays=(3, 10), extra=(http.Timeout, http.ConnectionError),
+                                 retry_origin_5xx=True), None
+            except (HttpError, OSError, src.SourceFormatError) as exc:
+                # Report only the provider class; an invalid body or 429 is not retried.
+                message = f"{type(exc).__name__}, status={getattr(exc, 'status', None) or '-'}"
+                self.log(f"⚠️ {label or 'TPEx'} 失敗：{message}")
+                return None, message
         return with_retries(lambda: self.net.get_json(url, params, headers, timeout=60), label or url, self.log,
                             sleep=self.sleep)
 
@@ -1621,13 +1633,31 @@ class Run:
         names = {symbol: (item.get("name") or "") for symbol, item in listing.items()}
         universe = report_metrics.build_universe(
             eligible, market, uc.bars_dir(self.cache_dir), self.bench.get(market),
-            name_fn=lambda symbol: names.get(symbol, ""),
+            name_fn=lambda symbol: names.get(symbol, ""), rank_listed=len(listing),
         )
         records = universe["records"]
         reasons["other"] += len(eligible) - len(records)
         anomalies = (us_quality.guard(records, report_metrics.assign_rs_rank, report_metrics.RS_SCORE_FIELD,
                                       vouched=self.vouched_us_movers(records))
                      if market == "US" else {})
+        rank_meta = universe.get("rsLiquidity")
+        rank_warning = None
+        if rank_meta is not None:
+            report_metrics.apply_liquid_ranks(records)
+            rank_day = universe["asOf"]
+            eligible = sum(r["asOf"] == rank_day and r["metrics"]["rsRank"] is not None for r in records)
+            denominator = report_metrics.liquidity.validate_coverage(rank_meta, len(listing), market.lower(),
+                                                                      rank_day, eligible)
+            publish_ranks = report_metrics.sufficient_rs_coverage(eligible, denominator)
+            # The market snapshot may still carry valid chart/price rows. Do
+            # not publish ranks belonging to an unverified or different session.
+            for record in records:
+                if not publish_ranks or record["asOf"] != rank_day:
+                    record["metrics"]["rsRank"] = None
+            rank_meta["evaluated"] = eligible if publish_ranks else 0
+            if not publish_ranks:
+                rank_warning = f"RS 百分位同日樣本 {eligible:,}/{denominator:,}，未達 90% 覆蓋或最少 {report_metrics.RS_RANK_MIN_COUNT} 檔，暫不發布排名。"
+                self.log(f"{market} {rank_warning}")
         rows = [
             report_metrics.record_to_row(record) + ([anomalies.get(record["symbol"])] if anomalies else [])
             + self.profile(market, record["symbol"], record["close"])
@@ -1635,6 +1665,10 @@ class Run:
         ]
         info = self.list_info.get(market) or {}
         label, note = describe(market, info, len(listing), len(rows), reasons, self.us_profiles_date)
+        if rank_meta is not None:
+            note += " RS 百分位：" + report_metrics.liquidity.description(rank_meta)
+            if rank_warning is not None:
+                note += " " + rank_warning
         if market == "TW" and self.twse_lag:
             old_day, target = self.twse_lag
             # Intersect with the final records: neither a successful HTTP response
@@ -1664,6 +1698,7 @@ class Run:
             "asOf": universe["asOf"],
             "universe": label,
             "scope": "full",
+            **({"rsLiquidity": rank_meta} if rank_meta is not None else {}),
             **({"profileTaxonomy": {"source": "TWSE / TPEx", "levels": ["industry"],
                                     "reason": "臺灣交易所原始產業別是單一層級，sector 留空並非分類遺失。"}} if market == "TW" else {}),
             "note": note + (" 產業分類採 TWSE／TPEx 官方單層產業別，無上層 sector。" if market == "TW" else ""),

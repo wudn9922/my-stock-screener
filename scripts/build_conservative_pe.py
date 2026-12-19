@@ -1092,6 +1092,50 @@ def orca_1214_receipt(payload, headers):
     return identity, True
 
 
+def orca_1214_settled_zero(session, auth, request_id, *, deadline, clock, sleep):
+    # The published settled receipt is authoritative. A recent 404 can mean the
+    # same request is still settling; try one bounded read, never another POST.
+    for attempt in range(2):
+        remaining = deadline - clock() - REQUEST_CLEANUP_SECONDS
+        if remaining < 2:
+            return False
+        try:
+            receipt = session.get(ORCA_BASE + "/generation", params={"id": request_id},
+                                  headers={"Authorization": auth}, timeout=min(15, remaining), allow_redirects=False)
+            if receipt.status_code == 404 and not attempt and remaining >= 4:
+                sleep(2)
+                continue
+            if receipt.status_code != 200:
+                return False
+            wrapper = receipt.json(parse_float=Decimal, object_pairs_hook=orca_1214_json_object)
+        except (requests.RequestException, ValueError, InvalidOperation):
+            return False
+        data = wrapper.get("data") if isinstance(wrapper, dict) else None
+        if (not isinstance(data, dict) or data.get("id") != request_id
+                or data.get("model") not in (ORCA_1214_FREE_MODEL, ORCA_1214_UPSTREAM_MODEL)
+                or data.get("cost_currency") != "USD"):
+            return False
+        cost = data.get("total_cost")
+        return (type(cost) in (int, Decimal)
+                and (type(cost) is not Decimal or cost.is_finite()) and cost == 0)
+    return False
+
+
+def orca_1214_429(response):
+    # An explicit access denial or exhausted daily window is not a reason to
+    # send a different effort; Retry-After still applies to transient limits.
+    try:
+        error = response.json().get("error")
+    except (AttributeError, ValueError):
+        return False, None
+    meta = error.get("metadata") if isinstance(error, dict) else None
+    if not isinstance(meta, dict):
+        return False, None
+    hint = meta.get("retry_after_seconds")
+    return (meta.get("retryable") is False or meta.get("reason") == "err_free_access_denied",
+            hint if type(hint) is int and hint >= 0 else None)
+
+
 ZRO_ROUTE = "zro-aa"
 ZRO_BASE = "https://zro.moonmath.ai/v1"
 ZRO_SECRET = "ZRO_API_KEY"
@@ -1334,6 +1378,7 @@ class Providers:
         self.rows = {}
         self.used = {}
         self.retry_hint = {}  # provider id -> last Retry-After seconds from a free route, or None
+        self.orca_1214_final_rate_limit = set()
         self.failures = {}
         self.repair_eligible = self.repair_posts = self.repair_recovered = 0
         self.retries = {}
@@ -1630,6 +1675,12 @@ class Providers:
                     print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
                     # Manual free fills honor the upstream wait; the daily run only cools down.
                     self.retry_hint[provider] = retry_seconds(response.headers.get("Retry-After"), self.current())
+                    if pinned_1214 and response.status_code == 429:
+                        final, hint = orca_1214_429(response)
+                        if final:
+                            self.orca_1214_final_rate_limit.add(provider)
+                        if hint is not None:
+                            self.retry_hint[provider] = max(hint, self.retry_hint[provider] or 0)
                 retryable = 500 <= response.status_code <= 599 or (
                     response.status_code == 408 and row["secret"] == "CLOUDFLARE_API_TOKEN")
                 if retryable:
@@ -1721,8 +1772,16 @@ class Providers:
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
             if pinned_1214:
                 tag, accepted = orca_1214_receipt(payload, response.headers)
-                outcome = ("rejected" if not accepted else "owner-confirmed-free" if tag.endswith("-owner-confirmed-free")
-                           else "verified-zero-inline")
+                settled = False
+                if accepted and row.get("reasoning_effort") == "max":
+                    # The historical High owner confirmation is not a settlement receipt for a Max request.
+                    settled = orca_1214_settled_zero(
+                        self.session, headers["Authorization"], response.headers["X-Orca-Request-Id"],
+                        deadline=self.deadline, clock=self.clock, sleep=self.sleep)
+                    if not settled:
+                        tag, accepted = "settlement-not-verified-zero", False
+                outcome = ("rejected" if not accepted else "verified-zero-settled" if settled
+                           else "owner-confirmed-free" if tag.endswith("-owner-confirmed-free") else "verified-zero-inline")
                 print(f"provider_receipt provider={provider} outcome={outcome} tag={tag}", flush=True)
                 if not accepted:
                     self.disabled.add(provider)
@@ -1776,7 +1835,7 @@ class Providers:
         self.state["poolHalted"] = True
         self.publish(self.state)
 
-    def analyze(self, public, news, segments):
+    def analyze(self, public, news, segments, *, one_post=False):
         # Preserve the no-evidence skip before checking provider availability.
         build_prompt(public, news, segments)
         # A known final status cannot hide an earlier unknown failure on this
@@ -1791,7 +1850,8 @@ class Providers:
         for provider in self.available(wait=True):
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
-                raw, model = self.call(provider, prompt, public["symbol"])
+                call_options = {"single_attempt": True} if one_post else {}
+                raw, model = self.call(provider, prompt, public["symbol"], **call_options)
             except StopRun:
                 if not errors:
                     raise
@@ -1808,7 +1868,7 @@ class Providers:
                 answer = self.validate(provider, raw, sources, included, public["symbol"])
             except ProviderInvalid as original:
                 correction = EVIDENCE_REPAIR.get(str(original))
-                if not correction:
+                if not correction or one_post:
                     raise
                 self.repair_eligible += 1
                 before = self.used.get(provider, 0)
@@ -1833,6 +1893,11 @@ class Providers:
                 self.repair_recovered += 1
             # Never infer the historical effort or revision from a future config.
             result = dict(answer, provider=provider, model=self.observed.get(provider))
+            if (provider == ORCA_ROUTE and self.rows[provider]["model"] == ORCA_1214_FREE_MODEL
+                    and result["model"] in (ORCA_1214_FREE_MODEL, ORCA_1214_UPSTREAM_MODEL)):
+                # Identity was checked with the response, not inferred from a generic model name.
+                # modelEffort is the request parameter, not an upstream effective effort attestation.
+                result.update(modelRevision="1214", modelEffort=self.rows[provider].get("reasoning_effort"))
             rating = self.pool.score(provider, int(self.current().timestamp())) if self.pool else None
             if rating and self.observed.get(provider) == rating.model:
                 result.update(modelRevision=rating.revision, modelEffort=rating.effort)

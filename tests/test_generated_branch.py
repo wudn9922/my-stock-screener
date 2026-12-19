@@ -1,6 +1,7 @@
 """Real git integration tests: isolated bare origin, no network or production writes."""
 import importlib.util
 import ast
+import hashlib
 from contextlib import redirect_stdout
 import io
 from datetime import datetime, timedelta, timezone
@@ -132,6 +133,45 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.publish("status", exclude_paths=["docs/report/*.json"])
         with self.assertRaises(ValueError):
             self.store.publish("status", exclude_paths=["docs/report/latest.json"])
+
+    def test_market_extras_partial_plans_only_verified_quote_and_coverage_blobs(self):
+        report = "docs/report/"
+        ipo = report + "ipo-watch.json"
+        quote = report + "extended-quotes/AAPL.json"
+        status = report + "extended-quotes-status.json"
+        unrelated = report + "extended-quotes/MSFT.json"
+        self.write(ipo, b'{"version":1,"companies":[],"generatedAt":"previous"}\n')
+        self.write(unrelated, b'{"version":1,"symbol":"MSFT","checkedAt":"previous"}\n')
+        self.store.publish("marketExtras")  # Only the fixture's local bare origin.
+        self.store.restore()
+        before = self.remote("generated")
+
+        # The provider suite checks the live collector with an injected timeout.
+        # Here use its qualified output shape without importing any HTTP package.
+        self.write(quote, json.dumps({
+            'version': 1, 'symbol': 'AAPL', 'checkedAt': '2026-11-04T02:00:00+00:00',
+            'pre': {'status': 'unavailable'},
+            'post': {'status': 'ok', 'price': 123.45, 'asOf': '2026-11-04T00:59:53+00:00',
+                     'attemptedAt': '2026-11-04T02:00:00+00:00'},
+        }).encode())
+        self.write(status, json.dumps({
+            'version': 1, 'generatedAt': '2026-11-04T02:00:00+00:00', 'delivery': 'partial',
+            'ipo': {'state': 'retained', 'failureType': 'ReadTimeout'},
+            'quotes': {'state': 'verified', 'verifiedSlots': 1},
+        }).encode())
+        self.assertEqual(Path(ipo).read_bytes(), self.body(before, ipo))
+        self.assertEqual(Path(unrelated).read_bytes(), self.body(before, unrelated))
+        self.write(ipo, b"failed rollback would still be excluded by the publisher")
+        with patch.object(self.store, "publish_one") as publish:
+            self.store.publish("marketExtras", exclude_paths=[ipo])
+            publish.assert_called_once()
+            branch, base, patterns, _ = publish.call_args.args
+            self.assertEqual((branch, base), ("generated", before))
+            self.assertNotIn(ipo, patterns)
+            delta, _ = self.store.changed(before, patterns)
+            self.assertEqual(set(delta), {quote, status})
+            self.assertTrue(all(delta.values()))
+        self.assertEqual(self.remote("generated"), before)  # The partial publication was only planned.
 
     def test_seed_orphan_all_outputs_no_records_and_byte_identical_pages(self):
         self.assertEqual(self.git("rev-list", "--count", self.seed), "1")
@@ -687,6 +727,119 @@ class GeneratedStorageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Concurrent same-path.*latest.json"):
             self.store.publish("daily")
         self.assertEqual(self.remote("generated"), head)
+
+    def test_concurrent_breadth_calibration_does_not_publish_mixed_rule_bundle(self):
+        cal = "docs/report/breadth-us-calibration.json"
+        history = "docs/report/breadth-us-history.csv"
+        signals = "docs/report/breadth-signals.json"
+        paths = (cal, history, signals)
+        for path in paths:
+            self.write(path, b"previous validated version")
+        self.store.publish("universe")
+        self.store.restore()
+        for path in paths:
+            self.write(path, b"candidate automatic calibration")
+        competing = self.concurrent_generated({cal: b"another published calibration"})
+        with self.assertRaisesRegex(ValueError, "Concurrent same-path.*breadth-us-calibration"):
+            self.store.publish("universe")
+        self.assertEqual(self.remote("generated"), competing)
+        self.assertEqual(self.body(competing, history), b"previous validated version")
+        self.assertEqual(self.body(competing, signals), b"previous validated version")
+        self.store.restore()
+        for path in paths:
+            self.write(path, b"fresh complete bundle")
+        self.store.publish("universe")
+        published = self.remote("generated")
+        self.assertEqual(self.git("rev-parse", published + "^"), competing)
+        self.assertEqual([self.body(published, path) for path in paths], [b"fresh complete bundle"] * 3)
+
+    def test_breadth_rollout_pins_its_actual_source_and_publishes_only_the_bundle(self):
+        inputs, outputs = gb.BREADTH_INPUTS, gb.BREADTH_BUNDLE
+        for path in (*inputs, *outputs):
+            self.write(path, b"previous verified")
+        self.store.publish("universe")
+        self.store.restore()
+        for path in outputs:
+            self.write(path, b"auto rollout")
+        self.write("docs/report/market-warnings.json", b"out of rollout scope")
+        competing = self.concurrent_generated({inputs[0]: b"later upstream source"})
+        with self.assertRaisesRegex(ValueError, "Breadth input or calibration bundle changed"):
+            self.store.publish_breadth_rollout()
+        self.assertEqual(self.remote("generated"), competing)
+        self.assertEqual([self.body(competing, path) for path in outputs], [b"previous verified"] * 3)
+        self.store.restore()
+        for path in outputs:
+            self.write(path, b"fresh rollout")
+        self.write("docs/report/market-warnings.json", b"out of rollout scope")
+        self.store.publish_breadth_rollout()
+        final = self.remote("generated")
+        self.assertEqual([self.body(final, path) for path in outputs], [b"fresh rollout"] * 3)
+        self.assertNotIn("docs/report/market-warnings.json", self.store.entries(final))
+
+    def exercise_breadth_daily_pair(self, branch):
+        calibration, history, signals = gb.BREADTH_BUNDLE
+        rule = "test-v1"
+        cal_stamp, old_stamp, now = "2026-12-14T03:19:00Z", "2026-12-15T03:19:00Z", "2026-12-16T03:19:00Z"
+        old_values = {
+            calibration: json.dumps({"generatedAt": cal_stamp, "liquidityRule": rule}).encode(),
+            history: b"date,pct20\n2026-12-14,50\n",
+            signals: json.dumps({"generatedAt": old_stamp, "markets": {"us": {"asOf": "2026-12-15"}}}).encode(),
+        }
+        for path, body in old_values.items():
+            self.write(path, body)
+        if branch == "generated":
+            self.store.publish("universe")
+            self.store.restore()
+            base = self.remote("generated")
+        else:
+            self.git("add", *old_values)
+            self.git("commit", "-m", "bootstrap complete breadth pair")
+            self.git("push", "origin", "HEAD:main")
+            base = self.remote("main")
+        opts = {} if branch == "generated" else {"main_base": base}
+        stage = Path(self.temp.name) / "pair"
+        new_history = old_values[history] + b"2026-12-15,55\n"
+        self.write(stage / Path(history).name, new_history)
+        with self.assertRaisesRegex(ValueError, "Incomplete staged"):
+            self.store.publish_breadth_daily(stage, **opts)
+        self.assertEqual(self.remote(branch), base)
+
+        out = stage / Path(signals).name
+        def render(stamp, day, history_bytes):
+            receipt = {"liquidityRule": rule, "generatedAt": cal_stamp,
+                       "historySha256": hashlib.sha256(history_bytes).hexdigest()}
+            return json.dumps({"generatedAt": stamp, "markets": {"us": {"asOf": day, "calibration": receipt}}}).encode()
+
+        self.write(out, render(now, "2026-12-14", new_history))
+        with self.assertRaisesRegex(ValueError, "calibration or history receipt"):
+            self.store.publish_breadth_daily(stage, **opts)
+        stale = old_values[history]
+        self.write(stage / Path(history).name, stale)
+        self.write(out, render(now, "2026-12-14", stale))
+        with self.assertRaisesRegex(ValueError, "partial breadth"):
+            self.store.publish_breadth_daily(stage, **opts)
+        self.assertEqual(self.remote(branch), base)
+
+        self.write(stage / Path(history).name, new_history)
+        new_signal = render(now, "2026-12-15", new_history)
+        self.write(out, new_signal)
+        self.store.publish_breadth_daily(stage, **opts)
+        head = self.remote(branch)
+        self.assertEqual(self.git("rev-parse", head + "^"), base)
+        self.assertEqual(set(self.git("diff-tree", "--no-commit-id", "--name-only", "-r", head).splitlines()),
+                         {history, signals})
+        self.assertEqual(self.body(head, history), new_history)
+        self.assertEqual(self.body(head, signals), new_signal)
+        self.assertEqual(self.body(head, calibration), old_values[calibration])
+        with self.assertRaisesRegex(ValueError, "calibration bundle changed"):
+            self.store.publish_breadth_daily(stage, **opts)
+        self.assertEqual(self.remote(branch), head)
+
+    def test_daily_breadth_pair_is_atomic_on_generated(self):
+        self.exercise_breadth_daily_pair("generated")
+
+    def test_daily_breadth_pair_is_atomic_in_legacy_main_mode(self):
+        self.exercise_breadth_daily_pair("main")
 
     def test_storage_helper_and_journal_union_need_only_the_standard_library(self):
         # q4-8k runs a copy of main's helper beside its copied dependency.

@@ -79,3 +79,16 @@ it("left-aligns the last dividend’s amount inside a 600px rail without changin
   expect(groups.at(-1)?.mode).not.toBe("dot");
   expect(groups.at(-1)!.x + groups.at(-1)!.width / 2).toBe(600);
 });
+
+it("preserves the full first dividend label when its neighbour allows it", () => {
+  const first = { ...cash(t("2026-12-10T01:00Z")), value: 0.25 };
+  const next = cash(t("2026-12-17T01:00Z"));
+  const rows = [{ x: 1, event: first }, { x: 160, event: next }];
+  const [edge, middle] = eventGroups(rows, 250);
+  expect(edge).toEqual({ x: 40, width: 80, mode: "full", entries: [first] });
+  expect(edge!.x + edge!.width / 2).toBeLessThan(middle!.x - middle!.width / 2);
+  expect(eventGroups(rows, 250, true)[0]!.mode).toBe("dot");
+  const cluster = eventGroups([rows[0]!, { x: 21, event: next }], 250)[0]!;
+  expect(cluster.mode).toBe("dot");
+  expect(cluster.entries).toEqual([first, next]);
+});

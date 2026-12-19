@@ -84,7 +84,8 @@ class LpUnitEpsTest(unittest.TestCase):
             self.assertIsNone(_rows(self.baseline, "annual")[end]["epsBasic"])
             row = annual[end]
             self.assertAlmostEqual(row["epsBasic"], round(row["netIncome"] / row["dilutedShares"], 2))
-        concepts = dict(zip(self.document["annual"]["end"], self.document["annual"][fin.EPS_BASIC_CONCEPT]))
+        concepts = dict(zip(self.document["annual"]["end"], self.document["annual"][fin.EPS_BASIC_CONCEPT],
+                            strict=True))
         self.assertEqual([end for end, concept in concepts.items() if concept == LP], filled_years)
         for fy in (2023, 2024, 2025):
             for end in FYS[fy][1][:3]:

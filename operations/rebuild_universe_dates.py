@@ -3,6 +3,7 @@
 No permanent K-lines are written. Unverifiable legacy dates stay null rather than
 being inferred from the market's modal date.
 """
+import argparse
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -120,4 +121,11 @@ def rebuild(report=ROOT / 'docs/report', data=ROOT / 'data'):
 
 
 if __name__ == '__main__':
-    rebuild()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report-dir", type=Path, default=ROOT / "docs/report")
+    parser.add_argument("--data-dir", type=Path, default=ROOT / "data")
+    parser.add_argument("--apply", action="store_true", help="write the rebuilt universe and receipt")
+    args = parser.parse_args()
+    if not args.apply:
+        parser.error("use --apply to rewrite the selected universe snapshot")
+    rebuild(args.report_dir, args.data_dir)

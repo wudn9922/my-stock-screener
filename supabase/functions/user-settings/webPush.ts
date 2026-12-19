@@ -7,7 +7,8 @@
  *   push.status      { endpoint? }      this account's devices, never endpoints or keys
  *   push.test        send a test notification to the caller's own devices
  * Server action (breakout_alert on Cloud Run, Authorization: Bearer <service-role key>):
- *   push.notify      { line_user_id, title, body, url, tag }
+ *   push.notify       { line_user_id, title, body, url, tag }
+ *   push.notifyStable { line_user_id, title, body, url, tag, eventId, sessionStartAt }
  *
  * Subscriptions live in atlas_private.web_push_subscriptions behind public.atlas_web_push
  * (service_role only). The VAPID private key exists only as a Supabase secret.
@@ -109,7 +110,7 @@ export function validateAtlasUrl(value: unknown): string {
 
 const clip = (value: unknown, max: number) => String(value ?? '').replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, '').trim().slice(0, max);
 
-export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
+export function buildPayload(message: Partial<PushMessage>, nowMs: number, routingScope?: string) {
   const title = clip(message.title, 100);
   const body = clip(message.body, 400);
   if (!title) throw new WebPushError(400, '通知標題不可空白。');
@@ -117,9 +118,10 @@ export function buildPayload(message: Partial<PushMessage>, nowMs: number) {
   const tag = String(message.tag ?? '');
   // Reject missing/empty tags before generating or sending a Topic.
   if (!TAG.test(tag)) throw new WebPushError(400, '通知分類格式不正確。');
-  const payload = encoder.encode(JSON.stringify({ title, body, url, tag, ts: nowMs }));
+  const inboxMessage = { title, body, url, tag, ts: nowMs };
+  const payload = encoder.encode(JSON.stringify({ ...inboxMessage, routingScope }));
   if (payload.length > MAX_PAYLOAD_BYTES) throw new WebPushError(413, '通知內容過長。');
-  return { payload, tag };
+  return { payload, tag, inboxMessage };
 }
 
 /** RFC 8030 §5.4: 24 hash bytes give exactly 32 unpadded base64url characters. */
@@ -194,7 +196,8 @@ async function pushAuthorization(keys: VapidKeys, endpoint: URL, nowSeconds: num
   return vapidAuthorization(await entry.jwt, keys);
 }
 
-type Outcome = 'ok' | 'gone' | 'failed';
+type Outcome = 'ok' | 'gone' | 'failed' | 'uncertain';
+export type LineOutcome = 'accepted' | 'no-target' | 'retryable' | 'ambiguous' | 'failed';
 
 function pushHostForLog(host: string) {
   // Never log arbitrary subdomains, which may include an opaque identifier.
@@ -212,6 +215,7 @@ function tagForLog(tag: string) {
 
 async function readDelivery(response: Response, host: string) {
   const { status } = response;
+  const failure = status >= 500 || status === 408 ? 'uncertain' as const : 'failed' as const;
   if (response.ok || status === 404 || status === 410) {
     await response.body?.cancel().catch(() => {});
     return { status, outcome: response.ok ? 'ok' as const : 'gone' as const };
@@ -220,11 +224,11 @@ async function readDelivery(response: Response, host: string) {
     const error = await response.json().catch(() => null) as { reason?: unknown } | null;
     if (typeof error?.reason === 'string' && (error.reason === BAD_TOPIC_REASON
       || (host.endsWith('.push.apple.com') && APPLE_FAILURE_REASONS.has(error.reason))))
-      return { status, outcome: 'failed' as const, reason: error.reason };
+      return { status, outcome: failure, reason: error.reason };
   } else {
     await response.body?.cancel().catch(() => {});
   }
-  return { status, outcome: 'failed' as const };
+  return { status, outcome: failure };
 }
 
 async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload: Uint8Array, topic: string, tagClass: string): Promise<Outcome> {
@@ -233,6 +237,7 @@ async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload:
   const controller = new AbortController();
   // Both attempts share the existing per-device deadline.
   const timer = setTimeout(() => controller.abort(), SEND_TIMEOUT_MS);
+  let attempted = false;
   try {
     const body = await encryptPushPayload(payload, base64UrlDecode(target.p256dh), base64UrlDecode(target.auth));
     const headers = {
@@ -250,6 +255,7 @@ async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload:
       body: body.slice().buffer as ArrayBuffer,
     }), endpoint.hostname);
 
+    attempted = true;
     let result = await post(topic);
     if (result.status === 400 && result.reason === BAD_TOPIC_REASON && !controller.signal.aborted) {
       const host = pushHostForLog(endpoint.hostname);
@@ -258,7 +264,7 @@ async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload:
       result = await post();
       console.info('Web push retry result', host, tagClass, result.status);
     }
-    if (result.outcome === 'failed') {
+    if (result.outcome === 'failed' || result.outcome === 'uncertain') {
       if (result.reason) console.error('Web push delivery failed', result.status, result.reason);
       else console.error('Web push delivery failed', result.status);
     }
@@ -266,7 +272,7 @@ async function deliver(deps: PushDeps, keys: VapidKeys, target: Target, payload:
   } catch (error) {
     // Never log endpoints (they are bearer capabilities) or payloads.
     console.error('Web push delivery error', error instanceof Error ? error.name : 'unknown');
-    return 'failed';
+    return attempted ? 'uncertain' : 'failed';
   } finally {
     clearTimeout(timer);
   }
@@ -286,20 +292,31 @@ async function inbox(deps: PushDeps, account: string, operation: string, payload
 }
 
 /** Send one message to every device of one account and record the outcome per device. */
-export async function sendToUser(deps: PushDeps, lineUserId: string, message: Partial<PushMessage>) {
-  const { payload, tag } = buildPayload(message, deps.now?.() ?? Date.now());
+export async function sendToUser(deps: PushDeps, lineUserId: string, message: Partial<PushMessage>, stable = false) {
+  const sentAt = deps.now?.() ?? Date.now();
+  // Check the actual encrypted-input bytes before sending or creating any inbox/reservation side effects.
+  // The proof stays out of the inbox and is derived from the authorized recipient, not the caller's body.
+  const routingScope = base64UrlEncode(await digest(`atlas-push-route-v1:${lineUserId}`));
+  const { payload, tag, inboxMessage } = buildPayload(message, sentAt, routingScope);
   const eventId = message.eventId;
   let offered = false;
   if (eventId && UUID.test(eventId)) {
     try {
-      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: JSON.parse(new TextDecoder().decode(payload)) }, 750) === true;
-    } catch { /* Unavailable inbox leaves existing delivery eligible. */ }
+      offered = await inbox(deps, lineUserId, 'offer', { eventId, message: inboxMessage }, 750) === true;
+    } catch (error) {
+      if (stable) throw error; // Unknown inbox status must not start unreserved delivery.
+    }
   }
   // Preserve legacy preflight, including its not-configured result.
-  const legacyKeys = offered ? null : await vapid(deps.env);
+  const inboxOnly = { devices: 0, sent: 0, removed: 0, failed: 0, inboxStored: true, deliveryUnknown: true };
+  const legacyKeys = !stable && !offered ? await vapid(deps.env) : null;
   if (offered) await new Promise(resolve => setTimeout(resolve, 3000));
   // Resolve subscriptions after the offer window so a removed subscription cannot receive a fallback.
-  const targets = await rpc(deps.db, 'targets', lineUserId) as Target[] | null;
+  const targets = await rpc(deps.db, 'targets', lineUserId).catch(error => {
+    if (stable && offered) return undefined; // Preserve the successful inbox offer independently of push.
+    throw error;
+  }) as Target[] | null | undefined;
+  if (targets === undefined && stable && offered) return inboxOnly;
   const devices = Array.isArray(targets) ? targets.slice(0, MAX_SUBSCRIPTIONS_PER_USER) : [];
   const attempt = crypto.randomUUID();
   let handled: unknown, busy: unknown;
@@ -308,30 +325,46 @@ export async function sendToUser(deps: PushDeps, lineUserId: string, message: Pa
       const reservation = await inbox(deps, lineUserId, 'reservePush', { eventId, attempt, ids: devices.map(d => d.id) }, 750) as { handled: string[]; busy: string[] } | null;
       handled = reservation?.handled;
       busy = reservation?.busy;
+      if (stable && (!Array.isArray(handled) || !Array.isArray(busy)))
+        throw new WebPushError(503, '站內通知暫時無法確認。');
     }
-    catch { /* No reliable receipt: send the eligible push. */ }
+    catch { if (stable) return { ...inboxOnly, devices: devices.length }; }
   }
   const pending = devices.filter(device => !(Array.isArray(handled) && handled.includes(device.id)));
   const list = pending.filter(device => !(Array.isArray(busy) && busy.includes(device.id)));
   const displayed = devices.length - pending.length;
   const inFlight = pending.length - list.length;
   if (!list.length) return { devices: devices.length, sent: displayed, removed: 0, failed: inFlight,
-    ...(offered ? { inboxStored: true } : {}) };
-  const keys = legacyKeys ?? await vapid(deps.env);
+    ...(offered ? { inboxStored: true } : {}), ...(stable ? { deliveryUnknown: inFlight > 0 } : {}) };
+  const keys = legacyKeys ?? await vapid(deps.env).catch(error => {
+    if (stable) return null; // No provider POST can have happened at this point.
+    throw error;
+  });
+  if (!keys) {
+    if (offered) {
+      try { await inbox(deps, lineUserId, 'release', { eventId, attempt }); } catch { /* no provider POST */ }
+    }
+    return { devices: devices.length, sent: displayed, removed: 0, failed: list.length + inFlight,
+      deliveryUnknown: inFlight > 0, ...(offered ? { inboxStored: true } : {}) };
+  }
   const topic = await topicFor(tag);
   const tagClass = tagForLog(tag);
   const outcomes = await Promise.all(list.map((target) => deliver(deps, keys, target, payload, topic, tagClass)));
   const ids = (kind: Outcome) => list.filter((_, index) => outcomes[index] === kind).map((target) => target.id);
-  const report = { ok: ids('ok'), gone: ids('gone'), failed: ids('failed') };
+  const uncertain = ids('uncertain');
+  const report = { ok: ids('ok'), gone: ids('gone'), failed: [...ids('failed'), ...uncertain] };
   if (offered && report.ok.length) {
     try { await inbox(deps, lineUserId, 'pushed', { eventId, ids: report.ok }); }
     catch { /* A missing receipt must not suppress a later retry. */ }
   }
-  if (offered && report.failed.length) {
+  if (offered && report.failed.length && !(stable && uncertain.length)) {
     try { await inbox(deps, lineUserId, 'release', { eventId, attempt }); } catch { /* lease expires */ }
   }
   try { await rpc(deps.db, 'report', lineUserId, report); } catch { /* delivery already happened; bookkeeping retries next time */ }
-  return { devices: devices.length, sent: displayed + report.ok.length, removed: report.gone.length, failed: inFlight + report.failed.length };
+  return { devices: devices.length, sent: displayed + report.ok.length, removed: report.gone.length,
+    failed: inFlight + report.failed.length, ...(stable ? {
+      deliveryUnknown: inFlight > 0 || uncertain.length > 0, ...(offered ? { inboxStored: true } : {}),
+    } : {}) };
 }
 
 const serviceName = (host: string) => SERVICE_NAMES.find(([pattern]) => pattern.test(host))?.[1] ?? '瀏覽器';
@@ -348,7 +381,7 @@ export async function handlePushAction(action: string, lineUserId: string, body:
   if (!ACCOUNT_KEY_PATTERN.test(lineUserId)) throw new WebPushError(401, '帳號驗證失敗。');
   if (action.startsWith('push.inbox.')) {
     const operation = action.slice('push.inbox.'.length);
-    if (!['save','status','unread','read','claim','shown'].includes(operation)
+    if (!['save','status','unread','read','readAll','claim','shown'].includes(operation)
         || (operation === 'save' && typeof body.enabled !== 'boolean')
         || (['shown','read'].includes(operation) && !UUID.test(String(body.eventId)))
         || (operation === 'shown' && !UUID.test(String(body.ticket))))
@@ -420,11 +453,24 @@ export async function requirePushServerKey(request: Request, deps: PushDeps) {
     throw new WebPushError(401, 'Unauthorized', 'unauthorized');
 }
 
+async function stableClaim(deps: PushDeps, parameters: Record<string, unknown>) {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const result = await Promise.race([
+      deps.db.rpc('atlas_stable_alert_claim', parameters),
+      new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 750); }),
+    ]);
+    return result?.error === null && result.data === true;
+  } catch {
+    return false;
+  } finally { clearTimeout(timeout); }
+}
+
 /** Cloud Run alert sender. Authorization is a Supabase server key: constant-time match, else verified by PostgREST. */
 export async function handlePushNotify(
   request: Request, body: Record<string, unknown>, deps: PushDeps,
   requireCloud: (accountKey: string) => Promise<unknown>,
-  sendLine?: (accountKey: string, message: PushMessage) => Promise<void>,
+  sendLine?: (accountKey: string, message: PushMessage, stableEventId?: string, sessionStartAt?: string) => Promise<LineOutcome | void>,
 ) {
   await requirePushServerKey(request, deps);
   const lineUserId = String(body.line_user_id ?? '');
@@ -433,9 +479,40 @@ export async function handlePushNotify(
   try { await requireCloud(lineUserId); }
   catch { return { devices: 0, sent: 0, removed: 0, failed: 0, skipped: 'storage' }; }
   const message = { ...(typeof body.eventId === 'string' && UUID.test(body.eventId) ? { eventId: body.eventId } : {}), title: clip(body.title, 100), body: clip(body.body, 400), url: validateAtlasUrl(body.url), tag: String(body.tag ?? '') };
-  if (!sendLine) return sendToUser(deps, lineUserId, message);
-  buildPayload(message, deps.now?.() ?? Date.now());
-  const [web] = await Promise.allSettled([sendToUser(deps, lineUserId, message), sendLine(lineUserId, message)]);
-  if (web.status === 'rejected') throw web.reason;
-  return web.value;
+  const stable = body.action === 'push.notifyStable';
+  if (!stable && body.stableDelivery === true)
+    throw new WebPushError(400, 'Stable notification requires push.notifyStable', 'stable_notify_action');
+  if (stable && !message.eventId) throw new WebPushError(400, 'Stable eventId required');
+  if (!stable && !sendLine) return sendToUser(deps, lineUserId, message);
+  const now = deps.now?.() ?? Date.now();
+  buildPayload(message, now);
+  const stableEventId = stable ? message.eventId : undefined;
+  const start = typeof body.sessionStartAt === 'string' ? body.sessionStartAt : '';
+  const clock = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/.test(start) ? Date.parse(start) : NaN;
+  if (stable && (!Number.isFinite(clock) || new Date(clock).toISOString() !== start
+      || clock > now || now - clock > 72 * 60 * 60_000))
+    throw new WebPushError(400, 'Valid stable sessionStartAt required');
+  const claim = stable ? { account: lineUserId, event: stableEventId, scope: 'edge', session_start: start, attempt: crypto.randomUUID() } : null;
+  if (claim && !await stableClaim(deps, { ...claim, operation: 'claim' })) {
+    // A concurrent attempt (or a lost claim receipt) is not a proven provider delivery.
+    return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'ambiguous', deliveryUnknown: true };
+  }
+  const [web, line] = await Promise.allSettled([
+    sendToUser(deps, lineUserId, message, stable),
+    sendLine ? sendLine(lineUserId, message, stableEventId, stable ? start : undefined) : Promise.resolve('not-configured' as const),
+  ]);
+  if (!stable) {
+    if (web.status === 'rejected') throw web.reason;
+    return web.value;
+  }
+  const outcome = line.status === 'fulfilled' && line.value ? line.value : 'ambiguous';
+  const result = web.status === 'fulfilled' ? web.value : {
+    devices: 0, sent: 0, removed: 0, failed: 0, deliveryUnknown: true, inboxStored: false,
+  };
+  let unknown = result.deliveryUnknown === true || outcome === 'ambiguous';
+  if (claim && !unknown && !result.inboxStored && !result.sent && outcome !== 'accepted') {
+    // Only the request that owns the claim can release it; no expiry-based resend of a possibly accepted event.
+    unknown = !await stableClaim(deps, { ...claim, operation: 'release' });
+  }
+  return { ...result, line: outcome, deliveryUnknown: unknown };
 }

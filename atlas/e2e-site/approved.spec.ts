@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 import { mockDeviceAccount, mockMarketLogin, accountPreference } from './account-fixture';
 import { openPanel, closePanel } from '../e2e/site-helpers';
 import { createWatchlist } from '../src/watchlists/model';
@@ -83,11 +83,47 @@ test('approved chart alerts persist across periods and hold series can be inspec
   const chart = panel.getByRole('img', { name: /資金曲線/ });
   await chart.scrollIntoViewIfNeeded();
   const legend = panel.locator('output').last();
+  await expect(legend).toHaveText(/^\d{4}\/\d{2}\/\d{2} · 策略 /);
+  await expect(panel.locator('.backtest-results')).toContainText('賣出證交稅 30 bp');
   const before = await legend.textContent();
   await chart.click();
   await expect(legend).not.toHaveText(before!);
   await legend.scrollIntoViewIfNeeded();
   await shot(page, '09');
+});
+
+for (const timeframe of ['1D', '1W', '1M', '5m'] as const) test(`BT1/BT2: US ${timeframe} equity dates and trading costs`, async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-14T17:18:30Z'));
+  await mockMarketLogin(page);
+  if (timeframe === '5m') {
+    await page.route('https://edge.test/functions/v1/market-chart**', route => {
+      const p = new URL(route.request().url()).searchParams;
+      if (p.get('symbol') !== 'AAPL' || p.get('interval') !== '5m') return route.fallback();
+      const payload = yahooChart('AAPL', '5m');
+      const bar = payload.chart.result[0]!;
+      const at = (time: string) => Date.parse(`2026-12-14T${time}Z`) / 1000;
+      bar.timestamp = [at('17:00'), at('17:05'), at('17:10')];
+      Object.assign(bar.meta, {
+        regularMarketTime: at('17:18'), regularMarketPrice: 103,
+        currentTradingPeriod: { regular: { start: at('14:30'), end: at('21:00') } },
+      });
+      bar.indicators.quote[0] = { open: [100, 101, 102], high: [102, 103, 104], low: [99, 100, 101], close: [101, 102, 103], volume: [2000, 2200, 2400] };
+      return route.fulfill({ json: payload });
+    });
+  }
+  await page.goto(`./?page=chart&symbol=AAPL&tf=${timeframe}`);
+  await expect(page.getByTestId('ohlc-header')).toContainText('C ');
+  await openPanel(page, 'backtest');
+  const panel = page.locator('.backtest-panel:visible');
+  await panel.getByLabel('參考均線週期').fill('2');
+  await panel.getByRole('button', { name: '執行回測', exact: true }).click();
+  const results = panel.locator('.backtest-results');
+  await expect(results.getByText(/成本設定：手續費 0 bp.*滑價 0 bp/)).toBeVisible();
+  await expect(results).not.toContainText('證交稅');
+  const legend = results.locator('section:has(h3) output');
+  await expect(legend).toHaveText(timeframe !== '5m'
+    ? /^\d{4}\/\d{2}\/\d{2} · 策略 .* · 持有 /
+    : /^2026\/12\/15 01:10 台北 · 策略 .* · 持有 /);
 });
 
 test('approved backup preview restores only selected data', async ({ page }) => {

@@ -12,9 +12,9 @@ from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 if __package__:
-    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
+    from .workflow_cadence import RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON, SCHEDULES, parse_cron
 else:
-    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, SCHEDULES, parse_cron
+    from workflow_cadence import RESEARCH_BTC_ONLY_CRON, RESEARCH_SEC_ONLY_CRON, SCHEDULES, parse_cron
 
 UTC = timezone.utc
 EARLY_DISPATCH = timedelta(minutes=3)
@@ -22,6 +22,8 @@ RECEIPT = "Scheduled delivery receipt"
 EXTERNAL_OPT_IN = "External scheduled delivery opt-in"
 SATURDAY = "schedule-us-saturday.yml"
 SATURDAY_PUSH = "Publish Saturday US report and theme rotation"
+WARRANT_PUBLISH_STEP = "Publish the warrant-owned files"
+WARRANT_HELD_STEP = "Warrant catalogue held (official source unavailable)"
 
 
 class SaturdayUnverified(RuntimeError):
@@ -56,8 +58,16 @@ class Publication:
     # must succeed in the same attempt for multi-output owners.
     alternatives: tuple[tuple[tuple[str, str], ...], ...]
     healthy_jobs: bool = False
+    # Prior versions may have published in a different job. Historical receipts
+    # still guard a late or rerun contender in the same slot.
+    historical_alternatives: tuple[tuple[tuple[str, str], ...], ...] = ()
+
+    @property
+    def receipt_jobs(self):
+        return {recipe[-1][0] for recipe in (*self.alternatives, *self.historical_alternatives)}
 
     def present(self, jobs, since, *, receipt_slots, external=False):
+        evidence = (*self.alternatives, *self.historical_alternatives)
         attempts = {}
         opted_in = set()
         receipt_jobs = {}
@@ -95,14 +105,14 @@ class Publication:
             # manual MA/MOPS runs to produce a receipt with the same name; only
             # the new explicit opt-in marker may validate a dispatch receipt.
             return any(attempt in opted_in and (alternative[-1][0], RECEIPT) in steps
-                       for attempt, steps in attempts.items() for alternative in self.alternatives)
+                       for attempt, steps in attempts.items() for alternative in evidence)
         # Keep old scheduled publications as evidence only if the same final
         # job did not have a receipt step. Otherwise never fall back to its
         # generic publish step after a wrong-slot or skipped receipt.
         return any(set(alternative) <= steps
                    and (alternative[-1][0] not in receipt_jobs.get(attempt, ())
                         or (alternative[-1][0], RECEIPT) in steps)
-                   for attempt, steps in attempts.items() for alternative in self.alternatives)
+                   for attempt, steps in attempts.items() for alternative in evidence)
 
 
 # The backup's 08:47 UTC and cron-job.org's 09:00 UTC belong to the same
@@ -148,11 +158,15 @@ POLICIES = {
     ),), healthy_jobs=True),
     "conservative-pe-free-fill.yml": proof("fill", RECEIPT),
     "daily-watchdog.yml": proof("check", RECEIPT),
+    "startup-failure-watchdog.yml": proof("scan", RECEIPT),
     "data-status.yml": proof("build", RECEIPT),
     "dependency-audit.yml": proof("audit", "Audit Python requirements and production npm dependencies"),
     "fundamentals.yml": proof("build", RECEIPT),
     "generated-squash.yml": proof("squash", "Replace generated history with exactly the same current tree"),
-    "ma-recommendations.yml": proof("build", RECEIPT),
+    "ma-recommendations.yml": Publication(
+        ((("publish", RECEIPT),),),
+        historical_alternatives=((("build", RECEIPT),),),
+    ),
     "insider-buys-us.yml": proof("collect", "Publish only the US insider report"),
     "margin-temperature.yml": proof("update", "Commit updated snapshots"),
     "market-calendar.yml": proof("calendar", "Publish only the calendar owner"),
@@ -172,7 +186,7 @@ POLICIES = {
         (("build", LEGACY), ("archive", "Verify, append and push only kline-archive"),
          ("archive", "Merge archive correction events into the existing main journal")),
     ), healthy_jobs=True),
-    "warrant-data.yml": proof("refresh", "Publish the warrant-owned files"),
+    "warrant-data.yml": proof("refresh", WARRANT_PUBLISH_STEP),
 }
 
 DISPATCH_SLOTS = {
@@ -181,11 +195,32 @@ DISPATCH_SLOTS = {
     "fundamentals.yml": ("23 17,20 * * *",),
 }
 
+# A deduplication clock for manual delivery requests, not a native schedule
+# or an expected periodic heartbeat. Keep before/after receipts comparable.
+DISPATCH_ONLY_SLOTS = {
+    "conservative-pe-free-fill.yml": ("37 * * * *",),
+}
+
+
+def delivery_crons(workflow):
+    if workflow in DISPATCH_ONLY_SLOTS:
+        return DISPATCH_ONLY_SLOTS[workflow]
+    return SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
+
+
 # A one-way backup relationship, not a shared window: the Taiwan 03:37
 # Fundamentals cron may yield to that night's verified 04:23 dispatch when
 # GitHub queues it too late (run 47465171558). No other run gets this alias.
 FUNDAMENTALS_BACKUP_CRON = "37 19 * * *"
 FUNDAMENTALS_LATE_DISPATCH = time(20, 23)
+
+
+def native_only_cron(workflow, cron):
+    return (workflow, cron) in {
+        ("research-data.yml", RESEARCH_BTC_ONLY_CRON),
+        ("research-data.yml", RESEARCH_SEC_ONLY_CRON),
+        ("market-extras.yml", "17 3 * * 2-6"),
+    }
 
 
 def clock_for(workflow, *, external=False):
@@ -194,13 +229,15 @@ def clock_for(workflow, *, external=False):
     if workflow == "ma-recommendations.yml":
         # The 2nd and 3rd are primary/fallback for one monthly shard.
         return CronClock(("0 0 1 * *",))
-    crons = SCHEDULES[workflow][1] + DISPATCH_SLOTS.get(workflow, ())
-    if external and workflow == "research-data.yml":
-        crons = tuple(cron for cron in crons if cron != RESEARCH_BTC_ONLY_CRON)
+    crons = delivery_crons(workflow)
+    if external:
+        crons = tuple(cron for cron in crons if not native_only_cron(workflow, cron))
     return CronClock(crons)
 
 
 def cron_for_slot(workflow, slot):
+    if workflow in DISPATCH_ONLY_SLOTS:
+        return ""  # The dedup slot must not masquerade as a native cron.
     return next((cron for cron in SCHEDULES[workflow][1]
                  if slot in parse_cron(cron).times_for(slot.date())), "")
 

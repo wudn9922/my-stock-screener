@@ -157,6 +157,7 @@
   gap: 6px;
 }
 .tile-name {
+  min-width: 0;
   min-block-size: 2.5em; /* Two lines even for a short title: align the returns. */
   font-size: 14px;
   line-height: 1.25;
@@ -803,9 +804,6 @@
   .themes-cards {
     display: none;
   }
-  .list-sort {
-    display: none;
-  }
 }
 @media (max-width: 767px) {
   .themes-controls .segmented:first-child {
@@ -1100,7 +1098,8 @@
 .themes-parents { flex-wrap:wrap; overflow:visible; }
 .themes-parents .chip { max-width:100%; white-space:normal; }
 .themes-help summary { min-height:44px; box-sizing:border-box; align-items:center; }
-.themes-page .tile-name, .themes-page .map-cell .map-code { word-break:keep-all; overflow-wrap:normal; }
+.themes-page .tile-name { word-break:normal; overflow-wrap:anywhere; }
+.themes-page .map-cell .map-code { word-break:keep-all; overflow-wrap:normal; }
 .themes-page .map-cell .map-code { white-space:nowrap; text-overflow:ellipsis; overflow:hidden; max-width:100%; }
 .theme-unbroken { white-space:nowrap; }
 .themes-page .rotation-table-scroll { overflow:auto; }

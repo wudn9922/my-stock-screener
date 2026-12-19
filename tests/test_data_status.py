@@ -19,6 +19,54 @@ def now(text):
 
 
 class DataStatusTests(unittest.TestCase):
+    def test_us_sec_rotation_held_count_is_not_an_outage_or_proof_of_a_run(self):
+        at = now("2026-12-16T20:00:00Z")
+        valid = {"checkedOn": "2026-12-16", "listed": 4_900, "held": 3_001,
+                 "status": "checked", "requested": 32, "updated": 2}
+        cases = (
+            ("checked", {}, "ok", "3,001 檔過期或未取得"),
+            ("no-request", {"status": "no-request", "requested": 0, "updated": 0}, "ok", "3,001 檔"),
+            ("source-hold", {"status": "source-hold", "held": 0}, "late", "SEC 來源中斷"),
+            ("no-contact", {"status": "no-contact", "requested": 0, "updated": 0}, "late", "未能連線 SEC"),
+            ("unverified", {"status": "unchecked"}, "missing", "缺少可驗證"),
+            ("malformed", {"held": "3001"}, "missing", "缺少可驗證"),
+            ("false contact", {"status": "no-contact"}, "missing", "缺少可驗證"),
+            ("future", {"checkedOn": "2026-12-17"}, "missing", "日期在未來"),
+            ("old", {"checkedOn": "2026-12-01"}, "stale", "3,001 檔"),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            index = Path(directory) / "docs/report/financials/index.json"
+            index.parent.mkdir(parents=True)
+            for name, patch_values, expected, detail in cases:
+                with self.subTest(name=name):
+                    index.write_text(json.dumps({"version": 1, "usSecMarketRotation": valid | patch_values}))
+                    history = []
+                    result = build(directory, at, history=history)
+                    row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+                    self.assertEqual(row["status"], expected, row["reason"])
+                    self.assertIn(detail, row["reason"])
+                    journal = next(row for row in history if row["id"] == "us-sec-market-rotation")
+                    self.assertEqual(journal["status"], expected)
+                    if expected in ("late", "missing"):
+                        self.assertIsNone(journal["lastSuccessAt"])
+
+            # A UTC check after midnight is not a record from the future
+            # just because the NYSE calendar is still on the previous date.
+            after_utc_midnight = now("2026-12-17T00:20:00Z")
+            index.write_text(json.dumps({"version": 1, "usSecMarketRotation": valid | {
+                "checkedOn": "2026-12-17",
+            }}))
+            result = build(directory, after_utc_midnight)
+            row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+            self.assertEqual(row["status"], "ok", row["reason"])
+            self.assertEqual(row["dataDate"], "2026-12-17")
+
+            index.write_text(json.dumps({"version": 1, "generatedAt": at.isoformat()}))
+            result = build(directory, at)
+            row = next(row for row in result["sources"] if row["id"] == "us-sec-market-rotation")
+            self.assertEqual(row["status"], "missing")
+            self.assertIn("尚無可驗證", row["reason"])
+
     def test_history_retains_thirty_taipei_calendar_days_across_midnight(self):
         source = {"kind": "source", "id": "rates", "status": "ok",
                   "reasonCode": "within-window", "lastSuccessAt": "2026-10-31"}
@@ -362,6 +410,8 @@ class DataStatusTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"asOf": "2026-12-15", "generatedAt": at.isoformat(), "stocks": {}}))
             self.assertNotIn("尚未取得", insider()["reason"])
+            path.write_text(json.dumps({**json.loads(path.read_text()), "permanentlySkipped404": ["0001090001-26-000002"]}))
+            self.assertIn("1 份 Form 4 申報超過 7 天仍回傳 404，已永久略過", insider()["reason"])
 
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:
@@ -522,22 +572,28 @@ class DataStatusTests(unittest.TestCase):
                 self.assertEqual(update_history(Path(directory) / FILENAME, now(at), history), 0)
             return row
 
-        at = "2026-12-13T00:42:33Z"
-        self.assertEqual(lookup("2026-12-12T08:46:59Z", [])["status"], "not_due")
+        at = "2026-12-19T09:42:33Z"
+        for before in ("2026-12-12T08:47:00Z", "2026-12-13T00:42:33Z", "2026-12-19T08:46:59Z"):
+            self.assertEqual(lookup(before, [])["status"], "not_due")
         self.assertEqual(lookup(at, None)["status"], "unknown")
         late = lookup(at, [])
         self.assertEqual((late["status"], late["cadence"]["status"]), ("late", "late"))
-        self.assertIn("2026-12-12 08:47 UTC", late["reason"])
+        self.assertIn("2026-12-19 08:47 UTC", late["reason"])
         with tempfile.TemporaryDirectory() as directory:
             status = build(directory, now(at), workflows=[late])
             self.assertEqual(status["summary"]["late"], 1)
         preview = {"display_title": "Saturday US preview", "status": "completed", "conclusion": "success",
-                   "created_at": "2026-12-12T09:00:00Z", "updated_at": "2026-12-12T09:30:00Z"}
+                   "created_at": "2026-12-19T09:00:00Z", "updated_at": "2026-12-19T09:30:00Z"}
+        earlier_preview = {**preview, "created_at": "2026-12-13T09:00:00Z", "updated_at": "2026-12-13T09:30:00Z"}
+        waiting = lookup("2026-12-19T08:46:59Z", [earlier_preview])
+        self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
+        self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2026-12-19）")
+        self.assertEqual(lookup(at, [earlier_preview])["status"], "late")
         self.assertEqual(lookup(at, [preview])["status"], "late")
         run = {**preview, "display_title": "Saturday US publication"}
         self.assertEqual(lookup(at, [preview, run])["conclusion"], "success")
         self.assertEqual(lookup(at, [{**run, "conclusion": "failure"}])["conclusion"], "failure")
-        self.assertEqual(lookup("2026-12-19T09:00:00Z", [run])["status"], "late")
+        self.assertEqual(lookup("2026-12-26T09:00:00Z", [run])["status"], "late")
 
     def test_us_warning_waiting_for_archive_then_rebuild(self):
         at = now("2026-12-13T00:42:33Z")
@@ -578,10 +634,24 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual((waiting["status"], waiting["cadence"]["status"]), ("not_due", "not_due"))
         self.assertEqual(waiting["reason"], "尚未到首次排程（下次 2027-01-01）")
         self.assertIsNone(waiting["cadence"]["lastSuccessAt"])
-        self.assertEqual(lookup("2027-01-01T08:00:00Z", [])["cadence"]["status"], "missing")
+        crossed = lookup("2027-01-01T08:00:00Z", [])
+        self.assertEqual(crossed["cadence"]["status"], "missing")
+        self.assertIn("已到首次排程（2027-01-01 16:00 台北）", crossed["reason"])
         self.assertEqual(lookup(before, None)["cadence"]["status"], "unknown")
         failed = lookup(before, [{"status": "completed", "conclusion": "failure"}])
         self.assertEqual((failed["conclusion"], failed["cadence"]["status"]), ("failure", "missing"))
+
+    def test_japan_fit_warns_after_policy_review_even_if_the_fit_is_fresh(self):
+        source = next(s for s in SOURCES if s.id == "jp-band")
+        data = {"generatedAt": "2026-12-17T04:00:00Z",
+                "monthlyFit": {"asOf": "2026-12-17", "status": "ok"},
+                "policyReview": {"verifiedThrough": "2026-10-30", "reviewOn": "2026-12-18", "status": "ok"}}
+        self.assertEqual(evaluate(source, data, now("2026-12-17T06:00:00Z"))["status"], "ok")
+        # A retained snapshot's status field is still 'ok' but its review date is past.
+        after = evaluate(source, data, now("2026-12-18T06:00:00Z"))
+        self.assertEqual(after["status"], "stale")
+        self.assertIn("日銀政策利率需複核", after["reason"])
+        self.assertIn("2026-10-30", after["reason"])
 
     def test_real_shapes_and_conservative_fetch_coverage(self):
         at = now("2026-10-28T12:00:00Z")
@@ -605,24 +675,76 @@ class DataStatusTests(unittest.TestCase):
                 if source.id == "tw-financials":
                     self.assertEqual(row["generatedAt"], "2026-10-26")
 
-    def test_signal_price_warning_counts_per_cohort_and_does_not_mislabel_mixed_reasons(self):
-        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+    @staticmethod
+    def _tw_signal_prices_fixture():
         pending = {"count": 1, "symbols": ["6108.TW"], "reasons": {"nonpositive-or-nonfinite-price": 1}}
-        signals = {k: {"pendingVerification": pending} for k in ("ambush-v1", "daily-scan-v1")}
-        doc = {"generatedAt": "2026-12-13T00:43:05Z", "markets": {
-            "TW": {"observedThrough": "2026-12-11", "signals": signals}}}
-        at = now("2026-12-13T03:00:00Z")
+
+        def cohort():
+            record = {"count": pending["count"], "symbols": list(pending["symbols"]), "reasons": dict(pending["reasons"])}
+            window = {"samples": 24, "pendingVerification": record,
+                      "unverifiable": {"count": 0, "symbols": [], "reasons": {}},
+                      "horizons": {"1": {"mature": 23, "pending": 1, "mean": 1.4, "median": 0, "benchmarkMean": -0.4}}}
+            return {"pendingVerification": record, "windows": {"6": window}}
+
+        return {"version": 1, "generatedAt": "2026-12-15T09:15:00Z", "markets": {
+            "TW": {"observedThrough": "2026-12-15", "asOf": "2026-12-15",
+                   "signals": {k: cohort() for k in ("ambush-v1", "daily-scan-v1")}},
+            "US": {"observedThrough": "2026-12-14", "asOf": "2026-12-14", "signals": {"daily-scan-v1": cohort()}},
+        }}
+
+    def test_signal_price_warning_does_not_override_available_outcomes_or_mislabel_mixed_reasons(self):
+        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+        doc = self._tw_signal_prices_fixture()
+        at = now("2026-12-15T10:30:00Z")
         row = evaluate(source, doc, at)
-        self.assertEqual((row["status"], row["dataDate"]), ("missing", "2026-12-11"))
+        self.assertEqual((row["status"], row["dataDate"], row["lagTradingDays"]), ("ok", "2026-12-15", 0))
+        self.assertIn("已排除缺價訊號，其餘已核實資料照常統計", row["reason"])
         self.assertIn("潛伏 v1 1 檔（6108.TW）", row["reason"])
         self.assertIn("每日掃描 1 檔（6108.TW）", row["reason"])
+        pending = doc["markets"]["TW"]["signals"]["daily-scan-v1"]["pendingVerification"]
         pending["reasons"]["archiveAdjustmentBlocked"] = 1
         pending.update(count=2, symbols=["6108.TW", "2330.TW"])
         mixed = evaluate(source, doc, at)
+        self.assertEqual(mixed["status"], "ok")
         self.assertNotIn("2330.TW", mixed["reason"])
         self.assertIn("待查證", mixed["reason"])
-        del pending["reasons"]["nonpositive-or-nonfinite-price"]
-        self.assertEqual(evaluate(source, doc, at)["status"], "ok")
+        future = evaluate(source, doc, now("2026-12-22T10:30:00Z"))
+        self.assertEqual(future["status"], "stale")
+        self.assertIn("已排除缺價訊號", future["reason"])
+
+    def test_signal_prices_remain_missing_without_coverage_in_each_affected_taiwan_cohort(self):
+        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+        at = now("2026-12-15T10:30:00Z")
+        for failure in ("missing-window", "no-mature", "no-coverage", "nonfinite", "malformed-count",
+                        "future-data", "malformed-data-date", "future-anchor", "future-produced"):
+            with self.subTest(failure=failure):
+                doc = self._tw_signal_prices_fixture()
+                tw = doc["markets"]["TW"]
+                bad = tw["signals"]["daily-scan-v1"]
+                window = bad["windows"]["6"]
+                horizon = window["horizons"]["1"]
+                if failure == "missing-window":
+                    bad.pop("windows")
+                elif failure == "no-mature":
+                    horizon.update(mature=0, pending=24)
+                elif failure == "no-coverage":
+                    window["samples"] = 1
+                    horizon.update(mature=1, pending=0)
+                elif failure == "nonfinite":
+                    horizon["mean"] = float("nan")
+                elif failure == "malformed-count":
+                    horizon.update(mature=True, pending=23)
+                elif failure == "future-data":
+                    tw["observedThrough"] = "2026-12-16"
+                elif failure == "malformed-data-date":
+                    tw["observedThrough"] = "2026-12-15T00:00:00Z"
+                elif failure == "future-anchor":
+                    tw["asOf"] = "2026-12-16"
+                else:
+                    doc["generatedAt"] = "2026-12-15T10:30:01Z"
+                row = evaluate(source, doc, at)
+                self.assertEqual(row["status"], "missing")
+                self.assertNotIn("其餘已核實資料照常統計", row["reason"])
 
     def test_missing_archive_isolated_and_inputs_not_written(self):
         with tempfile.TemporaryDirectory() as folder:

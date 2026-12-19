@@ -238,6 +238,16 @@ describe('themes view helpers', () => {
     expect(relative[0]!.returns.m1).toBeGreaterThan(relative[5]!.returns.m1!);
   });
 
+  it('sorts relative return with the selected period and its matching benchmark', () => {
+    const [sourceA, sourceB] = data.themes;
+    const a = { ...sourceA, returns: { ...sourceA.returns, m1: 20, m3: -10 } };
+    const b = { ...sourceB, returns: { ...sourceB.returns, m1: -2, m3: 40 } };
+    const missing = { ...a, returns: { ...a.returns, m1: null } };
+    expect(sortThemes([b, a, missing], data, 'relative', 'desc', 'm1')).toEqual([a, b, missing]);
+    expect(sortThemes([b, a, missing], data, 'relative', 'asc', 'm1')).toEqual([b, a, missing]);
+    expect(sortThemes([a, b], data, 'relative', 'desc', 'm3')).toEqual([b, a]);
+  });
+
   it('sorts the list with missing values last whichever the direction', () => {
     const themes = data.themes.map((t, i) => (i === 3 ? { ...t, momentum: null } : t));
     const down = sortThemes(themes, data, 'momentum', 'desc');

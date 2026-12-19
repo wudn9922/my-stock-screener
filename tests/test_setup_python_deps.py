@@ -13,10 +13,10 @@ ACTION_PATH = ROOT / ACTION
 GROUPS = {
     "archive-base": ["pandas"],
     "archive-review": ["pandas", "requests", "curl_cffi>=0.7,<1",
-                       "exchange-calendars>=4.5,<5.0", "pyyaml", "yfinance"],
+                       "exchange-calendars", "pyyaml", "yfinance"],
     "archive-http": ["pandas", "requests"],
-    "archive-yahoo": ["pandas", "requests", "curl_cffi>=0.7,<1", "exchange-calendars>=4.5,<5.0"],
-    "archive-official": ["pandas", "requests", "exchange-calendars>=4.5,<5.0"],
+    "archive-yahoo": ["pandas", "requests", "curl_cffi>=0.7,<1", "exchange-calendars"],
+    "archive-official": ["pandas", "requests", "exchange-calendars"],
 }
 CALLERS = {
     "kline-alpaca-us-compare": {"compare": "archive-http"},
@@ -29,14 +29,21 @@ CALLERS = {
 }
 
 
+CALENDAR_CONSUMERS = {"archive-review", "archive-yahoo", "archive-official"}
+
+
 def expand_requirements(path):
-    packages = []
+    packages, constraints = [], []
     for line in path.read_text().splitlines():
         if line.startswith("-r "):
-            packages.extend(expand_requirements(path.parent / line[3:]))
+            dependencies, linked = expand_requirements(path.parent / line[3:])
+            packages.extend(dependencies)
+            constraints.extend(linked)
+        elif line.startswith("-c "):
+            constraints.append((path.parent / line[3:]).resolve())
         elif line and not line.startswith("#"):
             packages.append(line)
-    return packages
+    return packages, constraints
 
 
 class SetupPythonDepsTest(unittest.TestCase):
@@ -117,4 +124,9 @@ class SetupPythonDepsTest(unittest.TestCase):
                     args = result.stdout.splitlines()
                     self.assertEqual(args[:3], ["install", "--quiet", "-r"])
                     self.assertEqual(len(args), 4)
-                    self.assertEqual(expand_requirements(Path(args[3])), GROUPS[group])
+                    packages, constraints = expand_requirements(Path(args[3]))
+                    self.assertEqual(packages, GROUPS[group])
+                    shared = ROOT / "requirements.txt"
+                    self.assertEqual(constraints, [shared] if group in CALENDAR_CONSUMERS else [])
+                    if constraints:
+                        self.assertIn("exchange-calendars==4.13.2", shared.read_text().splitlines())

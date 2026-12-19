@@ -1,94 +1,28 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page, type Route } from '@playwright/test';
-import { accessEnvelope, DEVICE_USER_ID, mockEmptyCloudDrawings } from './account-fixture';
-import { isCompactConsole } from './console-nav';
+import { accessEnvelope } from './account-fixture';
+import { isCompactConsole, openConsoleSection } from './console-nav';
 import { buildReport, mockSite } from './mocks';
 
-const IPHONE_SAFARI = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
-const ANDROID_CHROME = 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36';
-const TOKEN = `atlasdev.${'p'.repeat(43)}`;
-const ENDPOINT = 'https://web.push.apple.com/QAtlasTestDevice';
+import { ANDROID_CHROME, browser, cloudAccount, ENDPOINT, IPHONE_SAFARI, seedTapInbox, simulatePushBackground, simulatePushResume, tapNotification, TOKEN } from './web-push-fixture';
+
 const SCREENSHOT_DIR = process.env.ATLAS_PUSH_SCREENSHOT_DIR;
 
-interface Browser { ua: string; standalone?: boolean; standaloneDisplay?: boolean; push?: boolean; permission?: NotificationPermission; subscribed?: boolean; remembered?: boolean }
-
-/** Simulated browser capabilities: Web Push, the permission state and the push-only worker are stubs. */
-async function browser(page: Page, options: Browser) {
-  await page.addInitScript(({ ua, standalone, standaloneDisplay, push, permission, subscribed, remembered, endpoint, token, user }) => {
-    Object.defineProperty(navigator, 'userAgent', { configurable: true, get: () => ua });
-    Object.defineProperty(navigator, 'standalone', { configurable: true, get: () => standalone });
-    if (standalone || standaloneDisplay) {
-      const match = window.matchMedia.bind(window);
-      window.matchMedia = query => {
-        const result = match(query);
-        if (query.includes('display-mode: standalone')) Object.defineProperty(result, 'matches', { value: true });
-        return result;
-      };
-    }
-    if (remembered) localStorage.setItem('atlas-device-session-v1', JSON.stringify({ token, userId: user }));
-    const state = window as unknown as { pushLog: string[] };
-    state.pushLog = [];
-    if (!push) {
-      Reflect.deleteProperty(window, 'PushManager');
-      return;
-    }
-    const scope = new URL('push/', location.href.replace(/[?#].*$/, '')).href;
-    let current: object | null = null;
-    const subscription = {
-      endpoint, options: { applicationServerKey: null },
-      toJSON: () => ({ endpoint, keys: { p256dh: 'test', auth: 'test' } }),
-      unsubscribe: async () => { state.pushLog.push('unsubscribe'); current = null; return true; },
-    };
-    if (subscribed) current = subscription;
-    const registration = { scope, active: {}, pushManager: { getSubscription: async () => current, subscribe: async () => (current = subscription) },
-      getNotifications: async () => [],
-      unregister: async () => { state.pushLog.push('unregister'); return true; } };
-    Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} });
-    Object.defineProperty(window, 'Notification', { configurable: true, value: Object.assign(function Notification() {}, {
-      permission, requestPermission: async () => { state.pushLog.push('requestPermission'); return permission; },
-    }) });
-    Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: Object.assign(new EventTarget(), {
-      getRegistration: async () => (current || state.pushLog.includes('register') ? registration : undefined),
-      getRegistrations: async () => [],
-      register: async () => { state.pushLog.push('register'); return registration; },
-      startMessages: () => {},
-    }) });
-  }, { ua: options.ua, standalone: options.standalone ?? false, standaloneDisplay: options.standaloneDisplay ?? false, push: options.push ?? true, permission: options.permission ?? 'default',
-    subscribed: options.subscribed ?? false, remembered: options.remembered ?? false, endpoint: ENDPOINT, token: TOKEN, user: DEVICE_USER_ID });
-}
-
-const devices = (subscribed: boolean) => [
-  ...(subscribed ? [{ id: '00000000-0000-4000-8000-000000000001', label: 'iPhone · 主畫面 App', service: 'Apple', createdAt: '2026-11-18T01:00:00Z', lastSuccessAt: '2026-11-19T01:32:00Z', failureCount: 0, current: true }] : []),
-  { id: '00000000-0000-4000-8000-000000000002', label: 'Android · Chrome', service: 'Google', createdAt: '2026-11-10T08:00:00Z', lastSuccessAt: null, failureCount: 0, current: false },
-];
-
-async function cloudAccount(page: Page, subscribed: boolean) {
-  await mockEmptyCloudDrawings(page);
-  const actions: Record<string, unknown>[] = [];
-  let digestEnabled = false;
-  await page.route('**/functions/v1/user-settings', route => {
-    const body = route.request().postDataJSON() as Record<string, unknown>;
-    actions.push(body);
-    if (body.action === 'push.eventDigest.save') digestEnabled = body.enabled === true;
-    const data = body.action === 'access.get' ? accessEnvelope(DEVICE_USER_ID, 'cloud').data
-      : body.action === 'push.inbox.status' ? { enabled: false }
-      : body.action === 'push.eventDigest.status' || body.action === 'push.eventDigest.save' ? { available: true, enabled: digestEnabled }
-        : body.action === 'push.status' ? { devices: devices(subscribed && !actions.some(a => a.action === 'push.unsubscribe')), limit: 10, configured: true }
-        : body.action === 'push.test' ? { devices: 2, sent: 2, removed: 0, failed: 0 }
-          : body.action === 'push.unsubscribe' ? { removed: 1 } : [];
-    return route.fulfill({ json: { ok: true, data } });
-  });
-  return actions;
-}
-
 async function openPanel(page: Page) {
-  await page.goto('./?page=console&view=notifications');
+  if (isCompactConsole(page)) {
+    await page.goto('./?page=console&view=notifications');
+  } else {
+    await page.goto('./?page=console');
+    await openConsoleSection(page,'display');
+  }
   const panel = page.getByRole('region', { name: '手機通知', exact: true });
   await expect(panel).toBeVisible();
   return panel;
 }
 
-test.beforeEach(({ page }) => { test.skip(!isCompactConsole(page), '手機通知 is a 我的 sub-view on phones'); });
+test.beforeEach(({ page }, info) => {
+  test.skip(!isCompactConsole(page) && !info.tags.includes('@inbox-all-widths'), '手機通知 is a 我的 sub-view on phones');
+});
 
 test('iPhone Safari shows the Home Screen steps instead of a toggle that cannot work', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, push: false });
@@ -196,16 +130,11 @@ test('a notification during the initial router subscription opens its chart with
       if (type === 'popstate' && !html.dataset.startupTap && document.querySelector('.site[data-page="watchlist"]')) {
         html.dataset.startupTap = 'sent';
         const url = new URL('?page=chart&symbol=NVDA&tf=1D', location.href).href;
-        const scriptURL = new URL('push-sw.js', location.href).href;
-        const { port1, port2 } = new MessageChannel();
-        port1.onmessage = event => {
-          html.dataset.startupTap = event.data === url ? 'accepted' : 'wrong-url';
-          port1.close();
-          port2.close();
-        };
-        navigator.serviceWorker.dispatchEvent(Object.assign(new Event('message'), {
-          source: { scriptURL }, data: { type: 'atlas-push-open', url }, ports: [port2],
-        }));
+        // The authorized handoff already updated the URL; React's subscription
+        // must reconcile even though it did not receive this first popstate.
+        history.pushState(null, '', url);
+        dispatchEvent(new PopStateEvent('popstate'));
+        html.dataset.startupTap = 'accepted';
       }
       addListener(...args);
     };
@@ -224,23 +153,9 @@ test('iPhone standalone display mode opens a chart when a notification disappear
   await cloudAccount(page, true);
   await page.goto('./?page=watchlist');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
-  await page.evaluate(() => new Promise<void>((resolve, reject) => {
-    const req = indexedDB.open('atlas-push-tap', 1);
-    req.onupgradeneeded = () => req.result.createObjectStore('tap');
-    req.onerror = () => reject(req.error);
-    req.onsuccess = () => {
-      const db = req.result;
-      const tx = db.transaction('tap', 'readwrite');
-      tx.objectStore('tap').put({
-        id: 'already-tapped-notification',
-        url: new URL('?page=chart&symbol=2330.TW&tf=1D', location.href).href,
-        at: Date.now(),
-        listed: true,
-      }, 'push');
-      tx.oncomplete = () => { db.close(); resolve(); };
-      tx.onerror = () => { db.close(); reject(tx.error); };
-    };
-  }));
+  await simulatePushBackground(page);
+  await seedTapInbox(page, { pushes: [{ id: 'already-tapped-notification', symbol: '2330.TW' }] });
+  await simulatePushResume(page);
   await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
   await expect(page).toHaveURL(/page=chart&symbol=2330\.TW&tf=1D/);
 });
@@ -255,42 +170,13 @@ test('iPhone opens the selected older alert while a newer stock is still in Noti
     const registration = await navigator.serviceWorker.getRegistration(new URL('push/', location.href));
     if (!registration) throw new Error('Missing fake push registration');
     registration.getNotifications = async () => [{ data: { pushId: 'still-visible' } } as Notification];
-    const row = (id: string, symbol: string) => ({ id, url: new URL(`?page=chart&symbol=${symbol}&tf=1D`, location.href).href, at: Date.now(), listed: true });
-    await new Promise<void>((resolve, reject) => {
-      const open = indexedDB.open('atlas-push-tap', 1);
-      open.onupgradeneeded = () => open.result.createObjectStore('tap');
-      open.onerror = () => reject(open.error);
-      open.onsuccess = () => {
-        const db = open.result;
-        const tx = db.transaction('tap', 'readwrite');
-        tx.objectStore('tap').put({ ...row('still-visible', '2330.TW'), previous: [row('tapped-first', 'NVDA')] }, 'push');
-        tx.oncomplete = () => { db.close(); resolve(); };
-        tx.onerror = () => { db.close(); reject(tx.error); };
-      };
-    });
   });
+  await simulatePushBackground(page);
+  await seedTapInbox(page, { pushes: [{ id: 'still-visible', symbol: '2330.TW' }, { id: 'tapped-first', symbol: 'NVDA' }] });
+  await simulatePushResume(page);
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
 });
-
-async function tapNotification(page: Page, symbol: string) {
-  return page.evaluate(symbol => {
-    document.documentElement.dataset.originalPage = 'yes';
-    const scriptURL = new URL('push-sw.js', location.href).href;
-    const url = new URL(`?page=chart&symbol=${symbol}&tf=1D`, location.href).href;
-    const { port1, port2 } = new MessageChannel();
-    return new Promise<boolean>(resolve => {
-      port1.onmessage = event => {
-        port1.close();
-        port2.close();
-        resolve(event.data === url);
-      };
-      navigator.serviceWorker.dispatchEvent(Object.assign(new Event('message'), {
-        source: { scriptURL }, data: { type: 'atlas-push-open', url }, ports: [port2],
-      }));
-    });
-  }, symbol);
-}
 
 test('reopening the chart by notification keeps the requested stock in the URL for reload', async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
@@ -328,16 +214,21 @@ async function mockInbox(page: Page, enabled: boolean) {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true });
   await mockSite(page);
   await cloudAccount(page, false);
-  const state = { enabled, failStatus: false, failUnread: false, failSave: false, unreadRequests: 0, saves: [] as boolean[] };
+  const state = { enabled, failStatus: false, failUnread: false, failSave: false, unreadRequests: 0, reads: [] as string[], notices: [unreadNotice], saves: [] as boolean[] };
   await page.route('**/functions/v1/user-settings', route => {
-    const { action, idToken, enabled } = route.request().postDataJSON();
+    const { action, idToken, enabled, eventId } = route.request().postDataJSON();
     if (!action.startsWith('push.inbox.')) return route.fallback();
     expect(idToken).toBe(TOKEN);
     const fail = () => route.fulfill({ status: 503, json: { ok: false, error: '暫時無法使用' } });
     if (action === 'push.inbox.unread') {
       state.unreadRequests++;
       if (state.failUnread) return fail();
-      return route.fulfill({ json: { ok: true, data: [unreadNotice] } });
+      return route.fulfill({ json: { ok: true, data: state.notices } });
+    }
+    if (action === 'push.inbox.read' || action === 'push.inbox.readAll') {
+      state.reads.push(eventId ?? 'all');
+      state.notices = eventId ? state.notices.filter(item => item.eventId !== eventId) : [];
+      return route.fulfill({ json: { ok: true, data: true } });
     }
     if (action === 'push.inbox.save') {
       state.saves.push(enabled);
@@ -463,7 +354,7 @@ test('leaving inbox settings prevents a late save from refreshing the next view'
   await expect(panel.getByRole('alert')).toHaveCount(0);
 });
 
-test('foreground inbox confirms a visible reminder and keeps it unread through chart navigation', async ({ page }) => {
+test('foreground inbox keeps a painted reminder unread until the user opens its chart', { tag: '@inbox-all-widths' }, async ({ page }) => {
   await browser(page, { ua: IPHONE_SAFARI, standalone: true, remembered: true, subscribed: true });
   await mockSite(page, { report: buildReport(20) });
   await cloudAccount(page, true);
@@ -487,18 +378,23 @@ test('foreground inbox confirms a visible reminder and keeps it unread through c
       shown = true;
     }
     if (body.action === 'push.inbox.unread') data = read ? [] : [notice];
-    if (body.action === 'push.inbox.read') read = true;
+    if (body.action === 'push.inbox.read') {
+      expect(body).toMatchObject({ eventId: notice.eventId, idToken: TOKEN });
+      read = true;
+      data = true;
+    }
     await route.fulfill({ json: { ok: true, data } });
   });
   await openPanel(page);
   const toast = page.getByRole('status', { name: '站內提醒' });
   await expect(toast).toBeVisible();
   await expect.poll(() => shown).toBe(true);
+  await expect(page.getByRole('region', { name: '未讀站內通知' })).toContainText(notice.title);
+  expect(read).toBe(false);
   await toast.getByRole('link').click();
   await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
   await openPanel(page);
-  await expect(page.getByRole('region', { name: '未讀站內通知' })).toContainText(notice.title);
-  await page.getByRole('button', { name: '標為已讀' }).click();
+  expect(read).toBe(true);
   await expect(page.getByRole('region', { name: '未讀站內通知' })).toHaveCount(0);
 });
 
@@ -593,4 +489,19 @@ test('two tabs take one offer and switching accounts removes the displayed remin
   await expect(toggle).not.toBeChecked();
   await expect(page.getByText(notice.title)).toHaveCount(0);
   await otherTab.close();
+});
+
+
+test('inbox mark read and read-all use the verified owner session', { tag: '@inbox-all-widths' }, async ({ page }) => {
+  const state = await mockInbox(page, false);
+  state.notices = [unreadNotice, { ...unreadNotice, eventId: '00000000-0000-4000-8000-000000000042', title: '另一則未讀提醒' }];
+  await openPanel(page);
+  const inbox = page.getByRole('region', { name: '未讀站內通知' });
+  const row = inbox.getByRole('listitem').filter({ hasText: unreadNotice.title });
+  await row.getByRole('button', { name: '標為已讀', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  await expect(inbox).toContainText('另一則未讀提醒');
+  await inbox.getByRole('button', { name: '全部標為已讀' }).click();
+  await expect(inbox).toHaveCount(0);
+  expect(state.reads).toEqual([unreadNotice.eventId, 'all']);
 });

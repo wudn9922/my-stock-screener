@@ -2,18 +2,21 @@ import { describe, expect, it } from 'vitest';
 import type { IChartApi, MouseEventParams } from 'lightweight-charts';
 import { followForeignSession, foreignSessionSelection } from '../src/ui/foreignSessionSelection';
 
-function harness() {
+function harness(compact = false) {
   const element = new EventTarget();
   let move: ((e: MouseEventParams) => void) | undefined, click: typeof move, double: typeof move;
   const selection = foreignSessionSelection();
   let clock = 0;
+  let clears = 0;
   const setup = followForeignSession({
     chartElement: () => element,
     subscribeCrosshairMove: (fn: typeof move) => { move = fn; },
     unsubscribeCrosshairMove: () => { move = undefined; },
     subscribeClick: (fn: typeof move) => { click = fn; }, unsubscribeClick: () => { click = undefined; },
     subscribeDblClick: (fn: typeof move) => { double = fn; }, unsubscribeDblClick: () => { double = undefined; },
-  } as unknown as IChartApi, selection, () => clock);
+  } as unknown as IChartApi, selection, () => clock, {
+    active: () => compact, hasBar: time => time < 900, clear: () => { clears++; },
+  });
   const sample = (time?: number, source = false) => ({ time, ...(source ? { sourceEvent: { clientX: 30, clientY: 40 } } : {}) }) as MouseEventParams;
   const dispatch = (type: string, action: () => void, x?: number) => {
     const event = Object.assign(new Event(type), { pointerType: 'mouse', movementX: type === 'pointermove' ? 2 : 0, clientX: x ?? (type === 'pointermove' ? 30.75 : 30), clientY: 40, touches: type === 'touchend' ? [] : [{ clientX: 30, clientY: 40 }] });
@@ -25,7 +28,7 @@ function harness() {
     Object.defineProperty(event, 'eventPhase', { value: Event.NONE });
   };
   return { selection, setup, dispatch, advance: (ms: number) => { clock += ms; }, move: (time?: number, source?: boolean) => move?.(sample(time, source)),
-    tap: (time: number) => click?.(sample(time, true)), double: (time: number) => double?.(sample(time, true)) };
+    clears: () => clears, tap: (time?: number) => click?.(sample(time, true)), double: (time: number) => double?.(sample(time, true)) };
 }
 
 describe('foreign session readouts', () => {
@@ -64,6 +67,26 @@ describe('foreign session readouts', () => {
     expect(h.selection.get()).toBeUndefined();
     h.dispatch('touchend', () => h.double(40));
     expect(h.selection.get()).toBe(40);
+    h.setup();
+  });
+
+  it('restores the latest on compact touch release and empty taps, not on a short selection', () => {
+    const h = harness(true);
+    h.dispatch('touchstart', () => {});
+    h.advance(260);
+    h.move(10, true);
+    expect(h.selection.get()).toBe(10);
+    h.dispatch('touchend', () => h.move(undefined));
+    expect(h.selection.get()).toBeUndefined();
+    h.tap(10); // synthetic compatibility click, not a fresh finger down
+    expect(h.selection.get()).toBeUndefined();
+    h.dispatch('touchstart', () => h.tap(20));
+    h.dispatch('touchend', () => {});
+    expect(h.selection.get()).toBe(20);
+    h.dispatch('touchstart', () => h.tap(999)); // preserved future horizon, no candle
+    h.dispatch('touchend', () => {});
+    expect(h.selection.get()).toBeUndefined();
+    expect(h.clears()).toBe(2);
     h.setup();
   });
 });

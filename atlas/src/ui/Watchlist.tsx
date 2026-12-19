@@ -5,6 +5,7 @@ import { getMarketProfile, isIndexSymbol, unsupportedMainlandSymbol } from '../m
 import { resolveSymbolInput, type SymbolCatalogEntry } from '../market-data/SymbolCatalog';
 import { IconButton } from './IconButton';
 import { worldAssetFor } from '../market-data/worldAssets';
+import { stockQuoteTimestamp } from './chartDates';
 import { formatPercent, formatPrice, toneClass } from './format';
 import { HelpDisclosure } from './HelpDisclosure';
 export const companies: Record<string, string> = {
@@ -140,7 +141,7 @@ export function Watchlist({
                 {quote && (
                   <span
                     className="watch-quote"
-                    title={`${quote.source ?? ''} · 最後一根 K 棒 ${new Date(quote.asOf * 1000).toLocaleString('zh-TW')}`}
+                    title={[quote.source, stockQuoteTimestamp(symbol, quote.asOf)].filter(Boolean).join(' · ')}
                   >
                     {formatPrice(quote.price, worldAssetFor(symbol)?.precision)}
                     <small className={toneClass(quote.changePercent)}>

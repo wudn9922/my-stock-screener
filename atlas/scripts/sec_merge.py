@@ -7,7 +7,8 @@ from datetime import timezone
 from build_financials import (
     EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
     SAME_PERIOD_DAYS, SEC_CHECKED_KEY, SEC_FOREIGN_ISSUES, SOURCE_MIXED, VERSION,
-    adjust_splits, adr_eps_factor, assign_fiscal_labels, clean_value, days_between, dedupe,
+    adjust_splits, adr_eps_factor, assign_fiscal_labels, carry_sec_market_checkpoint,
+    clean_value, days_between, dedupe,
     eps_inconsistent, fill_q4_eps, financials_key, finite_number, fiscal_label_eligible_ends,
     fy_end_month, index_item, load_document, market_of, merge_events, merge_revisions,
     merge_section, parse_day, parse_splits, period, quality, read_sections, relative_change,
@@ -441,11 +442,16 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
     for item in implied:
         del item["values"]["dilutedShares"]
 
-    # Fiscal labels exactly as build_financials.update_document
-    end_month = fy_end_month([p["end"] for p in annual])
+    # A filed transition also anchors the next full year in the SEC seeder.
+    from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
+
+    transition = fiscal_transition(key, today_iso)
+    end_month = (authoritative_fy_end_month(annual, transition) if transition else None) or fy_end_month(
+        [p["end"] for p in annual])
     eligible_ends = fiscal_label_eligible_ends(annual, quarterly)
     assign_fiscal_labels(
         annual, quarterly, fallback_end_month=end_month, eligible_quarter_ends=eligible_ends,
+        prefer_sec=transition is not None, transition=transition,
     )
     counts["droppedDuplicate"] = _dedupe_labels(annual, quarterly)
     # Q4 EPS on the basis the periods hold now (split adjusted, fiscal labels set): extraction could not derive
@@ -546,6 +552,8 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
             audit.append(revision_entry)
         preserve_quality(document, previous, audit, today_iso)
         info["issues"] = list(document["quality"]["issues"])
+    if transition:
+        document["fiscalCalendarFiling"] = transition
     return document, info
 
 
@@ -627,6 +635,8 @@ def update_index(out_dir, documents, today_iso, checks=None):
         if key in documents:
             listed = known.get("lastListed") if parse_day(known.get("lastListed")) else today_iso
             item = index_item(documents[key], known.get("checkedAt"), listed)
+            if today := parse_day(today_iso):
+                carry_sec_market_checkpoint(item, known, key, documents[key], today)
         elif known:
             item = dict(known)
         else:

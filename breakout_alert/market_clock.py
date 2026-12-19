@@ -12,6 +12,9 @@ NEW_YORK_TIMEZONE = ZoneInfo("America/New_York")
 
 TW_CALENDAR_NAME = "XTAI"
 US_CALENDAR_NAME = "XNYS"
+# V1 accepted a rule-list snapshot up to seven calendar days old. Anchor that
+# tolerance at the last completed session so weekends/holidays are not charged.
+RULE_LIST_MAX_SNAPSHOT_AGE_DAYS = 7
 
 TW_REGULAR_OPEN = time(9, 0)
 TW_REGULAR_CLOSE = time(13, 30)
@@ -35,6 +38,7 @@ class MarketDecision:
     session_date: str
     slot_key: str | None
     reason: str
+    regular_close_at: str | None = None
 
     def to_dict(self):
         return asdict(self)
@@ -291,6 +295,18 @@ def build_active_decision(
     )
 
 
+def completed_close_decision(market, now, close):
+    """Bounded attempts; the price provider will separately prove the close."""
+    minutes = (5, 15, 30, 225, 255) if market == "TW" else (15, 30)
+    elapsed = int((now - close).total_seconds() // 60)
+    if elapsed not in minutes:
+        return None
+    day = close.date().isoformat()
+    return MarketDecision(market, "regular", True, None, now.isoformat(), day,
+                          f"{market}:official-close:{day}:{elapsed}", "正常盤收盤資料核對",
+                          close.isoformat())
+
+
 def get_tw_market_decision(
     now_utc=None
 ):
@@ -354,7 +370,7 @@ def get_tw_market_decision(
         )
 
     if local_datetime >= regular_close:
-        return build_closed_decision(
+        return completed_close_decision("TW", local_datetime, regular_close) or build_closed_decision(
             "TW",
             local_datetime,
             "台股已收盤"
@@ -459,7 +475,7 @@ def get_us_market_decision(
             reason="美股正常盤"
         )
 
-    return build_closed_decision(
+    return completed_close_decision("US", local_datetime, regular_close) or build_closed_decision(
         "US",
         local_datetime,
         "美股盤後監控已關閉"
@@ -483,6 +499,44 @@ def get_market_decisions(
             normalized_now
         )
     }
+
+
+def completed_market_sessions(now_utc=None, markets=("TW", "US"), *, include_rule_history=False):
+    """Expected completed exchange session.
+
+    With include_rule_history, also the earlier sessions at most seven calendar
+    days before it (newest first): a rule list may use its latest snapshot not
+    newer than the last completed session and not older than that window.
+    """
+    now = normalize_utc_datetime(now_utc)
+    result = {}
+    calendars = {"TW": (TW_CALENDAR_NAME, TAIPEI_TIMEZONE),
+                 "US": (US_CALENDAR_NAME, NEW_YORK_TIMEZONE)}
+    for market in markets:
+        if market not in calendars:
+            continue
+        calendar_name, local_timezone = calendars[market]
+        try:
+            calendar = get_exchange_calendar(calendar_name)
+            today = now.astimezone(local_timezone).date()
+            day = calendar.date_to_session(pd.Timestamp(today), direction="previous")
+            if calendar.session_close(day).to_pydatetime() > now:
+                day = calendar.previous_session(day)
+            if not include_rule_history:
+                result[market] = day.date().isoformat()
+                continue
+            latest = day.date()
+            accepted = [latest.isoformat()]
+            while True:
+                day = calendar.previous_session(day)
+                if (latest - day.date()).days > RULE_LIST_MAX_SNAPSHOT_AGE_DAYS:
+                    break
+                accepted.append(day.date().isoformat())
+            result[market] = tuple(accepted)
+        except (RuntimeError, ValueError, KeyError) as exc:
+            # No guess from browser date or weekday when the calendar is unavailable.
+            print(f"⚠️ 規則清單略過未知的已收盤資料日：{market}／{type(exc).__name__}")
+    return result
 
 
 def get_due_markets(

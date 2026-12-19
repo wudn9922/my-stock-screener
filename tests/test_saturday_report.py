@@ -49,7 +49,7 @@ class SaturdayReportTests(unittest.TestCase):
         ), patch.object(daily, "datetime") as clock, patch.object(
             daily, "load_configs_from_supabase", return_value=({}, indices, metadata)
         ), patch.object(daily, "get_tw_tickers", side_effect=AssertionError), patch.object(
-            daily, "send_line_messages_combined", side_effect=AssertionError
+            daily, "stage_daily", side_effect=AssertionError
         ), patch("ticker_lists.get_us_tickers", return_value=symbols), patch(
             "market_scan.collect_market_frames", return_value=dict.fromkeys(symbols, frame)
         ) as collect, patch("market_scan._market_scan_report", return_value=matched), patch(

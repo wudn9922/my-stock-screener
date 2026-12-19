@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { TimeChart } from '../src/ui/rates/TimeChart';
@@ -21,5 +22,11 @@ describe('TimeChart zoom readouts', () => {
     expect(html).toContain('aria-label="顯示資料點數"');
     expect(html).not.toContain('aria-label="十字線數值"');
     expect(html).not.toMatch(/<output\b|role="status"|aria-live=/);
+  });
+});
+describe('TimeChart price bands', () => {
+  it('re-attaches bands after the chart is rebuilt for fullYearTicks/firstTickDay', () => {
+    const source = readFileSync(new URL('../src/ui/rates/TimeChart.tsx', import.meta.url), 'utf8');
+    expect(source).toContain('}, [bands, zoom, fullYearTicks, firstTickDay]);');
   });
 });

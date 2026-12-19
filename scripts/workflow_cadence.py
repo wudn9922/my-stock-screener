@@ -9,6 +9,7 @@ from functools import lru_cache
 # Saturday and Sunday UTC close one day later at 00:00; research's
 # regular Tuesday–Saturday run already handles every other UTC close.
 RESEARCH_BTC_ONLY_CRON = "23 5 * * 0,1"
+RESEARCH_SEC_ONLY_CRON = "23 9 * * 2-6"
 
 # Keep configured GitHub schedules (not workload start times or ad-hoc dispatches).
 # The test compares this inventory against every checked-in workflow on each PR;
@@ -16,8 +17,8 @@ RESEARCH_BTC_ONLY_CRON = "23 5 * * 0,1"
 SCHEDULES = {
     "breadth-calibration.yml": ("市場寬度參數校準", ("0 8 1 1,4,7,10 *",)),
     "conservative-pe-ai.yml": ("保守本益比 AI", ("17 3 * * *", "43 15 * * *")),
-    "conservative-pe-free-fill.yml": ("保守本益比免費補值", ("37 * * * *",)),
     "daily-watchdog.yml": ("每日報告健康檢查", ("23 17 * * *",)),
+    "startup-failure-watchdog.yml": ("排程啟動失敗監控", ("43 */3 * * *",)),
     "data-status.yml": ("資料狀態", ("35 0 * * *", "35 10 * * *", "35 15 * * *")),
     "dependency-audit.yml": ("依賴項稽核", ("20 3 * * 0",)),
     "fundamentals.yml": ("官方財報", ("37 19 * * *",)),
@@ -26,8 +27,8 @@ SCHEDULES = {
     "insider-buys-us.yml": ("美股內部人買進", ("13 8 * * 2-6",)),
     "margin-temperature.yml": ("融資溫度", ("30 14 * * 1-5",)),
     "market-calendar.yml": ("市場行事曆", ("20 0 * * *",)),
-    "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
-    "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_BTC_ONLY_CRON)),
+    "market-extras.yml": ("市場補充行情", ("41 1 * * 2-6", "17 3 * * 2-6", "41 12 * * 1-5", "41 13 * * 1-5", "41 21 * * 1-5", "41 22 * * 1-5")),
+    "research-data.yml": ("研究資料", ("23 11 * * 1-5", "23 5 * * 2-6", RESEARCH_SEC_ONLY_CRON, RESEARCH_BTC_ONLY_CRON)),
     "refresh-us-rates.yml": ("美國利率", ("13 1 * * 1-5",)),
     "schedule.yml": ("每日報告", ("47 8 * * 0-5",)),
     "schedule-us-saturday.yml": ("週六美股報告", ("47 8 * * 6",)),

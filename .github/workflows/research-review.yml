@@ -72,7 +72,7 @@ jobs:
         run: |
           cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
           python -m unittest discover -s tests -v
-          python -m pytest tests/test_breadth_signals.py -q
+          python -m pytest tests/test_breadth_signals.py tests/test_breadth_calibration_rollout.py -q
   python:
     name: Generated Python tests
     needs: input-snapshot
@@ -134,16 +134,20 @@ jobs:
           atlas/node_modules/.bin/esbuild atlas/scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile="$RUNNER_TEMP/conservative-pe-selector.mjs"
           python scripts/audit_tw_annual_eps_pe.py --selector "$RUNNER_TEMP/conservative-pe-selector.mjs"
       - name: Offline Taiwan financial coverage audit
+        id: tw_coverage_audit
         if: vars.GENERATED_BRANCH_MODE == '1'
         continue-on-error: true
         run: python atlas/scripts/audit_tw_financials.py --check 2317:2018 --strict
+      - name: Summarize Taiwan financial coverage audit
+        if: always() && steps.tw_coverage_audit.outcome == 'failure'
+        run: echo '⚠️ Offline Taiwan financial coverage audit failed (2317:2018); see the audit step.' >> "$GITHUB_STEP_SUMMARY"
       - name: Full Python suite with an isolated correction journal
         env:
           KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
         run: |
           cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
           python -m unittest discover -s tests -v
-          python -m pytest tests/test_breadth_signals.py -q
+          python -m pytest tests/test_breadth_signals.py tests/test_breadth_calibration_rollout.py -q
       - name: Offline cash dividends dry-run on actual financial records
         if: vars.GENERATED_BRANCH_MODE == '1'
         run: python scripts/build_tw_cash_dividends.py --dry-run --strict
@@ -155,6 +159,7 @@ jobs:
     needs: [input-snapshot, python-records-only, python, lint]
     if: ${{ always() }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Require research test results
         env:

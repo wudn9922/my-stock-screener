@@ -560,7 +560,7 @@ test('OTC research defaults to TPEx but keeps an explicit TAIEX choice and tradi
   const benchmark = panel.getByLabel('比較基準', { exact: true });
   await expect(benchmark).toHaveValue('^TWOII');
   await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWOII');
-  await expect(panel.getByTestId('research-return-range')).toHaveText(/起點 \d{4}-\d{2}-\d{2} · 至 \d{4}-\d{2}-\d{2}/);
+  await expect(panel.getByTestId('research-return-range')).toHaveText(/起點 \d{4}\/\d{2}\/\d{2} · 至 \d{4}\/\d{2}\/\d{2}/);
   await benchmark.selectOption('^TWII');
   await expect(benchmark).toHaveValue('^TWII');
   await expect(panel.getByTestId('relative-strength-result')).toContainText('^TWII');
@@ -622,4 +622,24 @@ test('native disclosure keeps its accessible name and keyboard behavior (Batch 1
   await expect.poll(() => summary.evaluate(el => getComputedStyle(el, '::after').transform)).not.toBe(icon[1]);
   await page.keyboard.press('Enter');
   await expect(events).toHaveJSProperty('open', false);
+});
+
+test("batch17 SC4 identifies stable lists without hiding the comparison details", async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-29T20:00:00+08:00'));
+  await mockSite(page, { report: buildReport(20) });
+  await page.route("**/report/universe.json", route =>
+    route.fulfill({ json: snapshot("2026-10-28", [2, 2, 1]).universe }));
+  await page.route("**/report/screener-history/index.json", route =>
+    route.fulfill({ json: { version: 1, markets: { TW: ["2026-10-27", "2026-10-28"], US: [] } } }));
+  await page.route("**/report/screener-history/TW-*.json", route =>
+    route.fulfill({ json: snapshot(route.request().url().includes("2026-10-27") ? "2026-10-27" : "2026-10-28", [2, 2, 1]) }));
+  await page.goto("./?page=screener&group=universe-tw&f=vr:1.5");
+  const stable = page.getByRole("button", { name: "10/28 名單無變化", exact: true });
+  await expect(stable).toBeVisible();
+  await expect(stable).toHaveAttribute("aria-expanded", "false");
+  await stable.click();
+  await expect(stable).toHaveAttribute("aria-expanded", "true");
+  const retained = page.locator(".screener-changes").getByRole("button", { name: "持續符合 2", exact: true });
+  await retained.click();
+  await expect(page.locator(".screener-changes")).toContainText("鴻海");
 });

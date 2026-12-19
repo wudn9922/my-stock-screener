@@ -1,7 +1,9 @@
 from collections import defaultdict
-from datetime import date
-from io import BytesIO
+from contextlib import chdir, redirect_stderr
+from datetime import date, datetime
+from io import BytesIO, StringIO
 import json
+import os
 from pathlib import Path
 import socket
 import ssl
@@ -48,6 +50,132 @@ def tls_alert(reason):
 
 
 class WarrantTests(unittest.TestCase):
+    def test_exchange_retry_525_timeout_then_success_and_no_429_retry(self):
+        for url in (*w.MASTERS.values(), w.ISSUE_URL):
+            with self.subTest(url=url):
+                errors = [HTTPError(url, 525, "unavailable", {}, None), TimeoutError(), "healthy"]
+                fake = Mock(side_effect=errors)
+                pause = Mock()
+                self.assertEqual(w.tpex_read(fake, url, wait=pause, allow_twse=True), "healthy")
+                self.assertEqual([c.args for c in pause.call_args_list], [(2,), (5,)])
+                fake = Mock(side_effect=HTTPError(url, 429, "rate limited", {}, None))
+                with self.assertRaises(HTTPError):
+                    w.tpex_read(fake, url, wait=Mock(), allow_twse=True)
+                fake.assert_called_once()
+
+    def test_failed_release_never_treats_incomplete_or_expired_files_as_success(self):
+        empty = {}
+        incomplete = {"2454.TW": [{"market": "TWSE", "name": "listed", "code": "066186",
+                                    "lastTradingDate": "2099-01-01", "expiryDate": "2099-01-02"}]}
+        expired = {"2454.TW": [{"market": market, "name": "expired", "code": code,
+                               "lastTradingDate": "2023-01-01", "expiryDate": "2023-01-02"}
+                              for market, code in (("TWSE", "066186"), ("TPEx", "72984U"))]}
+        for prior in (empty, incomplete, expired):
+            with self.subTest(prior=prior), TemporaryDirectory() as directory:
+                output = Path(directory)
+                for symbol, rows in prior.items():
+                    (output / f"{symbol}.json").write_text(json.dumps(
+                        {"version": 1, "underlying": symbol, "asOf": AS_OF, "warrants": rows}))
+                before = {path.name: path.read_bytes() for path in output.iterdir()}
+                error = StringIO()
+                with (patch.object(w, "fetch", side_effect=TimeoutError),
+                      patch.object(w, "sleep"), redirect_stderr(error)):
+                    with self.assertRaises(TimeoutError):
+                        w.main(["--output", str(output)])
+                self.assertEqual({path.name: path.read_bytes() for path in output.iterdir()}, before)
+                self.assertIn("TWSE warrant master unavailable", error.getvalue())
+                self.assertIn("no publication or delivery receipt", error.getvalue())
+
+    def test_official_failure_identifies_market_and_stage_without_using_response_text(self):
+        for stage, url in (("master", w.MASTERS["TPEx"]), ("new listings", w.ISSUE_URL)):
+            with self.subTest(stage=stage):
+                stderr = StringIO()
+                with (patch.object(w, "fetch", side_effect=TimeoutError("source detail not for status logs")) as fetch,
+                      patch.object(w, "sleep") as pause, redirect_stderr(stderr)):
+                    with self.assertRaises(TimeoutError):
+                        w.official_warrant_release(url, "TPEx", stage)
+                self.assertEqual(fetch.call_count, 3)
+                self.assertEqual([c.args for c in pause.call_args_list], [(2,), (5,)])
+                self.assertIn(f"TPEx warrant {stage} unavailable", stderr.getvalue())
+                self.assertNotIn("source detail", stderr.getvalue())
+
+    def test_held_catalogue_requires_recent_pinned_official_commit_and_live_trading_terms(self):
+        with TemporaryDirectory() as directory, chdir(directory):
+            w.git("init", "-q")
+            stamp = "2026-11-25T09:00:00Z"
+            identity = {**os.environ, "GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "test@example.test",
+                        "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "test@example.test",
+                        "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+            output = w.OUTPUT
+            output.mkdir(parents=True)
+            git_dir = Path(w.git("rev-parse", "--absolute-git-dir").decode().strip())
+            state_file = git_dir / "generated-state.json"
+            terms = [
+                {"market": m, "code": f"{i:06d}", "name": f"Synthetic {m} {i}", "type": "call",
+                 "symbol": f"{i:06d}." + ("TW" if m == "TWSE" else "TWO"),
+                 "lastTradingDate": "2026-12-30", "expiryDate": "2026-12-31"}
+                for m in w.MASTERS for i in range(w.MIN_WARRANTS)
+            ]
+            path = output / "2454.TW.json"
+
+            def set_publication(rows, subject="Regenerate warrants outputs"):
+                path.write_text(json.dumps({"version": 1, "underlying": path.stem, "asOf": AS_OF, "warrants": rows}))
+                w.git("add", "--", path.as_posix())
+                w.git("commit", "-qm", subject, "--allow-empty", env=identity)
+                tip = w.git("rev-parse", "HEAD").decode().strip()
+                state_file.write_text(json.dumps({"generated": tip, "main": tip}))
+                return tip[:12]
+
+            proof = set_publication(terms)
+            self.assertEqual(w.verified_previous_catalogue(output, SESSION), proof)
+            self.assertIsNone(w.verified_previous_catalogue(output, date(2026, 12, 10)))
+            original = path.read_bytes()
+            actions_output = Path("actions-output")
+            with (patch.dict(os.environ, {"GITHUB_OUTPUT": str(actions_output)}),
+                  patch.object(w, "fetch", side_effect=TimeoutError), patch.object(w, "sleep"),
+                  patch.object(w, "datetime", wraps=w.datetime) as clock):
+                clock.now.return_value = datetime.fromisoformat("2026-11-26T15:00:00+08:00")
+                w.main(["--allow-verified-hold"])
+            self.assertEqual(actions_output.read_text(), "retained=true\n")
+            self.assertEqual(path.read_bytes(), original)
+            path.write_bytes(original + b" ")
+            self.assertIsNone(w.verified_previous_catalogue(output, SESSION))
+            set_publication([{**terms[0], "name": "Changed without a verified publication"}, *terms[1:]],
+                            "Copy old outputs (not verified official publication)")
+            self.assertIsNone(w.verified_previous_catalogue(output, SESSION))
+            set_publication(terms[:-1])
+            self.assertIsNone(w.verified_previous_catalogue(output, SESSION))
+            set_publication([{**row, "lastTradingDate": "2026-11-24"} for row in terms])
+            self.assertIsNone(w.verified_previous_catalogue(output, SESSION))
+            actions_output.unlink()
+            expired = path.read_bytes()
+            with (patch.dict(os.environ, {"GITHUB_OUTPUT": str(actions_output)}),
+                  patch.object(w, "fetch", side_effect=TimeoutError), patch.object(w, "sleep"),
+                  patch.object(w, "datetime", wraps=w.datetime) as clock):
+                clock.now.return_value = datetime.fromisoformat("2026-11-26T15:00:00+08:00")
+                with self.assertRaises(TimeoutError):
+                    w.main(["--allow-verified-hold"])
+            self.assertFalse(actions_output.exists())
+            self.assertEqual(path.read_bytes(), expired)
+            set_publication([{**row, "lastTradingDate": "2026-13-01"} for row in terms])
+            self.assertIsNone(w.verified_previous_catalogue(output, SESSION))
+
+    def test_workflow_exposes_held_without_publishing_or_receipting(self):
+        # The monitoring consumer reads the persisted Actions step name and
+        # outcome, not a generic successful workflow conclusion or raw logs.
+        workflow = (Path(__file__).resolve().parents[1] / ".github/workflows/warrant-data.yml").read_text()
+        held, publish, receipt = (
+            "Warrant catalogue held (official source unavailable)",
+            "Publish the warrant-owned files",
+            "Scheduled delivery receipt",
+        )
+        marker = workflow.split(held, 1)[1].split(publish, 1)[0]
+        writer = workflow.split(publish, 1)[1].split(receipt, 1)[0]
+        receipt_step = workflow.split(receipt, 1)[1].split("notify-system-failure:", 1)[0]
+        self.assertIn("if: steps.build_warrants.outputs.retained == 'true'", marker)
+        self.assertIn("if: steps.build_warrants.outputs.retained != 'true'", writer)
+        self.assertIn("steps.publish_warrants.outcome == 'success'", receipt_step)
+
     def test_listed_otc_terms_and_early_expiry(self):
         self.assertEqual(w.parse_master([TWSE], "TWSE", SESSION)[0], "2026-11-25")
         listed = w.parse_master([TWSE], "TWSE", SESSION)[1]

@@ -41,6 +41,8 @@ from build_breadth import write_json_atomic
 from stock_screener.market.dow_states import DOW_SWING_PIVOT_BARS, DOW_TREND_PIVOT_BARS, DOW_TREND_NEW_HIGH_BARS, compute_dow_states
 import margin_temperature
 from output_guard import OutputRejected, require, retain_count, unique_keys
+from market_retention import InsufficientCoverage, retained
+from scripts import indicator_liquidity as liquidity
 
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = 1
@@ -341,13 +343,17 @@ def warning_input(root, staged):
 
 
 def _work(args):
-    root, market, symbol, calendar, methods = args
+    root, market, symbol, calendar, methods, volume_calendar = args
     try:
         bars = load_bars(root, market, symbol)
         if bars.empty:
             raise ValueError('empty archived bars')
         bars = bars.loc[:calendar[-1]]
-        return bars.index[-1], stock_events(bars, calendar, market, methods)
+        volumes = liquidity.raw_volume(bars).reindex(volume_calendar)
+        states = liquidity.classify_volume(volumes, market)
+        events = [event for event in stock_events(bars, calendar, market, methods)
+                  if states.get(event[0]) == liquidity.QUALIFIED]
+        return bars.index[-1], events, int(states.get(calendar[-1], liquidity.UNKNOWN)), bool(volumes.get(calendar[-1], np.nan) > 0)
     except Exception as exc:  # noqa: BLE001 - one broken file must not stop the market
         print(f"⚠️ {symbol}: {type(exc).__name__}: {exc}")
         return None
@@ -363,7 +369,8 @@ def build_market(root, market, workers=None):
     if len(symbols) < MIN_STOCKS:
         raise ValueError(f"{market} 封存只有 {len(symbols)} 檔股票")
     unique_keys(symbols, f'{market} archive stocks')
-    jobs = [(root, market, s, calendar, cfg["methods"]) for s in symbols]
+    volume_calendar = liquidity.sessions_for(market, calendar[0], calendar[-1])
+    jobs = [(root, market, s, calendar, cfg["methods"], volume_calendar) for s in symbols]
     if workers == 1:
         results = list(map(_work, jobs))
     else:
@@ -371,12 +378,11 @@ def build_market(root, market, workers=None):
         with Pool(workers or os.cpu_count() or 1) as pool:
             results = pool.map(_work, jobs, chunksize=8)
     failed = sum(r is None for r in results)
-    if market == "tw":
-        # A new index alone cannot certify an old stock cohort. Retain the
-        # existing US modal test below and require current coverage for TW.
-        current = sum(1 for result in results if result and result[0] == calendar[-1])
-        require(current * 10 >= len(symbols) * 9, "tw breakout-warning",
-                f"TW current stocks {current}/{len(symbols)} below 90%")
+    as_of = calendar[-1].strftime("%Y-%m-%d")
+    liquidity_meta = liquidity.coverage(pd.Series([r[2] for r in results if r], dtype="int8"),
+                                        len(symbols), market, as_of)
+    current = sum(r[2] == liquidity.QUALIFIED and r[3] for r in results if r)
+    liquidity.validate_coverage(liquidity_meta, len(symbols), market, as_of, current)
     if market == "us":
         # Match breadth's modal last stock session. A fresh index alone cannot
         # turn an old equity cohort into a new achievement-rate observation.
@@ -384,7 +390,7 @@ def build_market(root, market, workers=None):
         if not dates or max(dates, key=lambda d: (dates[d], d)) < calendar[-1]:
             raise ValueError("US stock input behind index close; keep prior warning")
     events = [e for r in results if r for e in r[1]]
-    as_of = calendar[-1].strftime("%Y-%m-%d")
+    liquidity_meta["evaluated"] = current
     weekly, history = load_tw_history(as_of) if market == "tw" else (None, None)
     context = market_context(index.Close, weekly)
     outcomes = forward_outcomes(index)
@@ -401,7 +407,7 @@ def build_market(root, market, workers=None):
     result = {"asOf": as_of, "index": {"symbol": cfg["index"], "name": cfg["indexName"]},
               "context": {**context[-1], "byMethod": by_method}, "stocks": len(symbols),
               "evaluated": len(symbols) - failed, "failedStocks": failed, "note": cfg["note"],
-              "methods": methods, "closes": closes}
+              "methods": methods, "closes": closes, "liquidity": liquidity_meta}
     if market == "tw":
         result["longHistory"] = history
     return result
@@ -436,7 +442,7 @@ def main(argv=None):
     previous = {}
     if os.path.exists(args.out):
         try:
-            previous = json.loads(Path(args.out).read_text()).get("markets", {})
+            previous = json.loads(Path(args.out).read_text())
         except (OSError, ValueError):
             previous = {}
     # One isolated preview for both exchanges. A bad transport is fatal:
@@ -445,31 +451,68 @@ def main(argv=None):
         return publish_markets(root, args, previous)
 
 
-def publish_markets(root, args, previous):
+def retained_us(prior, now, detail):
+    previous = prior["markets"]["us"]
+    if prior["version"] != VERSION or prior["params"] != PARAMS:
+        raise ValueError("Prior US breakout warning has different parameters")
+    validate_market("us", previous, {})
+    through = previous["asOf"]
+    if previous["closes"][-1]["date"] != through or any(
+            item["latest"]["date"] != item["rows"][-1]["date"] or item["latest"]["date"] > through
+            for item in previous["methods"].values()):
+        raise ValueError("Prior US breakout warning has inconsistent session dates")
+    if "liquidity" in previous:
+        denominator = liquidity.coverage_universe(previous, previous["stocks"], "us")
+        if not denominator or previous["liquidity"]["evaluated"] * 10 < denominator * 9:
+            raise ValueError("Prior US breakout warning does not meet coverage")
+    # Copy its dated receipt (if present); never attach the failed day's denominator.
+    return retained("us", previous, prior["generatedAt"], now, detail)
+
+
+def publish_markets(root, args, prior):
+    previous = prior.get("markets", {})
     markets, errors, rejected = dict(previous), [], []
-    for market in [m.strip() for m in args.markets.split(",") if m.strip()]:
+    requested = [m.strip() for m in args.markets.split(",") if m.strip()]
+    updated = set()
+    held_us = False
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    for market in requested:
         try:
             candidate = build_market(root, market, args.workers)
+            if "liquidity" in candidate:
+                denominator = liquidity.coverage_universe(candidate, candidate["stocks"], market)
+                evaluated = candidate["liquidity"]["evaluated"]
+                if not denominator or evaluated * 10 < denominator * 9:
+                    raise InsufficientCoverage(f"{market.upper()} current stocks {evaluated}/{denominator} below 90%")
             validate_market(market, candidate, previous.get(market, {}))
             markets[market] = candidate
+            updated.add(market)
             print(f"{market}: asOf {candidate['asOf']}, {candidate['evaluated']} evaluated, {candidate['failedStocks']} failed")
+        except InsufficientCoverage as exc:
+            errors.append(f"{market}: {exc}")
+            if market == "us":
+                try:
+                    markets["us"] = retained_us(prior, now, str(exc))
+                    held_us = True
+                except (KeyError, TypeError, ValueError, OutputRejected) as invalid:
+                    print(f"⚠️ 美股突破達成率無法核實上次完整資料：{invalid}")
         except OutputRejected as exc:
             rejected.append(str(exc))
         except Exception as exc:  # noqa: BLE001 - keep the other market and the previous file
             errors.append(f"{market}: {type(exc).__name__}: {exc}")
-            if market in previous:
-                markets[market] = previous[market]
     if rejected:
         print('⚠️ ' + '; '.join(rejected + errors))
         return 1
-    if not any(m in markets for m in MARKETS) or len(errors) == len([m for m in args.markets.split(',') if m.strip()]):
+    if not any(m in markets for m in MARKETS) or len(errors) == len(requested):
         print("⚠️ 兩個市場都失敗，保留舊檔：" + "; ".join(errors))
         return 1
-    write_json_atomic(args.out, {"version": VERSION, "generatedAt": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-                                 "params": PARAMS, "markets": markets})
+    write_json_atomic(args.out, {"version": VERSION, "generatedAt": now, "params": PARAMS, "markets": markets})
     for err in errors:
         print("⚠️ " + err)
-    return 1 if errors else 0
+    # The workflow's exact-attempt stage still verifies that TW is current,
+    # updated and meets 90%. A verified US-only hold must not skip that stage.
+    safe_tw_partial = updated == {"tw"} and held_us and len(errors) == 1
+    return int(bool(errors) and not safe_tw_partial)
 
 
 if __name__ == "__main__":

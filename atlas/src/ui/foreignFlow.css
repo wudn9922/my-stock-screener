@@ -47,7 +47,7 @@
  * wider or taller screens the native panes share the measured site-main height:
  * the bottom tabs and their safe-area padding are already outside it. */
 @media (max-width: 480px) and (height < 900px) {
-  .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile):not(:has(.listed-readout)) {
+  .site.on-chart .chart-page-layout:has(> .app-shell:not(.chart-focus) > .foreign-flow-mobile):not(:has(.listed-readout, .foreign-pane-readout[data-native-pane])) {
     min-height: calc(var(--chart-viewport-height) + var(--foreign-legend-space, 0px) + var(--foreign-pane-space, 0px));
   }
 }
@@ -140,5 +140,58 @@
     row-gap: 2px;
     max-height: 76px;
     overflow-y: auto;
+  }
+}
+
+.foreign-flow-native-info { display: none; }
+@media (max-width: 480px) {
+  .app-shell:has(.foreign-pane-readout[data-native-pane]) > .foreign-flow-mobile {
+    position: absolute;
+    z-index: 10;
+    /* Keep the control inside the plot and every price-axis label outside it. */
+    inset: var(--foreign-pane-top, auto) calc(var(--foreign-pane-right, 88px) + 4px) auto auto;
+    width: min(calc(var(--foreign-info-space, 52px) - 8px), 100%);
+    border: 0;
+    background: none;
+    pointer-events: none;
+  }
+  .foreign-flow-mobile:has(.foreign-pane-readout[data-native-pane]) .foreign-flow-disclosure {
+    width: 100%;
+    height: 24px;
+    min-height: 24px;
+    pointer-events: auto;
+    margin-inline-start: auto;
+    display: grid;
+    place-content: center;
+    background: transparent;
+  }
+  .foreign-flow-mobile:has(.foreign-pane-readout[data-native-pane]) .foreign-flow-disclosure > :not(.foreign-flow-native-info) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .foreign-flow-mobile:has(.foreign-pane-readout[data-native-pane]) .foreign-flow-native-info {
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border-radius: 50%;
+    background: var(--surface);
+  }
+  .foreign-flow-mobile:has(.foreign-pane-readout[data-native-pane]) .foreign-flow-details[data-expanded="true"] {
+    position: absolute;
+    /* The expanded card still aligns to the shell edge, even though the button moved. */
+    inset: auto calc(0px - var(--foreign-pane-right, 88px)) calc(100% + 2px) auto;
+    pointer-events: auto;
+    width: min(280px, 85vw);
+    max-height: 140px;
+    overflow-y: auto;
+    padding: 8px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: 6px;
+    box-shadow: 0 4px 12px #0006;
   }
 }

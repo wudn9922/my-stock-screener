@@ -1,7 +1,7 @@
 import { requireDigestTrigger, runEventDigest } from './eventDigest.ts';
 import { eventDigestStore, eventPreference } from './eventDigestStore.ts';
 import { findStorageAccounts } from './adminAccountSearch.ts';
-import { sendLinePush } from "./linePush.ts";
+import { sendLinePushResult } from "./linePush.ts";
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
 import { handleSinopac } from './sinopac.ts';
 import { handleStatement } from './statement.ts';
@@ -43,7 +43,7 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *   device.session.create                                 以 LINE ID Token 記住這台裝置（回傳 deviceToken）
  *   device.session.revoke                                 以 deviceToken 登出這台裝置
  *   push.subscribe / push.unsubscribe / push.status / push.test   手機通知（見 webPush.ts）
- *   push.notify                                           僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
+ *   push.notify / push.notifyStable                       僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
  *   holdings.statement.status / link / apply / skip / unlink     僅擁有者：Email 對帳單同步（見 statement.ts）
  *
  * 信箱登入以 Authorization: Bearer 傳送。LINE 登入仍用 idToken 或 atlasdev. 裝置 token。
@@ -310,7 +310,7 @@ Deno.serve(async (request: Request) => {
     });
 
     // Scheduled notification services authenticate with their existing service-role key.
-    if (action === "push.notify" || action === "push.lineRecipient") {
+    if (action === "push.notify" || action === "push.notifyStable" || action === "push.lineRecipient") {
       return pushResponse(async () => {
         const url = Deno.env.get("SUPABASE_URL"), secret = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
         if (!url || !secret) throw new WebPushError(503, "手機通知服務尚未就緒。");
@@ -324,7 +324,8 @@ Deno.serve(async (request: Request) => {
         const lineToken = Deno.env.get("ATLAS_LINE_CHANNEL_ACCESS_TOKEN");
         return handlePushNotify(request, body, dependencies,
           (accountKey) => requireCloudStorage(database, accountKey, adminId),
-          lineToken ? (accountKey, message) => sendLinePush(database, accountKey, message, lineToken, fetch) : undefined);
+          lineToken ? (accountKey, message, stableEventId, sessionStartAt) => sendLinePushResult(database, accountKey, message,
+             lineToken, fetch, stableEventId ? { stableEventId, sessionStartAt } : undefined) : undefined);
       });
     }
 
@@ -539,8 +540,18 @@ Deno.serve(async (request: Request) => {
         throw error;
       };
       if (action === "watchlists.list") {
-        const { data, error } = await supabase.from("atlas_watchlists")
-          .select("id,definition,updated_at").eq("line_user_id", accountKey).order("updated_at", { ascending: false });
+        let id: string | undefined;
+        try {
+          id = body.id === undefined ? undefined : watchlistId(body.id);
+        } catch {
+          throw new HttpError(400, "清單 ID 不正確");
+        }
+        const metadataOnly = id !== undefined && body.metadataOnly === true;
+        let query = supabase.from("atlas_watchlists")
+          .select(metadataOnly ? "id,updated_at" : "id,definition,updated_at")
+          .eq("line_user_id", accountKey);
+        if (id !== undefined) query = query.eq("id", id);
+        const { data, error } = await query.order("updated_at", { ascending: false });
         if (error) dbError(error);
         return jsonResponse({ ok: true, data: data ?? [] });
       }
@@ -553,12 +564,12 @@ Deno.serve(async (request: Request) => {
           const { count, error: countError } = await supabase.from("atlas_watchlists").select("id", { count: "exact", head: true }).eq("line_user_id", accountKey);
           if (countError) dbError(countError);
           if ((count ?? 0) >= 30) throw new HttpError(400, "雲端清單最多 30 組");
-          const { data, error } = await supabase.from("atlas_watchlists").insert({ id: definition.id, line_user_id: accountKey, definition }).select("id,definition,updated_at").single();
+          const { data, error } = await supabase.from("atlas_watchlists").insert({ id: definition.id, line_user_id: accountKey, definition }).select("id,updated_at").single();
           if (error) dbError(error);
           return jsonResponse({ ok: true, data });
         }
         const { data, error } = await supabase.from("atlas_watchlists").update({ definition })
-          .eq("line_user_id", accountKey).eq("id", definition.id).eq("updated_at", expected).select("id,definition,updated_at").maybeSingle();
+          .eq("line_user_id", accountKey).eq("id", definition.id).eq("updated_at", expected).select("id,updated_at").maybeSingle();
         if (error) dbError(error);
         if (!data) throw new HttpError(409, "雲端清單已在其他裝置更新；本機資料未覆寫，請先載入雲端版本");
         return jsonResponse({ ok: true, data });

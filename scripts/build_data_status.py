@@ -9,6 +9,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -18,19 +19,23 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import artifact_outcomes, data_status_history, ma_selector_health, market_holds, workflow_cadence, workflow_delivery_status
+    from . import (artifact_outcomes, data_status_history, ma_selector_health, market_holds, monthly_revenue_outcome,
+                   workflow_cadence, workflow_delivery_status)
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
+    from .signal_outcome_coverage import MAX_VERIFICATION_SHARE
     from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import artifact_outcomes
     import data_status_history
     import market_holds
     import ma_selector_health
+    import monthly_revenue_outcome
     import research_freshness as research
     import scheduled_workflow_guard as guard
     import workflow_cadence
     import workflow_delivery_status
+    from signal_outcome_coverage import MAX_VERIFICATION_SHARE
     from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -114,6 +119,11 @@ SOURCES = (
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
     Source("ma-selector", "建議均線（分批覆蓋）", "無", "ma-selector/index.json", "referenceAsof", 27, 42, "monthly"),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
+    Source("financial-basis-review", "財報數值一致性檢核", "無", "financials/index.json",
+           "financialBasisDiagnostics.checkedOn", 1, 4, "weekly", generated_field=""),
+    Source("us-sec-market-rotation", "美股全市場財報輪替", "US", "financials/index.json",
+           "usSecMarketRotation.checkedOn", 1, 4, calendar="XNYS", publish_minutes=8 * 60,
+           generated_field=""),
     Source("us-insider-buys", "美股內部人買進（SEC Form 4）", "US", "insider-buys-us.json", "asOf",
            1, 3, calendar="XNYS", publish_minutes=18 * 60),
     Source("tw-financials", "台股財報（MOPS）", "TW", "fundamentals/tw.json", "fetch.latest-season.at", 65, 85, "quarterly", generated_field="fetch.latest-season.at"),
@@ -130,10 +140,10 @@ SOURCES = (
 )
 # A finite launch boundary, not a rolling grace period for missed quarterly runs.
 SATURDAY = "schedule-us-saturday.yml"
-FIRST_SCHEDULE = {
+KNOWN_FIRST_SCHEDULE = {
     "breadth-calibration.yml": datetime(2027, 1, 1, 8, tzinfo=timezone.utc),
-    # First intended report slot, even though the workflow landed later that day.
-    SATURDAY: datetime(2026, 12, 12, 8, 47, tzinfo=timezone.utc),
+    # First slot after c03be676 (#741), which added the workflow at 12/12 16:38:17 UTC.
+    SATURDAY: datetime(2026, 12, 19, 8, 47, tzinfo=timezone.utc),
 }
 WORKFLOWS = {
     "schedule.yml": "每日報告", "universe-full.yml": "全市場資料／K 線封存",
@@ -239,12 +249,34 @@ def select(document, field):
     raise ValueError(f"找不到日期欄位 {field}")
 
 
-def tw_signal_price_warning(document):
-    """The inventory precedes today's outcome calculation. Check the last published cohorts."""
+def _verified_signal_price_window(signal, pending):
+    """Use only an affected cohort's published, finite and actually matured outcomes."""
+    try:
+        window = signal["windows"]["6"]
+        horizon = window["horizons"]["1"]
+        unverified = window["unverifiable"]["count"]
+        pending_count = pending["count"]
+        samples = window["samples"]
+        mature, open_samples = horizon["mature"], horizon["pending"]
+        excluded = pending_count + unverified
+        return (window["pendingVerification"] == pending
+                and all(type(n) is int and n >= 0 for n in (unverified, pending_count, samples, mature, open_samples))
+                and 0 < mature <= samples and mature + open_samples == samples
+                # Don't count archive gaps or other unusable observations as verification.
+                and excluded <= MAX_VERIFICATION_SHARE * (samples + excluded)
+                and all(type(horizon[key]) in (int, float) and math.isfinite(horizon[key])
+                        for key in ("mean", "median", "benchmarkMean")))
+    except (KeyError, TypeError, OverflowError):
+        return False
+
+
+def tw_signal_price_warning(document, through, today, now):
+    """Assess every affected cohort; another strategy's outcomes can't validate it."""
     signals = document["markets"]["TW"]["signals"]
     if not isinstance(signals, dict) or not signals:
         raise ValueError("台股訊號資料不完整")
     affected = []
+    usable = []
     for kind, name in (("ambush-v1", "潛伏 v1"), ("ambush-v2", "潛伏 v2"), ("daily-scan-v1", "每日掃描"), ("daily-scan-v2", "每日掃描（新版）")):
         if kind not in signals:
             continue
@@ -254,6 +286,10 @@ def tw_signal_price_warning(document):
         if type(count) is not int or count < 0:
             raise ValueError("訊號待查證價格筆數錯誤")
         if count:
+            total = pending["count"]
+            if type(total) is not int or not 0 < count <= total:
+                raise ValueError("訊號待查證價格筆數與發布窗口不符")
+            usable.append(_verified_signal_price_window(signals[kind], pending))
             # Symbols are a capped union. Never attribute a mixed-reason list
             # to one price issue or total stocks across overlapping strategies.
             symbols = pending.get("symbols")
@@ -262,7 +298,32 @@ def tw_signal_price_warning(document):
                     and all(isinstance(x, str) and re.fullmatch(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?", x) for x in symbols)):
                 label += f"（{'、'.join(symbols)}）"
             affected.append(label)
-    return "、".join(affected)
+    if not affected:
+        return "", False
+    anchor = document["markets"]["TW"].get("asOf")
+    valid_session = (type(document.get("version")) is int and document["version"] == 1
+                     and isinstance(anchor, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", anchor)
+                     and through <= date.fromisoformat(anchor).isoformat() <= today
+                     and parsed_time(document["generatedAt"]) <= now)
+    return "、".join(affected), bool(valid_session and all(usable))
+
+
+def sec_rotation_receipt(document):
+    """A recent index date alone cannot prove that the rotation could run."""
+    receipt = document.get("usSecMarketRotation")
+    if document.get("version") != 1 or not isinstance(receipt, dict):
+        raise ValueError("尚無可驗證的 SEC 財報輪替紀錄")
+    state = receipt.get("status")
+    listed, requested, updated, held = (receipt.get(key) for key in ("listed", "requested", "updated", "held"))
+    day = receipt.get("checkedOn")
+    if (not isinstance(day, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", day)
+            or state not in ("checked", "no-request", "source-hold", "no-contact")
+            or not all(type(n) is int and n >= 0 for n in (listed, requested, updated, held))
+            or listed == 0 or updated > listed or held > listed
+            or (state == "checked" and requested == 0)
+            or (state in ("no-request", "no-contact") and (requested or updated))):
+        raise ValueError("SEC 財報輪替紀錄缺少可驗證的執行狀態或覆蓋資訊")
+    return state, requested, updated, held
 
 
 def evaluate(source, document, now, *, archive_generated=None, error=None, history=None):
@@ -294,12 +355,13 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         reason_code = "invalid-input"
         if not isinstance(document, dict):
             raise ValueError("資料不是 JSON 物件")
+        rotation = sec_rotation_receipt(document) if source.id == "us-sec-market-rotation" else None
         # Date-only fields are source session labels. Timestamp-only sources use
         # their exchange timezone; a fresh collection is not a new fiscal period.
         if source.source_status_field.startswith("sources.") and "sources" not in document:
             raise ValueError("舊版籌碼快照未提供各來源日期及狀態；不能以整包 generatedAt 推定已更新")
         value = select(document, source.date_field)
-        if source.source_status_field and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+        if (source.source_status_field or source.id == "signal-prices-tw") and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
             raise ValueError("來源 asOf 必須是有效的 ISO 日期")
         timestamp = parsed_time(value)
         day = timestamp.date().isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else timestamp.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
@@ -312,7 +374,9 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                     and "T" in document["generatedAt"]):
                 day = produced.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
         result["dataDate"] = day
-        if day > today:
+        # The rotation records its UTC check date, not an NYSE trading session.
+        observed_today = now.astimezone(timezone.utc).date().isoformat() if rotation is not None else today
+        if day > observed_today:
             reason_code = "future-data"
             if source.source_status_field:
                 result["dataDate"] = None
@@ -341,6 +405,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                                 if result["status"] == "ok" else f"最後有效資料日 {day}，{lag_reason}")
         history_reason = {"ok": "within-window", "late": "late-source",
                           "stale": "stale-source"}[result["status"]]
+        if rotation is not None:
+            state, requested, updated, held = rotation
+            result["reason"] += (f"本輪 SEC 查詢 {requested:,} 檔，新增已驗證季度 {updated:,} 檔，"
+                                 f"{held:,} 檔過期或未取得；輪替日期不代表全市場財報已齊。")
+            if state in ("source-hold", "no-contact"):
+                result["reason"] += (" SEC 來源中斷，本輪保留既有資料。" if state == "source-hold"
+                                     else " 本輪未能連線 SEC，沒有新的 SEC 查詢。")
+                if result["status"] == "ok":
+                    result["status"] = "late"
+                history_reason = "upstream-unavailable"
         if source.source_status_field:
             # The producer may have retained old data after this source failed,
             # even if a different source advanced the enclosing file timestamp.
@@ -370,12 +444,15 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 raise ValueError("來源未提供可辨識的更新狀態")
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
         if source.id == "signal-prices-tw":
-            affected = tw_signal_price_warning(document)
+            affected, usable = tw_signal_price_warning(document, day, today, now)
             if affected:
-                result["status"] = "missing"
-                history_reason = "invalid-input"
-                result["reason"] = ("上次發布的訊號績效缺少有效價格（非正數或非有限值），仍待查證："
-                                    + affected + "。資料日為績效觀察截止日。")
+                warning = f"缺少有效價格（非正數或非有限值），仍待查證：{affected}。"
+                if usable:
+                    result["reason"] += f"已排除缺價訊號，其餘已核實資料照常統計；{warning} 資料日為績效觀察截止日。"
+                else:
+                    result["status"] = "missing"
+                    history_reason = "invalid-input"
+                    result["reason"] = f"受影響組別仍無法確認足夠的有效績效價格；{warning} 資料日為績效觀察截止日。"
         if source.id == "chips-twse":
             result["reason"] += "此列只監測公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源獨立，不可由此日期推定。"
         if source.id == "jp-band":
@@ -384,6 +461,16 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 result["reason"] = "FRED 尚未公布較新的完整月份，沿用上次擬合。" + f"最後有效資料日 {day}，{lag_reason}"
             elif fit.get("reason") == "failed":
                 result["reason"] += "月度樣本不完整或擬合失敗，沿用上次參數。"
+            review = document.get("policyReview")
+            if isinstance(review, dict):
+                verified, due = review.get("verifiedThrough"), review.get("reviewOn")
+                def dated(value):
+                    return isinstance(value, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)
+                if dated(verified) and dated(due) and verified < due <= today:
+                    result["status"], history_reason = "stale", "upstream-retained"
+                    result["reason"] += f"日銀政策利率需複核（上次確認 {verified}，{due} 起不應視為最新）。"
+            else:
+                result["reason"] += "日銀政策利率快照未提供複核日期，無法確認是否為最新。"
         if source.id in ("breakouts-tw", "breakouts-us"):
             result["reason"] += "每週更新一次（週六），平日沿用上次有效報表。"
         if source.id == "tw-finmind":
@@ -615,11 +702,16 @@ def workflow_status(repository, token, request=github_json, now=None, history=No
                     available = False
             try:
                 row["cadence"] = workflow_cadence.cadence(cron, now, success, available)
-                first = FIRST_SCHEDULE.get(filename)
-                if available and not runs and first and now < first:
-                    row.update(status="not_due", reason=f"尚未到首次排程（下次 {first.date()}）")
+                first = KNOWN_FIRST_SCHEDULE.get(filename)
+                if available and first and now < first and (filename == SATURDAY or not runs):
+                    if not runs:
+                        first_day = first.astimezone(data_status_history.TAIPEI).date()
+                        row.update(status="not_due", reason=f"尚未到首次排程（下次 {first_day}）")
                     row["cadence"]["status"] = "not_due"
-                elif available and filename == SATURDAY and now >= first:
+                elif available and not runs and first and now >= first and filename != SATURDAY:
+                    row["reason"] = (f"已到首次排程（{first.astimezone(data_status_history.TAIPEI):%Y-%m-%d %H:%M} 台北），"
+                                     "仍未找到執行紀錄。")
+                elif available and filename == SATURDAY and first and now >= first:
                     slot = guard.CronClock(cron).containing_slot(now)
                     created = public_run_time(runs[0].get("created_at")) if runs else None
                     if not runs or (created and parsed_time(created) < slot - guard.EARLY_DISPATCH):
@@ -690,13 +782,33 @@ def upcoming_warning(report, now):
     """A failed event refresh is not a new trading day or a fresh event snapshot."""
     try:
         receipt = json.loads((report / "upcoming-events-status.json").read_text())
-        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused"):
+        if receipt["version"] != 1 or receipt["status"] not in ("kept", "refused", "partial"):
             return None
         checked = artifact_outcomes.utc_timestamp(receipt["checkedAt"])
         if checked > now:
             return None
     except (OSError, ValueError, TypeError, KeyError):
         return None
+    if receipt["status"] == "partial":
+        try:
+            report_doc = json.loads((report / "upcoming-events.json").read_text())
+            source = receipt["sourceUpdate"]
+            if (receipt["reason"] != "tpex-notice"
+                    or report_doc["generatedAt"] != receipt["artifactGeneratedAt"]
+                    or report_doc["alertSourceUpdates"]["TWO:notice"] != source
+                    or artifact_outcomes.utc_timestamp(report_doc["generatedAt"]) > checked
+                    or source["status"] not in ("retained", "unavailable")):
+                return None
+            retained = source["status"] == "retained"
+            day = date.fromisoformat(source["through"]).isoformat() if retained else None
+        except (OSError, ValueError, TypeError, KeyError):
+            return None
+        status = "stale"
+        reason = (f"櫃買注意股歷史沿用至 {day}；其他事件已更新。" if retained
+                  else "櫃買注意股來源未核實，本次不列；其他事件已更新。")
+        return dict(id="upcoming-events", name="未來 14 天事件（部分更新）",
+                    market="全球", dataDate=None, generatedAt=report_doc["generatedAt"],
+                    expectedDate=None, lagTradingDays=None, status=status, reason=reason)
     stamp = None
     if receipt["status"] == "kept":
         try:
@@ -739,6 +851,18 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     events_warning = upcoming_warning(Path(root) / "docs/report", now)
     if events_warning:
         sources.append(events_warning)
+    if hold := monthly_revenue_outcome.verified_hold(Path(root) / "docs/report", now):
+        tz = data_status_history.TAIPEI
+        observed = parsed_time(hold["checkedAt"]).astimezone(tz)
+        current = now.astimezone(tz)
+        expected = monthly_revenue_outcome.previous_calendar_month(current, tz=tz)
+        status = "stale" if current.day >= 16 and hold["month"] < expected else "retained"
+        sources.append(dict(id="tw-monthly-revenue-held", name="上櫃月營收沿用",
+                            market="TW", dataDate=None, generatedAt=hold["generatedAt"],
+                            expectedDate=None, lagTradingDays=None, status=status,
+                            reason=f"資料月 {hold['month']}。{observed:%m/%d %H:%M} 台北查核："
+                                   "上櫃來源暫時無法取得，上市與上櫃月營收仍保留上次可驗證的整份快照，"
+                                   "這不是新的月營收交付。"))
     by_id = {row["id"]: row for row in sources}
     ma = by_id.get("ma-selector")
     if ma:
@@ -770,6 +894,24 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         if workflow and workflow.get("conclusion") in ("failure", "timed_out"):
             insider["reason"] += ("最近 SEC Form 4 收集未成功，尚無可驗證的正常輸出。"
                                   "請查看下方工作流程的失敗步驟；失敗不代表本期沒有申報。")
+    insider_report, _ = loaded.get("insider-buys-us.json", (None, None))
+    if (insider and isinstance(insider_report, dict) and insider_report.get("incomplete") is True
+            and insider["status"] != "missing"):
+        insider["reason"] += "部分 Form 4 申報尚未取得；未列出不代表沒有買進。"
+        if insider["status"] == "ok":
+            insider["status"] = "late"
+    skipped = insider_report.get("permanentlySkipped404") if isinstance(insider_report, dict) else None
+    if insider and isinstance(skipped, list) and skipped:
+        insider["reason"] += f"有 {len(skipped)} 份 Form 4 申報超過 7 天仍回傳 404，已永久略過；未列出不代表沒有買進。"
+    report_index, _ = loaded.get("financials/index.json", (None, None))
+    basis_row = by_id.get("financial-basis-review")
+    basis = report_index.get("financialBasisDiagnostics") if isinstance(report_index, dict) else None
+    if basis_row and isinstance(basis, dict):
+        counts = (basis.get("counts") or {}).get("annual") or {}
+        ratio, held = (counts.get(key, 0) for key in ("epsRatioReview", "heldForComparison"))
+        if all(type(n) is int and n >= 0 for n in (ratio, held)):
+            basis_row["reason"] += (f"年度資料有 {held:,} 筆不採為比較基準，"
+                                    f"{ratio:,} 筆稀釋 EPS 與淨利換算值差逾兩倍，列待核對；原報表未改寫。")
     warning = by_id.get("breakout-warning-us")
     archive_us = by_id.get("archive-us")
     if warning and warning["status"] in ("late", "stale") and archive_us and archive_us["status"] != "missing":

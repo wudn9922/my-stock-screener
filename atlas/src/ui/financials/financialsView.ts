@@ -83,6 +83,7 @@ export interface FinancialsView {
   /** EPS display basis the view was built with. */
   epsBasis: EpsDisplayBasis;
   labels: PeriodLabel[];
+  latestSecQuarterSupplement?: boolean;
   metrics: Record<MetricId, MetricView>;
 }
 
@@ -133,7 +134,7 @@ export function buildView(
         average: ratio ? windowAverage(values, window) : null,
       };
     }
-  return { kind, epsBasis, labels, metrics };
+  return { kind, epsBasis, labels, metrics, latestSecQuarterSupplement: ctx.series.secQuarterSupplement?.at(-1) };
 }
 
 // ------------------------------------------------------------------ key metrics (first screen)
@@ -320,8 +321,12 @@ export function metricPeriodText(view: FinancialsView, id: MetricId): string | n
   const latest = view.labels.at(-1);
   if (!latest) return null;
   const shown = index === null ? null : view.labels[index];
-  if (!shown) return `${latest.long}：此欄位無資料`;
-  return shown === latest ? shown.long : `${latest.long} 此欄位尚無資料，顯示 ${shown.long}`;
+  if (shown === latest) return shown.long;
+  const isCashFlow = METRIC_GROUPS.find(group => group.id === 'cashFlow')?.metrics.includes(id);
+  const basis = view.latestSecQuarterSupplement
+    ? isCashFlow ? 'SEC 補值尚無可驗證的單季數值（不以累計替代）' : 'SEC 補值尚未涵蓋此欄位'
+    : shown ? '此欄位尚無資料' : '此欄位無資料';
+  return shown ? `${latest.long} ${basis}，顯示 ${shown.long}` : `${latest.long}：${basis}`;
 }
 
 /** Folded-card line for the summary chips: 「營收 CAGR +6.1% · EPS CAGR +7.0% · 平均 ROIC 22.4%」 (annual window). */

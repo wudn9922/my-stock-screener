@@ -5,6 +5,7 @@
     "foreign-flow.spec.ts",
     "listed-plot.spec.ts",
     "b15-stock-chart.spec.ts",
+    "batch17-warning-year.spec.ts",
     "rut-volume.spec.ts",
     "chart-resume.spec.ts",
     "chart-mobile-recovery.spec.ts",
@@ -96,6 +97,7 @@
     "share-stock.spec.ts",
     "csp-browser.spec.ts",
     "web-push.spec.ts",
+    "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
     "insider-buys.spec.ts"
   ],
@@ -119,6 +121,10 @@
         "desktop-chromium"
       ],
       "reason": "Checks statements and provenance on desktop and explicitly resizes to a phone."
+    },
+    "iphone-chart-panes.spec.ts": {
+      "projects": ["iphone-webkit"],
+      "reason": "Retina iPhone chart pane placement, touch readouts, date/units and phone screenshots."
     },
     "same-time-volume.spec.ts": {
       "projects": [

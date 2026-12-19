@@ -75,9 +75,12 @@ export function SinopacPanel({
       {status && (
         <>
           <p role="status">{code ? statusText : '尚未同步'}</p>
-          {reason && <p>原因：{reason}</p>}
+          {reason && <p>原因：{reason}。上次成功的持股會保留；請先核對來源帳務資料，不必重建金鑰。</p>}
+          {(code === 'login' || code === 'permission') && (
+            <p role="note">請在永豐確認唯讀金鑰與帳務權限，由帳戶擁有者更新伺服器設定後再按同步。請勿把金鑰貼到 Atlas。</p>
+          )}
           <p>
-            上次同步時間：
+            最近同步嘗試：
             {status.lastSyncAt ? formatDateTime(status.lastSyncAt) : '—'}
             ；上次成功：
             {status.lastSuccessAt ? formatDateTime(status.lastSuccessAt) : '—'}

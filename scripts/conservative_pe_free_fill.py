@@ -46,8 +46,14 @@ RSS_STOP = 3  # an hourly run must not walk every stock against a news feed that
 MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one long answer.
 
 
-def route_effort(name):
-    return "high" if name == ORCA_1214_ROUTE else REASONING_EFFORT
+def route_effort(name, book=None):
+    if name != ORCA_1214_ROUTE:
+        return REASONING_EFFORT
+    entry = (book if book is not None else policy.load()).routes.get(name)
+    if (entry is None or entry.model != pe.ORCA_1214_FREE_MODEL or entry.version != "1214"
+            or entry.reasoning_param != "reasoning_effort" or entry.fixed_level):
+        raise pe.Invalid("Route registry does not match the pinned route")
+    return entry.levels[0].effort
 
 
 def scheduled_route(names, mode, max_calls):
@@ -89,17 +95,17 @@ def require_pinned_1214_free(session):
         raise pe.Invalid("Exact OrcaRouter 1214 zero-price catalog unavailable")
 
 
-def route_row(name, daily_limit):
+def route_row(name, daily_limit, *, book=None):
     secret, model = ROUTES[name]
     row = pe.aa_orcarouter_provider(model, daily_limit) if secret == pe.ORCA_SECRET else pe.aa_zro_provider(daily_limit)
     return dict(row, max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS,
-                reasoning_effort=route_effort(name))
+                reasoning_effort=route_effort(name, book))
 
 
-def make_providers(session, env, name, daily_limit, deadline, current=pe.now, **options):
+def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, **options):
     secret = ROUTES[name][0]
     return pe.Providers(session, {secret: env[secret]}, state=pe.empty_budget(current()),
-                        config=[route_row(name, daily_limit)], deadline=deadline, current=current, **options)
+                        config=[route_row(name, daily_limit, book=book)], deadline=deadline, current=current, **options)
 
 
 def upstream_wait(providers, route, fallback):
@@ -109,6 +115,12 @@ def upstream_wait(providers, route, fallback):
     if wait > MAX_WAIT or providers.deadline - providers.clock() < wait + pe.MIN_REMAINING:
         return None
     return wait
+
+
+def pinned_429_wait(providers, route):
+    if route in providers.orca_1214_final_rate_limit:
+        return None
+    return upstream_wait(providers, route, RATE_LIMIT_WAITS[0])
 
 
 def free_left(providers, route):
@@ -135,7 +147,8 @@ def qwen_reports(selected, output):
     return [row[2] for row in sorted(rows, key=lambda row: row[:2])]
 
 
-def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None):
+def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None,
+            *, pinned_lower=None):
     """factories: {route: Providers}. Returns rows of (symbol, route, status, reason).
 
     limit: stop after this many stocks had evidence; a stock without evidence makes way for the next one."""
@@ -173,10 +186,18 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
             target.mkdir(parents=True, exist_ok=True)
             started = time.monotonic()
             route = next(iter(providers.rows))
-            for wait in (*RATE_LIMIT_WAITS, None):
+            pinned = name == ORCA_1214_ROUTE
+            row = providers.rows[route]
+            top_effort = row.get("reasoning_effort")
+            for attempt, wait in enumerate((0, None) if pinned else (*RATE_LIMIT_WAITS, None)):
                 limited_before = providers.failures.get(route, {}).get("http-429", 0)
+                timeouts_before = providers.failures.get(route, {}).get("timeout", 0)
+                posts_before = providers.used.get(route, 0) if pinned else None
                 try:
-                    answer = providers.analyze(public, news, segments)
+                    if pinned and attempt:
+                        answer = providers.analyze(public, news, segments, one_post=True)
+                    else:
+                        answer = providers.analyze(public, news, segments)
                     pe.write_report(target / (safe + ".json"), public, answer, current())
                     status, reason = "written", "Report written"
                 except (pe.Skipped, pe.StopRun) as error:
@@ -184,16 +205,29 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
                 except (pe.Invalid, pe.Transient, requests.RequestException, KeyError, TypeError, ValueError) as error:
                     status, reason = "failed", pe.stock_failure_reason(error)
                 limited = providers.failures.get(route, {}).get("http-429", 0) > limited_before
-                if not limited or wait is None:
-                    break
-                # A per-minute limit, not a refusal: wait and ask again for the same stock.
-                wait = upstream_wait(providers, route, wait)
+                if pinned:
+                    timed_out = providers.failures.get(route, {}).get("timeout", 0) > timeouts_before
+                    if (attempt or pinned_lower is None or status != "failed" or not (limited or timed_out)
+                            or providers.used.get(route, 0) != posts_before + 1
+                            or not pe.provider_available(providers.state, row, providers.current())):
+                        break
+                    wait = pinned_429_wait(providers, route) if limited else 0
+                else:
+                    if not limited or wait is None:
+                        break
+                    # A per-minute limit, not a refusal: wait and ask again for the same stock.
+                    wait = upstream_wait(providers, route, wait)
                 if wait is None:
                     break
                 print(f"rate_limited route={name} symbol={safe} wait={wait}", flush=True)
-                sleep(wait)
+                if wait:
+                    sleep(wait)
                 providers.cooling.pop(route, None)
                 providers.disabled.discard(route)
+                if pinned:
+                    row["reasoning_effort"] = pinned_lower
+            if pinned:
+                row["reasoning_effort"] = top_effort
             seconds = round(time.monotonic() - started)
             rows.append((symbol, name, status, f"{reason} ({seconds}s)"))
             print(f"compare_result route={name} symbol={safe} status={status} seconds={seconds} reason={reason}", flush=True)
@@ -239,11 +273,18 @@ def main(argv=None):
         qwen = qwen_reports(selected, pe.OUTPUT)
         # Prefer stocks with filing segments, then keep the oldest-first order.
         qwen.sort(key=lambda company: not has_segments(company))
-        factories = {name: make_providers(session, env, name, args.count, deadline) for name in names}
+        book = policy.load() if ORCA_1214_ROUTE in names else None
+        pinned_lower = None
+        if book is not None:
+            _, step = ember.registry_route(book, ORCA_1214_ROUTE, ROUTES[ORCA_1214_ROUTE][1],
+                                          route_effort(ORCA_1214_ROUTE, book), current)
+            pinned_lower = step[0] if step else None
+        factories = {name: make_providers(session, env, name, args.count, deadline, book=book) for name in names}
         out = Path(args.out)
-        rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count)
+        rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count,
+                       pinned_lower=pinned_lower)
         content = ("## Conservative PE free-model comparison (nothing published)\n"
-                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]} ({route_effort(n)})' for n in names)} | "
+                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]} ({route_effort(n, book)})' for n in names)} | "
                    f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s\n\n"
                    "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
         content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
@@ -252,9 +293,9 @@ def main(argv=None):
         return
     name = names[0]
     book = policy.load()
-    effort = route_effort(name)
+    effort = route_effort(name, book)
     scored, lower = ember.registry_route(book, name, ROUTES[name][1], effort, current)
-    providers = make_providers(session, env, name, args.max_calls, deadline)
+    providers = make_providers(session, env, name, args.max_calls, deadline, book=book)
     flags = dict(lower=args.replace_lower_score, stale=args.replace_stale)
     input_holds = pe.load_input_holds(current)
     deferred = {symbol: hold for symbol, company in selected.items()
@@ -267,11 +308,15 @@ def main(argv=None):
         # The ember loop picks a fallback; a longer upstream Retry-After wins (at most MAX_WAIT).
         time.sleep(upstream_wait(providers, route, seconds) or seconds)
 
-    # A free-tier 429 is a pacing limit: wait while the upstream's Retry-After fits, stop when it does not.
+    # Only the pinned 1214 route can step down after a 429, instead of repeating Max.
+    # A long Retry-After or an explicit daily/access limit still stops the run.
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                           quota_left=lambda: free_left(providers, route), sleep=pause,
                                           rss_stop=RSS_STOP, effort=effort,
-                                          still=ember.checker(scored, book), lower=lower, input_holds=input_holds)
+                                          still=ember.checker(scored, book), lower=lower,
+                                          bounded_429_step=(lambda: pinned_429_wait(providers, route))
+                                          if name == ORCA_1214_ROUTE else None,
+                                          input_holds=input_holds)
     stop_reason = stop_text(stop_reason, providers, route)
     left = policy.remaining(selected, pe.OUTPUT, scored, book, pe.now())
     content = ("## Conservative PE free fill\n"

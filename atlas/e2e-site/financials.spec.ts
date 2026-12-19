@@ -256,6 +256,37 @@ test('financial controls stay compact and the header scrolls away from the figur
   const bounds = await head.boundingBox();
   // On phones the title, stock tabs and period controls occupy three rows, raising the measured maximum to 149 px.
   expect(bounds!.height).toBeLessThanOrEqual(149);
+  if (page.viewportSize()!.width <= 767) {
+    const original = page.viewportSize()!;
+    const toolbar = head.locator('.fin-head-row');
+    for (const width of [320, 375, 390]) {
+      await page.setViewportSize({ width, height: original.height });
+      // Larger glyph widths reproduce the flex-wrap problem independently of
+      // which CJK fallback font the current WebKit runner ships.
+      await page.evaluate(() => document.documentElement.style.fontSize = '20px');
+      await settleLayout(page);
+      const geometry = await toolbar.evaluate(row => {
+        const bounds = row.getBoundingClientRect();
+        const controls = [...row.querySelectorAll(':scope > .segmented, .fin-quality, .fin-other-queries > summary')];
+        return {
+          rowHeight: bounds.height,
+          headHeight: row.closest('.fin-head')!.getBoundingClientRect().height,
+          allInside: controls.every(control => {
+            const box = control.getBoundingClientRect();
+            return box.width > 0 && box.left >= bounds.left && box.right <= bounds.right &&
+              box.top >= bounds.top && box.bottom <= bounds.bottom &&
+              control.scrollHeight <= control.clientHeight;
+          }),
+        };
+      });
+      expect(geometry.rowHeight).toBeLessThanOrEqual(52);
+      expect(geometry.headHeight).toBeLessThanOrEqual(149);
+      expect(geometry.allInside).toBe(true);
+    }
+    await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
+    await page.setViewportSize(original);
+    await settleLayout(page);
+  }
   await expect(page.locator('.fin-other-queries')).not.toHaveAttribute('open');
   await expect(page.locator('.fin-notes')).not.toHaveAttribute('open');
   const explanation = page.locator('.fin-card[data-group="growth"] .fin-detail > .fin-explanation');
@@ -480,14 +511,36 @@ test('tracked US file exposes all annual periods and retains the quarterly optio
   await expect(page.locator('.fin-table-note')).toContainText('所有已取得期別');
 });
 
-test('SEC actual period end is visible beside the aligned NVDA FY2026 date', async ({ page }) => {
+test('SEC actual period end is the displayed fiscal date without the aligned NVDA FY2026 date', async ({ page }) => {
   await mockFinancials(page, {}, { NVDA: trackedNVDA });
   await page.goto('./?page=financials&symbol=NVDA&p=a');
   await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
   const header = page.locator('.fin-table thead th').filter({ hasText: 'FY2026' });
   await header.scrollIntoViewIfNeeded();
-  await expect(header).toContainText('2026/01/31');
-  await expect(header).toContainText('SEC 2026-01-25');
+  await expect(header.getByTitle('SEC 申報的實際期末日')).toHaveText('2026/01/25');
+  await expect(header).not.toContainText('2026/01/31');
+});
+
+test('NVDA FY2027 Q3 uses October 25 in its headline and statement without changing the fiscal key', async ({ page }) => {
+  const report = {
+    version: 1, symbol: 'NVDA', market: 'US', currency: 'USD', fyEndMonth: 1,
+    quarterly: {
+      end: ['2026-07-26', '2026-10-31'],
+      secEnd: ['2026-07-26', '2026-10-25'],
+      fy: [2027, 2027], fq: [2, 3], src: ['sec', 'sec'],
+      values: { epsDiluted: [2.46, 2.70], revenue: [60_000_000_000, 63_000_000_000] },
+    },
+  };
+  await page.clock.setFixedTime(new Date('2026-12-16T02:18:00Z'));
+  await mockFinancials(page, {}, { NVDA: JSON.stringify(report) });
+  await page.goto('./?page=financials&symbol=NVDA&p=q');
+  const strip = page.getByRole('region', { name: '當季財報' });
+  await expect(strip).toContainText('FY2027 Q3');
+  await expect(strip).toContainText('2026/10/25');
+  await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格' }).click();
+  const header = page.getByRole('columnheader', { name: /^FY27 Q3\b/ });
+  await expect(header.getByTitle('SEC 申報的實際期末日')).toHaveText('2026/10/25');
+  await expect(header).not.toContainText('2026/10/31');
 });
 
 test('restated AD keeps its quarterly basis warning and original-value audit visible', async ({ page }) => {
@@ -720,6 +773,18 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
       const params = new URL(target.url()).searchParams;
       expect(Object.fromEntries(params)).toMatchObject({ symbol: '2330.TW', tf: '1W', p: period, view: 'table', statement });
       expect(await noHorizontalScroll(target)).toBeLessThanOrEqual(0);
+      if ((target.viewportSize()?.width ?? Infinity) <= 1099) {
+        const quote = target.getByTestId('financials-header-quote');
+        const tabs = target.getByRole('navigation', { name: '個股頁面' });
+        await expect(quote).toBeVisible();
+        await expect(tabs).toBeVisible();
+        expect(await tabs.evaluate(node => getComputedStyle(node.parentElement!).gridArea)).toBe('views');
+        const quoteBox = (await quote.boundingBox())!;
+        const tabsBox = (await tabs.boundingBox())!;
+        expect(tabsBox.x + tabsBox.width).toBeLessThanOrEqual(quoteBox.x + 1);
+        expect(tabsBox.y).toBeLessThan(quoteBox.y + quoteBox.height);
+        expect(quoteBox.y).toBeLessThan(tabsBox.y + tabsBox.height);
+      }
       const scroller = target.getByRole('region', { name: `${label}數字表，可左右捲動` });
       const canScroll = await scroller.evaluate((element) => element.scrollWidth > element.clientWidth);
       if (canScroll) {
@@ -1555,4 +1620,36 @@ test('batch14 A7 A9 A11 A12 financial cards disclose their own period and omit o
   await expect(page.getByText('SEC 8-K 重大事件雷達')).toHaveCount(0);
   await expect(page.getByText('美股內部人買進資料暫時無法取得。')).toHaveCount(0);
   await expect(page.getByText('其他財報查詢', { exact: true })).toBeVisible();
+});
+
+
+test('latest SEC 10-Q supplement distinguishes an unfilled quarterly cash flow from the newest balance and tax', async ({ page }) => {
+  // Freeze the receipted periods and few relevant numbers; don't depend on the nightly writer.
+  const receipt = { cik: '0001045810', accession: '0001045810-26-000101', filed: '2026-12-09', form: '10-Q' };
+  const quarterly = {
+    end: ['2026-01-25', '2026-04-26', '2026-07-26', '2026-10-31'],
+    secEnd: ['2026-01-25', '2026-04-26', '2026-07-26', '2026-10-25'],
+    fy: [2026, 2027, 2027, 2027], fq: [4, 1, 2, 3],
+    src: ['sec', 'sec', 'sec', 'sec'], secIncomeFiling: [null, null, null, receipt],
+    values: {
+      revenue: [68_000e6, 81_000e6, 96_221e6, 115_844e6], netIncome: [43_000e6, 53_000e6, 59_688e6, 65_287e6], epsDiluted: [1.71, 2.02, 2.46, 2.7],
+      operatingIncome: [47_000e6, 52_000e6, 63_734e6, 77_520e6], pretaxIncome: [52_000e6, 64_000e6, 71_507e6, 79_017e6], taxProvision: [9000e6, 11000e6, 11_819e6, 13_730e6],
+      operatingCashFlow: [17_000e6, 21_000e6, 24_077e6, null], capex: [2000e6, 2200e6, 2677e6, null],
+      equity: [157_293e6, 190_000e6, 228_984e6, 266_666e6], totalAssets: [206_803e6, 255_000e6, 320_272e6, 372_188e6], totalDebt: [8468e6, 8000e6, 33_366e6, 32_371e6],
+    },
+  };
+  const base = JSON.parse(trackedNVDA);
+  await mockFinancials(page, {}, { NVDA: JSON.stringify({ ...base, quarterly }) });
+  await page.goto('./?page=financials&symbol=NVDA&p=q');
+  for (const group of ['nonOperating', 'returns', 'strength']) {
+    const summary = page.locator(`.fin-card[data-group="${group}"] > summary`);
+    await expect(summary).toContainText('FY2027 Q3');
+    await expect(summary).not.toContainText('顯示 FY2027 Q2');
+  }
+  const cash = page.locator('.fin-card[data-group="cashFlow"]');
+  await expect(cash.locator(':scope > summary')).toContainText(
+    'FY2027 Q3 SEC 補值尚無可驗證的單季數值（不以累計替代），顯示 FY2027 Q2',
+  );
+  await cash.locator(':scope > summary').click();
+  await expect(cash.locator('.fin-headline .fin-period')).toHaveText('FY2027 Q2');
 });

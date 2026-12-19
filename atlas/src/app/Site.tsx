@@ -350,7 +350,7 @@ export function Site() {
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
       case 'sentiment': return <SentimentPage />;
-      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} f={shown.f} />;
+      case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} />;
       case 'watchlist': return <ConsolePage {...pageProps} section="lists" list={shown.list} />;
       case 'console':
         return <ConsolePage {...pageProps} section="settings" view={shown.page === 'console' ? shown.view : undefined} />;
@@ -428,7 +428,7 @@ export function Site() {
           const shown = routeMemory.current.pages[page];
           return shown && (
             <KeptPage key={`${page}:${generations[page] ?? 0}`} page={page} active={route.page === page}>
-              <RouteBoundary resetKey={visits.current.get(page)}>
+              <RouteBoundary resetKey={visits.current.get(page)} active={route.page === page}>
                 <Suspense fallback={pageFallback}>{keptContent(shown)}</Suspense>
               </RouteBoundary>
             </KeptPage>
@@ -457,7 +457,7 @@ export function Site() {
         )}
         {chartVisited.current && !unsupportedStock && (
           <div className="chart-page-host" hidden={route.page !== 'chart'}>
-            <RouteBoundary>
+            <RouteBoundary active={route.page === 'chart'}>
               <Suspense fallback={route.page === 'chart' ? <PageState kind="loading" title="載入圖表工作台…" /> : null}>
               <ChartPage
                 listNav={route.page === 'chart' ? listNav : null}

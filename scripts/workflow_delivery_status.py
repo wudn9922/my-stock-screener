@@ -15,6 +15,7 @@ else:
 ARRIVAL = "External scheduled delivery received"
 DEADLINE = timedelta(minutes=90)
 NOTICE = "External delivery notice accepted"
+UPCOMING_NOTICE = "Upcoming events notice accepted"
 RUN_LIMIT = 8
 ATTEMPT_BUDGET = 18
 ACTIVE_RUN = frozenset({"queued", "in_progress", "requested", "waiting", "pending"})
@@ -27,7 +28,9 @@ EXTERNALLY_EXPECTED = frozenset({
 })
 
 
-OPTIONAL_EXTERNAL = frozenset({"insider-buys-us.yml"})
+# Do not subscribe users to missing-delivery alerts just because a workflow
+# supports an external dispatch. The inventory requires an opted-in run first.
+OPTIONAL_EXTERNAL = frozenset({"insider-buys-us.yml", "refresh-us-rates.yml", "market-calendar.yml"})
 
 
 def matured_slots(filename, now, *, track_optional=False):
@@ -39,8 +42,8 @@ def matured_slots(filename, now, *, track_optional=False):
     clock = guard.clock_for(filename)
     expected = {}
     for cron in (*guard.SCHEDULES[filename][1], *guard.DISPATCH_SLOTS.get(filename, ())):
-        # The Sunday/Monday BTC-only run is a native cadence, not a cron-job.org delivery.
-        if filename == "research-data.yml" and cron == guard.RESEARCH_BTC_ONLY_CRON:
+        # Native-only collections do not require a cron-job.org receipt.
+        if guard.native_only_cron(filename, cron):
             continue
         # One cron may encode multiple independent times, e.g. UTC 17:23
         # *and* 20:23. A single containing_slot(cron) would keep only one.
@@ -68,7 +71,7 @@ def _timestamp(value):
 
 def _receipt_slots(jobs, publication, clock, external, created, now):
     by_slot = set()
-    final_jobs = {recipe[-1][0] for recipe in publication.alternatives}
+    final_jobs = publication.receipt_jobs
     prefix = guard.RECEIPT + " "
     for job in jobs:
         if job.get("name") not in final_jobs:
@@ -103,6 +106,7 @@ def _response(status, missing, dispatched, receipt):
 def observe(fetch, filename, now, previous=None):
     """Fixture-injectable/read-only; null API evidence must never raise an alarm."""
     publication, clock = guard.POLICIES[filename], guard.clock_for(filename)
+    external_clock = guard.clock_for(filename, external=True)
     previous = previous if isinstance(previous, dict) else {}
     dispatched = _timestamp(previous.get("lastDispatchAt"))
     # The pre-monitoring snapshot mixed native and external receipts. Start
@@ -136,7 +140,7 @@ def observe(fetch, filename, now, previous=None):
             for created, row in rows:
                 if created > now:
                     continue  # Keep the snapshot anchored when a new run starts mid-read.
-                implied = guard.dispatch_slot(clock, created) if external else None
+                implied = guard.dispatch_slot(external_clock, created) if external else None
                 still_needed = any(
                     slot not in schedule_receipts and not aliases & dispatch_slots
                     and (implied in aliases if external else created >= slot) for slot, aliases in expected.values()
@@ -163,7 +167,7 @@ def observe(fetch, filename, now, previous=None):
                     jobs = list(guard.paginate(fetch, path, "jobs"))
                     if external and _arrived(filename, jobs):
                         arrived = True
-                    slots = _receipt_slots(jobs, publication, clock, external, created, now)
+                    slots = _receipt_slots(jobs, publication, external_clock if external else clock, external, created, now)
                     if slots:
                         if not optional or external:
                             receipt = max(slots | ({receipt} if receipt else set()))
@@ -190,7 +194,7 @@ def observe(fetch, filename, now, previous=None):
             return _response(status, [], None, None)
         if optional and dispatched:
             # Don't flag dates before an external delivery was ever observed.
-            first_evidenced_slot = guard.dispatch_slot(clock, min(checked_dispatches | {dispatched}))
+            first_evidenced_slot = guard.dispatch_slot(external_clock, min(checked_dispatches | {dispatched}))
             expected = {planned: pair for planned, pair in expected.items() if planned >= first_evidenced_slot
                         or pair[0] >= first_evidenced_slot}
         missed = {planned for planned, (slot, aliases) in expected.items()
@@ -216,7 +220,12 @@ def observe_expected(fetch, now):
         return dict(pool.map(lambda filename: (filename, observe(fetch, filename, now)), sorted(EXTERNALLY_EXPECTED)))
 
 
-def notice_already_accepted(fetch, day, *, run_id=0, run_attempt=1):
+def watchdog_notice_receipts(fetch, day, *, run_id=0, run_attempt=1, find=None):
+    """Return accepted steps and whether the bounded observation was complete."""
+    accepted = set()
+    complete = True
+    external = f"{NOTICE} {day}"
+    upcoming = f"{UPCOMING_NOTICE} {day} "
     # Watchdog is serialized. The API receipt is a second durable check in
     # case the existing cache save failed after the channel accepted delivery.
     start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo("Asia/Taipei")) - timedelta(days=1)
@@ -236,14 +245,22 @@ def notice_already_accepted(fetch, day, *, run_id=0, run_attempt=1):
                 run.get("run_attempt", 1))
             for attempt in range(attempts, max(0, attempts - 3), -1):
                 jobs = guard.paginate(fetch, f"actions/runs/{other_id}/attempts/{attempt}/jobs", "jobs")
-                if any(step.get("name") == f"{NOTICE} {day}" and step.get("status") == "completed"
-                       and step.get("conclusion") == "success"
-                       for job in jobs if job.get("name") == "check" for step in job.get("steps", ())):
-                    return True
+                accepted.update(step["name"] for job in jobs if job.get("name") == "check"
+                                for step in job.get("steps", ()) if isinstance(step.get("name"), str)
+                                and (step["name"] == external or step["name"].startswith(upcoming))
+                                and step.get("status") == "completed" and step.get("conclusion") == "success")
+                if find and find in accepted:
+                    return accepted, False  # The caller only needed this exact positive receipt.
             if attempts > 3:
-                return None
+                complete = False
         # Histories are normally one run per day. At the page limit there
         # may have been unusually many runs today; avoid a duplicate.
-        return None if len(rows) >= RUN_LIMIT else False
-    except (AttributeError, KeyError, TypeError, ValueError, OSError, RuntimeError):
-        return None
+        return accepted, complete and len(rows) < RUN_LIMIT
+    except (AttributeError, KeyError, TypeError, ValueError, OSError, HTTPException, RuntimeError):
+        return accepted, False
+
+
+def notice_already_accepted(fetch, day, *, run_id=0, run_attempt=1):
+    marker = f"{NOTICE} {day}"
+    accepted, complete = watchdog_notice_receipts(fetch, day, run_id=run_id, run_attempt=run_attempt, find=marker)
+    return True if marker in accepted else False if complete else None

@@ -1,3 +1,4 @@
+import { MarketDate } from './MarketDate';
 import { palette } from '../app/palette';
 import { useEffect, useId, useState } from 'react';
 import type { MarketWarnings } from '../report/schema';
@@ -75,12 +76,12 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       <span className="mw-summary-text"><b>多頭末期警示</b><small>{observed} 項觀察 · {unknown} 項資料不足</small></span>
       <span className="mw-summary-count">{correction ? <b>修正中</b> : <><b>{latest.warning_level}</b><small> 項亮燈</small></>}</span>
     </button>
-    {report.update?.status === 'retained' && <p className="mw-update-note" role="status">本市場未更新，保留 {report.asOf} 的已發布資料。原因：{report.update.reason}</p>}
+    {report.update?.status === 'retained' && <p className="mw-update-note" role="status">本市場未更新，保留 <MarketDate value={report.asOf} /> 的已發布資料。原因：{report.update.reason}</p>}
     {correction && <p className="mw-update-note" role="status">
-      目前為修正中，本警示用於多頭末期，暫不適用。{cfg.indices[0]} 距近 60 個有效交易日收盤高點 −{(drawdown * 100).toFixed(1)}% · 資料日 {report.asOf}
+      目前為修正中，本警示用於多頭末期，暫不適用。{cfg.indices[0]} 距近 60 個有效交易日收盤高點 −{(drawdown * 100).toFixed(1)}% · 資料日 <MarketDate value={report.asOf} />
     </p>}
     {(!compact || open) && <div className="mw-detail" id={detailId}>
-    <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{correction ? '修正中，僅列原始燈號' : unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><time>{report.asOf}</time></div>
+    <div className="mw-score"><b>{latest.warning_level} <small>項亮燈</small></b><span>{correction ? '修正中，僅列原始燈號' : unknown ? `${unknown} 項資料不足` : latest.warning_level ? '風險升高' : '目前未亮燈'}</span><MarketDate value={report.asOf} /></div>
     <p className="mw-purpose">不是買賣訊號；回測顯示無法預測修正時點，但亮燈後下一次修正較深的比例較高</p>
     <ul className="mw-lights">{lights.map(light => <li key={light.label} data-state={light.na || light.value === null ? 'na' : light.value ? 'warning' : 'off'}>
       <i aria-hidden="true" /><span>{light.label}</span><b>{light.na ? '不適用（無歷史驗證）' : light.value === null ? (light.reason ?? '資料不足') : light.value ? '警示' : '未亮燈'}</b>
@@ -90,20 +91,20 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
         <label>窗口<select aria-label="警示價量窗口" value={window} onChange={event => setWindow(Number(event.target.value) as typeof window)}>{params.windows.map(value => <option key={value} value={value}>{value} 日</option>)}</select></label></div>
       <p className="source-note">{index.validated ? '僅台股有歷史參考價值' : '此指數無歷史驗證'}{index.proxy ? ` · 成交量代理 ${index.proxy}` : ''} · {sourceLabel(index.meta?.price.source)}{index.proxy && index.meta?.volume ? ` · 量來源：${sourceLabel(index.meta.volume.source)}` : ''}</p>
       <dl className="mw-values"><div><dt>上漲日量增</dt><dd>{ratio(index.latest[`up_vol_up_ratio_${window}`])}</dd></div><div><dt>下跌日量縮</dt><dd>{ratio(index.latest[`down_vol_down_ratio_${window}`])}</dd></div><div><dt>avg60／過去中位數</dt><dd>{ratio(index.latest.avg60)}／{ratio(index.latest.median756)}</dd></div></dl>
-      <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle={`指數價量比例 · ${window} 日${window <= 10 ? '（每週取一次）' : ''}`} showLastValues={false} className="mw-plot" ariaLabel={`${selected} 指數價量比例圖`}
+      <TimeChart lines={withIndex(volumeLines)} format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle={`指數價量比例 · ${window} 日${window <= 10 ? '（每週取一次）' : ''}`} showLastValues={false} className="mw-plot" fullYearTicks ariaLabel={`${selected} 指數價量比例圖`}
         bands={[...grey(selected), ...stateBands(index.series, i => index.series[i]!.vol60_weak === true, palette.red + '28')]} />
       <p className="mw-legend">{scaleLegend} 藍：上漲日量增 · 綠：下跌日量縮 · 黃：60日平均 · 紫虛線：前 {params.medianWindow} 日中位數；紅底：平均低於中位數 {params.volumeGap * 100} 點</p>
     </div>
     <div className="mw-chart-block">
       <dl className="mw-values"><div><dt>領頭羊</dt><dd>{ratio(latest.leader_success)}</dd></div><div><dt>全市場</dt><dd>{ratio(latest.market_success)}</dd></div></dl>
       <TimeChart lines={withIndex([marketLine('leader_success', '領頭羊', COLORS[0]!), marketLine('market_success', '全市場', COLORS[1]!)])}
-        format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle="領頭羊 vs 全市場突破成功率" showLastValues={false} className="mw-plot" ariaLabel="領頭羊與全市場突破成功率圖"
+        format={percent} leftScale={priceScale} rightScale={ratioScale} zoom zoomTitle="領頭羊 vs 全市場突破成功率" showLastValues={false} className="mw-plot" fullYearTicks ariaLabel="領頭羊與全市場突破成功率圖"
         bands={[...grey(cfg.indices[0]!), ...stateBands(report.series, i => report.series[i]!.leader_lag === true, palette.red + '28')]} />
       <p className="mw-legend">{scaleLegend} 藍：領頭羊 · 綠：全市場；上漲走勢且領頭羊落後 {params.leaderGap * 100} 點以上塗色。{cfg.successWindow} 日成熟窗口、{params.smoothDays} 日平均；少於 {params.minBreakouts} 次留空。</p>
     </div>
     <div className="mw-chart-block"><p className="mw-latest">{latest.breakout_count_per_1000 === null ? '資料不足' : number(latest.breakout_count_per_1000)}<small>／近 {params.countWindow} 日</small></p>
       <TimeChart lines={withIndex([marketLine('breakout_count_per_1000', '突破家數', COLORS[0]!), marketLine('count_p30', '歷史分位', COLORS[3]!, true)])}
-        format={number} leftScale={priceScale} rightScale={countScale} zoom zoomTitle="突破家數 · 每千檔" showLastValues={false} className="mw-plot" ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
+        format={number} leftScale={priceScale} rightScale={countScale} zoom zoomTitle="突破家數 · 每千檔" showLastValues={false} className="mw-plot" fullYearTicks ariaLabel="每千檔突破家數圖" bands={grey(cfg.indices[0]!)} />
       <p className="mw-legend">{scaleLegend} 藍：突破家數 · 紫虛線：過去 {params.quantileWindow} 日的 {params.countQuantile * 100}% 分位（至少 {params.quantileMinValid} 個有效值）</p>
     </div>
     <p className="mw-legend">所有圖表灰底：收盤高點至低點跌幅 ≥{percent(params.correctionDrop)} 的修正段（zigzag 事後標註，未完成段會變動）；僅供回顧，不參與燈號。後兩圖的灰底仍以市場基準指數 {cfg.indices[0]} 為準。</p>
@@ -117,7 +118,7 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
       {report.limitations.map(text => <p key={text}>{text}</p>)}
       {data.evidence.map(text => <p className="mw-evidence" key={text}>{text}</p>)}
       <details><summary>完整門檻設定</summary><pre>{JSON.stringify(params, null, 2)}</pre></details>
-      <p>資料日 {report.asOf} · 計算時間 {report.update?.generatedAt ?? data.generatedAt} · 有效 {report.evaluated}／{report.universeCount} 檔 · 名單日 {report.listingAsOf}</p>
+      <p>資料日 <MarketDate value={report.asOf} /> · 計算時間 <MarketDate value={report.update?.generatedAt ?? data.generatedAt} timestamp /> · 有效 {report.evaluated}／{report.universeCount} 檔 · 名單日 <MarketDate value={report.listingAsOf} /></p>
     </ResearchNote>
     </div>}
   </>;
