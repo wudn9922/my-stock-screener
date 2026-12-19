@@ -766,3 +766,6 @@
 {"kind":"workflow","id":"insider-buys-us.yml","status":"success","lastSuccessAt":"2026-12-19T08:50:27+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T08:52:49.021709+00:00"}
 {"kind":"workflow","id":"schedule-us-saturday.yml","status":"success","lastSuccessAt":"2026-12-19T09:05:12+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T09:18:19.560167+00:00"}
 {"kind":"source","id":"themes-us","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-19T09:04:56+00:00","observedAt":"2026-12-19T09:18:19.560167+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"success","lastSuccessAt":"2026-12-19T09:32:25+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T10:43:38.059608+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-19T05:44:33+00:00","reasonCode":"schedule-late","observedAt":"2026-12-19T10:43:38.059608+00:00"}
+{"kind":"source","id":"ma-selector","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-02T11:31:29+00:00","observedAt":"2026-12-19T10:43:38.059608+00:00"}
