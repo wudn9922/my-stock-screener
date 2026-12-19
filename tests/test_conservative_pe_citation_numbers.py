@@ -1,9 +1,11 @@
 """Offline QA of arithmetic identities, source association and narrower segment estimates."""
 import json
+from pathlib import Path
 import unittest
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_quantitative as q
+from scripts.conservative_pe_citation_numbers import cited_number, expected_measure, normalized_reference
 from test_conservative_pe_ai import ANSWER, NEWS, PUBLIC, SEGMENT_EXCERPT, SEGMENTS
 
 
@@ -20,7 +22,30 @@ def receipt(number, body, *, key="Q1", news=(), risk=None, segment=None, ratio=.
                            evidence=body, quantitativeEvidence=[{"id": key, "number": number}]))
 
 
+SHARED_CASES = Path(__file__).resolve().parents[1] / "atlas/tests/fixtures/quant-citation-cases.json"
+
+
 class CitationContractTests(unittest.TestCase):
+    def test_shared_normalized_number_cases_match_the_atlas_validator(self):
+        # atlas/tests/conservative-pe-ai.test.ts runs the same rows through quantCitationNumber.ts.
+        cases = json.loads(SHARED_CASES.read_text(encoding="utf-8"))["cases"]
+        self.assertGreaterEqual(len(cases), 40)
+        self.assertTrue(any(c["expected"] for c in cases) and not all(c["expected"] for c in cases))
+        for case in cases:
+            with self.subTest(text=case["text"]):
+                row = case["receipt"]
+                self.assertEqual(cited_number(row, row["number"], case["text"]), case["expected"])
+
+    def test_structured_reference_folds_width_and_needs_a_currency_for_bare_scales(self):
+        row = {"id": "Q1", "number": "263,000,000,000", "excerpt": "當月營收 263,000,000,000 TWD",
+               "source": "official-monthly", "date": "2026-12-10", "period": "2026-11"}
+        target = expected_measure(row)
+        for ref, expected in (("NT$2,630億", True), ("２,６３０億元", True), ("新台幣 2630 億", True),
+                              ("263,000,000,000", True), ("2,630億", False), ("NT$2,630億股", False),
+                              ("-263,000,000,000", False), ("US$2,630億", False), ("2,630百分點", False)):
+            with self.subTest(ref=ref):
+                self.assertEqual(normalized_reference(row, ref, target), expected)
+
     def bounded(self, rows=(), news=NEWS, segments=None, **kwargs):
         return pe.build_prompt(PUBLIC, q.EvidenceNews(news, rows, **kwargs), segments)[1:]
 

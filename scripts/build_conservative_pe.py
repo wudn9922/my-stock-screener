@@ -845,9 +845,11 @@ def validate_answer(raw, news, segments):
                        metric=segments.get("metric", "operating-income"), excerpt=excerpt, maxRatio=maximum)
     # The matched narrative must describe a hypothesis, not a forecast or
     # confirmation. Numeric failures never erase the grounded narrative.
-    if (not can_quantify or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", answer["evidence"], re.I)
-            or (segment is not None and ratio is not None
-                and ratio > quantitative.supported_segment_cap(segment, citations))):
+    # Every non-null ratio needs at least one valid cited [Qn] source row, and
+    # without corroborating adverse evidence at most half of any cited exposure.
+    if (not can_quantify or not citations
+            or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", answer["evidence"], re.I)
+            or (ratio is not None and ratio > quantitative.supported_cap(segment, citations))):
         ratio = None
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"
                   and any(row["corroborates"] for row in citations) else "low")
@@ -1387,11 +1389,11 @@ def build_prompt(public, news, segments, row=None):
               "a supplied quantitativeSources [Qn], its matching number and unit in its own evidence clause, plus {id,number}. "
               "Separate citations with semicolons. Commas and exact same-currency unit conversions are allowed. "
               "Dates, ticker IDs and headlines cannot prove an amount. Cap by the lowest cited limit. "
-              "Without separate verified adverse numeric news or official evidence, at most half the cited annual segment share. "
-              "A product cap is its verified share; "
-              "customer share is additionally capped at 15%; company revenue or an operating event is a proxy capped at 10%. "
+              "Without separate verified adverse numeric news or official evidence, at most half of any cited "
+              "segment, product, region or customer share. "
+              "Customer share is additionally capped at 15%; company revenue or an operating event is a proxy capped at 10%. "
               "A numeric recent full-text adverse event must be cited for medium confidence; otherwise use low. "
-              "If not supported use null for affectedEarningsRatio, but keep the narrative; do not calculate EPS or PE. "
+              "Prefer a cited hypothetical ratio to null. Otherwise use null, but keep the narrative; no EPS or PE. "
               "JSON only: concern, evidence, affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
               "news (array of {url,date}), segmentEvidence (exact facts key or null), "
               "riskEvidence (exact full riskFactors entry or null), quantitativeEvidence (array of {id,number}, or []). "
@@ -2064,6 +2066,69 @@ def write_json(path, result):
     jsonio.write_json_atomic(path, result, newline=True, create_dirs=False, mode=0o666)
 
 
+# Before/after of every report this process replaced (daily, free and ember fills).
+# Each entry point renders only the entries added after it started.
+REPORT_CHANGES = []
+
+
+def report_sources(report):
+    """Clickable source URLs a report cites: news, [Qn] rows, filing segment, risk and announcements."""
+    urls = set()
+    for key in ("news", "quantitativeCitations", "officialAnnouncements"):
+        rows = report.get(key)
+        for row in rows if isinstance(rows, list) else ():
+            if isinstance(row, dict) and isinstance(row.get("url"), str):
+                urls.add(row["url"])
+    for key in ("segment", "riskSource"):
+        row = report.get(key)
+        if isinstance(row, dict) and isinstance(row.get("url"), str):
+            urls.add(row["url"])
+    return urls
+
+
+def report_change(old, new):
+    """Report-level diff of ratio, confidence and cited sources for one replaced report."""
+    def side(report):
+        ratio = report.get("affectedEarningsRatio")
+        return dict(ratio=ratio if type(ratio) in (int, float) else None,
+                    confidence=report.get("confidence") if isinstance(report.get("confidence"), str) else None,
+                    model=report.get("model") if isinstance(report.get("model"), str) else None,
+                    effort=report.get("modelEffort") if isinstance(report.get("modelEffort"), str) else None,
+                    generatedAt=report.get("generatedAt") if isinstance(report.get("generatedAt"), str) else None,
+                    sources=len(report_sources(report)))
+    before, after = report_sources(old), report_sources(new)
+    return dict(symbol=new["symbol"], before=side(old), after=side(new),
+                added=sorted(after - before), removed=sorted(before - after))
+
+
+def _ratio_text(value):
+    return "null" if value is None else f"{value:.4f}"
+
+
+def report_change_line(change):
+    before, after = change["before"], change["after"]
+    return (f"report_change symbol={normalize(change['symbol']) or '-'} "
+            f"ratio={_ratio_text(before['ratio'])}->{_ratio_text(after['ratio'])} "
+            f"confidence={before['confidence'] or '-'}->{after['confidence'] or '-'} "
+            f"sources={before['sources']}->{after['sources']} added={len(change['added'])} removed={len(change['removed'])}")
+
+
+def report_change_summary(changes):
+    """Markdown before/after table for replaced reports; empty when nothing was replaced."""
+    if not changes:
+        return ""
+    def model(side):
+        return f"{side['model'] or '-'}" + (f" ({side['effort']})" if side["effort"] else "")
+    lines = [f"## Replaced reports: before → after ({len(changes)})", "",
+             "| Symbol | Ratio | Confidence | Sources | Added | Removed | Model |", "|---|---|---|---|---:|---:|---|"]
+    for change in changes:
+        before, after = change["before"], change["after"]
+        lines.append(f"| {normalize(change['symbol']) or '-'} | {_ratio_text(before['ratio'])} → {_ratio_text(after['ratio'])} | "
+                     f"{before['confidence'] or '-'} → {after['confidence'] or '-'} | {before['sources']} → {after['sources']} | "
+                     f"{len(change['added'])} | {len(change['removed'])} | {model(before)} → {model(after)} |")
+    return "\n".join(lines) + "\n\n"
+
+
 def write_report(path, public, answer, current):
     baseline = public["baseline"]
     ratio = answer["affectedEarningsRatio"]
@@ -2072,7 +2137,19 @@ def write_report(path, public, answer, current):
         raise Invalid("Invalid calculated EPS")
     result = dict(version=1, promptVersion=PROMPT_VERSION, symbol=public["symbol"], generatedAt=current.isoformat(),
                   baseline=baseline, scenarioEps=scenario, **answer)
+    old = None
+    try:
+        if path.is_file() and not path.is_symlink():
+            old = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        old = None
     write_json(path, result)
+    if not isinstance(old, dict):
+        return None
+    change = report_change(old, result)
+    REPORT_CHANGES.append(change)
+    print(report_change_line(change), flush=True)
+    return change
 
 
 def public_symbols(directory=FINANCIALS):
@@ -2820,6 +2897,7 @@ def main():
         rest = [r for r in chosen if r["symbol"] not in reserved]
         chosen = missing_first + pending
         chosen.extend(rest[:max(0, cap - state["used"] - len(chosen))])
+    changes_from = len(REPORT_CHANGES)
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
                              upgrade=eligible if extra and not private else None,
                              aa_thresholds=upgrader.thresholds if upgrader else None)
@@ -2838,6 +2916,7 @@ def main():
                f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"}\n\n'
                f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]])}\n'
                f'{validation_skip_summary(counts)}'
+               f'{report_change_summary(REPORT_CHANGES[changes_from:])}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
     for key in providers.rows:
         content += f'| {key} | {providers.used.get(key, 0)} | {providers.retries.get(key, 0)} | {state["providers"].get(key, 0)} |\n'

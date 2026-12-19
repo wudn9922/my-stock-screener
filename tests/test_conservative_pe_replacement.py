@@ -314,5 +314,53 @@ class SnapshotTests(unittest.TestCase):
             with self.assertRaises(pe.Invalid):
                 policy.load_snapshot(Path(directory) / "missing.json")
 
+
+class ReportChangeTests(unittest.TestCase):
+    """Before/after comparison output for every replaced report."""
+    PUBLIC = {"symbol": "TEST", "baseline": {"eps": 10.0}}
+    OLD = dict(concern="c", evidence="e", affectedEarningsRatio=.2, confidence="medium", provider="groq-qwen",
+               model="qwen/qwen3.8-27b", segment={"url": "https://www.sec.gov/Archives/edgar/a.htm"},
+               news=[{"url": "https://news.example.com/a", "date": "2026-12-01", "title": "t"},
+                     {"url": "https://news.example.com/b", "date": "2026-12-02", "title": "t"}])
+    NEW = dict(concern="c", evidence="e", affectedEarningsRatio=None, confidence="low", provider="orcarouter-aa",
+               model="deepseek/deepseek-v4.1-flash-1214-free", modelEffort="max", segment=None,
+               news=[{"url": "https://news.example.com/b", "date": "2026-12-02", "title": "t"}],
+               quantitativeCitations=[{"id": "Q1", "url": "https://mops.twse.com.tw/mops/web/t163sb04"}],
+               riskSource={"url": "https://www.sec.gov/Archives/edgar/b.htm"})
+
+    def test_first_write_has_no_change_and_replacement_reports_ratio_confidence_and_sources(self):
+        start = len(pe.REPORT_CHANGES)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "TEST.json"
+            self.assertIsNone(pe.write_report(path, self.PUBLIC, self.OLD, NOW - dt.timedelta(days=30)))
+            self.assertEqual(len(pe.REPORT_CHANGES), start)
+            change = pe.write_report(path, self.PUBLIC, self.NEW, NOW)
+            self.assertEqual(json.loads(path.read_text())["model"], self.NEW["model"])
+        self.assertEqual(pe.REPORT_CHANGES[start:], [change])
+        self.assertEqual(change["before"], dict(ratio=.2, confidence="medium", model="qwen/qwen3.8-27b", effort=None,
+                                                generatedAt=(NOW - dt.timedelta(days=30)).isoformat(), sources=3))
+        self.assertEqual(change["after"], dict(ratio=None, confidence="low", model=self.NEW["model"], effort="max",
+                                               generatedAt=NOW.isoformat(), sources=3))
+        self.assertEqual(change["added"], ["https://mops.twse.com.tw/mops/web/t163sb04",
+                                           "https://www.sec.gov/Archives/edgar/b.htm"])
+        self.assertEqual(change["removed"], ["https://news.example.com/a", "https://www.sec.gov/Archives/edgar/a.htm"])
+        self.assertEqual(pe.report_change_line(change),
+                         "report_change symbol=TEST ratio=0.2000->null confidence=medium->low sources=3->3 added=2 removed=2")
+        table = pe.report_change_summary([change])
+        self.assertIn("## Replaced reports: before → after (1)", table)
+        self.assertIn("| TEST | 0.2000 → null | medium → low | 3 → 3 | 2 | 2 | qwen/qwen3.8-27b → "
+                      "deepseek/deepseek-v4.1-flash-1214-free (max) |", table)
+        self.assertEqual(pe.report_change_summary([]), "")
+
+    def test_unreadable_prior_file_is_not_reported_as_a_replacement(self):
+        start = len(pe.REPORT_CHANGES)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "TEST.json"
+            path.write_text("{not json")
+            self.assertIsNone(pe.write_report(path, self.PUBLIC, self.NEW, NOW))
+            self.assertEqual(json.loads(path.read_text())["confidence"], "low")
+        self.assertEqual(len(pe.REPORT_CHANGES), start)
+
+
 if __name__ == "__main__":
     unittest.main()

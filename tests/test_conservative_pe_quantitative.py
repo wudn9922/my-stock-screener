@@ -57,7 +57,9 @@ class QuantitativeReports(unittest.TestCase):
                 self.assertEqual(result["quantitativeCitations"], [])
 
     def test_customer_cap_and_product_cap_preserve_only_valid_estimates(self):
-        for company, literal, good, bad in ((TSMC, "19%", .15, .150001), (DELTA, "34%", .34, .340001)):
+        # Without corroborating adverse evidence each exposure allows at most
+        # half its disclosed share (FILING_ONLY_MAX_SHARE), within the kind cap.
+        for company, literal, good, bad in ((TSMC, "19%", .095, .095001), (DELTA, "34%", .17, .170001)):
             with self.subTest(symbol=company["symbol"]):
                 facts = q.curated_issuer_receipts(company, NOW.date())
                 score, _ = self.validate(company, facts, good, literal)
@@ -73,6 +75,37 @@ class QuantitativeReports(unittest.TestCase):
                 self.assertIsNone(mismatched["affectedEarningsRatio"])
                 missing, _ = self.validate(company, facts, .03, literal, news=[HEADLINE], evidence="假設但沒有括號或原數")
                 self.assertIsNone(missing["affectedEarningsRatio"])
+
+    def test_filing_only_half_cap_covers_every_exposure_kind(self):
+        def row(kind, number, cap, **extra):
+            return q.source_row(kind, "official-mops-annual", "https://doc.twse.com.tw/server-java/t57sb01?co_id=2308",
+                                "2026-03-31", f"占比 {number}", number, cap, period="2025-12-31") | extra
+        product, region, customer = row("product", "60%", .60), row("geography", "40%", .40), row("customer", "40%", .15)
+        self.assertEqual(q.supported_cap(None, [product]), .30)
+        self.assertEqual(q.supported_cap(None, [region]), .20)
+        # Half the disclosed 40% is 20%, still within the 15% customer cap.
+        self.assertEqual(q.supported_cap(None, [customer]), .15)
+        self.assertEqual(q.supported_cap(None, [row("customer", "19%", .15)]), .095)
+        self.assertEqual(q.supported_cap(None, []), 0.0)
+        proxy = q.source_row("revenue-proxy", "official-monthly", "https://openapi.twse.com.tw/v1/opendata/t187ap05_L",
+                             "2026-12-10", "x", "940", .06, period="2026-11")
+        # An official adverse measurement corroborates; the lowest cited cap still binds.
+        self.assertEqual(q.supported_cap(None, [product, proxy]), .06)
+        self.assertTrue(q.corroborated([product, proxy]))
+        self.assertFalse(q.corroborated([product, proxy | {"url": "https://example.com/monthly"}]))
+        segment = {"url": "https://www.sec.gov/Archives/edgar/data/1/a.htm", "maxRatio": .4}
+        self.assertEqual(q.supported_cap(segment, []), .2)
+        self.assertEqual(q.supported_segment_cap(segment, []), .2)
+        self.assertEqual(q.supported_cap(segment, [proxy]), .06)
+
+    def test_non_null_ratio_requires_a_cited_source(self):
+        facts = q.curated_issuer_receipts(DELTA, NOW.date())
+        # Same estimate without any [Qn] citation: the narrative stays, the ratio does not.
+        bare, _ = self.validate(DELTA, facts, .1, None, news=[HEADLINE], evidence="假設基礎設施營收減少 34%。")
+        self.assertEqual((bare["affectedEarningsRatio"], bare["quantitativeCitations"]), (None, []))
+        cited, _ = self.validate(DELTA, facts, .1, "34%")
+        self.assertEqual(cited["affectedEarningsRatio"], .1)
+        self.assertTrue(cited["quantitativeCitations"])
 
     def test_raw_publisher_body_can_corroborate_medium_not_title_or_other_issuer(self):
         real = {"url": "https://publisher.example.org/articles/checked", "date": "2026-12-16",
@@ -154,7 +187,7 @@ class QuantitativeReports(unittest.TestCase):
         ledger = Mock()
         session = Mock()
         curated = q.curated_issuer_receipts(DELTA, NOW.date())
-        session.post.return_value = model_answer("gemini", response_for(.20, "34%"))
+        session.post.return_value = model_answer("gemini", response_for(.15, "34%"))
         row = next(row for row in pe.load_providers() if row["id"] == "gemini-flash")
         provider = pe.Providers(session, {"GEMINI_API_KEY": "offline fixture"}, state=state,
                                 publish=ledger, current=lambda: NOW, sleep=Mock(), config=[row])
@@ -168,8 +201,8 @@ class QuantitativeReports(unittest.TestCase):
             counts = pe.refresh_reports(initial, output, state, Mock(), sec, provider, ledger, current=lambda: NOW)
             self.assertEqual(counts["written"], 1)
             report = json.loads(path.read_text())
-            self.assertEqual(report["affectedEarningsRatio"], .20)
-            self.assertEqual(report["scenarioEps"], 8)
+            self.assertEqual(report["affectedEarningsRatio"], .15)
+            self.assertEqual(report["scenarioEps"], 8.5)
             self.assertEqual(report["confidence"], "low")
             self.assertEqual(report["quantitativeCitations"][0]["date"], "2026-12-09")
             self.assertIsNone(report["segment"])

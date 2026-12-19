@@ -23,6 +23,18 @@ SUFFIX = re.compile(
 )
 PREFIX = re.compile(rf"(?:(NT\$|US\$|新臺幣|新台幣|(?:{CODES})\b)|(ratio|比率|比例))\s*[:：]?\s*$", re.I)
 WORD_SCALES = {"thousand": 3, "million": 6, "billion": 9}
+# A bare Chinese scale (2,630億) is an amount only after an explicit currency
+# prefix such as NT$, 新台幣 or USD; alone it could count shares or units.
+BARE_SCALES = {"千": 3, "萬": 4, "百萬": 6, "億": 8}
+# Full-width digits, Latin letters and ％ ［ ］ ＋ － ． ＄ fold to ASCII so
+# ２,６３０億元 [Ｑ１] reads like 2,630億元 [Q1]. Clause punctuation (，；：！？)
+# is left alone. Keep in sync with atlas/src/fundamentals/quantCitationNumber.ts.
+FULL_WIDTH = {code: code - 0xFEE0 for code in (*range(0xFF10, 0xFF1A), *range(0xFF21, 0xFF3B), *range(0xFF41, 0xFF5B),
+                                                0xFF05, 0xFF3B, 0xFF3D, 0xFF0B, 0xFF0D, 0xFF0E, 0xFF04)}
+
+
+def fold(text):
+    return text.translate(FULL_WIDTH) if isinstance(text, str) else text
 
 
 def decimal(text):
@@ -43,7 +55,15 @@ def measure_at(match, text, *, allow_twd):
     unit = suffix[1] if suffix else ""
     if unit in ("%","％"):
         return ("ratio", "", number / 100) if not source_currency else None
-    if unit in ("百分點", "個百分點", "倍", "億", "萬", "千", "百萬"):
+    if unit in BARE_SCALES:
+        # 2,630億股 or 2,630億營收: another word follows, so the scale is not
+        # provably a currency amount even after NT$.
+        if not source_currency or re.match(r"[A-Za-z\u3400-\u9fff]", following[suffix.end():]):
+            return None
+        with localcontext() as ctx:
+            ctx.prec = 40
+            return ("money", source_currency, number.scaleb(BARE_SCALES[unit]))
+    if unit in ("百分點", "個百分點", "倍"):
         return None
     if unit.lower() in ("ratio", "比例", "比率") or prefix and prefix[2]:
         return ("ratio", "", number) if not source_currency and (not unit or unit.lower() in ("比例", "比率", "ratio")) else None
@@ -71,12 +91,12 @@ def measure_at(match, text, *, allow_twd):
 
 
 def expected_measure(row):
-    number = row.get("number", "")
+    number = fold(row.get("number", ""))
     if not isinstance(number, str) or not (literal := SOURCE_NUMBER.fullmatch(number)) or decimal(literal[1]) is None:
         return None
     if literal[2]:
         return ("ratio", "", decimal(literal[1]) / 100)
-    excerpt = row.get("excerpt", "")
+    excerpt = fold(row.get("excerpt", ""))
     if not isinstance(excerpt, str):
         return None
     matches = [measure_at(m, excerpt, allow_twd=row.get("source") == "official-quarterly")
@@ -88,8 +108,9 @@ def expected_measure(row):
 def normalized_reference(row, ref, target):
     if not isinstance(ref, str) or not 0 < len(ref) <= 80:
         return False
+    ref = fold(ref)
     plain = SOURCE_NUMBER.fullmatch(ref.strip())
-    original = SOURCE_NUMBER.fullmatch(row["number"])
+    original = SOURCE_NUMBER.fullmatch(fold(row["number"]))
     # In the structured number slot a plain amount can copy the receipt's
     # original displayed scale. Every converted scale must provide its unit.
     if plain and not plain[2] and target[0] != "ratio":
@@ -130,7 +151,7 @@ def cited_number(row, ref, text):
     target = expected_measure(row)
     if target is None or not normalized_reference(row, ref, target):
         return False
-    for clause in CLAUSE.split(text):
+    for clause in CLAUSE.split(fold(text)):
         if MARKER.findall(clause) != [f"[{row['id']}]"] or not correct_period(row, clause):
             continue
         measurement = YEAR.sub("", FULL_PERIOD.sub("", QUARTER.sub("", MARKER.sub("", clause))))

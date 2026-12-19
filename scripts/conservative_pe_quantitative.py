@@ -354,13 +354,44 @@ def cited_facts(references, facts, evidence, ratio, segment_excerpt):
     return rows, valid and ratio <= min(row["cap"] for row in rows)
 
 
-def supported_segment_cap(segment, citations):
-    # Only a separately sourced, cited downside measurement corroborates.
-    # RSS titles, annual risk text, and non-adverse revenue mix do not.
-    filing = segment["url"].split("#", 1)[0]
-    corroborated = any(
+EXPOSURE_KINDS = frozenset({"segment", "product", "geography", "customer"})
+
+
+def corroborated(citations, segment=None):
+    """Only a separately sourced, cited downside measurement corroborates.
+
+    RSS titles, annual risk text, and non-adverse revenue mix do not.
+    """
+    filing = segment["url"].split("#", 1)[0] if segment else None
+    return any(
         row["url"].split("#", 1)[0] != filing and row["kind"] == "revenue-proxy"
         and (row["url"] in OFFICIAL_CORROBORATION.get(row["source"], ()) or row["source"] == "article" and row["corroborates"])
         for row in citations
     )
-    return segment["maxRatio"] * (1 if corroborated else FILING_ONLY_MAX_SHARE)
+
+
+def exposure_share(row):
+    """The disclosed exposure share behind a row's cap (before any kind cap)."""
+    number = row.get("number")
+    if row["kind"] != "segment" and isinstance(number, str) and re.fullmatch(PERCENT, number):
+        return float(number[:-1]) / 100
+    return row["cap"]
+
+
+def supported_cap(segment, citations):
+    """Ceiling for a cited ratio: every cited cap, and half of every exposure without corroboration.
+
+    The filing-only rule (FILING_ONLY_MAX_SHARE) covers segment, product,
+    geography and customer shares alike: an annual or issuer-reported mix says
+    how large an exposure is, not that any of it is being lost.
+    """
+    full = corroborated(citations, segment)
+    caps = [row["cap"] if full or row["kind"] not in EXPOSURE_KINDS
+            else min(row["cap"], exposure_share(row) * FILING_ONLY_MAX_SHARE) for row in citations]
+    if segment is not None:
+        caps.append(segment["maxRatio"] * (1 if full else FILING_ONLY_MAX_SHARE))
+    return min(caps) if caps else 0.0
+
+
+def supported_segment_cap(segment, citations):
+    return segment["maxRatio"] * (1 if corroborated(citations, segment) else FILING_ONLY_MAX_SHARE)

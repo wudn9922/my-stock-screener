@@ -17,7 +17,14 @@ const wordScale: Record<string, number> = { thousand: 3, million: 6, billion: 9 
 const unitWords = [...Object.keys(twd), ...Object.keys(usd)].sort((a, b) => b.length - a.length).join('|');
 const suffix = new RegExp(String.raw`^\s*([%％]|百分點|個百分點|比例|比率|ratio\b|倍|(?:thousand|million|billion)\s+(?:${codes})\b|(?:${codes})\b|${unitWords}|億|萬|千|百萬)`, 'i');
 const prefix = new RegExp(String.raw`(?:(NT\$|US\$|新臺幣|新台幣|(?:${codes})\b)|(ratio|比率|比例))\s*[:：]?\s*$`, 'i');
-const unsupported = new Set(['百分點', '個百分點', '倍', '億', '萬', '千', '百萬']);
+const unsupported = new Set(['百分點', '個百分點', '倍']);
+// A bare Chinese scale (2,630億) is an amount only after an explicit currency
+// prefix such as NT$, 新台幣 or USD; alone it could count shares or units.
+const bareScale: Record<string, number> = { 千: 3, 萬: 4, 百萬: 6, 億: 8 };
+// Full-width digits, Latin letters and ％ ［ ］ ＋ － ． ＄ fold to ASCII; clause
+// punctuation (，；：！？) is left alone. Same table as the Python fold().
+const fullWidth = /[\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A\uFF05\uFF3B\uFF3D\uFF0B\uFF0D\uFF0E\uFF04]/g;
+const fold = (text: string) => text.replace(fullWidth, char => String.fromCharCode(char.charCodeAt(0) - 0xFEE0));
 const currencies: Record<string, string> = { 'NT$': 'TWD', 'US$': 'USD', 新臺幣: 'TWD', 新台幣: 'TWD' };
 
 type Receipt = { id: string; number: string; excerpt: string; source: string; date: string; period: string | null };
@@ -47,6 +54,10 @@ function tokenMeasure(token: RegExpMatchArray, text: string, allowTwd: boolean):
     if (declared) return null;
     kind = 'ratio';
     shift = -2;
+  } else if (Object.hasOwn(bareScale, unit)) {
+    // 2,630億股 or 2,630億營收: another word follows, so not provably money.
+    if (!declared || /^[A-Za-z\u3400-\u9fff]/.test(right.slice(follow![0].length))) return null;
+    kind = 'money'; currency = declared; shift = bareScale[unit];
   } else if (unsupported.has(unit)) {
     return null;
   } else if (['ratio', '比例', '比率'].includes(unit.toLowerCase()) || lead?.[2]) {
@@ -76,7 +87,8 @@ function same(a: Measure | null, b: Measure | null): boolean {
   return a !== null && b !== null && a.kind === b.kind && a.currency === b.currency && a.amount === b.amount;
 }
 
-function expected(row: Receipt): Measure | null {
+function expected(receipt: Receipt): Measure | null {
+  const row = { ...receipt, number: fold(receipt.number), excerpt: fold(receipt.excerpt) };
   const raw = original.exec(row.number);
   if (!raw) return null;
   if (raw[2]) {
@@ -108,7 +120,7 @@ function rightPeriod(receipt: Receipt, text: string): boolean {
 export function trustedCitationNumber(row: Receipt, text: string): boolean {
   const target = expected(row);
   if (!target) return false;
-  return text.split(clause).some(piece => {
+  return fold(text).split(clause).some(piece => {
     const markers = piece.match(marker);
     if (markers?.length !== 1 || markers[0] !== `[${row.id}]` || !rightPeriod(row, piece)) return false;
     const value = piece.replace(marker, '').replace(quarters(), '').replace(periods(), '').replace(fy(), '');

@@ -289,8 +289,11 @@ class TaiwanEvidenceTests(unittest.TestCase):
                            ({"officialAnnouncements": ["A2"]}, "official-announcement-not-in-input")):
             with self.assertRaisesRegex(pe.ProviderInvalid, error):
                 pe.validate_answer(json.dumps(response | bad), bounded, segments)
-        valid = pe.validate_answer(json.dumps(response | {"affectedEarningsRatio": .2}), bounded, segments)
-        self.assertEqual(valid["affectedEarningsRatio"], .2)
+        # The annual 30.50% product share is filing-only: at most half of it.
+        over_half = pe.validate_answer(json.dumps(response | {"affectedEarningsRatio": .2}), bounded, segments)
+        self.assertIsNone(over_half["affectedEarningsRatio"])
+        valid = pe.validate_answer(json.dumps(response | {"affectedEarningsRatio": .15}), bounded, segments)
+        self.assertEqual(valid["affectedEarningsRatio"], .15)
         self.assertEqual(valid["confidence"], "low")
 
 

@@ -101,6 +101,13 @@ const quantitativeCitationSchema = z.object({
 }).strict();
 type QuantitativeCitation = z.infer<typeof quantitativeCitationSchema>;
 
+const exposureKinds = new Set<QuantitativeCitation['kind']>(['segment', 'product', 'geography', 'customer']);
+// The disclosed exposure share behind a row's cap, before any kind cap.
+function exposureShare(row: QuantitativeCitation): number {
+  return row.kind !== 'segment' && /^[0-9]{1,3}(?:\.[0-9]{1,4})?[%％]$/.test(row.number)
+    ? Number(row.number.slice(0, -1)) / 100 : row.cap;
+}
+
 function containsNumber(text: string, number: string): boolean {
   const literal = number.replaceAll('.', '\\.');
   return new RegExp(`(?:^|[^0-9.,%％])${literal}(?![0-9,%％]|\\.[0-9])`).test(text);
@@ -193,8 +200,10 @@ export const scenarioSchema = z.object({
     return z.NEVER;
   }
   const segment = value.segment;
-  const corroborated = segment !== null && citations.some(row => row.kind === 'revenue-proxy'
-    && row.url.split('#')[0] !== segment.url.split('#')[0]
+  // Same rule as scripts/conservative_pe_quantitative.py supported_cap: without a
+  // separately sourced adverse measurement, at most half of any cited exposure.
+  const corroborated = citations.some(row => row.kind === 'revenue-proxy'
+    && (segment === null || row.url.split('#')[0] !== segment.url.split('#')[0])
     && ((row.source === 'official-monthly' || row.source === 'official-quarterly')
       ? (officialCorroboration[row.source] as readonly string[]).includes(row.url)
       : row.source === 'article' && row.corroborates));
@@ -202,7 +211,8 @@ export const scenarioSchema = z.object({
   const eps = value.scenarioEps;
   const admitted = ratio !== null && eps !== null && citations.length > 0
     && citations.length === value.quantitativeCitations.length
-    && citations.every(row => ratio <= row.cap)
+    && citations.every(row => ratio <= (corroborated || !exposureKinds.has(row.kind) ? row.cap
+      : Math.min(row.cap, exposureShare(row) * FILING_ONLY_MAX_SHARE)))
     && (segment === null || ratio <= segment.maxRatio * (corroborated ? 1 : FILING_ONLY_MAX_SHARE))
     && Math.abs(eps - value.baseline.eps * (1 - ratio)) <= 1e-8;
   return { ...value, riskEvidence: value.riskSource ? value.riskEvidence : null,
