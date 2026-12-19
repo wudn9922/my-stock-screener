@@ -229,3 +229,65 @@ test('C16: the initial market route does not request unrelated settings and data
     body: JSON.stringify(scripts, null, 2), contentType: 'application/json',
   });
 });
+
+test('C16: a failed first-use legacy chunk leaves navigation and same-route reload available', async ({ page }) => {
+  await mockSite(page);
+  let broken = true;
+  let legacyRequests = 0;
+  let reloadedLegacy = false;
+  // A retry fetches the site's current graph; WebKit can retain failed module URLs.
+  await page.route('**/assets/index-*.js', async route => {
+    if (broken) { await route.continue(); return; }
+    const response = await route.fetch();
+    const body = (await response.text()).replace(/LegacyImportCard-[\w-]+\.js/g, match => match + '?c16=restored');
+    await route.fulfill({ response, body });
+  });
+  await page.route(url => /\/assets\/LegacyImportCard-[\w-]+\.js$/.test(url.pathname), async route => {
+    legacyRequests++;
+    if (broken) {
+      await route.fulfill({ status: 503, headers: { 'cache-control': 'no-store' }, body: 'temporary legacy bundle failure' });
+      return;
+    }
+    reloadedLegacy ||= new URL(route.request().url()).searchParams.get('c16') === 'restored';
+    await route.continue();
+  });
+  await page.goto('./?page=markets&market=tw');
+  await expect(page.locator('.index-card').first()).toBeVisible();
+  expect(legacyRequests).toBe(0);
+  const nav = page.getByRole('navigation', { name: '主要頁面' }).filter({ visible: true });
+  await nav.getByRole('button', { name: '我的', exact: true }).click();
+  await expect.poll(() => legacyRequests).toBeGreaterThan(0);
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'console');
+  const fallback = page.getByRole('alert').filter({ hasText: '舊版資料暫時無法開啟' });
+  await expect(fallback).toBeVisible();
+  await expect(nav.getByRole('button', { name: '市場', exact: true })).toBeVisible();
+  const consoleUrl = page.url();
+  broken = false;
+  await fallback.getByRole('button', { name: '重新載入', exact: true }).click();
+  await expect.poll(() => reloadedLegacy).toBe(true);
+  await expect(page).toHaveURL(consoleUrl);
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'console');
+  await expect(fallback).toHaveCount(0);
+});
+
+test('C16: compact storage status reports a failed first-use recheck without leaving the page', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  let requests = 0;
+  await page.route('**/assets/legacyImport-*.js', async route => {
+    requests++;
+    await route.fulfill({ status: 503, headers: { 'cache-control': 'no-store' }, body: 'temporary recheck bundle failure' });
+  });
+  await page.goto('./?page=console&view=status');
+  const button = page.getByTestId('legacy-import-reopen');
+  await expect(button).toBeVisible();
+  expect(requests).toBe(0);
+  await button.click();
+  await expect.poll(() => requests).toBeGreaterThan(0);
+  const notice = page.getByRole('complementary', { name: '目前儲存權限' });
+  const fallback = notice.getByRole('alert').filter({ hasText: '舊版資料功能載入失敗' });
+  await expect(fallback.getByRole('button', { name: '重新載入', exact: true })).toBeVisible();
+  await expect(page).toHaveURL(/page=console&view=status/);
+  await expect(page.getByRole('button', { name: '返回我的', exact: true })).toBeVisible();
+});

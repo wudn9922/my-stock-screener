@@ -481,7 +481,11 @@ export function Site() {
         )}
         <div className="site-data-footer">
           <div id="site-page-notes" />
-          {route.page === 'console' && !(mobile && route.view) && <Suspense fallback={null}><LegacyImportCard /></Suspense>}
+          {route.page === 'console' && !(mobile && route.view) && (
+            <RouteBoundary errorTitle="舊版資料暫時無法開啟">
+              <Suspense fallback={null}><LegacyImportCard /></Suspense>
+            </RouteBoundary>
+          )}
           {/* Phones and tablets keep the storage mode and data health under 我的 › 資料狀態, not under every page. */}
           {!mobile && route.page === 'console' && <StorageModeNotice />}
           {!mobile && route.page !== 'sentiment' && <DataHealthPanel report={reportState} />}

@@ -15,6 +15,15 @@ export function copyAccountKey(key: string, clipboard: Pick<Clipboard, 'writeTex
 export function StorageModeNotice() {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const [copy, setCopy] = useState<{ key: string; ok: boolean } | null>(null);
+  const [legacyLoadFailed, setLegacyLoadFailed] = useState<number | null>(null);
+  const reopenLegacy = () => {
+    const epoch = access.epoch;
+    void import('../storage/legacyImport').then(({ showLegacyImportAgain }) => {
+      if (accessState.getSnapshot().epoch === epoch) return showLegacyImportAgain();
+    }).catch(() => {
+      if (accessState.getSnapshot().epoch === epoch) setLegacyLoadFailed(epoch);
+    });
+  };
   const copyKey = (key: string) => {
     void copyAccountKey(key, navigator.clipboard).then(
       () => setCopy({ key, ok: true }),
@@ -41,9 +50,16 @@ export function StorageModeNotice() {
       )}
       {access.error && <p role="status">{access.error}</p>}
       {access.ready && access.userId && (access.storageMode === 'device' || access.storageMode === 'cloud') && (
-        <button className="ghost-button" type="button" data-testid="legacy-import-reopen" onClick={() => void import('../storage/legacyImport').then(({ showLegacyImportAgain }) => showLegacyImportAgain())}>
-          重新檢查舊版資料
-        </button>
+        legacyLoadFailed === access.epoch ? (
+          <div role="alert">
+            <p>舊版資料功能載入失敗。請重新載入後再試。</p>
+            <button className="ghost-button" type="button" onClick={() => window.location.reload()}>重新載入</button>
+          </div>
+        ) : (
+          <button className="ghost-button" type="button" data-testid="legacy-import-reopen" onClick={reopenLegacy}>
+            重新檢查舊版資料
+          </button>
+        )
       )}
     </aside>
   );
