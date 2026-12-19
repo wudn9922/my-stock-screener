@@ -9,7 +9,7 @@ import { institutionsSchema, researchUrl, type Institutions } from '../report/re
 import { fetchMarketRecord } from '../report/researchStore';
 import { chartReadoutSession, foreignSessionSelection } from './foreignSessionSelection';
 import ForeignOwnershipTrend, { OwnershipPlot } from './ForeignOwnershipTrend';
-import { ForeignPaneLegend, datedFlow, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
+import { ForeignPaneLegend, FOREIGN_INFO_SPACE, datedFlow, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
 import { loadListedFlow, type ListedHistory } from '../market-data/listedForeignFlow';
 import { ListedFlowLoading, ListedFlowNotice } from './ForeignFlowRegion';
 import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
@@ -204,6 +204,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     const { up, down } = upDownColors(colors);
     legend.current?.setFlow(point ? {
       text: `外資 ${fallback ? formatSignedLots(fallback.value) : amount}`, date: (fallback ?? point).date,
+      isDataDate: !!fallback,
       color: !value ? palette.secondary : value > 0 ? up : down,
     } : { text: '外資 無對應交易日', color: palette.secondary });
     if (label.current) label.current.textContent = fallback ? `資料至 ${fallback.date} · ${formatSignedLots(fallback.value)}` : point ? `${point.date} · ${amount}` : '無對應交易日';
@@ -236,7 +237,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     // The phone gets the same in-pane caption for both listed and OTC stocks.
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; },
-      () => !listed || isCompactForeignFlow());
+      () => !listed || isCompactForeignFlow(), isCompactForeignFlow);
     const host = series.getPane();
     host.attachPrimitive(paneLegend);
     const name = host.getHTMLElement();
@@ -283,8 +284,12 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       if (!node) return;
       node.dataset.atlasPane = 'foreign';
       node.title = listed ? attribution : '櫃買中心 · 外資買賣超與總持股';
-      const y = node.getBoundingClientRect().top - shell.getBoundingClientRect().top;
+      const shellBounds = shell.getBoundingClientRect();
+      const y = node.getBoundingClientRect().top - shellBounds.top;
+      const rightGutter = shellBounds.right - plot.getBoundingClientRect().right + pane.priceScale('right').width();
       drop.style.setProperty('--foreign-pane-top', Math.round(y) + 'px');
+      drop.style.setProperty('--foreign-pane-right', Math.ceil(rightGutter) + 'px');
+      drop.style.setProperty('--foreign-info-space', FOREIGN_INFO_SPACE + 'px');
     };
     const observer = new ResizeObserver(measure);
     observer.observe(plot);
@@ -296,6 +301,8 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       observer.disconnect();
       chart.timeScale().unsubscribeSizeChange(measure);
       drop.style.removeProperty('--foreign-pane-top');
+      drop.style.removeProperty('--foreign-pane-right');
+      drop.style.removeProperty('--foreign-info-space');
     };
   }, [chart, compact, hasValues, listed]);
   // Keep the mobile header independent of the selected candle; pointer moves only
@@ -305,7 +312,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   return <>
     <span ref={mirror} className={listed && hasValues && !compact ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'}
       data-native-pane={compact && hasValues || undefined} />
-    {listed && unpublished && <span className="listed-report-date">
+    {listed && unpublished && !compact && <span className="listed-report-date">
       外資資料日 {newest.date.slice(5).replace('-', '/')}，最新日 K {points.at(-1)!.date.slice(5).replace('-', '/')}
     </span>}
     <button ref={control} type="button" className="foreign-flow-disclosure"

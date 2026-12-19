@@ -1,4 +1,6 @@
+import { formatPercent } from '../ui/format';
 import { usesWesternClose, worldWesternClose } from './worldWesternClose';
+import { hasWorldDailyReference, TINY_WORLD_MOVE, watchRoundedIndex } from './worldDailyReference';
 import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile, marketDateTime, TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
@@ -196,6 +198,7 @@ export interface PerformanceRow {
   r1m: number | null;
   ytd: number | null;
   asOf: number | null;
+  previous: CloseBar | null;
 }
 
 export function performanceRow(bars: readonly OhlcvTail[]): PerformanceRow {
@@ -208,6 +211,7 @@ export function performanceRow(bars: readonly OhlcvTail[]): PerformanceRow {
     r1m: periodReturn(clean, '1M'),
     ytd: periodReturn(clean, 'YTD'),
     asOf: last?.time ?? null,
+    previous: clean.at(-2) ?? null,
   };
 }
 
@@ -264,10 +268,43 @@ export function worldIndexClose(report: { close: number | null; asOf: string | n
 }
 
 // A missing one-day history return falls back to the report, even when the price is from history.
-export function worldIndexDayReturn(report: { symbol: string; asOf: string | null; changePct: number | null }, perf: PerformanceRow | null, archiveDate?: string) {
+export function worldIndexDayReturn(report: { symbol: string; asOf: string | null; close?: number | null; changePct: number | null },
+  perf: PerformanceRow | null, archiveDate?: string) {
   const dayStamp = dailyStamp(report, perf?.asOf, archiveDate);
-  if (dayStamp && perf?.r1d != null && Number.isFinite(perf.r1d)) return { r1d: perf.r1d, dayStamp };
+  const verify = watchRoundedIndex(report.symbol);
+  const proof = hasPerformanceReference(report.symbol, perf);
+  if (dayStamp && perf?.r1d != null && Number.isFinite(perf.r1d)) {
+    if (verify && Math.abs(perf.r1d) < TINY_WORLD_MOVE && !proof) return { r1d: null, dayStamp: null };
+    return { r1d: perf.r1d, dayStamp };
+  }
+  // The legacy rounded zero is not proof of an unchanged close.
+  if (verify && report.changePct === 0 && (!proof || worldSessionDay(report.symbol, perf?.asOf) !== report.asOf ||
+      report.close == null || perf?.last == null || Math.abs(perf.last - report.close) >= 0.005))
+    return { r1d: null, dayStamp: null };
   return { r1d: report.changePct, dayStamp: report.changePct == null ? null : reportStamp(report.asOf) };
+}
+
+function hasPerformanceReference(symbol: string, history: PerformanceRow | null) {
+  return hasWorldDailyReference(symbol, worldSessionDay(symbol, history?.asOf),
+    worldSessionDay(symbol, history?.previous?.time), history?.previous?.close ?? null);
+}
+
+/** Two old reports rounded their daily change to zero. Use refined precision only
+ * when the durable archive agrees on the trading day and the reported close. */
+export function worldRoundedDailyMove(report: { symbol: string; asOf: string | null; close: number | null; changePct: number | null },
+  history: PerformanceRow | null, archiveDate: string | undefined, repeated: boolean) {
+  const rate = history?.r1d;
+  if (!watchRoundedIndex(report.symbol) || repeated || report.changePct !== 0 || !hasPerformanceReference(report.symbol, history) ||
+      !report.asOf || archiveDate !== report.asOf || worldSessionDay(report.symbol, history?.asOf) !== archiveDate ||
+      report.close === null || history?.last == null || Math.abs(history.last - report.close) >= 0.005 ||
+      rate == null || !Number.isFinite(rate) || rate === 0 || Math.abs(rate) >= TINY_WORLD_MOVE) return null;
+  return { r1d: rate, dayStamp: '日 K ' + archiveDate };
+}
+
+export function formatWorldDayMove(value: number | null) {
+  if (Object.is(value, -0)) return '小跌（幅度未核）';
+  if (value !== null && value !== 0 && Math.abs(value) < TINY_WORLD_MOVE) return value < 0 ? '小跌 <0.01%' : '小漲 <0.01%';
+  return formatPercent(value);
 }
 
 export type SortKey = 'name' | 'last' | 'r1d' | 'r1w' | 'r1m' | 'ytd';

@@ -7,6 +7,7 @@ import { peAtPrices } from '../../fundamentals/peRiver';
 import type { BarResult } from '../../market-data/MarketDataProvider';
 import { chartReadoutSession } from '../foreignSessionSelection';
 import { useCompactForeignFlow } from '../mobileForeignFlow';
+import { marketCalendar } from '../../market-data/MarketCalendar';
 import { getMarketProfile } from '../../market-data/MarketProfile';
 
 const TITLES = { '1D': '歷史本益比 · 日收盤（倍）', '1W': '歷史本益比 · 週收盤（倍）' } as const;
@@ -22,7 +23,8 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
   const readout = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     let cancelled = false;
-    void loadFinancials(symbol, attempt > 0).then((loaded) => {
+    const calendar = getMarketProfile(symbol).market === 'US' ? marketCalendar.ensure(Date.now()) : Promise.resolve();
+    void Promise.all([loadFinancials(symbol, attempt > 0), calendar]).then(([loaded]) => {
       if (!cancelled) setFinancials(loaded);
     }).catch(() => {
       if (!cancelled) setFailed(true);
@@ -36,7 +38,7 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     // Weekly candles keep the old rule (any non-placeholder week); daily closes must be real trades.
     const candles = timeframe === '1D' ? tradedPeCandles(result.bars) : result.bars.filter(bar => !bar.noTrade);
     const prices = candles.map(bar => ({
-      time: bar.time, close: bar.close, observedAt: peObservationTime(bar.time, timeframe, market, asOf),
+      time: bar.time, close: bar.close, observedAt: peObservationTime(bar.time, timeframe, market, asOf, marketCalendar),
     }));
     return peAtPrices(financials.data, prices, result.priceBasis);
   }, [financials, result, timeframe, symbol]);
@@ -87,13 +89,14 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     const render = () => {
       const time = session.get();
       const point = time === undefined ? points.at(-1) : byTime.get(time);
-      const value = point ? `${point.label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
+      const label = point?.label.replaceAll('-', '/');
+      const value = point ? `${label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
       if (value === lastValue) return;
       lastValue = value;
       // Keep the label next to the relevant plot instead of growing an extra row.
       state.watermark.applyOptions({ lines: [
         { text: title, fontSize: 11, color: COLOR },
-        { text: point ? '本益比 ' + point.value.toFixed(1) + ' · ' + point.label : '本益比 無資料', fontSize: 11, color: COLOR },
+        { text: point ? '本益比 ' + point.value.toFixed(1) + ' · ' + label : '本益比 無資料', fontSize: 11, color: COLOR },
       ] });
       if (readout.current) readout.current.textContent = value;
     };

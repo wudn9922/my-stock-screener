@@ -10,6 +10,7 @@ interface VerifiedUser {
 interface LinkRow {
   account_key: string;
   line_user_id: string | null;
+  updated_at?: string;
 }
 interface Lookup {
   select(columns: string): Lookup;
@@ -52,9 +53,9 @@ export function readAccountCredential(headers: Headers, legacyToken?: unknown): 
   return { token: typeof legacyToken === 'string' ? legacyToken.trim() : '', bearer: false };
 }
 
-async function readLink(database: Pick<Database, 'from'>, column: 'auth_user_id' | 'account_key', value: string) {
+async function readLink(database: Pick<Database, 'from'>, column: 'auth_user_id' | 'account_key', value: string, timestamp = false) {
   const { data, error } = await (database.from(LINKS_TABLE) as Lookup)
-    .select('account_key,line_user_id').eq(column, value).maybeSingle();
+    .select(timestamp ? 'account_key,line_user_id,updated_at' : 'account_key,line_user_id').eq(column, value).maybeSingle();
   if (error) throw unavailable();
   if (data && (!ACCOUNT_KEY_PATTERN.test(data.account_key)
     || (data.line_user_id !== null && !LINE_USER_ID_PATTERN.test(data.line_user_id)))) throw unavailable();
@@ -87,6 +88,19 @@ export async function resolveLineRecipient(database: Pick<Database, 'from'>, acc
   if (LINE_USER_ID_PATTERN.test(accountKey)) return accountKey;
   if (!ACCOUNT_KEY_PATTERN.test(accountKey)) return null;
   return (await readLink(database, 'account_key', accountKey))?.line_user_id ?? null;
+}
+
+/** A stable event must never be replayed to a newly linked LINE account. */
+export async function resolveStableLineRecipient(database: Pick<Database, 'from'>, accountKey: string, sessionStartAt?: string) {
+  if (LINE_USER_ID_PATTERN.test(accountKey)) return accountKey; // Permanent native LINE owner key.
+  if (!ACCOUNT_KEY_PATTERN.test(accountKey) || !sessionStartAt) return null;
+  const start = Date.parse(sessionStartAt);
+  if (!Number.isFinite(start) || new Date(start).toISOString() !== sessionStartAt) return null;
+  const row = await readLink(database, 'account_key', accountKey, true);
+  // Date.parse truncates sub-ms DB timestamps; equality is not proof the link predates midnight.
+  const changed = Date.parse(row?.updated_at ?? '');
+  return row?.account_key === accountKey && row.line_user_id && Number.isFinite(changed) && changed < start
+    ? row.line_user_id : null;
 }
 
 function hasRecentEmailVerification(token: string, now: number) {

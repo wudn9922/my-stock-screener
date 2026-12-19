@@ -60,9 +60,11 @@ it('B28: has one dated legend line and labels different daily observations separ
   const legend = new ForeignPaneLegend(text => announcements.push(text));
   legend.setFlow({ color: 'red', text: '外資 +2,186 張', date: '2026-12-14' });
   legend.setHolding({ color: 'blue', text: '持股 17,489,871 張（67.44%）', date: '2026-12-14' });
-  expect(announcements.at(-1)).toBe('12/14 外資 +2,186 張 · 持股 17,489,871 張（67.44%）');
+  expect(announcements.at(-1)).toBe('2026/12/14 外資 +2,186 張 · 持股 17,489,871 張（67.44%）');
   legend.setHolding({ color: 'blue', text: '持股 17,489,871 張', date: '2026-12-11' });
-  expect(announcements.at(-1)).toBe('12/14 外資 +2,186 張 · 持股 17,489,871 張（12/11）');
+  expect(announcements.at(-1)).toBe('2026/12/14 外資 +2,186 張 · 持股 17,489,871 張（2026/12/11）');
+  legend.setFlow({color: 'red', text: '外資 +2,186 張', date: '2026-12-10', isDataDate: true});
+  expect(announcements.at(-1)).toBe('資料日 2026/12/10 外資 +2,186 張 · 持股 17,489,871 張（2026/12/11）');
 });
 
 it('B39: gates the portal on the actual chart view before a quote can even resolve', () => {

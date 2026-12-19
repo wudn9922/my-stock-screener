@@ -1,6 +1,7 @@
 import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
+import { hasWorldDailyReference, TINY_WORLD_MOVE, watchRoundedIndex } from './worldDailyReference';
 
 const US = new Set(['^GSPC', '^DJI', '^IXIC', '^SOX', '^RUT']);
 const OTHER = new Set(['^FCHI', '^GDAXI', '^FTSE', '^STOXX50E', '^GSPTSE', '^BVSP']);
@@ -52,8 +53,11 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number) 
   // A full repeated candle is not proof the source published a new session.
   if (latest.open === previous.open && latest.high === previous.high && latest.low === previous.low &&
       latest.close === previous.close && latest.volume === previous.volume) return null;
+  const rate = (latest.close / previous.close - 1) * 100;
+  const r1d = watchRoundedIndex(symbol) && Math.abs(rate) < TINY_WORLD_MOVE &&
+    !hasWorldDailyReference(symbol, day, barDate(previous.time), previous.close) ? null : rate;
   return {
-    day, last: latest.close, r1d: (latest.close / previous.close - 1) * 100,
+    day, last: latest.close, r1d,
     asOf: latest.time, retrievedAt: live.retrievedAt, stamp: `收盤 ${day}`,
     sourceDayOnly: true,
   };

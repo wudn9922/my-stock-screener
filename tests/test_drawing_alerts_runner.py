@@ -33,7 +33,7 @@ def setUpModule():
         _saved_modules[name] = sys.modules.pop(name, None)
     clock = types.ModuleType("breakout_alert.market_clock")
     clock.get_market_decisions = lambda now=None: {}
-    clock.completed_market_sessions = lambda now=None: {"TW": "2026-10-08", "US": "2026-10-08"}
+    clock.completed_market_sessions = lambda now=None, **_options: {"TW": "2026-10-08", "US": "2026-10-08"}
     price = types.ModuleType("breakout_alert.price_provider")
     price.PriceProvider = object
     market_data = types.ModuleType("breakout_alert.market_data_provider")

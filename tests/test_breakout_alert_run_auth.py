@@ -64,6 +64,8 @@ class RunAuthorizationTests(unittest.TestCase):
                     })
         self.assertEqual(result.status_code, 500)
         self.assertEqual(result.get_json()["status"], "error")
+        self.assertIn("RuntimeError", str(kept.output))
+        self.assertNotIn("RuntimeError", result.get_data(as_text=True))
         for marker in ("inert-fake-error", "untrusted-trace-fixture"):
             self.assertNotIn(marker, result.get_data(as_text=True))
             self.assertNotIn(marker, str(kept.output))

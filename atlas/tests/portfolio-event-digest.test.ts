@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  digestEvents, ownedKeys, requireDigestTrigger, runEventDigest, type Channel,
+  digestEvents, fetchDigestReport, ownedKeys, requireDigestTrigger, runEventDigest, type Channel,
   type Delivery, type DigestDeps,
 } from '../../supabase/functions/user-settings/eventDigest';
 import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
@@ -127,6 +127,19 @@ describe('private portfolio events digest', () => {
     expect(h.deps.report).toHaveBeenCalledOnce();
   });
 
+  it('classifies a source fetch timeout as a sanitized source outage before any account or send work', async () => {
+    const h = harness();
+    const privateDiagnostic = 'inert-private-transport-marker';
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new DOMException(privateDiagnostic, 'TimeoutError'));
+    h.deps.report = () => fetchDigestReport(fetcher);
+    await expect(runEventDigest(h.deps)).rejects.toMatchObject({
+      status: 503, code: 'event_source', message: '事件資料暫無法讀取。',
+    });
+    expect(h.deps.startScan).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
   it('reports older pending deliveries and newly ambiguous outcomes as private-safe aggregate counts', async () => {
     const h = harness();
     h.advance(now + 10 * 60_000);
@@ -164,6 +177,30 @@ describe('private portfolio events digest', () => {
     expect(second).toMatchObject({ scanned: 2, accepted: 4, unavailable: 1 });
     expect(done.has(owners[41])).toBe(true);
     expect(h.deliveries.filter(record => record.owner === owners[4])).toHaveLength(2);
+  });
+
+  it('admits the database priority cohort in order while keeping the eight-worker limit', async () => {
+    const h = harness();
+    const owners = Array.from({ length: 16 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`).reverse();
+    const started: string[] = [];
+    let release!: () => void;
+    let firstWave!: () => void;
+    const occupied = new Promise<void>(resolve => { release = resolve; });
+    const admitted = new Promise<void>(resolve => { firstWave = resolve; });
+    h.deps.due = async () => owners;
+    h.deps.startScan = vi.fn(async owner => {
+      started.push(owner);
+      if (started.length === 8) firstWave();
+      await occupied;
+      return true;
+    });
+    const run = runEventDigest(h.deps);
+    try {
+      await admitted;
+      expect(started).toEqual(owners.slice(0, 8));
+    } finally { release(); await run; }
+    expect(started).toEqual(owners);
+    await expect(run).resolves.toMatchObject({ scanned: 16, accepted: 32 });
   });
 
   it('keeps admitting later accounts while one account lookup is still pending', async () => {

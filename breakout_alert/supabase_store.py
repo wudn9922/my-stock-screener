@@ -281,15 +281,25 @@ def fixed_parameter_map(stocks, user_id):
 
 
 def rule_watchlist_snapshot(definition, session_dates):
-    """Select the unique exact completed trading date in an owner-scoped list."""
-    day = session_dates.get(definition.get("market"))
+    """Newest unique owner-scoped snapshot within completed exchange sessions."""
+    days = session_dates.get(definition.get("market"))
     history = definition.get("history")
-    if not day or not isinstance(history, list):
+    if isinstance(days, str):
+        days = (days,)
+    if not days or not isinstance(history, list):
         return None
-    matches = [row for row in history if isinstance(row, dict) and row.get("date") == day]
-    if len(matches) != 1 or not isinstance(matches[0].get("members"), list):
-        return None
-    return matches[0]["members"]
+    by_day = {}
+    for row in history:
+        if isinstance(row, dict) and isinstance(row.get("date"), str):
+            by_day.setdefault(row["date"], []).append(row)
+    for day in days:
+        matches = by_day.get(day)
+        if not matches:
+            continue
+        if len(matches) != 1 or not isinstance(matches[0].get("members"), list):
+            return None  # Never fall through a malformed or ambiguous newer snapshot.
+        return matches[0]["members"]
+    return None
 
 
 class SupabaseStore:

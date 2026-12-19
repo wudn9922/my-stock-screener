@@ -169,8 +169,11 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await settleLayout(page);
     const area = (await foreignCanvas.boundingBox())!;
     const x = sessionX(area, bars.length, bars.length - 100 + i);
-    if (isMobile) await page.touchscreen.tap(x, area.y + area.height / 2);
-    else await page.mouse.move(x, area.y + area.height / 2);
+    const y = area.y + area.height / 2;
+    if (isMobile) {
+      expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.chart-host'), { x, y })).toBe(true);
+      await page.touchscreen.tap(x, y);
+    } else await page.mouse.move(x, y);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
     if (!isMobile) await expect(header).toContainText(`O ${sample.open}`);
     if (i === 8) {
@@ -188,7 +191,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     }
     await expect(total).toHaveText(ownership === null ? '該交易日無總持股紀錄' : `${day} · ${ownership}`);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
-    await expect(paneLegend).toHaveText(`${day.slice(5).replace('-', '/')} 外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
+    await expect(paneLegend).toHaveText(`${day.replaceAll('-', '/')} 外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
   }
   if (!isMobile) {
     await page.mouse.move(0, 0);
@@ -507,7 +510,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
   await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
 
   // Before the first gesture, a missing current session uses the latest known value.
-  await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
+  await expect(flow.locator('.foreign-pane-readout')).toHaveText('資料日 2026/10/07 外資 0 張');
   for (const width of widths) {
     await page.setViewportSize({ width, height: 844 });
     if (width === widths[0]) {
@@ -518,7 +521,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
       await test.info().attach('chart recovery scroll and former exit coordinate', { body: JSON.stringify(before), contentType: 'application/json' });
     }
     await leavePlot();
-    if (!isMobile) await expect(flow.locator('.foreign-pane-readout')).toHaveText('10/07 外資 0 張');
+    if (!isMobile) await expect(flow.locator('.foreign-pane-readout')).toHaveText('資料日 2026/10/07 外資 0 張');
     await expect(disclosure).not.toContainText('末筆無資料');
     await expect(disclosure).toHaveAccessibleName(/0\.00%/);
     await expect(disclosure).toHaveAccessibleName(/舊/);
@@ -538,7 +541,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
       for (const match of signed) if (!found.has(match) && match.test(text)) {
         found.add(match);
         // The amount under the crosshair is drawn in the pane; the compact row never reflows.
-        await expect(flow.locator('.foreign-pane-readout')).toHaveText(text.slice(5, 10).replace('-', '/') + ' 外資 ' + text.split(' · ')[1]);
+        await expect(flow.locator('.foreign-pane-readout')).toHaveText(text.slice(0, 10).replaceAll('-', '/') + ' 外資 ' + text.split(' · ')[1]);
         await expect(disclosure).toHaveText(headline, { useInnerText: true });
         await checkCollapsed(width);
       }
@@ -547,6 +550,9 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     await disclosure.click();
     await expect(details.getByRole('link', { name: '櫃買中心 · 外資買賣超' })).toBeVisible();
     await expect(details.getByRole('link', { name: '外資及陸資持股比例' })).toBeVisible();
+    const detailBounds = (await details.boundingBox())!;
+    expect(detailBounds.x).toBeGreaterThanOrEqual(0);
+    expect(detailBounds.x + detailBounds.width).toBeLessThanOrEqual(width + 1);
     await expect(details).toContainText('每日淨買賣張數（不含外資自營商）');
     await expect(details).toContainText('2026-10-06，較舊快照');
     await expect(details).toContainText(`資料自 ${day(bars[0]!.time)} · 買賣超資料至 ${day(bars.at(-2)!.time)} · 99 日`);
@@ -864,13 +870,13 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   await expect(region.getByRole('button', { name: '總持股趨勢' })).toHaveAttribute('aria-pressed', 'true');
   const total = region.getByLabel('外資總持股（張）');
   await expect(total).toHaveText(dates[3] + ' · 80,103 張');
-  await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[3]!.slice(5).replace('-', '/')} 外資 +3,289 張 · 持股 80,103 張（3.20%）`);
+  await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[3]!.replaceAll('-', '/')} 外資 +3,289 張 · 持股 80,103 張（3.20%）`);
   await expect(panes).toHaveCount(3); // price, paired flow/holding, separate volume
   for (const [i, amount] of [[2, '0 張'], [1, '無資料'], [0, '-1,100 張']] as const) {
     await total.press('ArrowLeft');
     await expect(total).toHaveText(dates[i] + ' · 80,10' + i + ' 張');
     await expect(flow).toHaveText(dates[i] + ' · ' + amount);
-    await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[i]!.slice(5).replace('-', '/')} 外資 ${amount} · 持股 80,10${i} 張`);
+    await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[i]!.replaceAll('-', '/')} 外資 ${amount} · 持股 80,10${i} 張`);
   }
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
   await expect(region).toHaveCount(0);
@@ -1131,7 +1137,7 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
     page.waitForResponse('**/research/institutions/TWO.json'),
     page.goto('./?page=chart&symbol=6488.TWO&tf=1D'),
   ]);
-  await expect(page.locator('.foreign-pane-readout')).toHaveText('10/07 外資 -2,738 張 · 持股 161,958 張（30.66%）');
+  await expect(page.locator('.foreign-pane-readout')).toHaveText('資料日 2026/10/07 外資 -2,738 張 · 持股 161,958 張（30.66%）');
   await expect(page.locator('.foreign-flow-disclosure')).toHaveAccessibleName(/-2,738 張（10\/07）/);
   const pane = page.getByTestId('chart').locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)').nth(1);
   for (const height of [900, 992]) {
@@ -1184,7 +1190,7 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-10-tpex-non-daily-600.png')});
   await closePanel(page);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  await expect(otcFlow.locator('.foreign-pane-readout')).toContainText('10/07 外資 -2,738 張');
+  await expect(otcFlow.locator('.foreign-pane-readout')).toContainText('2026/10/07 外資 -2,738 張');
   if (info.project.name === 'mobile-chromium') {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.locator('.foreign-flow-disclosure').scrollIntoViewIfNeeded();

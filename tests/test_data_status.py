@@ -410,6 +410,8 @@ class DataStatusTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps({"asOf": "2026-12-15", "generatedAt": at.isoformat(), "stocks": {}}))
             self.assertNotIn("尚未取得", insider()["reason"])
+            path.write_text(json.dumps({**json.loads(path.read_text()), "permanentlySkipped404": ["0001090001-26-000002"]}))
+            self.assertIn("1 份 Form 4 申報超過 7 天仍回傳 404，已永久略過", insider()["reason"])
 
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:
@@ -673,24 +675,76 @@ class DataStatusTests(unittest.TestCase):
                 if source.id == "tw-financials":
                     self.assertEqual(row["generatedAt"], "2026-10-26")
 
-    def test_signal_price_warning_counts_per_cohort_and_does_not_mislabel_mixed_reasons(self):
-        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+    @staticmethod
+    def _tw_signal_prices_fixture():
         pending = {"count": 1, "symbols": ["6108.TW"], "reasons": {"nonpositive-or-nonfinite-price": 1}}
-        signals = {k: {"pendingVerification": pending} for k in ("ambush-v1", "daily-scan-v1")}
-        doc = {"generatedAt": "2026-12-13T00:43:05Z", "markets": {
-            "TW": {"observedThrough": "2026-12-11", "signals": signals}}}
-        at = now("2026-12-13T03:00:00Z")
+
+        def cohort():
+            record = {"count": pending["count"], "symbols": list(pending["symbols"]), "reasons": dict(pending["reasons"])}
+            window = {"samples": 24, "pendingVerification": record,
+                      "unverifiable": {"count": 0, "symbols": [], "reasons": {}},
+                      "horizons": {"1": {"mature": 23, "pending": 1, "mean": 1.4, "median": 0, "benchmarkMean": -0.4}}}
+            return {"pendingVerification": record, "windows": {"6": window}}
+
+        return {"version": 1, "generatedAt": "2026-12-15T09:15:00Z", "markets": {
+            "TW": {"observedThrough": "2026-12-15", "asOf": "2026-12-15",
+                   "signals": {k: cohort() for k in ("ambush-v1", "daily-scan-v1")}},
+            "US": {"observedThrough": "2026-12-14", "asOf": "2026-12-14", "signals": {"daily-scan-v1": cohort()}},
+        }}
+
+    def test_signal_price_warning_does_not_override_available_outcomes_or_mislabel_mixed_reasons(self):
+        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+        doc = self._tw_signal_prices_fixture()
+        at = now("2026-12-15T10:30:00Z")
         row = evaluate(source, doc, at)
-        self.assertEqual((row["status"], row["dataDate"]), ("missing", "2026-12-11"))
+        self.assertEqual((row["status"], row["dataDate"], row["lagTradingDays"]), ("ok", "2026-12-15", 0))
+        self.assertIn("已排除缺價訊號，其餘已核實資料照常統計", row["reason"])
         self.assertIn("潛伏 v1 1 檔（6108.TW）", row["reason"])
         self.assertIn("每日掃描 1 檔（6108.TW）", row["reason"])
+        pending = doc["markets"]["TW"]["signals"]["daily-scan-v1"]["pendingVerification"]
         pending["reasons"]["archiveAdjustmentBlocked"] = 1
         pending.update(count=2, symbols=["6108.TW", "2330.TW"])
         mixed = evaluate(source, doc, at)
+        self.assertEqual(mixed["status"], "ok")
         self.assertNotIn("2330.TW", mixed["reason"])
         self.assertIn("待查證", mixed["reason"])
-        del pending["reasons"]["nonpositive-or-nonfinite-price"]
-        self.assertEqual(evaluate(source, doc, at)["status"], "ok")
+        future = evaluate(source, doc, now("2026-12-22T10:30:00Z"))
+        self.assertEqual(future["status"], "stale")
+        self.assertIn("已排除缺價訊號", future["reason"])
+
+    def test_signal_prices_remain_missing_without_coverage_in_each_affected_taiwan_cohort(self):
+        source = next(s for s in SOURCES if s.id == "signal-prices-tw")
+        at = now("2026-12-15T10:30:00Z")
+        for failure in ("missing-window", "no-mature", "no-coverage", "nonfinite", "malformed-count",
+                        "future-data", "malformed-data-date", "future-anchor", "future-produced"):
+            with self.subTest(failure=failure):
+                doc = self._tw_signal_prices_fixture()
+                tw = doc["markets"]["TW"]
+                bad = tw["signals"]["daily-scan-v1"]
+                window = bad["windows"]["6"]
+                horizon = window["horizons"]["1"]
+                if failure == "missing-window":
+                    bad.pop("windows")
+                elif failure == "no-mature":
+                    horizon.update(mature=0, pending=24)
+                elif failure == "no-coverage":
+                    window["samples"] = 1
+                    horizon.update(mature=1, pending=0)
+                elif failure == "nonfinite":
+                    horizon["mean"] = float("nan")
+                elif failure == "malformed-count":
+                    horizon.update(mature=True, pending=23)
+                elif failure == "future-data":
+                    tw["observedThrough"] = "2026-12-16"
+                elif failure == "malformed-data-date":
+                    tw["observedThrough"] = "2026-12-15T00:00:00Z"
+                elif failure == "future-anchor":
+                    tw["asOf"] = "2026-12-16"
+                else:
+                    doc["generatedAt"] = "2026-12-15T10:30:01Z"
+                row = evaluate(source, doc, at)
+                self.assertEqual(row["status"], "missing")
+                self.assertNotIn("其餘已核實資料照常統計", row["reason"])
 
     def test_missing_archive_isolated_and_inputs_not_written(self):
         with tempfile.TemporaryDirectory() as folder:

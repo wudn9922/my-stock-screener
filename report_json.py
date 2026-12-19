@@ -1,3 +1,4 @@
+from copy import deepcopy
 import os
 import re
 from datetime import datetime, timezone
@@ -12,8 +13,8 @@ from screener_common import clean_json_value, get_tw_stock_name, safe_float, saf
 from screener_config import REPORT_DIR, REPORT_JSON_VERSION
 from sector_weekly import SECTOR_WEEKLY_MA_LIST
 from scripts import jsonio
-from scripts.report_run_status import skip_warnings
-from scripts.output_guard import finite, require, retain_count, unique_keys
+from scripts.report_run_status import record_failure, skip_warnings
+from scripts.output_guard import OutputRejected, finite, require, retain_count, unique_keys
 
 
 # =========================================================================
@@ -240,7 +241,7 @@ def parse_index_trend_text(text):
     return result
 
 
-def build_index_snapshot(ticker, ma_list):
+def build_index_snapshot(ticker, ma_list, *, through=None):
     """從 INDEX_HISTORY_CACHE 讀出收盤、漲跌幅、均線值與日期。"""
     cached = INDEX_HISTORY_CACHE.get(
         str(ticker).strip().upper()
@@ -259,6 +260,8 @@ def build_index_snapshot(ticker, ma_list):
     if df is None or df.empty:
         return snapshot
 
+    if through is not None:
+        df = df.loc[df.index.strftime("%Y-%m-%d") <= through]
     close_series = df["Close"].dropna()
 
     if close_series.empty:
@@ -311,21 +314,21 @@ def build_index_status(
     market,
     ma_list,
     line_text,
-    configured=True
+    configured=True,
+    through=None,
 ):
     ma_list = [
         int(value)
         for value in ma_list
     ]
 
-    snapshot = build_index_snapshot(
-        ticker,
-        ma_list
-    )
-
-    parsed = parse_index_trend_text(
-        line_text
-    )
+    snapshot = build_index_snapshot(ticker, ma_list, through=through)
+    # Captured messages may describe the discarded unfinished bar. Do not
+    # relabel its trend score as the earlier confirmed close.
+    if through is not None and build_index_snapshot(ticker, ())["asOf"] != snapshot["asOf"]:
+        print(f"{ticker}: discarded unfinished daily index data after completed US session {through}")
+        line_text = ""
+    parsed = parse_index_trend_text(line_text)
 
     return {
         "symbol": ticker,
@@ -375,7 +378,8 @@ def build_report_indices(
     captured_index_lines,
     market_line_texts,
     extra_index_configs=None,
-    analyze=analyze_index_for_report
+    analyze=analyze_index_for_report,
+    completed_us_session=None,
 ):
     """
     回傳 (markets, world_indices)。
@@ -427,7 +431,8 @@ def build_report_indices(
                     name,
                     market_key,
                     ma_list,
-                    line_text
+                    line_text,
+                    through=completed_us_session if market_key == 'us' else None,
                 )
             except Exception as exc:
                 print(
@@ -548,7 +553,8 @@ def build_report_indices(
                     market_key,
                     ma_list,
                     line_text,
-                    configured=configured
+                    configured=configured,
+                    through=completed_us_session if market_key == 'us' else None,
                 )
             )
 
@@ -1033,7 +1039,8 @@ def build_report_payload(
     analyze=analyze_index_for_report,
     metrics_lookup=None,
     unmatched_by_group=None,
-    scan_candidates=None
+    scan_candidates=None,
+    completed_us_session=None,
 ):
     generated_at = generated_at or (
         datetime.now(timezone.utc)
@@ -1047,7 +1054,8 @@ def build_report_payload(
         captured_index_lines,
         market_line_texts,
         extra_index_configs=extra_index_configs,
-        analyze=analyze
+        analyze=analyze,
+        completed_us_session=completed_us_session,
     )
 
     payload = {
@@ -1078,8 +1086,14 @@ def build_report_payload(
             requested, dates = scan_candidates[market]
             index_day = next((i.get("asOf") for m in markets if m["key"] == market.lower()
                               for i in m["indices"] if i["symbol"] == symbol), None)
+            expected = completed_us_session if market == "US" and completed_us_session is not None else index_day
+            evaluable = dates.get(expected, 0)
+            if expected != index_day:
+                print(f"{market} scan: expected completed session {expected}, index {index_day}; "
+                      f"{evaluable}/{requested} stocks observed on the completed session; refusing mismatched index")
+                evaluable = 0
             payload["scanCoverage"][market] = {
-                "asOf": index_day, "requested": requested, "evaluable": dates.get(index_day, 0)
+                "asOf": index_day, "requested": requested, "evaluable": evaluable
             }
     if warnings := skip_warnings():
         payload["warnings"] = warnings
@@ -1101,7 +1115,7 @@ def write_json_atomic(path, payload):
     return path
 
 
-def validate_report(payload, previous):
+def validate_report(payload, previous, *, coverage_failures=None):
     """Check the complete report before touching latest.json; group membership is dynamic."""
     day = payload.get("reportDate") if isinstance(payload, dict) else None
     label = f"latest.json {day}"
@@ -1190,22 +1204,29 @@ def validate_report(payload, previous):
             continue
 
         requested, evaluable, session = coverage(payload, current_markets, market, context)
-        require(requested >= MIN_SCAN_CANDIDATES, context,
-                f"only {requested} requested candidates (minimum {MIN_SCAN_CANDIDATES})")
-        retain_count(evaluable, requested, context, min_share=.85)
         if "scanCoverage" in prior:
             _, prior_evaluable, prior_session = coverage(prior, prior_markets, market, context)
-            require(session >= prior_session, context, "candidate session regressed")
-            retain_count(evaluable, prior_evaluable, context, min_share=.85)
-        elif before >= 20:
-            # First upgrade: previous scan matches are a provable lower bound on
-            # candidate coverage. Custom/fixed members need not be scan candidates.
-            scan_key = market.lower() + "_all"
-            legacy_matches = {item["symbol"] for g in prior["groups"] if g["key"] == scan_key
-                              for item in g["items"] if isinstance(item.get("symbol"), str) and finite(item.get("close"))}
-            retain_count(evaluable, len(legacy_matches), context, min_share=.85)
-        if before >= 20:
-            require(count >= 1, f"{label} {market} groups", "no usable group output")
+        try:
+            if "scanCoverage" in prior:
+                require(session >= prior_session, context, "candidate session regressed")
+            require(requested >= MIN_SCAN_CANDIDATES, context,
+                    f"only {requested} requested candidates (minimum {MIN_SCAN_CANDIDATES})")
+            retain_count(evaluable, requested, context, min_share=.85)
+            if "scanCoverage" in prior:
+                retain_count(evaluable, prior_evaluable, context, min_share=.85)
+            elif before >= 20:
+                # First upgrade: previous scan matches are a provable lower bound on
+                # candidate coverage. Custom/fixed members need not be scan candidates.
+                scan_key = market.lower() + "_all"
+                legacy_matches = {item["symbol"] for g in prior["groups"] if g["key"] == scan_key
+                                  for item in g["items"] if isinstance(item.get("symbol"), str) and finite(item.get("close"))}
+                retain_count(evaluable, len(legacy_matches), context, min_share=.85)
+            if before >= 20:
+                require(count >= 1, f"{label} {market} groups", "no usable group output")
+        except OutputRejected as exc:
+            if coverage_failures is None:
+                raise
+            coverage_failures[market] = exc
 
     def world_count(doc):
         return len({i["symbol"] for i in rows(doc, "worldIndices", label)
@@ -1246,11 +1267,43 @@ def _session_lists(payload, previous):
             "groups": lists, "scanCoverage": coverage}
 
 
+def retain_failed_scan(payload, previous, failures):
+    """Retain a coherent market, never a mix of its old lists and new quotes."""
+    market, error = next(iter(failures.items()))
+    if len(failures) != 1 or not previous or "scanCoverage" not in previous:
+        raise error
+    validate_report(previous, None)  # must meet the same candidate floors
+    result = deepcopy(payload)
+    old = previous["scanCoverage"][market]
+    key = market.lower()
+    fresh = "TW" if market == "US" else "US"
+    if result["scanCoverage"][fresh]["asOf"] <= previous["scanCoverage"][fresh]["asOf"]:
+        raise error  # no new healthy session to publish
+    result["scanCoverage"][market] = old
+    for field, col, ident in (("markets", "key", key), ("worldIndices", "market", key), ("groups", "market", market)):
+        saved = [row for row in previous[field] if row.get(col) == ident]
+        incoming = result[field]
+        first = next((i for i, row in enumerate(incoming) if row.get(col) == ident), len(incoming))
+        result[field] = [row for row in incoming if row.get(col) != ident]
+        result[field][first:first] = saved
+    if market == "US":
+        result["sectors"] = previous["sectors"]
+    # These strings summarize both markets; do not expose a mixed/new summary
+    # that names rejected quotes or lists. The actual LINE send is independent.
+    result["lineMessages"] = previous.get("lineMessages", {})
+    reason = f"{'台股' if market == 'TW' else '美股'}掃描覆蓋不足，沿用 {old['asOf']} 日報"
+    result["warnings"] = [*result.get("warnings", ()), reason]
+    result["marketUpdates"] = {market: {"status": "retained", "asOf": old["asOf"], "reason": reason}}
+    print(f"⚠️ {reason}；{error}")
+    return result
+
+
 def write_report_json(
     payload,
     report_dir=REPORT_DIR,
     *,
-    source_user_id=None
+    source_user_id=None,
+    allow_partial=False,
 ):
     if not is_public_report_owner(source_user_id):
         raise PermissionError("Private account reports must not be published to GitHub")
@@ -1264,13 +1317,19 @@ def write_report_json(
         previous = jsonio.read_json(path)
     # Validate the actual run *before* retaining any prior lists: weak
     # coverage or a regressed market must still stop publication.
-    validate_report(payload, previous)
+    failures = {}
+    validate_report(payload, previous, coverage_failures=failures if allow_partial else None)
+    if failures:
+        payload = retain_failed_scan(payload, previous, failures)
+        validate_report(payload, previous)
     if "scanCoverage" in payload:
         payload = _session_lists(payload, previous)
         # The old reportDate could be a non-session generation date. The
         # per-market monotonicity and all retention gates ran above.
         validate_report(payload, None)
     write_json_atomic(path, payload)
+    for market, error in failures.items():
+        record_failure(f"latest.json {market} retained", error)
 
     print(
         f"✅ Atlas 報告 JSON 已產生：{path}"

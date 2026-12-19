@@ -74,7 +74,13 @@ export async function requireDigestTrigger(presented: string | null, secret: str
 }
 
 export async function fetchDigestReport(fetcher: typeof fetch) {
-  const response = await fetcher(FILE, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  let response: Response;
+  try {
+    response = await fetcher(FILE, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  } catch {
+    // Match HTTP failures without exposing raw DNS, timeout or redirect details.
+    throw new WebPushError(503, '事件資料暫無法讀取。', 'event_source');
+  }
   if (!response.ok || !response.body) throw new WebPushError(503, '事件資料暫無法讀取。', 'event_source');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -254,9 +260,9 @@ export async function runEventDigest(deps: DigestDeps) {
       result.scanned++;
     } catch { result.unavailable++; }
   };
-  // Supabase picks the bounded priority cohort. Sort within it so independent
-  // admission order is reproducible without changing who is eligible.
-  const batch = [...owners].sort();
+  // Preserve Supabase's order: unvisited accounts take precedence over retries.
+  // Reordering the bounded cohort would undo that priority under a deadline.
+  const batch = owners;
   let next = 0;
   // Keep the same peak of eight active accounts; one slow lookup occupies only
   // its own worker and cannot block the other workers from taking the next batch item.

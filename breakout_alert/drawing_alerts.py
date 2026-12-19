@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from breakout_alert.atlas_links import atlas_alert_links
 from breakout_alert.trend_levels import project_trend
+from breakout_alert.web_push import Delivery, PushingNotifier, combined_delivery, discord_delivery
 
 
 # 總開關：改成 False 即停用畫線警示（均線提醒不受影響）
@@ -858,13 +859,13 @@ def format_alert_block(
     )
 
 
-def push_alert(notifier, alert):
-    """Return whether this drawing was accepted on its independent mobile channel."""
+def push_alert(notifier, alert, claim=None):
+    """Keep a possible mobile delivery distinct from a known failure."""
     push = getattr(notifier, "push_drawing_alert", None)
     if not callable(push):
         return False
     try:
-        return bool(push(
+        return push(
             ticker=alert.plan.entry.ticker,
             symbol=alert.plan.entry.symbol,
             display_name=str(
@@ -874,11 +875,15 @@ def push_alert(notifier, alert):
             level=alert.line.level,
             price=alert.plan.price,
             direction=alert.direction,
-            timeframe=alert.line.timeframe
-        ))
+            timeframe=alert.line.timeframe,
+            drawing_key=alert.line.key,
+            session_date=alert.plan.decision.session_date,
+            session_market=alert.plan.entry.market,
+            **({"claim": claim} if claim is not None else {}),
+        )
     except Exception as exc:
-        print(f"⚠️ 畫線手機通知失敗：{type(exc).__name__}")
-        return False
+        print(f"⚠️ 畫線手機通知未確認：{type(exc).__name__}")
+        return Delivery.UNCONFIRMED
 
 
 def pack_alert_messages(blocks):
@@ -1413,7 +1418,29 @@ class DrawingAlertEngine:
 
             alerts.extend(plan.alerts)
 
+        claims = []
+        failed_alerts = []
+        if isinstance(self.notifier, PushingNotifier):
+            admitted = []
+            for alert in alerts:
+                claim = self.notifier.reserve(
+                    alert.plan.entry.ticker, "drawing", f"{alert.line.timeframe}:{alert.line.key}",
+                    alert.direction, alert.plan.decision.session_date, alert.plan.entry.market,
+                )
+                if claim is Delivery.FAILED:
+                    summary["alert_failed"] = summary.get("alert_failed", 0) + 1
+                    failed_alerts.append(alert)
+                    continue
+                if claim is Delivery.UNCONFIRMED:
+                    summary["alert_unconfirmed"] = summary.get("alert_unconfirmed", 0) + 1
+                    continue
+                admitted.append(alert)
+                claims.append(claim)
+            alerts = admitted
+
         if not alerts:
+            if failed_alerts:
+                self.revert_failed(failed_alerts, now_iso, now)
             return summary
 
         blocks = [
@@ -1433,21 +1460,23 @@ class DrawingAlertEngine:
             for alert in alerts
         ]
 
-        failed_indexes = []
-
         for content, indexes in pack_alert_messages(blocks):
-            try:
-                discord_sent = bool(self.notifier.send_drawing_breakout(content))
-            except Exception as exc:
-                discord_sent = False
-                print(f"⚠️ Discord 畫線提醒失敗：{type(exc).__name__}")
-
+            discord = discord_delivery(self.notifier.send_drawing_breakout, content)
             for index in indexes:
                 alert = alerts[index]
-                push_sent = push_alert(self.notifier, alert)
-                if not (discord_sent or push_sent):
+                claim = claims[index] if claims else None
+                if claim is not None and claim.legacy and discord is not Delivery.ACCEPTED:
+                    mobile = Delivery.FAILED  # Pre-ledger rule: mobile only after Discord accepted.
+                else:
+                    mobile = push_alert(self.notifier, alert, claim)
+                outcome = (self.notifier.settle(claim, discord, mobile) if claim is not None
+                           else combined_delivery(discord, mobile))
+                if outcome == Delivery.FAILED:
                     summary["alert_failed"] = summary.get("alert_failed", 0) + 1
-                    failed_indexes.append(index)
+                    failed_alerts.append(alert)
+                    continue
+                if outcome == Delivery.UNCONFIRMED:
+                    summary["alert_unconfirmed"] = summary.get("alert_unconfirmed", 0) + 1
                     continue
                 summary["alert_sent"] = summary.get("alert_sent", 0) + 1
                 print(
@@ -1457,12 +1486,8 @@ class DrawingAlertEngine:
                     f"｜{alert.direction}"
                 )
 
-        if failed_indexes:
-            self.revert_failed(
-                [alerts[index] for index in failed_indexes],
-                now_iso,
-                now
-            )
+        if failed_alerts:
+            self.revert_failed(failed_alerts, now_iso, now)
 
         return summary
 

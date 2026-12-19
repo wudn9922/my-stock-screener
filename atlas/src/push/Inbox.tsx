@@ -1,5 +1,5 @@
 import './inbox.css';
-import { useCallback, useEffect, useState, useRef } from 'react';
+import { useCallback, useEffect, useState, useRef, type MouseEvent } from 'react';
 import { userStorage } from '../auth/storage';
 import { settingsApi } from '../cloud/settingsApi';
 import { currentSubscription } from './webPush';
@@ -23,6 +23,18 @@ async function browserIdentity() {
 function chartLink(notice: Notice) {
   const url = new URL(notice.url);
   return url.pathname + url.search + url.hash;
+}
+
+/** A link click is read; painting/dismissing a toast is only display acknowledgment. */
+function openNotice(event: MouseEvent<HTMLAnchorElement>, eventId: string, action: (id: string) => Promise<void>) {
+  if (event.defaultPrevented || event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const href = event.currentTarget.href;
+  event.preventDefault();
+  // Never strand the chart link if the network is unavailable.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  void Promise.race([action(eventId), new Promise<void>(resolve => { timer = setTimeout(resolve, 2500); })])
+    .catch(() => { /* Failing to mark read must not block the chart. */ })
+    .finally(() => { clearTimeout(timer); window.location.assign(href); });
 }
 
 /** Mounted within one authenticated account epoch. Visibility changes invalidate in-flight offers. */
@@ -60,13 +72,11 @@ export function ForegroundInbox() {
       let timer: ReturnType<typeof setTimeout>;
       stop = () => { controller.abort(); clearTimeout(timer); };
       const poll = async () => {
-        const started = performance.now();
         try {
           const endpoint = (await currentSubscription())?.endpoint ?? null;
           const browserId = endpoint ? null : await browserIdentity();
           const next = await call<Offer | null>('claim', { endpoint, browserId }, controller.signal);
-          if (next?.ticket && !controller.signal.aborted && document.visibilityState === 'visible'
-              && performance.now() - started < 3000) setOffer({ ...next, endpoint, browserId });
+          if (next?.ticket && !controller.signal.aborted && document.visibilityState === 'visible') setOffer({ ...next, endpoint, browserId });
         } catch { /* Losing this connection leaves push delivery eligible. */ }
         if (!controller.signal.aborted) timer = setTimeout(poll, 1500);
       };
@@ -100,7 +110,10 @@ export function ForegroundInbox() {
   }, [offer, enabled]);
   if (!enabled || !offer) return null;
   return <aside ref={reminder} className="atlas-inbox-toast" role="status" aria-label="站內提醒">
-    <a href={chartLink(offer)}>{offer.title}<small>{offer.body}</small></a>
+    <a href={chartLink(offer)} onClick={event => openNotice(event, offer.eventId, async id => {
+      const result = await call<boolean>('read', { eventId: id });
+      if (result === true) window.dispatchEvent(new Event('atlas-inbox-refresh'));
+    })}>{offer.title}<small>{offer.body}</small></a>
     <button onClick={() => setOffer(null)} aria-label="關閉站內提醒">×</button>
   </aside>;
 }
@@ -113,6 +126,7 @@ export function InboxSettings() {
   const [unreadFailed, setUnreadFailed] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
+  const [reading, setReading] = useState(false);
   const session = useRef<AbortSignal | null>(null);
   const statusVersion = useRef(0);
   const unreadVersion = useRef(0);
@@ -183,16 +197,20 @@ export function InboxSettings() {
       if (!signal.aborted) setBusy(false);
     }
   };
-  const markRead = async (eventId: string) => {
+  const markRead = async (eventId?: string) => {
     const signal = session.current;
     if (!signal || signal.aborted) return;
     try {
-      await call('read', { eventId }, signal);
+      setReading(true);
+      const result = await (eventId ? call<boolean>('read', { eventId }, signal) : call<boolean>('readAll', {}, signal));
+      if (result !== true) throw new Error('Inbox read was not confirmed');
       if (signal.aborted) return;
       setReadFailed(false);
       window.dispatchEvent(new Event('atlas-inbox-refresh'));
     } catch {
       if (!signal.aborted) setReadFailed(true);
+    } finally {
+      if (!signal.aborted) setReading(false);
     }
   };
   return <>
@@ -211,11 +229,13 @@ export function InboxSettings() {
         <p role="alert" className="push-error">無法載入未讀站內通知。</p>
         <button type="button" onClick={loadUnread}>重試載入未讀通知</button>
       </>}
-      {unread.length > 0 && <ul>
-        {unread.map(item => <li key={item.eventId}><a href={chartLink(item)}>{item.title}</a>
-          <button type="button" onClick={() => void markRead(item.eventId)}>標為已讀</button>
-        </li>)}
-      </ul>}
+      {unread.length > 0 && <>
+        <button type="button" disabled={reading} onClick={() => void markRead()}>全部標為已讀</button>
+        <ul>{unread.map(item => <li key={item.eventId}>
+          <a href={chartLink(item)} onClick={event => openNotice(event, item.eventId, markRead)}>{item.title}</a>
+          <button type="button" disabled={reading} onClick={() => void markRead(item.eventId)}>標為已讀</button>
+        </li>)}</ul>
+      </>}
       {readFailed && <p role="alert" className="push-error">無法標為已讀。</p>}
     </section>}
   </>;

@@ -247,7 +247,29 @@ class WorkflowCoverageTest(unittest.TestCase):
         steps = doc['jobs']['build']['steps']
         for name in ('Run Screener', 'Run Dify Wall Street Report'):
             step = next(s for s in steps if s.get('name') == name)
-            self.assertEqual(step['env']['LINE_ACCESS_TOKEN'], '${{ secrets.LINE_ACCESS_TOKEN }}')
+            self.assertNotIn('LINE_ACCESS_TOKEN', step['env'])
+            self.assertIn('ATLAS_LINE_OUTBOX', step['env'])
+        for channel in ('daily', 'dify'):
+            sender = next(s for s in steps if s.get('id') == f'notice_soft_{channel}_line')
+            self.assertIn("steps.publish_generated.outcome == 'success'", sender['if'])
+            self.assertIn("steps.publish_legacy.outcome == 'success'", sender['if'])
+            self.assertIn("steps.guard.outputs.slot != ''", sender['if'])
+            if channel == 'daily':
+                self.assertIn("inputs.send_line", sender['if'])
+                self.assertIn("steps.daily_line_intent.outcome == 'success'", sender['if'])
+                self.assertIn("steps.notice_soft_daily_line_prepare.outputs.result == 'retry'", sender['if'])
+            else:
+                self.assertNotIn("inputs.send_line", sender['if'])
+            self.assertEqual(sender['env']['LINE_ACCESS_TOKEN'], '${{ secrets.LINE_ACCESS_TOKEN }}')
+            self.assertEqual(sender['env']['LINE_USER_ID'], '${{ secrets.LINE_USER_ID }}')
+        prepare = next(s for s in steps if s.get('id') == 'notice_soft_daily_line_prepare')
+        collector = next(s for s in steps if s.get('id') == 'collect_notification_outcomes')
+        self.assertEqual(prepare['continue-on-error'], 'true')
+        self.assertIn(prepare['id'], json.loads(collector['env']['NOTIFY_STEP_NAMES']))
+        self.assertIn("step.get('outputs', {}).get('reason', '')", collector['run'])
+        self.assertIn("steps.publish_generated.outcome == 'success'", prepare['if'])
+        self.assertIn("steps.publish_legacy.outcome == 'success'", prepare['if'])
+        self.assertIn("inputs.line_receipt_seed", prepare['if'])
         self.assertFalse(any(s.get('name') == 'Notify LINE on failure' for s in steps))
 
     def test_cancelled_run_fallback_uses_trusted_main_and_skips_reviews_and_sent_receipts(self):

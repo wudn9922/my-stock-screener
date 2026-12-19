@@ -1,24 +1,91 @@
 """
 Atlas 手機通知（標準 Web Push）。
 
-不論 Discord 是否送達，皆可請 Supabase user-settings 函式（push.notify）把同一則提醒
+不論 Discord 是否送達，皆可請 Supabase user-settings 函式（push.notifyStable）把同一則提醒
 推播到該帳號訂閱的手機；點通知直接開啟該股票的 Atlas 圖表。
 
 - 預設送往 SUPABASE_URL 同專案的 user-settings；WEB_PUSH_NOTIFY_URL=off 可停用。推播失敗不影響原本的 Discord 提醒。
 - 驗證用 Cloud Run 已有的 SUPABASE_SERVICE_ROLE_KEY，不需要新的密鑰。
 - 推播失敗只記錄類型／HTTP 狀態，不記錄金鑰、網址參數或價格，也不會中斷提醒流程。
 """
+import json
 import math
 import os
 import re
 import uuid
+from dataclasses import dataclass
+from datetime import date, datetime, time, timezone
+from enum import Enum, IntEnum
 from urllib.parse import urlparse
+from zoneinfo import ZoneInfo
 
 import requests
 from breakout_alert.atlas_links import atlas_chart_url
 
-PUSH_TIMEOUT_SECONDS = 5
+# Edge offers to the inbox for three seconds before its eight-second device deadline.
+PUSH_TIMEOUT_SECONDS = 15
 TAG_UNSAFE = re.compile(r"[^A-Za-z0-9._:^=-]")
+
+
+class Delivery(IntEnum):
+    FAILED = 0
+    ACCEPTED = 1
+    UNCONFIRMED = 2
+
+
+def event_identity(owner, ticker, kind, rule, direction, session_date):
+    """One opaque UUID per account, rule, direction and exchange trading day."""
+    if not all(isinstance(value, str) and value for value in (owner, ticker, rule, session_date)):
+        raise ValueError("Missing alert identity")
+    if direction not in {"breakout_up", "breakout_down"} or date.fromisoformat(session_date).isoformat() != session_date:
+        raise ValueError("Invalid alert identity")
+    parts = ["atlas-mobile-alert-v1", owner, ticker.upper(), kind, rule, direction, session_date]
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, json.dumps(parts, separators=(",", ":"), ensure_ascii=True)))
+
+
+class ClaimResult(Enum):
+    HELD = "held"
+    # The ledger answered "no": another attempt holds (or held) this event.
+    TAKEN = "taken"
+    # No answer: this attempt may or may not have been recorded. Nothing has
+    # been sent yet, so a later run may ask again and the ledger decides.
+    UNKNOWN = "unknown"
+    NOT_INSTALLED = "not-installed"
+
+
+class DiscordDeliveryUnknown(RuntimeError):
+    """The webhook could have accepted the request before sending its error."""
+
+
+@dataclass(frozen=True)
+class AlertClaim:
+    event_id: str
+    session_start: str
+    attempt: str
+    # The ledger migration is not applied yet: keep the pre-ledger behavior
+    # (Discord decides; mobile is sent once, only after Discord accepted).
+    legacy: bool = False
+
+
+def discord_delivery(send, *args, **kwargs):
+    """A reply lost after the POST cannot prove nothing was delivered."""
+    try:
+        result = send(*args, **kwargs)
+        return result if isinstance(result, Delivery) else Delivery.ACCEPTED if result else Delivery.FAILED
+    except requests.ConnectTimeout:
+        print("⚠️ Discord 提醒未連線：ConnectTimeout")
+        return Delivery.FAILED
+    except Exception as exc:  # noqa: BLE001 - possibly sent; still try the independent mobile channel
+        print(f"⚠️ Discord 提醒未確認：{type(exc).__name__}")
+        return Delivery.UNCONFIRMED
+
+
+def combined_delivery(discord, mobile):
+    if Delivery.ACCEPTED in (discord, mobile):
+        return Delivery.ACCEPTED
+    if Delivery.UNCONFIRMED in (discord, mobile):
+        return Delivery.UNCONFIRMED
+    return Delivery.FAILED
 
 
 def push_chart_url(symbol, timeframe="1D"):
@@ -59,7 +126,6 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
     if volume_ratio is not None and volume_ratio > 0:
         parts.append(f"量比 {volume_ratio:.2f}")
     return {
-        "eventId": str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, f"{'向上突破' if up else '向下跌破'} MA{period}"),
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",
         "url": push_chart_url(ticker),
@@ -82,7 +148,6 @@ def drawing_message(*, ticker, symbol, display_name, label, level, price, direct
         body.append(text)
     body.append(f"週期 {timeframe}")
     return {
-        "eventId": str(uuid.uuid4()),
         "title": _title("🚨" if up else "⚠️", ticker, display_name, action),
         "body": "｜".join(body),
         "url": push_chart_url(symbol or ticker, timeframe),
@@ -125,34 +190,83 @@ class WebPushClient:
             return None
         return cls(notify_url, service_key, session=session)
 
+    def monitor_claim(self, line_user_id, claim, operation):
+        # Use the same validated Supabase origin; never forward a server key across redirects.
+        url = urlparse(self.notify_url)._replace(
+            path="/rest/v1/rpc/atlas_stable_alert_claim", params="", query="", fragment="").geturl()
+        headers = {"apikey": self.service_key}
+        if self.service_key.startswith("eyJ"):
+            headers["Authorization"] = f"Bearer {self.service_key}"
+        try:
+            response = self.session.post(url, headers=headers, timeout=4, allow_redirects=False, json={
+                "account": line_user_id, "event": claim.event_id, "scope": "monitor",
+                "session_start": claim.session_start, "attempt": claim.attempt, "operation": operation,
+            })
+            if response.status_code == 200:
+                answer = response.json()
+                if answer is True:
+                    return ClaimResult.HELD
+                if answer is False:
+                    return ClaimResult.TAKEN
+                return ClaimResult.UNKNOWN
+            if operation == "claim" and response.status_code == 404:
+                error = response.json()
+                if isinstance(error, dict) and error.get("code") == "PGRST202":
+                    # PostgREST could not find the RPC. It did not admit this attempt.
+                    print("⚠️ 通知登記尚未安裝；沿用 Discord 送達後才發手機通知")
+                    return ClaimResult.NOT_INSTALLED
+        except Exception as exc:  # noqa: BLE001 - an unconfirmed atomic claim cannot authorize delivery
+            print(f"⚠️ 通知保留未確認：{type(exc).__name__}")
+        return ClaimResult.UNKNOWN
+
     def notify(self, line_user_id, message):
-        """送出一則推播；任何錯誤都只記錄並回傳 False。"""
+        """Distinguish a definite rejection from a possible delivery."""
+        # Old Edge releases reject this distinct action. They used to silently
+        # ignore stableDelivery on the legacy action, so never fall back to it.
+        action = "push.notifyStable" if message.get("stableDelivery") is True else "push.notify"
         try:
             response = self.session.post(
                 self.notify_url,
-                json={**message, "action": "push.notify", "line_user_id": line_user_id},
+                json={**message, "action": action, "line_user_id": line_user_id},
                 headers={"Authorization": f"Bearer {self.service_key}"},
                 timeout=PUSH_TIMEOUT_SECONDS,
                 allow_redirects=False,
             )
             if response.status_code != 200:
-                print(f"⚠️ 手機通知失敗，HTTP {response.status_code}")
-                return False
+                print(f"⚠️ 手機通知回覆：HTTP {response.status_code}")
+                return Delivery.FAILED if response.status_code in {400, 401, 403, 404, 422, 429} else Delivery.UNCONFIRMED
             envelope = response.json() or {}
             data = envelope.get("data") or {}
-            sent = data.get("sent", 0)
-            devices = data.get("devices", 0)
-            if type(sent) is not int or type(devices) is not int or not 0 <= sent <= devices:
-                print("⚠️ 手機通知失敗：通知服務回覆格式不正確")
-                return False
-            if not envelope.get("ok") or not sent:
+            sent = data.get("sent")
+            devices = data.get("devices")
+            if (envelope.get("ok") is not True or type(sent) is not int or type(devices) is not int
+                    or not 0 <= sent <= devices):
+                print("⚠️ 手機通知未確認：通知服務回覆格式不正確")
+                return Delivery.UNCONFIRMED
+            line = data.get("line")
+            if sent or line == "accepted":
+                print(f"📱 手機通知：{sent}/{devices} 台裝置的推播服務接受"
+                      + ("；LINE 已接受" if line == "accepted" else ""))
+                return Delivery.ACCEPTED
+            if data.get("skipped") == "storage":
+                return Delivery.FAILED
+            if data.get("inboxStored") is True and message.get("stableDelivery") is True:
+                print("📥 站內通知已存入；不代表手機推播已送達")
+                return Delivery.ACCEPTED
+            # Old Edge versions omit LINE status, including already accepted LINE on 0/0.
+            if (data.get("deliveryUnknown") is False
+                    and line in ("not-configured", "no-target", "retryable", "failed")):
                 print(f"⚠️ 手機通知失敗：{sent}/{devices} 台裝置的推播服務接受")
-                return False
-            print(f"📱 手機通知：{sent}/{devices} 台裝置的推播服務接受")
-            return True
+                return Delivery.FAILED
+            print(f"⚠️ 手機通知未確認：{sent}/{devices} 台裝置的推播服務接受")
+            return Delivery.UNCONFIRMED
+        except requests.ConnectTimeout:
+            # requests documents connect timeouts as safe to retry.
+            print("⚠️ 手機通知未連線：ConnectTimeout")
+            return Delivery.FAILED
         except Exception as exc:  # noqa: BLE001 - push must never break the alert loop
-            print(f"⚠️ 手機通知失敗：{type(exc).__name__}")
-            return False
+            print(f"⚠️ 手機通知未確認：{type(exc).__name__}")
+            return Delivery.UNCONFIRMED
 
     def close(self):
         try:
@@ -172,25 +286,72 @@ class PushingNotifier:
     def __getattr__(self, name):
         return getattr(self._notifier, name)
 
-    def send_breakout(self, **kwargs):
-        try:
-            sent = bool(self._notifier.send_breakout(**kwargs))
-        except Exception as exc:  # noqa: BLE001 - never block the independent push path
-            print(f"⚠️ Discord 提醒失敗：{type(exc).__name__}")
-            sent = False
-        push_sent = self._attempt_push(breakout_message, kwargs)
-        return sent or push_sent
+    def _identity(self, ticker, kind, rule, direction, session_date, session_market):
+        event = event_identity(self._line_user_id, ticker, kind, rule, direction, session_date)
+        region = {"TW": "Asia/Taipei", "US": "America/New_York"}[session_market]
+        day_start = datetime.combine(date.fromisoformat(session_date), time.min, tzinfo=ZoneInfo(region))
+        session_start = day_start.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+        return AlertClaim(event, session_start, str(uuid.uuid4()))
 
-    def _attempt_push(self, render, kwargs):
+    def reserve(self, ticker, kind, rule, direction, session_date, session_market):
         try:
-            return bool(self._push.notify(self._line_user_id, render(**kwargs)))
+            claim = self._identity(ticker, kind, rule, direction, session_date, session_market)
+        except (ValueError, KeyError) as exc:
+            print(f"⚠️ 通知識別建立失敗：{type(exc).__name__}")
+            return Delivery.UNCONFIRMED
+        outcome = self._push.monitor_claim(self._line_user_id, claim, "claim")
+        if outcome is ClaimResult.HELD:
+            return claim
+        if outcome is ClaimResult.NOT_INSTALLED:
+            # Deploy order must not silence Discord: without the ledger, fall
+            # back to the pre-ledger rule (a failed Discord send sends nothing).
+            return AlertClaim(claim.event_id, claim.session_start, claim.attempt, legacy=True)
+        if outcome is ClaimResult.UNKNOWN:
+            # Nothing was sent; the next run asks the ledger again, which either
+            # admits it or reports this lost claim as TAKEN. Never a resend.
+            return Delivery.FAILED
+        return Delivery.UNCONFIRMED
+
+    def settle(self, claim, discord, mobile):
+        if claim.legacy:
+            return discord
+        outcome = combined_delivery(discord, mobile)
+        if outcome is not Delivery.FAILED:
+            return outcome
+        # Only the successful reservation token may be released, and only for definite non-delivery.
+        return (Delivery.FAILED if self._push.monitor_claim(self._line_user_id, claim, "release") is ClaimResult.HELD
+                else Delivery.UNCONFIRMED)
+
+    def send_breakout(self, *, session_date, session_market, **kwargs):
+        claim = self.reserve(kwargs["ticker"], "ma", f"sma:1D:{kwargs['ma_period']}",
+                             kwargs["direction"], session_date, session_market)
+        if isinstance(claim, Delivery):
+            return claim
+        discord = discord_delivery(self._notifier.send_breakout, **kwargs)
+        if claim.legacy and discord is not Delivery.ACCEPTED:
+            return discord
+        mobile = self._attempt_push(breakout_message, kwargs, claim)
+        return self.settle(claim, discord, mobile)
+
+    def _attempt_push(self, render, kwargs, claim):
+        stable = {} if claim.legacy else {"stableDelivery": True, "sessionStartAt": claim.session_start}
+        try:
+            message = {**render(**kwargs), "eventId": claim.event_id, **stable}
         except Exception as exc:  # noqa: BLE001
             print(f"⚠️ 手機通知內容建立失敗：{type(exc).__name__}")
-            return False
+            return Delivery.FAILED
+        return self._push.notify(self._line_user_id, message)
 
-    def push_drawing_alert(self, **kwargs):
-        """Each drawing attempts its authorized mobile channel independently."""
-        return self._attempt_push(drawing_message, kwargs)
+    def push_drawing_alert(self, *, drawing_key, session_date, session_market, claim=None, **kwargs):
+        """Drawing IDs distinguish multiple boundaries at the same price."""
+        rule = f"{kwargs['timeframe']}:{drawing_key}" if drawing_key else ""
+        try:
+            identity = claim or self._identity(kwargs["ticker"], "drawing", rule,
+                                              kwargs["direction"], session_date, session_market)
+        except (ValueError, KeyError) as exc:
+            print(f"⚠️ 畫線手機通知識別建立失敗：{type(exc).__name__}")
+            return Delivery.FAILED
+        return self._attempt_push(drawing_message, kwargs, identity)
 
     def close(self):
         try:
