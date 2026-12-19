@@ -122,6 +122,19 @@ describe('MEXC cryptography and response validation', () => {
 });
 
 describe('actual user-settings handler with fake MEXC and relational storage', () => {
+  it('keeps verified cloud access and MEXC status without breakout monitoring', async () => {
+    const fixture = createMexcFixture(),
+      request = fixture.handler();
+    expect(await request({ action: 'access.get' })).toMatchObject({
+      status: 200,
+      body: { ok: true, data: { userId: MEXC_USER, storageMode: 'cloud', breakoutMonitoring: false } },
+    });
+    expect(await request({ action: 'holdings.mexc.status' })).toMatchObject({
+      status: 200,
+      body: { ok: true, data: { configured: true, connections: [] } },
+    });
+    expect(fixture.upstream).toEqual([]);
+  });
   it.each(['none', 'device'] as const)(
     'denies all MEXC actions for %s before database/private API access',
     async (mode) => {

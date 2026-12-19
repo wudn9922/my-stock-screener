@@ -72,6 +72,21 @@ test('Apply stays inside the visual viewport when a keyboard leaves the layout v
 
 test('multiple saved lists preserve independent rules, opening diffs, streaks, and the monitoring choice', async ({ page }) => {
   await mockDeviceAccount(page);
+  const records = new Map<string, { id: string; definition: { id: string }; updated_at: string }>();
+  let revision = 0;
+  await page.route('**/functions/v1/user-settings', route => {
+    const body = route.request().postDataJSON();
+    let data: unknown = [];
+    if (body.action === 'access.get') data = { ...accessEnvelope(undefined, 'cloud').data, breakoutMonitoring: true };
+    if (body.action === 'watchlists.list') data = [...records.values()];
+    if (body.action === 'watchlists.save') {
+      const definition = body.definition as { id: string };
+      const row = { id: definition.id, definition, updated_at: new Date(Date.UTC(2026, 9, 8, 0, 0, ++revision)).toISOString() };
+      records.set(row.id, row);
+      data = row;
+    }
+    return route.fulfill({ json: { ok: true, data } });
+  });
   const report = buildReport(20) as {
     reportDate: string;
     generatedAt: string;
@@ -118,6 +133,21 @@ test('multiple saved lists preserve independent rules, opening diffs, streaks, a
   await page.reload();
   await expect(result.locator('.watchlist-counts > div').nth(0)).toContainText('0');
   await expect(result).toContainText('連續入選 2 個已確認交易日');
+});
+
+test('legacy saved-list route keeps list actions but hides monitoring for an unverified account', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page, { report: buildReport(20) });
+  await page.goto('./?page=screener&group=tw_all&f=ema20:3:');
+  await page.getByRole('button', { name: '存成自選清單', exact: true }).click();
+  await page.getByRole('textbox', { name: '自選清單名稱' }).fill('保留清單功能');
+  await page.getByRole('button', { name: '儲存並追蹤清單' }).click();
+  const result = page.getByRole('region', { name: '清單追蹤結果' });
+  await expect(result.getByRole('heading', { name: '保留清單功能' })).toBeVisible();
+  await expect(result.getByRole('button', { name: '重新開啟並比較' })).toBeVisible();
+  await expect(result.getByRole('button', { name: '刪除清單', exact: true })).toBeVisible();
+  await expect(result.getByRole('switch', { name: '監控此清單的突破提醒' })).toHaveCount(0);
+  await expect(result.getByRole('textbox', { name: '清單突破監控均線' })).toHaveCount(0);
 });
 
 test('the original parameter API is available inside Atlas and an undeployed cloud-list table never claims sync success', async ({
