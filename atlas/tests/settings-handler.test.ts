@@ -168,7 +168,7 @@ describe('user-settings per-list notification settings', () => {
   const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
   const other = { line_user_id: 'U11111111111111111111111111111111', settings: { version: 1, mode: 'custom', lists: {} } };
   it('keeps the server-owned LINE consent out of lists reads and protects it from older list saves', async () => {
-    const verified = 'a'.repeat(64);
+    const verified = `v2:${'a'.repeat(64)}`;
     const fixture = handlerFixture([{ line_user_id: owner, updated_at: 'existing-fixture',
       settings: { version: 1, mode: 'all', lists: {}, breakoutLine: verified } }], 1, true, 'atlas_alert_settings');
     const result = await fixture.request({ action: 'alerts.settings.save',

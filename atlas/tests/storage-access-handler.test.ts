@@ -580,7 +580,7 @@ describe('verified breakout monitoring capability and LINE consent', () => {
     const saved = await fixture.request({ action: 'push.breakoutLine.save', enabled: true });
     expect(saved.body.data).toEqual({ enabled: true, available: true });
     expect(fixture.rows.atlas_alert_settings.find(r => r.line_user_id === A)?.settings)
-      .toMatchObject({ ...settings, breakoutLine: expect.stringMatching(/^[a-f0-9]{64}$/) });
+      .toMatchObject({ ...settings, breakoutLine: expect.stringMatching(/^v2:[a-f0-9]{64}$/) });
     expect(fixture.rows.atlas_alert_settings.find(r => r.line_user_id === B)).toEqual(other);
     expect((await fixture.request({ action: 'push.breakoutLine.save', enabled: false })).body.data.enabled).toBe(false);
     expect((await fixture.request({ action: 'push.breakoutLine.status' })).body.data.enabled).toBe(false);

@@ -6,6 +6,7 @@ are accepted: this suite creates its own trust-authenticated cluster under a tem
 """
 
 import getpass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -811,6 +812,114 @@ class AccountLinksSqlTests(_PostgresFixture):
         ''')
         self.assertEqual(answer.splitlines()[-1], "true")
 
+
+
+class BreakoutLineAdmissionSqlTests(_PostgresFixture):
+    def test_final_snapshot_enforces_generation_owner_consent_and_storage(self):
+        address = "d4dc82ec-d1fd-4cb0-8cf0-e1fe1faad7dd"
+        native_address = "e4dc82ec-d1fd-4cb0-8cf0-e1fe1faad7ee"
+        account = "E" + address.replace("-", "")
+        self.run_sql(f'''
+            create schema auth;
+            create table auth.users (id uuid primary key);
+            insert into auth.users values ('{address}'), ('{native_address}');
+        ''')
+        self.run_sql((MIGRATION.parent / "atlas_account_links.sql").read_text())
+        self.run_sql((MIGRATION.parent / "atlas_alert_settings.sql").read_text())
+        migration = (MIGRATION.parents[1] / "migrations/20261219032822_breakout_line_admission.sql").read_text()
+
+        def link(operation, auth_id=address, target=None):
+            dest = f"'{target}'" if target else "null"
+            return self.run_sql(
+                f"set role service_role; select public.atlas_update_account_link('account.{operation}', '{auth_id}', {dest});"
+            )
+
+        def generation():
+            return self.run_sql(
+                f"select breakout_line_generation from public.atlas_account_links where account_key = '{account}';"
+            )
+
+        def proof(owner, recipient, version, generation=None):
+            values = [f"atlas-breakout-line-consent-v{version}", owner, recipient]
+            prefix = ""
+            if version == 2:
+                prefix = "v2:"
+                values.append(generation)
+            return prefix + hashlib.sha256(json.dumps(values, separators=(",", ":")).encode()).hexdigest()
+
+        def save(owner, fingerprint):
+            settings = json.dumps({"breakoutLine": fingerprint})
+            self.run_sql(f'''
+                set role service_role;
+                insert into public.atlas_alert_settings(line_user_id, settings) values ('{owner}', '{settings}'::jsonb)
+                on conflict(line_user_id) do update set settings = excluded.settings;
+            ''')
+
+        def args(owner=account, recipient=USER, generation=None, start="null"):
+            value = f"'{generation}'" if generation else "null"
+            return f"'{owner}','{recipient}',{value},{start}"
+
+        def admit(owner=account, recipient=USER, generation=None, start="null"):
+            return self.run_sql(f'''
+                set role service_role; select public.atlas_breakout_line_admit({args(owner, recipient, generation, start)});
+            ''').splitlines()[-1]
+
+        self.run_sql(f'''
+            insert into public.atlas_storage_access(line_user_id, storage_mode, updated_by)
+            values ('{account}','cloud','{OWNER}'), ('{USER}','cloud','{OWNER}');
+        ''')
+        link("createEmailAccount")
+        link("linkLine", target=USER)
+        self.run_sql(migration)
+        first = generation()
+        self.assertRegex(first, r"^[0-9a-f-]{36}$")
+        self.run_sql(migration)
+        self.assertEqual(generation(), first)
+        link("linkLine", target=USER)
+        self.assertEqual(generation(), first)
+
+        for role in ("anon", "authenticated"):
+            self.assertIn("permission denied", self.run_sql(f'''
+                set role {role}; select public.atlas_breakout_line_admit({args(generation=first)});
+            ''', success=False))
+
+        self.assertEqual(admit(generation=first), "f")
+        save(account, proof(account, USER, 1))
+        self.assertEqual(admit(generation=first), "f")
+        save(account, proof(account, USER, 2, first))
+        self.assertEqual(admit(generation=first), "t")
+        self.assertEqual(admit(generation=first, start="'2000-01-01T00:00:00Z'"), "f")
+        self.assertEqual(admit(generation=first, start="statement_timestamp()"), "t")
+        self.assertEqual(admit(recipient=OTHER, generation=first), "f")
+        link("unlinkLine", target=USER)
+        self.assertNotEqual(generation(), first)
+        self.assertEqual(admit(generation=first), "f")
+        link("linkLine", target=USER)
+        relinked = generation()
+        self.assertNotEqual(relinked, first)
+        self.assertEqual(admit(generation=first), "f")
+        self.assertEqual(admit(generation=relinked), "f")
+        save(account, proof(account, USER, 2, relinked))
+        self.assertEqual(admit(generation=relinked), "t")
+        link("unlinkLine", target=USER)
+        link("linkLine", target=OTHER)
+        changed = generation()
+        self.assertEqual(admit(generation=relinked), "f")
+        self.assertEqual(admit(recipient=OTHER, generation=changed), "f")
+        save(account, proof(account, OTHER, 2, changed))
+        self.assertEqual(admit(recipient=OTHER, generation=changed), "t")
+        self.run_sql(f"update public.atlas_storage_access set storage_mode='device' where line_user_id='{account}';")
+        self.assertEqual(admit(recipient=OTHER, generation=changed), "f")
+
+        # Native LINE owner has not changed when adding/removing optional email login.
+        link("linkLine", native_address, USER)
+        save(USER, proof(USER, USER, 2))
+        self.assertEqual(admit(owner=USER), "t")
+        self.assertEqual(admit(owner=USER, generation=first), "f")
+        link("unlinkLine", native_address, USER)
+        self.assertEqual(admit(owner=USER), "t")
+        save(USER, None)
+        self.assertEqual(admit(owner=USER), "f")
 
 
 class AccountSearchSqlTests(_PostgresFixture):
