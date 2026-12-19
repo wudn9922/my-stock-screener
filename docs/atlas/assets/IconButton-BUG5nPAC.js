@@ -1,1 +1,0 @@
-import{j as r}from"./index-C1Ibi-Eh.js";function u({label:t,children:s,onClick:a,active:o=!1,disabled:e=!1,className:n=""}){return r.jsx("button",{type:"button",className:`icon-button ${o?"active":""} ${n}`,title:t,"aria-label":t,"aria-pressed":o,disabled:e,onClick:a,children:s})}export{u as I};
