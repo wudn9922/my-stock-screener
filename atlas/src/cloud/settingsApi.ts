@@ -60,9 +60,10 @@ export function parseMovingAverages(value: string): number[] {
   return numbers;
 }
 
-export async function settingsApi<T>(action: string, payload: Record<string, unknown> = {}, signal?: AbortSignal): Promise<T> {
+export async function settingsApi<T>(action: string, payload: Record<string, unknown> = {}, signal?: AbortSignal, expectedContext?: string): Promise<T> {
   const access = await initializeAccess();
   const context = getStorageContextKey();
+  if (expectedContext !== undefined && context !== expectedContext) throw new Error('帳號或儲存權限已變更，請重新操作。');
   if (signal?.aborted) throw signal.reason ?? new DOMException('Aborted', 'AbortError');
   if (/^(groups|stocks)\./.test(action) && access.storageMode !== 'cloud')
     return new LocalParameters(userStorage).call(action, payload) as T;

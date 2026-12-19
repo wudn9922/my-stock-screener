@@ -15,7 +15,7 @@ async function recipientRetryKey(account: string, recipient: string, event: stri
 
 export async function sendLinePushResult(
   database: PolicyDatabase, accountKey: string, message: Omit<PushMessage, 'tag'>, token: string, fetcher: typeof fetch,
-  retry?: LineRetry, beforePost?: () => Promise<void>,
+  retry?: LineRetry, beforePost?: (recipient: string) => Promise<void | boolean>,
 ): Promise<LineOutcome> {
   let started = false;
   try {
@@ -31,7 +31,7 @@ export async function sendLinePushResult(
     const retryKey = typeof retry === 'object' ? await recipientRetryKey(accountKey, recipient, retry.stableEventId) : retry;
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     if (retryKey) headers['X-Line-Retry-Key'] = retryKey;
-    await beforePost?.();
+    if (await beforePost?.(recipient) === false) return 'no-target';
     started = true;
     const response = await fetcher('https://api.line.me/v2/bot/message/push', {
       method: 'POST', headers,

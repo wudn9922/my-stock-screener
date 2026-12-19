@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { AppStore } from '../app/AppStore';
+import { accessState } from '../auth/access';
 import { createList, recommendedMas, setListMembership, useUnifiedLists } from '../lists/listActions';
 import { listAvailability, listsContaining, MembershipToggler, symbolMarket, type UnifiedList } from '../lists/unifiedLists';
 import { displayTicker } from './format';
@@ -18,6 +19,8 @@ export function ListPicker({ symbol, appStore, onClose, onManage }: {
   onManage?: () => void;
 }) {
   const data = useUnifiedLists(true, appStore);
+  const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
+  const serverAlerts = data.cloud && access.breakoutMonitoring === true;
   const latest = useRef(data);
   latest.current = data;
   const toggler = useMemo(() => new MembershipToggler(
@@ -88,7 +91,7 @@ export function ListPicker({ symbol, appStore, onClose, onManage }: {
             aria-describedby={list.kind === 'group' ? 'list-picker-group-hint' : undefined}
             onChange={(event) => toggle(list, event.target.checked)} />
           <span className="list-option-name">{list.name}</span>
-          {list.feedsAlerts && <span className="list-badge">提醒／日報</span>}
+          {serverAlerts && list.feedsAlerts && <span className="list-badge">監控清單</span>}
           <small className="list-option-meta">{unavailable && !checked ? unavailable : `${list.symbols.length} 檔`}</small>
         </label>
       </li>
@@ -111,7 +114,7 @@ export function ListPicker({ symbol, appStore, onClose, onManage }: {
           <h3 className="list-picker-section">分組</h3>
           <p id="list-picker-group-hint" className="list-picker-hint">
             一檔股票只在一個分組，勾選其他分組會移過去；均線沿用原設定，新股票套用建議均線。
-            {data.cloud ? '分組會用於每日報告與突破提醒。' : '允許雲端保存後，分組才用於每日報告與提醒。'}
+            {serverAlerts ? '分組可供此帳號的既有監控使用，加入清單不會啟動監控。' : ''}
           </p>
           {groups.length > 0 && <ul className="list-options" aria-label="分組">{groups.map(option)}</ul>}
         </div>

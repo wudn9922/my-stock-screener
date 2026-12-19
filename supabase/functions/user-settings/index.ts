@@ -1,7 +1,7 @@
 import { requireDigestTrigger, runEventDigest } from './eventDigest.ts';
 import { eventDigestStore, eventPreference } from './eventDigestStore.ts';
 import { findStorageAccounts } from './adminAccountSearch.ts';
-import { sendLinePushResult } from "./linePush.ts";
+import { breakoutLinePreference, configuredBreakoutMonitor, notifyBreakoutLine, writeListAlertSettings } from "./breakoutLine.ts";
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
 import { handleSinopac } from './sinopac.ts';
 import { handleStatement } from './statement.ts';
@@ -327,10 +327,14 @@ Deno.serve(async (request: Request) => {
         }
         const adminId = adminLineId(Deno.env.get("ADMIN_LINE_USER_ID"));
         const lineToken = Deno.env.get("ATLAS_LINE_CHANNEL_ACCESS_TOKEN");
+        const monitorOwner = Deno.env.get("ATLAS_BREAKOUT_MONITOR_OWNER");
         return handlePushNotify(request, body, dependencies,
           (accountKey) => requireCloudStorage(database, accountKey, adminId),
-          lineToken ? (accountKey, message, stableEventId, sessionStartAt) => sendLinePushResult(database, accountKey, message,
-             lineToken, fetch, stableEventId ? { stableEventId, sessionStartAt } : undefined) : undefined);
+          lineToken ? (accountKey, message, stableEventId, sessionStartAt) =>
+            configuredBreakoutMonitor(accountKey, monitorOwner)
+              ? notifyBreakoutLine(database, accountKey, message, lineToken, fetch,
+                stableEventId ? { stableEventId, sessionStartAt } : undefined)
+              : Promise.resolve("no-target") : undefined);
       });
     }
 
@@ -399,7 +403,9 @@ Deno.serve(async (request: Request) => {
     // Login/access discovery is read-only. An ungranted user is never enrolled automatically.
     if (action === "access.get") {
       const data = await getStorageAccess(supabase, accountKey, adminId);
-      return jsonResponse({ ok: true, data });
+      const breakoutMonitoring = data.storageMode === "cloud"
+        && configuredBreakoutMonitor(accountKey, Deno.env.get("ATLAS_BREAKOUT_MONITOR_OWNER"));
+      return jsonResponse({ ok: true, data: { ...data, breakoutMonitoring } });
     }
     if (action === "admin.fugle.get" || action === "admin.fugle.save") {
       const data = await manageFugleSelfGrant(supabase, accountKey, adminId,
@@ -431,6 +437,13 @@ Deno.serve(async (request: Request) => {
         if (typeof body.enabled !== "boolean") throw new WebPushError(400, "無效的提醒設定。", "event_preference");
         return eventPreference(supabase, accountKey, body.enabled);
       });
+    }
+
+    if (action === "push.breakoutLine.status" || action === "push.breakoutLine.save") {
+      const available = !!Deno.env.get("ATLAS_LINE_CHANNEL_ACCESS_TOKEN")
+        && configuredBreakoutMonitor(accountKey, Deno.env.get("ATLAS_BREAKOUT_MONITOR_OWNER"));
+      return pushResponse(() => breakoutLinePreference(supabase, accountKey, available,
+        action === "push.breakoutLine.save", body));
     }
 
     if (action.startsWith("push.")) {
@@ -532,10 +545,7 @@ Deno.serve(async (request: Request) => {
       let settings: ReturnType<typeof validateAlertSettings>;
       try { settings = validateAlertSettings(body.settings); }
       catch (error) { throw new HttpError(400, error instanceof Error ? error.message : "通知設定格式不正確"); }
-      const { data, error } = await supabase.from("atlas_alert_settings")
-        .upsert({ line_user_id: accountKey, settings }, { onConflict: "line_user_id" }).select("settings,updated_at").maybeSingle();
-      if (error) tableError(error);
-      return jsonResponse({ ok: true, data });
+      return pushResponse(() => writeListAlertSettings(supabase, accountKey, settings));
     }
 
     if (action.startsWith("watchlists.")) {

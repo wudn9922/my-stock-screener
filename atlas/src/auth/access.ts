@@ -11,6 +11,7 @@ export interface AccessSnapshot {
   settled: boolean;
   userId: string | null;
   isAdmin: boolean;
+  breakoutMonitoring?: boolean;
   storageMode: StorageMode;
   revision: string;
   epoch: number;
@@ -20,6 +21,7 @@ export interface AccessSnapshot {
 export interface VerifiedAccess {
   userId: string;
   isAdmin: boolean;
+  breakoutMonitoring?: boolean;
   storageMode: StorageMode;
   revision: string;
 }
@@ -46,7 +48,7 @@ export class AccessController {
   getSnapshot = () => this.snapshot;
   private publish(next: Omit<AccessSnapshot, 'epoch' | 'settled'>, settled = this.snapshot.settled) {
     const previous = this.snapshot;
-    const changed = previous.ready !== next.ready || previous.userId !== next.userId || previous.storageMode !== next.storageMode || previous.isAdmin !== next.isAdmin || previous.revision !== next.revision || previous.emailAccount?.authUserId !== next.emailAccount?.authUserId;
+    const changed = previous.ready !== next.ready || previous.userId !== next.userId || previous.storageMode !== next.storageMode || previous.isAdmin !== next.isAdmin || previous.breakoutMonitoring !== next.breakoutMonitoring || previous.revision !== next.revision || previous.emailAccount?.authUserId !== next.emailAccount?.authUserId;
     this.snapshot = { ...next, settled, epoch: previous.epoch + Number(changed) };
     this.listeners.forEach((listener) => listener());
     return this.snapshot;
@@ -130,7 +132,7 @@ export class AccessController {
       const grant = envelope.data;
       if (!response.ok || !envelope.ok || !grant || grant.userId !== candidate.userId || typeof grant.isAdmin !== 'boolean' || !['none', 'device', 'cloud'].includes(grant.storageMode ?? '') || typeof grant.revision !== 'string')
         throw new Error('無法確認儲存授權，目前操作僅暫存。');
-      return this.publish({ ready: true, userId: grant.userId, isAdmin: grant.isAdmin, storageMode: grant.storageMode as StorageMode, revision: grant.revision, error: null, emailAccount }, true);
+      return this.publish({ ready: true, userId: grant.userId, isAdmin: grant.isAdmin, breakoutMonitoring: grant.breakoutMonitoring === true && grant.storageMode === 'cloud', storageMode: grant.storageMode as StorageMode, revision: grant.revision, error: null, emailAccount }, true);
     } catch (error) {
       if (request !== this.request) return this.snapshot;
       const message = error instanceof Error ? error.message : '無法確認儲存授權，目前操作僅暫存。';

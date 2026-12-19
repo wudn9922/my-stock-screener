@@ -33,7 +33,7 @@ async function fixtures(page: Page) {
   } }));
 }
 
-async function owner(page: Page) {
+async function owner(page: Page, breakoutMonitoring = false) {
   await installLineAccount(page, OWNER_USER_ID);
   const lists = new Map<string, { id: string; definition: SavedWatchlist; updated_at: string }>();
   let version = 0;
@@ -41,7 +41,7 @@ async function owner(page: Page) {
   await page.route('**/functions/v1/user-settings', route => {
     const body = route.request().postDataJSON();
     let data: unknown = [];
-    if (body.action === 'access.get') data = accessEnvelope(OWNER_USER_ID, 'cloud', true).data;
+    if (body.action === 'access.get') data = { ...accessEnvelope(OWNER_USER_ID, 'cloud', true).data, breakoutMonitoring };
     if (body.action === 'watchlists.list') data = [...lists.values()];
     if (body.action === 'watchlists.save') {
       const definition = body.definition as SavedWatchlist;
@@ -294,7 +294,7 @@ test('Console backup and restore show counts for the actual watchlist file', asy
 test('watchlists retain actions and cloud lists; 我的 retains parameters, admin, display/App and gear', async ({ page }, info) => {
   test.setTimeout(180000);
   await fixtures(page);
-  const cloud = await owner(page);
+  const cloud = await owner(page, true);
   await page.goto('./');
   await primary(page).getByRole('button', { name: '自選', exact: true }).click();
   await expect(page.locator('.page-title')).toHaveText('自選');

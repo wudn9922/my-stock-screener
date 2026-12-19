@@ -10,6 +10,8 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import json
 import math
+import os
+from itertools import groupby
 from pathlib import Path
 import re
 import sys
@@ -281,6 +283,8 @@ ACTIVE_RECEIPT_REFRESH = timedelta(days=3)
 # A request with less time left than this is skipped by the deadline.
 MIN_REQUEST_SECONDS = 2
 QUOTE_WORKERS = 6
+# Rotate by roughly one slow-run non-core window; not a request or time limit.
+QUOTE_TIE_SHIFT = 71
 SERIES_CHECK_MAX_AGE = timedelta(hours=48)
 RETAINED_CHECK_MAX_AGE = timedelta(days=7)
 # The attempt-only cursor is not a quote or a listing receipt. Keep a bounded
@@ -508,7 +512,16 @@ def active_index_roster(prior, now, loader):
     return saved, checked.isoformat() if saved and checked else None
 
 
-def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=False, modes=MODES, cursor=None):
+def github_quote_run_number():
+    """The run number, unlike wall time and run attempt, survives GitHub retries."""
+    value = os.environ.get('GITHUB_RUN_NUMBER', '')
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or not re.fullmatch(r'[1-9][0-9]{0,11}', value):
+        return None
+    return int(value)
+
+
+def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=False, modes=MODES, cursor=None,
+                run_number=None):
     cursor = cursor or {}
     current = safe_us_symbols([*CORE_QUOTES, *priority, *candidates])
     previous = {}
@@ -521,20 +534,38 @@ def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=Fals
         return (min(rotation_attempt(cursor, symbol, old, mode, now) for mode in modes),
                 instant(old.get('checkedAt'), now) or NO_ATTEMPT)
 
-    # A None anchor denotes a current symbol. Only an actual attempt updates the slot cursor.
-    # A skipped symbol keeps its old timestamp and heads the next run's rotation.
+    def oldest_first(entries):
+        ordered = sorted(entries, key=oldest)
+        if run_number is None:
+            return ordered
+        phase = 0 if modes == ('pre',) else 1 if modes == ('post',) else 2
+        rotated = []
+        for _, tied in groupby(ordered, key=oldest):
+            bucket = sorted(tied, key=lambda entry: entry[0])
+            size = len(bucket)
+            # Equivalent ages only; a coprime step avoids a short rotation cycle.
+            stride = min(QUOTE_TIE_SHIFT, max(1, size // 2))
+            while math.gcd(stride, size) != 1:
+                stride -= 1
+            start = ((run_number - 1) * stride + phase * max(1, size // 3)) % size
+            rotated.extend(bucket[start:] + bucket[:start])
+        return rotated
+
+    # Keep core, hot, active and retained priorities independent. Only an actual
+    # request updates the cursor. Tie rotation also works when no proof was saved.
     core = [(s, previous[s], None) for s in CORE_QUOTES]
-    hot = sorted(((s, previous[s], None) for s in safe_us_symbols(priority) if s not in CORE_QUOTES), key=oldest)
+    hot = oldest_first((s, previous[s], None) for s in safe_us_symbols(priority) if s not in CORE_QUOTES)
     hot_set = {s for s, _, _ in hot}
-    active = sorted(((s, previous[s], None) for s in current if s not in CORE_QUOTES and s not in hot_set), key=oldest)
+    active = oldest_first((s, previous[s], None) for s in current if s not in CORE_QUOTES and s not in hot_set)
     queue = [] if retained_only else core + hot + active
     if len(queue) < limit:
         retained = previously_quoted_listings(dest, current, now)
-        queue.extend(sorted(((s, old, anchor) for s, (old, anchor) in retained.items()), key=oldest))
+        queue.extend(oldest_first((s, old, anchor) for s, (old, anchor) in retained.items()))
     return queue[:limit]
 
 
-def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort='active', sp500_loader=None, modes=MODES):
+def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort='active', sp500_loader=None, modes=MODES,
+            quote_run_number=None):
     live_clock = now is None
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
@@ -587,7 +618,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     ) and (sp500_loader is None or bool(sp500))
     cursor = read_rotation_cursor(prior_status, now)
     queue = quote_queue(dest, symbols, limit, now, priority=hot, retained_only=cohort == 'retained',
-                        modes=modes, cursor=cursor)
+                        modes=modes, cursor=cursor, run_number=quote_run_number)
     calendar = read(dest / 'market-calendar.json')
     started = time.monotonic()
     deadline = started + budget
@@ -766,7 +797,7 @@ def main():
     sys.path.insert(0, str(ROOT))
     from ticker_lists import get_us_tickers
     outcome = collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
-                      modes=(args.mode,) if args.mode else MODES)
+                      modes=(args.mode,) if args.mode else MODES, quote_run_number=github_quote_run_number())
     if args.github_output and outcome in (COMPLETE, PARTIAL):
         with args.github_output.open('a', encoding='utf-8') as output:
             output.write(f'delivery={"partial" if outcome == PARTIAL else "complete"}\n')
