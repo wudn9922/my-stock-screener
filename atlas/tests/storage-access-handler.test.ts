@@ -1,3 +1,5 @@
+import * as breakoutLine from '../../supabase/functions/user-settings/breakoutLine';
+import { WebPushError } from '../../supabase/functions/user-settings/webPush';
 import * as accountSearch from '../../supabase/functions/user-settings/adminAccountSearch';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
@@ -128,7 +130,7 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
   return { db, rows, calls, selects, rpcCalls, deviceSessions, portfolios };
 }
 
-function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Record<string, Row[]> = {}, policyError: DbError | null = null, verified = true) {
+function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Record<string, Row[]> = {}, policyError: DbError | null = null, verified = true, monitorOwner?: string) {
   const fixture = database(seed, policyError);
   const lineVerifications: string[] = [];
   const errorLogs: unknown[][] = [];
@@ -136,7 +138,8 @@ function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Recor
   const source = readFileSync(new URL(`../../supabase/functions/${kind}/index.ts`, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...policy, ...watchlists, ...lineHandoff, ...accountIdentity, ...accountSearch, ...deviceSession, ...lineIdToken, ...holdings,
-    Deno: { env: { get: (key: string) => key === 'ADMIN_LINE_USER_ID' ? OWNER : key === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? '1' : 'offline-test-only' }, serve: (callback: typeof serve) => { serve = callback; } },
+    ...breakoutLine, WebPushError,
+    Deno: { env: { get: (key: string) => key === 'ADMIN_LINE_USER_ID' ? OWNER : key === 'ATLAS_BREAKOUT_MONITOR_OWNER' ? monitorOwner : key === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? '1' : 'offline-test-only' }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => fixture.db,
     fetch: async (_url: string, init: RequestInit) => {
       lineVerifications.push(new URLSearchParams(String(init.body)).get('id_token') ?? '');
@@ -542,5 +545,52 @@ describe('remembered-device sessions', () => {
       expect((await drawings.request({ action: 'atlas.list', idToken: token })).status).toBe(status);
       expect(drawings.lineVerifications).toEqual([]);
     }
+  });
+});
+
+
+describe('verified breakout monitoring capability and LINE consent', () => {
+  it('defaults hidden even for a cloud administrator, and does not expose the configured owner', async () => {
+    const action = { action: 'access.get' };
+    const owner = handler('user-settings', OWNER);
+    expect((await owner.request(action)).body.data).toMatchObject({ isAdmin: true, breakoutMonitoring: false });
+    for (const override of [A, 'invalid-monitor-setting']) {
+      const wrong = handler('user-settings', OWNER, {}, null, true, override);
+      const result = await wrong.request({ ...action, breakoutMonitoring: true });
+      expect(result.body.data.breakoutMonitoring).toBe(false);
+      expect(JSON.stringify(result.body)).not.toContain(override);
+    }
+    const local = handler('user-settings', OWNER, { atlas_storage_access: [grant(OWNER, 'device')] }, null, true, OWNER);
+    expect((await local.request(action)).body.data.breakoutMonitoring).toBe(false);
+    const permitted = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')] }, null, true, A);
+    expect((await permitted.request(action)).body.data).toMatchObject({ isAdmin: false, breakoutMonitoring: true });
+  });
+
+  it('does not allow A to opt in B by any request owner field; only explicit self consent persists', async () => {
+    const settings = { version: 1, mode: 'all', lists: {} };
+    const other = { line_user_id: B, settings, updated_at: REVISION };
+    const fixture = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')], atlas_alert_settings: [other] }, null, true, A);
+    const status = await fixture.request({ action: 'push.breakoutLine.status' });
+    expect(status.body.data).toEqual({ enabled: false, available: true });
+    for (const target of ['line_user_id', 'accountKey', 'owner']) {
+      const forged = await fixture.request({ action: 'push.breakoutLine.save', enabled: true, [target]: B });
+      expect(forged.status).toBe(400);
+    }
+    expect(fixture.rows.atlas_alert_settings).toEqual([other]);
+    const saved = await fixture.request({ action: 'push.breakoutLine.save', enabled: true });
+    expect(saved.body.data).toEqual({ enabled: true, available: true });
+    expect(fixture.rows.atlas_alert_settings.find(r => r.line_user_id === A)?.settings)
+      .toMatchObject({ ...settings, breakoutLine: expect.stringMatching(/^[a-f0-9]{64}$/) });
+    expect(fixture.rows.atlas_alert_settings.find(r => r.line_user_id === B)).toEqual(other);
+    expect((await fixture.request({ action: 'push.breakoutLine.save', enabled: false })).body.data.enabled).toBe(false);
+    expect((await fixture.request({ action: 'push.breakoutLine.status' })).body.data.enabled).toBe(false);
+    const signedOut = await fixture.request({ action: 'push.breakoutLine.save', idToken: '', enabled: true });
+    expect(signedOut.status).toBe(401);
+  });
+
+  it('refuses enabling when an authenticated cloud account is not configured for monitoring', async () => {
+    const user = handler('user-settings', OWNER, { atlas_alert_settings: [] });
+    expect((await user.request({ action: 'push.breakoutLine.save', enabled: true })).status).toBe(409);
+    expect(user.rows.atlas_alert_settings).toEqual([]);
   });
 });

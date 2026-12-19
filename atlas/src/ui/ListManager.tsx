@@ -19,14 +19,15 @@ const KIND_LABEL: Record<UnifiedList['kind'], string> = { favorites: '圖表收�
  * 我的 › 清單: groups (提醒／日報 with cloud storage), saved watchlists and chart favourites in one place.
  * Reads and writes go through the existing stores and APIs; nothing is migrated or copied.
  */
-export function ListManager({ openChart, navigate }: { openChart: (options: OpenChartOptions) => void; navigate: (route: Route) => void }) {
+export function ListManager({ openChart, navigate, monitored }: { openChart: (options: OpenChartOptions) => void; navigate: (route: Route) => void; monitored: boolean }) {
   const chartStore = getChartStore();
   useEffect(() => {
     void initializeChartStore(chartStore);
   }, [chartStore]);
   const data = useUnifiedLists(true, chartStore);
-  const alerts = useAlertSettings(data.cloud);
-  const notify: NotifyProps | null = data.cloud && alerts.loaded
+  const serverAlerts = data.cloud && monitored;
+  const alerts = useAlertSettings(serverAlerts);
+  const notify: NotifyProps | null = serverAlerts && alerts.loaded
     ? { settings: alerts.settings, onChange: (list, kind, value) => void alerts.save(withListAlert(alerts.settings, data.lists, list, kind, value)) }
     : null;
   const fixed = stockParameterMap(data.stocks);
@@ -63,13 +64,13 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
     <section className="list-manager" aria-label="清單管理">
       <p className="muted list-manager-intro">
         自選清單、分組與圖表收藏都在這裡。在個股圖表按星號即可加入或移出。
-        {data.cloud ? '分組會用於每日報告與突破提醒。' : '分組在允許雲端保存後才會用於每日報告與提醒。'}
+        {serverAlerts ? '這些設定只控制已設定的監控通知，不會啟動監控。' : '清單仍可用來整理和查看股票。'}
       </p>
       <form className="list-manager-create console-card" onSubmit={create} aria-label="新增清單">
         <input aria-label="清單名稱" placeholder="清單名稱" value={name} maxLength={type === 'group' ? 30 : 40} required onChange={(event) => setName(event.target.value)} />
         <select aria-label="清單類型" value={type} onChange={(event) => setType(event.target.value as 'watchlist' | 'group')}>
           <option value="watchlist">自選清單（不提醒）</option>
-          <option value="group">分組（提醒／日報）</option>
+          <option value="group">分組</option>
         </select>
         {type === 'watchlist' && (
           <select aria-label="清單市場" value={market} onChange={(event) => setMarket(event.target.value as 'TW' | 'US')}>
@@ -84,7 +85,7 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
       {message && <p role="status" className="console-message">{message}</p>}
       <section className="list-notify console-card" aria-label="清單通知">
         <h3>通知</h3>
-        {data.cloud ? (
+        {serverAlerts ? (
           <>
             <label className="list-notify-all">
               <input type="checkbox" role="switch" checked={alerts.settings.mode === 'all'} disabled={!alerts.loaded}
@@ -94,18 +95,18 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
             <p className="muted">
               {alerts.settings.mode === 'all'
                 ? '分組的均線與所有畫線突破／跌破都會通知（自選清單的均線依各自的監控開關）。關閉後可在每份清單選擇均線、畫線或兩者。'
-                : '只通知下方各清單勾選的類型；同一檔股票在多份清單時，任一清單開啟就通知，每次只送一則。Discord 與手機通知都適用。'}
+                : '只通知下方各清單勾選的類型；同一檔股票在多份清單時，任一清單開啟就通知，每次只送一則。Discord 與手機通知都適用；個人 LINE 另需本人同意。'}
             </p>
             {alerts.error && <p role="alert" className="console-message">{alerts.error}</p>}
           </>
         ) : (
-          <p className="muted">伺服器通知需登入並允許雲端保存；目前的清單只在這台裝置使用，不會送出通知。</p>
+          <p className="muted">尚未確認此帳號有伺服器監控，這裡不顯示突破通知設定；清單仍可正常使用。</p>
         )}
       </section>
       {data.loading && <p role="status" className="muted">載入清單…</p>}
       <ul className="list-manager-lists">
         {data.lists.map((list) => (
-          <ListCard key={list.key} list={list} busy={busy} fixed={fixed} run={run} openChart={openChart} navigate={navigate} onEditMas={setEditing} notify={notify} />
+          <ListCard key={list.key} list={list} busy={busy} fixed={fixed} run={run} openChart={openChart} navigate={navigate} onEditMas={setEditing} notify={notify} serverAlerts={serverAlerts} />
         ))}
       </ul>
       <HelpDisclosure label="清單與分組說明">
@@ -129,7 +130,8 @@ export function ListManager({ openChart, navigate }: { openChart: (options: Open
 
 type NotifyProps = { settings: AlertSettings; onChange: (list: UnifiedList, kind: AlertKind, value: boolean) => void };
 
-function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, notify }: {
+function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, notify, serverAlerts }: {
+  serverAlerts: boolean;
   notify: NotifyProps | null;
   list: UnifiedList;
   busy: boolean;
@@ -159,7 +161,7 @@ function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, noti
         <summary>
           <span className="list-card-name">{list.name}</span>
           {list.kind !== 'favorites' && <span className="list-card-kind">{KIND_LABEL[list.kind]}</span>}
-          {list.feedsAlerts && <span className="list-badge">提醒／日報</span>}
+          {serverAlerts && list.feedsAlerts && <span className="list-badge">監控清單</span>}
           <span className="list-card-count"><span className="num">{list.symbols.length}</span> 檔</span>
         </summary>
         <div className="list-card-body">

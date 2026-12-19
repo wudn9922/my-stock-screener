@@ -28,7 +28,7 @@ async function cloudLists(page: Page) {
   await page.route('**/my-stock-screener/report/ma-selector/2303.TW.json', route => route.fulfill({ json: recommendation }));
   await page.route('**/functions/v1/user-settings', async route => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    if (body.action === 'access.get') return route.fulfill({ json: { ok: true, data: { ...accessEnvelope(undefined, 'cloud').data, breakoutMonitoring: true } } });
     let data: unknown = [];
     if (body.action === 'groups.list') data = groups;
     if (body.action === 'stocks.list') data = stocks;
@@ -59,7 +59,7 @@ test('chart star opens 加入清單: one tap per list, 建議均線 for a new gr
   await expect(star).toHaveAttribute('aria-expanded', 'true');
   const option = (name: string) => sheet.getByRole('checkbox', { name: new RegExp(`^${name}`) });
   await expect(option('台股權值')).toBeVisible();
-  await expect(sheet.locator('.list-option').filter({ hasText: '台股權值' }).locator('.list-badge')).toHaveText('提醒／日報');
+  await expect(sheet.locator('.list-option').filter({ hasText: '台股權值' }).locator('.list-badge')).toHaveText('監控清單');
 
   await option('圖表收藏').check();
   await expect(option('圖表收藏')).toBeChecked();
@@ -181,7 +181,9 @@ test('清單 notifications: 所有清單都通知 by default, then MA / drawing 
   await page.route('**/functions/v1/chart-drawings', route => route.fulfill({ json: { ok: true, records: [] } }));
   await page.route('**/functions/v1/user-settings', async route => {
     const body = route.request().postDataJSON() as Record<string, unknown>;
-    if (body.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
+    if (body.action === 'access.get') return route.fulfill({ json: { ok: true,
+      data: { ...accessEnvelope(undefined, 'cloud').data, breakoutMonitoring: true },
+    } });
     if (body.action === 'alerts.settings.get') return route.fulfill({ json: { ok: true, data: { settings: state.stored ?? { version: 1, mode: 'all', lists: {} } } } });
     if (body.action === 'alerts.settings.save') {
       saves.push(body.settings);
@@ -358,3 +360,27 @@ test('saved rules open canonical tracking; private manual IDs survive refresh on
   await expect(source).toHaveValue(`watchlist:${b}`);
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2317']);
 });
+
+
+for (const administrator of [false, true]) {
+  test(`unmonitored ${administrator ? 'administrator' : 'cloud member'} keeps lists without alert-setting access`, async ({ page }) => {
+    const calls: string[] = [];
+    await mockSite(page);
+    await installLineAccount(page, SECOND_USER_ID);
+    await page.route('**/functions/v1/user-settings', route => {
+      const { action } = route.request().postDataJSON() as { action: string };
+      calls.push(action);
+      return route.fulfill({ json: action === 'access.get' ? {
+        ok: true, data: { ...accessEnvelope(SECOND_USER_ID, 'cloud', administrator).data, breakoutMonitoring: false },
+      } : { ok: true, data: action === 'groups.list' ? [{ id: 7, name: '波段', ma1: 5, ma2: 10, ma3: 20, ma4: 60 }] : [] } });
+    });
+    await page.goto('./?page=console&view=lists');
+    await expect(page.getByRole('form', { name: '新增清單' })).toBeVisible();
+    const notice = page.getByRole('region', { name: '清單通知' });
+    await expect(notice).toContainText('尚未確認此帳號有伺服器監控');
+    await expect(notice.getByRole('switch')).toHaveCount(0);
+    await expect(page.getByText('波段', { exact: true })).toBeVisible();
+    await expect(page.getByText('監控清單', { exact: true })).toHaveCount(0);
+    expect(calls.filter(action => action.startsWith('alerts.settings.'))).toEqual([]);
+  });
+}
