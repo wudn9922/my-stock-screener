@@ -732,10 +732,14 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
     const legacyUrl = './?page=financials&symbol=2330.TW&p=q';
     await page.goto(legacyUrl);
     await page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '表格', exact: true }).click();
+    await expect(page.getByRole('region', { name: '損益表數字表，可左右捲動' })).toBeVisible();
     const preferenceKey = accountPreference('atlas-financials-view-v1');
     await expect.poll(() => page.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBe('table');
     await page.goto('./?page=financials&symbol=2330.TW&p=q&view=chart&statement=cashflow');
     await expect(page.getByRole('group', { name: '顯示方式' }).getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    // The mode button is already active while financials are still loading.
+    await expect(page.getByRole('group', { name: 'EPS直條圖', exact: true })).toBeVisible();
+    expect(await page.evaluate((key) => localStorage.getItem(key), preferenceKey)).toBe('table');
 
     // Re-enter an old link with no display mode; the sender's saved preference supplies it.
     await page.goto(legacyUrl);
