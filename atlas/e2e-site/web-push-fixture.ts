@@ -46,8 +46,9 @@ export async function browser(page: Page, options: Browser) {
       };
     }
     if (remembered) localStorage.setItem('atlas-device-session-v1', JSON.stringify({ token, userId: user }));
-    const state = window as unknown as { pushLog: string[] };
+    const state = window as unknown as { pushLog: string[]; __pushTray: string[] };
     state.pushLog = [];
+    state.__pushTray = [];
     if (!push) {
       Reflect.deleteProperty(window, 'PushManager');
       return;
@@ -74,7 +75,7 @@ export async function browser(page: Page, options: Browser) {
       },
     };
     const registration = { scope, active, pushManager: { getSubscription: async () => current, subscribe: async () => (current = subscription) },
-      getNotifications: async () => [],
+      getNotifications: async () => state.__pushTray.map(pushId => ({ data: { pushId } })),
       unregister: async () => { state.pushLog.push('unregister'); return true; } };
     Object.defineProperty(window, 'PushManager', { configurable: true, value: function PushManager() {} });
     Object.defineProperty(window, 'Notification', { configurable: true, value: Object.assign(function Notification() {}, {
@@ -117,14 +118,16 @@ export async function cloudAccount(page: Page, subscribed: boolean, user = DEVIC
   return actions;
 }
 
-type FixtureTap = { id: string; symbol: string; tf?: string };
+type FixtureTap = { id: string; symbol: string; tf?: string; listed?: boolean };
+
+const fixtureAccountKey = (user: string) => 'account:' + createHash('sha256')
+  .update(`atlas-push-route-v1:${user}`).digest('base64url');
 
 export async function seedTapInbox(page: Page, data: { taps?: FixtureTap[]; pushes?: FixtureTap[] }, user = DEVICE_USER_ID) {
-  const scope = createHash('sha256').update(`atlas-push-route-v1:${user}`).digest('base64url');
-  await page.evaluate(async ({ data, scope }) => {
-    const rows = (values: typeof data.taps) => (values ?? []).map(({ id, tf, symbol }) => ({
+  await page.evaluate(async ({ data, key }) => {
+    const rows = (values: typeof data.taps) => (values ?? []).map(({ id, tf, symbol, listed = true }) => ({
       id, url: new URL(`./?page=chart&tf=${tf ?? '1D'}&symbol=${symbol}`, location.href).href,
-      at: Date.now(), listed: true,
+      at: Date.now(), listed,
     }));
     await new Promise<void>((resolve, reject) => {
       const open = (window as typeof window & { __idbOpen?: IDBFactory['open'] }).__idbOpen ?? indexedDB.open.bind(indexedDB);
@@ -134,12 +137,34 @@ export async function seedTapInbox(page: Page, data: { taps?: FixtureTap[]; push
       req.onsuccess = () => {
         const db = req.result;
         const tx = db.transaction('tap', 'readwrite');
-        tx.objectStore('tap').put({ taps: rows(data.taps), pushes: rows(data.pushes) }, 'account:' + scope);
+        tx.objectStore('tap').put({ taps: rows(data.taps), pushes: rows(data.pushes) }, key);
         tx.oncomplete = () => { db.close(); resolve(); };
         tx.onerror = () => { db.close(); reject(tx.error); };
       };
     });
-  }, { data, scope });
+  }, { data, key: fixtureAccountKey(user) });
+}
+
+export async function setPushTray(page: Page, ids: string[]) {
+  await page.evaluate(ids => { (window as Window & { __pushTray?: string[] }).__pushTray = ids; }, ids);
+}
+
+export async function hasPushWitness(page: Page, id: string, user = DEVICE_USER_ID) {
+  return page.evaluate(({ id, key }) => new Promise<boolean>((resolve, reject) => {
+    const open = indexedDB.open('atlas-push-tap', 1);
+    open.onerror = () => reject(open.error);
+    open.onsuccess = () => {
+      const db = open.result;
+      const tx = db.transaction('tap', 'readonly');
+      const request = tx.objectStore('tap').get(key);
+      tx.oncomplete = () => {
+        db.close();
+        const rows = request.result?.pushes as { id: string; listed: boolean; seenAt?: number }[] | undefined;
+        resolve(rows?.some(row => row.id === id && row.listed && Number.isFinite(row.seenAt)) ?? false);
+      };
+      tx.onerror = () => { db.close(); reject(tx.error); };
+    };
+  }), { id, key: fixtureAccountKey(user) });
 }
 
 export async function tapNotification(page: Page, symbol: string, tf?: string) {
