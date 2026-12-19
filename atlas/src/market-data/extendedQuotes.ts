@@ -46,12 +46,13 @@ export async function fetchExtendedQuotes(
 }
 
 // Shared only within this page. Mounting a row/header does not add a polling loop.
+export const EXTENDED_SNAPSHOT_INTERVAL_MS = 300_000;
 const snapshots = new Map<string, { expires: number; value: Promise<ExtendedSnapshot> }>();
 export function loadExtendedSnapshot(symbol: string, retry = false): Promise<ExtendedSnapshot> {
   const cached = snapshots.get(symbol);
   if (!retry && cached && cached.expires > Date.now()) return cached.value;
   const value = fetchExtendedQuotes(symbol);
-  snapshots.set(symbol, { expires: Date.now() + 300_000, value });
+  snapshots.set(symbol, { expires: Date.now() + EXTENDED_SNAPSHOT_INTERVAL_MS, value });
   if (snapshots.size > 256) snapshots.delete(snapshots.keys().next().value!);
   void value.catch(() => { if (snapshots.get(symbol)?.value === value) snapshots.delete(symbol); });
   return value;

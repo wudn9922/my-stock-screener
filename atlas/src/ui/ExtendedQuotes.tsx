@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import {
+  EXTENDED_SNAPSHOT_INTERVAL_MS,
   inlineExtended,
   loadExtendedSnapshot,
   onExtendedRefresh,
@@ -13,8 +14,12 @@ import type { Quote } from "../market-data/MarketDataProvider";
 import { postAxisUntil } from '../chart/PostMarketAxis';
 import { visibleExtendedUntil } from '../market-data/extendedHeadline';
 import { marketCalendar } from '../market-data/MarketCalendar';
-import { extendedWindowAt } from '../market-data/liveExtendedQuotes';
+import { getMarketProfile } from '../market-data/MarketProfile';
+import { extendedWindowAt, nextExtendedSnapshotWake } from '../market-data/liveExtendedQuotes';
 import { formatDateTime, formatPercent, formatPrice } from "./format";
+
+const US = getMarketProfile();
+const CALENDAR_RECHECK_MS = 60_000;
 /** A direct, signed-out chart may never start the live feed that normally warms the calendar. */
 function useExtendedCalendar(active: boolean) {
   const [, calendarLoaded] = useState(0);
@@ -40,7 +45,32 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
   useEffect(() => {
     if (!active) return;
     let version = 0;
+    let mounted = true;
+    let initial = true;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const stopTimer = () => { clearTimeout(timer); timer = undefined; };
+    const schedule = () => {
+      stopTimer();
+      if (!mounted || document.hidden) return;
+      const now = Date.now();
+      const nextSnapshot = nextExtendedSnapshotWake(now, EXTENDED_SNAPSHOT_INTERVAL_MS);
+      const missingCalendar = marketCalendar.session(US, now) === undefined;
+      // Without today's calendar, 16:00 is only a fallback. Recheck the shared calendar
+      // (which deduplicates requests and backs off), not the quote, before that fallback.
+      // A confirmed holiday is null, not undefined: never probe it as a trading session.
+      const at = missingCalendar ? Math.min(nextSnapshot ?? Infinity, now + CALENDAR_RECHECK_MS) : nextSnapshot;
+      if (at !== null) timer = setTimeout(() => {
+        if (!mounted || document.hidden) return;
+        const clock = Date.now();
+        if (marketCalendar.session(US, clock) !== undefined) refresh(false);
+        else void marketCalendar.ensure(clock).then(() => refresh(false));
+      }, Math.max(1, at - now));
+    };
     const refresh = (force: boolean) => {
+      stopTimer();
+      if (!mounted || document.hidden) return;
+      if (!initial && !force && !extendedWindowAt(Date.now() / 1000)) { schedule(); return; }
+      initial = false; // Load retained history once on entry; never poll outside New York extended hours.
       const request = ++version;
       void loadExtendedSnapshot(symbol, force).then(
         data => { if (request === version) setState({ symbol, data }); },
@@ -50,17 +80,21 @@ function useSnapshot(symbol: string, active: boolean, attempt = 0) {
             error: error instanceof Error && /尚未收錄|HTTP/.test(error.message) ? error.message : '延長時段快照連線失敗或格式無效' }));
         },
       );
+      schedule();
     };
     refresh(attempt > 0);
-    // Returning to a long-lived tab does not remount the chart. Reuse the shared
-    // expiring cache; only the explicit retry button bypasses it. No per-row timer.
-    const resume = () => { if (document.visibilityState === 'visible') refresh(false); };
+    // Recompute early-close openings with the validated calendar rather than relying on a fallback timer.
+    void marketCalendar.ensure(Date.now()).then(() => { if (mounted) schedule(); });
+    // A focused/resumed view shares the same five-minute cache; a hidden tab sends nothing.
+    const resume = () => refresh(false);
     window.addEventListener('focus', resume);
     window.addEventListener('pageshow', resume);
     document.addEventListener('visibilitychange', resume);
     const stopForced = onExtendedRefresh(symbol, () => refresh(true));
     return () => {
+      mounted = false;
       version++;
+      stopTimer();
       stopForced();
       window.removeEventListener('focus', resume);
       window.removeEventListener('pageshow', resume);
@@ -78,10 +112,10 @@ export function extendedLineText(value: SelectedExtendedPrice, compact = false, 
 }
 
 /** Visible price, not a popup trigger. No valid trade means no placeholder or reserved height. */
-export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, notBefore, onPostPrice, active = true, compact = false, expanded = false, onToggle }: {
+export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate, notBefore, onPostPrice, active = true, compact = false, expanded = false, onToggle, signedOut = false }: {
   symbol: string; quote: Quote | null | undefined; dailyDate?: string | null; notBefore?: number; live?: LiveExtendedPrices | null; closeQuotes?: readonly (Quote | null | undefined)[];
   onPostPrice?: (price: number | null) => void;
-  active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void;
+  active?: boolean; compact?: boolean; expanded?: boolean; onToggle?: () => void; signedOut?: boolean;
 }) {
   useExtendedCalendar(active && !compact);
   const state = useSnapshot(symbol, active);
@@ -98,7 +132,7 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
     return () => window.clearTimeout(id);
   }, [headlineUntil]);
   // Share the selected header observation; the axis must not initiate a second request.
-  const until = onPostPrice && value && !value.indicative && postAxisUntil(value, now) !== null ? headlineUntil : null;
+  const until = !signedOut && onPostPrice && value && !value.indicative && postAxisUntil(value, now) !== null ? headlineUntil : null;
   const postPrice = until !== null && value ? value.price : null;
   useEffect(() => {
     if (!onPostPrice) return;
@@ -106,16 +140,19 @@ export function ExtendedQuoteLine({ symbol, quote, live, closeQuotes, dailyDate,
     const expiry = until === null ? undefined : window.setTimeout(() => onPostPrice(null), Math.max(0, until * 1000 - Date.now()));
     return () => { clearTimeout(expiry); onPostPrice(null); };
   }, [onPostPrice, postPrice, until]);
-  if (!value) return null;
-  if (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now)) return null;
-  if (!compact && headlineUntil === null) return <button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
-    aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{current ? `${current.mode === 'pre' ? '盤前' : '盤後'}待更新 · 查看歷史` : '查看歷史延長時段報價'}</button>;
-  const text = extendedLineText(value, compact);
-  if (compact) return <span className="wb-extended" data-testid="board-extended-quote" title={text + " · " + value.source}>
-    <span className="wb-extended-value">{value.mode === 'pre' ? '盤前' : '盤後'}{value.indicative && '參考'} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>
+  const modeName = (current?.mode ?? value?.mode) === 'pre' ? '盤前' : '盤後';
+  const signIn = signedOut && (current || (value?.mode === 'post' && headlineUntil !== null))
+    ? <small className={compact ? 'wb-extended-login' : 'ws-extended-login'}>{modeName}價需登入才會即時更新</small> : null;
+  if (!value) return signIn;
+  if (compact && current && (value.mode !== current.mode || value.asOf < current.start || value.asOf > now)) return signIn;
+  if (!compact && headlineUntil === null) return <><button type="button" className="ws-extended-line" data-testid="extended-quotes-toggle"
+    aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{current ? `${current.mode === 'pre' ? '盤前' : '盤後'}待更新 · 查看歷史` : '查看歷史延長時段報價'}</button>{signIn}</>;
+  const text = signedOut ? extendedLineText(value, compact).replace(/^(盤前|盤後)/, '$1快照') : extendedLineText(value, compact);
+  if (compact) return <><span className="wb-extended" data-testid="board-extended-quote" title={text + " · " + value.source}>
+    <span className="wb-extended-value">{value.mode === 'pre' ? '盤前' : '盤後'}{value.indicative ? '參考' : signedOut ? '快照' : ''} <span>{formatPrice(value.price)}</span>{value.changePercent !== undefined && <span className={value.changePercent > 0 ? 'up' : value.changePercent < 0 ? 'down' : 'flat'}> {formatPercent(value.changePercent)}</span>}</span>
     <time className="wb-extended-time" dateTime={new Date(value.asOf * 1000).toISOString()}>{formatDateTime(value.asOf).slice(5)} 台北</time>
-  </span>;
-  return <button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" title={value.indicative ? 'Yahoo 延遲分 K 參考價，非確認成交' : value.source} aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>;
+  </span>{signIn}</>;
+  return <><button type="button" className={`ws-extended-line${postPrice !== null ? ' with-post-axis' : ''}`} data-testid="extended-quotes-toggle" title={value.indicative ? 'Yahoo 延遲分 K 參考價，非確認成交' : value.source} aria-label={`盤前盤後報價：${text}`} aria-expanded={expanded} aria-controls="extended-quote-details" onClick={onToggle}>{text}</button>{signIn}</>;
 }
 export function ExtendedQuotes({
   symbol,
@@ -195,7 +232,7 @@ export function ExtendedQuotes({
       })}
       {current?.error && current.data && <p role="status">{current.error}；保留上次取得的快照與成交時間。</p>}
       <p>
-        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照按排程更新，皆非即時行情。未成交／尚未收錄不使用收盤價代替。
+        延長時段與正常交易報價分開；盤前盤後時段開著圖表時每分鐘更新 Yahoo 延遲行情，公開快照可見時每五分鐘重讀，皆非即時行情。未成交／尚未收錄不使用收盤價代替。
       </p>
       <button
         type="button"
