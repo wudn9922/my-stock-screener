@@ -11,7 +11,6 @@ const STANCES = { bullish: '看多', bearish: '看空', neutral: '中立' } as c
 const MARKET_KEYS = ['tw', 'us'] as const;
 const LAYER_KEYS = ['retail', 'youtube', 'analysts'] as const;
 const STANCE_KEYS = ['bullish', 'bearish', 'neutral'] as const;
-const SUMMARY_ORDER = ['analysts', 'retail', 'youtube'] as const;
 const number = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
 const percent = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
 const pct = (value: number) => `${percent.format(value)}%`;
@@ -24,14 +23,16 @@ function DateLabel({ value, withTime = false }: { value: string; withTime?: bool
 
 /** Summarize an observed cohort, never average incompatible sample counts into a market-wide result. */
 export function cohortLead(cohorts: SentimentReport['markets'][SentimentMarket]) {
-  for (const key of SUMMARY_ORDER) {
+  let largest: { key: SentimentLayer; layer: LayerData } | null = null;
+  for (const key of LAYER_KEYS) {
     const layer = cohorts[key];
-    if (!layer) continue;
-    const maximum = Math.max(...STANCE_KEYS.map(stance => layer[`${stance}_pct`]));
-    const leaders = STANCE_KEYS.filter(stance => layer[`${stance}_pct`] === maximum);
-    return { key, leaders, percent: maximum };
+    if (layer && layer.sample_size > (largest?.layer.sample_size ?? 0)) largest = { key, layer };
   }
-  return null;
+  if (!largest) return null;
+  const { key, layer } = largest;
+  const maximum = Math.max(...STANCE_KEYS.map(stance => layer[`${stance}_pct`]));
+  const leaders = STANCE_KEYS.filter(stance => layer[`${stance}_pct`] === maximum);
+  return { key, leaders, percent: maximum, sampleSize: layer.sample_size };
 }
 
 function ReportHeader({ report, onReload }: { report: SentimentReport; onReload: () => void }) {
@@ -64,7 +65,7 @@ function ReportSummary({ report }: { report: SentimentReport }) {
           return <li key={market}>
             <b>{MARKETS[market]}</b>
             {lead
-              ? <span>{LAYERS[lead.key]}：{lead.leaders.map(stance => STANCES[stance]).join('、')}{lead.leaders.length > 1 ? '並列最高 ' : '占比最高 '}{pct(lead.percent)}</span>
+              ? <span>{LAYERS[lead.key]}（{number.format(lead.sampleSize)} {lead.key === 'youtube' ? '支' : '則'}）：{lead.leaders.map(stance => STANCES[stance]).join('、')}{lead.leaders.length > 1 ? '並列最高 ' : '占比最高 '}{pct(lead.percent)}</span>
               : <span>尚無可比較樣本</span>}
           </li>;
         })}

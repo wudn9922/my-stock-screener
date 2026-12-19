@@ -18,12 +18,14 @@ import os
 import sys
 import tempfile
 from datetime import datetime, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
 from scripts import jsonio
 from . import rules as R
+from .provenance import file_digest, history_lineage
 
 SCHEMA_VERSION = 1
 CHART_DAYS = 250
@@ -49,6 +51,26 @@ def write_csv_atomic(path, df):
         if os.path.exists(tmp):
             os.remove(tmp)
         raise
+
+
+def write_pair(history, out, hist, payload, stage=None):
+    # The daily workflow reads frozen inputs and only publishes a fully staged pair.
+    parent = Path(stage).parent if stage is not None else Path(history).parent
+    with tempfile.TemporaryDirectory(prefix=".breadth-pair-", dir=parent) as name:
+        temp = Path(name)
+        csv, signals = temp / "breadth-us-history.csv", temp / "breadth-signals.json"
+        write_csv_atomic(csv, hist)
+        payload["markets"]["us"]["calibration"]["historySha256"] = file_digest(csv)
+        write_json_atomic(signals, payload)
+        if stage is not None:
+            if Path(stage).exists():
+                raise ValueError("Refusing to overwrite a staged breadth pair")
+            os.replace(temp, stage)
+        else:
+            # Direct CLI / isolated calibration build; no workflow publishes
+            # these paths before this invocation has succeeded.
+            os.replace(signals, out)
+            os.replace(csv, history)
 
 
 def load_history(path) -> pd.DataFrame:
@@ -241,7 +263,8 @@ def build(cal: dict, hist: pd.DataFrame, bars: dict, check: dict, generated_at: 
                     "ma60Pct": [_r(v, 1) for v in tail["pct60"]],
                 },
                 "calibration": {"generatedAt": cal.get("generatedAt"), "sample": cal.get("sample"),
-                                "rulesVersion": cal.get("rulesVersion"), "overlapCheck": check},
+                                "rulesVersion": cal.get("rulesVersion"), "overlapCheck": check,
+                                **({"liquidityRule": cal["liquidityRule"]} if cal.get("liquidityRule") else {})},
             },
             "tw": {"applicable": False, "reason": TW_REASON},
         },
@@ -255,6 +278,8 @@ def main(argv=None, bars_loader=fetch_bars):
     ap.add_argument("--breadth", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--bars-file")
+    ap.add_argument("--previous-signals", help="Use the published signals receipt when preparing a staged output")
+    ap.add_argument("--stage-directory", type=Path, help="Write a complete pair without touching the inputs")
     ap.add_argument("--archive-dir", default=".cache/kline-archive")
     ap.add_argument("--max-overlap-diff", type=float, default=3.0,
                     help="長歷史與網站重疊日期的寬度差超過這個值（百分點）就失敗，提示需要重新校準")
@@ -262,7 +287,18 @@ def main(argv=None, bars_loader=fetch_bars):
     try:
         cal = jsonio.read_json(a.calibration)
         breadth = jsonio.read_json(a.breadth)
-        hist, check = merge_history(load_history(a.history), site_us_breadth(breadth))
+        usa = (breadth.get("markets") or {}).get("us") or {}
+        if cal.get("liquidityRule") != (usa.get("liquidity") or {}).get("rule"):
+            raise ValueError("網站寬度與歷史校準樣本口徑不同；等待同口徑自動校準，不混入舊樣本")
+        previous_history = load_history(a.history)
+        if cal.get("liquidityRule"):
+            history_day = str(previous_history.index[-1].date()) if not previous_history.empty else ""
+            previous_signals = jsonio.read_json(a.previous_signals or a.out, {})
+            valid_lineage = history_lineage(cal, file_digest(Path(a.history)), history_day,
+                                             previous_signals, datetime.now(timezone.utc))
+            if not history_day or history_day > (usa.get("asOf") or "") or not any(valid_lineage):
+                raise ValueError("既有長歷史不符當前校準或上次同口徑訊號，不能重新建立憑證")
+        hist, check = merge_history(previous_history, site_us_breadth(breadth))
         worst = max([v for v in (check["maxAbsDiffMa20"], check["maxAbsDiffMa60"]) if v is not None], default=0)
         if worst > a.max_overlap_diff:
             raise ValueError(f"長歷史與網站寬度差 {worst} 點，超過 {a.max_overlap_diff}；請重新跑 calibrate")
@@ -277,8 +313,7 @@ def main(argv=None, bars_loader=fetch_bars):
             bars = bars_loader(list(R.INDICES))
         validate_index_bars(bars, hist.index[-1])
         payload = build(cal, hist, bars, check, datetime.now(timezone.utc).replace(microsecond=0).isoformat())
-        write_csv_atomic(a.history, hist)
-        write_json_atomic(a.out, payload)
+        write_pair(a.history, a.out, hist, payload, a.stage_directory)
     except Exception as exc:
         print(f"❌ 寬度訊號未更新，保留原檔：{exc}", flush=True)
         return 1

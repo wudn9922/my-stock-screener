@@ -19,6 +19,10 @@ else:
     from scheduled_workflow_guard import github_request, paginate
 
 PUBLISHERS = {
+    "Full-Market Universe": (
+        "Publish owned outputs to generated and durable records to main",
+        "Commit and Push changes",
+    ),
     "Financial Statement History": (
         "Publish owned outputs to generated and durable records to main",
         "Commit and Push changes",
