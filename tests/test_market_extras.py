@@ -987,4 +987,134 @@ class MarketExtrasTests(unittest.TestCase):
                 self.assertIsNone(company['listingDate'])
             self.assertEqual(calls, ['2027-01', '2027-02', '2026-12', '2027-01', '2027-02'])
 
+class MarketExtrasZeroOutputRotationTests(unittest.TestCase):
+    def test_two_failed_slots_cover_new_symbols_without_saving_attempts(self):
+        now = datetime(2026, 12, 19, 0, 54, tzinfo=timezone.utc)
+        candidates = [f'ZZ{i:03d}' for i in range(233)]
+
+        class VirtualPool:
+            def __init__(self, max_workers):
+                if max_workers != 6:
+                    raise AssertionError(f'Unexpected worker cap: {max_workers}')
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                pass
+
+            def submit(self, fn, *args):
+                return Mock(result=lambda: fn(*args))
+
+        def attempts(when, run_number, modes=('post',)):
+            clock = 0
+            sent = []
+
+            def waves(futures):
+                nonlocal clock
+                for i, future in enumerate(futures):
+                    clock = (i // 6) * 12
+                    yield future
+
+            def fetch(url):
+                if '/ipo/' in url:
+                    raise requests.ReadTimeout()
+                sent.append((url.split('/quote/')[1].split('/')[0], url.rsplit('=', 1)[1]))
+                raise requests.ReadTimeout()
+
+            def read(path, default=None):
+                return {} if path.name in {'trending-stocks.json', 'latest.json'} else default
+
+            with (patch.object(builder, 'read', side_effect=read),
+                  patch.object(builder, 'roster', side_effect=lambda *_: candidates.copy()),
+                  patch.object(builder, 'previously_quoted_listings', return_value={}),
+                  patch.object(builder.time, 'monotonic', side_effect=lambda: clock),
+                  patch.object(builder, 'ThreadPoolExecutor', VirtualPool),
+                  patch.object(builder, 'as_completed', side_effect=waves),
+                  patch.object(builder, 'write') as write):
+                result = collect(Path('/in-memory'), fetch, when, modes=modes, quote_run_number=run_number)
+                write.assert_not_called()
+            self.assertEqual(result, builder.FAILED)
+            self.assertEqual(len(sent), 78)
+            self.assertEqual(len(set(sent)), 78)
+            self.assertEqual([s for s, _ in sent[:7]], list(CORE_QUOTES))
+            self.assertTrue(all(mode == modes[0] for _, mode in sent))
+            return sent
+
+        self.assertEqual(attempts(now, None), attempts(now + timedelta(hours=1), None))
+        first = attempts(now, 201)
+        second = attempts(now + timedelta(hours=1), 202)
+        self.assertEqual(len(set(first + second)), 149)
+        self.assertEqual(first, attempts(now + timedelta(hours=6), 201))  # Retry after NY midnight.
+        pre = attempts(now, 201, ('pre',))
+        self.assertNotEqual([s for s, _ in pre[7:]], [s for s, _ in first[7:]])
+
+    def test_github_reruns_share_run_key_and_bad_environment_keeps_previous_order(self):
+        for attempt in ('1', '7'):
+            with self.subTest(attempt=attempt), patch.dict(builder.os.environ, {
+                    'GITHUB_ACTIONS': 'true', 'GITHUB_RUN_NUMBER': '201', 'GITHUB_RUN_ATTEMPT': attempt},
+                    clear=True):
+                self.assertEqual(builder.github_quote_run_number(), 201)
+        for value in ('', '0', '1.0', ' -2 ', '２０２', '9' * 13):
+            with self.subTest(value=value), patch.dict(builder.os.environ, {
+                    'GITHUB_ACTIONS': 'true', 'GITHUB_RUN_NUMBER': value}, clear=True):
+                self.assertIsNone(builder.github_quote_run_number())
+        with patch.dict(builder.os.environ, {'GITHUB_RUN_NUMBER': '201'}, clear=True):
+            self.assertIsNone(builder.github_quote_run_number())
+
+    def test_rotation_never_crosses_roster_or_attempt_priorities(self):
+        prior = NOW - timedelta(hours=1)
+        older = NOW - timedelta(hours=2)
+        cursor = {('AA', 'post'): prior, ('BB', 'post'): older, ('CC', 'pre'): prior}
+        retained = {'RET': ({}, older)}
+        with (patch.object(builder, 'read', return_value={}),
+              patch.object(builder, 'previously_quoted_listings', return_value=retained)):
+            for mode in ('pre', 'post'):
+                queue = quote_queue(Path('/in-memory'), ['AA', 'BB', 'CC', 'DD', 'HOT'], 20, NOW,
+                                    priority=['HOT'], run_number=3, modes=(mode,), cursor=cursor)
+                symbols = [s for s, _, _ in queue]
+                self.assertEqual(symbols[:8], [*CORE_QUOTES, 'HOT'])
+                self.assertEqual(symbols[-1], 'RET')
+                self.assertEqual(len(set(symbols)), len(symbols))
+                if mode == 'post':
+                    self.assertEqual(set(symbols[8:10]), {'CC', 'DD'})
+                    self.assertEqual(symbols[10:12], ['BB', 'AA'])
+                else:
+                    self.assertEqual(symbols[-2], 'CC')
+
+    def test_real_pool_keeps_six_inflight_and_never_submits_duplicate_symbol_mode(self):
+        rendezvous = threading.Barrier(6, timeout=10)
+        lock = threading.Lock()
+        active = peak = 0
+        sent = []
+
+        def fetch(url):
+            nonlocal active, peak
+            if '/ipo/' in url:
+                raise requests.ReadTimeout()
+            with lock:
+                sent.append(url)
+                early = len(sent) <= 6
+                active += 1
+                peak = max(peak, active)
+            try:
+                if early:
+                    rendezvous.wait()
+                raise requests.ReadTimeout()
+            finally:
+                with lock:
+                    active -= 1
+
+        with (patch.object(builder, 'read', return_value={}),
+              patch.object(builder, 'roster', return_value=['AA', 'BB', 'CC']),
+              patch.object(builder, 'previously_quoted_listings', return_value={}),
+              patch.object(builder, 'write') as write):
+            result = collect(Path('/in-memory'), fetch, NOW, limit=10, quote_run_number=201)
+            write.assert_not_called()
+        self.assertEqual(result, builder.FAILED)
+        self.assertEqual(peak, 6)
+        self.assertEqual(len(sent), 20)
+        self.assertEqual(len(set(sent)), 20)
+
+
 if __name__ == '__main__': unittest.main()
