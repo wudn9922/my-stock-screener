@@ -1,4 +1,4 @@
-import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
+import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone, previousSydneySession } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
 import { marketCalendar, type MarketCalendarStore } from '../market-data/MarketCalendar';
@@ -10,7 +10,7 @@ export const usesWesternClose = (symbol: string) => US.has(symbol) || OTHER.has(
 
 /** A date strictly before the venue's current calendar day is complete; a same-day
  * native daily candle requires a matching, source-confirmed closing print. */
-export function worldWesternClose(symbol: string, live: LiveDaily, now: number, calendar: Pick<MarketCalendarStore, 'sessionForDate'> = marketCalendar) {
+export function worldWesternClose(symbol: string, live: LiveDaily, now: number, calendar: Pick<MarketCalendarStore, 'sessionForDate' | 'recentSessions'> = marketCalendar) {
   if (!usesWesternClose(symbol) || live.symbol !== symbol || live.quote?.dataState === 'simulated' ||
       !Number.isFinite(live.retrievedAt) || live.retrievedAt > now) return null;
   const profile = getMarketProfile(symbol);
@@ -33,6 +33,17 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number, 
     const day = barDate(bar.time);
     if (!day || day > current) return false;
     if (day < current) return symbol !== '^AXJO';
+    if (symbol === '^AXJO') {
+      const print = live.sydneyObservation;
+      const time = print?.asOf, regular = print?.regular, price = print?.sydneyCashIndex?.price;
+      const session = calendar.sessionForDate('AU', day);
+      // The ordinary CSPA ends at 16:11. Published Christmas/New Year's Eve
+      // schedules finish it at 14:11 (rather than the 14:10 calendar close).
+      if (!session || !regular || !time || !price || date(time) !== day || time > live.retrievedAt ||
+          Math.abs(bar.close - price) >= 0.005 || regular.end < session.close || regular.end > session.close + 900 ||
+          live.retrievedAt < session.close + 900 || time < session.close + (session.earlyClose ? 60 : 660)) return false;
+      return date(regular.end) === day && time >= regular.end && time <= regular.end + 900;
+    }
     const print = quote?.indexObservation;
     const time = quote?.asOf;
     if (!quote || !time || date(time) !== day || time > live.retrievedAt || quote.symbol !== symbol ||
@@ -44,26 +55,23 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number, 
       return hhmm >= '16:00' && hhmm < '16:15';
     }
     const end = print?.regular?.end;
-    if (symbol === '^AXJO') {
-      const session = calendar.sessionForDate('AU', day);
-      // Unlike a normal price stamp at 16:00, the ordinary cash auction after
-      // 16:10 can establish the final index level. Defer retrieval by 15 minutes.
-      if (!session || !end || end < session.close || end > session.close + 900 ||
-          live.retrievedAt < session.close + 900 || time < session.close + (session.earlyClose ? 0 : 600)) return false;
-    }
     return !!indexZone(symbol) && print?.asOf === time && !!end &&
       date(end) === day && time >= end && time <= end + 900;
   }).at(-1);
   if (!latest) return null;
   const day = barDate(latest.time)!;
   const previous = valid.filter(bar => (barDate(bar.time) ?? day) < day).at(-1);
-  if (!previous) return null;
+  if (!previous && symbol !== '^AXJO') return null;
   // A full repeated candle is not proof the source published a new session.
-  if (latest.open === previous.open && latest.high === previous.high && latest.low === previous.low &&
+  if (previous && latest.open === previous.open && latest.high === previous.high && latest.low === previous.low &&
       latest.close === previous.close && latest.volume === previous.volume) return null;
-  const rate = (latest.close / previous.close - 1) * 100;
-  const r1d = watchRoundedIndex(symbol) && Math.abs(rate) < TINY_WORLD_MOVE &&
-    !hasWorldDailyReference(symbol, day, barDate(previous.time), previous.close) ? null : rate;
+  const previousDay = previous ? barDate(previous.time) : null;
+  const sydneyPreviousDay = symbol === '^AXJO'
+    ? previousSydneySession(calendar, day) : null;
+  const rate = previous && (symbol !== '^AXJO' || previousDay === sydneyPreviousDay)
+    ? (latest.close / previous.close - 1) * 100 : null;
+  const r1d = previous && rate !== null && watchRoundedIndex(symbol) && Math.abs(rate) < TINY_WORLD_MOVE &&
+    !hasWorldDailyReference(symbol, day, previousDay, previous.close) ? null : rate;
   return {
     day, last: latest.close, r1d,
     asOf: latest.time, retrievedAt: live.retrievedAt, stamp: `收盤 ${day}`,

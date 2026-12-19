@@ -3,7 +3,7 @@ import { normalizeSymbol } from './MarketDataProvider';
 import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
 import { normalizeYahooResponse, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
-import { foreignIndexPrintDate } from './foreignIndex';
+import { foreignIndexPrintDate, type IndexObservation } from './foreignIndex';
 import { worldAssetFor } from './worldAssets';
 import { calendarSessionOpen, marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
@@ -40,6 +40,8 @@ export interface LiveDaily {
   missingVolumeAt?: number[];
   healedDailyCloseAt?: number;
   quote?: Quote;
+  /** Native Sydney proof remains available when the previous complete candle is absent. */
+  sydneyObservation?: IndexObservation;
   /** Unix seconds the batch was received. */
   retrievedAt: number;
   /** Provenance of the recent daily rows (may differ from a retained Yahoo close). */
@@ -171,7 +173,9 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
   try {
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
+    const sydneyObservation = result.indexObservation?.sydneyCashIndex ? result.indexObservation : undefined;
     return { symbol, bars: result.bars, ...(quote ? { quote } : {}), retrievedAt,
+      ...(sydneyObservation ? { sydneyObservation } : {}),
       ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
       ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
       source: result.source.replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };

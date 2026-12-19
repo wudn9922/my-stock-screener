@@ -1,5 +1,6 @@
 import { MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
 import { TAIWAN_INDEX_EXCHANGES } from './MarketProfile';
+import type { MarketCalendarStore } from './MarketCalendar';
 
 // World benchmarks supported by Atlas. These are exchange time zones, NOT trading calendars.
 // The US/TW bar storage profile does not establish hours or currency for a foreign index.
@@ -14,6 +15,8 @@ export function indexZone(symbol = ''): string | undefined {
 }
 export interface IndexObservation {
   currency?: string;
+  /** Exact raw Yahoo ^AXJO/INDEX/AUD/Sydney identity, also when only one daily row exists. */
+  sydneyCashIndex?: { price?: number };
   asOf?: number; // a source-reported print, never the timestamp of a daily bar
   regular?: { start: number; end: number };
 }
@@ -33,6 +36,12 @@ export function foreignIndexPrintDate(symbol: string, observation?: IndexObserva
   return zone && timestamp(observation?.asOf) ? day(observation.asOf, zone) : null;
 }
 
+const noOtherClosures: ReadonlySet<string> = new Set();
+export function previousSydneySession(calendar: Pick<MarketCalendarStore, 'recentSessions'>, day: string) {
+  const [previous, current] = calendar.recentSessions('AU', day, 2, noOtherClosures);
+  return current === day ? previous : undefined;
+}
+
 /** Archive-unavailable comparisons may use earlier native Sydney bar dates,
  * but today's close must go through the verified XASX closing-print path. */
 export function earlierSydneyDailyBars<T extends { time: number }>(bars: T[], now: number): T[] {
@@ -45,7 +54,8 @@ export function earlierSydneyDailyBars<T extends { time: number }>(bars: T[], no
 }
 
 export function observeIndex(symbol: string, meta: {
-  currency?: string; regularMarketTime?: number; exchangeTimezoneName?: string;
+  symbol?: string; currency?: string; instrumentType?: string;
+  regularMarketTime?: number; regularMarketPrice?: number; exchangeTimezoneName?: string;
   currentTradingPeriod?: { regular: { start: number; end: number } };
 }, retrievedAt: number): IndexObservation | undefined {
   const zone = indexZone(symbol);
@@ -54,7 +64,10 @@ export function observeIndex(symbol: string, meta: {
   const valid = regular && meta.exchangeTimezoneName === zone && timestamp(regular.start) && timestamp(regular.end) && regular.start < regular.end
     && regular.end - regular.start < 86400 && day(regular.start, zone) === day(regular.end, zone)
     && day(regular.start, zone) === day(retrievedAt, zone);
+  const sydneyCashIndex = symbol === '^AXJO' && meta.symbol === symbol && meta.instrumentType === 'INDEX'
+    && meta.currency === 'AUD' && meta.exchangeTimezoneName === zone;
   return {
+    ...(sydneyCashIndex ? { sydneyCashIndex: { price: meta.regularMarketPrice } } : {}),
     ...(meta.currency && /^[A-Z]{3}$/.test(meta.currency) ? { currency: meta.currency } : {}),
     ...(timestamp(meta.regularMarketTime) && meta.regularMarketTime <= retrievedAt + 300 ? { asOf: meta.regularMarketTime } : {}),
     ...(valid ? { regular } : {}),

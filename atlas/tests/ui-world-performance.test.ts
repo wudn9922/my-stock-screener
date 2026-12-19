@@ -1,6 +1,7 @@
+import { normalizeLive } from '../src/market-data/LiveQuotes';
 import { earlierSydneyDailyBars } from '../src/market-data/foreignIndex';
 import { worldWesternClose } from '../src/pages/worldWesternClose';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { relativeStrength } from '../src/pages/relativeStrength';
 import {
   actualReturnRange,
@@ -22,6 +23,9 @@ import {
   yearStart,
   type CloseBar,
 } from '../src/pages/worldPerformance';
+
+// These fixed sessions are unrelated to the generated archive quarantine ledger.
+vi.mock('../../docs/report/kline-corrections.json', () => ({ quarantined: [] }));
 
 const day = (iso: string) => Date.parse(`${iso}T13:30:00Z`) / 1000;
 const bars = (rows: [string, number][]): CloseBar[] => rows.map(([date, close]) => ({ time: day(date), close }));
@@ -176,13 +180,16 @@ describe('世界指數最新欄的行情日期', () => {
 
 describe('world one-day snapshot source follows the value, separately from the longer returns', () => {
   const report = { symbol: '^AXJO', close: 8500, changePct: 0.13, asOf: '2026-12-10' };
-  const history = { ...performanceRow(bars([['2026-12-10', 8200], ['2026-12-11', 8000]])),
-    asOf: Date.parse('2026-12-10T23:00:00Z') / 1000 };
+  const history = performanceRow([
+    { time: Date.parse('2026-12-09T23:00:00Z') / 1000, close: 8200 },
+    { time: Date.parse('2026-12-10T23:00:00Z') / 1000, close: 8000 },
+  ]);
+  const calendar = { recentSessions: () => ['2026-12-10', '2026-12-11'] };
   const close = { last: 8000, stamp: '日 K 2026-12-11' };
   const dayReturn = { r1d: history.r1d, dayStamp: '日 K 2026-12-11' };
   it('uses both values from a newer archive session, including Sydney across UTC midnight', () => {
     expect(worldIndexClose(report, history, '2026-12-11')).toEqual(close);
-    expect(worldIndexDayReturn(report, history, '2026-12-11')).toEqual(dayReturn);
+    expect(worldIndexDayReturn(report, history, '2026-12-11', calendar)).toEqual(dayReturn);
     expect(dayReturn.r1d).toBeCloseTo(-2.439, 3);
   });
   it.each(['2026-12-11', '2026-12-12', '2026-02-30', null])(
@@ -204,11 +211,12 @@ describe('world one-day snapshot source follows the value, separately from the l
     const single = { ...history, r1d: null };
     expect(worldIndexClose(report, single, '2026-12-11')).toEqual(close);
     expect(worldIndexDayReturn(report, single, '2026-12-11')).toEqual({ r1d: 0.13, dayStamp: '日報 2026-12-10' });
-    expect(worldIndexDayReturn(report, { ...history, r1d: 0 }, '2026-12-11')).toEqual({ ...dayReturn, r1d: 0 });
+    expect(worldIndexDayReturn(report, { ...history, r1d: 0 }, '2026-12-11', calendar)).toEqual({ ...dayReturn, r1d: 0 });
   });
   it('uses the Sydney session for native daily rows and labels a report-only fallback separately', () => {
     expect(worldIndexClose(report, history)).toEqual({ last: 8000, stamp: '日 K 2026-12-11' });
-    expect(worldIndexDayReturn(report, history)).toEqual({ r1d: history.r1d, dayStamp: '日 K 2026-12-11' });
+    expect(worldIndexDayReturn(report, history, undefined, calendar))
+      .toEqual({ r1d: history.r1d, dayStamp: '日 K 2026-12-11' });
     expect(worldIndexDayReturn(report, { ...history, r1d: null })).toEqual({ r1d: 0.13, dayStamp: '日報 2026-12-10' });
     expect(worldIndexDayReturn({ ...report, asOf: null }, null)).toEqual({ r1d: 0.13, dayStamp: '日報 日期不詳' });
     expect(worldIndexDayReturn({ ...report, changePct: null }, null)).toEqual({ r1d: null, dayStamp: null });
@@ -318,39 +326,69 @@ it('keeps a confirmed close but not a near-zero live index return when its prior
 
 describe('Sydney XASX source-confirmed close', () => {
   const seconds = (iso: string) => Date.parse(iso) / 1000;
+  it('shows a newer archive close but not a multi-session change as the daily return', () => {
+    const quoted = { symbol: '^AXJO', asOf: '2026-12-16', close: 100, changePct: 1 };
+    const history = performanceRow([{ time: seconds('2026-12-16T00:00:00Z'), close: 100 },
+      { time: seconds('2026-12-18T00:00:00Z'), close: 104 }]);
+    expect(worldIndexClose(quoted, history, '2026-12-18')).toEqual({ last: 104, stamp: '日 K 2026-12-18' });
+    expect(worldIndexDayReturn(quoted, history, '2026-12-18', { recentSessions: () => ['2026-12-17', '2026-12-18'] }))
+      .toEqual({ r1d: null, dayStamp: null });
+  });
   it('keeps forming Sydney bars out of archive-unavailable history even when UTC is still yesterday', () => {
     const prior = { time: seconds('2026-12-17T00:00:00Z'), close: 100 };
     const forming = { time: seconds('2026-12-17T23:00:00Z'), close: 104 };
     expect(earlierSydneyDailyBars([prior, forming], seconds('2026-12-17T23:05:00Z'))).toEqual([prior]);
     expect(earlierSydneyDailyBars([prior, forming], NaN)).toEqual([]);
   });
-  for (const [day, close, print, received, earlyClose] of [
-    ['2026-12-18','2026-12-18T05:00:00Z','2026-12-18T05:11:00Z','2026-12-18T05:16:00Z',false],
-    ['2026-12-24','2026-12-24T03:10:00Z','2026-12-24T03:12:00Z','2026-12-24T03:26:00Z',true],
+  const sameVenue = { symbol: '^AXJO', currency: 'AUD', exchangeTimezoneName: 'Australia/Sydney', instrumentType: 'INDEX' };
+  const row = (time: number, close: number) => ({ time, open: close - 1, high: close + 1, low: close - 2, close, volume: 100 });
+  const source = (metadata: object, bars: ReturnType<typeof row>[]) => ({
+    chart: { result: [{ meta: metadata, timestamp: bars.map(row => row.time),
+      indicators: { quote: [Object.fromEntries((['open', 'high', 'low', 'close', 'volume'] as const)
+        .map(key => [key, bars.map(row => row[key])]))] } }] },
+  });
+  for (const [day, prior, close, print, received, earlyClose] of [
+    ['2026-12-18','2026-12-17','2026-12-18T05:00:00Z','2026-12-18T05:11:00Z','2026-12-18T05:16:00Z',false],
+    ['2026-12-24','2026-12-23','2026-12-24T03:10:00Z','2026-12-24T03:12:00Z','2026-12-24T03:26:00Z',true],
+    ['2026-12-29','2026-12-24','2026-12-29T05:00:00Z','2026-12-29T05:11:00Z','2026-12-29T05:16:00Z',false],
   ] as const) {
-    it(`verifies Sydney ${day} without using the report or a forming/repeated candle`, () => {
-      const closeAt = seconds(close), asOf = seconds(print), retrievedAt = seconds(received);
-      const open = seconds(day + 'T00:00:00Z') - 3600;
-      const calendar = { sessionForDate: (market: string, date: string) =>
-        market === 'AU' && date === day ? { open, close: closeAt, earlyClose } : null };
-      const row = (time: number, close: number) => ({ time, open: close - 1, high: close + 1, low: close - 2, close, volume: 100 });
-      const bars = [row(open - 86400, 100), row(open, 104)];
-      const quote = { symbol: '^AXJO', price: 104, asOf, change: 4, changePercent: 4,
-        indexObservation: { asOf, regular: { start: open, end: closeAt } } };
-      const live = { symbol: '^AXJO', retrievedAt, quote, bars };
-      const confirmed = worldWesternClose('^AXJO', live, retrievedAt, calendar);
+    const open = seconds(day + 'T00:00:00Z') - 3600, previousOpen = seconds(prior + 'T00:00:00Z') - 3600;
+    const closeAt = seconds(close), asOf = seconds(print), retrievedAt = seconds(received);
+    const calendar = {
+      sessionForDate: (market: string, date: string) =>
+        market === 'AU' && date === day ? { open, close: closeAt, earlyClose } : null,
+      recentSessions: (market: string, date: string) => market === 'AU' && date === day ? [prior, day] : [],
+    };
+    const bars = [row(previousOpen, 100), row(open, 104)];
+    const raw = { ...sameVenue, regularMarketPrice: 104, regularMarketTime: asOf,
+      currentTradingPeriod: { regular: { start: open, end: closeAt } } };
+    const check = (meta: object = raw, rows = bars, observedAt = retrievedAt) => {
+      const live = normalizeLive(source(meta, rows), '^AXJO', observedAt);
+      return live && worldWesternClose('^AXJO', live, observedAt, calendar);
+    };
+
+    it(`verifies Sydney ${day} using the post-auction print and previous XASX session`, () => {
+      const confirmed = check();
       expect(confirmed).toMatchObject({ day, last: 104, sourceDayOnly: true });
       expect(confirmed?.r1d).toBeCloseTo(4);
       expect(withWorldConfirmedClose('^AXJO', [bars[0]!], confirmed).at(-1)?.close).toBe(104);
-      expect(worldWesternClose('^AXJO', { ...live, retrievedAt: closeAt + 899 }, closeAt + 899, calendar)).toBeNull();
-      expect(worldWesternClose('^AXJO', { ...live, quote: { ...quote, price: 103 } }, retrievedAt, calendar)).toBeNull();
-      expect(worldWesternClose('^AXJO', { ...live, quote: { ...quote, indexObservation: undefined } }, retrievedAt, calendar)).toBeNull();
-      expect(worldWesternClose('^AXJO', live, retrievedAt, { sessionForDate: () => null })).toBeNull();
-      expect(worldWesternClose('^AXJO', live, retrievedAt, { sessionForDate: () => undefined })).toBeNull();
-      if (!earlyClose) {
-        const tooSoon = { ...quote, asOf: closeAt, indexObservation: { ...quote.indexObservation, asOf: closeAt } };
-        expect(worldWesternClose('^AXJO', { ...live, quote: tooSoon }, retrievedAt, calendar)).toBeNull();
+      expect(check(raw, bars, closeAt + 899)).toBeNull();
+      expect(check({ ...raw, regularMarketPrice: 103 })).toBeNull();
+      expect(check({ ...raw, currentTradingPeriod: undefined })).toBeNull();
+      const live = normalizeLive(source(raw, bars), '^AXJO', retrievedAt)!;
+      expect(worldWesternClose('^AXJO', live, retrievedAt, { ...calendar, sessionForDate: () => null })).toBeNull();
+      expect(worldWesternClose('^AXJO', live, retrievedAt, { ...calendar, sessionForDate: () => undefined })).toBeNull();
+      const auction = earlyClose ? closeAt : closeAt + 600;
+      expect(check({ ...raw, regularMarketTime: auction })).toBeNull();
+    });
+
+    it(`does not advance ${day} with weak provenance or invent its 1D return`, () => {
+      for (const bad of [{ currency: undefined }, { currency: 'USD' }, { instrumentType: undefined },
+        { instrumentType: 'EQUITY' }, { exchangeTimezoneName: 'America/New_York' }, { symbol: '^N225' }]) {
+        expect(check({ ...raw, ...bad })).toBeNull();
       }
+      expect(check(raw, [row(previousOpen - 86400, 99), bars[1]!])).toMatchObject({ day, last: 104, r1d: null });
+      expect(check(raw, [bars[1]!])).toMatchObject({ day, last: 104, r1d: null });
     });
   }
 });

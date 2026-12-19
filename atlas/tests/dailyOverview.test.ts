@@ -51,6 +51,31 @@ it('shares pending overview requests and preserves both source metadata and the 
   expect(getBars).toHaveBeenCalledTimes(1);
 });
 
+it('only uses identified native Sydney history if the permanent archive cannot be read', async () => {
+  const { marketCalendar } = await import('../src/market-data/MarketCalendar');
+  vi.spyOn(marketCalendar, 'ensure').mockResolvedValue(undefined);
+  vi.spyOn(marketCalendar, 'sessionForDate').mockImplementation((market, date) => market === 'AU' && date === '2026-12-12' ? null : undefined);
+  const sec = (iso: string) => Date.parse(iso) / 1000;
+  const result = daily('2026-12-17', 104);
+  const native = [sec('2026-12-11T23:00:00Z'), sec('2026-12-16T23:00:00Z'), sec('2026-12-17T23:00:00Z')]
+    .map(time => ({ ...result.bars[0]!, time }));
+  const getBars = vi.fn().mockResolvedValueOnce({ ...result, bars: native, indexObservation: { currency: 'USD' } })
+    .mockResolvedValue({ ...result, bars: native, indexObservation: { currency: 'AUD', sydneyCashIndex: {} } });
+  const archive = { ...result, archive: { lastDate: '2026-12-17', status: 'archive' } };
+  const getGlobalIndexDaily = vi.fn().mockResolvedValue(null);
+  vi.doMock('../src/market-data/KlineArchive', () => ({
+    isGlobalArchivedIndex: (symbol: string) => symbol === '^AXJO', klineArchive: () => ({ getGlobalIndexDaily }),
+  }));
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars, refreshBars: getBars }) }));
+  vi.spyOn(Date, 'now').mockReturnValue(sec('2026-12-18T00:30:00Z') * 1000);
+  const { getWorldIndexHistory, marketProvider } = await import('../src/app/dataSources');
+  expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: [] });
+  await marketProvider().refreshBars!('^AXJO', '1D');
+  expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: [native[1]] });
+  getGlobalIndexDaily.mockResolvedValueOnce(archive);
+  expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: archive.bars, archiveDate: '2026-12-17' });
+});
+
 it('evicts a failed overview request so a retry can recover', async () => {
   const data = daily('2026-12-04', 108);
   const getBars = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue(data);

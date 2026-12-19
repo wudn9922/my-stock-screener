@@ -5,6 +5,8 @@ import unittest
 from packaging.requirements import Requirement
 from packaging.version import Version
 
+from tests.test_setup_python_deps import expand_requirements
+
 
 # Research Python verification #623, jobs 145672162349 and 145672162526.
 CI_VERSIONS = {
@@ -40,9 +42,11 @@ class RootRequirementsTest(unittest.TestCase):
             for row in rows(f".github/workflows/{workflow}.yml"):
                 if "pip install" in row and "exchange-calendars" in row:
                     self.assertIn("-c requirements.txt", row, workflow)
-        for profile in ("archive-official", "archive-yahoo"):
-            self.assertIn("-c ../requirements.txt", rows(f"requirements/{profile}.txt"))
-            self.assertIn("exchange-calendars", rows(f"requirements/{profile}.txt"))
+        for profile in ("archive-base", "archive-http", "archive-official", "archive-yahoo", "archive-review"):
+            with self.subTest(profile=profile):
+                deps, constraints = expand_requirements(repo / f"requirements/{profile}.txt")
+                self.assertEqual(deps.count("exchange-calendars"), 1)
+                self.assertEqual(constraints, [repo / "requirements.txt"])
 
     def test_current_major_line_accepts_ci_and_does_not_freeze_minor_updates(self):
         path = Path(__file__).resolve().parents[1] / "requirements.txt"
