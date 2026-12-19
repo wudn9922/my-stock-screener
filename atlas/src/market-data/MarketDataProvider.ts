@@ -92,6 +92,10 @@ export interface YahooVolumeBound {
 }
 export interface BarResult {
   yahooVolumeBounds?: YahooVolumeBound[];
+  /** Yahoo's declared regular window for this 5m trading date, narrowed by any known exchange close. */
+  yahooVolumeSession?: { date: string; start: number; end: number };
+  /** A continuous regular 5m prefix matched the same Yahoo session total at an exact cutoff. */
+  yahooVolumeReconciled?: YahooVolumeBound;
   /** Server-authorized provenance of the visible Taiwan intraday chart. Never persisted on disk. */
   realtime?: import('./twRealtimeStatus').RealtimeStatus;
   indexObservation?: IndexObservation;

@@ -1,6 +1,6 @@
 import { backupAvailability } from '../watchlists/backupDomains';
 import {categories,downloadBackup,parseBackup,restoreBackup,type Category} from '../watchlists/backup';
-import { PreviousReportDate } from '../ui/PreviousReportDate';
+import { MarketReportDates } from '../ui/PreviousReportDate';
 import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
@@ -577,6 +577,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             <div className="me-stack">
               <DataStatusPanel />
               <section className="console-card me-facts" aria-label="報告與行情說明">
+                {report.status === 'ok' && <p><MarketReportDates report={report.report} /></p>}
                 <DataFacts reportDate={reportDate} generatedAt={report.status === 'ok' ? report.report.generatedAt : null} />
                 <p className="muted me-live-note">行情：收盤後顯示收盤價，盤中每分鐘查詢；資料以各市場來源為準。</p>
               </section>
@@ -615,7 +616,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             </MeGroup>
             <MeGroup label="資料">
               <MeRow label="資料狀態" route={{ page: 'console', view: 'status' }} navigate={go}
-                value={reportDate ? <PreviousReportDate date={reportDate} /> : undefined} />
+                value={report.status === 'ok' ? <MarketReportDates report={report.report} /> : undefined} />
               <MeRow label="備份與還原" route={{ page: 'console', view: 'backup' }} navigate={go}
                 value={!canPersist() ? '登入後可匯出' : storageError ? '無法讀取清單' : <BackupCounts {...countProps} compact />} />
               {access.isAdmin && <MeRow label="管理員儲存權限" route={{ page: 'console', view: 'admin' }} navigate={go} />}
@@ -686,7 +687,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       </div>}
       {section === 'lists' && listsView === 'holdings' ? <HoldingsPanel key={getStorageContextKey()} openChart={openChart} navigate={navigate} /> : tab === 'status' ? (
         <>
-          {report.status === 'ok' && report.report.reportDate && <p className="muted"><PreviousReportDate date={report.report.reportDate} /></p>}
+          {report.status === 'ok' && <p className="muted"><MarketReportDates report={report.report} /></p>}
           <DataStatusPanel />
         </>
       ) : tab === 'backup' ? backupContent : tab === 'display' ? (

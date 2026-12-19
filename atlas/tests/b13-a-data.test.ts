@@ -4,7 +4,8 @@ import { latestConfirmedWorldIndexPrint, performanceRow, repeatedDailyCandle, wo
 import { assetSnapshotDates, currentTaiwanFxReference } from '../src/pages/worldAssetDates';
 import { dailyReportPublicationLabel } from '../src/report/dataStatus';
 import { japanMonthlyFitNotice } from '../src/report/bondResearch';
-import { previousReportDateText } from '../src/ui/PreviousReportDate';
+import { reportSchema } from '../src/report/schema';
+import { marketReportDateText, previousReportDateText } from '../src/ui/PreviousReportDate';
 import { copyAccountKey, maskedAccountKey } from '../src/ui/StorageModeNotice';
 import { extendVolumeWithSettledDay, isCompleteResearchDay } from '../src/pages/researchClosingData';
 import type { LiveDaily } from '../src/market-data/LiveQuotes';
@@ -126,4 +127,20 @@ describe('Atlas XIII verified observations', () => {
     expect(writeText).toHaveBeenCalledExactlyOnceWith(key);
     await expect(copyAccountKey(key, undefined)).rejects.toThrow('Clipboard unavailable');
   });
+});
+
+
+it("reports Taiwanese and US source dates independently for the same Taipei viewing time", () => {
+  const report = reportSchema.parse({
+    reportDate: '2026-12-15',
+    markets: [
+      { key: 'tw', indices: [{ symbol: '^TWII', asOf: '2026-12-15' }] },
+      { key: 'us', indices: [{ symbol: '^GSPC', asOf: '2026-12-14' }] },
+    ],
+  });
+  const calendar = { recentSessions: () => ['2026-12-14', '2026-12-15'] };
+  const at = Date.parse('2026-12-15T15:42:00Z');
+  expect(marketReportDateText(report, at, calendar)).toBe('台股 12/15（今日）／美股 12/14（上一交易日）');
+  expect(marketReportDateText({ ...report, markets: report.markets.slice(0, 1) }, at, calendar))
+    .toBe('台股 12/15（今日）／美股 資料日未提供');
 });

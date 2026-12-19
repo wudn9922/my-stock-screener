@@ -9,6 +9,10 @@ on:
         default: false
   schedule:
     - cron: '0 8 1 1,4,7,10 *'
+  workflow_run:
+    workflows: ["Full-Market Universe"]
+    types: [completed]
+    branches: [main]
 
 env:
   GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
@@ -17,8 +21,10 @@ env:
 permissions:
   contents: write
 
+# Scheduled/manual slots retain their previous whole-workflow serialization.
+# A routine upstream no-op does not take the universe lock.
 concurrency:
-  group: universe-full
+  group: ${{ github.event_name == 'workflow_run' && 'breadth-calibration-rollout' || 'universe-full' }}
   cancel-in-progress: false
 
 jobs:
@@ -30,9 +36,41 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: breadth-calibration.yml
+  upstream-rollout:
+    if: github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'workflow_run' && github.event.workflow_run.head_repository.full_name == github.repository && github.event.workflow_run.head_branch == 'main'
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/upstream-publication.yml
+    with:
+      require-verification: true
+  plan-rollout:
+    needs: upstream-rollout
+    if: needs.upstream-rollout.outputs.published == 'true'
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    outputs:
+      day: ${{ steps.plan.outputs.day }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Restore generated breadth and calibration inputs
+        if: vars.GENERATED_BRANCH_MODE == '1'
+        run: python scripts/generated_branch.py restore
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install --quiet -c requirements/market-workflows.txt numpy pandas exchange-calendars==4.13.2
+      - name: Check whether the US liquidity rule really changed
+        id: plan
+        run: python -u -m scripts.breadth_signals.rollout plan
   calibrate:
-    needs: delivery-slot
-    if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
+    needs: [delivery-slot, plan-rollout]
+    if: ${{ !cancelled() && ((github.event_name == 'workflow_run' && needs.plan-rollout.result == 'success' && needs.plan-rollout.outputs.day != '') || (github.event_name != 'workflow_run' && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -51,63 +89,76 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
-        run: pip install --quiet -c requirements/market-workflows.txt numpy pandas yfinance
+        run: pip install --quiet -c requirements/market-workflows.txt numpy pandas yfinance exchange-calendars==4.13.2
+
+      - name: Recheck the rollout against the restored published inputs
+        if: github.event_name == 'workflow_run'
+        id: rollout
+        run: python -u -m scripts.breadth_signals.rollout plan
 
       - name: Rebuild calibration in a temporary directory
+        if: github.event_name != 'workflow_run' || steps.rollout.outputs.mode == 'full'
+        id: outcome
+        env:
+          ROLLOUT_DAY: ${{ steps.rollout.outputs.day }}
         run: |
           mkdir -p .cache
-          python -u -m scripts.breadth_signals.calibrate \
-            --out-dir .cache/breadth-calibration-output \
-            --save-prices .cache/breadth-calibration-prices.pkl
+          args=()
+          if [[ -n "$ROLLOUT_DAY" ]]; then
+            args+=(--as-of "$ROLLOUT_DAY" --save-index-bars .cache/breadth-calibration-output/index-bars.pkl)
+          fi
+          python -u -m scripts.breadth_signals.calibrate --out-dir .cache/breadth-calibration-output \
+            --save-prices .cache/breadth-calibration-prices.pkl "${args[@]}"
 
-      - name: Check calibrated sample and trade coverage
+      - name: Check calibrated sample and build the matching signals before publication
+        if: steps.outcome.outcome == 'success' || steps.rollout.outputs.mode == 'signals'
+        id: validated
+        env:
+          ROLLOUT_DAY: ${{ steps.rollout.outputs.day }}
+          ROLLOUT_MODE: ${{ steps.rollout.outputs.mode }}
         run: |
-          python - <<'PY'
-          import json
-          from pathlib import Path
-
-          path = Path('.cache/breadth-calibration-output/breadth-us-calibration.json')
-          calibration = json.loads(path.read_text(encoding='utf-8'))
-          sample = calibration['sample']
-          errors = []
-          if sample.get('start', '9999') > '2004-12-31':
-              errors.append(f"sample starts too late: {sample.get('start')}")
-          for symbol in ('^GSPC', '^IXIC', '^DJI', '^RUT', '^SOX'):
-              stats = calibration.get('indices', {}).get(symbol)
-              if not stats or stats.get('trades', 0) < 50:
-                  errors.append(f"{symbol} has fewer than 50 completed trades")
-          if errors:
-              raise SystemExit('; '.join(errors))
-
-          sp = calibration['indices']['^GSPC']
-          if (sp.get('hitRate') is None or sp.get('baseRate') is None
-                  or not 0.60 <= sp['hitRate'] <= 0.70 or sp['hitRate'] <= sp['baseRate']):
-              print('::warning::S&P 500 calibration differs from the expected hit-rate range; review the data and rules before interpreting it.')
-          print(f"Validated sample {sample['start']}–{sample['end']}; S&P 500 {sp['trades']} trades, hit rate {sp['hitRate']}, base rate {sp['baseRate']}.")
-          PY
+          args=()
+          if [[ -n "$ROLLOUT_DAY" ]]; then args+=(--as-of "$ROLLOUT_DAY" --mode "$ROLLOUT_MODE"); fi
+          python -u -m scripts.breadth_signals.rollout stage --staging .cache/breadth-calibration-output "${args[@]}"
 
       - name: Install calibrated files
+        if: steps.validated.outcome == 'success'
+        id: install
         run: |
           install -D .cache/breadth-calibration-output/breadth-us-calibration.json docs/report/breadth-us-calibration.json
           install -D .cache/breadth-calibration-output/breadth-us-history.csv docs/report/breadth-us-history.csv
+          if [ -f .cache/breadth-calibration-output/breadth-signals.json ]; then
+            install -D .cache/breadth-calibration-output/breadth-signals.json docs/report/breadth-signals.json
+          fi
 
       - name: Publish owned outputs to generated
         id: publish_generated
-        if: vars.GENERATED_BRANCH_MODE == '1'
-        run: python scripts/generated_branch.py publish universe
+        if: steps.install.outcome == 'success' && vars.GENERATED_BRANCH_MODE == '1'
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            python scripts/generated_branch.py publish-breadth-rollout
+          else
+            python scripts/generated_branch.py publish universe
+          fi
 
       - name: Commit and push calibrated files
         id: publish_legacy
-        if: vars.GENERATED_BRANCH_MODE != '1'
+        if: steps.install.outcome == 'success' && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git add -f -- docs/report/breadth-us-calibration.json docs/report/breadth-us-history.csv
+          if [ -f .cache/breadth-calibration-output/breadth-signals.json ]; then git add -f -- docs/report/breadth-signals.json; fi
           if git diff --cached --quiet; then
             echo "No changes to commit"
             exit 0
           fi
           git commit -m "Recalibrate US breadth signals"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then
+            # Do not rebase an auto-calibrated bundle onto a different snapshot.
+            git push origin HEAD:refs/heads/main
+            exit 0
+          fi
           for attempt in 1 2 3; do
             git pull --rebase
             if git push; then
@@ -121,7 +172,7 @@ jobs:
         if: needs.delivery-slot.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
-    needs: ["delivery-slot", "calibrate"]
+    needs: ["delivery-slot", "upstream-rollout", "plan-rollout", "calibrate"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

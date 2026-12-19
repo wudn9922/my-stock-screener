@@ -134,3 +134,20 @@ test('Batch 15: AAPL same-period ratios share diluted annual EPS and disclose th
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByText(/稀釋 EPS \$8\.98，基本 \$9\.01/)).toContainText('加總 $8.97');
 });
+
+test('Batch 17: a loss reads horizontally beside the full company name at workstation and iPad sizes', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockMarketLogin(page);
+  await mockSite(page);
+  await page.goto('./?page=chart&symbol=MSFT&tf=1D');
+  const ttm = page.getByTestId('valuation').locator('dd').last();
+  await expect(ttm).toHaveText('虧損');
+  await expect(ttm).toHaveCSS('white-space', 'nowrap');
+  await expect(ttm).toBeInViewport({ ratio: 1 });
+  const company = page.locator('.ws-header .ws-symbol-name');
+  await expect(company).toContainText('Microsoft');
+  expect(await company.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await page.setViewportSize({ width: 1194, height: 834 });
+  await expect(ttm).toHaveCSS('white-space', 'nowrap');
+  await expect(ttm).toBeInViewport({ ratio: 1 });
+});

@@ -63,7 +63,15 @@ class UpstreamPublicationTest(unittest.TestCase):
         helper = yaml.load((ROOT / ".github/workflows/upstream-publication.yml").read_text(), Loader=yaml.BaseLoader)
         step = helper["jobs"]["check"]["steps"][-1]
         self.assertIn("github.event.workflow_run.run_attempt", step["env"]["UPSTREAM_ATTEMPT"])
-        self.assertEqual(set(upstream.PUBLISHERS), {"Daily Stock Screener", "Financial Statement History"})
+        self.assertEqual(set(upstream.PUBLISHERS),
+                         {"Daily Stock Screener", "Financial Statement History", "Full-Market Universe"})
+
+    def test_breadth_automatic_calibration_requires_its_exact_universe_publication(self):
+        call = {"workflow": "Full-Market Universe", "verification": True}
+        self.assertEqual(self.run_main([job((PUBLISH, "success"))], **call)[0], "published=true\n")
+        self.assertEqual(self.run_main([job((PUBLISH, "skipped"))], **call)[0], "published=false\n")
+        self.assertIsNone(self.run_main(error=OSError("unavailable"), **call)[0])
+        self.assertEqual(self.status, 1)
 
     def test_fundamentals_follows_only_verified_main_financials_publication(self):
         call = {"workflow": "Financial Statement History", "verification": True}

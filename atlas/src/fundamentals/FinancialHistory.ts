@@ -84,6 +84,8 @@ export interface EpsQuality {
   epsDiluted?: string;
   epsBasic?: string;
   epsDilutedFiled?: string;
+  epsDilutedFiledAt?: string;
+  epsBasicFiledAt?: string;
   epsDilutedEnd?: string;
   epsDilutedSource?: 'SEC 8-K EX-99.1';
   epsBasicFiled?: string;
@@ -95,17 +97,28 @@ export interface EpsQuality {
   reviewedDateOnly?: true;
 }
 
+/** Same accession verified the Yahoo-sized diluted EPS as part of a single current-quarter 10-Q. */
+export interface SecIncomeFiling {
+  cik: string;
+  accession: string;
+  filed: string;
+  filedAt?: string;
+}
+
 export interface FinancialSeries {
   /** Period end dates, ascending (YYYY-MM-DD). */
   end: string[];
   /** Actual SEC period end; `end` keeps the existing alignment and fiscal labels. */
   secEnd?: (string | null)[];
+  secIncomeFiling?: (SecIncomeFiling | null)[];
   /** Field overrides to the row source (e.g. an annual Yahoo null fill in an SEC row). */
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
   fy: (number | null)[];
   /** Fiscal quarter as written by the builder; all null for annual periods. */
   fq: (number | null)[];
+  /** This row was supplemented from a directly matched SEC 10-Q, not a complete import. */
+  secQuarterSupplement?: boolean[];
   /** Where each period came from. Older files without a source default to Yahoo. */
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
@@ -217,6 +230,22 @@ const validDate = (value: unknown): string | null => {
   const time = Date.parse(`${day}T00:00:00Z`);
   return Number.isNaN(time) || new Date(time).toISOString().slice(0, 10) !== day ? null : day;
 };
+const validDateOnly = (value: unknown): string | null =>
+  typeof value === 'string' && value.length === 10 && DATE.test(value) ? validDate(value) : null;
+
+// Keep the vendor's fiscal alignment key for identity and indexing, not for display or filing deadlines.
+export function actualFiscalEnd(series: FinancialSeries, index: number): string {
+  const end = series.secEnd?.[index];
+  return end && validDateOnly(end) === end ? end : series.end[index]!;
+}
+
+function filingTimestamp(value: unknown): string | undefined {
+  return typeof value === 'string'
+    && value === value.trim()
+    && /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value)
+    && validDateOnly(value.slice(0, 10)) && Number.isFinite(Date.parse(value)) ? value : undefined;
+}
+
 const optionalText = z
   .unknown()
   .optional()
@@ -278,8 +307,12 @@ function parseQuality(value: unknown): EpsQuality | null {
     if (record[key] === 'A' || record[key] === 'B' || record[key] === 'C' || record[key] === 'D' || record[key] === 'Y') out[key] = record[key];
   }
   for (const key of ['epsDilutedFiled', 'epsBasicFiled', 'epsDilutedEnd'] as const) {
-    const date = validDate(record[key]);
+    const date = validDateOnly(record[key]);
     if (date) out[key] = date;
+  }
+  for (const key of ['epsDilutedFiledAt', 'epsBasicFiledAt'] as const) {
+    const stamp = filingTimestamp(record[key]);
+    if (stamp) out[key] = stamp;
   }
   if (record.epsDilutedSource === 'SEC 8-K EX-99.1') out.epsDilutedSource = record.epsDilutedSource;
   return Object.keys(out).length > 0 ? out : null;
@@ -293,7 +326,11 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const src = arrayOf(block.src);
   const qualities = arrayOf(block.epsQuality);
   const secEnds = Array.isArray(block.secEnd) ? block.secEnd : null;
+  const incomeReceipts = Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
+    ? block.secIncomeFiling : null;
   const fieldSources = Array.isArray(block.fieldSrc) ? block.fieldSrc : null;
+  const incomeFilings = kind === 'quarterly' && Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
+    ? block.secIncomeFiling : null;
   const rawValues = recordOf(block.values);
   const columns = RAW_FIELDS.map((field) => arrayOf(rawValues[field]));
   const byEnd = new Map<string, number>();
@@ -306,7 +343,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const out = emptySeries();
   for (const [end, index] of order) {
     out.end.push(end);
-    if (secEnds) (out.secEnd ??= []).push(validDate(secEnds[index]));
+    if (secEnds) (out.secEnd ??= []).push(validDateOnly(secEnds[index]));
     if (fieldSources) {
       const rawSources = recordOf(fieldSources[index]);
       const sources: Partial<Record<RawField, PeriodSource>> = {};
@@ -322,8 +359,28 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     const quarter = finiteOrNull(fq[index]);
     out.fq.push(kind === 'quarterly' && quarter !== null && [1, 2, 3, 4].includes(quarter) ? quarter : null);
     const source = src[index];
+    if (incomeFilings) {
+      const receipt = recordOf(incomeFilings[index]);
+      const filed = validDate(receipt.filed), fiscalEnd = validDate(secEnds?.[index]);
+      (out.secQuarterSupplement ??= []).push(source === 'sec' && receipt.form === '10-Q' &&
+        typeof receipt.cik === 'string' && /^\d{10}$/.test(receipt.cik) &&
+        typeof receipt.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(receipt.accession) &&
+        Boolean(fiscalEnd && filed && fiscalEnd <= filed));
+    }
     out.src.push(source === 'sec' || source === 'finmind' || source === 'mops' ? source : 'yahoo');
     (out.epsQuality ??= []).push(parseQuality(qualities[index]));
+    if (incomeReceipts) {
+      const raw = recordOf(incomeReceipts[index]);
+      const actual = out.secEnd?.at(-1);
+      const filed = validDateOnly(raw.filed);
+      const filedAt = filingTimestamp(raw.filedAt);
+      const cik = typeof raw.cik === 'string' && /^\d{10}$/.test(raw.cik) && Number(raw.cik) > 0 ? raw.cik : null;
+      const accession = typeof raw.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(raw.accession)
+        ? raw.accession : null;
+      const verified = kind === 'quarterly' && source === 'sec' && (quarter === 1 || quarter === 2 || quarter === 3)
+        && raw.form === '10-Q' && actual && filed && filed === raw.filed && filed >= actual && cik && accession;
+      (out.secIncomeFiling ??= []).push(verified ? { cik, accession, filed, filedAt } : null);
+    }
     RAW_FIELDS.forEach((field, column) => {
       let value = finiteOrNull(columns[column]![index]);
       // Capex is stored as a positive outflow; a stray sign must not inflate free cash flow.

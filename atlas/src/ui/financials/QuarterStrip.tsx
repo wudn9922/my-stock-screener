@@ -1,4 +1,4 @@
-import type { FinancialHistory } from '../../fundamentals/FinancialHistory';
+import { actualFiscalEnd, type FinancialHistory } from '../../fundamentals/FinancialHistory';
 import { formatDateTime } from '../format';
 import { epsUnitText, periodSourceText, headlineQuarter, type FinancialsView } from './financialsView';
 import { FinancialNote } from './FinancialNote';
@@ -13,8 +13,7 @@ export function QuarterStrip({ history, quarterly }: { history: FinancialHistory
   const { latest, strip, bank, grossMarginUnavailable } = headlineQuarter(history, quarterly);
   const series = history.quarterly;
   const epsDisclosure = strip.index === null ? null : quarterly.metrics.eps.results[strip.index]?.epsDisclosure;
-  const periodEnd = strip.index === null ? null
-    : (series.src[strip.index] === 'sec' && series.secEnd?.[strip.index]) || series.end[strip.index];
+  const periodEnd = strip.index === null ? null : actualFiscalEnd(series, strip.index);
   const notApplicable = (cell: (typeof strip.cells)[number]) =>
     grossMarginUnavailable && cell.id === 'grossMargin' && cell.value === '—';
   const applicable = strip.cells.filter(cell => !notApplicable(cell));
