@@ -296,3 +296,28 @@
   .watchlist-page .watchlist-board:has(.wb-grid) > .wb-list-toolbar { grid-column: 1; }
   .watchlist-page .watchlist-board:has(.wb-grid) > .wb-caption { grid-column: 2; align-self: center; flex-direction: column; gap: 0; text-align: right; }
 }
+
+/* Extended quotes can add a timestamp or a guest message. Let their row grow rather than clip
+   prices or push the timestamp into the next divider; keep the same minimum touch target. */
+.wb-row:has(.wb-extended, .wb-extended-login) {
+  height: auto;
+  min-height: 56px;
+  padding-block: 4px;
+}
+.wb-quote b { white-space: nowrap; }
+.wb-extended-login {
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: right;
+}
+@media (max-width: 1099px) {
+  .watchlist-page .wb-row:has(.wb-extended, .wb-extended-login) {
+    height: auto;
+    min-height: 88px;
+    padding-block: 6px;
+  }
+  .watchlist-page .wb-quote-detail { flex-wrap: wrap; justify-content: flex-end; }
+  .watchlist-page .wb-extended { white-space: normal; text-align: right; }
+  .watchlist-page .wb-extended-time { white-space: nowrap; }
+}

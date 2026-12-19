@@ -34,7 +34,7 @@ async function separate(elements: Locator[]) {
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
-for (const inline of [false, true]) test(`A3 direct extended price, in-flow details and 88px phone rows (newer batch=${inline})`, async ({ page }, info) => {
+for (const inline of [false, true]) test(`A3 direct extended price, in-flow details and a row tall enough for all quote lines (newer batch=${inline})`, async ({ page }, info) => {
   await setup(page, inline);
   let staticRequests = 0;
   await page.route('**/report/extended-quotes/AAPL.json', route => { staticRequests++; return route.fulfill({ json: snapshot }); });
@@ -75,32 +75,39 @@ for (const inline of [false, true]) test(`A3 direct extended price, in-flow deta
   await expect(extendedLine.locator('time')).toHaveText(inline ? '11/05 06:00 台北' : '11/05 05:45 台北');
   await expect(close).toHaveText('100.00');
   await settleLayout(page);
-  if (await page.locator('.site-tabbar').isVisible()) {
-    const rowHeight = (await row.boundingBox())!.height;
-    expect(rowHeight).toBeGreaterThanOrEqual(87);
-    expect(rowHeight).toBeLessThanOrEqual(89);
-  } else {
-    // CDP/DOMRect global endpoints can subtract to 56.000015px after
-    // a fractional translation. Assert exactly 56px in layout space.
-    await expect(row).toHaveCSS('box-sizing', 'border-box');
-    await expect(row).toHaveCSS('height', '56px');
-    expect(await row.evaluate(el => (el as HTMLElement).offsetHeight)).toBe(56);
-    const inside = await row.evaluate(el => {
-      const box = el.getBoundingClientRect();
-      const quote = el.querySelector('.wb-quote')!;
-      const priceBox = quote.getBoundingClientRect();
-      const within = (child: DOMRect, parent: DOMRect) =>
-        child.top >= parent.top && child.bottom <= parent.bottom &&
-        child.left >= parent.left && child.right <= parent.right;
-      return within(priceBox, box) && el.scrollHeight === el.clientHeight &&
+  const phone = await page.locator('.site-tabbar').isVisible();
+  const minHeight = phone ? 88 : 56;
+  await expect(row).toHaveCSS('box-sizing', 'border-box');
+  const layout = await row.evaluate(element => {
+    const row = element as HTMLElement;
+    const box = row.getBoundingClientRect();
+    const quote = row.querySelector('.wb-quote')!;
+    const priceBox = quote.getBoundingClientRect();
+    const within = (child: DOMRect, parent: DOMRect) =>
+      child.top >= parent.top && child.bottom <= parent.bottom &&
+      child.left >= parent.left && child.right <= parent.right;
+    const css = getComputedStyle(row);
+    const verticalInset = parseFloat(css.paddingTop) + parseFloat(css.paddingBottom) +
+      parseFloat(css.borderTopWidth) + parseFloat(css.borderBottomWidth);
+    return {
+      height: row.offsetHeight,
+      naturalHeight: priceBox.height + verticalInset,
+      marginTop: priceBox.top - box.top,
+      marginBottom: box.bottom - priceBox.bottom,
+      inside: within(priceBox, box) && row.scrollHeight === row.clientHeight &&
         Array.from(quote.querySelectorAll('b, .wb-quote-detail, .wb-extended, .wb-extended-value, time'))
           .every(part => {
             const partBox = part.getBoundingClientRect();
             return partBox.width > 0 && partBox.height > 0 && within(partBox, priceBox);
-          });
-    });
-    expect(inside).toBe(true);
-  }
+          }),
+    };
+  });
+  // Preserve the compact height when it fits, and never conceal an overflow
+  // behind a larger fixed guess. offsetHeight avoids DOMRect subpixel noise.
+  expect(layout.height).toBe(Math.max(minHeight, Math.round(layout.naturalHeight)));
+  expect(layout.marginTop).toBeGreaterThanOrEqual(3);
+  expect(layout.marginBottom).toBeGreaterThanOrEqual(3);
+  expect(layout.inside).toBe(true);
   await separate([row.locator('.wb-name'), row.locator('.wb-spark'), row.locator('.wb-quote')]);
   await separate([close, row.locator('.wb-quote-detail'), extendedLine]);
   const quote = (await row.locator('.wb-quote').boundingBox())!, extended = (await extendedLine.boundingBox())!;

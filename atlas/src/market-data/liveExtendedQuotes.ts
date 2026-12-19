@@ -26,6 +26,20 @@ export interface LiveExtendedQuote extends Partial<Record<ExtendedMode, Extended
   retrievedAt: number;
 }
 
+/** Future time to check the public snapshot. Outside a window there is only a wake at the next opening. */
+export function nextExtendedSnapshotWake(now: number, intervalMs: number, calendar: SessionCalendar = marketCalendar): number | null {
+  if (!Number.isFinite(now)) return null;
+  const current = extendedWindowAt(now / 1000, calendar);
+  if (current) return Math.min(now + intervalMs, current.end * 1000);
+  const day = Date.parse(sessionDate(now / 1000, US) + 'T12:00:00Z');
+  for (let i = 0; i <= 7; i++) {
+    const date = new Date(day + i * 86400_000).toISOString().slice(0, 10);
+    const next = extendedWindowsFor(date, calendar).find(window => window.start * 1000 > now);
+    if (next) return next.start * 1000;
+  }
+  return null;
+}
+
 const series = z.array(z.number().finite().nullable().catch(null)).catch([]);
 const chartSchema = z.object({
   chart: z.object({
@@ -115,6 +129,20 @@ export interface LiveExtendedFetchOptions {
   signal?: AbortSignal;
 }
 
+export class LiveExtendedResponseError extends Error {
+  constructor(readonly status: number, readonly retryAt: number) {
+    super(`盤前盤後即時價格載入失敗（HTTP ${status}）`);
+    this.name = 'LiveExtendedResponseError';
+  }
+}
+
+function responseRetryAt(response: Response, now: number): number {
+  const header = response.headers.get('Retry-After');
+  if (!header) return 0;
+  if (/^\d+$/.test(header)) return now + Number(header) * 1000;
+  return Date.parse(header) || 0;
+}
+
 /** One `market-chart` request through the shared login/quota gate; throws on any failure. */
 export async function fetchLiveExtendedQuote(symbol: string, options: LiveExtendedFetchOptions = {}): Promise<LiveExtendedQuote | null> {
   const proxyUrl = (options.proxyUrl ?? defaultMarketProxyUrl()).trim();
@@ -130,7 +158,7 @@ export async function fetchLiveExtendedQuote(symbol: string, options: LiveExtend
       signal: controller.signal,
       headers: { Accept: 'application/json' },
     });
-    if (!response.ok) throw new Error(`盤前盤後即時價格載入失敗（HTTP ${response.status}）`);
+    if (!response.ok) throw new LiveExtendedResponseError(response.status, responseRetryAt(response, (options.now ?? Date.now)()));
     const raw: unknown = await response.json();
     return extendedFromChart(raw, symbol, (options.now ?? Date.now)() / 1000, options.calendar);
   } finally {
@@ -147,6 +175,7 @@ export interface LiveExtendedWatchOptions {
   /** Receives `visibilitychange`; defaults to `document`. */
   visibilityTarget?: EventTarget;
   intervalMs?: number;
+  lastAttemptAtMs?: () => number;
   onError?: (error: unknown) => void;
 }
 
@@ -167,7 +196,7 @@ export function watchLiveExtendedQuote(symbol: string, listener: (value: LiveExt
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let pending: AbortController | null = null;
-  let lastRequest = Number.NEGATIVE_INFINITY;
+  let lastRequest = options.lastAttemptAtMs?.() ?? Number.NEGATIVE_INFINITY;
   const clear = () => { if (timer) clearTimeout(timer); timer = null; };
   const schedule = (ms: number) => { clear(); if (!stopped) timer = setTimeout(() => void tick(), Math.max(0, ms)); };
   const tick = async () => {

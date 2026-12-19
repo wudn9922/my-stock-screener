@@ -8,6 +8,11 @@ export function taipeiDay(now: number): string {
   return new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Taipei', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
 }
 
+const displayedCash = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 4 });
+export function displayCashPerShare(value: number): string {
+  return value > 0 && value < .00005 ? String(value) : displayedCash.format(value);
+}
+
 export function supplementaryPremium(amount: string): string {
   const value = new Money(amount);
   if (value.lt(20000)) return '0';
@@ -40,10 +45,11 @@ export function dividendCashflow(holdings: readonly Holding[], data: CashDividen
     const history = events.filter(row => row.exDate >= start && row.exDate < today);
     const checked = block?.checked;
     const fresh = !!checked && checked <= today && Date.parse(today) - Date.parse(checked) <= 45 * DAY;
-    const perShare = history.reduce((sum, row) => sum.plus(row.perShare), new Money(0));
-    const yieldPct = fresh && history.length && cost.gt(0)
+    const basisUnknown = history.some(row => row.perCurrentShare === null);
+    const perShare = history.reduce((sum, row) => sum.plus(row.perCurrentShare ?? row.perShare), new Money(0));
+    const yieldPct = fresh && history.length && cost.gt(0) && !basisUnknown
       ? decimalText(perShare.times(shares).div(cost).times(100)) : null;
-    yields.push({ symbol, yieldPct, checked: checked ?? null });
+    yields.push({ symbol, yieldPct, checked: checked ?? null, basisUnknown });
     for (const row of events) {
       if (row.exDate < today || row.exDate > end) continue;
       const amount = decimalText(shares.times(row.perShare));

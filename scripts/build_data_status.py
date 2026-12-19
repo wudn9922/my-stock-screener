@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import (artifact_outcomes, data_status_history, market_holds, monthly_revenue_outcome,
+    from . import (artifact_outcomes, data_status_history, ma_selector_health, market_holds, monthly_revenue_outcome,
                    workflow_cadence, workflow_delivery_status)
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
@@ -29,6 +29,7 @@ else:
     import artifact_outcomes
     import data_status_history
     import market_holds
+    import ma_selector_health
     import monthly_revenue_outcome
     import research_freshness as research
     import scheduled_workflow_guard as guard
@@ -116,6 +117,7 @@ SOURCES = (
     Source("chips-tdcc", "台股籌碼 TDCC（集保股東）", "TW", "tw-chips.json", "sources.tdcc.asOf",
            kind="weekly", generated_field="", source_status_field="sources.tdcc.status", weekly_observation=True),
     Source("growth", "成長財務彙整", "無", "growth.json", "generatedAt", 1, 3),
+    Source("ma-selector", "建議均線（分批覆蓋）", "無", "ma-selector/index.json", "referenceAsof", 27, 42, "monthly"),
     Source("sec", "美股財報（SEC）", "US", "fundamentals/us-sec.json", "asOf", 5, 10, "weekly", "XNYS", 360),
     Source("financial-basis-review", "財報數值一致性檢核", "無", "financials/index.json",
            "financialBasisDiagnostics.checkedOn", 1, 4, "weekly", generated_field=""),
@@ -862,6 +864,29 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
                                    "上櫃來源暫時無法取得，上市與上櫃月營收仍保留上次可驗證的整份快照，"
                                    "這不是新的月營收交付。"))
     by_id = {row["id"]: row for row in sources}
+    ma = by_id.get("ma-selector")
+    if ma:
+        indexed, _ = loaded.get("ma-selector/index.json", (None, None))
+        today = now.astimezone(data_status_history.TAIPEI).date()
+        audit = ma_selector_health.inspect(indexed, Path(root) / "docs/report/ma-selector", today)
+        if audit is not None:
+            ma["reason"] += " " + ma_selector_health.reason(audit)
+            ma["maCoverage"] = audit
+            if not (audit["v2"] or audit["v3"]):
+                ma["status"] = "missing"
+            elif ma["status"] == "ok" and (audit["missing"] or audit["invalid"] or audit["staleIndividual"]):
+                ma["status"] = "retained"
+            if history is not None:
+                observed = next((item for item in reversed(history)
+                                 if item.get("kind") == "source" and item.get("id") == "ma-selector"), None)
+                if observed is not None:
+                    observed["status"] = ma["status"]
+                    if ma["status"] == "retained":
+                        observed["reasonCode"] = "upstream-retained"
+                    elif ma["status"] == "missing":
+                        observed.update(reasonCode="invalid-input", lastSuccessAt=None)
+        else:
+            ma["reason"] += " 無法核對個股覆蓋，不能以最新基準日視作全部已更新。"
     insider = by_id.get("us-insider-buys")
     if insider and insider["status"] == "missing":
         insider["reason"] = "尚未取得可驗證的 SEC Form 4 資料，不代表沒有買進。" + insider["reason"]

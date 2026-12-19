@@ -1,6 +1,7 @@
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { SameTimeVolumeChip } from '../src/ui/SameTimeVolumeChip';
+import type { SameTimeVolume } from '../src/market-data/SameTimeVolume';
 
 const render = (symbol: string, missing = true) => renderToStaticMarkup(
   <SameTimeVolumeChip symbol={symbol} ratio={null} indexVolumeMissing={missing}
@@ -24,3 +25,25 @@ describe('index volume source attribution', () => {
     expect(render('^GDAXI', false)).toBe('');
   });
 });
+
+it.each([['unknown', 1_800_000, 1_500_000, '1,800,000', '1,500,000'], ['nominal lots', 2_160, 1_800, '2,160', '1,800']] as const)(
+  'retains same-time ratio and source units on TWII when the fixture scale is %s',
+  (_, currentVolume, previousVolume, currentText, previousText) => {
+    const date = '2026-10-08';
+    const ratio: SameTimeVolume = { status: 'ok', ratio: 1.2, currentVolume, previousVolume,
+      date, previousDate: '2026-10-07', cutoff: '10:30', source: 'fixture', stale: false };
+    const caption = (comparison: SameTimeVolume) => renderToStaticMarkup(
+      <SameTimeVolumeChip symbol="^TWII" ratio={comparison} indexVolumeMissing={false}
+        indexVolume={{ status: 'ok', date, volume: currentVolume, ratio: 1, checkedSessions: 2 }} />,
+    );
+    const intraday = caption(ratio);
+    expect(intraday).toContain('1.20×');
+    expect(intraday).toContain(`累計 ${currentText} 單位`);
+    expect(intraday).toContain(`同時段 ${previousText} 單位`);
+    expect(intraday).toContain('未轉成股或張');
+    const settled = caption({ ...ratio, comparison: 'full-session' });
+    expect(settled).toContain(`全日成交量 ${currentText} 單位`);
+    expect(settled).toContain(`全日成交量 ${previousText} 單位`);
+    for (const html of [intraday, settled]) expect(html).not.toMatch(/[\d,]+ [股張]/);
+  },
+);

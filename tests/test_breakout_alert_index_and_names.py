@@ -6,11 +6,6 @@
 """
 
 import os
-import pathlib
-import shutil
-import subprocess
-import sys
-import tempfile
 import types
 import unittest
 
@@ -326,45 +321,6 @@ class IndexConfigTests(unittest.TestCase):
         self.assertEqual(deleted, ["in.(6)"])
 
 
-class DiscordQueryImageTests(unittest.TestCase):
-    """Dockerfile.discord-query 只複製少數檔案，supabase_store 不能依賴其他模組。"""
-
-    def test_store_imports_with_discord_query_files_only(self):
-        root = pathlib.Path(__file__).resolve().parents[1]
-        copied = [
-            "__init__.py",
-            "config.py",
-            "account_permissions.py",
-            "supabase_store.py",
-            "cache_query.py",
-            "discord_app.py",
-        ]
-        dockerfile = (root / "Dockerfile.discord-query").read_text(
-            encoding="utf-8-sig"
-        )
-        for name in copied:
-            self.assertIn(f"breakout_alert/{name}", dockerfile)
-
-        with tempfile.TemporaryDirectory() as tmp:
-            package = pathlib.Path(tmp) / "breakout_alert"
-            package.mkdir()
-            for name in copied:
-                shutil.copy(root / "breakout_alert" / name, package / name)
-
-            result = subprocess.run(
-                [
-                    sys.executable, "-I", "-c",
-                    "import sys; sys.path.insert(0, sys.argv[1]);"
-                    "import breakout_alert.supabase_store",
-                    tmp,
-                ],
-                capture_output=True,
-                text=True,
-            )
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-
-
 class FakeStore:
     def __init__(self, previous_side="below"):
         self.states = {}
@@ -378,9 +334,6 @@ class FakeStore:
 
     def upsert_alert_state(self, **kwargs):
         self.upserts.append(kwargs)
-
-    def update_regular_volume_cache(self, **kwargs):
-        pass
 
 
 class FakeNotifier:

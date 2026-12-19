@@ -80,3 +80,35 @@ begin
   assert not atlas_start_event_digest_scan(b,day);
 end $test$;
 rollback;
+
+-- Prove pagination across scheduler ticks with more than the real batch cap.
+-- All 42 accounts are synthetic; the receipt/transport cases above still run.
+begin;
+insert into atlas_storage_access(line_user_id,storage_mode,updated_by)
+  select 'E'||lpad(to_hex(n),32,'0'),'cloud',atlas_storage_owner_id()
+  from generate_series(1,42) as n;
+set local role service_role;
+select set_config('test.digest_now','2026-12-05T12:05:12Z',true);
+do $batch$
+declare
+  day date := date '2026-12-05'; first_batch text[]; next_batch text[]; owner text;
+begin
+  insert into atlas_event_digest_preferences(line_user_id,enabled)
+    select 'E'||lpad(to_hex(n),32,'0'),true from generate_series(1,42) as n;
+  select array_agg(q.line_user_id) into first_batch from atlas_due_event_digests(day,40) q;
+  assert cardinality(first_batch)=40, 'first tick is capped at forty';
+  foreach owner in array first_batch loop
+    assert atlas_start_event_digest_scan(owner,day);
+    if owner <> first_batch[1] then
+      update atlas_event_digest_scans set completed=true where line_user_id=owner and digest_date=day;
+    end if;
+  end loop;
+  assert not atlas_start_event_digest_scan(first_batch[1],day), 'same-tick re-scan refused even for pending owner';
+  perform set_config('test.digest_now','2026-12-05T12:15:12Z',true);
+  select array_agg(q.line_user_id) into next_batch from atlas_due_event_digests(day,40) q;
+  assert cardinality(next_batch) = 3, 'two unvisited accounts plus first pending owner';
+  assert not next_batch[1] = any(first_batch) and not next_batch[2] = any(first_batch),
+    'pending first-batch owner cannot starve next-batch accounts';
+  assert next_batch[3] = first_batch[1], 'only the pending account is retried';
+end $batch$;
+rollback;

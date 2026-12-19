@@ -1,5 +1,4 @@
-import { InboxSettings } from './Inbox';
-import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { Bell, Share, Trash2 } from 'lucide-react';
 import { accessState, type AccessSnapshot } from '../auth/access';
 import { settingsApi } from '../cloud/settingsApi';
@@ -11,6 +10,8 @@ import {
   sendTestPush, webPushEnabled, type PushStatus,
 } from './webPush';
 import './pushPanel.css';
+
+const InboxSettings = lazy(() => import('./Inbox').then(module => ({ default: module.InboxSettings })));
 
 const message = (error: unknown) => error instanceof Error && error.message ? error.message : '手機通知暫時無法使用，請稍後再試。';
 
@@ -229,7 +230,7 @@ export function PushPanel() {
     <h3><Bell size={17} aria-hidden="true" />通知設定 <span>免費</span></h3>
     {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
     {webEnabled && <div id={deviceSetupId}>{body}</div>}
-    {cloudReady && <InboxSettings key={access.epoch} />}
+    {cloudReady && <Suspense fallback={null}><InboxSettings key={access.epoch} /></Suspense>}
     {cloudReady && access.breakoutMonitoring === true && <BreakoutLineToggle key={access.epoch} />}
     {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`}
       noDelivery={digestHasNoDelivery(access, status)} deviceSetupId={webEnabled ? deviceSetupId : undefined} />}

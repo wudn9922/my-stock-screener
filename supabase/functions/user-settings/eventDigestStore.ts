@@ -96,7 +96,7 @@ export function eventDigestStore(db: SupabaseClient, push: PushDeps, adminId: st
       return result;
     },
     async deliveries(owner, day) {
-      const rows = requireData(await db.from(DELIVERIES).select('id,channel,body,status,attempts')
+      const rows = requireData(await db.from(DELIVERIES).select('id,channel,body,status,attempts,started_at,retry_at')
         .eq('line_user_id', owner).eq('digest_date', day));
       if (!Array.isArray(rows) || rows.length > 2) throw fail();
       return rows as Delivery[];
