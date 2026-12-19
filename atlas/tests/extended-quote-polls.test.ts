@@ -34,7 +34,7 @@ afterEach(() => vi.useRealTimers());
 
 describe('shared US watchlist extended-session budget', () => {
   it('rotates forty visible stocks at the paced rate with no viewport remount burst or first-screen starvation', async () => {
-    const {shared, fetchQuote} = setup();
+    const {shared, fetchQuote} = setup(Date.parse('2026-12-16T10:05:30Z'));
     const names = Array.from({ length: 40 }, (_, i) => `STK${i}`);
     const stops = names.map(s => shared.subscribe(s, 'board', vi.fn()));
     await vi.advanceTimersByTimeAsync(1);
@@ -46,13 +46,17 @@ describe('shared US watchlist extended-session budget', () => {
     stops.push(shared.subscribe(names[0]!, 'board', vi.fn()), shared.subscribe('EXTRA', 'board', vi.fn()));
     await vi.advanceTimersByTimeAsync(1);
     expect(fetchQuote).toHaveBeenCalledTimes(4);
-    await vi.advanceTimersByTimeAsync(105 * minute);
+    await vi.advanceTimersByTimeAsync(115 * minute);
     const calls = fetchQuote.mock.calls.map(([s]) => s);
     expect(calls.slice(4)).not.toContain(names[1]);
     expect(new Set(calls.slice(0, 39)).size).toBe(39);
     expect(calls).toContain(names[39]);
     stops.forEach(stop => stop());
   });
+
+  const halfHours = (attempts: number[], from: number, to: number) =>
+    Array.from({ length: Math.ceil((to - from) / (30 * minute)) }, (_, i) =>
+      attempts.filter(t => t >= from + i * 30 * minute && t < Math.min(to, from + (i + 1) * 30 * minute)).length);
 
   it('paces the full pre- and postmarket allowance through the last half hour without regular requests', async () => {
     const start = Date.parse('2026-12-16T09:00:00Z'); // 04:00 New York
@@ -65,24 +69,64 @@ describe('shared US watchlist extended-session budget', () => {
     const off = Array.from({ length: 40 }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
     await vi.advanceTimersByTimeAsync(end - start + 15 * minute);
     const premarket = attemptedAt.filter(t => t < open);
-    expect(premarket).toHaveLength(120);
-    expect(premarket.filter(t => t < start + 180 * minute).length).toBeLessThan(120);
-    expect(premarket.some(t => t >= open - 30 * minute)).toBe(true);
+    expect(premarket).toHaveLength(110);
+    expect(premarket[0]).toBe(start);
+    // Every half hour of 04:00–09:30 is served, including 09:00–09:30.
+    expect(halfHours(premarket, start, open).every(count => count >= 9 && count <= 11)).toBe(true);
     expect(attemptedAt.filter(t => t >= open && t < close)).toHaveLength(0);
     const post = attemptedAt.filter(t => t >= close);
-    expect(post).toHaveLength(40);
+    expect(post).toHaveLength(80);
     expect(post[0]).toBe(close);
-    expect(post.filter(t => t < close + 60 * minute).length).toBeLessThan(40);
-    expect(post.some(t => t >= end - 30 * minute)).toBe(true);
+    // Every half hour of 16:00–20:00 is served, including 19:30–20:00.
+    expect(halfHours(post, close, end).every(count => count >= 9 && count <= 11)).toBe(true);
     expect(post.every(t => t < end)).toBe(true);
     off.forEach(stop => stop());
   });
 
-  it('protects late-postmarket progress after yesterday’s 160 postmarket requests impede today’s premarket', async () => {
+  it.each([2, 10, 200])('sends the same list requests for %i visible rows as for forty', async rows => {
+    const start = Date.parse('2026-12-16T09:00:00Z');
+    const end = Date.parse('2026-12-17T01:15:00Z');
+    const run = async (count: number) => {
+      const { shared, fetchQuote } = setup(start);
+      const attempts: number[] = [];
+      fetchQuote.mockImplementation(async symbol => { attempts.push(Date.now()); return ok(symbol); });
+      const off = Array.from({ length: count }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
+      await vi.advanceTimersByTimeAsync(end - start);
+      off.forEach(stop => stop());
+      vi.useRealTimers();
+      return attempts;
+    };
+    const forty = await run(40);
+    expect(forty).toHaveLength(190);
+    expect(await run(rows)).toEqual(forty);
+  });
+
+  it('keeps every premarket and postmarket evenly served when a tab stays open for days', async () => {
+    const start = Date.parse('2026-12-14T09:00:00Z'); // Monday 04:00 New York
+    const { shared, fetchQuote } = setup(start);
+    const attempts: number[] = [];
+    fetchQuote.mockImplementation(async symbol => { attempts.push(Date.now()); return ok(symbol); });
+    const off = Array.from({ length: 40 }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
+    await vi.advanceTimersByTimeAsync(3 * 24 * 60 * minute);
+    for (let day = 0; day < 3; day++) {
+      const pre = start + day * 24 * 60 * minute;
+      const open = pre + 330 * minute, close = pre + 720 * minute, end = pre + 960 * minute;
+      // Yesterday's attempts still inside the rolling 24 hours must not starve today's early premarket.
+      expect(halfHours(attempts.filter(t => t >= pre && t < open), pre, open).every(count => count >= 9)).toBe(true);
+      expect(attempts.filter(t => t >= open && t < close)).toHaveLength(0);
+      expect(halfHours(attempts.filter(t => t >= close && t < end), close, end).every(count => count >= 9)).toBe(true);
+    }
+    for (const at of attempts) {
+      expect(attempts.filter(t => t <= at && at - t < 24 * 60 * minute).length).toBeLessThanOrEqual(200);
+      expect(attempts.filter(t => t <= at && at - t < 60 * minute).length).toBeLessThanOrEqual(40);
+    }
+    off.forEach(stop => stop());
+  });
+
+  it('keeps a full early-close postmarket allowance after the previous postmarket and premarket', async () => {
     const previousClose = Date.parse('2026-12-16T21:00:00Z'); // previous 16:00 ET
     const todayOpen = Date.parse('2026-12-17T14:30:00Z');
     const todayClose = Date.parse('2026-12-17T18:00:00Z'); // today’s 13:00 ET close (calendar fixture)
-    const earliestExpiry = Date.parse('2026-12-17T21:00:00Z');
     const end = todayClose + 4 * 60 * minute;
     const { shared, fetchQuote } = setup(previousClose, (_market, date) => date === '2026-12-17'
       ? { open: todayOpen / 1000, close: todayClose / 1000, earlyClose: true }
@@ -91,17 +135,15 @@ describe('shared US watchlist extended-session budget', () => {
     fetchQuote.mockImplementation(async symbol => { attempts.push(Date.now()); return ok(symbol); });
     const off = Array.from({ length: 40 }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
     await vi.advanceTimersByTimeAsync(end - previousClose + 15 * minute);
-    const earlier = attempts.filter(t => t < todayOpen);
-    const today = attempts.filter(t => t >= todayClose);
-    expect(earlier).toHaveLength(160);
+    expect(attempts.filter(t => t < todayOpen)).toHaveLength(190); // 80 yesterday after the close + 110 premarket.
     expect(attempts.filter(t => t >= todayOpen && t < todayClose)).toHaveLength(0);
+    const today = attempts.filter(t => t >= todayClose);
+    expect(today).toHaveLength(80);
     expect(today[0]).toBe(todayClose);
-    const beforeExpiry = today.filter(t => t < earliestExpiry);
-    expect(beforeExpiry.length).toBeGreaterThan(0);
-    expect(beforeExpiry.length).toBeLessThan(40);
-    expect(today.some(t => t >= end - 30 * minute)).toBe(true);
+    expect(halfHours(today, todayClose, end).every(count => count >= 9)).toBe(true);
     expect(today.every(t => t < end)).toBe(true);
-    for (const at of today) expect(attempts.filter(t => t <= at && at - t < 24 * 60 * minute).length).toBeLessThanOrEqual(200);
+    // Yesterday's postmarket, today's premarket and the early postmarket share one rolling day.
+    for (const at of attempts) expect(attempts.filter(t => t <= at && at - t < 24 * 60 * minute).length).toBeLessThanOrEqual(270);
     off.forEach(stop => stop());
   });
 
@@ -133,7 +175,7 @@ describe('shared US watchlist extended-session budget', () => {
     off.forEach(stop => stop());
   });
 
-  it('keeps the final shared slot for the end of the next premarket when the prior day is still rolling', async () => {
+  it('starts a new premarket at 04:00 even while the previous day still fills the rolling window', async () => {
     const previousClose = Date.parse('2026-12-16T21:00:00Z');
     const start = Date.parse('2026-12-17T09:00:00Z');
     const open = Date.parse('2026-12-17T14:30:00Z');
@@ -142,18 +184,16 @@ describe('shared US watchlist extended-session budget', () => {
     fetchQuote.mockImplementation(async symbol => { attempts.push(Date.now()); return ok(symbol); });
     const subscribe = () => Array.from({ length: 40 }, (_, i) => shared.subscribe(`STK${i}`, 'board', vi.fn()));
     const old = subscribe();
-    await vi.advanceTimersByTimeAsync(238 * minute);
-    expect(attempts).toHaveLength(159); // 119 shared + all 40 reserved yesterday.
+    await vi.advanceTimersByTimeAsync(240 * minute);
+    expect(attempts).toHaveLength(80);
     old.forEach(stop => stop());
     await vi.advanceTimersByTimeAsync(start - Date.now());
     const off = subscribe();
-    await vi.advanceTimersByTimeAsync(open - start - 30 * minute - 1);
-    expect(attempts).toHaveLength(159);
     await vi.advanceTimersByTimeAsync(1);
-    expect(attempts).toHaveLength(160);
-    expect(attempts.at(-1)).toBe(open - 30 * minute);
-    await vi.advanceTimersByTimeAsync(30 * minute + 1);
-    expect(attempts).toHaveLength(160);
+    expect(attempts.at(-1)).toBe(start);
+    await vi.advanceTimersByTimeAsync(open - start);
+    expect(attempts.filter(t => t >= start)).toHaveLength(110);
+    expect(attempts.some(t => t >= open - 30 * minute && t < open)).toBe(true);
     off.forEach(stop => stop());
   });
 
@@ -208,13 +248,12 @@ describe('shared US watchlist extended-session budget', () => {
     const first = pre;
     for (let step = 0; step < 27 * 60; step++) {
       const now = first + step * minute;
-      const postDay = step < 60 ? '2026-12-16' : step >= 22 * 60 && step < 23 * 60 ? '2026-12-17' : undefined;
-      if (budget.reserve(now, postDay)) attempts.push(now);
+      if (budget.reserve(now)) attempts.push(now);
       expect(attempts.filter(t => now - t < 10 * minute).length).toBeLessThanOrEqual(8);
       expect(attempts.filter(t => now - t < 60 * minute).length).toBeLessThanOrEqual(40);
-      expect(attempts.filter(t => now - t < 24 * 60 * minute).length).toBeLessThanOrEqual(200);
+      expect(attempts.filter(t => now - t < 24 * 60 * minute).length).toBeLessThanOrEqual(270);
     }
-    expect(attempts.filter(t => t < first + 24 * 60 * minute)).toHaveLength(200);
+    expect(attempts.filter(t => t < first + 24 * 60 * minute)).toHaveLength(270);
     expect(attempts.some(t => t >= first + 24 * 60 * minute)).toBe(true);
   });
 
@@ -267,25 +306,30 @@ describe('shared US watchlist extended-session budget', () => {
   });
 
   it('pauses after transport errors and discards a pending response at logout', async () => {
-    // The postmarket clock would allow the next symbol after 90s; the 2m error backoff wins.
+    // The postmarket clock allows the next symbol after 3m; after a second failure the 4m backoff wins.
     const {shared, fetchQuote, setScope} = setup(Date.parse('2026-12-17T00:10:00Z'));
+    fetchQuote.mockRejectedValueOnce(new TypeError('offline'));
     fetchQuote.mockRejectedValueOnce(new TypeError('offline'));
     let resolve!: (value: LiveExtendedQuote) => void;
     fetchQuote.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
     const listener = vi.fn();
     const offA = shared.subscribe('NVDA', 'board', listener);
     const offB = shared.subscribe('ANT', 'board', listener);
-    await vi.advanceTimersByTimeAsync(minute);
+    await vi.advanceTimersByTimeAsync(3 * minute - 1);
     expect(fetchQuote).toHaveBeenCalledTimes(1);
-    await vi.advanceTimersByTimeAsync(minute);
+    await vi.advanceTimersByTimeAsync(1);
     expect(fetchQuote.mock.calls.map(([symbol]) => symbol)).toEqual(['NVDA', 'ANT']);
+    await vi.advanceTimersByTimeAsync(4 * minute - 1);
+    expect(fetchQuote).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(fetchQuote.mock.calls.map(([symbol]) => symbol)).toEqual(['NVDA', 'ANT', 'NVDA']);
     const signal = fetchQuote.mock.calls.at(-1)![1];
     setScope('');
     expect(signal.aborted).toBe(true);
     resolve(ok('ANT'));
     await vi.advanceTimersByTimeAsync(15 * minute);
     expect(listener).not.toHaveBeenCalled();
-    expect(fetchQuote).toHaveBeenCalledTimes(2);
+    expect(fetchQuote).toHaveBeenCalledTimes(3);
     offA(); offB();
   });
 });

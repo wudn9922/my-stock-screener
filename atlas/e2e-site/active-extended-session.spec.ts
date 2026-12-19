@@ -301,14 +301,15 @@ test('visible LINE watchlist rows pace one shared protected extended request at 
   await expect(rows).toHaveCount(5);
   await expect.poll(() => polls).toEqual(['ANT']);
   await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
-  await page.clock.fastForward(30_000);
+  // One shared list request roughly every three minutes in the postmarket, whatever the row count.
+  await page.clock.fastForward(61_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(31_000);
+  await page.clock.fastForward(90_000);
   expect(polls).toEqual(['ANT']);
   await page.clock.fastForward(30_000);
   await expect.poll(() => polls.length).toBe(2);
   expect(polls[1]).not.toBe('ANT');
-  await page.clock.fastForward(91_000);
+  await page.clock.fastForward(181_000);
   await expect.poll(() => polls.length).toBe(3);
   expect(new Set(polls).size).toBe(3);
 });
