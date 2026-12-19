@@ -9,6 +9,8 @@ import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
+import * as breakoutLine from '../../supabase/functions/user-settings/breakoutLine';
+import { WebPushError } from '../../supabase/functions/user-settings/webPush';
 import * as alertSettings from '../../supabase/functions/user-settings/alertSettings';
 
 type Row = Record<string, unknown>;
@@ -49,6 +51,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
         value = next;
         return query;
       },
+      insert: (next: Row) => { mode = 'insert'; value = next; return query; },
       upsert: (next: Row) => {
         mode = 'upsert';
         value = next;
@@ -74,6 +77,11 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
           }
           Object.assign(record, value);
           matched = [record];
+        }
+        if (mode === 'insert') {
+          const row = { ...value, updated_at: 'inserted-fixture' };
+          rows.push(row);
+          matched = [row];
         }
         if (mode === 'update') matched.forEach((row) => Object.assign(row, value));
         if (mode === 'delete') matched.forEach((row) => rows.splice(rows.indexOf(row), 1));
@@ -118,7 +126,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     }),
     watchlistId,
     watchlistVersion,
-    ...alertSettings,
+    ...alertSettings, ...breakoutLine, WebPushError,
     ...storageAccess,
     ...lineHandoff,
     ...accountIdentity, ...deviceSession,
@@ -159,6 +167,19 @@ it('returns needsLink for verified email and forbids personal reads before onboa
 describe('user-settings per-list notification settings', () => {
   const owner = storageAccess.DEFAULT_ADMIN_LINE_ID;
   const other = { line_user_id: 'U11111111111111111111111111111111', settings: { version: 1, mode: 'custom', lists: {} } };
+  it('keeps the server-owned LINE consent out of lists reads and protects it from older list saves', async () => {
+    const verified = `v2:${'a'.repeat(64)}`;
+    const fixture = handlerFixture([{ line_user_id: owner, updated_at: 'existing-fixture',
+      settings: { version: 1, mode: 'all', lists: {}, breakoutLine: verified } }], 1, true, 'atlas_alert_settings');
+    const result = await fixture.request({ action: 'alerts.settings.save',
+      settings: { version: 1, mode: 'custom', lists: {}, breakoutLine: 'b'.repeat(64) } });
+    expect(result.status).toBe(200);
+    expect(result.body.data.settings).toEqual({ version: 1, mode: 'custom', lists: {} });
+    const read = await fixture.request({ action: 'alerts.settings.get' });
+    expect(read.body.data.settings).not.toHaveProperty('breakoutLine');
+    expect(fixture.rows[0]?.settings).toMatchObject({ breakoutLine: verified });
+  });
+
   it('defaults to every list notifying and stores only the verified account row', async () => {
     const fixture = handlerFixture([other], 1, true, 'atlas_alert_settings');
     const initial = await fixture.request({ action: 'alerts.settings.get' });

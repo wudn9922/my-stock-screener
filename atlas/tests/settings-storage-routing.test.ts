@@ -78,6 +78,16 @@ describe('private settings transport respects storage authorization', () => {
     await expect(settingsApi('admin.index.save', {})).rejects.toThrow('允許 Supabase');
   });
 
+  it.each(['user-a', 'user-b'])('drops a queued LINE preference before acquiring credentials when the next context is %s', async userId => {
+    h.access = { ...h.access, storageMode: 'cloud', userId: 'user-a' };
+    const expectedContext = context();
+    const request = settingsApi('push.breakoutLine.save', { enabled: true }, undefined, expectedContext);
+    h.access = { ...h.access, userId, epoch: h.access.epoch + 1 };
+    await expect(request).rejects.toThrow('帳號或儲存權限已變更');
+    expect(h.requireCloud).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('aborts old-account requests and refuses their late results', async () => {
     h.access = { ...h.access, storageMode: 'cloud', userId: 'user-a' };
     let finish!: (response: Response) => void;

@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useState, useSyncExternalStore } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
 import { Bell, Share, Trash2 } from 'lucide-react';
 import { accessState, type AccessSnapshot } from '../auth/access';
 import { settingsApi } from '../cloud/settingsApi';
+import { getStorageContextKey } from '../auth/storage';
 import { installPlatform } from '../pwa/install';
 import { formatDateTime } from '../ui/format';
 import {
@@ -86,6 +87,48 @@ function EventDigestToggle({ noDelivery, deviceSetupId }: { noDelivery: boolean;
     {preference?.enabled && noDelivery && <p role="status" className="push-state">
       目前沒有可送達的通知管道。{deviceSetupId ? <>請先<a href={`#${deviceSetupId}`}>在這台裝置接收通知</a>。</> : '請使用支援通知的 Atlas 裝置開啟本機通知。'}
     </p>}
+    {error && <p role="alert" className="push-error">{error}</p>}
+  </>;
+}
+
+type BreakoutLinePreference = { enabled: boolean; available: boolean };
+
+function BreakoutLineToggle() {
+  const [preference, setPreference] = useState<BreakoutLinePreference | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const controller = useRef<AbortController>(null);
+  const [context] = useState(getStorageContextKey);
+  useEffect(() => {
+    const abort = new AbortController();
+    controller.current = abort;
+    void settingsApi<BreakoutLinePreference>('push.breakoutLine.status', {}, abort.signal, context).then(
+      value => { if (!abort.signal.aborted) setPreference(value); },
+      failure => { if (!abort.signal.aborted) setError(message(failure)); },
+    );
+    return () => abort.abort();
+  }, [context]);
+  const save = async (enabled: boolean) => {
+    const signal = controller.current?.signal;
+    if (!signal || signal.aborted) return;
+    setBusy(true); setError('');
+    try {
+      const next = await settingsApi<BreakoutLinePreference>('push.breakoutLine.save', { enabled }, signal, context);
+      if (!signal.aborted) setPreference(next);
+    } catch (failure) {
+      if (!signal.aborted) setError(message(failure));
+    } finally {
+      if (!signal.aborted) setBusy(false);
+    }
+  };
+  return <>
+    <label className="push-toggle">
+      <span><b>LINE 突破提醒</b><small>{preference?.available === false
+        ? '目前未連結 LINE，或通知管道未就緒。'
+        : '只送到此帳號連結的 LINE，用於既有的均線與畫線提醒；開關不會啟動監控。'}</small></span>
+      <input type="checkbox" role="switch" aria-label="LINE 突破提醒" checked={preference?.enabled === true}
+        disabled={busy || !preference || (!preference.available && !preference.enabled)} onChange={event => { void save(event.target.checked); }} />
+    </label>
     {error && <p role="alert" className="push-error">{error}</p>}
   </>;
 }
@@ -188,6 +231,7 @@ export function PushPanel() {
     {webEnabled && <p>股票突破或畫線提醒時，手機會跳出通知；點通知直接開啟該股票的 Atlas 圖表。Discord 提醒照常保留。</p>}
     {webEnabled && <div id={deviceSetupId}>{body}</div>}
     {cloudReady && <Suspense fallback={null}><InboxSettings key={access.epoch} /></Suspense>}
+    {cloudReady && access.breakoutMonitoring === true && <BreakoutLineToggle key={access.epoch} />}
     {cloudReady && <EventDigestToggle key={`${access.userId}:${access.epoch}`}
       noDelivery={digestHasNoDelivery(access, status)} deviceSetupId={webEnabled ? deviceSetupId : undefined} />}
     <p role="status" aria-live="polite" className="pwa-install-status">{notice}</p>

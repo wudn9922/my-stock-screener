@@ -6,7 +6,7 @@ import { accessEnvelope } from './account-fixture';
 import type { SavedWatchlist } from '../src/watchlists/model';
 import type { ParameterStock } from '../src/cloud/settingsApi';
 
-async function mockConsole(page: Page) {
+async function mockConsole(page: Page, breakoutMonitoring = false) {
   await page.addInitScript(() => {
     Object.defineProperty(navigator, 'userAgent', {
       get: () => 'Mozilla/5.0 Line/14.0.0',
@@ -47,7 +47,7 @@ async function mockConsole(page: Page) {
       });
     switch (body.action) {
       case 'access.get':
-        data = accessEnvelope(undefined, 'cloud').data;
+        data = { ...accessEnvelope(undefined, 'cloud').data, breakoutMonitoring };
         break;
       case 'stocks.list':
         data = stocks;
@@ -119,7 +119,7 @@ async function createRulesList(page: Page) {
 }
 
 test('list creation, monitoring changes and renaming sync automatically; deletion removes both copies', async ({ page }) => {
-  const cloud = await mockConsole(page);
+  const cloud = await mockConsole(page, true);
   await createRulesList(page);
   await expect.poll(() => cloud.lists.size).toBe(1);
   const current = () => [...cloud.lists.values()][0].definition;

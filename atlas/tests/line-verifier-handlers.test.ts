@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineVerifier from '../../supabase/functions/_shared/lineIdToken';
 import { LineHandoffError } from '../../supabase/functions/_shared/lineLoginHandoff';
+import { configuredBreakoutMonitor } from '../../supabase/functions/user-settings/breakoutLine';
 import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
 
 const USER = storageAccess.DEFAULT_ADMIN_LINE_ID;
@@ -20,7 +21,7 @@ function fixture(endpoint: string, fetch: typeof globalThis.fetch) {
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...accountIdentity, ...deviceSession,
     ...lineVerifier,
-    ...storageAccess,
+    ...storageAccess, configuredBreakoutMonitor,
     LineHandoffError,
     verifyLineIdTokenWith: (token: string, options: lineVerifier.LineVerifyOptions) =>
       lineVerifier.verifyLineIdTokenWith(token, { ...options, timeoutMs: 10 }),

@@ -567,7 +567,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'parameters':
           return <ParameterConsole key={stockParameters.context} part="stocks" stockParameters={stockParameters} />;
         case 'lists':
-          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
+          return <>{cloudManagement}<ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />{cloudAllowed && cloudMessage && <p role="status" className="console-message">{cloudMessage}</p>}</>;
         case 'notifications':
           return <div className="console-card me-app"><PushPanel /></div>;
         case 'app':
@@ -697,7 +697,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       ) : tab === 'admin'  && access.isAdmin ? (
         <StorageAdminSection />
       ) : tab === 'manage' ? (
-        <ListManager openChart={openChart} navigate={navigate} />
+        <ListManager openChart={openChart} navigate={navigate} monitored={access.breakoutMonitoring === true} />
       ) : tab === 'parameters' ? (
         <ParameterConsole key={stockParameters.context} stockParameters={stockParameters} />
       ) : (
@@ -785,46 +785,48 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                         .join('、') || '不限制條件'
                     }`}
               </p>
-              <div className="console-actions">
-                <label className="console-check">
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    aria-label="監控此清單的突破提醒"
-                    checked={selected.monitorBreakouts}
-                    onChange={(event) =>
-                      action(() => {
-                        store.save({
-                          ...selected,
-                          monitorBreakouts: event.target.checked,
-                          updatedAt: Date.now(),
-                        });
-                      })
-                    }
-                  />
-                  監控此清單的突破提醒
-                </label>
-                <label>
-                  監控均線
-                  <input
-                    aria-label="清單突破監控均線"
-                    defaultValue={selected.maList.join(', ')}
-                    key={`${selected.id}-${selected.maList.join(',')}`}
-                    onBlur={(event) =>
-                      action(() => {
-                        const values = parseMovingAverages(event.target.value);
-                        store.save(
-                          watchlistSchema.parse({
+              {cloudAllowed && access.breakoutMonitoring === true && (
+                <div className="console-actions">
+                  <label className="console-check">
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      aria-label="監控此清單的突破提醒"
+                      checked={selected.monitorBreakouts}
+                      onChange={(event) =>
+                        action(() => {
+                          store.save({
                             ...selected,
-                            maList: values,
+                            monitorBreakouts: event.target.checked,
                             updatedAt: Date.now(),
-                          }),
-                        );
-                      })
-                    }
-                  />
-                </label>
-              </div>
+                          });
+                        })
+                      }
+                    />
+                    監控此清單的突破提醒
+                  </label>
+                  <label>
+                    監控均線
+                    <input
+                      aria-label="清單突破監控均線"
+                      defaultValue={selected.maList.join(', ')}
+                      key={`${selected.id}-${selected.maList.join(',')}`}
+                      onBlur={(event) =>
+                        action(() => {
+                          const values = parseMovingAverages(event.target.value);
+                          store.save(
+                            watchlistSchema.parse({
+                              ...selected,
+                              maList: values,
+                              updatedAt: Date.now(),
+                            }),
+                          );
+                        })
+                      }
+                    />
+                  </label>
+                </div>
+              )}
               {loading && <p role="status">正在以固定條件重新計算名單…</p>}
               {!loading && error && !activeVisit && !!selected.history.length && (
                 <div>

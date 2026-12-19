@@ -505,3 +505,36 @@ test('inbox mark read and read-all use the verified owner session', { tag: '@inb
   await expect(inbox).toHaveCount(0);
   expect(state.reads).toEqual([unreadNotice.eventId, 'all']);
 });
+
+
+test('verified monitor account can explicitly opt its own LINE in and back out', { tag: '@inbox-all-widths' }, async ({ page }) => {
+  await browser(page, { ua: IPHONE_SAFARI, push: false, remembered: true });
+  await mockSite(page, { report: buildReport(20) });
+  await cloudAccount(page, false);
+  let enabled = false;
+  const writes: boolean[] = [];
+  await page.route('**/functions/v1/user-settings', route => {
+    const body = route.request().postDataJSON() as Record<string, unknown>;
+    if (body.action === 'access.get') return route.fulfill({ json: { ok: true, data: {
+      ...accessEnvelope(undefined, 'cloud').data, breakoutMonitoring: true,
+    } } });
+    if (body.action !== 'push.breakoutLine.status' && body.action !== 'push.breakoutLine.save') return route.fallback();
+    if (body.action === 'push.breakoutLine.save') {
+      expect(body.accountKey).toBeUndefined();
+      expect(body.line_user_id).toBeUndefined();
+      enabled = body.enabled === true;
+      writes.push(enabled);
+    }
+    return route.fulfill({ json: { ok: true, data: { available: true, enabled } } });
+  });
+  const panel = await openPanel(page);
+  const line = panel.getByRole('switch', { name: 'LINE 突破提醒', exact: true });
+  await expect(line).toBeEnabled();
+  await expect(line).not.toBeChecked();
+  expect(writes).toEqual([]);
+  await line.click();
+  await expect(line).toBeChecked();
+  await line.click();
+  await expect(line).not.toBeChecked();
+  expect(writes).toEqual([true, false]);
+});

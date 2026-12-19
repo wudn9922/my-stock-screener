@@ -65,25 +65,29 @@ export function useAlertSettings(enabled: boolean) {
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   useEffect(() => {
     if (!enabled) return;
-    let active = true;
-    void settingsApi<{ settings: AlertSettings }>('alerts.settings.get')
-      .then((data) => { if (active) setState({ context, settings: data.settings ?? DEFAULT_ALERT_SETTINGS, error: null }); })
-      .catch((error) => { if (active) setState({ context, settings: DEFAULT_ALERT_SETTINGS, error: error instanceof Error ? error.message : '通知設定無法載入' }); });
-    return () => { active = false; };
+    const controller = new AbortController();
+    void settingsApi<{ settings: AlertSettings }>('alerts.settings.get', {}, controller.signal, context)
+      .then((data) => { if (!controller.signal.aborted) setState({ context, settings: data.settings ?? DEFAULT_ALERT_SETTINGS, error: null }); })
+      .catch((error) => { if (!controller.signal.aborted) setState({ context, settings: DEFAULT_ALERT_SETTINGS, error: error instanceof Error ? error.message : '通知設定無法載入' }); });
+    return () => controller.abort();
   }, [enabled, context]);
   const current = state?.context === context ? state : null;
   const save = useCallback((next: AlertSettings) => {
+    if (!enabled || context !== getStorageContextKey()) return Promise.resolve();
     const previous = current?.settings ?? DEFAULT_ALERT_SETTINGS;
     setState({ context, settings: next, error: null });
-    const task = queue.current.catch(() => undefined).then(() => settingsApi<{ settings: AlertSettings }>('alerts.settings.save', { settings: next }))
-      .then(() => undefined, async (error) => {
+    const task = queue.current.catch(() => undefined).then(() => {
+      // A later account/permission change invalidates not-yet-started saves.
+      if (context === getStorageContextKey()) return settingsApi<{ settings: AlertSettings }>('alerts.settings.save', { settings: next }, undefined, context);
+    }).then(() => undefined, async (error) => {
+        if (context !== getStorageContextKey()) return;
         // Roll back to what the server holds (a later queued save may already have succeeded).
-        const stored = await settingsApi<{ settings: AlertSettings }>('alerts.settings.get').then((data) => data.settings, () => previous);
+        const stored = await settingsApi<{ settings: AlertSettings }>('alerts.settings.get', {}, undefined, context).then((data) => data.settings, () => previous);
         if (context === getStorageContextKey())
           setState({ context, settings: stored ?? previous, error: `通知設定未儲存：${error instanceof Error ? error.message : '雲端寫入失敗'}` });
       });
     queue.current = task;
     return task;
-  }, [context, current?.settings]);
+  }, [context, current?.settings, enabled]);
   return { settings: current?.settings ?? DEFAULT_ALERT_SETTINGS, loaded: !!current, error: current?.error ?? null, save };
 }

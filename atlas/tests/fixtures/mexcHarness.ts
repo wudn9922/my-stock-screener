@@ -6,6 +6,7 @@ import { transformSync } from 'esbuild';
 import * as policy from '../../../supabase/functions/_shared/storageAccess';
 import * as watchlists from '../../../supabase/functions/user-settings/watchlists';
 import * as lineHandoff from '../../../supabase/functions/_shared/lineLoginHandoff';
+import { configuredBreakoutMonitor } from '../../../supabase/functions/user-settings/breakoutLine';
 import * as deviceSession from '../../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../../supabase/functions/_shared/lineIdToken';
 import * as holdings from '../../../supabase/functions/user-settings/holdings';
@@ -431,6 +432,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
     runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       handlePushAction, WebPushError,
       manageFugleSelfGrant,
+      configuredBreakoutMonitor,
       ...policy,
       ...watchlists,
       ...lineHandoff,
@@ -447,14 +449,16 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
       ) => mexc.handleMexc(database, owner, body, master, authorize, mexcFetch, () => currentTime),
       Deno: {
         env: {
-          get: (key: string) =>
-            key === 'ADMIN_LINE_USER_ID'
+          get: (key: string) => {
+            if (key === 'ATLAS_BREAKOUT_MONITOR_OWNER') return undefined;
+            return key === 'ADMIN_LINE_USER_ID'
               ? policy.DEFAULT_ADMIN_LINE_ID
               : key === 'HOLDINGS_ENCRYPTION_KEY'
                 ? MASTER
                 : key === 'ATLAS_FIXED_PARAMETERS_ENABLED'
                   ? '1'
-                  : 'offline-test-only',
+                  : 'offline-test-only';
+          },
         },
         serve: (callback: typeof serve) => {
           serve = callback;
