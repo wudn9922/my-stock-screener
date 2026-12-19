@@ -36,6 +36,26 @@ describe('financials view model', () => {
     expect(oiFieldText(undefined)).toBeNull();
   });
 
+  it('only attributes missing quarterly values to an aligned SEC supplemental receipt', () => {
+    const fixtureData = JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials/us-full.json'), 'utf8'));
+    const q = fixtureData.quarterly;
+    const i = q.end.length - 1;
+    q.src[i] = 'sec';
+    q.secEnd = q.end.map((end: string) => end);
+    q.secIncomeFiling = q.end.map(() => null);
+    q.secIncomeFiling[i] = { cik: '0001045810', accession: '0001045810-26-000101', filed: '2026-12-09', form: '10-Q' };
+    q.values.operatingCashFlow[i] = null;
+    const check = () => {
+      const result = parseFinancials(fixtureData);
+      if (result.status !== 'ok') throw new Error('invalid fixture');
+      return buildView(result.data, 'quarterly');
+    };
+    expect(metricPeriodText(check(), 'operatingCashFlow')).toContain('SEC 補值尚無可驗證的單季數值（不以累計替代）');
+    expect(metricPeriodText(check(), 'revenue')).not.toContain('SEC 補值');
+    q.secIncomeFiling[i].filed = '2020-01-01';
+    expect(metricPeriodText(check(), 'operatingCashFlow')).toContain('此欄位尚無資料');
+  });
+
   it('charts the latest 10 years / 20 quarters and keeps every period for the table', () => {
     const us = fixture('us-full.json');
     const annual = buildView(us, 'annual');

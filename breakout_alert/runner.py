@@ -1,4 +1,5 @@
 ﻿import sys
+from datetime import datetime, timezone
 
 import requests
 
@@ -9,6 +10,7 @@ from breakout_alert.discord_notifier import (
     DiscordNotifier,
 )
 from breakout_alert.market_clock import (
+    completed_market_sessions,
     get_market_decisions,
 )
 from breakout_alert.market_data_provider import (
@@ -243,13 +245,15 @@ def run_drawing_alerts(
             )
 
         print("==============================")
+        return summary
 
     except Exception as exc:
         print(
             "❌ Atlas 畫線提醒處理失敗"
             "（不影響均線提醒）："
-            f"{type(exc).__name__}: {exc}"
+            f"{type(exc).__name__}"
         )
+        return {"processing_failed": 1}
 
 
 def run_moving_average_alerts(
@@ -327,6 +331,7 @@ def run_moving_average_alerts(
         "提醒失敗："
         f"{action_counts.get('alert_failed', 0)}"
     )
+    print(f"通知未確認：{action_counts.get('alert_unconfirmed', 0)}")
     print(
         "資料略過："
         f"{action_counts.get('skipped', 0)}"
@@ -353,10 +358,19 @@ def run_moving_average_alerts(
             "⚠️ 部分股票處理失敗，"
             "其餘股票已繼續完成"
         )
+    return action_counts
+
+
+def delivery_result(*summaries):
+    keys = ("alert_sent", "alert_failed", "processing_failed", "state_failed", "blocked", "alert_unconfirmed")
+    totals = {key: sum((outcome or {}).get(key, 0) for outcome in summaries) for key in keys}
+    totals["partial"] = any(totals[key] for key in keys if key != "alert_sent")
+    return totals
 
 
 def main():
-    decisions = get_market_decisions()
+    now = datetime.now(timezone.utc)
+    decisions = get_market_decisions(now)
 
     print("===== 市場時段判斷 =====")
 
@@ -391,6 +405,7 @@ def main():
         try:
             # 清單通知設定每次執行只讀一次；讀不到時沿用「所有清單都通知」
             notification_settings = store.get_list_notification_settings()
+            store.rule_session_dates = completed_market_sessions(now, include_rule_history=True)
             monitor_configs = store.get_monitor_configs(
                 notification_settings=notification_settings
             )
@@ -404,7 +419,7 @@ def main():
         if unified is not None and getattr(store, "watchlist_rows_complete", False):
             allowed = v2_allowed_tickers(
                 unified, stocks, lists,
-                {market: decision.session_date for market, decision in due_decisions.items()},
+                store.rule_session_dates, owner=store.user_id,
             )
             alert_configs = v2_ma_configs(
                 allowed["ma"], stocks, store.user_id, monitor_configs, notification_settings,
@@ -422,7 +437,7 @@ def main():
                     f"{type(exc).__name__}: {exc}"
                 )
             alert_configs = filter_ma_configs(monitor_configs, notification_settings)
-            drawing_allowed = drawing_allowed_tickers(notification_settings, stocks, lists)
+            drawing_allowed = drawing_allowed_tickers(notification_settings, stocks, lists, store.rule_session_dates)
 
         due_configs = [
             config
@@ -484,9 +499,10 @@ def main():
             due_decisions
         )
 
+        ma_outcome, drawing_outcome = {}, {}
         try:
             if due_configs:
-                run_moving_average_alerts(
+                ma_outcome = run_moving_average_alerts(
                     store=store,
                     notifier=notifier,
                     market_data_provider=(
@@ -506,13 +522,15 @@ def main():
             # 均線流程的例外照常往外拋（原本行為），
             # 但畫線提醒仍會先執行。
             if drawing_configs:
-                run_drawing_alerts(
+                drawing_outcome = run_drawing_alerts(
                     store,
                     notifier,
                     drawing_watchlist,
                     quotes,
                     due_decisions
                 )
+
+        return delivery_result(ma_outcome, drawing_outcome)
 
     finally:
         notifier.close()

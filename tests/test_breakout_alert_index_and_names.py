@@ -490,9 +490,12 @@ class NotifierTextTests(unittest.TestCase):
         class Resp:
             status_code = 204
 
-        notifier.session.post = lambda url, json=None, timeout=None: (
-            payloads.append(json) or Resp()
-        )
+        def post(url, json=None, timeout=None, *, allow_redirects):
+            self.assertFalse(allow_redirects)
+            payloads.append(json)
+            return Resp()
+
+        notifier.session.post = post
         notifier.send_breakout(
             ticker="^TWII", display_name="台灣加權指數",
             group_name="大盤指數", ma_period=23, ma_value=100.0,

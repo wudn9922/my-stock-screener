@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { indicatorLiquiditySchema, liquidityMatches, type IndicatorLiquidity } from './indicatorLiquidity';
 import { reportUrl } from './loadReport';
 import { loadNightlyMarketSlices, type NightlyMarketSlices } from './nightlyMarketSlices';
 
@@ -94,6 +95,7 @@ const marketSchema = z
     universe: text,
     scope: z.unknown().optional(),
     universeCount: countOf,
+    liquidity: indicatorLiquiditySchema.optional(),
     coverage: z.object({ loaded: countOf, missing: countOf, notTraded: countOf }).optional(),
     segments: z.object({
       all: segmentSchema,
@@ -106,7 +108,7 @@ const marketSchema = z
     ...(market.update ? { update: market.update } : {}),
     asOf: market.asOf,
     universe: market.universe,
-    ...(market.scope === 'full' ? { scope: 'full' as const, universeCount: market.universeCount, coverage: market.coverage } : {}),
+    ...(market.scope === 'full' ? { scope: 'full' as const, universeCount: market.universeCount, coverage: market.coverage, liquidity: market.liquidity } : {}),
     segments: {
       all: market.segments.all,
       twse: market.segments.twse ?? null,
@@ -125,7 +127,10 @@ export const breadthSchema = z.object({
       const out: Partial<Record<BreadthMarketKey, BreadthMarket>> = {};
       for (const key of BREADTH_MARKET_KEYS) {
         const parsed = marketSchema.safeParse(record[key]);
-        if (parsed.success) out[key] = parsed.data;
+        if (parsed.success && (!parsed.data.liquidity || (parsed.data.universeCount !== undefined &&
+          liquidityMatches(parsed.data.liquidity, key, parsed.data.asOf, parsed.data.universeCount, parsed.data.segments.all.count)))) {
+          out[key] = parsed.data;
+        }
       }
       return out;
     }),
@@ -159,6 +164,7 @@ export interface BreadthMarket {
   universe: string;
   scope?: 'full';
   universeCount?: number;
+  liquidity?: IndicatorLiquidity;
   coverage?: { loaded: number; missing: number; notTraded: number };
   segments: { all: BreadthSegment; twse: BreadthSegment | null; tpex: BreadthSegment | null };
   history: BreadthHistory;

@@ -256,6 +256,12 @@ jobs:
         timeout-minutes: 15
         run: python -u scripts/build_full_market_breadth.py --cache-dir .cache/universe-full
 
+      - name: Stamp the successful same-attempt US breadth publication
+        id: breadth_us_receipt
+        if: always() && !cancelled() && github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main' && github.event.workflow_run.head_repository.full_name == github.repository && steps.breadth_full.outcome == 'success'
+        continue-on-error: true
+        run: python -u -m scripts.breadth_signals.rollout stamp
+
       # Failure leaves breadth.json untouched and must not prevent that report's
       # existing generated-path publication.
       - id: notice_soft_05
@@ -265,12 +271,16 @@ jobs:
         timeout-minutes: 8
         run: |
           pip install -c requirements.txt -c requirements/market-workflows.txt --quiet yfinance exchange-calendars
+          base=$(git rev-parse HEAD)
+          stage="$RUNNER_TEMP/breadth-daily-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
           python -u -m scripts.breadth_signals.daily \
             --calibration docs/report/breadth-us-calibration.json \
             --history docs/report/breadth-us-history.csv \
             --breadth docs/report/breadth.json \
             --archive-dir .cache/kline-archive \
-            --out docs/report/breadth-signals.json
+            --out docs/report/breadth-signals.json \
+            --stage-directory "$stage"
+          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
 
       - name: Build full-market entry success rates
         if: always() && !cancelled() && steps.entry_success_gate.outputs.run == 'true'
@@ -300,7 +310,11 @@ jobs:
       - name: Publish owned outputs to generated and durable records to main
         id: publish_generated
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
-        run: python scripts/generated_branch.py publish universe
+        run: |
+          python scripts/generated_branch.py publish universe \
+            --exclude-path docs/report/breadth-us-calibration.json \
+            --exclude-path docs/report/breadth-us-history.csv \
+            --exclude-path docs/report/breadth-signals.json
 
       - name: Commit and Push changes
         id: publish_legacy
@@ -312,15 +326,13 @@ jobs:
           if [ -f docs/report/universe.json ]; then git add -f -- docs/report/universe.json; fi
           if [ -f docs/report/breakouts.json ]; then git add -f -- docs/report/breakouts.json; fi
           if [ -f docs/report/breadth.json ]; then git add -f -- docs/report/breadth.json; fi
+          if [ -f docs/report/breadth-us-publication.json ]; then git add -f -- docs/report/breadth-us-publication.json; fi
           if [ -f docs/report/market-warnings.json ]; then git add -f -- docs/report/market-warnings.json; fi
           if [ -f docs/report/breakout-warning.json ]; then git add -f -- docs/report/breakout-warning.json; fi
           if [ -f docs/report/market-closures.json ]; then git add -f -- docs/report/market-closures.json; fi
           if [ -f docs/report/tw-split-factors.json ]; then git add -f -- docs/report/tw-split-factors.json; fi
           if [ -f docs/report/market-warnings-log.csv ]; then git add -f -- docs/report/market-warnings-log.csv; fi
           if [ -f docs/report/breakouts-history.json ]; then git add -f -- docs/report/breakouts-history.json; fi
-          if [ -f docs/report/breadth-signals.json ]; then git add -f -- docs/report/breadth-signals.json; fi
-          if [ -f docs/report/breadth-us-calibration.json ]; then git add -f -- docs/report/breadth-us-calibration.json; fi
-          if [ -f docs/report/breadth-us-history.csv ]; then git add -f -- docs/report/breadth-us-history.csv; fi
           if [ -f docs/report/kline-corrections.json ]; then git add -- docs/report/kline-corrections.json; fi
           # The same immutable 20-calendar-day snapshots are committed before cutover too.
           if [ -d docs/report/breakouts-archive ]; then
@@ -341,6 +353,20 @@ jobs:
             sleep $((attempt * 15))
           done
           exit 1
+
+      # The pair cannot leak into either primary publisher on failed/timed-out
+      # serialization, or on a concurrent calibration change.
+      - name: Publish paired daily US breadth history and signals
+        id: breadth_daily_publish
+        if: always() && !cancelled() && steps.notice_soft_05.outcome == 'success' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
+        continue-on-error: true
+        env:
+          BREADTH_MAIN_BASE: ${{ steps.notice_soft_05.outputs.base }}
+        run: |
+          args=()
+          if [[ "$GENERATED_BRANCH_MODE" != 1 ]]; then args+=(--main-base "$BREADTH_MAIN_BASE"); fi
+          python scripts/generated_branch.py publish-breadth-daily \
+            --staged "$RUNNER_TEMP/breadth-daily-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${args[@]}"
 
       - name: Pin the public nightly Taiwan inputs to this universe attempt
         id: nightly_inputs
@@ -378,7 +404,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "notice_soft_05": "Build breadth trading signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning", "nightly_inputs": "Pin the public nightly Taiwan inputs to this universe attempt", "nightly_inputs_transfer": "Transfer the exact nightly market inputs"}'
+          NOTIFY_STEP_NAMES: '{"blocked_snapshot_before": "Capture initial blocked-state audit", "blocked_snapshot_after": "Capture final blocked-state audit", "blocked_snapshot_upload": "Upload blocked-state audit", "archive_closure_scan": "Build market closure evidence from read-only archive", "archive_closure_publish": "Publish derived closure evidence including the daily cohort", "archive_checkout": "Shallow checkout permanent K-line archive", "archive_bootstrap": "Seed missing rolling bars from permanent archive", "archive_split_scan": "Confirm Taiwan splits against published exchange actions", "archive_instruments": "Refresh archive-only ETFs and indices through the existing Yahoo batch reader", "archive_instrument_stage": "Combine archive-only instruments with the accepted stock payload", "breadth_us_receipt": "Stamp the successful same-attempt US breadth publication", "notice_soft_05": "Build breadth trading signals", "breadth_daily_publish": "Publish paired daily US breadth history and signals", "notice_soft_06": "Build market risk warnings", "notice_soft_07": "Build breakout achievement-rate warning", "nightly_inputs": "Pin the public nightly Taiwan inputs to this universe attempt", "nightly_inputs_transfer": "Transfer the exact nightly market inputs"}'
         run: |
           python - <<'PY'
           import json, os

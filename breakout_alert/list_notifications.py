@@ -18,7 +18,7 @@ of them, so re-enabling a list does not lose state.
 import re
 from dataclasses import dataclass, field
 
-from breakout_alert.supabase_store import fixed_parameter_map, parameter_ticker_key
+from breakout_alert.supabase_store import fixed_parameter_map, parameter_ticker_key, rule_watchlist_snapshot
 
 ALL = "all"
 CUSTOM = "custom"
@@ -113,13 +113,16 @@ def filter_ma_configs(configs, settings):
     return result
 
 
-def watchlist_symbols(definition):
+def watchlist_symbols(definition, session_dates=None):
     """Members of a synced watchlist: manual symbols, or a rule list's latest result."""
     if not isinstance(definition, dict):
         return []
     if definition.get("kind") == "manual":
         symbols = definition.get("symbols")
         return [s for s in symbols if isinstance(s, str)] if isinstance(symbols, list) else []
+    if session_dates is not None:
+        members = rule_watchlist_snapshot(definition, session_dates)
+        return [m.get("symbol") for m in members or [] if isinstance(m, dict) and isinstance(m.get("symbol"), str)]
     history = definition.get("history")
     if not isinstance(history, list) or not history or not isinstance(history[-1], dict):
         return []
@@ -129,7 +132,7 @@ def watchlist_symbols(definition):
     return [m.get("symbol") for m in members if isinstance(m, dict) and isinstance(m.get("symbol"), str)]
 
 
-def drawing_allowed_tickers(settings, stocks, watchlist_rows):
+def drawing_allowed_tickers(settings, stocks, watchlist_rows, session_dates=None):
     """Normalized tickers whose drawing alerts may notify; None means every drawing."""
     if settings.all_lists:
         return None
@@ -147,7 +150,7 @@ def drawing_allowed_tickers(settings, stocks, watchlist_rows):
             continue
         list_id = str(row.get("id") or "").lower()
         if settings.enabled(f"watchlist:{list_id}", "drawing"):
-            allowed.update(parameter_ticker_key(symbol) for symbol in watchlist_symbols(row.get("definition")))
+            allowed.update(parameter_ticker_key(symbol) for symbol in watchlist_symbols(row.get("definition"), session_dates))
     return allowed
 
 
@@ -222,14 +225,7 @@ def current_v2_watchlist_members(definition, session_dates):
     market = definition.get("market")
     if market not in ("TW", "US"):
         return ()
-    day = session_dates.get(market)
-    history = definition.get("history")
-    if not day or not isinstance(history, list):
-        return ()
-    # Never borrow the prior session, use a future snapshot, or notify when
-    # membership has not yet been evaluated for the applicable exchange date.
-    snapshot = next((h for h in reversed(history) if isinstance(h, dict) and h.get("date") == day), None)
-    members = snapshot.get("members") if snapshot else None
+    members = rule_watchlist_snapshot(definition, session_dates)
     if not isinstance(members, list):
         return ()
     return (key for m in members if isinstance(m, dict)
@@ -237,7 +233,7 @@ def current_v2_watchlist_members(definition, session_dates):
             and (key.endswith((".TW", ".TWO")) == (market == "TW")))
 
 
-def v2_allowed_tickers(lists, stocks, watchlist_rows, session_dates):
+def v2_allowed_tickers(lists, stocks, watchlist_rows, session_dates, *, owner=None):
     """Return the union per notification kind; a mute applies to one list only."""
     allowed = {kind: set() for kind in KINDS}
 
@@ -253,10 +249,14 @@ def v2_allowed_tickers(lists, stocks, watchlist_rows, session_dates):
     # Group keys can be kept in a transitional parity fixture. Once migrated,
     # settings list only the copied watchlist keys; stale group rows do not opt in.
     for stock in stocks:
+        if owner is not None and stock.get("line_user_id") != owner:
+            continue
         group = str(stock.get("group_id") or "").strip()
         if group not in NON_MEMBER_GROUPS:
             include(f"group:{group}", [stock.get("ticker")])
     for row in watchlist_rows:
+        if owner is not None and row.get("line_user_id") != owner:
+            continue
         key = f"watchlist:{str(row.get('id') or '').lower()}"
         include(key, current_v2_watchlist_members(row.get("definition"), session_dates))
     return allowed

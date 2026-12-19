@@ -10,6 +10,7 @@ import {
   LineSeries,
   LineStyle,
   PriceScaleMode,
+  TickMarkType,
   createChart,
   createSeriesMarkers,
   type LogicalRange,
@@ -81,6 +82,7 @@ export function TimeChart({
   zoomTitle,
   hideLatestLabel = false,
   leftPaddingBars = 0,
+  fullYearTicks = false,
   countUnit = '點',
 }: {
   lines: readonly ChartLine[];
@@ -98,6 +100,7 @@ export function TimeChart({
   zoomTitle?: string;
   hideLatestLabel?: boolean;
   leftPaddingBars?: number;
+  fullYearTicks?: boolean;
   countUnit?: string;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
@@ -114,6 +117,10 @@ export function TimeChart({
   hoverRef.current = onHover;
   const formatRef = useRef(format);
   formatRef.current = format;
+  const firstTickDay = fullYearTicks ? lines.reduce<string | null>((earliest, line) => {
+    const day = timeKey(line.points[0]?.time);
+    return day != null && (earliest == null || day < earliest) ? day : earliest;
+  }, null) : null;
   useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
@@ -135,7 +142,14 @@ export function TimeChart({
       leftPriceScale: { visible: false, borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       // A low minimum spacing lets fitContent show 20+ years of weekly points on a phone.
-      timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05 },
+      timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05,
+        // Native edge alignment gives the full year space without adding fake bars.
+        ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) => {
+          const day = timeKey(time);
+          return day && (day === firstTickDay || type === TickMarkType.Year)
+            ? `\u2002${day.slice(0, 4)}\u2002` : null;
+        } } : {}),
+      },
       handleScroll: { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false },
       handleScale: { mouseWheel: zoom, pinch: true, axisPressedMouseMove: zoom },
       localization: { locale: 'zh-TW', timeFormatter: chartDayLabel, ...(!scaleRef.current.leftScale && !scaleRef.current.rightScale ? { priceFormatter: (value: number) => formatRef.current(value) } : {}) },
@@ -179,7 +193,7 @@ export function TimeChart({
       chartRef.current = null;
       series.clear();
     };
-  }, [zoom]);
+  }, [zoom, fullYearTicks, firstTickDay]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart) return;
@@ -229,7 +243,7 @@ export function TimeChart({
     }
     fitTimeRange(chart, leftPaddingBars);
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
-  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars]);
+  }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, fullYearTicks, firstTickDay]);
   useEffect(() => {
     const chart = chartRef.current;
     if (!chart || !bands.length) return;
@@ -238,7 +252,7 @@ export function TimeChart({
     const overlay = new TimeBands(bands);
     pane.attachPrimitive(overlay);
     return () => { if (chartRef.current === chart) pane.detachPrimitive(overlay); };
-  }, [bands, zoom]);
+  }, [bands, zoom, fullYearTicks, firstTickDay]);
   const changeZoom = (factor: number) => {
     const scale = chartRef.current?.timeScale();
     const range = scale?.getVisibleLogicalRange();

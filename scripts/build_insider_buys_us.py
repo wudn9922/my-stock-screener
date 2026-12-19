@@ -3,7 +3,7 @@
 
 An Actions-local SQLite cache retains immutable parsed accessions and per-day
 indexes. Partial collection may resume. Bounded document defects can publish a clearly
-labeled first report only; incompleteness never replaces an existing report.
+labeled first report only. Confirmed persistent 404s are listed separately.
 """
 from __future__ import annotations
 
@@ -53,6 +53,8 @@ RETRYABLE_HTTP = {408, 500, 502, 503, 504}
 NEW_YORK = ZoneInfo("America/New_York")
 _INDEX_NAME = re.compile(r"(form|company)\.(\d{8})\.idx$")
 EMPTY_INVENTORY_LIMIT = 3
+MAX_FROZEN_SESSIONS = 3
+MISSING_RETRY_DAYS = 7
 MAX_BAD_FILINGS = 5
 MAX_BAD_FILING_RATE = 0.01
 
@@ -243,6 +245,20 @@ def previous_edgar_date(now):
     return last
 
 
+def frozen_sessions(report, expected):
+    """Use the published baseline, so reruns and cache eviction cannot reset the alert."""
+    from exchange_calendars import get_calendar
+
+    previous = read(report)
+    if not previous:
+        return 0
+    first = date.fromisoformat(previous["asOf"]) + timedelta(days=1)
+    if first > expected:
+        return 0
+    calendar = get_calendar("XNYS", start=first - timedelta(days=7), end=expected + timedelta(days=7))
+    return len(calendar.sessions_in_range(first, expected))
+
+
 def quarter_path(day):
     return f"{day.year}/QTR{((day.month - 1) // 3) + 1}/"
 
@@ -333,8 +349,21 @@ def _store(db):
     db.executescript("""
         CREATE TABLE IF NOT EXISTS empty_inventory (id INTEGER PRIMARY KEY, count INTEGER NOT NULL);
         CREATE TABLE IF NOT EXISTS day_index (day TEXT PRIMARY KEY, records TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS missing_filing (
+            accession TEXT PRIMARY KEY, indexed_day TEXT NOT NULL, first_seen TEXT NOT NULL,
+            permanent INTEGER NOT NULL DEFAULT 0
+        );
         CREATE TABLE IF NOT EXISTS filing (accession TEXT PRIMARY KEY, indexed_day TEXT NOT NULL, payload TEXT);
     """)
+
+
+def _persistent_404(db, accession, indexed_day, observed_on):
+    """Only called after another exact filing 404, never on a timeout or index failure."""
+    with db:
+        db.execute("INSERT OR IGNORE INTO missing_filing (accession, indexed_day, first_seen) VALUES (?, ?, ?)",
+                   (accession, indexed_day, observed_on.isoformat()))
+        first, = db.execute("SELECT first_seen FROM missing_filing WHERE accession = ?", (accession,)).fetchone()
+        return (observed_on - date.fromisoformat(first)).days > MISSING_RETRY_DAYS
 
 
 def _roster(path):
@@ -351,7 +380,8 @@ def _roster(path):
     return symbols
 
 
-def build(*, client, cache, universe, report, as_of):
+def build(*, client, cache, universe, report, as_of, observed_on=None):
+    observed_on = observed_on or datetime.now(NEW_YORK).date()
     symbols = _roster(universe)
     previous = read(report)
     if previous and previous.get("asOf", "") > as_of.isoformat():
@@ -359,11 +389,16 @@ def build(*, client, cache, universe, report, as_of):
     # Retain enough index dates to match an eligible original to a late amendment.
     cache.parent.mkdir(parents=True, exist_ok=True)
     filings = {}
+    bad_count = 0
     failures = Counter()
+    # Carry permanent exclusions in the published report even if Actions evicts the cache.
+    excluded = set((previous or {}).get("permanentlySkipped404", []))
+    skipped = set()
     audit = DateAudit(lambda warning: print(f"EDGAR {warning}", file=sys.stderr))
     with closing(sqlite3.connect(cache)) as db:
         _store(db)
         start, as_of, indices = _collection_window(client, db, as_of, previous)
+        missing = dict(db.execute("SELECT accession, permanent FROM missing_filing"))
         for day, kind in indices:
             day_text = day.isoformat()
             cached = db.execute("SELECT records FROM day_index WHERE day = ?", (day_text,)).fetchone()
@@ -380,6 +415,10 @@ def build(*, client, cache, universe, report, as_of):
             for accession, record in index.items():
                 if accession in filings:
                     continue
+                if record["form"] == "4" and (accession in excluded or missing.get(accession)):
+                    skipped.add(accession)
+                    filings[accession] = None
+                    continue
                 cached = db.execute("SELECT payload FROM filing WHERE accession = ?", (accession,)).fetchone()
                 if cached:
                     payload = json.loads(cached[0]) if cached[0] is not None else None
@@ -388,13 +427,22 @@ def build(*, client, cache, universe, report, as_of):
                     raw = None
                     try:
                         raw = client.get(ARCHIVES + record["path"])
+                        if accession in missing:
+                            # A response, even malformed XML, breaks the 404 streak.
+                            with db:
+                                db.execute("DELETE FROM missing_filing WHERE accession = ?", (accession,))
                         payload = parse_filing(raw, record, audit=audit)
                     except (FilingNotFound, FormError) as exc:
                         reason = "notFound" if isinstance(exc, FilingNotFound) else "malformed"
-                        failures[reason] += 1
+                        bad_count += 1
                         print(f"EDGAR filing skipped accession={accession} reason={reason}", file=sys.stderr)
-                        if failures.total() > MAX_BAD_FILINGS:
+                        if bad_count > MAX_BAD_FILINGS:
                             raise SourceError("EDGAR bad filing limit exceeded; previous report retained") from None
+                        if (isinstance(exc, FilingNotFound) and record["form"] == "4"
+                                and _persistent_404(db, accession, day_text, observed_on)):
+                            skipped.add(accession)
+                        else:
+                            failures[reason] += 1
                         if record["form"] == "4/A":
                             # Without a verified issuer an amendment could invalidate any original.
                             if raw is None:
@@ -409,7 +457,13 @@ def build(*, client, cache, universe, report, as_of):
                         with db:
                             db.execute("INSERT INTO filing VALUES (?, ?, ?)", (accession, day_text, json.dumps(payload)))
                 filings[accession] = payload
+        # Never promote a batch of 404s during a suspected bulk failure.
+        if bad_count > max(1, int(MAX_BAD_FILING_RATE * len(filings))):
+            raise SourceError("EDGAR bad filing fraction exceeded; previous report retained")
         with db:
+            db.executemany("UPDATE missing_filing SET permanent = 1 WHERE accession = ?",
+                           ((accession,) for accession in skipped))
+            db.execute("DELETE FROM missing_filing WHERE indexed_day < ?", (start.isoformat(),))
             db.execute("DELETE FROM day_index WHERE day < ?", (start.isoformat(),))
             db.execute("DELETE FROM filing WHERE indexed_day < ?", ((start - timedelta(days=7)).isoformat(),))
     if audit.skipped:
@@ -429,8 +483,6 @@ def build(*, client, cache, universe, report, as_of):
                  and (doc["issuer"], date.fromisoformat(doc["original"] or doc["filed"])) not in audit.uncertain_amendments]
     stocks = aggregate(valid, symbols, as_of)
     incomplete = bool(failures or audit.skipped)
-    if failures.total() > max(1, int(MAX_BAD_FILING_RATE * len(filings))):
-        raise SourceError("EDGAR bad filing fraction exceeded; previous report retained")
     if incomplete and not stocks:
         raise FormError("no verifiable purchases after filing quarantine; previous report retained")
     if incomplete and previous:
@@ -439,6 +491,9 @@ def build(*, client, cache, universe, report, as_of):
               "asOf": as_of.isoformat(), "generatedAt": stamp(), "stocks": stocks}
     if incomplete:
         result["incomplete"] = True
+    if skipped:
+        result["permanentlySkipped404"] = sorted(skipped)
+        print(f"::warning::SEC Form 4 permanently skipped {len(skipped)} persistent HTTP 404 filings")
     if failures:
         result["filingsSkipped"] = dict(failures)
     if audit.skipped:
@@ -455,6 +510,8 @@ def main(argv=None):
     parser.add_argument("--github-output", type=Path)
     args = parser.parse_args(argv)
     complete = publishable = False
+    now = datetime.now(NEW_YORK)
+    expected = previous_edgar_date(now)
     try:
         client = Client(os.environ.get("SEC_USER_AGENT", ""))
         try:
@@ -462,13 +519,17 @@ def main(argv=None):
         except ValueError as exc:
             raise SourceError(str(exc)) from None
         result = build(client=client, cache=args.cache, universe=args.universe, report=args.report,
-                       as_of=previous_edgar_date(datetime.now(NEW_YORK)))
+                       as_of=expected, observed_on=now.date())
         print(f"SEC Form 4 through {result['asOf']}: {len(result['stocks'])} equities with purchases, {client.requests} EDGAR requests")
         publishable = True
         complete = not result.get("incomplete", False)
         if not complete:
             print("::warning::Publishing first SEC Form 4 report with incomplete filing coverage")
     except CollectionPending as exc:
+        sessions = frozen_sessions(args.report, expected)
+        if sessions > MAX_FROZEN_SESSIONS:
+            print(f"::error::SEC Form 4 report unchanged for {sessions} US trading days: {exc}", file=sys.stderr)
+            return 1  # Fail collect so notify-system-failure runs.
         print(f"::warning::{exc}; prior published report unchanged")
     except (SourceError, FormError) as exc:
         print(f"::error::{exc}", file=sys.stderr)
