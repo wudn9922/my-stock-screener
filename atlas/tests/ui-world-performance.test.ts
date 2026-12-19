@@ -340,11 +340,11 @@ describe('Sydney XASX source-confirmed close', () => {
     expect(earlierSydneyDailyBars([prior, forming], seconds('2026-12-17T23:05:00Z'))).toEqual([prior]);
     expect(earlierSydneyDailyBars([prior, forming], NaN)).toEqual([]);
   });
-  const sameVenue = { symbol: '^AXJO', currency: 'AUD', exchangeTimezoneName: 'Australia/Sydney', instrumentType: 'INDEX' };
+  const sameVenue = { symbol: '^AXJO', currency: 'AUD', exchangeTimezoneName: 'Australia/Sydney', instrumentType: 'INDEX', dataGranularity: '1d' };
   const row = (time: number, close: number) => ({ time, open: close - 1, high: close + 1, low: close - 2, close, volume: 100 });
   const source = (metadata: object, bars: ReturnType<typeof row>[]) => ({
     chart: { result: [{ meta: metadata, timestamp: bars.map(row => row.time),
-      indicators: { quote: [Object.fromEntries((['open', 'high', 'low', 'close', 'volume'] as const)
+      indicators: { quote: [Object.fromEntries<Array<number | null>>((['open', 'high', 'low', 'close', 'volume'] as const)
         .map(key => [key, bars.map(row => row[key])]))] } }] },
   });
   for (const [day, prior, close, print, received, earlyClose] of [
@@ -389,6 +389,28 @@ describe('Sydney XASX source-confirmed close', () => {
       }
       expect(check(raw, [row(previousOpen - 86400, 99), bars[1]!])).toMatchObject({ day, last: 104, r1d: null });
       expect(check(raw, [bars[1]!])).toMatchObject({ day, last: 104, r1d: null });
+    });
+
+    it(`does not promote intraday, repaired or non-unique raw Sydney candles on ${day}`, () => {
+      const current = bars[1]!;
+      for (const dataGranularity of ['5m', undefined]) {
+        expect(check({ ...raw, dataGranularity }, [bars[0]!, row(closeAt + 300, 104)])).toBeNull();
+      }
+      expect(check(raw, [bars[0]!, { ...current, high: current.close - 0.2 }])).toBeNull();
+      const missingClose = source(raw, bars);
+      missingClose.chart.result[0]!.indicators.quote[0] = { ...missingClose.chart.result[0]!.indicators.quote[0],
+        close: [bars[0]!.close, null] };
+      const healed = normalizeLive(missingClose, '^AXJO', retrievedAt)!;
+      expect(healed.healedDailyCloseAt).toBe(current.time);
+      expect(worldWesternClose('^AXJO', healed, retrievedAt, calendar)).toBeNull();
+      expect(check(raw, [bars[0]!, current, row(open + 300, 104)])).toBeNull();
+      expect(check(raw, [bars[0]!, current, current])).toBeNull();
+      expect(check({ ...raw, atlasIntradayFill: [day] })).toBeNull();
+      expect(check({ ...raw, atlasIntradayFill: ['2026-12-99'] })).toBeNull();
+      expect(check({ ...raw, atlasIntradayFill: [prior] })).toMatchObject({ day, last: 104, r1d: null });
+      // Even a malformed sibling lost during normalization proves the session is ambiguous.
+      expect(check(raw, [bars[0]!, current, { ...current, time: open + 300, high: NaN }])).toBeNull();
+      expect(check(raw, [bars[0]!, row(previousOpen + 300, 98), current])).toMatchObject({ day, last: 104, r1d: null });
     });
   }
 });

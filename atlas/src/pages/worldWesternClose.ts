@@ -1,4 +1,4 @@
-import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone, previousSydneySession } from '../market-data/foreignIndex';
+import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone, previousSydneySession, provenSydneyDailyBars } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
 import { marketCalendar, type MarketCalendarStore } from '../market-data/MarketCalendar';
@@ -26,7 +26,8 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number, 
   const current = date(live.retrievedAt);
   if (!current) return null;
   const quote = live.quote;
-  const valid = live.bars.filter(bar => bar.time <= live.retrievedAt && bar.time > 0 && bar.time !== live.healedDailyCloseAt &&
+  const witnessed = symbol === '^AXJO' ? provenSydneyDailyBars(live.bars, live.sydneyObservation) : live.bars;
+  const valid = witnessed.filter(bar => bar.time <= live.retrievedAt && bar.time > 0 && bar.time !== live.healedDailyCloseAt &&
     [bar.open, bar.high, bar.low, bar.close].every(n => Number.isFinite(n) && n > 0) &&
     bar.low <= Math.min(bar.open, bar.close) && bar.high >= Math.max(bar.open, bar.close));
   const latest = valid.filter(bar => {

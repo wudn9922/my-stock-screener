@@ -1,4 +1,4 @@
-import { earlierSydneyDailyBars, foreignIndexDailyDate } from '../market-data/foreignIndex';
+import { earlierSydneyDailyBars, foreignIndexDailyDate, provenSydneyDailyBars } from '../market-data/foreignIndex';
 /**
  * The site's single integration point with the data layer (market data, symbol directory,
  * valuation). Pages and the chart workspace import from here only.
@@ -143,8 +143,8 @@ export async function getWorldIndexHistory(symbol: string): Promise<{ bars: Bar[
   }
   if (symbol !== '^AXJO') return { bars: await getDailyBars(symbol) };
   const [result] = await Promise.all([getDailyBarResult(symbol), sydneyCalendar]);
-  return { bars: result.indexObservation?.sydneyCashIndex && result.dataState !== 'simulated'
-    ? earlierSydneyDailyBars(result.bars, Date.now() / 1000).filter(bar => {
+  return { bars: result.dataState !== 'simulated'
+    ? earlierSydneyDailyBars(provenSydneyDailyBars(result.bars, result.indexObservation), Date.now() / 1000).filter(bar => {
       const day = foreignIndexDailyDate(symbol, bar.time);
       return day !== null && marketCalendar.sessionForDate('AU', day) !== null;
     }) : [] };

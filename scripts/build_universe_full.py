@@ -1024,7 +1024,8 @@ class Run:
             payload = self.net.chart_period(symbol, *range_)
         else:
             payload = self.net.chart(symbol, range_)
-        rows, events, meta = src.parse_yahoo_chart(payload, symbol)
+        rows, events, meta = src.parse_yahoo_chart(
+            payload, symbol, require_unique_daily=symbol == instruments.SYDNEY_INDEX)
         if meta.get("dataGranularity") not in (None, "1d") or (
             isinstance(range_, tuple) and meta.get("dataGranularity") != "1d"
         ):

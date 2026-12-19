@@ -1,6 +1,6 @@
 import { usGridStart, usGridMinutes } from './usIntradayGrid';
 import { YAHOO_SOURCE } from './YahooSource';
-import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone } from './foreignIndex';
+import { foreignIndexDailyDate, foreignIndexPrintDate, observeIndex, indexZone, type IndexObservation } from './foreignIndex';
 import { z } from 'zod';
 import {
   normalizeSymbol,
@@ -59,6 +59,7 @@ const responseSchema = z.object({
             atlasFiveMinuteVolumes: z.array(z.object({ session: z.number().int().positive(), restored: z.number().int().nonnegative(),
               unknown: z.number().int().nonnegative() })).optional().catch(undefined),
             atlasHistoryUnavailable: z.boolean().optional().catch(undefined),
+            atlasIntradayFill: z.unknown().optional(),
             // Optional extended metadata must never invalidate regular-session bars.
             preMarketPrice: z.number().finite().positive().optional().catch(undefined),
             preMarketTime: z.number().int().positive().optional().catch(undefined),
@@ -402,7 +403,30 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   // Yahoo's quote OHLC is already split-adjusted. adjclose also includes dividend
   // adjustment and is intentionally not used. Never divide by events.splits again.
   const verifiedBasis = !!meta;
-  const observed = meta && canonicalSymbol ? observeIndex(canonicalSymbol, meta, asOf) : undefined;
+  const observed: IndexObservation | undefined = meta && canonicalSymbol ? observeIndex(canonicalSymbol, meta, asOf) : undefined;
+  if (observed && timeframe === '1D' && canonicalSymbol === '^AXJO' && meta?.symbol === canonicalSymbol &&
+      meta.dataGranularity === '1d' && meta.instrumentType === 'INDEX' && meta.currency === 'AUD' &&
+      meta.exchangeTimezoneName === indexZone(canonicalSymbol)) {
+    // The existing Edge #224 path marks days rebuilt from 5m data.
+    // Keep those chart bars visible where appropriate, but not as native proof.
+    const upstreamFills = z.array(z.iso.date()).safeParse(meta.atlasIntradayFill === undefined ? [] : meta.atlasIntradayFill);
+    const filled = new Set(upstreamFills.success ? upstreamFills.data : []);
+    const rawDates = new Map<number, string>();
+    const counts = new Map<string, number>();
+    // Count even raw siblings that normalization drops or deduplicates.
+    for (const stamp of result.timestamp) {
+      const day = foreignIndexDailyDate(canonicalSymbol, stamp);
+      if (!day) continue;
+      rawDates.set(stamp, day);
+      counts.set(day, (counts.get(day) ?? 0) + 1);
+    }
+    const rawDailyTimes = bars.filter(bar => {
+      const day = rawDates.get(bar.time);
+      return upstreamFills.success && day !== undefined && !filled.has(day) && counts.get(day) === 1 &&
+        bar.time !== healedDailyClose?.time && bar.time !== liveBarBounds?.time;
+    }).map(bar => bar.time);
+    observed.sydneyCashIndex = { price: meta.regularMarketPrice, rawDailyTimes };
+  }
   const provenance = observed ? { indexObservation: observed } : {};
   const latest = bars.at(-1)!;
   const metaTime = meta?.regularMarketTime;

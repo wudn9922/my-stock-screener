@@ -394,8 +394,9 @@ test('world table keeps the close but does not label a tiny drop across a missin
 });
 
 
-for (const verified of [true, false]) {
-  test(`Sydney world comparison ${verified ? 'uses the verified cash close' : 'retains history if the cash-print payload is not AUD'}`, async ({ page }) => {
+for (const scenario of ['daily', 'wrong-currency', '5m'] as const) {
+  const verified = scenario === 'daily';
+  test(`Sydney world comparison ${verified ? 'uses the verified cash close' : `retains history with ${scenario} cash-print metadata`}`, async ({ page }) => {
     const date = '2026-12-18', previous = '2026-12-17', symbol = '^AXJO';
     const sec = (iso: string) => Date.parse(iso) / 1000;
     await page.clock.setFixedTime(new Date('2026-12-18T05:16:00Z'));
@@ -418,11 +419,11 @@ for (const verified of [true, false]) {
     await page.route(root + 'index/global/%255EAXJO.json', route => route.fulfill({ json: archiveIndexFixture(symbol, files, 'global') }));
     await page.route(root + 'global/%5EAXJO/2026.csv', route => route.fulfill({ contentType: 'text/csv', body: files[2026] }));
     const raw = yahooChart(symbol, '1d'), batch = raw.chart.result[0]!;
-    Object.assign(batch.meta, { symbol, currency: verified ? 'AUD' : 'USD', dataGranularity: '1d', instrumentType: 'INDEX',
+    Object.assign(batch.meta, { symbol, currency: scenario === 'wrong-currency' ? 'USD' : 'AUD', dataGranularity: scenario === '5m' ? '5m' : '1d', instrumentType: 'INDEX',
       exchangeTimezoneName: 'Australia/Sydney', regularMarketTime: sec(date + 'T05:11:00Z'), regularMarketPrice: 8788.30,
       currentTradingPeriod: { regular: { start: sec(previous + 'T23:00:00Z'), end: sec(date + 'T05:00:00Z') } } });
     // Yahoo daily opening instants are the previous UTC date in Sydney summer.
-    batch.timestamp = [sec('2026-12-16T23:00:00Z'), sec('2026-12-17T23:00:00Z')];
+    batch.timestamp = [sec('2026-12-16T23:00:00Z'), sec(scenario === '5m' ? date + 'T05:05:00Z' : '2026-12-17T23:00:00Z')];
     batch.indicators.quote = [{ open: [8721, 8730], high: [8782, 8790], low: [8721, 8726],
       close: [8724.40, 8788.30], volume: [101, 202] }];
     let requests = 0;

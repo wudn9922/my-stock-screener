@@ -256,6 +256,7 @@ class ExpansionTests(_ArchiveCase):
         start = datetime.fromisoformat('2026-12-17T23:00:00+00:00')
         response = self.shanghai_chart(
             [start - timedelta(days=1), start], symbol=symbol, currency='AUD', exchangeTimezoneName='Australia/Sydney',
+            dataGranularity='1d',
         )
         history = response['chart']['result'][0]['indicators']['quote'][0]
         history['high'][0], history['close'][0], history['volume'][0] = 101, 100, 1000
@@ -287,6 +288,38 @@ class ExpansionTests(_ArchiveCase):
         ka.apply_operations(self.archive, self.payload, now=after)
         self.assertEqual(ka.symbol_rows(self.archive, symbol)[:-1], original)
         self.assertEqual(ka.symbol_rows(self.archive, symbol)[-1][0], '2026-12-18')
+
+    def test_sydney_archive_source_rejects_missing_and_wrong_granularity_and_ambiguous_days(self):
+        symbol = scope.SYDNEY_INDEX
+        start = datetime.fromisoformat('2026-12-17T23:00:00+00:00')
+        previous = start - timedelta(days=1)
+
+        class Net:
+            response = None
+
+            def chart(self, requested, _period):
+                assert requested == symbol
+                return self.response
+
+        net = Net()
+        run = bu.Run.__new__(bu.Run)
+        run.net = net
+        for granularity in (None, '5m'):
+            with self.subTest(granularity=granularity):
+                net.response = self.shanghai_chart(
+                    [previous, start], symbol=symbol, currency='AUD', exchangeTimezoneName='Australia/Sydney',
+                    **({'dataGranularity': granularity} if granularity is not None else {}),
+                )
+                with self.assertRaisesRegex(bu.src.SourceFormatError, 'daily bars'):
+                    run.fetch_raw_chart_once(symbol, '1mo')
+
+        for sibling in (start, start + timedelta(minutes=5)):
+            net.response = self.shanghai_chart(
+                [previous, start, sibling], symbol=symbol, currency='AUD', exchangeTimezoneName='Australia/Sydney',
+                dataGranularity='1d',
+            )
+            self.assertEqual(ka.frame_rows(run.fetch_raw_chart_once(symbol, '1mo'))[0][0], '2026-12-17')
+            self.assertEqual(len(run.fetch_raw_chart_once(symbol, '1mo')), 1)
 
     def test_shanghai_exact_symbol_seeds_then_increments_without_us_calendar(self):
         symbol = scope.SHANGHAI_INDEX

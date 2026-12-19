@@ -51,27 +51,46 @@ it('shares pending overview requests and preserves both source metadata and the 
   expect(getBars).toHaveBeenCalledTimes(1);
 });
 
-it('only uses identified native Sydney history if the permanent archive cannot be read', async () => {
+it('only uses unique, unrepaired native Sydney daily history when the permanent archive is unavailable', async () => {
   const { marketCalendar } = await import('../src/market-data/MarketCalendar');
+  const { normalizeYahooResponse } = await import('../src/market-data/YahooNormalizer');
   vi.spyOn(marketCalendar, 'ensure').mockResolvedValue(undefined);
   vi.spyOn(marketCalendar, 'sessionForDate').mockImplementation((market, date) => market === 'AU' && date === '2026-12-12' ? null : undefined);
   const sec = (iso: string) => Date.parse(iso) / 1000;
-  const result = daily('2026-12-17', 104);
-  const native = [sec('2026-12-11T23:00:00Z'), sec('2026-12-16T23:00:00Z'), sec('2026-12-17T23:00:00Z')]
-    .map(time => ({ ...result.bars[0]!, time }));
-  const getBars = vi.fn().mockResolvedValueOnce({ ...result, bars: native, indexObservation: { currency: 'USD' } })
-    .mockResolvedValue({ ...result, bars: native, indexObservation: { currency: 'AUD', sydneyCashIndex: {} } });
-  const archive = { ...result, archive: { lastDate: '2026-12-17', status: 'archive' } };
+  const dated = (iso: string, high = 105) => ({ time: sec(iso), open: 103, high, low: 102, close: 104, volume: 8 });
+  const prior = dated('2026-12-15T23:00:00Z'), next = dated('2026-12-16T23:00:00Z'), current = dated('2026-12-17T23:00:00Z');
+  const weekend = dated('2026-12-11T23:00:00Z');
+  const received = sec('2026-12-17T05:16:00Z'), now = sec('2026-12-18T00:30:00Z');
+  const rawResult = (rows: ReturnType<typeof dated>[], metadata: object = {}, seen = received) => ({
+    ...normalizeYahooResponse({ chart: { result: [{ meta: {
+      symbol: '^AXJO', instrumentType: 'INDEX', currency: 'AUD', exchangeTimezoneName: 'Australia/Sydney', dataGranularity: '1d',
+      regularMarketTime: sec('2026-12-17T05:11:00Z'), regularMarketPrice: 104, ...metadata,
+    }, timestamp: rows.map(row => row.time), indicators: { quote: [Object.fromEntries((['open', 'high', 'low', 'close', 'volume'] as const)
+      .map(key => [key, rows.map(row => row[key])]))] } }] } }, seen, '1D', '^AXJO'),
+    // Controlled fresh transport for each case; the raw body and candle proof remain from `seen`.
+    asOf: now,
+  });
+  const archive = { bars: [prior, next], archive: { lastDate: '2026-12-17', status: 'archive' } };
+  const getBars = vi.fn()
+    .mockResolvedValueOnce(rawResult([prior, next], { currency: 'USD' }))
+    .mockResolvedValueOnce(rawResult([prior, next], { dataGranularity: '5m' }))
+    .mockResolvedValueOnce(rawResult([prior, next], { dataGranularity: undefined }))
+    .mockResolvedValueOnce(rawResult([prior, next, { ...next, time: next.time + 300 }]))
+    .mockResolvedValueOnce(rawResult([prior, { ...next, high: 103.7 }]))
+    .mockResolvedValueOnce(rawResult([prior, next], { atlasIntradayFill: ['2026-12-17'] }))
+    .mockResolvedValue(rawResult([weekend, prior, next, current], {}, now));
   const getGlobalIndexDaily = vi.fn().mockResolvedValue(null);
   vi.doMock('../src/market-data/KlineArchive', () => ({
     isGlobalArchivedIndex: (symbol: string) => symbol === '^AXJO', klineArchive: () => ({ getGlobalIndexDaily }),
   }));
   vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider: () => ({ getBars, refreshBars: getBars }) }));
-  vi.spyOn(Date, 'now').mockReturnValue(sec('2026-12-18T00:30:00Z') * 1000);
+  vi.spyOn(Date, 'now').mockReturnValue(now * 1000);
   const { getWorldIndexHistory, marketProvider } = await import('../src/app/dataSources');
   expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: [] });
-  await marketProvider().refreshBars!('^AXJO', '1D');
-  expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: [native[1]] });
+  for (const expected of [[], [], [prior], [prior], [prior], [prior, next]]) {
+    await marketProvider().refreshBars!('^AXJO', '1D');
+    expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: expected });
+  }
   getGlobalIndexDaily.mockResolvedValueOnce(archive);
   expect(await getWorldIndexHistory('^AXJO')).toEqual({ bars: archive.bars, archiveDate: '2026-12-17' });
 });
