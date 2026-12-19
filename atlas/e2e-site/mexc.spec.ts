@@ -1059,3 +1059,52 @@ test('[mexc-chart] prices stay provisional until the UTC daily candle closes', a
   await page.reload();
   await expect(header.getByText('收盤 43,971.84 USDT', { exact: true })).toBeVisible();
 });
+
+test('[mexc-chart] held stock link updates from a public map without reconnecting and survives bad refreshes', async ({ page }) => {
+  const f = await setup(page);
+  const fixtures = futuresResponses();
+  const position = (fixtures[positionsPath] as Record<string, unknown>[])[0]!;
+  const pairs = ['ALKSSTOCK_USDT', 'BB_USDT', 'ARGXSTOCK_USDT', 'PCVXSTOCK_USDT'];
+  f.setFutures({
+    ...fixtures,
+    [positionsPath]: pairs.map(symbol => ({ ...position, symbol })),
+    [detailPath]: pairs.map(symbol => ({ symbol, contractSize: '1' })),
+    [tickerPath]: pairs.map(symbol => ({ symbol, fairPrice: '19' })),
+  });
+  let state: 'missing' | 'valid' | 'invalid' | 'outage' = 'missing';
+  const seen: string[] = [];
+  await page.route('**/report/mexc-equity-catalog.json', route => {
+    const request = route.request();
+    expect(request.method()).toBe('GET');
+    expect(new URL(request.url()).search).toBe('');
+    expect(request.headers()).not.toHaveProperty('authorization');
+    seen.push(state);
+    if (state === 'missing' || state === 'outage') return route.fulfill({ status: state === 'missing' ? 404 : 503 });
+    const rows = [
+      { market: 'futures', pair: 'ALKSSTOCK_USDT', symbol: 'ALKS' },
+      { market: 'futures', pair: 'PCVXSTOCK_USDT', symbol: null },
+    ];
+    if (state === 'invalid') rows.push({ ...rows[0]!, symbol: 'BB' });
+    return route.fulfill({ json: { version: 1, asOf: '2026-10-28', rows } });
+  });
+  const symbol = (pair: string) => panel(page).getByRole('button', { name: pair, exact: true });
+  await enterKeys(page);
+  await confirmCosts(page);
+  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC ALKSSTOCK_USDT 永續合約圖表');
+  await expect.poll(() => [...seen]).toEqual(['missing']);
+  state = 'valid';
+  await tick(page, f, 5 * 60_000 + 10);
+  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 ALKS 個股圖表');
+  await expect(symbol('PCVXSTOCK_USDT')).toBeDisabled();
+  await expect(symbol('BB_USDT')).toHaveAttribute('title', '開啟 MEXC BB_USDT 永續合約圖表');
+  await expect(symbol('ARGXSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC ARGXSTOCK_USDT 永續合約圖表');
+  for (const status of ['invalid', 'outage'] as const) {
+    state = status;
+    await tick(page, f, 5 * 60_000 + 10);
+    await expect.poll(() => seen.at(-1)).toBe(status);
+    await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 ALKS 個股圖表');
+  }
+  await symbol('ALKSSTOCK_USDT').click();
+  await expect(page).toHaveURL(/page=chart&symbol=ALKS(?:&|$)/);
+  await expect(page.getByTestId('active-symbol')).toHaveText('ALKS');
+});
