@@ -48,8 +48,30 @@ jobs:
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.publish_calendar.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
+  mexc-equity-catalog:
+    # Same daily Taipei 08:20 cadence; independent from session-calendar generation and its receipt.
+    needs: delivery-slot
+    if: github.event_name == 'schedule' && vars.GENERATED_BRANCH_MODE == '1' && needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install -c requirements.txt lxml
+      - name: Restore previous public catalogue
+        run: python scripts/generated_branch.py restore
+      - name: Verify public MEXC stock mapping
+        id: mexc
+        run: python scripts/build_mexc_equity_catalog.py --github-output "$GITHUB_OUTPUT"
+      - name: Publish verified public MEXC routes only
+        if: steps.mexc.outputs.ready == 'true'
+        run: python scripts/generated_branch.py publish mexcEquityCatalog
   notify-system-failure:
-    needs: ["delivery-slot", "calendar"]
+    needs: ["delivery-slot", "calendar", "mexc-equity-catalog"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

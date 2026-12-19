@@ -577,6 +577,69 @@ def _current_directory(text, today):
         return False
 
 
+_BLANK_CHECK = re.compile(r"^(?:blank[ -]checks?(?: (?:companies|corporations))?|"
+                          r"special purpose acquisition (?:companies|company|corporations|corporation))$", re.I)
+_UNCLASSIFIED = {"", "miscellaneous", "other", "unknown", "n/a"}
+_SEC_NAME_TAIL = re.compile(r"(?:\s*/\s*[a-z]{2,8}/?|\s*\([^)]*\))+\s*$", re.I)
+SEC_BLANK_CHECK_SIC = 6770
+
+
+def _issuer_key(value):
+    return re.sub(r"[^a-z0-9]", "", clean_us_name(value).casefold())
+
+
+def sec_blank_check_issuers(progress):
+    """
+    SEC issuer screen (docs/report/fundamentals/us-market-progress.json) →
+    {ticker: {"cik", "name"}} only where SEC submissions.sic == 6770.
+
+    The screen stores the SEC submissions receipt per CIK. A ticker listed by
+    several CIKs with different SIC codes is ambiguous and never returned.
+    """
+    issuers = progress.get("issuers") if isinstance(progress, dict) else None
+    if not isinstance(issuers, dict):
+        return {}
+    seen = {}
+    for cik, issuer in issuers.items():
+        evidence = issuer.get("screeningEvidence") if isinstance(issuer, dict) else None
+        if not isinstance(evidence, dict) or evidence.get("cik") != cik:
+            continue
+        sic, name, tickers = evidence.get("sic"), evidence.get("entityName"), evidence.get("submissionsTickers")
+        if type(sic) is not int or not isinstance(tickers, list):
+            continue
+        receipt = ({"cik": cik, "name": _SEC_NAME_TAIL.sub("", name).strip()}
+                   if sic == SEC_BLANK_CHECK_SIC and isinstance(name, str) and name.strip() else None)
+        for ticker in tickers:
+            symbol = normalize_us_symbol(ticker) if isinstance(ticker, str) else None
+            if symbol:
+                seen.setdefault(symbol, []).append(receipt)
+    return {symbol: rows[0] for symbol, rows in seen.items() if len(rows) == 1 and rows[0]}
+
+
+def _directory_exclusion(name, peer, sec_receipt=None):
+    original = us_exclusion_reason(name)
+    # Current source names must identify the same issue. An old SPAC ticker can
+    # already belong to a different named operating company after a transaction.
+    identity = _issuer_key(name)
+    if not peer or not identity or _issuer_key(peer.get("name")) != identity:
+        return original
+    industry = peer.get("industry")
+    value = industry.strip() if isinstance(industry, str) else ""
+    listed_blank_check = bool(_BLANK_CHECK.fullmatch(value))
+    # A new exclusion needs SEC's own SIC 6770 for the same issuer name. The
+    # cached SEC receipt can predate a merger, so this run's screener must not
+    # show an operating industry for it; a name pattern alone never adds one.
+    if (sec_receipt and _issuer_key(sec_receipt.get("name")) == identity
+            and (listed_blank_check or value.casefold() in _UNCLASSIFIED)):
+        return "spac-classification" if original in (None, "spac") else original
+    if listed_blank_check or sec_receipt:
+        return original
+    if original == "spac" and peer.get("sector") and peer.get("marketCap") and peer.get("lastSale"):
+        if value.casefold() not in _UNCLASSIFIED:
+            return None  # corroborated operating issuer; a legacy name is not a listing type
+    return original
+
+
 def _confirmed_common(row, screener):
     # A few seasoned Nasdaq issuers carry a legacy When-Issued description.
     # Never admit a WI instrument just because its base ticker is active. Match
@@ -595,11 +658,14 @@ def _confirmed_common(row, screener):
             and (number(peer.get("marketCap")) or 0) > 0)
 
 
-def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=None, today=None):
+def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=None, today=None,
+                    sec_blank_checks=None):
     """
     nasdaqlisted.txt + otherlisted.txt → {symbol: {name, exchange}}。
     excluded（dict）累計排除原因：test / etf / symbol / 名稱規則的原因。
+    sec_blank_checks：sec_blank_check_issuers() 的 SEC SIC 6770 收據，只在同次目錄新鮮時使用。
     """
+    sec_blank_checks = sec_blank_checks or {}
     items = {}
     excluded = excluded if excluded is not None else {}
 
@@ -616,6 +682,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
         raise SourceFormatError(f"otherlisted.txt：缺少 ACT Symbol 欄，表頭為 {list(other_rows[0])[:8]}")
 
     corroborate = current_screener and _current_directory(nasdaq_text, today)
+    corroborate_other = current_screener and _current_directory(other_text, today)
     for row in nasdaq_rows:
         if row.get("Test Issue") == "Y":
             drop("test")
@@ -626,13 +693,13 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
             continue
 
         name = row.get("Security Name", "")
-        reason = us_exclusion_reason(name)
+        symbol = normalize_us_symbol(row.get("Symbol", ""))
+        reason = _directory_exclusion(name, current_screener.get(symbol) if corroborate else None,
+                                      sec_blank_checks.get(symbol))
 
         if reason and not (reason == "when-issued" and corroborate and _confirmed_common(row, current_screener)):
             drop(reason)
             continue
-
-        symbol = normalize_us_symbol(row.get("Symbol", ""))
 
         if not symbol:
             drop("symbol")
@@ -656,13 +723,13 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
             continue
 
         name = row.get("Security Name", "")
-        reason = us_exclusion_reason(name)
+        symbol = normalize_us_symbol(row.get("ACT Symbol") or row.get("CQS Symbol") or "")
+        reason = _directory_exclusion(name, current_screener.get(symbol) if corroborate_other else None,
+                                      sec_blank_checks.get(symbol))
 
         if reason:
             drop(reason)
             continue
-
-        symbol = normalize_us_symbol(row.get("ACT Symbol") or row.get("CQS Symbol") or "")
 
         if not symbol:
             drop("symbol")

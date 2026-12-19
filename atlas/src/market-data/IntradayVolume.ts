@@ -3,7 +3,8 @@ import { calendarDate, getMarketProfile, isIndexSymbol, sessionDate, type Market
 
 /**
  * Today's index volume rebuilt from the same source's 5-minute bars, accepted only when that source's
- * completed earlier sessions add up to the daily bars' volume (same unit as the history). Yahoo leaves
+ * completed earlier sessions add up to the daily bars' volume (same scale as the history, not proof
+ * of shares or lots). Yahoo leaves
  * ^TWII's daily volume at 0 until after the session and TWSE MIS index rows carry no share volume, so
  * without this the live daily bar has no volume. Nothing is estimated when the units cannot be checked.
  */
@@ -86,11 +87,13 @@ export function intradayIndexVolume(
 
 export const INTRADAY_VOLUME_NOTE = '今日量為同來源 5 分 K 累計（已用前幾個交易日驗證與日線同口徑）';
 
+export const TWII_SOURCE_VOLUME_NOTE = '來源量的單位未能和證交所全市場成交股數核對；未轉成股或張。';
+
 /** Daily bars whose volume this module wrote; only those may be overwritten by a newer estimate. */
 const estimatedBars = new WeakSet<Bar>();
 
-/** Only the actual rebuilt candle has passed the source's volume checks. */
-export function hasVerifiedIntradayIndexVolume(bar: Bar | null | undefined): boolean {
+/** Identifies the candle we rebuilt at the source's relative scale, not its absolute unit. */
+export function isReconstructedIntradayIndexVolume(bar: Bar | null | undefined): boolean {
   return !!bar && estimatedBars.has(bar);
 }
 

@@ -94,14 +94,15 @@ def sample(symbol):
             "Fluctuations in interest rates may impact net interest income and otherwise negatively impact our financial condition and results of operations."])
     if symbol == "ORCL":
         segments.update(metric="contribution-margin")
-    prompt, sources, included = pe.build_prompt(public, news, segments)
+    from scripts.conservative_pe_control_contract import build_control_prompt
+    prompt, sources, included = build_control_prompt(pe, public, news, segments)
     return task + "\n" + prompt, sources, included
 
 
 def checks(raw, sources, segments, symbol):
-    # Validate before scoring. The production validator can discard an unsupported
-    # ratio or downgrade confidence, so check the original fields, not its rewrite.
-    pe.validate_answer(raw, sources, segments)
+    # Historical signed controls deliberately do not score the new report contract.
+    from scripts.conservative_pe_control_contract import validate_control_answer
+    validate_control_answer(pe, raw, sources, segments)
     answer = json.loads(raw)
     ratio = answer["affectedEarningsRatio"]
     if answer["confidence"] != "low":

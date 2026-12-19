@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  digestEvents, ownedKeys, requireDigestTrigger, runEventDigest, type Channel,
+  digestEvents, fetchDigestReport, ownedKeys, requireDigestTrigger, runEventDigest, type Channel,
   type Delivery, type DigestDeps,
 } from '../../supabase/functions/user-settings/eventDigest';
 import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
@@ -114,6 +114,116 @@ describe('private portfolio events digest', () => {
     quiet.advance(now - 60_001);
     await runEventDigest(quiet.deps);
     expect(quiet.send).not.toHaveBeenCalled();
+  });
+
+  it('checks source age on the first tick even without subscribers; does not start another job or send', async () => {
+    const h = harness();
+    h.deps.due = async () => [];
+    h.set(data([], now - 37 * 60 * 60_000));
+    expect(await runEventDigest(h.deps)).toMatchObject({ source: 'aged', accepted: 0, scanned: 0 });
+    expect(h.send).not.toHaveBeenCalled();
+    h.advance(now + 10 * 60_000);
+    expect(await runEventDigest(h.deps)).toMatchObject({ source: 'not-checked' });
+    expect(h.deps.report).toHaveBeenCalledOnce();
+  });
+
+  it('classifies a source fetch timeout as a sanitized source outage before any account or send work', async () => {
+    const h = harness();
+    const privateDiagnostic = 'inert-private-transport-marker';
+    const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new DOMException(privateDiagnostic, 'TimeoutError'));
+    h.deps.report = () => fetchDigestReport(fetcher);
+    await expect(runEventDigest(h.deps)).rejects.toMatchObject({
+      status: 503, code: 'event_source', message: '事件資料暫無法讀取。',
+    });
+    expect(h.deps.startScan).not.toHaveBeenCalled();
+    expect(h.send).not.toHaveBeenCalled();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('reports older pending deliveries and newly ambiguous outcomes as private-safe aggregate counts', async () => {
+    const h = harness();
+    h.advance(now + 10 * 60_000);
+    await h.deps.reserve(u, date, 'line', ['test-state-only'], 'test body');
+    const line = [...h.claims.values()][0];
+    line.status = 'retryable';
+    line.retry_at = new Date(now).toISOString();
+    h.send.mockImplementation(async (_owner, channel) => channel === 'line' ? 'ambiguous' : 'accepted');
+    const result = await runEventDigest(h.deps);
+    expect(result).toMatchObject({ source: 'current', agedDeliveries: 1, ambiguousDeliveries: 1, deferred: 1 });
+    expect(JSON.stringify(result)).not.toContain(u);
+    expect(JSON.stringify(result)).not.toContain('test-state-only');
+  });
+
+  it('processes later accounts next tick and does not skip a peer when one provider fails', async () => {
+    const h = harness();
+    const owners = Array.from({ length: 42 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`);
+    const attempted = new Set<string>();
+    const done = new Set<string>();
+    const failing = owners[0];
+    h.deps.due = vi.fn(async () => [
+      ...owners.filter(owner => !attempted.has(owner)),
+      ...owners.filter(owner => attempted.has(owner) && !done.has(owner)),
+    ].slice(0, 40));
+    h.deps.startScan = vi.fn(async owner => { attempted.add(owner); return true; });
+    h.deps.markScanned = vi.fn(async owner => { done.add(owner); });
+    h.deps.owned = vi.fn(async owner => {
+      if (owner === failing) throw new Error('mock account read unavailable');
+      return portfolio(owner);
+    });
+    const first = await runEventDigest(h.deps);
+    expect(first).toMatchObject({ scanned: 39, accepted: 78, unavailable: 1 });
+    h.advance(now + 10 * 60_000);
+    const second = await runEventDigest(h.deps);
+    expect(second).toMatchObject({ scanned: 2, accepted: 4, unavailable: 1 });
+    expect(done.has(owners[41])).toBe(true);
+    expect(h.deliveries.filter(record => record.owner === owners[4])).toHaveLength(2);
+  });
+
+  it('admits the database priority cohort in order while keeping the eight-worker limit', async () => {
+    const h = harness();
+    const owners = Array.from({ length: 16 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`).reverse();
+    const started: string[] = [];
+    let release!: () => void;
+    let firstWave!: () => void;
+    const occupied = new Promise<void>(resolve => { release = resolve; });
+    const admitted = new Promise<void>(resolve => { firstWave = resolve; });
+    h.deps.due = async () => owners;
+    h.deps.startScan = vi.fn(async owner => {
+      started.push(owner);
+      if (started.length === 8) firstWave();
+      await occupied;
+      return true;
+    });
+    const run = runEventDigest(h.deps);
+    try {
+      await admitted;
+      expect(started).toEqual(owners.slice(0, 8));
+    } finally { release(); await run; }
+    expect(started).toEqual(owners);
+    await expect(run).resolves.toMatchObject({ scanned: 16, accepted: 32 });
+  });
+
+  it('keeps admitting later accounts while one account lookup is still pending', async () => {
+    const h = harness();
+    const owners = Array.from({ length: 16 }, (_, i) => `E${i.toString(16).padStart(32, '0')}`);
+    h.deps.due = async () => owners;
+    const deferred = () => {
+      let resolve!: () => void;
+      const promise = new Promise<void>(done => { resolve = done; });
+      return { promise, resolve };
+    };
+    const slow = deferred(), tail = deferred();
+    h.deps.owned = vi.fn(async owner => {
+      if (owner === owners[0]) await slow.promise;
+      if (owner === owners[15]) tail.resolve();
+      return portfolio(owner);
+    });
+    const run = runEventDigest(h.deps);
+    try {
+      await tail.promise;
+      expect(h.deliveries.filter(record => record.owner === owners[0])).toHaveLength(0);
+    } finally { slow.resolve(); }
+    await expect(run).resolves.toMatchObject({ scanned: 16, accepted: 32 });
   });
 
   it('leaves Web Push partial deliveries alone and retries LINE with the same ID and body', async () => {

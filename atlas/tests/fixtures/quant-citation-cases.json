@@ -1,0 +1,485 @@
+{
+ "_comment": "Shared [Qn] number-matching cases: scripts/conservative_pe_citation_numbers.py and atlas/src/fundamentals/quantCitationNumber.ts must agree on every row.",
+ "cases": [
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 2,630億元 [Q1]。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 NT$2,630億 [Q1]。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設新台幣2630億 [Q1]。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 ２,６３０億元 [Q1]。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 2,630億元［Ｑ１］。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 263,000 百萬元 [Q1]。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 2,630億 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 NT$2,630億股 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 -2,630億元 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 －2,630億元 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 −2,630億元 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 ＋2,630億元 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 USD 2,630億 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 2,630億美元 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 2,631億元 [Q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "263,000,000,000",
+    "excerpt": "當月營收 263,000,000,000 TWD；去年同月 280,000,000,000 TWD",
+    "source": "official-monthly",
+    "date": "2026-12-10",
+    "period": "2026-11"
+   },
+   "text": "假設營收 2,630億元 [q1]。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 2026Q3 [Q1] 1,234.567 百萬元。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] 12.34567 億元。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] NT$12.34567億。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] 123,456.7萬元。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] 1,234,567 千元。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] NT$1,234,567千。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] NT$1,234.567百萬。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] 1,234,567千。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 [Q1] 1,234.567百萬。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "1,234,567",
+    "excerpt": "2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元",
+    "source": "official-quarterly",
+    "date": "2026-11-17",
+    "period": "2026Q3"
+   },
+   "text": "假設 2025Q3 [Q1] 1,234.567 百萬元。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] 34%。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] ３４％。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] 34.0%。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] 比例 0.34。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] -34%。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] 34 個百分點。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] 0.34。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "34%",
+    "excerpt": "基礎設施占當月合併營收 34%",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設 [Q1] 3,4%。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "40",
+    "excerpt": "Operating income 40 USD; consolidated 500 USD",
+    "source": "official-filing",
+    "date": "2026-02-05",
+    "period": "2025-12-31"
+   },
+   "text": "假設 [Q1] 40 USD。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "40",
+    "excerpt": "Operating income 40 USD; consolidated 500 USD",
+    "source": "official-filing",
+    "date": "2026-02-05",
+    "period": "2025-12-31"
+   },
+   "text": "假設 [Q1] US$40。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "40",
+    "excerpt": "Operating income 40 USD; consolidated 500 USD",
+    "source": "official-filing",
+    "date": "2026-02-05",
+    "period": "2025-12-31"
+   },
+   "text": "假設 [Q1] 0.04 thousand USD。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "40",
+    "excerpt": "Operating income 40 USD; consolidated 500 USD",
+    "source": "official-filing",
+    "date": "2026-02-05",
+    "period": "2025-12-31"
+   },
+   "text": "假設 [Q1] US$40億。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "40",
+    "excerpt": "Operating income 40 USD; consolidated 500 USD",
+    "source": "official-filing",
+    "date": "2026-02-05",
+    "period": "2025-12-31"
+   },
+   "text": "假設 [Q1] 40 TWD。",
+   "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q1",
+    "number": "40",
+    "excerpt": "Operating income 40 USD; consolidated 500 USD",
+    "source": "official-filing",
+    "date": "2026-02-05",
+    "period": "2025-12-31"
+   },
+   "text": "假設 [Q1] 40。",
+   "expected": false
+  }
+ ]
+}

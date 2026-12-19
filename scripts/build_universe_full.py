@@ -318,7 +318,26 @@ def us_parts_missing(items):
     return None
 
 
-def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None):
+SEC_ISSUER_SCREEN = os.path.join("fundamentals", "us-market-progress.json")
+
+
+def load_sec_blank_checks(report_dir, log=print):
+    """SEC submissions SIC 6770 receipts; unreadable evidence adds no exclusion."""
+    if not report_dir:
+        return {}
+    path = os.path.join(report_dir, SEC_ISSUER_SCREEN)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            receipts = src.sec_blank_check_issuers(json.load(handle))
+    except (OSError, ValueError, TypeError, AttributeError) as exc:
+        log(f"   SEC 空白支票（SIC 6770）收據不可用（{type(exc).__name__}）：不另外排除")
+        return {}
+    log(f"   SEC 空白支票（SIC 6770）收據：{len(receipts):,} 個代號")
+    return receipts
+
+
+def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None,
+                 sec_blank_checks=None):
     """NasdaqTrader → Nasdaq screener → 上次名單。回傳 (items, source, excluded counts)。"""
     excluded = {}
     nasdaq, error_a = fetch_text(NASDAQ_LISTED_URL)
@@ -326,7 +345,8 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, c
 
     if nasdaq is not None and other is not None:
         try:
-            items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today)
+            items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today,
+                                        sec_blank_checks=sec_blank_checks)
         except src.SourceFormatError as exc:
             items, error_a = {}, str(exc)
 
@@ -628,6 +648,7 @@ class Run:
                 lambda url: self.fetch_text(url, label=url.rsplit("/", 1)[-1]),
                 lambda url: screener, self.lists_cache, self.today, self.log, self.warnings,
                 current_screener=screener,  # never the cached profiles fallback
+                sec_blank_checks=load_sec_blank_checks(getattr(self.args, "report_dir", None), self.log),
             )
 
             if source in ("nasdaqtrader", "nasdaq screener"):
@@ -1702,7 +1723,9 @@ class Run:
             "universe": label,
             "scope": "full",
             **({"rsLiquidity": rank_meta} if rank_meta is not None else {}),
-            "note": note,
+            **({"profileTaxonomy": {"source": "TWSE / TPEx", "levels": ["industry"],
+                                    "reason": "臺灣交易所原始產業別是單一層級，sector 留空並非分類遺失。"}} if market == "TW" else {}),
+            "note": note + (" 產業分類採 TWSE／TPEx 官方單層產業別，無上層 sector。" if market == "TW" else ""),
             "counts": {
                 "listed": len(listing),
                 "rows": len(rows),

@@ -1,12 +1,11 @@
 name: Deploy Cloud Run (breakout alert)
 
-# 突破監控（Dockerfile.breakout）與 Discord 查詢（Dockerfile.discord-query）合併到 main 後自動建置並部署。
+# 突破監控（Dockerfile.breakout）合併到 main 後自動建置並部署。
 # 更新服務映像及帳號儲存政策的管理員 ID；其他既有環境變數、secret、排程不變。
 # 用 Workload Identity Federation 登入 Google Cloud（不需要金鑰檔），一次性設定見 scripts/setup-cloud-run-deploy.sh。
 # 需要的 repository variables（Settings → Secrets and variables → Actions → Variables）：
 #   GCP_WIF_PROVIDER、GCP_DEPLOY_SA、GCP_PROJECT_ID、GCP_REGION
 #   CLOUD_RUN_BREAKOUT_SERVICE、CLOUD_RUN_BREAKOUT_IMAGE（不含 tag 的映像路徑）
-#   CLOUD_RUN_DISCORD_SERVICE、CLOUD_RUN_DISCORD_IMAGE（選用，沒設就不部署 Discord 查詢服務）
 # 未設定時會略過，不會失敗。
 on:
   push:
@@ -14,9 +13,7 @@ on:
     paths:
       - 'breakout_alert/**'
       - 'Dockerfile.breakout'
-      - 'Dockerfile.discord-query'
       - 'requirements.txt'
-      - 'requirements.discord-query.txt'
       - '.github/workflows/cloud-run.yml'
   workflow_dispatch:
 
@@ -40,10 +37,6 @@ jobs:
             dockerfile: Dockerfile.breakout
             service_var: CLOUD_RUN_BREAKOUT_SERVICE
             image_var: CLOUD_RUN_BREAKOUT_IMAGE
-          - name: Discord 查詢
-            dockerfile: Dockerfile.discord-query
-            service_var: CLOUD_RUN_DISCORD_SERVICE
-            image_var: CLOUD_RUN_DISCORD_IMAGE
     env:
       WIF_PROVIDER: ${{ vars.GCP_WIF_PROVIDER }}
       DEPLOY_SA: ${{ vars.GCP_DEPLOY_SA }}

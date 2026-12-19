@@ -51,6 +51,41 @@ class CashDividendSnapshotTests(unittest.TestCase):
             self.assertEqual(target.read_bytes(), good)
             self.assertEqual(upcoming.read_bytes(), old)
 
+    def test_splits_restate_only_historical_comparison_and_keep_payout_primitives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            fin = report / "financials"
+            fin.mkdir()
+            source = "FinMind TaiwanStockSplitPrice + TaiwanStockParValueChange"
+            for symbol, ratio, dates, payout in (
+                ("5904.TWO", 10, ("2026-07-16", "2026-08-10", "2026-08-07"), 25.5),
+                ("4747.TWO", 2, ("2026-07-06", "2026-08-31", "2026-07-29"), 1.05),
+            ):
+                day, resume, payment = dates
+                action = {"date": resume, "ratio": ratio, "kind": "par", "dataset": cash.PAR,
+                          "applied": True, "raw": {"before_close": 10 * ratio, "after_ref_close": 10}}
+                conflicting = action | {"date": "2026-12-15", "applied": False}
+                events = [{"exDate": day, "perShare": payout, "paymentDate": payment},
+                          {"exDate": resume, "perShare": 1.75},
+                          {"exDate": "2026-12-01", "perShare": 6.000036}]
+                document = {"stockDividends": {"cashEvents": events},
+                            "twSplits": {"source": source, "events": [action, conflicting]}}
+                (fin / f"{symbol}.json").write_text(json.dumps(document))
+            snapshot, skipped = cash.build(report, NOW)
+            self.assertEqual(skipped, 0)
+            for symbol, original, adjusted in (("5904.TWO", 25.5, 2.55), ("4747.TWO", 1.05, .525)):
+                first, same_day, future = snapshot["stocks"][symbol]["events"]
+                self.assertEqual(first["perShare"], original)
+                self.assertEqual(first["perCurrentShare"], adjusted)
+                self.assertNotIn("perCurrentShare", same_day)
+                self.assertNotIn("perCurrentShare", future)
+                self.assertEqual(future["perShare"], 6.000036)
+            doc = {"source": source, "events": [action, action | {"raw": {"before_close": 50, "after_ref_close": 10}}]}
+            comparison = cash.stock_block({"cashEvents": events}, "2026-01-01", "2026-12-31",
+                                          factors=cash.cash_share_basis(doc, "2026-11-28"))
+            self.assertIsNone(comparison["events"][0]["perCurrentShare"])
+            self.assertEqual(comparison["events"][0]["perShare"], 1.05)
+
     def test_published_window_exactly_matches_inclusive_filter_at_taipei_midnight(self):
         with tempfile.TemporaryDirectory() as tmp:
             report = Path(tmp)

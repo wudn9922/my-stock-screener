@@ -107,12 +107,26 @@ def read_existing(path):
     return document["rows"]
 
 
+def refresh_priority(symbol, company, rows):
+    row = rows.get(symbol)
+    if not pe.valid_segment_row(row):
+        return (0, "", symbol)  # missing/invalid before already verified symbols
+    end = company["baseline"]["annualEnd"]
+    row_end = row.get("periodEnd")
+    if (pe.date(end) and pe.date(row_end)
+            and abs((pe.dt.date.fromisoformat(end) - pe.dt.date.fromisoformat(row_end)).days) > 7):
+        return (1, row["filed"], symbol)
+    if row.get("parser", 1) < pe.SEGMENT_PARSER_VERSION and not pe.usable_segment_facts(row):
+        return (2, row["filed"], symbol)
+    return (3, row["filed"], symbol)
+
+
 def refresh(selected, ciks, path, client, current):
     rows = read_existing(path)
     changed, stopped = False, False
     us = {symbol: company for symbol, company in selected.items() if company["market"] == "US"}
     try:
-        for symbol, company in sorted(us.items()):
+        for symbol, company in sorted(us.items(), key=lambda item: refresh_priority(*item, rows)):
             client.remaining()
             cik = ciks.get(symbol)
             if not cik:
@@ -155,7 +169,7 @@ def refresh(selected, ciks, path, client, current):
                 print(f"{symbol}: {len(result.facts)} segment facts"
                       + (f" ({result.reason})" if result.reason else ""), flush=True)
             except (pe.Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError) as error:
-                print(f"WARNING {symbol}: {error}; previous cache kept", flush=True)
+                print(f"WARNING {symbol}: failed ({type(error).__name__}); previous cache kept", flush=True)
     except (StopFetch, KeyboardInterrupt) as error:
         stopped = True
         print(f"WARNING: stopped: {error or 'interrupted'}; no further SEC requests; completed filings kept", flush=True)
@@ -182,6 +196,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--selector", required=True)
     parser.add_argument("--budget", type=int, default=900)
+    parser.add_argument("--out", type=Path, default=pe.US_SEGMENTS, help="write the bounded, local receipt to a chosen file")
     args = parser.parse_args(argv)
     if args.budget <= 0:
         parser.error("--budget must be positive")
@@ -213,7 +228,7 @@ def main(argv=None):
                 return 2
             except (pe.Invalid, requests.RequestException, ValueError) as error:
                 print(f"WARNING: SEC issuer directory unavailable ({type(error).__name__})")
-        return refresh(selected, ciks, pe.US_SEGMENTS, client, current)
+        return refresh(selected, ciks, args.out, client, current)
 
 
 if __name__ == "__main__":
