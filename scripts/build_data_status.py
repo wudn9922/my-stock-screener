@@ -9,6 +9,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from http.client import HTTPException
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,7 @@ if __package__:
                    workflow_cadence, workflow_delivery_status)
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
+    from .signal_outcome_coverage import MAX_VERIFICATION_SHARE
     from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
     import artifact_outcomes
@@ -32,6 +34,7 @@ else:
     import scheduled_workflow_guard as guard
     import workflow_cadence
     import workflow_delivery_status
+    from signal_outcome_coverage import MAX_VERIFICATION_SHARE
     from universe_eligibility_policy import STALE_TRADING_DAYS
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -244,12 +247,34 @@ def select(document, field):
     raise ValueError(f"找不到日期欄位 {field}")
 
 
-def tw_signal_price_warning(document):
-    """The inventory precedes today's outcome calculation. Check the last published cohorts."""
+def _verified_signal_price_window(signal, pending):
+    """Use only an affected cohort's published, finite and actually matured outcomes."""
+    try:
+        window = signal["windows"]["6"]
+        horizon = window["horizons"]["1"]
+        unverified = window["unverifiable"]["count"]
+        pending_count = pending["count"]
+        samples = window["samples"]
+        mature, open_samples = horizon["mature"], horizon["pending"]
+        excluded = pending_count + unverified
+        return (window["pendingVerification"] == pending
+                and all(type(n) is int and n >= 0 for n in (unverified, pending_count, samples, mature, open_samples))
+                and 0 < mature <= samples and mature + open_samples == samples
+                # Don't count archive gaps or other unusable observations as verification.
+                and excluded <= MAX_VERIFICATION_SHARE * (samples + excluded)
+                and all(type(horizon[key]) in (int, float) and math.isfinite(horizon[key])
+                        for key in ("mean", "median", "benchmarkMean")))
+    except (KeyError, TypeError, OverflowError):
+        return False
+
+
+def tw_signal_price_warning(document, through, today, now):
+    """Assess every affected cohort; another strategy's outcomes can't validate it."""
     signals = document["markets"]["TW"]["signals"]
     if not isinstance(signals, dict) or not signals:
         raise ValueError("台股訊號資料不完整")
     affected = []
+    usable = []
     for kind, name in (("ambush-v1", "潛伏 v1"), ("ambush-v2", "潛伏 v2"), ("daily-scan-v1", "每日掃描"), ("daily-scan-v2", "每日掃描（新版）")):
         if kind not in signals:
             continue
@@ -259,6 +284,10 @@ def tw_signal_price_warning(document):
         if type(count) is not int or count < 0:
             raise ValueError("訊號待查證價格筆數錯誤")
         if count:
+            total = pending["count"]
+            if type(total) is not int or not 0 < count <= total:
+                raise ValueError("訊號待查證價格筆數與發布窗口不符")
+            usable.append(_verified_signal_price_window(signals[kind], pending))
             # Symbols are a capped union. Never attribute a mixed-reason list
             # to one price issue or total stocks across overlapping strategies.
             symbols = pending.get("symbols")
@@ -267,7 +296,14 @@ def tw_signal_price_warning(document):
                     and all(isinstance(x, str) and re.fullmatch(r"[0-9][A-Z0-9]{3,5}\.TW(?:O)?", x) for x in symbols)):
                 label += f"（{'、'.join(symbols)}）"
             affected.append(label)
-    return "、".join(affected)
+    if not affected:
+        return "", False
+    anchor = document["markets"]["TW"].get("asOf")
+    valid_session = (type(document.get("version")) is int and document["version"] == 1
+                     and isinstance(anchor, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", anchor)
+                     and through <= date.fromisoformat(anchor).isoformat() <= today
+                     and parsed_time(document["generatedAt"]) <= now)
+    return "、".join(affected), bool(valid_session and all(usable))
 
 
 def sec_rotation_receipt(document):
@@ -323,7 +359,7 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
         if source.source_status_field.startswith("sources.") and "sources" not in document:
             raise ValueError("舊版籌碼快照未提供各來源日期及狀態；不能以整包 generatedAt 推定已更新")
         value = select(document, source.date_field)
-        if source.source_status_field and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
+        if (source.source_status_field or source.id == "signal-prices-tw") and (not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", value)):
             raise ValueError("來源 asOf 必須是有效的 ISO 日期")
         timestamp = parsed_time(value)
         day = timestamp.date().isoformat() if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value) else timestamp.astimezone(calendar_for(source.calendar, now.year).tz).date().isoformat()
@@ -406,12 +442,15 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 raise ValueError("來源未提供可辨識的更新狀態")
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
         if source.id == "signal-prices-tw":
-            affected = tw_signal_price_warning(document)
+            affected, usable = tw_signal_price_warning(document, day, today, now)
             if affected:
-                result["status"] = "missing"
-                history_reason = "invalid-input"
-                result["reason"] = ("上次發布的訊號績效缺少有效價格（非正數或非有限值），仍待查證："
-                                    + affected + "。資料日為績效觀察截止日。")
+                warning = f"缺少有效價格（非正數或非有限值），仍待查證：{affected}。"
+                if usable:
+                    result["reason"] += f"已排除缺價訊號，其餘已核實資料照常統計；{warning} 資料日為績效觀察截止日。"
+                else:
+                    result["status"] = "missing"
+                    history_reason = "invalid-input"
+                    result["reason"] = f"受影響組別仍無法確認足夠的有效績效價格；{warning} 資料日為績效觀察截止日。"
         if source.id == "chips-twse":
             result["reason"] += "此列只監測公開 TWSE 籌碼快照；個股圖表的授權 FinMind 來源獨立，不可由此日期推定。"
         if source.id == "jp-band":
@@ -836,6 +875,9 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         insider["reason"] += "部分 Form 4 申報尚未取得；未列出不代表沒有買進。"
         if insider["status"] == "ok":
             insider["status"] = "late"
+    skipped = insider_report.get("permanentlySkipped404") if isinstance(insider_report, dict) else None
+    if insider and isinstance(skipped, list) and skipped:
+        insider["reason"] += f"有 {len(skipped)} 份 Form 4 申報超過 7 天仍回傳 404，已永久略過；未列出不代表沒有買進。"
     report_index, _ = loaded.get("financials/index.json", (None, None))
     basis_row = by_id.get("financial-basis-review")
     basis = report_index.get("financialBasisDiagnostics") if isinstance(report_index, dict) else None

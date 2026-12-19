@@ -1,5 +1,6 @@
 import { MarketDate } from './MarketDate';
 import { palette } from '../app/palette';
+import { liquidityDescription } from '../report/indicatorLiquidity';
 import { useEffect, useId, useState } from 'react';
 import {
   loadBreakoutWarning, type BreakoutWarning, type BreakoutWarningMarket, type BreakoutWarningMethod,
@@ -236,7 +237,7 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
   const p = data.params;
   return <>
     <button type="button" className="bw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(v => !v)}>
-      <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <MarketDate value={market.asOf} /></small></span>
+      <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <MarketDate value={market.asOf} /></small>{market.update && <small>{market.update.reason}</small>}</span>
       {activeCount > 0 && <span className="bw-summary-count"><b>{activeCount}</b><small>／{methods.length} {countLabel}</small></span>}
     </button>
     {(!compact || open) && <div className="bw-detail" id={detailId}>
@@ -249,6 +250,7 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
       {v2 && marketKey === 'tw' && <LongHistory market={market} />}
       <div className="bw-notes">
         {market.note && <p>{market.note}</p>}
+        {market.liquidity && <p>{liquidityDescription(market.liquidity)}</p>}
         <p>達成率：訊號日落在參考日前 {p.windowDays - 1}～{p.observationDays} 個交易日、已滿 {p.observationDays} 日的突破，{p.observationDays} 日內最低價都守住才算成功（與突破卡片「固定五日守住」相同）；少於 {p.minSignals} 筆留空。分位：與自己過去 {p.percentileWindow} 個交易日相比（至少 {p.percentileMinValid} 個有效值），只用當日以前資料。</p>
         <p>是否偏低以未四捨五入的分位判定，顯示 P{p.lowPercentile} 時不一定偏低。{v2 && '提醒期另依最近一次提醒起算的交易日數判定。'}提醒間隔不到 {p.episodeGapDays} 個交易日的算同一次；最低價以提醒當天收盤為基準，看之後 {p.horizonDays} 個交易日。正值表示期間最低價仍高於起點。</p>
         <p>樣本少（2021 年起），提醒多集中在 2022 年空頭；個股名單為目前仍在封存中的股票，有存活者偏差。資料來自 GitHub 永久 K 線封存，通常比當日行情晚一個交易日。封存股票共 {market.stocks.toLocaleString('zh-TW')} 檔，成功讀取 {(market.stocks - market.failedStocks).toLocaleString('zh-TW')} 檔{market.failedStocks ? `，${market.failedStocks} 檔讀取失敗` : ''}。這裡統計可讀取的歷史封存，不要求資料日有成交；下方每週六更新的「全市場突破條件達成率」另採自己的週報資料日，市場寬度與週報都從現行名單中，只計資料日有有效日線且成交量大於零的股票。</p>

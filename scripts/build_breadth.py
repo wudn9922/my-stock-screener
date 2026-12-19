@@ -51,7 +51,7 @@ REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 from kline_integrity import usable_frame, tw_adjusted_analysis
-from scripts import jsonio
+from scripts import indicator_liquidity as liquidity, jsonio
 from scripts.market_sessions import UNKNOWN_VOLUME_DATES, market_prices
 DEFAULT_DATA_DIR = os.path.join(REPO_ROOT, "data")
 DEFAULT_OUT = os.path.join(REPO_ROOT, "docs", "report", "breadth.json")
@@ -93,7 +93,9 @@ def _read_daily_bars(csv_path, price_columns):
     bars = bars.dropna(subset=["Date", *required_prices])
     bars = bars.drop_duplicates("Date", keep="last").sort_values("Date").set_index("Date")
     bars.attrs[UNKNOWN_VOLUME_DATES] = tuple(day.isoformat() for day in bars.index[bars.pop("_volume_unknown")])
-    return tw_adjusted_analysis(bars, os.path.basename(csv_path).removesuffix(".csv")) if len(bars) else None
+    if bars.empty:
+        return None
+    return liquidity.preserve_raw_volume(bars, tw_adjusted_analysis(bars, os.path.basename(csv_path).removesuffix(".csv")))
 
 
 def select_tw_symbols(filenames):
@@ -176,7 +178,7 @@ def as_of_date(frames):
     return max(counts.items(), key=lambda item: (item[1], item[0]))[0]
 
 
-def build_market(frames, universe_label, segment_of=None):
+def build_market(frames, universe_label, segment_of=None, *, liquidity_market=None, listed=None, closed=()):
     """
     單一市場的寬度（純計算，不讀檔）。
     frames: {symbol: DataFrame（index 為日期，欄位 Close、Volume）}
@@ -188,14 +190,23 @@ def build_market(frames, universe_label, segment_of=None):
     as_of = as_of_date(frames)
     flags = _daily_flags(frames)
     symbols = list(frames)
-    tally = _tally(flags, symbols)
-
     dates = trading_days(flags["present"], as_of)
     if dates.empty:
         return None
     # The modal last row can be an unpublished/zero-volume placeholder. Use the
     # latest evaluable session rather than publishing an empty market snapshot.
     as_of = dates[-1]
+    meta = None
+    if liquidity_market:
+        states = liquidity.membership(frames, liquidity_market, flags["present"].index, closed)
+        mask = states == liquidity.QUALIFIED
+        meta = liquidity.coverage(states.loc[as_of], listed, liquidity_market, as_of)
+        raw_present = int(flags["present"].loc[as_of].sum())
+        flags["present"] &= mask
+        for period in MA_PERIODS:
+            flags["valid"][period] &= mask
+            flags["above"][period] &= mask
+    tally = _tally(flags, symbols)
     segments = {"all": _segment(tally.loc[as_of])}
     if segment_of is not None:
         for name in SEGMENT_NAMES:
@@ -218,6 +229,7 @@ def build_market(frames, universe_label, segment_of=None):
         "universe": universe_label,
         "segments": segments,
         "history": history,
+        **({"liquidity": meta, "rawPresent": raw_present} if meta is not None else {}),
     }
 
 
@@ -230,7 +242,9 @@ def build_breadth_payload(inputs, generated_at):
     for key, spec in inputs.items():
         if not spec["frames"]:
             continue
-        market = build_market(spec["frames"], spec["universe"], spec.get("segment_of"))
+        market = build_market(spec["frames"], spec["universe"], spec.get("segment_of"),
+                              liquidity_market=spec.get("liquidity_market"), listed=spec.get("listed"),
+                              closed=spec.get("closedSessions", ()))
         if market is not None:
             markets[key] = market
     return {"version": BREADTH_JSON_VERSION, "generatedAt": generated_at, "markets": markets}
