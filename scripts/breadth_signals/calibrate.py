@@ -220,6 +220,7 @@ def main(argv=None):
         bars = {key: frame.loc[:a.as_of] for key, frame in bars.items()}
         validate_index_bars(bars, a.as_of)
     if a.save_index_bars:
+        Path(a.save_index_bars).parent.mkdir(parents=True, exist_ok=True)
         pd.to_pickle(bars, a.save_index_bars)
     cal = calibrate(hist, bars)
     cal["liquidityRule"] = RULE
