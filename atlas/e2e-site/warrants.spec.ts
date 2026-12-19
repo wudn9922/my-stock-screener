@@ -64,7 +64,7 @@ test('the MIS session and each failed book show distinct, safe reasons with an o
   ]);
 });
 
-test('the warrant underlying search resolves the official bare Taiwan ETF code', async ({ page }) => {
+test('the warrant underlying search resolves the official bare Taiwan ETF code', async ({ page, hasTouch }) => {
   await mockSite(page, { report: 'missing' });
   for (const underlying of ['2330.TW', '0050.TW']) {
     await page.route(`**/report/warrants/${underlying}.json`, route => route.fulfill({ json: file(underlying, []) }));
@@ -72,7 +72,12 @@ test('the warrant underlying search resolves the official bare Taiwan ETF code',
   await page.goto('./?page=warrants&symbol=2330.TW');
   const controls = page.getByRole('region', { name: '權證篩選' });
   const search = controls.getByRole('combobox').and(controls.locator('input[type=search]'));
-  await search.fill('0050');
+  // Complete the first focus before typing, as on the native iPhone keyboard.
+  if (hasTouch) await search.tap();
+  else await search.click();
+  await expect(search).toHaveAttribute('aria-expanded', 'true');
+  await search.pressSequentially('0050');
+  await expect(search).toHaveValue('0050');
   await expect(controls.getByRole('option').filter({ hasText: '元大台灣50' })).toHaveAttribute('aria-selected', 'true');
   await search.press('Enter');
   await expect(page).toHaveURL(/page=warrants&symbol=0050\.TW(?:&|$)/);
