@@ -416,9 +416,16 @@ test('watchlists retain actions and cloud lists; 我的 retains parameters, admi
     const manager = page.getByRole('region', { name: '清單管理' });
     const saved = manager.locator('.list-card').filter({ has: page.locator('.list-card-kind', { hasText: /^(自選清單|條件清單)$/ }) });
     await expect(saved).toHaveCount(2);
-    const card = saved.first();
+    const card = saved.filter({ has: page.getByText('導覽 NVDA', { exact: true }) });
     await card.locator('summary').click();
-    await card.getByRole('button', { name: '在自選查看' }).click();
+    // The picker appears before the visible row settles. History may already
+    // be cached after reload, but the first live quote still needs its fixture.
+    await Promise.all([
+      page.waitForEvent('requestfinished', request =>
+        request.method() === 'GET' && request.url() === 'https://edge.test/functions/v1/market-chart?quotes=NVDA'),
+      card.getByRole('button', { name: '在自選查看' }).click(),
+    ]);
+    await expect(page.getByRole('link', { name: /NVDA 行情，開啟個股/ })).toHaveAttribute('title', /Yahoo／原資料來源/);
   }
   await expect(page.locator('.page-title')).toHaveText('自選');
   await expect(page.getByRole('group', { name: '我的自選清單' }).getByRole('option')).toHaveCount(2);
