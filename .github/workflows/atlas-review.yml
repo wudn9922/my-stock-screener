@@ -58,7 +58,6 @@ on:
       - '.github/workflows/breadth-calibration.yml'
       - 'tests/test_report_metrics.py'
       - 'tests/test_market_volume_scope.py'
-      - 'Dockerfile.discord-query'
       - '.github/workflows/cloud-run.yml'
       - 'supabase/functions/user-settings/**'
       - 'supabase/functions/monitor-signals/**'

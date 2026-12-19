@@ -70,7 +70,7 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
-| [`cloud-run.yml`](../.github/workflows/cloud-run.yml) | Deploy Cloud Run (breakout alert) | 部署 | push `main` 的 `breakout_alert/**`、`Dockerfile.breakout`、`Dockerfile.discord-query`、`requirements.txt`、`requirements.discord-query.txt`、`.github/workflows/cloud-run.yml`；手動 | 建置並部署突破監控與 Discord 查詢服務至 Cloud Run。 | 是 |
+| [`cloud-run.yml`](../.github/workflows/cloud-run.yml) | Deploy Cloud Run (breakout alert) | 部署 | push `main` 的 `breakout_alert/**`、`Dockerfile.breakout`、`requirements.txt`、`.github/workflows/cloud-run.yml`；手動 | 建置並部署突破監控服務至 Cloud Run。 | 是 |
 | [`sinopac-sync.yml`](../.github/workflows/sinopac-sync.yml) | Deploy read-only SinoPac sync | 部署 | push `main` 的 `sinopac_sync/**`、`Dockerfile.sinopac-sync*`、`data/*.TW.csv`、`data/*.TWO.csv`、`scripts/build_market_calendar.py`、`.github/workflows/sinopac-sync.yml`；手動 | 建置並部署永豐唯讀持股同步服務至 Cloud Run。 | 是 |
 | [`statement-sync.yml`](../.github/workflows/statement-sync.yml) | Deploy statement sync | 部署 | push `main` 的 `statement_sync/**`、`Dockerfile.statement-sync*`、`.github/workflows/statement-sync.yml`；手動 | 建置並部署 Email 對帳單同步服務至 Cloud Run。 | 是 |
 | [`supabase-functions.yml`](../.github/workflows/supabase-functions.yml) | Deploy Supabase Edge Functions | 部署 | push `main` 的 `supabase/functions/market-chart/**`、`supabase/functions/user-settings/**`、`supabase/functions/_shared/**`、`supabase/functions/chart-drawings/**`、`supabase/functions/monitor-signals/**`、`.github/workflows/supabase-functions.yml`；手動 | 部署並檢查行情圖、使用者設定、畫線與監控訊號 Edge Functions。 | 是 |

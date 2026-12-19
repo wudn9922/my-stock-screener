@@ -81,7 +81,7 @@ IndexedDB:   atlas-terminal-screener:account:<ACCOUNT_KEY>:<device|cloud>
    ```
 
    兩個函式都要連同 `_shared/storageAccess.ts` 部署；它們透過伺服器驗證身分，再依帳號 key 判斷授權。沿用既有 LINE Channel、Supabase server secrets；不要將 service-role key 放進前端或 Git。
-5. 保留既有 `ATLAS_FIXED_PARAMETERS_ENABLED` 與自選清單部署條件，將新的 policy 檢查一併部署到既有 Cloud Run／排程消費端。確認 `Dockerfile.discord-query` 包含新增的 policy helper。尚未更新的服務也會被 SQL 寫入觸發器攔截，但必須更新才能正確拒絕私人讀取。
+5. 保留既有 `ATLAS_FIXED_PARAMETERS_ENABLED` 與自選清單部署條件，將新的 policy 檢查一併部署到既有 Cloud Run／排程消費端。尚未更新的服務也會被 SQL 寫入觸發器攔截，但必須更新才能正確拒絕私人讀取。
 6. 經 PR 審核後依原有流程合併，執行 Atlas 建置與 Pages 發布。
 
 正式驗收：
