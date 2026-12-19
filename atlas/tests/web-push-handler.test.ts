@@ -220,7 +220,7 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   };
   const consent = (owner: string, enabled = true) =>
     breakoutLine.breakoutLinePreference(db, owner, true, true, { enabled });
-  return { devices, rpcCalls, sent, logs, probes, deps, request, lineCalls, stableClaims, inboxEvents, consent, linePreferences };
+  return { devices, rpcCalls, sent, logs, probes, deps, db, request, lineCalls, stableClaims, inboxEvents, consent, linePreferences };
 }
 
 const subscription = (endpoint = 'https://fcm.googleapis.com/fcm/send/abc') => ({ endpoint, keys: UA });
@@ -476,9 +476,9 @@ describe('push.notify server-to-server authentication', () => {
     expect((await offline.request({ action: 'push.breakoutLine.save', idToken: 'fixture-token', enabled: true })).status).toBe(200);
     expect((await offline.request(notify(stable), bearer())).body.data.line).toBe('accepted');
     expect(offline.lineCalls.map(call => call.to)).toEqual([A]);
-    expect(await breakoutLine.breakoutLinePreference(offline.deps.db, A, false, false, {}))
+    expect(await breakoutLine.breakoutLinePreference(offline.db, A, false, false, {}))
       .toEqual({ available: false, enabled: true });
-    expect(await breakoutLine.breakoutLinePreference(offline.deps.db, A, false, true, { enabled: false }))
+    expect(await breakoutLine.breakoutLinePreference(offline.db, A, false, true, { enabled: false }))
       .toEqual({ available: false, enabled: false });
     expect((await offline.request(notify({ ...stable, eventId: 'faa01234-ff00-5001-aaaa-bb1234567890' }), bearer())).body.data.line).toBe('no-target');
     expect(offline.lineCalls).toHaveLength(1);
@@ -527,7 +527,7 @@ describe('push.notify server-to-server authentication', () => {
       const event = { line_user_id: owner, stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
       expect((await offline.request(notify(event), bearer())).body.data.line).toBe('no-target');
       expect(offline.lineCalls).toHaveLength(0);
-      expect(await breakoutLine.breakoutLinePreference(offline.deps.db, owner, true, false, {}))
+      expect(await breakoutLine.breakoutLinePreference(offline.db, owner, true, false, {}))
         .toEqual({ enabled: false, available: true });
       await offline.consent(owner);
       expect((await offline.request(notify(event), bearer())).body.data.line).toBe('accepted');
@@ -544,7 +544,7 @@ describe('push.notify server-to-server authentication', () => {
       new TextEncoder().encode(JSON.stringify(['atlas-breakout-line-consent-v1', A, A]))));
     old.linePreferences.set(A, { updated_at: '1', settings: { breakoutLine:
       Array.from(legacyHash, byte => byte.toString(16).padStart(2, '0')).join('') } });
-    expect(await breakoutLine.breakoutLinePreference(old.deps.db, A, true, false, {}))
+    expect(await breakoutLine.breakoutLinePreference(old.db, A, true, false, {}))
       .toEqual({ enabled: false, available: true });
     const stable = { stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START };
     expect((await old.request(notify(stable), bearer())).body.data.line).toBe('no-target');

@@ -1,7 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
-import { accessEnvelope, accountPreference, DEVICE_USER_ID, installLineAccount, mockDeviceAccount, SECOND_USER_ID } from './account-fixture';
+import { accessEnvelope, accountPreference, DEVICE_USER_ID, installLineAccount, mockDeviceAccount, mockEmptyCloudDrawings, SECOND_USER_ID } from './account-fixture';
 import { openListActions } from './archive-fixture';
 import { isCompactConsole } from './console-nav';
 import type { ParameterGroup, ParameterStock } from '../src/cloud/settingsApi';
@@ -367,6 +367,7 @@ for (const administrator of [false, true]) {
     const calls: string[] = [];
     await mockSite(page);
     await installLineAccount(page, SECOND_USER_ID);
+    await mockEmptyCloudDrawings(page);
     await page.route('**/functions/v1/user-settings', route => {
       const { action } = route.request().postDataJSON() as { action: string };
       calls.push(action);
