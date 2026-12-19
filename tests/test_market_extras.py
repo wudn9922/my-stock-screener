@@ -82,6 +82,36 @@ class MarketExtrasTests(unittest.TestCase):
             self.assertEqual((dest / 'extended-quotes-status.json').read_bytes(), old_status)
             self.assertFalse((dest / 'extended-quotes').exists())
 
+    def test_diagnostic_log_never_contains_url_or_response_content(self):
+        # Errors and provider bodies may embed request URLs and raw content;
+        # the diagnostic must stay classification + counts + at most 7 core examples.
+        secret_url = 'https://api.nasdaq.com/api/quote/AAPL/extended-trading?token=DO_NOT_LOG'
+        body_text = 'RAW_RESPONSE_BODY_DO_NOT_LOG'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            dest.mkdir(parents=True)
+            (dest / 'ipo-watch.json').write_bytes(b'{"version":1,"companies":[]}\n')
+
+            def fetch(url):
+                if '/ipo/' in url:
+                    raise requests.ReadTimeout(f'{secret_url} {body_text}')
+                symbol = url.split('/quote/')[1].split('/')[0]
+                if symbol == 'AAPL':
+                    raise requests.ReadTimeout(f'failed {secret_url}: {body_text}')
+                return {'data': None, 'status': {'rCode': 429, 'bCodeMessage': f'{body_text} {secret_url}'},
+                        'echo': secret_url}
+
+            out = StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(collect(root, fetch, NOW, limit=len(CORE_QUOTES), modes=('post',)), builder.FAILED)
+            log = out.getvalue()
+            for hidden in (secret_url, 'api.nasdaq.com', 'token=DO_NOT_LOG', body_text, 'http://', 'https://'):
+                self.assertNotIn(hidden, log)
+            diag = self.quote_diagnostic(out)
+            self.assertLessEqual(len(diag['core']), 7)
+            self.assertEqual(set(diag['core']), set(CORE_QUOTES))
+
     def test_http_success_body_distinguishes_empty_rows_malformed_data_and_provider_codes(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
