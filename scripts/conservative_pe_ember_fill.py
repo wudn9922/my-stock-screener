@@ -264,6 +264,7 @@ def main(argv=None):
                          has_segments=lambda company: company["market"] == "US" and bool(sec.segments(company, current.date())))
     total = policy.planned(chosen)
     print("plan " + " ".join(f"{kind}={total[kind]}" for kind in KINDS), flush=True)
+    changes_from = len(pe.REPORT_CHANGES)
     if before is not None and before[0] == 0:
         stop_reason = "no free requests left today"
         counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
@@ -289,6 +290,7 @@ def main(argv=None):
                + policy.category_summary(chosen, counts, policy.remaining(selected, pe.OUTPUT, route, book, pe.now()))
                + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n" for kind, symbol, status, reason in rows)
+    content += "\n" + pe.report_change_summary(pe.REPORT_CHANGES[changes_from:])
     pe.summary(env, content + "\n" + pe.provider_failure_summary(providers) + "\n" + aa.ATTRIBUTION)
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:

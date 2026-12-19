@@ -310,6 +310,7 @@ def main(argv=None):
 
     # Only the pinned 1214 route can step down after a 429, instead of repeating Max.
     # A long Retry-After or an explicit daily/access limit still stops the run.
+    changes_from = len(pe.REPORT_CHANGES)
     counts, rows, stop_reason = ember.run(chosen, pe.OUTPUT, pe.NewsPacer(session), sec, providers,
                                           quota_left=lambda: free_left(providers, route), sleep=pause,
                                           rss_stop=RSS_STOP, effort=effort,
@@ -329,6 +330,7 @@ def main(argv=None):
                + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n"
                        for kind, symbol, status, reason in rows)
+    content += "\n" + pe.report_change_summary(pe.REPORT_CHANGES[changes_from:])
     pe.summary(env, content + "\n" + pe.provider_failure_summary(providers))
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:

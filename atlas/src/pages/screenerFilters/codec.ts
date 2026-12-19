@@ -1,3 +1,4 @@
+import { FILTER_PARAM_MAX } from './pattern';
 import {
   EMPTY_FILTERS, MAX_GATE_QUARTERS, MAX_GATE_YEARS, MAX_STREAK_YEARS, SHARE_DEFAULT, TREND_FLAGS,
   VOLATILITY_FILTERS, formatNumber, hasEpsCondition, needsGrowth, needsMonthlyRevenue, volatilityFilterByKey,
@@ -44,8 +45,7 @@ import {
  * but now means today ÷ yesterday. Serialization keeps whole tokens within FILTER_PARAM_MAX (a token that would
  * not fit is dropped, never cut in half).
  */
-export const FILTER_PARAM_MAX = 2000;
-export const FILTER_PARAM_PATTERN = /^[A-Za-z0-9:.,;_~-]{1,2000}$/;
+export { FILTER_PARAM_MAX, FILTER_PARAM_PATTERN } from './pattern';
 
 const number = (text: string | undefined): number | null => {
   if (text === undefined) return null;

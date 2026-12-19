@@ -281,7 +281,8 @@ jobs:
           case "$ANALYSIS_OUTCOME" in
             ok) ;;
             validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred (at most 20%); see job summary for symbols, reasons and any capacity failures." ;;
-            capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
+            capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 402, HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
+            bounded-followup) echo "::warning::Valid outputs published. At most two known evidence or temporary RSS failures (at most 10%) need follow-up; see the named records in the job summary." ;;
             *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"

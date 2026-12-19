@@ -1,16 +1,20 @@
-import { useEffect, useState } from 'react';
-import { watchLiveExtendedQuote, type LiveExtendedQuote } from '../market-data/liveExtendedQuotes';
+import { useEffect, useState, useSyncExternalStore } from 'react';
+import type { LiveExtendedQuote } from '../market-data/liveExtendedQuotes';
+import { currentExtendedQuoteScope, subscribeLiveExtendedQuote } from '../market-data/extendedQuotePolls';
+import { accessState } from '../auth/access';
+const serverScope = () => undefined;
 
 /**
- * The open US chart's live pre/post-market trade (Yahoo delayed data, polled once a minute only in the
- * extended windows while the tab is visible). `enabled` must already exclude Taiwan, indices, world
+ * A visible US chart or watchlist row's delayed Yahoo pre/post-market price. Charts have a 60-second clock;
+ * watchlist rows share the bounded rotation in the visible extended session. `enabled` must already exclude Taiwan, indices, world
  * assets, Demo, a missing proxy and a signed-out viewer; turning it off or changing symbol stops polling.
  */
-export function useLiveExtendedQuote(symbol: string, enabled: boolean): LiveExtendedQuote | undefined {
-  const [state, setState] = useState<{ symbol: string; value: LiveExtendedQuote | null }>();
+export function useLiveExtendedQuote(symbol: string, enabled: boolean, mode: 'chart' | 'board' = 'chart'): LiveExtendedQuote | undefined {
+  const scope = useSyncExternalStore(accessState.subscribe, currentExtendedQuoteScope, serverScope);
+  const [state, setState] = useState<{ symbol: string; value: LiveExtendedQuote | null; scope: string }>();
   useEffect(() => {
-    if (!enabled) return;
-    return watchLiveExtendedQuote(symbol, (value) => setState({ symbol, value }));
-  }, [symbol, enabled]);
-  return enabled && state?.symbol === symbol ? state.value ?? undefined : undefined;
+    if (!enabled || !scope) return;
+    return subscribeLiveExtendedQuote(symbol, (value) => setState({ symbol, value, scope }), mode);
+  }, [symbol, scope, enabled, mode]);
+  return enabled && state?.symbol === symbol && state.scope === scope ? state.value ?? undefined : undefined;
 }
