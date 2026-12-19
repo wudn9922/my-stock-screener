@@ -505,6 +505,8 @@ test('empty saved lists leave a gap before the collapsed events card and no stra
   expect((await events.boundingBox())!.height).toBeLessThanOrEqual(58);
   await expect(page.locator('#site-page-notes')).not.toContainText('設定選股條件、追蹤名單變化');
   await page.goto('./?page=console');
+  // The shell mounts its empty notes container before the lazy console page.
+  await expect(page.locator('.console-me .upcoming-events')).toBeVisible();
   await expect(page.locator('#site-page-notes')).not.toContainText('設定選股條件、追蹤名單變化');
   await page.goto('./?page=screener&group=tw_all');
   await expect(page.locator('#site-page-notes')).toContainText('設定選股條件、追蹤名單變化');
