@@ -1,4 +1,11 @@
-"""Short-lived public-evidence deferrals; no report, token or provider data."""
+"""Short-lived public-evidence deferrals; no report, token or provider data.
+
+Shared by the daily Conservative PE analysis and the free-fill workflow. The
+free fill has no native schedule since #915: only owner dispatches (including
+`delivery`, deduplicated by the 37-minute slot in scheduled_workflow_guard)
+read or write this cache. A hold never outlives HOLD_DAYS and is not tied to
+any schedule end date, so it needs no separate expiry when dispatches stop.
+"""
 from datetime import date, timedelta
 import json
 from pathlib import Path
@@ -39,8 +46,10 @@ class InputHolds:
         if not prior or prior[1] <= today:
             return None
         reason, _ = prior
-        if reason == "missing-name" and company.get("companyName"):
-            return None  # new verified directory data can lift the hold early
+        if reason == "missing-name" and (company.get("companyName") or sec.row(company)):
+            # Same sources as SecSegments.company_name: a new directory name or
+            # validated SEC filing row lifts the hold early.
+            return None
         if reason == "empty-public-evidence":
             segments = sec.segments(company, today)
             if segments and segments.get("facts") and segments.get("riskFactors"):
