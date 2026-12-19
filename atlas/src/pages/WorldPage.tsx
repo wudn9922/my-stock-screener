@@ -25,6 +25,7 @@ import type { IndexStatus, Report } from '../report/schema';
 import { getWorldIndexHistory } from '../app/dataSources';
 import { liveQuotes, type LiveDaily } from '../market-data/LiveQuotes';
 import { usePageActive } from '../app/pageActivity';
+import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   WINDOWS,
   actualReturnRange,
@@ -207,12 +208,21 @@ function WorldView({ report, openChart }: { report: Report } & Pick<PageProps, '
   const [prints, setPrints] = useState<Record<string, LiveDaily>>({});
   useEffect(() => {
     if (!active) return;
+    let attached = true;
     const unsubscribe = indices.filter(index => usesWorldIndexClose(index.symbol)).map(index =>
-      liveQuotes().subscribe(index.symbol, print => setPrints(previous => {
-        const next = latestConfirmedWorldIndexPrint(index.symbol, previous[index.symbol], print);
-        return next && next !== previous[index.symbol] ? { ...previous, [index.symbol]: next } : previous;
-      })));
-    return () => unsubscribe.forEach(stop => stop());
+      liveQuotes().subscribe(index.symbol, print => {
+        const accept = () => {
+          if (!attached) return;
+          setPrints(previous => {
+            const next = latestConfirmedWorldIndexPrint(index.symbol, previous[index.symbol], print);
+            return next && next !== previous[index.symbol] ? { ...previous, [index.symbol]: next } : previous;
+          });
+        };
+        // Cold quote batches can arrive before the shared public session calendar.
+        if (index.symbol === '^AXJO') void marketCalendar.ensure(Date.now()).then(accept);
+        else accept();
+      }));
+    return () => { attached = false; unsubscribe.forEach(stop => stop()); };
   }, [active, indices]);
   const [window, setWindow] = useState<PerformanceWindow>('3M');
   const [visible, setVisible] = useState<Set<string>>(

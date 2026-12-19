@@ -248,6 +248,46 @@ class ExpansionTests(_ArchiveCase):
                                       'volume': [None] * len(days)}]},
         }]}}
 
+    def test_sydney_native_chart_completion_is_enforced_at_refresh_stage_and_publish(self):
+        symbol = scope.SYDNEY_INDEX
+        ka.put_symbol(self.archive, symbol, [row('2026-12-17')], mode='backfill')
+        before = datetime.fromisoformat('2026-12-18T05:29:59+00:00')
+        after = before + timedelta(seconds=1)
+        start = datetime.fromisoformat('2026-12-17T23:00:00+00:00')
+        response = self.shanghai_chart(
+            [start - timedelta(days=1), start], symbol=symbol, currency='AUD', exchangeTimezoneName='Australia/Sydney',
+        )
+        history = response['chart']['result'][0]['indicators']['quote'][0]
+        history['high'][0], history['close'][0], history['volume'][0] = 101, 100, 1000
+        calls = []
+
+        class Net:
+            def connect_yahoo(self): pass
+            def quote(self, _symbols): raise AssertionError('Sydney must not use v7 quote bars')
+            def chart(self, requested, period):
+                calls.append((requested, period))
+                return response
+
+        def refresh(now):
+            with patch.object(bu.Run, 'closed_dates', side_effect=AssertionError('Sydney uses XASX')):
+                return daily.refresh(self.archive, self.cache, selected={symbol: metadata(symbol)},
+                    now=now, net=Net(), sleep=lambda _: None)
+
+        original = ka.symbol_rows(self.archive, symbol)
+        refresh(before)
+        preclose = self.root / 'sydney-preclose'
+        self.assertEqual(daily.stage(self.archive, self.cache, preclose, now=before)['symbols'], [])
+        self.assertEqual(ka.symbol_rows(self.archive, symbol), original)
+        self.assertEqual(refresh(after)['appended'], 1)
+        self.assertEqual(calls, [(symbol, '1mo'), (symbol, '1mo')])
+        plan = daily.stage(self.archive, self.cache, self.payload, now=after)
+        self.assertEqual([item['file'] for item in plan['symbols']], ['global/^AXJO.csv'])
+        with self.assertRaisesRegex(ValueError, 'unfinished session'):
+            ka.apply_operations(self.archive, self.payload, now=before)
+        ka.apply_operations(self.archive, self.payload, now=after)
+        self.assertEqual(ka.symbol_rows(self.archive, symbol)[:-1], original)
+        self.assertEqual(ka.symbol_rows(self.archive, symbol)[-1][0], '2026-12-18')
+
     def test_shanghai_exact_symbol_seeds_then_increments_without_us_calendar(self):
         symbol = scope.SHANGHAI_INDEX
         self.assertEqual(scope.bucket(symbol), 'global')

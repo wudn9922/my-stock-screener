@@ -1,15 +1,16 @@
 import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
+import { marketCalendar, type MarketCalendarStore } from '../market-data/MarketCalendar';
 import { hasWorldDailyReference, TINY_WORLD_MOVE, watchRoundedIndex } from './worldDailyReference';
 
 const US = new Set(['^GSPC', '^DJI', '^IXIC', '^SOX', '^RUT']);
 const OTHER = new Set(['^FCHI', '^GDAXI', '^FTSE', '^STOXX50E', '^GSPTSE', '^BVSP']);
-export const usesWesternClose = (symbol: string) => US.has(symbol) || OTHER.has(symbol);
+export const usesWesternClose = (symbol: string) => US.has(symbol) || OTHER.has(symbol) || symbol === '^AXJO';
 
 /** A date strictly before the venue's current calendar day is complete; a same-day
  * native daily candle requires a matching, source-confirmed closing print. */
-export function worldWesternClose(symbol: string, live: LiveDaily, now: number) {
+export function worldWesternClose(symbol: string, live: LiveDaily, now: number, calendar: Pick<MarketCalendarStore, 'sessionForDate'> = marketCalendar) {
   if (!usesWesternClose(symbol) || live.symbol !== symbol || live.quote?.dataState === 'simulated' ||
       !Number.isFinite(live.retrievedAt) || live.retrievedAt > now) return null;
   const profile = getMarketProfile(symbol);
@@ -31,7 +32,7 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number) 
   const latest = valid.filter(bar => {
     const day = barDate(bar.time);
     if (!day || day > current) return false;
-    if (day < current) return true;
+    if (day < current) return symbol !== '^AXJO';
     const print = quote?.indexObservation;
     const time = quote?.asOf;
     if (!quote || !time || date(time) !== day || time > live.retrievedAt || quote.symbol !== symbol ||
@@ -43,6 +44,13 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number) 
       return hhmm >= '16:00' && hhmm < '16:15';
     }
     const end = print?.regular?.end;
+    if (symbol === '^AXJO') {
+      const session = calendar.sessionForDate('AU', day);
+      // Unlike a normal price stamp at 16:00, the ordinary cash auction after
+      // 16:10 can establish the final index level. Defer retrieval by 15 minutes.
+      if (!session || !end || end < session.close || end > session.close + 900 ||
+          live.retrievedAt < session.close + 900 || time < session.close + (session.earlyClose ? 0 : 600)) return false;
+    }
     return !!indexZone(symbol) && print?.asOf === time && !!end &&
       date(end) === day && time >= end && time <= end + 900;
   }).at(-1);

@@ -1,3 +1,4 @@
+import { earlierSydneyDailyBars } from '../market-data/foreignIndex';
 /**
  * The site's single integration point with the data layer (market data, symbol directory,
  * valuation). Pages and the chart workspace import from here only.
@@ -136,7 +137,8 @@ export async function getWorldIndexHistory(symbol: string): Promise<{ bars: Bar[
       if (error instanceof Error && error.name === 'AbortError') throw error;
     }
   }
-  return { bars: await getDailyBars(symbol) };
+  const bars = await getDailyBars(symbol);
+  return { bars: symbol === '^AXJO' ? earlierSydneyDailyBars(bars, Date.now() / 1000) : bars };
 }
 
 export function sixMonthRange(now = Date.now()) {

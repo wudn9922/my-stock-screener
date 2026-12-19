@@ -1031,7 +1031,7 @@ class Run:
             raise src.SourceFormatError(f"Yahoo chart {symbol}: expected daily bars")
         if isinstance(range_, tuple) and meta.get("symbol") != symbol:
             raise src.SourceFormatError(f"Yahoo chart {symbol}: retained history identity mismatch")
-        if symbol == instruments.SHANGHAI_INDEX and rows:
+        if symbol in (instruments.SHANGHAI_INDEX, instruments.SYDNEY_INDEX) and rows:
             profile = instruments.INDEX_METADATA[symbol]
             if (meta.get('symbol') != symbol or meta.get('instrumentType') != 'INDEX'
                     or meta.get('exchangeTimezoneName') != profile['timezone']
@@ -1064,6 +1064,8 @@ class Run:
                 market = completed_market or market_of(symbol)
                 if (market == 'CN') != (symbol == instruments.SHANGHAI_INDEX):
                     raise ValueError('The Shanghai session policy requires the exact archive index')
+                if (market == 'AU') != (symbol == instruments.SYDNEY_INDEX):
+                    raise ValueError('The Sydney session policy requires the exact archive index')
                 raw = self.fetch_raw_chart_once(symbol, range_)
                 if symbol == '^TWII' and not raw.empty:
                     # Index-only archive refresh uses the chart, not Yahoo's v7 quote.
@@ -1087,7 +1089,7 @@ class Run:
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
-                closed = () if market == 'CN' else self.closed_dates(market)
+                closed = () if market in ('CN', 'AU') else self.closed_dates(market)
                 observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
                 if us_revision.ATTR in raw.attrs:
                     observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]

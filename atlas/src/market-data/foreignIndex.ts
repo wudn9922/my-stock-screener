@@ -33,6 +33,17 @@ export function foreignIndexPrintDate(symbol: string, observation?: IndexObserva
   return zone && timestamp(observation?.asOf) ? day(observation.asOf, zone) : null;
 }
 
+/** Archive-unavailable comparisons may use earlier native Sydney bar dates,
+ * but today's close must go through the verified XASX closing-print path. */
+export function earlierSydneyDailyBars<T extends { time: number }>(bars: T[], now: number): T[] {
+  const today = foreignIndexPrintDate('^AXJO', { asOf: now });
+  if (!today) return [];
+  return bars.filter(bar => {
+    const day = foreignIndexDailyDate('^AXJO', bar.time);
+    return day !== null && day < today;
+  });
+}
+
 export function observeIndex(symbol: string, meta: {
   currency?: string; regularMarketTime?: number; exchangeTimezoneName?: string;
   currentTradingPeriod?: { regular: { start: number; end: number } };

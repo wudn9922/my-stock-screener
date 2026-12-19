@@ -1,3 +1,5 @@
+import { earlierSydneyDailyBars } from '../src/market-data/foreignIndex';
+import { worldWesternClose } from '../src/pages/worldWesternClose';
 import { describe, expect, it } from 'vitest';
 import { relativeStrength } from '../src/pages/relativeStrength';
 import {
@@ -311,4 +313,44 @@ it('keeps a confirmed close but not a near-zero live index return when its prior
   expect(close('2026-12-11', 6075.43)).toMatchObject({ day: '2026-12-15', last: 6075.15, r1d: null });
   expect(close('2026-12-14', 6075.15)).toMatchObject({ day: '2026-12-15', last: 6075.15, r1d: 0 });
   expect(close('2026-12-14', 6075.43)?.r1d).toBeCloseTo(-0.0046087);
+});
+
+
+describe('Sydney XASX source-confirmed close', () => {
+  const seconds = (iso: string) => Date.parse(iso) / 1000;
+  it('keeps forming Sydney bars out of archive-unavailable history even when UTC is still yesterday', () => {
+    const prior = { time: seconds('2026-12-17T00:00:00Z'), close: 100 };
+    const forming = { time: seconds('2026-12-17T23:00:00Z'), close: 104 };
+    expect(earlierSydneyDailyBars([prior, forming], seconds('2026-12-17T23:05:00Z'))).toEqual([prior]);
+    expect(earlierSydneyDailyBars([prior, forming], NaN)).toEqual([]);
+  });
+  for (const [day, close, print, received, earlyClose] of [
+    ['2026-12-18','2026-12-18T05:00:00Z','2026-12-18T05:11:00Z','2026-12-18T05:16:00Z',false],
+    ['2026-12-24','2026-12-24T03:10:00Z','2026-12-24T03:12:00Z','2026-12-24T03:26:00Z',true],
+  ] as const) {
+    it(`verifies Sydney ${day} without using the report or a forming/repeated candle`, () => {
+      const closeAt = seconds(close), asOf = seconds(print), retrievedAt = seconds(received);
+      const open = seconds(day + 'T00:00:00Z') - 3600;
+      const calendar = { sessionForDate: (market: string, date: string) =>
+        market === 'AU' && date === day ? { open, close: closeAt, earlyClose } : null };
+      const row = (time: number, close: number) => ({ time, open: close - 1, high: close + 1, low: close - 2, close, volume: 100 });
+      const bars = [row(open - 86400, 100), row(open, 104)];
+      const quote = { symbol: '^AXJO', price: 104, asOf, change: 4, changePercent: 4,
+        indexObservation: { asOf, regular: { start: open, end: closeAt } } };
+      const live = { symbol: '^AXJO', retrievedAt, quote, bars };
+      const confirmed = worldWesternClose('^AXJO', live, retrievedAt, calendar);
+      expect(confirmed).toMatchObject({ day, last: 104, sourceDayOnly: true });
+      expect(confirmed?.r1d).toBeCloseTo(4);
+      expect(withWorldConfirmedClose('^AXJO', [bars[0]!], confirmed).at(-1)?.close).toBe(104);
+      expect(worldWesternClose('^AXJO', { ...live, retrievedAt: closeAt + 899 }, closeAt + 899, calendar)).toBeNull();
+      expect(worldWesternClose('^AXJO', { ...live, quote: { ...quote, price: 103 } }, retrievedAt, calendar)).toBeNull();
+      expect(worldWesternClose('^AXJO', { ...live, quote: { ...quote, indexObservation: undefined } }, retrievedAt, calendar)).toBeNull();
+      expect(worldWesternClose('^AXJO', live, retrievedAt, { sessionForDate: () => null })).toBeNull();
+      expect(worldWesternClose('^AXJO', live, retrievedAt, { sessionForDate: () => undefined })).toBeNull();
+      if (!earlyClose) {
+        const tooSoon = { ...quote, asOf: closeAt, indexObservation: { ...quote.indexObservation, asOf: closeAt } };
+        expect(worldWesternClose('^AXJO', { ...live, quote: tooSoon }, retrievedAt, calendar)).toBeNull();
+      }
+    });
+  }
 });

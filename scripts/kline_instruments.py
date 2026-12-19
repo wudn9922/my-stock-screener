@@ -2,6 +2,7 @@
 from __future__ import annotations
 import csv
 from datetime import date, time, timedelta
+from functools import lru_cache
 import io
 import json
 from pathlib import Path
@@ -15,6 +16,7 @@ US_SYMBOL = re.compile(r'^[A-Z][A-Z0-9.-]{0,14}$')
 TW_SYMBOL = re.compile(r'^[0-9]{4,6}[A-Z]?\.(TW|TWO)$')
 INSTRUMENTS_STATE = 'state/instruments.json'
 SHANGHAI_INDEX = '000001.SS'
+SYDNEY_INDEX = '^AXJO'
 REPORT_FILES = ('latest.json', 'themes.json', 'themes-tw.json', 'trending-stocks.json')
 PUBLIC_CATALOG_URL = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/generated/docs/atlas/symbols/taiwan.json'
 NASDAQ_LISTS = ('https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt', 'https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt')
@@ -42,7 +44,34 @@ def is_index(symbol):
 def session_market(symbol):
     if symbol == SHANGHAI_INDEX and symbol in INDEX_METADATA:
         return 'CN'
+    if symbol == SYDNEY_INDEX:
+        return 'AU'
     return 'TW' if bucket(symbol) == 'tw' else 'US'
+
+
+@lru_cache(maxsize=12)
+def sydney_calendar(year):
+    import exchange_calendars
+
+    return exchange_calendars.get_calendar('XASX', start=date(year, 1, 1), end=date(year, 12, 31))
+
+
+def sydney_session_done(day, now):
+    """Only a known cash-market session after the ASX closing-auction margin."""
+    if now.tzinfo is None:
+        return False
+    try:
+        local_day = date.fromisoformat(day)
+        calendar = sydney_calendar(local_day.year)
+        if calendar.name != 'XASX' or str(calendar.tz) != INDEX_METADATA[SYDNEY_INDEX]['timezone']:
+            return False
+        if not calendar.is_session(day):
+            return False
+        # XASX exposes regular close. Normal ASX cash closes with an auction after
+        # 16:10; preserve the archive integrity layer's existing 30-minute buffer.
+        return now >= calendar.session_close(day) + timedelta(minutes=30)
+    except (ImportError, KeyError, OSError, OverflowError, TypeError, ValueError):
+        return False
 
 
 def shanghai_local_time(now):
