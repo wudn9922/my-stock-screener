@@ -1,0 +1,182 @@
+{
+  "schema_version": 1,
+  "kind": "report",
+  "sample_date": null,
+  "generated_at": "2026-12-20T00:55:26+08:00",
+  "period": {
+    "start": "2026-12-13",
+    "end": "2026-12-19"
+  },
+  "markets": {
+    "tw": {
+      "retail": {
+        "bullish_pct": 45.5,
+        "bearish_pct": 42.0,
+        "neutral_pct": 12.6,
+        "sample_size": 2519,
+        "wow_change_pp": null,
+        "basis_note": "PTT Stock板整週433篇推文67,198則，排除離題等62,313則，同作者同立場去重後分母2,519（目標20,000，缺口17,481）；程式分類人工抽查一致率約54-58%，中立占比可能低估。"
+      },
+      "youtube": {
+        "bullish_pct": 48.7,
+        "bearish_pct": 37.3,
+        "neutral_pct": 14.1,
+        "sample_size": 1001,
+        "wow_change_pp": null,
+        "basis_note": "YouTube搜尋69組關鍵字+27組頻道名查詢，期間內3,603支，排除2,602支，分母1,001支達目標1,000；標題+說明欄判讀，抽查一致率80%。"
+      },
+      "analysts": {
+        "bullish_pct": 46.8,
+        "bearish_pct": 16.1,
+        "neutral_pct": 37.1,
+        "sample_size": 124,
+        "wow_change_pp": null,
+        "basis_note": "Google News RSS 85組查詢，去重後1,797筆，排除1,673筆（含年度目標64筆），分母124（目標1,000，缺口876）；分母經人工覆核修正。"
+      }
+    },
+    "us": {
+      "retail": {
+        "bullish_pct": 44.2,
+        "bearish_pct": 35.9,
+        "neutral_pct": 19.9,
+        "sample_size": 5611,
+        "wow_change_pp": null,
+        "basis_note": "Reddit r/wallstreetbets+r/stocks（Arctic Shift，封存落後約2天，缺12/18）+StockTwits SPY/QQQ，抓取149,562則，排除138,823則，同作者同立場去重後分母5,611（目標20,000，缺口14,389）；抽查一致率約63%。AAII對照（至12/16）：多39.2/空40.2/中立20.6，未計入分母。"
+      },
+      "youtube": {
+        "bullish_pct": 15.7,
+        "bearish_pct": 15.8,
+        "neutral_pct": 68.5,
+        "sample_size": 1244,
+        "wow_change_pp": null,
+        "basis_note": "YouTube搜尋171組查詢+16頻道RSS，期間內3,314支，排除2,070支，分母1,244支達目標1,000；抽查一致率45%，中立占比明顯高估、多空絕對占比低估，多空相對比例較可信。"
+      },
+      "analysts": {
+        "bullish_pct": 36.4,
+        "bearish_pct": 42.4,
+        "neutral_pct": 21.2,
+        "sample_size": 66,
+        "wow_change_pp": null,
+        "basis_note": "Google News RSS 47組查詢成功（第48組429後停止），去重期間內1,482筆，排除1,416筆（含年度/2027目標209筆），分母66（目標1,000，缺口934）；標題判讀，抽查一致率94%。"
+      }
+    }
+  },
+  "summary": "新樣本口徑首期（2026-12-13至12-19）：台股三層皆偏多（散戶45.5%、YouTube 48.7%、分析師46.8%看多）；美股散戶偏多44.2%，YouTube多空打平（15.7% vs 15.8%，中立高估），分析師偏空42.4%。YouTube兩層達1,000目標，散戶與分析師層未達新目標（20,000/1,000），缺口如實揭露、未灌水。",
+  "highlights": [
+    {
+      "market": "tw",
+      "stance": "bullish",
+      "summary": "大盤爆量築W底！杜金龍喊話小資族逢低布局：「3檔銅板股」存起來",
+      "source_name": "三立新聞",
+      "date": "2026-12-18",
+      "url": "https://news.google.com/rss/articles/CBMiS0FVX3lxTE14Z0ZMYnhQMG50THoyRkNFaWhQd01uUlFSc2x1emw5UzFPc3BWZjRlZ0xOZGMxSXlaRWpnamJCVzZOa0FhZWpRRmF6Yw?oc=5"
+    },
+    {
+      "market": "tw",
+      "stance": "bullish",
+      "summary": "PTT股板推文：夜yo噴！！ 做多穩了 台股簡單。根本殺不下去",
+      "source_name": "PTT Stock（pttweb）",
+      "date": "2026-12-14",
+      "url": "https://www.pttweb.cc/bbs/Stock/M.1797228003.A.A37"
+    },
+    {
+      "market": "tw",
+      "stance": "bearish",
+      "summary": "台股2天狂彈今幾乎吐光！專家示警：空頭大屠殺才剛開始",
+      "source_name": "TVBS新聞",
+      "date": "2026-12-18",
+      "url": "https://news.google.com/rss/articles/CBMiT0FVX3lxTE1nM05aN0dKMGp6cUhZVWtzZzhNMy0tb1VRWGhkODJrSkg3WV82THNtNzZ5U0hYVVhBLUNxY1VsOGtiRlBzRjIxZU55MkNQUmc?oc=5"
+    },
+    {
+      "market": "tw",
+      "stance": "bearish",
+      "summary": "PTT股板推文：老蘇短線看多 ....就完蛋了.......",
+      "source_name": "PTT Stock（pttweb）",
+      "date": "2026-12-14",
+      "url": "https://www.pttweb.cc/bbs/Stock/M.1797228003.A.A37"
+    },
+    {
+      "market": "tw",
+      "stance": "neutral",
+      "summary": "央行升息、房市鬆綁！投顧董座看明日台股「中性偏正面」 緊盯美國2大變數",
+      "source_name": "Yahoo股市",
+      "date": "2026-12-17",
+      "url": "https://news.google.com/rss/articles/CBMi6gNBVV95cUxPeGg0S2RfalNMbTgwSVhsdWxRS1gwdnA3YVpCWUF0REdWOExFRDlFQnFfY0ZLNFpKeWJWZjNIUWVoakppYW9MQWRDLWE2R0JmX21MTV9PMURoN3puZTl0aDJoQTEwcWhsUk9HcEJWM1hQc1QxaXJ3YVVidVJMYm5oQlNPN0VKbkcxVDk2UGJ5WEttdjVJdDg3NVpwY01LT1UwQkFDekI2c1MtT0x2LUFWenNyNHJRMTFnNFhLMnVUc0xmNXJtNFlCNG9odm03bVo3TVROQnpJbzFvSGNpODNKTW95UHdJZGpUT0FVeWFsRzAwMGpBWUt3UEt4eHZpdHVmSHhZbmxjdWpzMTdWejdWNmtyT2Vjb0Q4VWFoY3otanpqQ3NuWWV3bzVNM0xKcGU5QTFseW5Cc0xjWkprR2g1aFBuWlRRMzVLbWRtWXVNLXBmZlZNa2JIUjluSHZ3aGR4ZFg5ZWhCUWo5MTh3NGtYRUxOWnNCSVZDYkljY2IwRVBIRHBDWURyUFBISk93d0g5T2JBMHZScDdpbVI2aFRvUUwySzlwYUZleTV5M1h5WFBYWmY1M0lCRk5EdzkxTHlMcVpHRGRSY3NvMFFvMnJ2NVFaRlFqTmFzb1hQSG1XU0NEU1lobmk4LWFB?oc=5"
+    },
+    {
+      "market": "tw",
+      "stance": "neutral",
+      "summary": "PTT股板推文：現在變成震盪盤，高不上去，也跌不去",
+      "source_name": "PTT Stock（pttweb）",
+      "date": "2026-12-14",
+      "url": "https://www.pttweb.cc/bbs/Stock/M.1797228003.A.A37"
+    },
+    {
+      "market": "us",
+      "stance": "bullish",
+      "summary": "Morgan Stanley strategist says ‘peak hawkishness’ is serving up a second ‘fat pitch’ for stock-market investors",
+      "source_name": "MarketWatch",
+      "date": "2026-12-14",
+      "url": "https://news.google.com/rss/articles/CBMizwFBVV95cUxObnRTOEZlc3Axc0xFTlRpbFBuTWZEMllCWjQ5UllWOXI1MTZvdkVCMUxmdlFaakRTSXp0TlFua25PQWZKZDdaTDA5bkhxVkI1OTIxc3l3Z19YcFNPdHVqcFVJSjY2NEhmVkY1amhXZUhZMmNrWC0tTzhmUU9oRldHUzdPVmF4bFB2SmM2elRkSGlRN21nUGtybVhGSVNQdm1jQmMwSXIyV2lBSm5WOVdUeUd2aVh6OFROUE1GbjlkM2FSRUs0OW5UY3A4dlUyeVk?oc=5"
+    },
+    {
+      "market": "us",
+      "stance": "bullish",
+      "summary": "This sub called me an idiot for buying the dip, meanwhile the same bears missed yet another buying opportunity. They'll wait for the \"big one\" and continue to fall behind",
+      "source_name": "reddit_wallstreetbets",
+      "date": "2026-12-17",
+      "url": "https://www.reddit.com/r/wallstreetbets/comments/1yn01h0/daily_discussion_thread_for_december_17_2026/19u9eo9iqdn9d/"
+    },
+    {
+      "market": "us",
+      "stance": "bearish",
+      "summary": "S&P 500’s bottom is not in yet: BTIG’s Krinsky sees further slide to 6,600",
+      "source_name": "Investing.com UK",
+      "date": "2026-12-17",
+      "url": "https://news.google.com/rss/articles/CBMiwwFBVV95cUxOTnFZYWVNT2h5TlNtQmZhRUNRbFJKYXFONDUxZFY0MGw0Uk9ncjF2TVUzU1hnTUY2c2k4YUtXblRqWTRKVEdJRU5iQzhYd1ItZ3dYQjY2TGkwVTU2MGJHOWVZOXJZWENoN3VUSmpQM200Y1lOUU9SR0U3dWpIQjFjUWtlUXl3Nzk4Y3ZGcERhZ3p5VUd2NlotalpKNkhoZ3ZySVlwNnU4RDJOUk1zZ2w1dmpHNXBfRWhvSEFEcG8zVDZHcmM?oc=5"
+    },
+    {
+      "market": "us",
+      "stance": "bearish",
+      "summary": "Groundhog day. Pump premarket, spike after open, make lower highs throughout the day, and then dump at market close.",
+      "source_name": "reddit_stocks",
+      "date": "2026-12-16",
+      "url": "https://www.reddit.com/r/stocks/comments/1ym49k2/rstocks_daily_discussion_wednesday_dec_16_2026/19u7lhszvfx8h/"
+    },
+    {
+      "market": "us",
+      "stance": "neutral",
+      "summary": "S&P 500, Nasdaq at ‘critical juncture’ for a year-end rally or deeper correction, says Fairlead Strategies’ Katie Stockton",
+      "source_name": "Seeking Alpha",
+      "date": "2026-12-14",
+      "url": "https://news.google.com/rss/articles/CBMiwgFBVV95cUxNdzQwdjI5YndzMlhqMmhOb0ZUSlMxekRWUXlsdUJvSDMxUjM2Y1hDWXdfNkE3Xzc3R2xRNVFfaURfSXBqTWhDZ1kxV2h1OGJJTnd6TThjT1N1N3Y5d1RMMGh6cml3eEdLbzhLS3VGazBWUkJ3clBBRnhOOTFiYnJwcUhXejR4SFIzTk5xdzFINmFlQ2p5SzFFWXZhMnY4MERRT3JUc09rTVZieTd1dnJsUklMd041WjFmaFBxUmJWTUg4UQ?oc=5"
+    },
+    {
+      "market": "us",
+      "stance": "neutral",
+      "summary": "the hardest part of waiting on the sidelines isnt even the math, its that a sudden 10% drop feels way too scary to buy into when it finally shows up",
+      "source_name": "reddit_stocks",
+      "date": "2026-12-16",
+      "url": "https://www.reddit.com/r/stocks/comments/1ylkqo1/how_far_can_the_sp_500_realistically_drop_from/19u6fl5qoe2zl/"
+    }
+  ],
+  "excluded": {
+    "tw": {
+      "retail": 62313,
+      "youtube": 2602,
+      "analysts": 1673
+    },
+    "us": {
+      "retail": 138823,
+      "youtube": 2070,
+      "analysts": 1416
+    }
+  },
+  "notes": [
+    "2026-12-19樣本口徑大幅擴大（新目標：台美股各自散戶20,000、YouTube 1,000、分析師1,000），本期為新口徑首期；2026-12-14基準週口徑不同不可直接比，wow_change_pp全填null，基準僅作背景。",
+    "判讀看實質立場：W底/築底/等第二隻腳/修正非熊市=看多；長短分歧依操作建議定方向；離題、情境機率、無方向部位建議、年度目標價不計入分母。",
+    "散戶與YouTube為程式規則分類+人工抽樣核對（一致率：台散戶約54-58%、美散戶約63%、台YouTube 80%、美YouTube 45%且中立高估）；台分析師分母經人工覆核，美分析師抽查94%。百分比應視為約數。",
+    "美股散戶Reddit封存落後約2天（缺12/18，週五僅StockTwits）；YouTube日期由相對時間推估；分析師層以新聞引述為主，正式研究報告多不在公開RSS內，是未達1,000主因。",
+    "這是網路聲量比例，不是市場真實多空部位，也不是投資建議。"
+  ]
+}
