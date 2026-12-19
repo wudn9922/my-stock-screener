@@ -1,0 +1,10 @@
+{
+  "version": 1,
+  "direct": {"enabled": false, "origins": {}},
+  "tavily": {"enabled": false, "dailyCredits": 30, "rolling31Credits": 900},
+  "unavailable": {
+    "duckduckgo": "no verified licensed full-results API and quota; never scrape a results page",
+    "jina": "keyless basic service exists, but proxy fetch destinations and robots decisions cannot be attested",
+    "gemini-grounding": "Google Search Grounding terms prohibit link collection for crawling and this batch analysis"
+  }
+}

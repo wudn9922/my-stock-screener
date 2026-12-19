@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "issuers": {
+    "2330.TW": [
+      {
+        "kind": "customer",
+        "source": "official-filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1046179/000162828026025362/tsm-20251231.htm",
+        "date": "2026-04-16",
+        "period": "2025-12-31",
+        "number": "19%",
+        "excerpt": "FY2025 Customer A: 19% of consolidated net revenue (NT$726,974.3 million)."
+      },
+      {
+        "kind": "customer",
+        "source": "official-filing",
+        "url": "https://www.sec.gov/Archives/edgar/data/1046179/000162828026025362/tsm-20251231.htm",
+        "date": "2026-04-16",
+        "period": "2025-12-31",
+        "number": "17%",
+        "excerpt": "FY2025 Customer B: 17% of consolidated net revenue (NT$645,178.7 million)."
+      }
+    ],
+    "2308.TW": [
+      {
+        "kind": "product",
+        "source": "official-issuer-release",
+        "url": "https://www.deltaww.com/zh-TW/press/41275",
+        "date": "2026-12-09",
+        "period": "2026-11",
+        "number": "34%",
+        "excerpt": "2026-11 基礎設施占當月合併營收 34%（公司公布，未查核）。"
+      },
+      {
+        "kind": "product",
+        "source": "official-issuer-release",
+        "url": "https://www.deltaww.com/zh-TW/press/41275",
+        "date": "2026-12-09",
+        "period": "2026-11",
+        "number": "53%",
+        "excerpt": "2026-11 電源及零組件占當月合併營收 53%（公司公布，未查核）。"
+      }
+    ]
+  }
+}

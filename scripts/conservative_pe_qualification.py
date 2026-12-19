@@ -15,6 +15,7 @@ import json
 import re
 
 from scripts import benchmark_conservative_pe as bench
+from scripts.conservative_pe_control_contract import CONTROL_PROMPT_VERSION
 
 # https://openrouter.ai/docs/guides/overview/models#pricing-object
 # Reject even a conditional override and require all relevant prices at BOTH
@@ -92,7 +93,7 @@ class Receipt:
     at: int
     outcome: str
     elapsed_ms: int
-    prompt_version: int = bench.pe.PROMPT_VERSION
+    prompt_version: int = CONTROL_PROMPT_VERSION
 
 
 def zero(value):
@@ -180,7 +181,10 @@ class Holdout:
 
 def score(case, raw):
     if isinstance(case, Holdout):
-        validated = bench.pe.validate_answer(raw, case.news, case.segments)
+        # Holdout receipts from this historical comparison are replayed under
+        # the same frozen contract as its four public controls.
+        from scripts.conservative_pe_control_contract import validate_control_answer
+        validated = validate_control_answer(bench.pe, raw, case.news, case.segments)
         ratio = json.loads(raw)["affectedEarningsRatio"]
         if ratio != validated["affectedEarningsRatio"]:
             return "unsupported-ratio"
@@ -233,7 +237,7 @@ def eligibility(c, snapshot, history, now, version, *, minimum=20):
     if any(r.outcome == "unproven-cost" for r in attempts):
         return "cost-blocked"
     matched = [r for r in attempts if r.terms == item.terms
-               and r.prompt_version == bench.pe.PROMPT_VERSION]
+               and r.prompt_version == CONTROL_PROMPT_VERSION]
     seen, cases = set(), set()
     passed = []
     for r in matched:
@@ -255,7 +259,7 @@ def shortlist(candidates, snapshot, history, now, version, *, minimum=20):
     def trials(c):
         terms = listing_for(c, snapshot, now).terms
         return [r for r in history if r.candidate == c and r.terms == terms
-                and r.prompt_version == bench.pe.PROMPT_VERSION and current(now, r.at, HISTORY_TTL)]
+                and r.prompt_version == CONTROL_PROMPT_VERSION and current(now, r.at, HISTORY_TTL)]
 
     def rank(c):
         rating = rating_for(c, snapshot, now, version)
