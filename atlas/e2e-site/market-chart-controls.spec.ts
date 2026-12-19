@@ -305,3 +305,19 @@ test('C11: the Taiwan lot-sized MA20 readout fits a narrow stock chart', async (
     await info.attach(symbol + '-daily-volume-ma20.png', { path: file, contentType: 'image/png' });
   }
 });
+
+test('C7: opening a direct stock link does not fetch the default stock during route resolution', async ({ page }) => {
+  await mockMarketLogin(page);
+  await mockSite(page);
+  const bySymbol: string[] = [];
+  page.on('request', request => {
+    const url = new URL(request.url());
+    if (url.pathname.includes('ma-selector') || url.pathname.includes('kline-archive') || url.pathname.endsWith('/market-chart'))
+      bySymbol.push(decodeURIComponent(decodeURIComponent(url.pathname + url.search)));
+  });
+  await page.goto('./?page=chart&symbol=NVDA&tf=1D');
+  await expect(page.getByTestId('active-symbol')).toHaveText('NVDA');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C ');
+  expect(bySymbol.some(path => /NVDA/.test(path))).toBe(true);
+  expect(bySymbol.filter(path => /2330(?:[./?&]|$)/.test(path))).toEqual([]);
+});

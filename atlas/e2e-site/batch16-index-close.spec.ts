@@ -3,6 +3,7 @@ import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
 import { mockMarketLogin } from './account-fixture';
 import { overlayMis, parseMisRow } from '../../supabase/functions/market-chart/twse-mis';
+import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { misRows, misYahoo } from '../tests/fixtures/twse-mis';
 
 test('world chooses the newer OTC report and the confirmed TAIEX end for the table and chart', async ({ page }) => {
@@ -59,4 +60,34 @@ test('world chooses the newer OTC report and the confirmed TAIEX end for the tab
   const range = taiexToggle.locator('..').locator('.world-legend-range');
   await expect(range).toHaveAttribute('data-start', '2026-11-13');
   await expect(range).toHaveAttribute('data-through', '2026-12-15');
+});
+
+test('C3: market card and stock chart use the same newer verified index close when the quote feed is stale', async ({ page }) => {
+  const symbol = '^TWII';
+  const now = new Date('2026-12-17T14:00:00+08:00');
+  await page.clock.setFixedTime(now);
+  await mockMarketLogin(page);
+  const report = buildReport(2);
+  type Index = { symbol: string; asOf: string; close: number; changePct: number };
+  const card = (report.markets as { key: string; indices: Index[] }[]).find(row => row.key === 'tw')!.indices.find(index => index.symbol === symbol)!;
+  Object.assign(card, { asOf: '2026-12-15', close: 36102.06, changePct: -2.5 });
+  await mockSite(page, { report });
+  const csv = 'Date,Open,High,Low,Close,Volume\n2026-12-15,37000,37200,36000,36102.06,5000000000\n2026-12-16,36300,37000,36200,36866.52,4723000000\n';
+  await page.route('https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/**', route => {
+    const path = decodeURIComponent(decodeURIComponent(new URL(route.request().url()).pathname));
+    if (path.endsWith('/index/tw/^TWII.json')) return route.fulfill({ json: archiveIndexFixture(symbol, { 2026: csv }) });
+    if (path.endsWith('/tw/^TWII/2026.csv')) return route.fulfill({ contentType: 'text/csv', body: csv });
+    return route.fallback();
+  });
+  await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=markets');
+  const price = page.locator('.index-card').filter({ hasText: symbol });
+  await expect(price.locator('.index-card-quote b')).toHaveText('36,866.52');
+  await expect(price.locator('.index-card-change')).toContainText('2.12%');
+  await expect(price.getByTestId('index-observation')).toHaveText('收盤 12/16（來源：日 K 封存）');
+  await price.getByRole('link', { name: /開啟完整圖表/ }).click();
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('36,866.52');
+  await page.mouse.move(0, 0);
+  await expect(page.getByTestId('source-label')).toContainText('顯示至 2026-12-16 收盤');
+  await expect(page.getByTestId('ohlc-header')).toContainText('C 36,866.52');
 });
