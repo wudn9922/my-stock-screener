@@ -55,36 +55,30 @@ class RiskTests(unittest.TestCase):
         answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.2)
         result = m.validate_answer(json.dumps(answer), [], SOURCES)
         self.assertEqual((result["riskEvidence"], result["affectedEarningsRatio"], result["confidence"]), (RISK, 0.2, "low"))
-        for changes, code in [
-            (dict(riskEvidence=RISK[:-1]), "risk-not-in-input"),
-            (dict(segmentEvidence=None), "news-count"),
-            (dict(affectedEarningsRatio=0.200001), "ratio-exceeds-filing-cap"),
-            (dict(affectedEarningsRatio=0.41), "ratio-exceeds-filing-cap"),
-        ]:
-            with self.subTest(code=code), self.assertRaisesRegex(m.ProviderInvalid, code):
-                m.validate_answer(json.dumps(answer | changes), [], SOURCES)
-        self.assertEqual(m.validate_answer(json.dumps(ANSWER | {"riskEvidence": RISK}), NEWS, SOURCES)["confidence"], "medium")
+        with self.assertRaisesRegex(m.ProviderInvalid, "risk-not-in-input"):
+            m.validate_answer(json.dumps(answer | {"riskEvidence": RISK[:-1]}), [], SOURCES)
+        for changes in (dict(segmentEvidence=None), dict(affectedEarningsRatio=0.41)):
+            result = m.validate_answer(json.dumps(answer | changes), [], SOURCES)
+            self.assertIsNone(result["affectedEarningsRatio"])
+            self.assertEqual(result["riskEvidence"], RISK)
+        self.assertEqual(m.validate_answer(json.dumps(ANSWER | {"riskEvidence": RISK}), NEWS, SOURCES)["confidence"], "low")
 
-    def test_filing_only_cap_is_half_of_the_cited_segment_not_the_company(self):
-        self.assertEqual(m.FILING_ONLY_MAX_SHARE, 0.5)
-        answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.5)
-        sole = SOURCES | {"facts": {ANSWER["segmentEvidence"]: 1.0}}
-        result = m.validate_answer(json.dumps(answer), NEWS, sole)
-        self.assertEqual((result["affectedEarningsRatio"], result["news"], result["confidence"]), (0.5, [], "low"))
-        with self.assertRaisesRegex(m.ProviderInvalid, "validation:ratio-exceeds-filing-cap"):
-            m.validate_answer(json.dumps(answer | {"affectedEarningsRatio": 0.50001}), NEWS, sole)
-        cited = ANSWER | {"affectedEarningsRatio": 0.4}
-        self.assertEqual(m.validate_answer(json.dumps(cited), NEWS, SOURCES)["affectedEarningsRatio"], 0.4)
-        with self.assertRaisesRegex(m.ProviderInvalid, "validation:ratio-exceeds-segment"):
-            m.validate_answer(json.dumps(cited | {"affectedEarningsRatio": 0.40001}), NEWS, SOURCES)
+    def test_filing_cap_is_the_cited_segment_and_excess_leaves_a_narrative(self):
+        answer = dict(ANSWER, riskEvidence=RISK, news=[], affectedEarningsRatio=0.2)
+        result = m.validate_answer(json.dumps(answer), NEWS, SOURCES)
+        self.assertEqual((result["affectedEarningsRatio"], result["news"], result["confidence"]), (0.2, [], "low"))
+        self.assertEqual(result["riskSource"]["url"], SOURCES["url"])
+        excess = m.validate_answer(json.dumps(answer | {"affectedEarningsRatio": 0.20001}), NEWS, SOURCES)
+        self.assertIsNone(excess["affectedEarningsRatio"])
+        self.assertEqual(excess["concern"], answer["concern"])
         with self.assertRaisesRegex(m.ProviderInvalid, "validation:citation-not-in-input"):
-            m.validate_answer(json.dumps(cited | {"news": [{"url": NEWS[0]["url"], "date": "2026-11-26"}]}),
+            m.validate_answer(json.dumps(answer | {"news": [{"url": NEWS[0]["url"], "date": "2026-11-26"}]}),
                               NEWS, SOURCES)
 
-    def test_prompt_clarifies_filing_cap_and_exact_news_copying(self):
+    def test_prompt_requires_numeric_receipts_and_exact_news_copying(self):
         prompt, _, _ = m.build_prompt(PUBLIC, NEWS, SOURCES)
-        for rule in ("cannot exceed 50%", "assumed segment profit decline", "SAME input news item",
-                     "Use news: [] ONLY with BOTH", "Omit title"):
+        for rule in ("matching number and unit", "quantitativeSources [Qn]", "SAME input news item",
+                     "operating event is a proxy capped at 10%", "Omit title"):
             self.assertIn(rule, prompt)
 
     def test_trims_news_before_risks_and_preserves_evidence_order(self):

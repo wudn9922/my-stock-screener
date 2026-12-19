@@ -31,7 +31,7 @@ class CapacityTests(unittest.TestCase):
             ([ok, ok, ok, response(503), requests.Timeout("private"), response(503)], "capacity-only"),
             ([ok, ok, ok, response(503), requests.ConnectionError("private"), response(503)], "failed"),
             ([ok, ok, response(503), response(503), response(503),
-              model_answer("gemini", json.dumps(dict(ANSWER, news=[])))], "failed"),
+              model_answer("gemini", json.dumps(dict(ANSWER, evidence=None)))], "failed"),
         ):
             with self.subTest(expected=expected), TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
                 tmp = Path(directory)
@@ -43,7 +43,7 @@ class CapacityTests(unittest.TestCase):
                 env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                        "GITHUB_OUTPUT": str(tmp / "outputs"), "GITHUB_STEP_SUMMARY": str(tmp / "summary")}
                 sec = Mock()
-                sec.segments.side_effect = lambda *_: None
+                sec.segments.return_value = SEGMENTS | {"metric": "operating-income"}
                 with (patch.dict(os.environ, env, clear=True),
                       patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "mock"]),
                       patch.object(m, "now", return_value=NOW),

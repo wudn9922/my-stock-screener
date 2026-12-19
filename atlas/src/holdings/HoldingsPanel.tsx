@@ -38,6 +38,7 @@ import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './Pr
 import { retainQuotes, retainRates } from './quoteRetention';
 import { useFuturesRefresh } from './useFuturesRefresh';
 import { mexcStore } from './mexc';
+import { useMexcCatalog } from './mexcCatalog';
 import { HiddenHoldings, VisibilitySettings } from './HoldingsVisibility';
 import {
   forgetAccount,
@@ -219,10 +220,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     const close = confirmedCloses[holding.symbol];
     return holding.market !== 'CRYPTO' && close && (!fallback || close.asOf > fallback.asOf) ? close : fallback;
   };
+  const mexcCatalog = useMexcCatalog(document.accounts.some(({ account }) => account.broker === 'mexc'));
   const closingRows = document.accounts.flatMap(entry => entry.holdings.map(holding => {
     const quote = closeQuote(holding);
     const result = valueHolding(holding, quote, costs);
-    return { holding, quote, result, target: holdingChartTarget(holding, entry.account.broker), hidden: hiddenReason(holding, entry.account, result.value, visibilityPreferences) };
+    return { holding, quote, result, target: holdingChartTarget(holding, entry.account.broker, mexcCatalog), hidden: hiddenReason(holding, entry.account, result.value, visibilityPreferences) };
   }));
   // Determine subscriptions from the existing close-based visibility rules. Keeping this membership
   // stable during a live tick prevents a dust holding from oscillating between subscribe/unsubscribe.
@@ -269,7 +271,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         const futures = account.broker === 'mexc' &&
           mexcSnapshot.state.connections.some(c => c.accountId === account.id) && mexcSnapshot.accountFutures[account.id];
         const targets = [
-          ...(futures && futures.status === 'ok' ? futures.positions.map(p => mexcChartTarget('futures', p.symbol)) : []),
+          ...(futures && futures.status === 'ok' ? futures.positions.map(p => mexcChartTarget('futures', p.symbol, mexcCatalog)) : []),
           ...rowsOf(account.id).map(row => row.target),
         ];
         return targets.flatMap(item => item?.kind === 'chart' ? [{ symbol: item.symbol }] : []);
@@ -402,7 +404,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
-                  onOpen={(symbol) => openTarget(mexcChartTarget('futures', symbol))}
+                  catalog={mexcCatalog}
+                  onOpen={openTarget}
                   futures={mexcSnapshot.accountFutures[entry.account.id]}
                   loading={mexcSnapshot.futuresLoading[entry.account.id]}
                   failed={mexcSnapshot.futuresErrors[entry.account.id]}

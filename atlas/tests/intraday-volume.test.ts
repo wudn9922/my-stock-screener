@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { INTRADAY_VOLUME_NOTE, hasVerifiedIntradayIndexVolume, intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../src/market-data/IntradayVolume';
+import { INTRADAY_VOLUME_NOTE, isReconstructedIntradayIndexVolume, intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../src/market-data/IntradayVolume';
 import type { Bar, BarResult } from '../src/market-data/MarketDataProvider';
 
 const t = (s: string) => Date.parse(s) / 1000;
@@ -27,6 +27,18 @@ describe('intraday index volume for the live daily bar', () => {
     expect(intradayIndexVolume(daily(0), intraday(1000, 2000), '^TWII', NOW)).toEqual({
       status: 'ok', date: '2026-11-19', volume: 36_000, ratio: 1, checkedSessions: 2,
     });
+  });
+
+  it('checks history at its own scale, not whether that scale is shares or lots', () => {
+    // Two fully observed historical daily bars and their 5m equivalents are expressed in lots.
+    const base = result(daily(0, 5_400));
+    const estimate = intradayIndexVolume(base.bars, intraday(100, 120), '^TWII', NOW);
+    expect(estimate).toEqual({ status: 'ok', date: '2026-11-19', volume: 2_160, ratio: 1, checkedSessions: 2 });
+    const patched = withIntradayIndexVolume(base, estimate, '^TWII');
+    const rebuilt = patched.bars.at(-1)!;
+    expect(rebuilt.volume).toBe(2_160);
+    expect(isReconstructedIntradayIndexVolume(rebuilt)).toBe(true);
+    expect(isReconstructedIntradayIndexVolume({ ...rebuilt })).toBe(false);
   });
 
   it('never mixes units: lots, trade value or zero intraday volume give no estimate', () => {
@@ -93,7 +105,7 @@ describe('intraday index volume for the live daily bar', () => {
   });
 });
 
-it('never treats an absent legend candle as a verified volume observation', () => {
-  expect(hasVerifiedIntradayIndexVolume(null)).toBe(false);
-  expect(hasVerifiedIntradayIndexVolume(undefined)).toBe(false);
+it('never treats an absent legend candle as a reconstructed volume observation', () => {
+  expect(isReconstructedIntradayIndexVolume(null)).toBe(false);
+  expect(isReconstructedIntradayIndexVolume(undefined)).toBe(false);
 });

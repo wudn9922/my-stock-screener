@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { fetchCashDividends, type CashDividendSnapshot } from './twCashDividends';
-import { dividendCashflow, taipeiDay } from './dividendCashflow';
+import { displayCashPerShare, dividendCashflow, taipeiDay } from './dividendCashflow';
 import { formatAmount, type Holding } from './model';
 import '../ui/upcoming-events.css';
 
@@ -38,17 +38,18 @@ export function DividendCashflowCard({ holdings }: { holdings: readonly Holding[
         <section className="upcoming-event-day" aria-label="預估股息">
           <ul>{result.upcoming.map((row, index) => <li key={index}>
             <div className="upcoming-event-head"><b>{row.symbol} · 除息 {row.exDate}</b><span>{row.paymentDate ? '發放 ' + row.paymentDate : '發放日未公告'}</span></div>
-            <p>每股 NT$ {row.perShare} × {row.shares} 股 · 預估入帳 NT$ {formatAmount(row.amount)}</p>
+            <p><span title={`來源每股 NT$ ${row.perShare}`}>每股 NT$ {displayCashPerShare(row.perShare)}</span> × {row.shares} 股 · 預估入帳 NT$ {formatAmount(row.amount)}</p>
             {row.premium !== '0' && <p>達補充保費門檻 · 預估 NT$ {formatAmount(row.premium)}</p>}
           </li>)}</ul>
         </section>
         <section className="upcoming-event-day" aria-label="個人殖利率">
           <h3>個人殖利率（Yield on Cost）</h3>
-          <p className="muted">近 12 個月已除息每股現金股利合計 ÷ 加權平均成本；資料不足或過期顯示 —。</p>
+          <p className="muted">近 12 個月已除息每股現金股利按已核對的分割換算至目前股數基準，再除以加權平均成本；資料不足或過期顯示 —。</p>
           <ul>{result.yields.map(row => {
             const stock = data.stocks[row.symbol];
             return <li key={row.symbol}>
               {row.symbol} · {row.yieldPct === null ? '—' : formatAmount(row.yieldPct) + '%'} · {stock ? '資料檢查 ' + (row.checked ?? '未知') : '股利資料未涵蓋'}
+              {row.basisUnknown && ' · 股數基準待核對'}
               {stock?.events.length === 0 && (publishedWindow
                 ? <> · 顯示期間（{publishedWindow.start.replaceAll('-', '/')}–{publishedWindow.end.replaceAll('-', '/')}）內無除息</>
                 : <> · 本次快照未收錄除息事件（未提供顯示期間）</>)}

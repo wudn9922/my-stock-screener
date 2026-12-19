@@ -330,7 +330,7 @@ type Client = { url: string; visibilityState?: string; focused?: boolean; focus?
   postMessage?: (m: unknown, ports: MessagePort[]) => void; navigate?: (url: string) => Promise<unknown> };
 
 /** The actual service-worker script runs in a fake worker, never against APNs or another endpoint. */
-function worker(windows: Client[] = [], indexedDB = new IDBFactory()) {
+function worker(windows: Client[] = [], indexedDB = new IDBFactory(), timers?: Pick<typeof globalThis, 'setTimeout' | 'clearTimeout'>) {
   const listeners: Record<string, (event: unknown) => void> = {};
   const shown: { title: string; options: { tag: string; data: { url: string; pushId: string; recipient: string | null } } }[] = [];
   const opened: string[] = [];
@@ -347,7 +347,7 @@ function worker(windows: Client[] = [], indexedDB = new IDBFactory()) {
   };
   const fastTimeout = (callback: () => void, ms: number) => setTimeout(callback, ms === 15000 ? 300 : Math.min(ms, 30));
   const source = readFileSync(new URL('../public/push-sw.js', import.meta.url), 'utf8');
-  runInNewContext(source, { self, URL, crypto: webcrypto, Date, Number, String, MessageChannel, setTimeout: fastTimeout, clearTimeout, indexedDB });
+  runInNewContext(source, { self, URL, crypto: webcrypto, Date, Number, String, MessageChannel, setTimeout: timers?.setTimeout ?? fastTimeout, clearTimeout: timers?.clearTimeout ?? clearTimeout, indexedDB });
   const dispatch = async (type: string, event: Record<string, unknown>) => {
     let pending: Promise<unknown> = Promise.resolve();
     listeners[type]({ ...event, waitUntil: (promise: Promise<unknown>) => { pending = promise; } });
@@ -411,6 +411,28 @@ describe('push-only worker', () => {
     await closed.tap(input);
     expect(closed.opened).toEqual([ROOT + '#atlasPushTap=opaque']);
     expect(await takeRecordedTap(read, 'opaque')).toMatchObject({ url: new URL(input.url) });
+  });
+
+  it('waits the actual 750 ms for acknowledgement while keeping the fallback scoped to the opaque tap ID', async () => {
+    const read = await ownership();
+    const input = { url: chart('AAPL', '1W'), recipient: read.recipient, pushId: 'ack-deadline' };
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      let posted!: () => void;
+      const postedMessage = new Promise<void>(resolve => { posted = resolve; });
+      const navigate = vi.fn(async () => ({ focus: async () => undefined }));
+      const sw = worker([{ url: ROOT, navigate, postMessage: (_message, [port]) => { port.close(); posted(); } }],
+        new IDBFactory(), { setTimeout, clearTimeout });
+      const clicking = sw.tap(input);
+      await postedMessage;
+      await vi.advanceTimersByTimeAsync(749);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(sw.opened).toEqual([]);
+      await vi.advanceTimersByTimeAsync(1);
+      await clicking;
+      expect(navigate).toHaveBeenCalledExactlyOnceWith(ROOT + '#atlasPushTap=ack-deadline');
+      expect(sw.opened).toEqual([]);
+    } finally { vi.useRealTimers(); }
   });
 
   it('never infers a replaced same-tag notice, a group clear, an unlisted notice or a failed listing', async () => {

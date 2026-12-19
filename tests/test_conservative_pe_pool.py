@@ -103,6 +103,19 @@ class PrivateFreePool(unittest.TestCase):
     def provider(self, **kwargs):
         return m.Providers(self.session, self.env(), pool=self.selection(), current=self.current, sleep=Mock(), **kwargs)
 
+    def test_old_signed_control_cohort_cannot_admit_changed_production_evidence(self):
+        selected = pool.select_pool(self.session, self.env(), self.rows, self.current,
+                                    report_policy=m.PRODUCTION_EVIDENCE_POLICY)
+        self.assertEqual(selected.status, "report-policy-unreviewed")
+        self.assertIsNone(selected.profile)
+        self.assertFalse(selected.remaining)
+        self.models.assert_not_called()
+        self.endpoint.assert_not_called()
+        self.session.get.assert_not_called()
+        self.session.post.assert_not_called()
+        # The legacy run is still independently replayable under v3.
+        self.assertIsNotNone(self.selection().profile)
+
     def test_private_evidence_and_account_must_match(self):
         for changes in ({"keySha256": "other"}, {"reviewedAt": STAMP+1}, {"expires": STAMP},
                         {"indexVersion": "other"}, {"profiles": []}, {"profiles": [None]}):
@@ -202,6 +215,20 @@ class PrivateFreePool(unittest.TestCase):
         self.assertEqual(p.available(), [])
         self.assertEqual(self.session.post.call_count, 2)
 
+    def test_unknown_402_holds_reviewed_model_without_halting_entire_pool(self):
+        p = self.provider()
+        row = p.rows[ROUTER]
+        self.session.post.return_value = Mock(status_code=402, headers={})
+        with self.assertRaisesRegex(m.ProviderTransient, "^http-402$"):
+            p.call(ROUTER, "fixture")
+        self.session.post.assert_called_once()
+        self.assertNotIn(ROUTER, p.available())
+        self.assertNotIn("poolHalted", p.state)
+        self.assertEqual(set(p.state["providerHolds"]), {m.quota_key(row)})
+        constraints = self.session.post.call_args.kwargs["json"]["provider"]
+        self.assertFalse(constraints["allow_fallbacks"])
+        self.assertEqual(constraints["max_price"], dict(prompt=0, completion=0, request=0))
+
     def test_incomplete_or_mismatched_receipt_never_admitted(self):
         for path, key, value in (
             ("", "model", "alias"), ("", "provider", "example"), ("usage", "cost", None),
@@ -232,7 +259,7 @@ class PrivateFreePool(unittest.TestCase):
             self.review = evidence(reviewed())
         self.session.post.assert_not_called()
 
-    def run_main(self, folder, state, symbols=None, *, evidence=None, **env_changes):
+    def run_main(self, folder, state, symbols=None, *, evidence=None, selected_fixture_policy=True, **env_changes):
         tmp = Path(folder)
         out = tmp / "reports"
         out.mkdir(exist_ok=True)
@@ -242,7 +269,17 @@ class PrivateFreePool(unittest.TestCase):
         sec = Mock()
         sec.segments.side_effect = lambda company, _: dict(SEGMENTS, metric="operating-income") if company["symbol"] != "ABSENT" else None
         env = dict(self.env(), GITHUB_OUTPUT=str(tmp / "outputs"), GITHUB_STEP_SUMMARY=str(tmp / "summary"))
+        real_select_pool = pool.select_pool
+
+        def accepted_fixture(session, env, rows, current, *, pin=None, report_policy=None):
+            if pin is None:
+                self.assertEqual(report_policy, m.PRODUCTION_EVIDENCE_POLICY)
+            # Capacity/ordering tests inject an already-authorized synthetic catalog.
+            # A real v3 authorization must not unlock the v4 production policy.
+            return real_select_pool(session, env, rows, current, pin=pin,
+                                    report_policy=None if selected_fixture_policy else report_policy)
         with (patch.dict(os.environ, env | env_changes, clear=True), redirect_stdout(StringIO()) as log,
+              patch.object(pool, "select_pool", side_effect=accepted_fixture),
               patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "offline", "--mode", "normal"]),
               patch.object(m, "now", return_value=NOW), patch.object(m, "select_public", return_value=stocks),
               patch.object(m, "SecSegments", return_value=sec), patch.object(m.requests, "Session", return_value=self.session),
@@ -256,6 +293,15 @@ class PrivateFreePool(unittest.TestCase):
             self.assertNotIn(private, log.getvalue() + "".join(p.read_text() for p in tmp.rglob("*") if p.is_file()))
         self.assertEqual((out / "DONE.json").read_text(), '{"already":"published"}')
         return sorted(p.stem for p in out.glob("*.json")), (tmp / "outputs").read_text()
+
+    def test_old_review_cannot_admit_new_production_report_prompt(self):
+        state = dict(m.empty_budget(NOW), used=45)
+        with TemporaryDirectory() as folder:
+            reports, _ = self.run_main(folder, state, selected_fixture_policy=False)
+        self.assertEqual(reports, ["DONE"])
+        self.assertEqual(state["used"], 45)
+        self.session.post.assert_not_called()
+        self.session.get.assert_not_called()
 
     def test_normal_crosses_45_only_for_verified_unpublished_gaps_and_stops_at_account_limit(self):
         state = dict(m.empty_budget(NOW), used=44)

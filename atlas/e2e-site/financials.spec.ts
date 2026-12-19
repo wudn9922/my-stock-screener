@@ -1339,6 +1339,62 @@ test('conservative PE names the five-year growth rule and lists both unmet condi
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
 });
 
+test('AI conservative PE keeps a source-linked unquantified narrative when the estimate exceeds evidence', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const filingUrl = 'https://www.sec.gov/Archives/edgar/example-10k.htm';
+  const report = {
+    version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
+    baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
+    scenarioEps: 7, affectedEarningsRatio: 0.3, concern: '主要客戶砍單可能降低整體盈餘。',
+    evidence: '官方年報列出 19% [Q1] 的營收占比，假設需求下降。',
+    confidence: 'high', news: [], segment: null,
+    quantitativeCitations: [{ id: 'Q1', kind: 'customer', source: 'official-filing', url: filingUrl, date: '2026-02-05',
+      period: '2025-12-31', excerpt: 'The issuer reported 19% of total revenue from a major customer.', number: '19%',
+      cap: 0.15, corroborates: false }],
+  };
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  const panel = card.getByRole('region', { name: '市場擔憂情境' });
+  await expect(panel).toContainText('未量化');
+  await expect(panel).toContainText(report.concern);
+  await expect(panel).toContainText('信心：低');
+  await expect(panel).not.toContainText('假設盈餘損失');
+  await expect(panel).not.toContainText('情境本益比');
+  await panel.getByText('可核對的量化來源', { exact: true }).click();
+  const link = panel.getByRole('link', { name: '2025-12-31 官方申報文件' });
+  await expect(link).toBeVisible();
+  await expect(link).toHaveAttribute('href', filingUrl);
+  await expect(panel).toContainText('公布日 2026-02-05');
+  expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
+});
+
+test('AI conservative PE hides an archived-looking report without a verifiable working citation', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
+  await mockMarketLogin(page);
+  await mockFinancials(page, {}, { AAPL: conservativePeFinancials() });
+  const report = {
+    version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
+    baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31',
+      currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
+    scenarioEps: null, affectedEarningsRatio: null, concern: '沒有可核對出處的測試敘述',
+    evidence: '未附原申報連結的文字', riskEvidence: '風險文字不是可以查的出處',
+    confidence: 'low', news: [], segment: null, quantitativeCitations: [],
+  };
+  await page.route('**/report/conservative-pe/AAPL.json', route => route.fulfill({ json: report }));
+  await page.goto('./?page=financials&symbol=AAPL&p=a');
+  const card = page.locator('[data-group="conservative-pe"]');
+  await openFold(card);
+  await expect(card).toContainText('目前沒有能核對來源的情境報告');
+  await expect(card).not.toContainText(report.concern);
+  await expect(card.getByRole('region', { name: '市場擔憂情境' })).toHaveCount(0);
+});
+
 test('AI conservative PE uses the financial period and suppresses a stale scenario at 390px', async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.clock.setFixedTime(new Date('2026-11-27T10:00:00Z'));
@@ -1348,7 +1404,7 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
     version: 1, symbol: 'AAPL', generatedAt: '2026-11-27T00:00:00Z',
     baseline: { eps: 10, basis: 'annual', end: '2025-12-31', annualEnd: '2025-12-31', currency: 'USD', shareBasis: 'us-reported', adrRatio: null },
     scenarioEps: 7, affectedEarningsRatio: 0.3, concern: '新機換機需求疲弱，可能壓縮相關市場的獲利。',
-    evidence: '依測試財報的分部營業利益與公開新聞標題，假設合併盈餘減少三成。',
+    evidence: '依測試財報的 segments 與公開新聞標題，affectedEarningsRatio 假設為三成。',
     confidence: 'medium', provider: 'gemini-hydrogen', model: 'gemini-4-hydrogen',
     news: [{ url: 'https://news.google.com/rss/articles/example', date: '2026-11-25', title: 'Apple earnings — scenario fixture' }],
     segment: { url: 'https://www.sec.gov/Archives/edgar/test.htm', date: '2026-02-05', periodEnd: '2025-12-31',
@@ -1364,9 +1420,11 @@ test('AI conservative PE uses the financial period and suppresses a stale scenar
   await expect(panel).toContainText(`情境本益比 ${(close / 7).toFixed(2)} 倍`);
   await expect(panel).toContainText('基期 EPS USD 10.0000（年度，2025-12-31）');
   await expect(panel).toContainText('假設盈餘損失 30.0%');
+  await expect(panel).toContainText('依測試財報的 分部資料 與公開新聞標題，盈餘減損比例 假設為三成。');
+  await expect(panel).not.toContainText(/segments|affectedEarningsRatio/);
   await expect(panel).toContainText('AI 分析 2026-11-27 · 分析模型：gemini-4-hydrogen（gemini-hydrogen）');
   await panel.getByText('財報分部營業利益', { exact: true }).click();
-  await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toBeVisible();
+  await expect(panel.getByRole('link', { name: '2025-12-31 財報' })).toHaveAttribute('href', report.segment.url);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   if (info.project.name.includes('webkit') && process.env.ATLAS_CONSERVATIVE_PE_AI_SCREENSHOT === '1') {
     await card.getByRole('heading', { name: '方法二：市場擔憂情境' }).evaluate(element => element.scrollIntoView({ block: 'start' }));
@@ -1482,6 +1540,10 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await expect(scenario).toContainText('信心：低');
   await expect(scenario).toContainText('假設盈餘損失 20.0%');
   await expect(scenario.getByText('新聞來源（標題）')).toHaveCount(0);
+  await scenario.getByText('財報分部營業利益', { exact: true }).click();
+  const legacyFiling = scenario.getByRole('link', { name: '2025-12-31 財報' });
+  await expect(legacyFiling).toBeVisible();
+  await expect(legacyFiling).toHaveAttribute('href', segment.url);
   const stress = card.locator('[aria-label="機械壓力測試"]');
   await expect(stress).toContainText('機械壓力測試（非 AI、非預測）：最大部門利潤減少 30%');
   const close = yahooChart('AAPL', '1d').chart.result[0]!.meta.regularMarketPrice;
@@ -1493,6 +1555,7 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await page.reload();
   await openFold(card);
   await expect(card).toContainText('尚未產生（資料暫時無法取得）');
+  await expect(card).not.toContainText('目前沒有能核對來源的情境報告');
   await expect(scenario).toHaveCount(0);
   await expect(stress).toBeVisible();
   expect(stressRequests).toBe(2);
