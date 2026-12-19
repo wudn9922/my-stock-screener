@@ -1,7 +1,9 @@
-import { describe, expect, it } from 'vitest';
-import { conservativePeScenarioBaseline, scenarioIsCurrent, scenarioPe, scenarioSchema } from '../src/fundamentals/conservativePeAi';
+import { describe, expect, it, vi } from 'vitest';
+import { conservativePeScenarioBaseline, fetchScenario, naturalizeScenarioNarrative, ScenarioCitationUnavailable, scenarioIsCurrent, scenarioPe, scenarioSchema } from '../src/fundamentals/conservativePeAi';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 import financials from './fixtures/financials/us-full.json';
+import citationCases from './fixtures/quant-citation-cases.json';
+import { trustedCitationNumber } from '../src/fundamentals/quantCitationNumber';
 
 const current = Date.parse('2026-11-27T12:00:00Z');
 const sample = {
@@ -16,6 +18,15 @@ const sample = {
 const price = { value: 70, currency: 'USD' };
 
 describe('scenario PE', () => {
+  it('explains internal scenario fields without changing the source or estimate', () => {
+    const data = scenarioSchema.parse({ ...sample, evidence: '（segments 為 null）參考 riskFactors，故將 affectedEarningsRatio 設為 null。' });
+    expect(naturalizeScenarioNarrative(data.evidence))
+      .toBe('（沒有可核對的分部資料）參考 財報揭露的風險因素，故無法估計盈餘減損比例。');
+    expect(data.segment).toEqual(sample.segment);
+    expect(data.news).toEqual(sample.news);
+    expect(data.scenarioEps).toBe(7);
+  });
+
   it('reads provenance only from each report, including older reports with no model record', () => {
     expect(scenarioSchema.parse({ ...sample, model: 'vendor/sample:free', provider: 'openrouter-free', modelRevision: 'revision-1', modelEffort: 'high' }))
       .toMatchObject({ model: 'vendor/sample:free', provider: 'openrouter-free', modelRevision: 'revision-1', modelEffort: 'high' });
@@ -54,6 +65,26 @@ describe('scenario PE', () => {
     expect(scenarioPe(price, narrative, narrative.baseline, current)).toBeNull();
   });
 
+  it('retains the new low-confidence narrative and verifiable source when a cap fails', () => {
+    const source = { id: 'Q1', kind: 'customer', source: 'official-filing', url: 'https://www.sec.gov/Archives/exhibit.htm',
+      date: '2026-04-16', period: '2025-12-31', excerpt: 'Customer A made up 19% of consolidated revenue.', number: '19%',
+      cap: 0.15, corroborates: false };
+    const base = { ...sample, segment: null, news: [], evidence: '依 [Q1] 19% 營收占比，假設合併盈餘受影響。',
+      confidence: 'high', quantitativeCitations: [source] };
+    // Filing-only: half the disclosed 19% customer share (9.5%), within the 15% customer cap.
+    const admitted = scenarioSchema.parse({ ...base, scenarioEps: 9.05, affectedEarningsRatio: 0.095 });
+    expect(admitted).toMatchObject({ scenarioEps: 9.05, affectedEarningsRatio: 0.095, confidence: 'low', quantitativeCitations: [source] });
+    expect(scenarioSchema.parse({ ...base, scenarioEps: 8.5, affectedEarningsRatio: 0.15 }))
+      .toMatchObject({ scenarioEps: null, affectedEarningsRatio: null, quantitativeCitations: [source] });
+    const withheld = scenarioSchema.parse(base);
+    expect(withheld).toMatchObject({ scenarioEps: null, affectedEarningsRatio: null, concern: sample.concern,
+      evidence: base.evidence, confidence: 'low', quantitativeCitations: [source] });
+    expect(scenarioSchema.safeParse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001,
+      quantitativeCitations: [{ ...source, number: '9%' }] }).success).toBe(false);
+    expect(scenarioSchema.parse({ ...base, scenarioEps: 9.99, affectedEarningsRatio: 0.001, news: sample.news,
+      evidence: '引用 [Q1] 119%，然後做假設。' })).toMatchObject({ scenarioEps: null, quantitativeCitations: [] });
+  });
+
   it('hides legacy filing-only estimates above half the cited segment ceiling', () => {
     const filing = { ...sample, promptVersion: 2, news: [], confidence: 'low', riskEvidence: 'The issuer identified a downside risk.' };
     expect(scenarioSchema.safeParse(filing).success).toBe(false);
@@ -67,6 +98,153 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...sole, scenarioEps: 5, affectedEarningsRatio: 0.5 }).success).toBe(true);
     expect(scenarioSchema.safeParse({ ...sole, scenarioEps: 4.99, affectedEarningsRatio: 0.501 }).success).toBe(false);
     expect(scenarioSchema.safeParse({ ...sample, scenarioEps: 6, affectedEarningsRatio: 0.4 }).success).toBe(true);
+  });
+
+  it('preserves dated Taiwan official sources without granting headline-only confidence or foreign provenance', () => {
+    const generatedAt = '2026-12-17T16:20:01Z'; // 12/18 in Taiwan
+    const url = 'https://doc.twse.com.tw/server-java/t57sb01?step=1&co_id=2308&year=115&mtype=F';
+    const riskSource = { url, date: '2026-05-10', periodEnd: '2025-12-31', source: 'official-mops-annual', page: 19 };
+    const announcement = { id: 'A1', date: '2026-12-18', publishedAt: '2026-12-18T00:20:00+08:00',
+      title: '公司營運重大揭露', summary: '市場訂單減少，公司已調整營運配置。',
+      url: 'https://data.gov.tw/dataset/18415', attribution: '上市公司每日重大訊息', license: 'https://data.gov.tw/license' };
+    const taiwan = { ...sample, symbol: '2308.TW', generatedAt, baseline: { ...sample.baseline, currency: 'TWD',
+      shareBasis: 'tw-restated' }, segment: null, news: [], riskEvidence: '重大客戶集中可能增加波動。',
+      riskSource, officialAnnouncements: [announcement], officialAnnouncementCoverage: 1 };
+    const cited = { id: 'Q1', kind: 'geography', source: 'official-mops-annual', url,
+      date: '2026-05-10', period: '2025-12-31', excerpt: '台灣合併營收占比 35%', number: '35%', cap: .35, corroborates: false };
+    const accepted = { ...taiwan, evidence: '依 [Q1] 35% 假設需求轉弱。', quantitativeCitations: [cited],
+      scenarioEps: 8.5, affectedEarningsRatio: .15 };
+    expect(scenarioSchema.parse(accepted)).toMatchObject({ scenarioEps: 8.5, affectedEarningsRatio: .15,
+      riskSource, officialAnnouncements: [announcement], officialAnnouncementCoverage: 1, confidence: 'low' });
+    // An annual 35% region share alone allows at most half of it (17.5%).
+    expect(scenarioSchema.parse({ ...accepted, scenarioEps: 7, affectedEarningsRatio: .3 }))
+      .toMatchObject({ scenarioEps: null, affectedEarningsRatio: null, confidence: 'low', riskSource });
+    expect(scenarioSchema.parse({ ...accepted, quantitativeCitations: [{ ...cited, period: '2024-12-31' }] }).scenarioEps).toBeNull();
+    expect(scenarioSchema.parse({ ...accepted, quantitativeCitations: [{ ...cited, cap: .6 }] }).scenarioEps).toBeNull();
+    expect(scenarioSchema.parse({ ...accepted, quantitativeCitations: [{ ...cited, url: url.replace('2308', '2330') }] }).scenarioEps).toBeNull();
+    expect(scenarioSchema.safeParse({ ...accepted, riskSource: { ...riskSource, url: 'https://example.com/valid.pdf' } }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...accepted, officialAnnouncements: [{ ...announcement, publishedAt: '2026-12-18T00:21:00+08:00' }] }).success).toBe(false);
+  });
+
+  it('uses the Taipei observation day for Taiwan monthly snapshots, not the UTC report filename day', () => {
+    const citation = { id: 'Q1', kind: 'revenue-proxy', source: 'official-monthly',
+      url: 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O', date: '2026-12-18',
+      excerpt: '當月營收 100 TWD；去年同月 110 TWD', number: '100', cap: .09, period: '2026-11', corroborates: false };
+    const input = { ...sample, symbol: '4966.TWO', generatedAt: '2026-12-17T20:30:00Z', news: [], segment: null,
+      baseline: { ...sample.baseline, currency: 'TWD', shareBasis: 'tw-restated' }, scenarioEps: 9.2,
+      affectedEarningsRatio: .08, evidence: '[Q1] 假設 100 TWD 支持討論。', quantitativeCitations: [citation] };
+    expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.08);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, date: '2026-12-19' }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly' }] }).success).toBe(false);
+  });
+
+  it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
+    const base = { ...sample, news: [], segment: null, scenarioEps: null,
+      affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };
+    for (const value of [base, { ...base, quantitativeCitations: [] }]) {
+      expect(scenarioSchema.safeParse(value)).toMatchObject({
+        success: false, error: { issues: [{ params: { reason: 'missing-clickable-source' } }] },
+      });
+    }
+    // The source is an actual SEC archive URL, but the legacy scenario exceeds its half cap.
+    const sourcedOverCap = scenarioSchema.safeParse({ ...base, segment: sample.segment, scenarioEps: 7,
+      affectedEarningsRatio: .3 });
+    expect(sourcedOverCap.success).toBe(false);
+    if (!sourcedOverCap.success) expect(sourcedOverCap.error.issues).not.toEqual(expect.arrayContaining([
+      expect.objectContaining({ params: { reason: 'missing-clickable-source' } }),
+    ]));
+    const riskSource = { source: 'official-sec-filing', url: sample.segment.url, date: sample.segment.date,
+      periodEnd: sample.segment.periodEnd };
+    expect(scenarioSchema.parse({ ...base, riskSource, quantitativeCitations: [] }).riskSource).toEqual(riskSource);
+    expect(scenarioSchema.safeParse({ ...base, riskSource: { ...riskSource, url: 'https://example.net/filing.htm' },
+      quantitativeCitations: [] }).success).toBe(false);
+    expect(scenarioSchema.parse({ ...base, news: sample.news, quantitativeCitations: [] }).riskEvidence).toBeNull();
+  });
+
+  it('reports missing evidence separately from a sourced invalid response, HTTP errors and 404', async () => {
+    const without = { ...sample, scenarioEps: null, affectedEarningsRatio: null, confidence: 'low',
+      news: [], segment: null, quantitativeCitations: [] };
+    const overCap = { ...sample, riskEvidence: 'A filing risk.', news: [], confidence: 'low' };
+    const signal = new AbortController().signal;
+    const response = vi.fn()
+      .mockResolvedValueOnce(Response.json(without))
+      .mockResolvedValueOnce(Response.json(overCap))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(new Response(null, { status: 404 }));
+    vi.stubGlobal('fetch', response);
+    try {
+      await expect(fetchScenario('TEST', signal)).rejects.toBeInstanceOf(ScenarioCitationUnavailable);
+      await expect(fetchScenario('TEST', signal)).rejects.not.toBeInstanceOf(ScenarioCitationUnavailable);
+      await expect(fetchScenario('TEST', signal)).rejects.toThrow('Scenario unavailable');
+      await expect(fetchScenario('TEST', signal)).resolves.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('binds an exact normalized amount to its own uppercase marker, period and currency', () => {
+    const q = { id: 'Q1', kind: 'revenue-proxy', source: 'official-quarterly', url: 'https://mops.twse.com.tw/mops/web/t163sb04',
+      date: '2026-11-17', period: '2026Q3', excerpt: '2026Q3 累計營收 1,234,567 千元；去年同期 2,345,678 千元',
+      number: '1,234,567', cap: .1, corroborates: false };
+    const input = { ...sample, segment: null, news: sample.news, scenarioEps: 9.4,
+      affectedEarningsRatio: .06, quantitativeCitations: [q] };
+    for (const evidence of ['2026Q3 [Q1] 1,234.567 百萬元（假設）', '假設 1234567 千元 [Q1]。', '假設 [Q1] 1,234,567,000 TWD。']) {
+      expect(scenarioSchema.parse({ ...input, evidence }).affectedEarningsRatio).toBe(.06);
+    }
+    for (const evidence of ['假設 [Q1] 1,234.568 百萬元。', '假設 [Q1] 1,234.567 百萬美元。',
+      '假設 [q1] 1,234.567 百萬元。', '假設 [Q1] 1,234.567。', '假設 2025Q3 [Q1] 1,234.567 百萬元。', '假設 2026 年第 4 季 [Q1] 1,234.567 百萬元。',
+      '假設 [Q1]；[Q2] 1,234.567 百萬元。']) {
+      expect(scenarioSchema.parse({ ...input, evidence }).affectedEarningsRatio).toBeNull();
+    }
+    const portion = { ...q, number: '8%', excerpt: '8% 相對下滑' };
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [portion],
+      evidence: '假設 [Q1] 比例 0.08。' }).affectedEarningsRatio).toBe(.06);
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [portion],
+      evidence: '假設 [Q1] 0.08。' }).affectedEarningsRatio).toBeNull();
+  });
+
+  it('matches the shared normalized-number cases exactly like the Python validator', () => {
+    expect(citationCases.cases.length).toBeGreaterThanOrEqual(40);
+    for (const { receipt, text, expected } of citationCases.cases) {
+      expect([text, trustedCitationNumber(receipt, text)]).toEqual([text, expected]);
+    }
+  });
+
+  it('halves every uncorroborated exposure kind but not an official adverse measurement', () => {
+    const url = 'https://doc.twse.com.tw/server-java/t57sb01?step=1&co_id=2308&year=115&mtype=F';
+    const product = { id: 'Q1', kind: 'product', source: 'official-mops-annual', url, date: '2026-05-10',
+      period: '2025-12-31', excerpt: '甲產品合併營收占比 60%', number: '60%', cap: .6, corroborates: false };
+    const taiwan = { ...sample, symbol: '2308.TW', generatedAt: '2026-12-17T16:20:01Z', segment: null, news: [],
+      baseline: { ...sample.baseline, currency: 'TWD', shareBasis: 'tw-restated' },
+      evidence: '依 [Q1] 60% 假設需求轉弱。', quantitativeCitations: [product] };
+    for (const [ratio, kept] of [[.3, true], [.3001, false], [.6, false]] as const) {
+      expect(scenarioSchema.parse({ ...taiwan, affectedEarningsRatio: ratio, scenarioEps: 10 * (1 - ratio) })
+        .affectedEarningsRatio).toBe(kept ? ratio : null);
+    }
+    const monthly = { id: 'Q2', kind: 'revenue-proxy', source: 'official-monthly',
+      url: 'https://openapi.twse.com.tw/v1/opendata/t187ap05_L', date: '2026-12-10', period: '2026-11',
+      excerpt: '當月營收 940 TWD；去年同月 1,000 TWD', number: '940', cap: .06, corroborates: false };
+    const both = { ...taiwan, evidence: '依 [Q1] 60% 假設需求轉弱；[Q2] 940 TWD。', quantitativeCitations: [product, monthly] };
+    expect(scenarioSchema.parse({ ...both, affectedEarningsRatio: .06, scenarioEps: 9.4 }).affectedEarningsRatio).toBe(.06);
+    expect(scenarioSchema.parse({ ...both, affectedEarningsRatio: .07, scenarioEps: 9.3 }).affectedEarningsRatio).toBeNull();
+  });
+
+  it('caps a current annual segment at half without distinct corroboration, including RSS-only', () => {
+    const segment = { ...sample.segment, excerpt: 'Operating income 40 USD; consolidated 500 USD', maxRatio: .08 };
+    const filed = { id: 'Q1', kind: 'segment', source: 'official-filing', url: segment.url, date: segment.date,
+      period: segment.periodEnd, excerpt: segment.excerpt, number: '40', cap: .08, corroborates: false };
+    const input = { ...sample, segment, evidence: '假設 [Q1] 40 USD。', quantitativeCitations: [filed] };
+    for (const ratio of [.0399, .04, .0401]) {
+      expect(scenarioSchema.parse({ ...input, affectedEarningsRatio: ratio, scenarioEps: 10 * (1 - ratio) })
+        .affectedEarningsRatio).toBe(ratio <= .04 ? ratio : null);
+    }
+    const adverse = { id: 'Q2', kind: 'revenue-proxy', source: 'article',
+      url: 'https://publisher.example.org/issuer-operations', date: '2026-11-25', period: '2026-11-25',
+      excerpt: 'issuer declined 8%', number: '8%', cap: .08, corroborates: true };
+    const both = { ...input, evidence: '假設 [Q1] 40 USD；獨立資料 [Q2] 8%。', affectedEarningsRatio: .08, scenarioEps: 9.2 };
+    expect(scenarioSchema.parse({ ...both, quantitativeCitations: [filed, adverse] }).affectedEarningsRatio).toBe(.08);
+    expect(scenarioSchema.parse({ ...both, quantitativeCitations: [filed, { ...adverse, url: segment.url + '#other' }] })
+      .affectedEarningsRatio).toBeNull();
   });
 
   it('withholds valuation for stale reports and changed periods, EPS or shares', () => {

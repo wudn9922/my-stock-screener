@@ -90,7 +90,8 @@ def limit_reason(session, key):
 
 
 def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=lambda: None, sleep=time.sleep,
-        explain=None, rss_stop=None, still=None, effort=None, lower=None, bounded_429_step=None):
+        explain=None, rss_stop=None, still=None, effort=None, lower=None, bounded_429_step=None,
+        input_holds=None):
     """chosen: list of (kind, company). Returns per-kind counters and result rows.
 
     still(kind, path) -> bool is checked right before the model request and right before
@@ -131,7 +132,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
         posts_before = providers.used.get(route, 0) if bounded_429_step is not None else None
         path = None
         try:
-            public, news, segments = pe.evidence_for(company, session, sec, stamp)
+            public, news, segments = pe.public_evidence_with_hold(company, session, sec, stamp, input_holds)
             path = output / (public["symbol"] + ".json")
             if check is not None and not check(kind, path):
                 raise pe.Skipped("Prior analysis retained")
@@ -263,6 +264,7 @@ def main(argv=None):
                          has_segments=lambda company: company["market"] == "US" and bool(sec.segments(company, current.date())))
     total = policy.planned(chosen)
     print("plan " + " ".join(f"{kind}={total[kind]}" for kind in KINDS), flush=True)
+    changes_from = len(pe.REPORT_CHANGES)
     if before is not None and before[0] == 0:
         stop_reason = "no free requests left today"
         counts = {kind: dict(written=0, skipped=0, failed=0) for kind in KINDS}
@@ -288,6 +290,7 @@ def main(argv=None):
                + policy.category_summary(chosen, counts, policy.remaining(selected, pe.OUTPUT, route, book, pe.now()))
                + "| Kind | Symbol | Status | Reason |\n|---|---|---|---|\n")
     content += "".join(f"| {kind} | {pe.normalize(symbol) or '-'} | {status} | {reason} |\n" for kind, symbol, status, reason in rows)
+    content += "\n" + pe.report_change_summary(pe.REPORT_CHANGES[changes_from:])
     pe.summary(env, content + "\n" + pe.provider_failure_summary(providers) + "\n" + aa.ATTRIBUTION)
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:

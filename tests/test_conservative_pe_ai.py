@@ -20,10 +20,13 @@ NOW = dt.datetime(2026, 11, 27, tzinfo=dt.timezone.utc)
 BASELINE = dict(eps=10, basis="annual", end="2025-12-31", annualEnd="2025-12-31",
                 currency="USD", shareBasis="us-reported", adrRatio=None)
 NEWS = [{"url": "https://news.google.com/rss/articles/a", "date": "2026-11-25", "title": "Test stock news"}]
+SEGMENT_EXCERPT = "Segment operating income: 40 USD; consolidated 100 USD"
 SEGMENTS = dict(url="https://www.sec.gov/Archives/edgar/test.htm", date="2026-02-05",
-                periodEnd="2025-12-31", facts={"Segment operating income": 0.4})
-ANSWER = dict(concern="風險", evidence="假設", affectedEarningsRatio=0.3, confidence="high",
-              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence="Segment operating income", riskEvidence=None)
+                periodEnd="2025-12-31", facts={SEGMENT_EXCERPT: 0.4})
+ANSWER = dict(concern="風險", evidence="假設該部門的營業利益下滑；財報分部原數 40 USD [Q1]。",
+              affectedEarningsRatio=0.2, confidence="high",
+              news=[{key: NEWS[0][key] for key in ("url", "date")}], segmentEvidence=SEGMENT_EXCERPT,
+              riskEvidence=None, quantitativeEvidence=[{"id": "Q1", "number": "40"}])
 PUBLIC = dict(symbol="TEST", market="US", companyName="Test Inc.", baseline=BASELINE)
 
 
@@ -53,9 +56,9 @@ class ScenarioTests(unittest.TestCase):
 
     def test_verified_citations_and_confidence(self):
         result = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
-        self.assertEqual(result["confidence"], "medium")
+        self.assertEqual(result["confidence"], "low")
         self.assertEqual(result["segment"]["maxRatio"], 0.4)
-        self.assertEqual(result["affectedEarningsRatio"], 0.3)
+        self.assertEqual(result["affectedEarningsRatio"], 0.2)
 
     def test_missing_segment_suppresses_numeric_valuation(self):
         answer = dict(ANSWER, segmentEvidence=None)
@@ -65,11 +68,15 @@ class ScenarioTests(unittest.TestCase):
         self.assertIsNone(result["segment"])
 
     def test_hallucinated_unbounded_or_unverified_evidence_is_rejected(self):
-        for changes in ({"affectedEarningsRatio": True}, {"affectedEarningsRatio": 0.41},
-                        {"news": [{"url": "https://invented.example/", "date": "2026-11-25"}]},
+        for changes in ({"news": [{"url": "https://invented.example/", "date": "2026-11-25"}]},
                         {"segmentEvidence": "invented"}, {"evidence": "https://invented.example/"}):
             with self.subTest(changes=changes), self.assertRaises(m.Invalid):
                 m.validate_answer(json.dumps(dict(ANSWER, **changes)), NEWS, SEGMENTS)
+        for ratio in (True, 0.41, float("nan")):
+            with self.subTest(ratio=ratio):
+                result = m.validate_answer(json.dumps(dict(ANSWER, affectedEarningsRatio=ratio)), NEWS, SEGMENTS)
+                self.assertIsNone(result["affectedEarningsRatio"])
+                self.assertEqual(result["concern"], ANSWER["concern"])
 
     def provider(self, session, env=None, state=None, publish=None, config=None):
         return m.Providers(session, env if env is not None else {
@@ -130,12 +137,23 @@ class ScenarioTests(unittest.TestCase):
             if "groq.com" in args[0]:
                 return post(*args, **kwargs)
             self.assertEqual(state["providers"]["cloudflare-qwen"], 1)
-            self.assertEqual(publish.call_count, 2)
+            # The Groq hold is persisted before fallback reserves Cloudflare.
+            self.assertEqual(publish.call_count, 3)
+            self.assertEqual(state["providerHolds"]["GROQ_API_KEY"]["cause"], "long-retry-after")
             self.assertIn("/accounts/" + "a" * 32 + "/ai/v1/chat/completions", args[0])
             return model_answer("groq", json.dumps(ANSWER))
         session.post.side_effect = dispatch
         self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "cloudflare-qwen")
         self.assertEqual(state["providers"]["groq-qwen"], 1)
+
+    def test_market_narrative_translates_internal_tokens_without_rewriting_citations(self):
+        raw = ANSWER | {"evidence": "（segments 為 null）參考 riskFactors，故將 affectedEarningsRatio 設為 null。"}
+        validated = m.validate_answer(json.dumps(raw), NEWS, SEGMENTS)
+        self.assertEqual(validated["evidence"], "（沒有可核對的分部資料）參考 財報揭露的風險因素，故無法估計盈餘減損比例。")
+        self.assertEqual(validated["segment"]["excerpt"], ANSWER["segmentEvidence"])
+        self.assertEqual(validated["news"], NEWS)
+        # No [Qn] citation and no hypothetical wording: the ratio is dropped (#887).
+        self.assertIsNone(validated["affectedEarningsRatio"])
 
     def test_invalid_answer_never_reasks_and_thought_is_excluded(self):
         for raw in ("not JSON", json.dumps(dict(ANSWER, segmentEvidence="fabricated"))):
@@ -148,7 +166,7 @@ class ScenarioTests(unittest.TestCase):
         session.post.return_value = response(payload={"candidates": [{"finishReason": "STOP",
             "content": {"parts": [{"text": "private reasoning", "thought": True}, {"text": json.dumps(ANSWER)}]}}]})
         result = self.provider(session, {"GEMINI_API_KEY": "fake"}).analyze(PUBLIC, NEWS, SEGMENTS)
-        self.assertEqual(result["affectedEarningsRatio"], 0.3)
+        self.assertEqual(result["affectedEarningsRatio"], 0.2)
         self.assertNotIn("private reasoning", json.dumps(result))
         self.assertEqual(session.post.call_args.kwargs["json"]["generationConfig"]["thinkingConfig"]["includeThoughts"], False)
 
@@ -169,7 +187,7 @@ class ScenarioTests(unittest.TestCase):
             path = Path(directory) / "TEST.json"
             answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
             m.write_report(path, PUBLIC, dict(answer, provider="gemini-hydrogen", model="gemini-4-hydrogen"), NOW)
-            self.assertEqual(json.loads(path.read_text())["scenarioEps"], 7)
+            self.assertEqual(json.loads(path.read_text())["scenarioEps"], 8)
             self.assertTrue(m.recent(path, NOW + dt.timedelta(days=29), BASELINE))
             self.assertFalse(m.recent(path, NOW + dt.timedelta(days=29), dict(BASELINE, eps=11)))
             self.assertFalse(m.recent(path, NOW + dt.timedelta(days=30), BASELINE))
@@ -257,7 +275,7 @@ class ScenarioTests(unittest.TestCase):
             result = m.probe({"TEST": PUBLIC}, Mock(), sec, provider, current=lambda: NOW)
         write.assert_not_called()
         publish.assert_not_called()
-        self.assertIn("0.3 / medium", result)
+        self.assertIn("0.2 / low", result)
         self.assertEqual(session.post.call_count, 4)
         bodies = [c.kwargs["json"] for c in session.post.call_args_list]
         prompts = [b["contents"][0]["parts"][0]["text"] if "contents" in b else b["messages"][0]["content"] for b in bodies]
@@ -306,13 +324,11 @@ class ScenarioTests(unittest.TestCase):
         for change, reason in (
             ({"concern": private + " https://example.com"}, "concern-text"),
             ({"evidence": None}, "evidence-text"),
-            ({"affectedEarningsRatio": True}, "ratio"),
             ({"confidence": private}, "confidence"),
-            ({"news": []}, "news-count"),
+            ({"news": [], "segmentEvidence": None, "quantitativeEvidence": []}, "missing-clickable-source"),
             ({"news": [{"url": private}]}, "citation-schema"),
             ({"news": [{"url": "https://example.com", "date": NEWS[0]["date"]}]}, "citation-not-in-input"),
             ({"segmentEvidence": private}, "segment-not-in-input"),
-            ({"affectedEarningsRatio": 0.41}, "ratio-exceeds-segment"),
         ):
             cases.append(("groq", model_answer("groq", json.dumps(dict(ANSWER, **change))), "validation:" + reason))
         for family, outcome, reason in cases:
@@ -320,20 +336,21 @@ class ScenarioTests(unittest.TestCase):
                 with self.subTest(family=family, reason=reason, mode=mode):
                     session = Mock()
                     attempts = 3 if reason in ("http-503", "timeout", "connection") else 1
-                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input"):
+                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source"):
                         attempts = 2  # One corrective request; a twice-invalid answer stays a hard failure.
                     session.post.side_effect = [outcome] * attempts
                     config = [row for row in m.load_providers() if row["id"] ==
                               ("gemini-hydrogen" if family == "gemini" else "groq-qwen")]
                     provider = self.provider(session, {config[0]["secret"]: secret}, config=config)
                     key = config[0]["id"]
-                    with patch.object(m, "evidence_for", return_value=(public, NEWS, SEGMENTS)):
+                    verified = None if reason == "validation:missing-clickable-source" else SEGMENTS
+                    with patch.object(m, "evidence_for", return_value=(public, NEWS, verified)):
                         if mode == "probe":
                             content = m.probe({"TEST": public}, Mock(), Mock(), provider, current=lambda: NOW)
                             self.assertIn(f"| TEST | {reason} |", content)
                         else:
                             with self.assertRaises((m.Invalid, m.Transient)):
-                                provider.analyze(public, NEWS, SEGMENTS)
+                                provider.analyze(public, NEWS, verified)
                             content = m.provider_failure_summary(provider)
                             self.assertIn(f"| {key} | {reason} | {attempts} |", content)
                     self.assertEqual(provider.failures, {key: {reason: attempts}})
@@ -387,6 +404,7 @@ class ScenarioTests(unittest.TestCase):
                   patch.object(m, "Providers", return_value=provider),
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
                   patch.object(m, "evidence_for", return_value=(PUBLIC, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
@@ -493,7 +511,7 @@ class ScenarioTests(unittest.TestCase):
                     "message": {"reasoning": "secret reasoning", "content": "<think>{bad}</think>" + raw}}]})
             provider = self.provider(session, config=[row])
             result = provider.analyze(PUBLIC, NEWS, SEGMENTS)
-            self.assertEqual(result["affectedEarningsRatio"], 0.3)
+            self.assertEqual(result["affectedEarningsRatio"], 0.2)
             self.assertNotIn("secret reasoning", json.dumps(result))
             kwargs = session.post.call_args.kwargs
             self.assertEqual(kwargs["timeout"], timeout)
@@ -968,7 +986,7 @@ class SegmentBuilderTests(unittest.TestCase):
             with self.subTest(status=status), TemporaryDirectory() as directory:
                 path = Path(directory) / "segments.json"
                 old = cached_row()
-                write_cache(path, {"AAA": old, "BBB": old})
+                write_cache(path, {"BBB": old, "CCC": old})
                 session = Mock()
                 replies = []
                 for code, body in [(200, self.submissions("0000320193-26-000026")), (200, IXBRL_TOTAL),
@@ -987,7 +1005,7 @@ class SegmentBuilderTests(unittest.TestCase):
                 rows = json.loads(path.read_text())["rows"]
                 self.assertEqual(rows["AAA"]["accession"], "0000320193-26-000026")
                 self.assertEqual(rows["BBB"], old)
-                self.assertNotIn("CCC", rows)
+                self.assertEqual(rows["CCC"], old)  # Unvisited rows stay untouched after the stop.
                 self.assertEqual(session.get.call_count, 4)
                 self.assertTrue(any(f"SEC HTTP {status}" in str(call) for call in log.call_args_list))
 

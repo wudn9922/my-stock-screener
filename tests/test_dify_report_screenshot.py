@@ -470,6 +470,36 @@ class CaptureFlowTest(unittest.TestCase):
         self.assertEqual([row["name"] for row in captured], ["WSJ"])
         self.assertIn("早於上次", failed[0]["reason"])
 
+    def test_http_status_from_actual_capture_distinguishes_refusal_missing_and_rate_limit(self):
+        cases = (
+            (401, "", "access-denied", "擷取遭來源拒絕"),
+            (403, "", "access-denied", "擷取遭來源拒絕"),
+            (404, "", "replay-no-resource", "找不到可回放的頁面"),
+            (410, "", "replay-no-resource", "找不到可回放的頁面"),
+            (429, "", "replay-rate-limited", "回放來源暫時限制請求"),
+            (503, "", "capture-failed", "擷取失敗"),
+            (200, "Verification Required", "access-denied", "擷取遭來源拒絕"),
+        )
+        now = datetime(2026, 12, 18, 10, tzinfo=timezone.utc)
+        old_snapshot = "2026-12-07T12:00:00+00:00"
+        for status, content, code, label in cases:
+            with self.subTest(status=status, content=content):
+                state = {"sources": {"WSJ": {"snapshot": old_snapshot}}}
+                for attempt in range(1, 8):
+                    page = FakePage([FakeFrame(content)], status=status)
+                    captured, failures, publish = self.capture(page, state)
+                    self.assertEqual((captured, len(failures), len(page.goto_urls)), ([], 2, 2))
+                    self.assertEqual(page.screenshots, [])
+                    publish.assert_not_called()
+                    send, notices = news_screenshots.prepare_news_items(captured, failures, now, state)
+                    self.assertEqual(send, [])
+                    self.assertEqual(state["sources"]["WSJ"]["snapshot"], old_snapshot)
+                    notice = next(item for item in notices if item["name"] == "WSJ")
+                    self.assertEqual((notice["failureCode"], notice["streak"]), (code, attempt))
+                    detail = f"（{label}）" if attempt == 1 else f"（{label}，已連續 7 次）" if attempt == 7 else ""
+                    self.assertEqual(dify_report.no_news_lines([notice]),
+                                     f"📰 WSJ：未取得新截圖{detail}；原站 https://www.wsj.com/")
+
     def test_unscrollable_page_is_rejected(self):
         page = FakePage([FakeFrame("Top stories")], scroll_y=0)
         captured, failures, _ = self.capture(page)
@@ -605,7 +635,7 @@ class PublishScreenshotsTest(unittest.TestCase):
 
 
 class NewsDedupTest(unittest.TestCase):
-    """每天送出的圖另存不覆寫的檔名；相同或失敗的來源只寫「今日無新聞」。"""
+    """截圖缺少或重複時顯示實際狀態，不誤稱沒有新聞。"""
 
     NOW = datetime(2026, 11, 6, 9, 30, tzinfo=timezone.utc)
 
@@ -646,15 +676,20 @@ class NewsDedupTest(unittest.TestCase):
         send, no_news = self.prepare([dict(first)], [], state, self.NOW + timedelta(days=1))
         self.assertEqual(send, [])
         self.assertEqual(no_news, [{"name": "WSJ", "reason": "same", "streak": 0}])
-        self.assertEqual(dify_report.no_news_lines(no_news), "📰 WSJ：今日無新聞")
+        self.assertEqual(dify_report.no_news_lines(no_news),
+                         "📰 WSJ：截圖與上次相同，未重送；原站 https://www.wsj.com/")
 
     def test_failed_transport_does_not_publish_raw_errors_or_advance_snapshot(self):
         old = {"snapshot": "2026-11-05T11:00:00Z", "sentAt": "2026-11-05T13:00:00Z"}
         state = {"sources": {"Barron's": dict(old)}}
-        self.prepare([], [{"name": "Barron's", "reason": "NS_ERROR_NET_RESET private-detail"}], state)
+        send, no_news = self.prepare([], [{"name": "Barron's", "reason": "NS_ERROR_NET_RESET private-detail"}], state)
+        self.assertEqual(send, [])
         self.assertNotIn("private-detail", json.dumps(state))
         self.assertEqual(state["sources"]["Barron's"], {**old, "lastFailure": self.NOW.isoformat(),
                                                        "failureCode": "connection-reset", "failStreak": 1})
+        message = dify_report.no_news_lines(no_news)
+        self.assertEqual(message, "📰 Barron's：未取得新截圖（連線重設）；原站 https://www.barrons.com/")
+        self.assertNotIn("private-detail", message)
 
     def test_changed_image_is_sent_with_a_new_name_and_old_file_kept(self):
         state = {"version": 1, "sources": {}}
@@ -670,17 +705,31 @@ class NewsDedupTest(unittest.TestCase):
         state = {"version": 1, "sources": {}}
         lines = []
         for day in range(1, 9):
-            _, no_news = self.prepare([], [{"name": "Barron's", "reason": "401"}], state,
+            _, no_news = self.prepare([], [{"name": "Barron's", "reason": "網站回傳防機器人驗證頁：HTTP 401"}], state,
                                       self.NOW + timedelta(days=day))
             lines.append(dify_report.no_news_lines(no_news))
-        self.assertIn("網站擋下截圖", lines[0])
+        self.assertIn("擷取遭來源拒絕", lines[0])
         self.assertNotIn("連續", lines[0])
-        self.assertTrue(all(line == "📰 Barron's：今日無新聞" for line in lines[1:6] + lines[7:]))
-        self.assertIn("已連續 7 天", lines[6])
+        self.assertTrue(all(line == "📰 Barron's：未取得新截圖；原站 https://www.barrons.com/"
+                            for line in lines[1:6] + lines[7:]))
+        self.assertIn("已連續 7 次", lines[6])
         # 恢復成功後連續失敗歸零
         item = {"name": "Barron's", "path": self.shot("barrons", b"back"), "url": None}
         self.prepare([item], [], state)
         self.assertEqual(state["sources"]["Barron's"]["failStreak"], 0)
+
+    def test_timeout_and_expiry_do_not_claim_news_absence_or_a_block(self):
+        for raw, detail in (("Page.goto: Timeout exceeded", "連線逾時"),
+                            ("Wayback 回放時間超出範圍", "近期存檔已過期"),
+                            ("網站回傳防機器人驗證頁：HTTP 503", "擷取失敗"),
+                            ("私有輸出和網址 https://example.invalid/secret", "擷取失敗")):
+            with self.subTest(raw=raw):
+                send, notices = self.prepare([], [{"name": "WSJ", "reason": raw}], {"sources": {}})
+                self.assertEqual(send, [])
+                line = dify_report.no_news_lines(notices)
+                self.assertEqual(line, f"📰 WSJ：未取得新截圖（{detail}）；原站 https://www.wsj.com/")
+                for forbidden in ("今日無新聞", "遭來源拒絕", raw, "example.invalid"):
+                    self.assertNotIn(forbidden, line)
 
     def test_prune_keeps_recent_and_unrelated_files(self):
         os.makedirs(self.news)
@@ -727,6 +776,49 @@ class NewsDedupTest(unittest.TestCase):
 
 
 class NewsDigestTest(unittest.TestCase):
+    def test_connection_reset_stages_no_new_image_separately_from_a_duplicate(self):
+        now = datetime(2026, 12, 18, 9, 28, tzinfo=timezone.utc)
+        for same_image in (True, False):
+            with self.subTest(same_image=same_image), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                digest = Path("docs/report/news-digest.json")
+                digest.parent.mkdir(parents=True)
+                previous = b'{"latest":{"screenshots":[{"file":"old.jpg"}]}}'
+                digest.write_bytes(previous)
+                unchanged = Path("barrons.jpg")
+                unchanged.write_bytes(b"synthetic-repeat")
+                state = {"sources": {"Barron's": {"sha256": dify_report.file_sha256(unchanged)}}}
+                screenshots = [{"name": "Barron's", "path": str(unchanged), "url": None}] if same_image else []
+                failures = [{"name": "WSJ", "reason": "Page.goto: NS_ERROR_NET_RESET private-detail"}]
+                if not same_image:
+                    failures.append({"name": "Barron's", "reason": "Page.goto: Timeout exceeded"})
+                captured, notices = dify_report.prepare_news_items(screenshots, failures, now, state)
+                with mock.patch.multiple(
+                    dify_report,
+                    capture_prepare_and_publish=mock.Mock(return_value=(captured, notices)),
+                    fetch_yahoo_realtime_trending=mock.Mock(return_value="NVDA"),
+                    fetch_us_rates_report=mock.Mock(return_value=""),
+                    run_dify_workflow=mock.DEFAULT,
+                    intended_day=mock.Mock(return_value=now.date()),
+                    send_line_report=mock.DEFAULT,
+                    stage=mock.DEFAULT,
+                ) as patched, mock.patch("report_line_messages.push_line_messages") as push:
+                    self.assertEqual(dify_report.main(), 0)
+                self.assertEqual(captured, [])
+                self.assertEqual(state["sources"]["WSJ"]["failureCode"], "connection-reset")
+                patched["run_dify_workflow"].assert_not_called()
+                patched["send_line_report"].assert_not_called()
+                push.assert_not_called()
+                patched["stage"].assert_called_once()
+                producer, day, messages = patched["stage"].call_args.args
+                self.assertEqual((producer, day), ("dify", "2026-12-18"))
+                self.assertEqual([m["type"] for m in messages], ["text"])
+                self.assertIn("WSJ：未取得新截圖（連線重設）；原站 https://www.wsj.com/", messages[0]["text"])
+                barrons = "截圖與上次相同，未重送" if same_image else "未取得新截圖（連線逾時）"
+                self.assertIn(f"Barron's：{barrons}；原站 https://www.barrons.com/", messages[0]["text"])
+                for forbidden in ("old.jpg", "今日無新聞", "遭來源拒絕", "private-detail"):
+                    self.assertNotIn(forbidden, messages[0]["text"])
+                self.assertEqual(digest.read_bytes(), previous)
+
     def test_public_news_uses_daily_source_before_line_only_enrichment(self):
         from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID as owner
         import yaml

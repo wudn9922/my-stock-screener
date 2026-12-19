@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { indicatorLiquiditySchema, liquidityMatches } from './indicatorLiquidity';
 
 /**
  * Daily screener report (`report/latest.json`, written by the Python report job).
@@ -379,7 +380,7 @@ const indexWarningSchema = z.object({
 const warningMarketSchema = z.object({
   asOf: warningDate, universeCount: z.number().int().positive(), evaluated: z.number().int().nonnegative(),
   listingAsOf: warningDate, series: z.array(marketWarningPoint).min(1).refine(ordered), latest: marketWarningPoint,
-  countP30PriorSamples: z.number().int().nonnegative().optional(),
+  countP30PriorSamples: z.number().int().nonnegative().optional(), liquidity: indicatorLiquiditySchema.optional(),
   indices: z.record(z.string(), indexWarningSchema), limitations: z.array(z.string()),
   update: warningUpdate.optional(),
 }).refine(value => value.latest.date === value.asOf && JSON.stringify(value.latest) === JSON.stringify(value.series.at(-1)) && value.evaluated <= value.universeCount);
@@ -419,7 +420,13 @@ export const marketWarningsSchema = z.object({
         ctx.addIssue({ code: 'custom', message: 'Inconsistent market update provenance' });
     }
     if (!('asOf' in market)) continue;
-    if (market.evaluated / market.universeCount < data.params.minCoverage || market.evaluated < data.params.minEvaluated)
+    const receipt = market.liquidity;
+    if (!liquidityMatches(receipt, key, market.asOf, market.universeCount, market.evaluated)) {
+      ctx.addIssue({ code: 'custom', path: ['markets', key, 'liquidity'], message: 'Invalid market liquidity coverage' });
+    }
+    // Only confirmed low-volume names leave the denominator; unknowns remain.
+    const denominator = receipt?.coverageUniverse ?? market.universeCount;
+    if (denominator <= 0 || market.evaluated / denominator < data.params.minCoverage || market.evaluated < data.params.minEvaluated)
       ctx.addIssue({ code: 'custom', message: 'Insufficient full-market coverage' });
     if (data.params.markets[key].indices.some(symbol => !market.indices[symbol])) ctx.addIssue({ code: 'custom', message: 'Missing index' });
     for (const [symbol, index] of Object.entries(market.indices)) {

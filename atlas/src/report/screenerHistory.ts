@@ -10,7 +10,7 @@ import {
   parseGrowthFile,
   parseReportGrowth,
   type GrowthFile,
-} from "../fundamentals/GrowthProvider";
+} from "../fundamentals/growthData";
 import { ValuationProvider } from "../fundamentals/ValuationProvider";
 import {
   getScreenerPeFigures,

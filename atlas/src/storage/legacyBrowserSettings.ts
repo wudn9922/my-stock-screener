@@ -2,7 +2,7 @@ import { z } from 'zod';
 import { accessState } from '../auth/access';
 import { canPersist, getStorageContextKey, userStorage } from '../auth/storage';
 import { sitePreferences } from '../app/sitePreferences';
-import { FILTER_PARAM_PATTERN } from '../pages/screenerFilters';
+import { FILTER_PARAM_PATTERN } from '../pages/screenerFilters/pattern';
 import { parseAggMode, parseWeightMode } from '../pages/themesMapModel';
 import { PERIODS } from '../report/themes';
 import { parameterDocumentSchema, PARAMETER_STORAGE_KEY } from '../cloud/localParameters';

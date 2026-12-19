@@ -6,6 +6,8 @@ on:
       - 'atlas/**'
       - 'scripts/build_market_calendar.py'
       - 'tests/test_market_calendar.py'
+      - 'scripts/build_mexc_equity_catalog.py'
+      - 'tests/test_build_mexc_equity_catalog.py'
       - '.github/workflows/market-calendar.yml'
       - 'scripts/build_market_extras.py'
       - 'tests/test_market_extras.py'
@@ -56,7 +58,6 @@ on:
       - '.github/workflows/breadth-calibration.yml'
       - 'tests/test_report_metrics.py'
       - 'tests/test_market_volume_scope.py'
-      - 'Dockerfile.discord-query'
       - '.github/workflows/cloud-run.yml'
       - 'supabase/functions/user-settings/**'
       - 'supabase/functions/monitor-signals/**'
@@ -310,6 +311,7 @@ jobs:
           python -m unittest discover -s tests -p 'test_backfill_q4_eps_8k*.py' -v
           python -m unittest discover -s tests -p test_financials.py -v
           python -m unittest discover -s tests -p test_market_calendar.py -v
+          python -m unittest discover -s tests -p test_build_mexc_equity_catalog.py -v
           python -m unittest discover -s tests -p test_market_extras.py -v
           python -m unittest discover -s tests -p test_bond_research.py -v
           python -m unittest discover -s tests -p test_rates.py -v

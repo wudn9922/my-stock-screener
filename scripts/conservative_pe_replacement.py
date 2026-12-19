@@ -198,14 +198,12 @@ def report_score(book, report):
     model, effort = report.get("model"), report.get("modelEffort")
     if not isinstance(model, str) or not model:
         return None
-    if model in (pe.ORCA_1214_FREE_MODEL, pe.ORCA_1214_UPSTREAM_MODEL):
+    if aa.deepseek_v41(model):
         entry = book.routes.get("orca-v41-1214")
-        if (entry is None or report.get("provider") != pe.ORCA_ROUTE
-                or report.get("modelRevision") != "1214" or entry.version != "1214"
+        if (entry is None or entry.provider != pe.ORCA_ROUTE or entry.version != "1214"
                 or entry.model != pe.ORCA_1214_FREE_MODEL):
             return None
-        return max((level.score for level in entry.levels
-                    if level.effort == effort and level.score is not None), default=None)
+        return aa.verified_1214_score(report, ((level.effort, level.score) for level in entry.levels))
     if isinstance(effort, str) and effort.strip():
         wanted = effort.strip().lower()
         levels = [level.score for entry in book.routes.values() for level in entry.levels

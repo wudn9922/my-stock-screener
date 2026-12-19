@@ -10,7 +10,7 @@ import { PushPanel } from '../push/PushPanel';
 import { webPushEnabled } from '../push/pushConfig';
 import { AppUpdate } from '../pwa/AppUpdate';
 import { DataHealthPanel } from '../ui/DataHealthPanel';
-import { StorageModeNotice } from '../ui/StorageAdminPanel';
+import { StorageModeNotice } from '../ui/StorageModeNotice';
 import { MeColorRow, MeGroup, MeRow, MeSubview, CONSOLE_VIEW_TITLES } from '../ui/MeHome';
 import { useCompactLayout } from '../ui/useCompactLayout';
 import { serializeRoute, type ConsoleView, type Route } from '../app/routes';
@@ -20,7 +20,7 @@ import { UpcomingEventsCard } from '../ui/UpcomingEventsCard';
 import { WatchlistChanges } from '../ui/WatchlistChanges';
 import { explainWatchlistChanges, type WatchlistChangeReasons } from '../watchlists/reasons';
 import { HelpDisclosure } from '../ui/HelpDisclosure';
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { PageProps } from './pageProps';
 import { SecRadar } from '../ui/research/SecRadar';
 import { ParameterConsole } from '../ui/ParameterConsole';
@@ -35,7 +35,7 @@ import { cloudRestoreSession, cloudRowName, importCloudWatchlists } from '../wat
 import { watchlistCloudSync } from '../watchlists/sync';
 import { activeChips, countFilters, needsGrowth, parseFilters } from './screenerFilters';
 import { loadUniverse, UNIVERSE_GROUP_KEYS, universeMarketOf } from '../report/universe';
-import { loadMarketGrowth } from '../fundamentals/GrowthProvider';
+
 import {
   FIXED_PARAMETER_GROUPS,
   parameterStorageMessage,
@@ -50,7 +50,7 @@ import type { GroupItem } from '../report/schema';
 import '../ui/research.css';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
-import { StorageAdminPanel } from '../ui/StorageAdminPanel';
+
 import { getDailyBars, getScreenerPeFigures } from '../app/dataSources';
 import { loadScreenerFixedMAs } from './screenerFixedMAs';
 import { HoldingsPanel } from '../holdings/HoldingsPanel';
@@ -62,6 +62,11 @@ import { loadPeRiverFile } from '../fundamentals/peRiverRank';
 import { usePageActive, useWhileActive } from '../app/pageActivity';
 import { chartList } from '../app/listContext';
 import { watchlistActionsRequest } from '../app/watchlistActionsRequest';
+
+const StorageAdminPanel = lazy(() => import('../ui/StorageAdminPanel').then(module => ({ default: module.StorageAdminPanel })));
+function StorageAdminSection() {
+  return <Suspense fallback={<p role="status">正在載入管理設定…</p>}><StorageAdminPanel /></Suspense>;
+}
 
 type CloudList = CloudWatchlist;
 
@@ -270,7 +275,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         dataDate = group.items.find((entry) => entry.asOf)?.asOf ?? report.report.reportDate;
       }
       if (!dataDate) throw new Error('來源缺少資料日期；沒有改動上次名單。');
-      const growth = needsGrowth(parseFilters(selected.filters)) ? await loadMarketGrowth(selected.market, attempt > 0) : undefined;
+      const growth = needsGrowth(parseFilters(selected.filters)) ? await (await import('../fundamentals/GrowthProvider')).loadMarketGrowth(selected.market, attempt > 0) : undefined;
       const fixedMAs = parseFilters(selected.filters).ema20
         ? await loadScreenerFixedMAs(items, await settingsApi<ParameterStock[]>('stocks.list'), getDailyBars)
         : undefined;
@@ -583,7 +588,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         case 'backup':
           return backupContent;
         case 'admin':
-          return <StorageAdminPanel />;
+          return <StorageAdminSection />;
       }
     };
     return (
@@ -690,7 +695,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
           reportDate={report.status === 'ok' ? report.report.reportDate : null}
           generatedAt={report.status === 'ok' ? report.report.generatedAt : null} /><PushPanel /></section>
       ) : tab === 'admin'  && access.isAdmin ? (
-        <StorageAdminPanel />
+        <StorageAdminSection />
       ) : tab === 'manage' ? (
         <ListManager openChart={openChart} navigate={navigate} />
       ) : tab === 'parameters' ? (
