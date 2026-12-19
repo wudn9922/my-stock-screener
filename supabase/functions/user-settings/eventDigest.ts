@@ -5,6 +5,8 @@ import { ATLAS_ORIGIN, ATLAS_PATH, sendToUser, WebPushError, type PushDeps, type
 const FILE = `${ATLAS_ORIGIN}/my-stock-screener/report/upcoming-events.json`;
 const MAX_REPORT_BYTES = 2_000_000;
 const DAY = 86_400_000;
+const SOURCE_WARN_AGE = 36 * 60 * 60_000;
+const DELIVERY_LEASE_AGE = 2 * 60_000;
 export const DIGEST_BATCH = 40;
 const MAX_EVENTS_PER_OWNER = 6000;
 const TAIWAN = /^\d{4,6}[A-Z]?\.TW(?:O)?$/;
@@ -22,7 +24,10 @@ export type Result = 'accepted' | 'partial' | 'no-target' | 'unknown' | 'failed'
 type DeliveryStatus = Result | 'reserved' | 'sending';
 type Row = Record<string, unknown>;
 export type DigestEvent = { market: Market; symbol: string; kind: Kind; date: string; key: string };
-export type Delivery = { id: string; channel: Channel; body: string; status: DeliveryStatus; attempts: number };
+export type Delivery = {
+  id: string; channel: Channel; body: string; status: DeliveryStatus; attempts: number;
+  started_at?: string | null; retry_at?: string | null;
+};
 export type DigestDeps = {
   now: () => number;
   due: (day: string) => Promise<string[]>;
@@ -69,7 +74,13 @@ export async function requireDigestTrigger(presented: string | null, secret: str
 }
 
 export async function fetchDigestReport(fetcher: typeof fetch) {
-  const response = await fetcher(FILE, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  let response: Response;
+  try {
+    response = await fetcher(FILE, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(12000) });
+  } catch {
+    // Match HTTP failures without exposing raw DNS, timeout or redirect details.
+    throw new WebPushError(503, '事件資料暫無法讀取。', 'event_source');
+  }
   if (!response.ok || !response.body) throw new WebPushError(503, '事件資料暫無法讀取。', 'event_source');
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8', { fatal: true });
@@ -89,9 +100,14 @@ export async function fetchDigestReport(fetcher: typeof fetch) {
   } finally { reader.releaseLock(); }
 }
 
+const reportTimestamp = (raw: unknown) => {
+  const stamp = obj(raw)?.generatedAt;
+  return typeof stamp === 'string' ? Date.parse(stamp) : NaN;
+};
+
 export function digestEvents(raw: unknown, start: string, now: number): DigestEvent[] {
   const doc = obj(raw), rows = doc?.events;
-  const generated = typeof doc?.generatedAt === 'string' ? Date.parse(doc.generatedAt) : NaN;
+  const generated = reportTimestamp(raw);
   if (doc?.version !== 1 || !Array.isArray(rows) || rows.length > 30_000
       || !Number.isFinite(generated) || now - generated > 4 * DAY || generated - now > 300_000)
     throw new WebPushError(503, '事件資料尚未更新。', 'event_source');
@@ -167,14 +183,23 @@ export async function runEventDigest(deps: DigestDeps) {
   const now = deps.now();
   const clock = Object.fromEntries(taipei.formatToParts(now).map(p => [p.type, p.value]));
   const day = `${clock.year}-${clock.month}-${clock.day}`;
-  const result = { scanned: 0, accepted: 0, partial: 0, unavailable: 0, deferred: 0 };
+  // All watchdog fields are aggregate only. No symbols, recipient keys or raw
+  // transport payloads leave the scheduler handler.
+  const result = { scanned: 0, accepted: 0, partial: 0, unavailable: 0, deferred: 0,
+    source: 'not-checked' as 'not-checked' | 'current' | 'aged',
+    agedDeliveries: 0, ambiguousDeliveries: 0 };
   if (clock.hour !== '20' || Number(clock.minute) < 5) return result;
   const owners = await deps.due(day);
   if (owners.length > DIGEST_BATCH || owners.some(owner => !ACCOUNT_KEY_PATTERN.test(owner))
       || new Set(owners).size !== owners.length) throw new WebPushError(503, '事件通知服務暫時無法使用。', 'event_state');
-  if (clock.minute === '05') await deps.expire();
-  if (!owners.length) return result;
-  const events = digestEvents(await deps.report(), day, now);
+  const firstSlot = clock.minute === '05';
+  if (firstSlot) await deps.expire();
+  if (!owners.length && !firstSlot) return result;
+  // Keep stale/invalid source a failed HTTP job, not a green run that silently
+  // skipped notification. The Edge caller emits a sanitized source watchdog.
+  const report = await deps.report();
+  const events = digestEvents(report, day, now);
+  result.source = now - reportTimestamp(report) >= SOURCE_WARN_AGE ? 'aged' : 'current';
   const deliver = async (owner: string, delivery: Delivery) => {
     const attempt = await deps.claim(owner, delivery.id);
     if (attempt === null) return;
@@ -184,6 +209,7 @@ export async function runEventDigest(deps: DigestDeps) {
       else outcome = await deps.send(owner, delivery.channel, delivery.id, { title, body: delivery.body, url, tag: `atlas-events-${day}` }, attempt);
     } catch { outcome = 'retryable'; } // Store classifies ambiguity only at the actual transport boundary.
     const lineUncertain = delivery.channel === 'line' && outcome === 'ambiguous';
+    if (outcome === 'ambiguous' || outcome === 'unknown') result.ambiguousDeliveries++;
     let status: Result = outcome === 'ambiguous' ? 'retryable' : outcome;
     const finished = deps.now();
     const nextTick = taipei.format((Math.floor(finished / 60_000) + 1) * 60_000);
@@ -199,6 +225,11 @@ export async function runEventDigest(deps: DigestDeps) {
       if (!(await deps.startScan(owner, day))) return;
       if (await deps.allowed(owner)) {
         const existing = await deps.deliveries(owner, day);
+        result.agedDeliveries += existing.filter(row => {
+          const stamp = row.status === 'sending' ? row.started_at : row.status === 'retryable' ? row.retry_at : null;
+          const dueAt = typeof stamp === 'string' ? Date.parse(stamp) : NaN;
+          return Number.isFinite(dueAt) && now - dueAt >= DELIVERY_LEASE_AGE;
+        }).length;
         let candidates: DigestEvent[] = [];
         if (events.length && channels.some(channel => !existing.some(row => row.channel === channel))) {
           const mine = await deps.owned(owner);
@@ -229,6 +260,14 @@ export async function runEventDigest(deps: DigestDeps) {
       result.scanned++;
     } catch { result.unavailable++; }
   };
-  for (let i = 0; i < owners.length; i += 8) await Promise.all(owners.slice(i, i + 8).map(runOwner));
+  // Preserve Supabase's order: unvisited accounts take precedence over retries.
+  // Reordering the bounded cohort would undo that priority under a deadline.
+  const batch = owners;
+  let next = 0;
+  // Keep the same peak of eight active accounts; one slow lookup occupies only
+  // its own worker and cannot block the other workers from taking the next batch item.
+  await Promise.all(Array.from({ length: Math.min(batch.length, 8) }, async () => {
+    while (next < batch.length) await runOwner(batch[next++]);
+  }));
   return result;
 }

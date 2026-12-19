@@ -10,6 +10,12 @@ DIFY_API_KEY = os.environ.get("DIFY_API_KEY")
 DIFY_USER = "github-actions-bot"
 
 
+class DifyHttpError(RuntimeError):
+    def __init__(self, status):
+        self.status = status
+        super().__init__(f"Dify 暫時性伺服器錯誤：HTTP {status}")
+
+
 def upload_image_to_dify(image_path):
     """
     將本機圖片上傳至 Dify。
@@ -60,14 +66,14 @@ def upload_image_to_dify(image_path):
     if not response.ok:
         raise RuntimeError(
             f"Dify 圖片上傳失敗："
-            f"{response.status_code} {response.text}"
+            f"HTTP {response.status_code}"
         )
 
     upload_id = response.json().get("id")
 
     if not upload_id:
         raise RuntimeError(
-            f"Dify 沒有回傳檔案 ID：{response.text}"
+            "Dify 沒有回傳檔案 ID。"
         )
 
     print(f"已上傳至 Dify：{image_path}")
@@ -108,7 +114,7 @@ def run_dify_workflow(captured_items, trending_stocks):
 
         except Exception as e:
             print(
-                f"{item['name']} 上傳至 Dify 失敗：{e}"
+                f"新聞截圖上傳至 Dify 失敗：{type(e).__name__}"
             )
 
     if not dify_images:
@@ -188,21 +194,14 @@ def run_dify_workflow(captured_items, trending_stocks):
                 # 4xx 通常是 API Key、輸入變數或工作流設定問題，
                 # 重試通常沒有意義。
                 if 400 <= response.status_code < 500:
-                    error_text = response.text[:1500]
-
                     raise ValueError(
                         f"Dify 請求設定錯誤："
-                        f"{response.status_code} {error_text}"
+                        f"HTTP {response.status_code}"
                     )
 
                 # 502、503、504 等伺服器錯誤可進行重試
                 if response.status_code >= 500:
-                    error_text = response.text[:1500]
-
-                    raise RuntimeError(
-                        f"Dify 暫時性伺服器錯誤："
-                        f"{response.status_code} {error_text}"
-                    )
+                    raise DifyHttpError(response.status_code)
 
                 response.raise_for_status()
 
@@ -237,10 +236,7 @@ def run_dify_workflow(captured_items, trending_stocks):
                         event = json.loads(event_json)
 
                     except json.JSONDecodeError:
-                        print(
-                            "忽略無法解析的 Dify 串流資料："
-                            f"{event_json[:200]}"
-                        )
+                        print("忽略無法解析的 Dify 串流資料。")
                         continue
 
                     event_name = event.get("event", "")
@@ -252,31 +248,12 @@ def run_dify_workflow(captured_items, trending_stocks):
                         )
 
                     elif event_name == "node_started":
-                        node_title = event_data.get(
-                            "title",
-                            "",
-                        )
-
-                        if node_title:
-                            print(
-                                f"Dify 節點開始：{node_title}"
-                            )
+                        continue
 
                     elif event_name == "node_finished":
-                        node_title = event_data.get(
-                            "title",
-                            "",
-                        )
-                        node_status = event_data.get(
-                            "status",
-                            "",
-                        )
-
-                        if node_title:
-                            print(
-                                f"Dify 節點完成：{node_title}"
-                                f"（{node_status or '完成'}）"
-                            )
+                        status = event_data.get("status", "")
+                        if status in ("failed", "stopped"):
+                            print("Dify 節點未正常完成。")
 
                     elif event_name == "text_chunk":
                         # 部分 Dify 工作流會逐段回傳文字
@@ -307,8 +284,7 @@ def run_dify_workflow(captured_items, trending_stocks):
                             or workflow_error
                         ):
                             raise RuntimeError(
-                                "Dify Workflow 執行失敗："
-                                f"{workflow_error or workflow_status}"
+                                "Dify Workflow 回報執行失敗"
                             )
 
                         final_outputs = (
@@ -324,17 +300,7 @@ def run_dify_workflow(captured_items, trending_stocks):
                         "error",
                         "workflow_error",
                     }:
-                        error_message = (
-                            event.get("message")
-                            or event_data.get("message")
-                            or event_data.get("error")
-                            or "未知錯誤"
-                        )
-
-                        raise RuntimeError(
-                            "Dify 串流執行失敗："
-                            f"{error_message}"
-                        )
+                        raise RuntimeError("Dify 串流回報執行失敗")
 
                     # event_name == "ping" 等其他事件直接忽略
 
@@ -357,17 +323,12 @@ def run_dify_workflow(captured_items, trending_stocks):
 
                 # 若 End 節點沒有 text，嘗試取得其他文字輸出
                 if not report_text:
-                    for output_name, output_value in (
-                        final_outputs.items()
-                    ):
+                    for output_value in final_outputs.values():
                         if (
                             isinstance(output_value, str)
                             and output_value.strip()
                         ):
-                            print(
-                                "Dify 的 text 輸出為空，"
-                                f"改用輸出變數：{output_name}"
-                            )
+                            print("Dify 的預設文字欄為空，使用替代文字輸出。")
 
                             report_text = (
                                 output_value.strip()
@@ -386,7 +347,7 @@ def run_dify_workflow(captured_items, trending_stocks):
                     raise ValueError(
                         "Dify Workflow 已成功完成，"
                         "但沒有產生文字內容。"
-                        f"實際 outputs：{final_outputs}"
+                        "未提供可用摘要。"
                     )
 
                 return report_text
@@ -398,10 +359,8 @@ def run_dify_workflow(captured_items, trending_stocks):
         except Exception as e:
             last_error = e
 
-            print(
-                f"Dify 第 {attempt}/{max_attempts} 次執行失敗："
-                f"{e}"
-            )
+            reason = f"HTTP {e.status}" if isinstance(e, DifyHttpError) else type(e).__name__
+            print(f"Dify 第 {attempt}/{max_attempts} 次執行失敗：{reason}")
 
             if attempt < max_attempts:
                 wait_seconds = 15
@@ -413,5 +372,5 @@ def run_dify_workflow(captured_items, trending_stocks):
                 time.sleep(wait_seconds)
 
     raise RuntimeError(
-        f"Dify Workflow 重試後仍執行失敗：{last_error}"
+        f"Dify Workflow 重試後仍執行失敗：{type(last_error).__name__}"
     )

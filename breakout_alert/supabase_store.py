@@ -77,9 +77,10 @@ class SupabaseRequestError(RuntimeError):
     另外保留 status_code 供呼叫端區分 4xx 與 5xx。
     """
 
-    def __init__(self, message, status_code=None):
+    def __init__(self, message, status_code=None, *, missing_timeframe=False):
         super().__init__(message)
         self.status_code = status_code
+        self.missing_timeframe = missing_timeframe
 
 
 def is_atlas_state_row(row):
@@ -377,12 +378,20 @@ class SupabaseStore:
         )
 
         if response.status_code >= 400:
+            missing_timeframe = False
+            if table_name == "stocks" and response.status_code == 400:
+                try:
+                    detail = response.json()
+                    missing_timeframe = (isinstance(detail, dict) and detail.get("code") == "42703"
+                                         and "timeframe_mas" in str(detail.get("message", "")))
+                except (ValueError, TypeError):
+                    pass
             raise SupabaseRequestError(
                 f"Supabase {table_name} "
                 f"{method.upper()} 失敗，"
-                f"HTTP {response.status_code}："
-                f"{response.text[:500]}",
-                status_code=response.status_code
+                f"HTTP {response.status_code}",
+                status_code=response.status_code,
+                missing_timeframe=missing_timeframe
             )
 
         if response.status_code == 204:
@@ -424,8 +433,7 @@ class SupabaseStore:
             rows = self._request("GET", "stocks", params=params)
         except SupabaseRequestError as exc:
             # Old schema: explicit resets cannot be stored there.
-            message = str(exc)
-            if exc.status_code != 400 or "timeframe_mas" not in message or "42703" not in message:
+            if exc.status_code != 400 or not exc.missing_timeframe:
                 raise
             rows = self._request("GET", "stocks", params={**params, "select": columns})
 
@@ -612,7 +620,7 @@ class SupabaseStore:
             print(
                 "⚠️ 大盤指數設定載入失敗，"
                 "本次略過指數提醒："
-                f"{type(exc).__name__}: {exc}"
+                f"{type(exc).__name__}"
             )
 
             return []
