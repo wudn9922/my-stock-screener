@@ -202,7 +202,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
         return parsed;
       };
       const commission = optionalCost(commissionBps, 'Commission', 10_000);
-      const sellTax = optionalCost(sellTaxBps, 'Tax', 10_000);
+      const sellTax = profile.market === 'TW' ? optionalCost(sellTaxBps, 'Tax', 10_000) : undefined;
       const slippage = optionalCost(slippageBps, 'Slippage', 10_000);
       const next = runBacktest({
         config: {
@@ -416,7 +416,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
             以下一根 K 棒開盤價成交 · 不會自動交易。
           </p>
           <p className="small muted">成本設定：手續費 {output.assumptions.commissionBps} bp／每次買賣；
-            賣出證交稅 {output.assumptions.sellTaxBps} bp；滑價 {output.assumptions.slippageBps} bp。</p>
+            {isTaiwan && `賣出證交稅 ${output.assumptions.sellTaxBps} bp；`}滑價 {output.assumptions.slippageBps} bp。</p>
           {includedSessionCloseObservations > 0 && (
             <p className="research-disclaimer" role="status">
               包含 {includedSessionCloseObservations} 筆資料來源回報的 13:30 收盤觀測點，視為瞬時樣本而非一般 K 棒。
@@ -484,7 +484,7 @@ export function BacktestPanel({ symbol, timeframe, result, market, refreshDaily,
             <h3>同期間買進持有</h3>
             <p>報酬 {percentText(output.hold.totalReturn)} · 最大回撤 {percentText(output.hold.maxDrawdown)}</p>
             <p className="small muted">買進持有於首根開盤買進；末根收盤時，買進持有與策略未平倉部位皆以估計扣除出場成本後比較，不另記策略成交。</p>
-            <EquityChart result={output}/>
+            <EquityChart result={output} market={market ?? result.market ?? getMarketProfile(symbol)} />
           </>}
           <details className="research-details">
             <summary>訊號（{output.signals.length}）</summary>

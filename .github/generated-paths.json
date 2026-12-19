@@ -13,6 +13,7 @@
     "universe": [
       "docs/report/universe.json",
       "docs/report/breadth.json",
+      "docs/report/breadth-us-publication.json",
       "docs/report/breadth-signals.json",
       "docs/report/breadth-us-calibration.json",
       "docs/report/breadth-us-history.csv",

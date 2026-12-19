@@ -194,6 +194,10 @@ def rank_rows(document, day):
     fields = document["fields"]
     if rows["scope"] != "full" or rows["asOf"] != day or rows["benchmark"] != "^TWII":
         raise ValueError("RS inputs were not a current Taiwan full-market calculation")
+    from scripts.indicator_liquidity import validate_coverage
+    listed = rows["counts"]["listed"]
+    cohort = rows.get("rsLiquidity")
+    rank_col = fields.index("rsRank") if "rsLiquidity" in rows else None
     symbol_col, asof_col, score_col = (fields.index(field) for field in ("symbol", "asOf", RS_SCORE_FIELD))
     eligible = []
     seen = set()
@@ -203,15 +207,21 @@ def rank_rows(document, day):
             if symbol in seen:
                 raise ValueError("Duplicated current Taiwan RS symbol")
             seen.add(symbol)
+            if rank_col is not None:
+                rank = row[rank_col]
+                if rank is None:
+                    continue
+                if type(rank) is not int or not 1 <= rank <= 99:
+                    raise ValueError("Invalid current Taiwan liquidity rank")
             eligible.append({"symbol": symbol, RS_SCORE_FIELD: row[score_col]})
-    if len(eligible) < .90 * rows["counts"]["listed"] or rows["counts"]["listed"] <= 0:
-        raise ValueError("Incomplete current Taiwan RS cohort")
     # Use the same score distribution, tie rule, and 1–99 cap as the
     # established daily ranking engine; do not include yesterday's rows.
     assign_rs_rank(eligible, RS_SCORE_FIELD)
     ranks = {row["symbol"]: row["rsRank"] for row in eligible if row["rsRank"] is not None}
-    if not ranks:
-        raise ValueError("No valid current Taiwan RS scores")
+    denominator = (validate_coverage(cohort, listed, "tw", day, len(ranks))
+                   if rank_col is not None else listed)
+    if not denominator or not .90 * denominator <= len(ranks) <= denominator:
+        raise ValueError("Incomplete current Taiwan RS cohort")
     return {"benchmark": rows["benchmark"], "ranks": ranks}
 
 
@@ -233,16 +243,21 @@ def snapshot(source, day, run_id, attempt, now):
 
 
 def validate_taiwan(breadth, warning, universe, day):
+    from scripts.indicator_liquidity import coverage_universe
     tw_breadth = breadth["markets"]["tw"]
+    breadth_count = coverage_universe(tw_breadth, tw_breadth["universeCount"], "tw",
+                                      evaluated=tw_breadth["segments"]["all"]["count"])
     tw_warning = warning["markets"]["tw"]
+    warning_count = coverage_universe(tw_warning, tw_warning["stocks"], "tw")
+    warning_evaluated = tw_warning["liquidity"]["evaluated"] if "liquidity" in tw_warning else tw_warning["evaluated"]
     if (any(item.get("update", {}).get("status", "updated") != "updated"
             for item in (tw_breadth, tw_warning, universe["markets"]["TW"]))
             or tw_breadth["asOf"] != day or tw_breadth.get("scope") != "full"
-            or tw_breadth["segments"]["all"]["count"] < .9 * tw_breadth["universeCount"]
-            or not tw_breadth["universeCount"]
+            or tw_breadth["segments"]["all"]["count"] < .9 * breadth_count
+            or not breadth_count
             or tw_breadth["history"]["dates"][-1] != day
-            or tw_warning["asOf"] != day or tw_warning["evaluated"] < .9 * tw_warning["stocks"]
-            or not tw_warning["stocks"] or tw_warning["closes"][-1]["date"] != day):
+            or tw_warning["asOf"] != day or not .9 * warning_count <= warning_evaluated <= warning_count
+            or not warning_count or tw_warning["closes"][-1]["date"] != day):
         raise ValueError("Breadth and breakout sources do not both cover the complete Taiwan session")
     return tw_breadth, tw_warning, rank_rows(universe, day)
 

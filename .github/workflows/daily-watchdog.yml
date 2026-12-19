@@ -96,6 +96,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
+          NOTIFY_EXPECTED: ${{ steps.health.outputs.has_events }}
           NOTIFY_STEP_NAMES: '{"health_cache_restore": "Restore small notification state only", "health_notice": "Notify stale data or recovery with the dedicated system channel", "health_cache_save": "Save only small date/status dedupe state", "commit_health_state": "Commit notice state only after delivery or a healthy no-notice check"}'
         run: |
           python - <<'PY'
@@ -103,6 +104,10 @@ jobs:
           steps = json.loads(os.environ['NOTIFY_STEP_RESULTS'])
           names = json.loads(os.environ['NOTIFY_STEP_NAMES'])
           failed = [label for key, label in names.items() if steps.get(key, {}).get('outcome') == 'failure']
+          receipt = steps.get('health_notice', {}).get('outputs', {}).get('delivered')
+          if os.environ['NOTIFY_EXPECTED'] == 'true' and receipt != 'true':
+              failed.append('Health notice was not accepted by a delivery channel')
+
           with open(os.environ['GITHUB_OUTPUT'], 'a') as stream:
               stream.write('has_partial=' + str(bool(failed)).lower() + '\n')
               stream.write('summary=' + json.dumps(failed, ensure_ascii=False) + '\n')
@@ -113,7 +118,7 @@ jobs:
         continue-on-error: true
         env:
           HEALTHCHECK_PING_URL: ${{ secrets.HEALTHCHECK_PING_URL }}
-          WATCHDOG_FAILED: ${{ job.status == 'failure' }}
+          WATCHDOG_FAILED: ${{ job.status == 'failure' || steps.collect_notification_outcomes.outputs.has_partial == 'true' }}
         run: |
           if [ -z "$HEALTHCHECK_PING_URL" ]; then
             echo "::notice::External watchdog heartbeat not configured"
@@ -123,10 +128,14 @@ jobs:
           if [ "$WATCHDOG_FAILED" = "true" ]; then
             url="$url/fail"
           fi
-          curl --fail --silent --show-error --max-time 10 --retry 3 --output /dev/null -- "$url" 2>/dev/null || {
-            echo "::warning::External watchdog heartbeat failed"
+          if ! status="$(curl --fail --silent --max-time 10 --retry 3 --output /dev/null --write-out '%{http_code}' -- "$url" 2>/dev/null)"; then
+            if [[ "$status" =~ ^[1-5][0-9][0-9]$ ]]; then
+              echo "::warning::External watchdog heartbeat failed (HTTP $status)"
+            else
+              echo "::warning::External watchdog heartbeat failed (transport error)"
+            fi
             exit 1
-          }
+          fi
       - name: Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}
         # A tolerated step failure is not proof of delivery; inspect raw outcomes.
         if: >-

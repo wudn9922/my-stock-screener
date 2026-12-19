@@ -23,6 +23,7 @@ from scripts import tw_archive_split_basis as tw_split_basis
 from scripts import archive_block_age, us_revision_evidence
 import kline_integrity as ki
 from scripts.build_screener_history import write
+from scripts.signal_outcome_coverage import MAX_VERIFICATION_SHARE
 
 MARKETS = {"TW": "^TWII", "US": "^GSPC"}
 # Versioned configuration is also imported by the Atlas preset. Never change a published cohort.
@@ -36,7 +37,6 @@ MIN_SAMPLE = 20
 # Missing, quarantined or unknown-volume bars indicate an archive gap. Explicitly zero-volume
 # stock bars are present but unusable; keep the two coverage gates distinct.
 MAX_UNAVAILABLE_SHARE = .05
-MAX_VERIFICATION_SHARE = .10
 ZERO_VOLUME_WARN_SHARE = .05
 MAX_ZERO_VOLUME_SHARE = .15
 ZERO_VOLUME = object()

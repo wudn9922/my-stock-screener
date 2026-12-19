@@ -11,6 +11,7 @@ from breakout_alert.account_permissions import is_public_report_owner
 
 
 from dify_config import LINE_ACCESS_TOKEN, LINE_USER_ID
+from scripts.report_line_delivery import stage, intended_day
 
 
 from news_screenshots import (
@@ -177,121 +178,130 @@ def send_line_report(message, image_urls):
     print("LINE 財經報表與截圖推播成功。")
 
 
-if __name__ == "__main__":
-    try:
-        # 1. 截取 WSJ 與 Barron's；與上次相同或失敗的來源改列「今日無新聞」
-        captured_news, no_news = capture_prepare_and_publish()
+def build_daily_dify():
+    # 1. 截取 WSJ 與 Barron's；與上次相同或失敗的來源改列「今日無新聞」
+    captured_news, no_news = capture_prepare_and_publish()
 
-        # 2. 取得熱門商品，並只保留美國交易所掛牌股票
-        stocks_live = fetch_yahoo_realtime_trending(
-            limit=5
-        )
-        stocks_fetched_at = datetime.now(timezone.utc).isoformat()
+    # 2. 取得熱門商品，並只保留美國交易所掛牌股票
+    stocks_live = fetch_yahoo_realtime_trending(
+        limit=5
+    )
+    stocks_fetched_at = datetime.now(timezone.utc).isoformat()
 
-        # 3. 取得聯邦基金目標區間及 US10Y
-        rates_report = fetch_us_rates_report()
+    # 3. 取得聯邦基金目標區間及 US10Y
+    rates_report = fetch_us_rates_report()
 
-        # 4. 將圖片上傳給 Dify Vision 模型辨識及翻譯
-        report_text = ""
-        has_summary = False
+    # 4. 將圖片上傳給 Dify Vision 模型辨識及翻譯
+    report_text = ""
+    has_summary = False
 
-        if captured_news:
-            try:
-                report_text = run_dify_workflow(
-                    captured_news,
-                    stocks_live,
-                )
-                has_summary = bool(report_text.strip())
+    if captured_news:
+        try:
+            report_text = run_dify_workflow(
+                captured_news,
+                stocks_live,
+            )
+            has_summary = bool(report_text.strip())
 
-            except Exception as e:
-                # Dify 即使發生 504、模型輸出空白或服務異常，
-                # 仍保留 LINE 圖片及熱門股推播功能。
-                print(
-                    "Dify 分析失敗，但仍會發送新聞截圖："
-                    f"{e}"
-                )
-
-                captured_names = "、".join(
-                    item["name"] for item in captured_news
-                )
-
-                report_text = (
-                    "⚠️ 今日 AI 新聞翻譯暫時無法完成，"
-                    f"已附上 {captured_names} 原始新聞截圖。"
-                    "\n\n"
-                    "📈 今日熱門美股\n"
-                    f"{stocks_live or '目前沒有取得符合條件的熱門美股'}"
-                    "\n\n"
-                    "請稍後至 Dify 執行紀錄確認服務狀態。"
-                )
-
-        else:
+        except Exception as exc:
+            # Dify 即使發生 504、模型輸出空白或服務異常，
+            # 仍保留 LINE 圖片及熱門股推播功能。
             print(
-                "沒有成功取得新聞截圖，"
-                "略過 Dify 圖片分析。"
+                "Dify 分析失敗，但仍會發送新聞截圖："
+                f"{type(exc).__name__}"
             )
 
-            # 沒有新截圖時，若有取得熱門美股仍可發送文字
-            if stocks_live:
-                report_text = (
-                    "📈 今日熱門美股\n"
-                    f"{stocks_live}"
-                )
+            captured_names = "、".join(
+                item["name"] for item in captured_news
+            )
 
-        # 沒有新圖的來源（與上次相同或截圖失敗）只列一行「今日無新聞」，
-        # 不再每天重複同樣的失敗警告
-        if no_news:
             report_text = (
-                f"{no_news_lines(no_news)}\n\n{report_text}"
-            ).strip()
+                "⚠️ 今日 AI 新聞翻譯暫時無法完成，"
+                f"已附上 {captured_names} 原始新聞截圖。"
+                "\n\n"
+                "📈 今日熱門美股\n"
+                f"{stocks_live or '目前沒有取得符合條件的熱門美股'}"
+                "\n\n"
+                "請稍後至 Dify 執行紀錄確認服務狀態。"
+            )
 
-        # 5. 將兩行利率資訊插入熱門股下方
-        report_text = insert_rates_below_trending(
-            report_text,
-            rates_report,
+    else:
+        print(
+            "沒有成功取得新聞截圖，"
+            "略過 Dify 圖片分析。"
         )
 
-        # Like main.py, identify the public report's source, not a LINE delivery
-        # destination. Publish only successful public news before adding LINE links.
-        if has_summary:
-            source = (os.environ.get("SUPABASE_USER_ID") or LINE_USER_ID or "").strip()
-            try:
-                if save_news_digest(report_text, captured_news, source_user_id=source):
-                    print("已產生公開新聞摘要。")
-                else:
-                    print("::warning::未通過公開日報來源檢查，未寫入新聞摘要。")
-            except (OSError, ValueError, TypeError) as exc:
-                print(f"::warning::公開新聞摘要寫入失敗（{type(exc).__name__}）。")
-
-        # 6. 將 Dify 報告、利率及原始截圖發送至 LINE
-        image_urls = [
-            item["url"]
-            for item in captured_news
-            if item.get("url")
-        ]
-
-        # 熱門美股附上 Atlas 圖表連結（只加在 LINE 訊息）
-        trending_symbols = [
-            symbol.strip()
-            for symbol in (stocks_live or "").split(",")
-            if symbol.strip()
-        ]
-
-        if report_text and trending_symbols:
+        # 沒有新截圖時，若有取得熱門美股仍可發送文字
+        if stocks_live:
             report_text = (
-                f"{report_text.rstrip()}\n\n"
-                "📈 Atlas 圖表\n"
-                f"{plain_ticker_links(trending_symbols)}"
+                "📈 今日熱門美股\n"
+                f"{stocks_live}"
             )
 
-        if report_text or image_urls:
-            send_line_report(
-                report_text,
-                image_urls,
-            )
-            save_trending_stocks(stocks_live, stocks_fetched_at)
-        else:
-            print("沒有報告或圖片可以發送。")
+    # 沒有新圖的來源（與上次相同或截圖失敗）只列一行「今日無新聞」，
+    # 不再每天重複同樣的失敗警告
+    if no_news:
+        report_text = (
+            f"{no_news_lines(no_news)}\n\n{report_text}"
+        ).strip()
 
-    except Exception as e:
-        print(f"執行失敗：{e}")
+    # 5. 將兩行利率資訊插入熱門股下方
+    report_text = insert_rates_below_trending(
+        report_text,
+        rates_report,
+    )
+
+    # Like main.py, identify the public report's source, not a LINE delivery
+    # destination. Publish only successful public news before adding LINE links.
+    if has_summary:
+        source = (os.environ.get("SUPABASE_USER_ID") or LINE_USER_ID or "").strip()
+        try:
+            if save_news_digest(report_text, captured_news, source_user_id=source):
+                print("已產生公開新聞摘要。")
+            else:
+                print("::warning::未通過公開日報來源檢查，未寫入新聞摘要。")
+        except (OSError, ValueError, TypeError) as exc:
+            print(f"::warning::公開新聞摘要寫入失敗（{type(exc).__name__}）。")
+
+    # 6. 將 Dify 報告、利率及原始截圖發送至 LINE
+    image_urls = [
+        item["url"]
+        for item in captured_news
+        if item.get("url")
+    ]
+
+    # 熱門美股附上 Atlas 圖表連結（只加在 LINE 訊息）
+    trending_symbols = [
+        symbol.strip()
+        for symbol in (stocks_live or "").split(",")
+        if symbol.strip()
+    ]
+
+    if report_text and trending_symbols:
+        report_text = (
+            f"{report_text.rstrip()}\n\n"
+            "📈 Atlas 圖表\n"
+            f"{plain_ticker_links(trending_symbols)}"
+        )
+
+    if report_text or image_urls:
+        save_trending_stocks(stocks_live, stocks_fetched_at)
+        # Plain image messages are valid even when LINE rejects a Flex layout.
+        # The sender batches these without dropping images above the API limit.
+        stage("dify", intended_day().isoformat(),
+              build_line_messages(report_text, image_urls, as_flex=False))
+    else:
+        print("沒有報告或圖片可以發送。")
+
+
+def main():
+    try:
+        build_daily_dify()
+    except Exception as exc:
+        print(f"執行失敗：{type(exc).__name__}")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

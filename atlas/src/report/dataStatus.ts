@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { reportUrl } from "./loadReport";
 import { archiveHealthSchema } from "./archiveHealth";
+import { extendedWindowAt, type SessionCalendar } from "../market-data/extendedMarketHours";
+import { getMarketProfile, sessionDate } from "../market-data/MarketProfile";
 
 // Expected UTC slots in data-status.yml (08:35 / 18:35 / 23:35 Taipei).
 const STATUS_SLOT_MINUTES = [35, 10 * 60 + 35, 15 * 60 + 35] as const;
@@ -20,6 +22,14 @@ export function dataStatusSnapshotExpiresAt(generatedAt: string): number | null 
   const preceding = slots.filter(slot => slot <= snapshot).at(-1);
   const following = slots.find(slot => slot > snapshot);
   return preceding === undefined || following === undefined ? null : snapshot + following - preceding;
+}
+
+/** Out-of-session is a presentation state, never evidence that a timed quote is fresh. */
+export function isOutsideKnownExtendedWindow(now: number, calendar: SessionCalendar): boolean {
+  if (!Number.isFinite(now)) return false;
+  const time = now / 1000;
+  const day = sessionDate(time, getMarketProfile('^GSPC'));
+  return calendar.sessionForDate('US', day) !== undefined && extendedWindowAt(time, calendar) === null;
 }
 
 export const DATA_STATUS_LABELS = {
@@ -298,12 +308,31 @@ export function parseDataStatus(value: unknown): DataStatusResult {
   }
   return { status: "ok", data: parsed.data };
 }
+/** A source newer than the minimum required date is not contradictory. */
+export function sourceDeadlineText(source: Pick<DataSourceStatus, 'dataDate' | 'expectedDate' | 'lagTradingDays'>) {
+  if (source.dataDate && source.expectedDate && source.dataDate > source.expectedDate)
+    return `依排程至少應有 ${source.expectedDate} · 已有更新資料`;
+  return `應更新至 ${source.expectedDate ?? '無法判定'} · 落後 ${source.lagTradingDays ?? '未知'} 個交易日`;
+}
+
 export function statusSummary(sources: readonly DataSourceStatus[], workflows: DataStatus["workflows"] = []) {
   const counts = { ok: 0, late: 0, stale: 0, missing: 0, retained: 0 };
   sources.forEach((source) => counts[source.status]++);
   counts.late += workflows.filter(run => run.status === "late" || missedSaturday(run)).length;
   return counts;
 }
+
+/** Only a delay can be explained by the snapshot being taken outside extended hours. */
+export function snapshotStatusSummary(
+  { generatedAt, sources, workflows }: Pick<DataStatus, "generatedAt" | "sources" | "workflows">,
+  calendar: SessionCalendar,
+) {
+  const inactive = sources.find(source => source.id === "extended-quotes" && source.status === "late"
+    && isOutsideKnownExtendedWindow(Date.parse(generatedAt), calendar));
+  const counts = statusSummary(sources.filter(source => source !== inactive), workflows);
+  return { counts, inactive };
+}
+
 export function groupDataStatus(sources: readonly DataSourceStatus[]) {
   return STATUS_MARKETS.map((market) => ({
     market,
