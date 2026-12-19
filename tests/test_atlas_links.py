@@ -50,7 +50,9 @@ class NotifierMessageTest(unittest.TestCase):
             status_code = 204
 
         class Session:
-            def post(self, url, json, timeout):
+            def post(self, url, json, timeout, *, allow_redirects):
+                if allow_redirects:
+                    raise AssertionError("Discord webhook must not forward its POST")
                 sent.update(json)
                 return Resp()
 

@@ -552,6 +552,34 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class DifyDailyBuildTests(unittest.TestCase):
+    def test_hard_build_failure_returns_nonzero_and_does_not_leak_upstream_error(self):
+        with mock.patch.object(dify_report, "build_daily_dify", side_effect=RuntimeError("private-fixture")), \
+             mock.patch("builtins.print") as output:
+            self.assertEqual(dify_report.main(), 1)
+        self.assertIn("RuntimeError", str(output.mock_calls))
+        self.assertNotIn("private-fixture", str(output.mock_calls))
+
+    def test_failed_translation_still_stages_verified_original_screenshot_without_delivery(self):
+        screenshot = {"url": "https://images.example.invalid/sample.jpg", "name": "Sample"}
+        with mock.patch.multiple(
+            dify_report,
+            capture_prepare_and_publish=mock.Mock(return_value=([screenshot], [])),
+            fetch_yahoo_realtime_trending=mock.Mock(return_value=""),
+            fetch_us_rates_report=mock.Mock(return_value=""),
+            run_dify_workflow=mock.Mock(side_effect=RuntimeError("fixture")),
+            insert_rates_below_trending=mock.Mock(side_effect=lambda text, rates: text),
+            save_trending_stocks=mock.Mock(return_value=True),
+            send_line_report=mock.Mock(side_effect=AssertionError("real delivery is not part of the producer")),
+            stage=mock.DEFAULT,
+        ) as patched:
+            self.assertEqual(dify_report.main(), 0)
+        kind, _day, messages = patched["stage"].call_args.args
+        self.assertEqual(kind, "dify")
+        self.assertEqual([message["type"] for message in messages], ["text", "image"])
+        self.assertEqual(messages[-1]["originalContentUrl"], screenshot["url"])
+
+
 class PublishScreenshotsTest(unittest.TestCase):
     ITEMS = [{"name": "WSJ", "path": "docs/wsj.jpg", "url": None,
               "publish_path": "docs/news/wsj-20261106-0123456789ab.jpg"}]
@@ -748,31 +776,48 @@ class NewsDedupTest(unittest.TestCase):
 
 
 class NewsDigestTest(unittest.TestCase):
-    def test_real_line_message_for_unavailable_news_never_attaches_old_archive(self):
-        notices = [{"name": "WSJ", "reason": "failed", "streak": 1, "failureCode": "connection-reset"},
-                   {"name": "Barron's", "reason": "failed", "streak": 1, "failureCode": "timeout"}]
-        with tempfile.TemporaryDirectory() as tmp, chdir(tmp), \
-             mock.patch("dify_config.LINE_USER_ID", "fixture-recipient"), \
-             mock.patch("dify_config.LINE_ACCESS_TOKEN", "fixture-token"), \
-             mock.patch("news_screenshots.capture_prepare_and_publish", return_value=([], notices)), \
-             mock.patch("trending_stocks.fetch_yahoo_realtime_trending", return_value="NVDA"), \
-             mock.patch("us_rates_report.fetch_us_rates_report", return_value=""), \
-             mock.patch("dify_client.run_dify_workflow") as vision, \
-             mock.patch("report_line_messages.push_line_messages", return_value=FakeResponse()) as line:
-            digest = Path("docs/report/news-digest.json")
-            digest.parent.mkdir(parents=True)
-            previous = b'{"latest":{"screenshots":[{"file":"old.jpg"}]}}'
-            digest.write_bytes(previous)
-            runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
-            line.assert_called_once()
-            vision.assert_not_called()
-            messages = line.call_args.args[0]
-            self.assertEqual([m["type"] for m in messages], ["text"])
-            self.assertIn("WSJ：未取得新截圖（連線重設）；原站 https://www.wsj.com/", messages[0]["text"])
-            self.assertIn("Barron's：未取得新截圖（連線逾時）；原站 https://www.barrons.com/", messages[0]["text"])
-            self.assertNotIn("old.jpg", messages[0]["text"])
-            self.assertNotIn("今日無新聞", messages[0]["text"])
-            self.assertEqual(digest.read_bytes(), previous)
+    def test_connection_reset_stages_no_new_image_separately_from_a_duplicate(self):
+        now = datetime(2026, 12, 18, 9, 28, tzinfo=timezone.utc)
+        for same_image in (True, False):
+            with self.subTest(same_image=same_image), tempfile.TemporaryDirectory() as tmp, chdir(tmp):
+                digest = Path("docs/report/news-digest.json")
+                digest.parent.mkdir(parents=True)
+                previous = b'{"latest":{"screenshots":[{"file":"old.jpg"}]}}'
+                digest.write_bytes(previous)
+                unchanged = Path("barrons.jpg")
+                unchanged.write_bytes(b"synthetic-repeat")
+                state = {"sources": {"Barron's": {"sha256": dify_report.file_sha256(unchanged)}}}
+                screenshots = [{"name": "Barron's", "path": str(unchanged), "url": None}] if same_image else []
+                failures = [{"name": "WSJ", "reason": "Page.goto: NS_ERROR_NET_RESET private-detail"}]
+                if not same_image:
+                    failures.append({"name": "Barron's", "reason": "Page.goto: Timeout exceeded"})
+                captured, notices = dify_report.prepare_news_items(screenshots, failures, now, state)
+                with mock.patch.multiple(
+                    dify_report,
+                    capture_prepare_and_publish=mock.Mock(return_value=(captured, notices)),
+                    fetch_yahoo_realtime_trending=mock.Mock(return_value="NVDA"),
+                    fetch_us_rates_report=mock.Mock(return_value=""),
+                    run_dify_workflow=mock.DEFAULT,
+                    intended_day=mock.Mock(return_value=now.date()),
+                    send_line_report=mock.DEFAULT,
+                    stage=mock.DEFAULT,
+                ) as patched, mock.patch("report_line_messages.push_line_messages") as push:
+                    self.assertEqual(dify_report.main(), 0)
+                self.assertEqual(captured, [])
+                self.assertEqual(state["sources"]["WSJ"]["failureCode"], "connection-reset")
+                patched["run_dify_workflow"].assert_not_called()
+                patched["send_line_report"].assert_not_called()
+                push.assert_not_called()
+                patched["stage"].assert_called_once()
+                producer, day, messages = patched["stage"].call_args.args
+                self.assertEqual((producer, day), ("dify", "2026-12-18"))
+                self.assertEqual([m["type"] for m in messages], ["text"])
+                self.assertIn("WSJ：未取得新截圖（連線重設）；原站 https://www.wsj.com/", messages[0]["text"])
+                barrons = "截圖與上次相同，未重送" if same_image else "未取得新截圖（連線逾時）"
+                self.assertIn(f"Barron's：{barrons}；原站 https://www.barrons.com/", messages[0]["text"])
+                for forbidden in ("old.jpg", "今日無新聞", "遭來源拒絕", "private-detail"):
+                    self.assertNotIn(forbidden, messages[0]["text"])
+                self.assertEqual(digest.read_bytes(), previous)
 
     def test_public_news_uses_daily_source_before_line_only_enrichment(self):
         from breakout_alert.account_permissions import DEFAULT_ADMIN_LINE_ID as owner
@@ -799,7 +844,9 @@ class NewsDigestTest(unittest.TestCase):
                             side_effect=None if summary else RuntimeError("failed")), \
                  mock.patch("breakout_alert.atlas_links.plain_ticker_links", return_value="LINE-private-link"), \
                  mock.patch("report_line_messages.push_line_messages", side_effect=RuntimeError("offline")):
-                runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
+                with self.assertRaises(SystemExit) as recorded:
+                    runpy.run_path(str(Path(ROOT) / "dify_report.py"), run_name="__main__")
+                self.assertEqual(recorded.exception.code, 0)
                 path = Path("docs/report/news-digest.json")
                 self.assertEqual(path.exists(), publish)
                 if publish:

@@ -247,7 +247,7 @@ class LatestReportGateTest(unittest.TestCase):
 
 
 class DailyOutputStatusTest(unittest.TestCase):
-    def test_actual_main_preserves_line_and_continues_after_gate_rejection(self):
+    def test_actual_main_never_stages_line_after_gate_rejection(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
             "RUNNER_TEMP": directory, "LINE_USER_ID": "owner", "SUPABASE_USER_ID": "owner"
         }):
@@ -259,7 +259,7 @@ class DailyOutputStatusTest(unittest.TestCase):
             candidate["markets"][0]["indices"] = []
             line, universe, tpex, push = Mock(), Mock(), Mock(), Mock()
             def write(payload, **kwargs):
-                line.assert_called_once()
+                line.assert_not_called()
                 return report_json.write_report_json(payload, directory, **kwargs)
             mocks = dict(
                 is_public_report_owner=Mock(return_value=True), load_configs_from_supabase=Mock(return_value=({}, {}, {})),
@@ -271,7 +271,7 @@ class DailyOutputStatusTest(unittest.TestCase):
                 process_group_for_data_dict=Mock(), get_sorted_custom_group_keys=Mock(return_value=[]),
                 build_index_map=Mock(return_value={}), append_index_market_report=Mock(return_value=[]),
                 build_sector_monday_message=Mock(return_value="sectors"), build_sector_line_message=Mock(return_value="sectors"),
-                send_line_messages_combined=line, build_report_payload=Mock(return_value=candidate),
+                stage_daily=line, build_report_payload=Mock(return_value=candidate),
                 write_report_json=Mock(side_effect=write), write_report_universe=universe, write_tpex_otc_series=tpex,
                 prune_stale_csv=Mock(), push_report_to_github=push,
             )
@@ -283,7 +283,7 @@ class DailyOutputStatusTest(unittest.TestCase):
                 self.assertEqual(path.read_bytes(), raw)
                 self.assertEqual(report_run_status._read(), ["latest.json: OutputRejected"])
                 self.assertEqual(check_status(), 1)
-                line.assert_called_once()
+                line.assert_not_called()
                 universe.assert_called_once()
                 tpex.assert_called_once()
                 push.assert_called_once()
@@ -293,6 +293,7 @@ class DailyOutputStatusTest(unittest.TestCase):
                 self.assertEqual(json.loads(path.read_text()), candidate)
                 self.assertEqual(report_run_status._read(), [])
                 self.assertEqual(check_status(), 0)
+                line.assert_called_once()
                 line.reset_mock()
                 universe.side_effect = OSError("universe error")
                 tpex.side_effect = ValueError("series error")

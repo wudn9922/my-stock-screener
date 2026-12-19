@@ -25,6 +25,27 @@ describe('突破達成率警示資料契約', () => {
     expect(html).toContain('封存股票共 1,990 檔，成功讀取 1,988 檔');
     expect(html).toContain('成交量大於零');
   });
+  it('keeps the retained warning visible, but never labels it with another date or market’s coverage', () => {
+    const report = (liquidity: object) => ({
+      ...payload, markets: { tw, us: {
+        ...tw, index: { symbol: '^GSPC', name: 'S&P 500' },
+        update: { status: 'retained', reason: '美股覆蓋不足，沿用 2026-11-19' }, liquidity,
+      } },
+    });
+    const dated = { rule: 'prior-completed-sessions-v1', market: 'us', asOf: tw.asOf,
+      windowSessions: 20, minObservations: 16, minAverageShares: 5000,
+      listed: 1988, excludedLow: 8, qualified: 1970, unknown: 10, coverageUniverse: 1980, evaluated: 1950 };
+    expect(renderWarning(report(dated), 'us')).toContain('日均量須達 5,000 股');
+    for (const invalid of [
+      { ...dated, asOf: '2026-11-20' }, { ...dated, market: 'tw' }, { ...dated, coverageUniverse: 1970 },
+      { ...dated, listed: 1989, coverageUniverse: 1981, unknown: 11 },
+    ]) {
+      const html = renderWarning(report(invalid), 'us');
+      expect(html).toContain('美股覆蓋不足，沿用 2026-11-19');
+      expect(html).toContain('38.5%');
+      expect(html).not.toContain('日均量須達');
+    }
+  });
   it('接受只含部分口徑與部分市場的檔案', () => {
     const result = parseBreakoutWarning(payload);
     expect(result.error).toBeUndefined();

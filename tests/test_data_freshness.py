@@ -778,12 +778,17 @@ class ExternalHeartbeatTest(unittest.TestCase):
         self.assertEqual(step['name'], 'Ping external watchdog heartbeat')
         self.assertTrue(step['continue-on-error'])
         self.assertEqual(step['if'], '${{ always() && !cancelled() }}')
-        self.assertEqual(step['env']['WATCHDOG_FAILED'], "${{ job.status == 'failure' }}")
+        self.assertEqual(step['env']['WATCHDOG_FAILED'],
+                         "${{ job.status == 'failure' || steps.collect_notification_outcomes.outputs.has_partial == 'true' }}")
         self.assertEqual(step['env']['HEALTHCHECK_PING_URL'], '${{ secrets.HEALTHCHECK_PING_URL }}')
         self.assertNotIn('secrets.', step['run'])
         with tempfile.TemporaryDirectory() as folder:
             fake = Path(folder) / 'curl'
-            fake.write_text('#!/bin/sh' + chr(10) + 'printf "%s\\n" "$@" > "$CAPTURE"' + chr(10))
+            fake.write_text('#!/bin/sh' + chr(10) +
+                            'printf "%s\n" "$@" > "$CAPTURE"' + chr(10) +
+                            'printf "%s" "${FAKE_STATUS:-204}"' + chr(10) +
+                            'echo script-private-fixture >&2' + chr(10) +
+                            'exit "${FAKE_EXIT:-0}"' + chr(10))
             fake.chmod(0o755)
             capture = Path(folder) / 'args'
             env = dict(os.environ, PATH=folder + os.pathsep + os.environ['PATH'], CAPTURE=str(capture))
@@ -801,9 +806,17 @@ class ExternalHeartbeatTest(unittest.TestCase):
                     self.assertEqual(result.stdout.count('::notice::'), 1)
                 else:
                     self.assertEqual(capture.read_text().splitlines(), [
-                        '--fail', '--silent', '--show-error', '--max-time', '10',
-                        '--retry', '3', '--output', '/dev/null', '--', expected])
+                        '--fail', '--silent', '--max-time', '10', '--retry', '3',
+                        '--output', '/dev/null', '--write-out', '%{http_code}', '--', expected])
                     self.assertNotIn(url, result.stdout + result.stderr)
+            failed = subprocess.run(['bash', '-e', '-c', step['run']],
+                env=dict(env, HEALTHCHECK_PING_URL='https://example.invalid/offline-only',
+                         WATCHDOG_FAILED='true', FAKE_STATUS='503', FAKE_EXIT='22'),
+                capture_output=True, text=True)
+            self.assertEqual(failed.returncode, 1)
+            self.assertIn('HTTP 503', failed.stdout)
+            for marker in ('script-private-fixture', 'offline-only'):
+                self.assertNotIn(marker, failed.stdout + failed.stderr)
 
 
 if __name__ == '__main__':

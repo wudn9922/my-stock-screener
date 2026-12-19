@@ -1,20 +1,34 @@
-import { resolveLineRecipient } from '../_shared/accountIdentity.ts';
+import { resolveLineRecipient, resolveStableLineRecipient } from '../_shared/accountIdentity.ts';
 import type { PolicyDatabase } from '../_shared/storageAccess.ts';
-import type { PushMessage } from './webPush.ts';
+import type { LineOutcome, PushMessage } from './webPush.ts';
 
-type LineOutcome = 'accepted' | 'no-target' | 'retryable' | 'ambiguous' | 'failed';
+export type LineRetry = string | { stableEventId: string; sessionStartAt?: string };
+
+async function recipientRetryKey(account: string, recipient: string, event: string) {
+  const subject = JSON.stringify(['atlas-line-push-retry-v1', account, recipient, event]);
+  const bits = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(subject))).subarray(0, 16);
+  bits[6] = (bits[6] & 0x0f) | 0x50;
+  bits[8] = (bits[8] & 0x3f) | 0x80;
+  const hex = Array.from(bits, byte => byte.toString(16).padStart(2, '0')).join('');
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+}
 
 export async function sendLinePushResult(
   database: PolicyDatabase, accountKey: string, message: Omit<PushMessage, 'tag'>, token: string, fetcher: typeof fetch,
-  retryKey?: string, beforePost?: () => Promise<void>,
+  retry?: LineRetry, beforePost?: () => Promise<void>,
 ): Promise<LineOutcome> {
   let started = false;
   try {
-    const recipient = await resolveLineRecipient(database, accountKey);
+    const recipient = typeof retry === 'object'
+      ? await resolveStableLineRecipient(database, accountKey, retry.sessionStartAt)
+      : await resolveLineRecipient(database, accountKey);
     if (!recipient) {
       console.info('Atlas LINE push skipped: no LINE recipient');
       return 'no-target';
     }
+    // Existing callers with a saved UUID keep it. Breakout retries are scoped
+    // to the actual LINE destination, which can change for a linked account.
+    const retryKey = typeof retry === 'object' ? await recipientRetryKey(accountKey, recipient, retry.stableEventId) : retry;
     const headers: Record<string, string> = { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' };
     if (retryKey) headers['X-Line-Retry-Key'] = retryKey;
     await beforePost?.();

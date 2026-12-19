@@ -8,6 +8,8 @@ import {
   groupDataStatus,
   parseDataStatus,
   statusSummary,
+  snapshotStatusSummary,
+  isOutsideKnownExtendedWindow, sourceDeadlineText,
   workflowLabel,
   workflowDeliveryEvidence,
 } from "../src/report/dataStatus";
@@ -339,4 +341,46 @@ it('ignores a saved missed Saturday slot that predated the workflow', () => {
       status: 'late', conclusion: null, reason: '2026-12-12 08:47 UTC 時段逾期／未執行（預覽不算交付）' }] });
   expect(parsed.status === 'ok' && parsed.data.workflows[0].status).toBe('not_due');
   expect(parsed.status === 'ok' && statusSummary([], parsed.data.workflows).late).toBe(0);
+});
+
+
+it.each(["ok", "stale", "retained", "missing", "late"] as const)(
+  "includes %s extended quotes in the Taipei daytime summary unless only delayed",
+  status => {
+    const generatedAt = "2026-12-16T14:00:00+08:00"; // 01:00 New York
+    const extended = { ...source("extended-quotes", "US", status), lagTradingDays: status === "stale" ? 3 : null };
+    const parsed = parseDataStatus({ ...statusFixture, generatedAt, sources: [statusFixture.sources[0], extended] });
+    if (parsed.status !== "ok") throw new Error("invalid snapshot");
+    const calendar = { sessionForDate: () => ({
+      open: Date.parse("2026-12-16T14:30:00Z") / 1000,
+      close: Date.parse("2026-12-16T21:00:00Z") / 1000, earlyClose: false,
+    }) };
+    const { counts, inactive } = snapshotStatusSummary(parsed.data, calendar);
+    expect(inactive?.id).toBe(status === "late" ? "extended-quotes" : undefined);
+    expect(counts[status]).toBe(status === "late" ? 0 : status === "ok" ? 2 : 1);
+  },
+);
+
+it("does not treat US normal hours or a known holiday as expected extended-hour activity", () => {
+  const ms = (timestamp: string) => Date.parse(timestamp);
+  const cal = { sessionForDate: (_market: 'TW' | 'US', day: string) => {
+    if (day === "2026-12-16") return { open: ms("2026-12-16T14:30:00Z") / 1000,
+      close: ms("2026-12-16T21:00:00Z") / 1000, earlyClose: false };
+    if (day === "2026-12-24") return { open: ms("2026-12-24T14:30:00Z") / 1000,
+      close: ms("2026-12-24T18:00:00Z") / 1000, earlyClose: true };
+    return day === "2026-12-25" ? null : undefined;
+  } };
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-16T15:42:00Z"), cal)).toBe(true); // 23:42 Taipei
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-16T13:30:00Z"), cal)).toBe(false);
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-16T22:03:00Z"), cal)).toBe(false);
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-24T21:59:00Z"), cal)).toBe(false);
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-24T22:00:00Z"), cal)).toBe(true);
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-25T17:00:00Z"), cal)).toBe(true);
+  expect(isOutsideKnownExtendedWindow(ms("2026-12-28T17:00:00Z"), cal)).toBe(false);
+});
+
+it("labels the scheduled minimum separately when the producer already has newer prices", () => {
+  const row = { dataDate: "2026-12-18", expectedDate: "2026-12-17", lagTradingDays: 0 };
+  expect(sourceDeadlineText(row)).toBe("依排程至少應有 2026-12-17 · 已有更新資料");
+  expect(sourceDeadlineText({ ...row, dataDate: "2026-12-16", lagTradingDays: 1 })).toBe("應更新至 2026-12-17 · 落後 1 個交易日");
 });
