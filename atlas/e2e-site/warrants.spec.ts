@@ -695,6 +695,47 @@ test('a warrant source outage pauses the scan in place without treating absent p
   expect(requests.map(symbols => symbols.length)).toEqual([40, 40, 40, 21]);
 });
 
+test('a row-scoped MIS parse error leaves prices unknown and does not stop later batches', async ({ page }) => {
+  await site(page, REGULAR);
+  const warrants = Array.from({ length: 44 }, (_, i) => warrant(String(66186 + i).padStart(6, '0')));
+  const requests: string[][] = [];
+  const releaseSecond = deferred();
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', warrants) }));
+  await page.route('**/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
+    if (!query) return route.fallback();
+    const symbols = query.split(',');
+    requests.push(symbols);
+    if (requests.length === 2) await releaseSecond.promise;
+    const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+    return route.fulfill({ json: reply(now, 'regular', Object.fromEntries(symbols.map(symbol => [
+      symbol, symbol === warrants[0]!.symbol ? {
+        ...book(null, null, null, 'source_unavailable'), reason: 'parse_error', errorScope: 'row',
+      } : symbol === warrants[1]!.symbol ? book(null, null, now, 'no_book') : book(1, 1.01, now),
+    ]))) });
+  });
+  try {
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    await expect(page.getByText(/已查 40／44 · 39 檔有來源結果 · 38 檔可比較/)).toBeVisible();
+    await page.getByLabel('排序方式').selectOption('symbol');
+    const unknown = row(page, warrants[0]!.symbol);
+    await expect(unknown).toContainText('無法解析證交所報價');
+    await expect(unknown.locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
+    await expect(row(page, warrants[1]!.symbol)).toContainText('無掛單');
+    await page.clock.fastForward(1_200);
+    await expect.poll(() => requests.map(batch => batch.length)).toEqual([40, 4]);
+    releaseSecond.resolve();
+    await expect(page.getByText(/已查 44／44 · 43 檔有來源結果 · 42 檔可比較/)).toBeVisible();
+    await expect(page.getByText('報價來源忙碌，請稍後重試')).toHaveCount(0);
+    await page.getByRole('button', { name: '下一頁' }).click();
+    await page.getByRole('button', { name: '下一頁' }).click();
+    await expect(row(page, warrants[43]!.symbol).locator('.warrant-book dd')).toHaveText(['1.00', '1.01', '1.00%']);
+    expect(requests.map(batch => batch.length)).toEqual([40, 4]);
+  } finally {
+    releaseSecond.resolve();
+  }
+});
+
 test('a committed expiry bound survives quote clock ticks, leaving the field and paging', async ({ page }) => {
   await site(page, REGULAR);
   const warrants = Array.from({ length: 43 }, (_, i) =>
@@ -817,6 +858,59 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
       await page.screenshot({ path: info.outputPath(`pwa-atlas-b13-c-086-${width}.png`), scale: 'css' });
     }
   }
+});
+
+test('sorts and filters by actual warrant spreads while keeping good books from a mixed batch', async ({ page }, info) => {
+  await site(page, REGULAR);
+  if (info.project.name === 'desktop-chromium') await page.setViewportSize({ width: 1440, height: 900 });
+  const rows = [
+    warrant('066186'), warrant('066187'), warrant('066188'), warrant('066189'),
+    warrant('066190', 'call', '2028-04-12'),
+  ];
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', rows) }));
+  const requests: string[][] = [];
+  await page.route('**/functions/v1/market-chart**', route => {
+    const symbols = new URL(route.request().url()).searchParams.get('warrantQuotes')?.split(',');
+    if (!symbols) return route.fallback();
+    requests.push(symbols);
+    // The wire fixture intentionally includes a value outside the trusted book type.
+    return route.fulfill({ json: { ...reply(REGULAR / 1000, 'regular', {}), results: Object.fromEntries(symbols.map(symbol => [
+      symbol, symbol === '066186.TW' ? book(20, 20.20, REGULAR / 1000)
+        : symbol === '066187.TW' ? book(1.00, 1.04, REGULAR / 1000)
+        : symbol === '066188.TW' ? { ...book(1, 1.03, REGULAR / 1000), bid: 'not-a-price' }
+        : symbol === '066189.TW' ? book(0.20, 0.30, REGULAR / 1000)
+        : book(0.90, null, REGULAR / 1000),
+    ])) } });
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  const order = page.getByLabel('排序方式');
+  const spreadLimit = page.getByLabel('買賣價差率上限');
+  await expect(list(page).first()).toHaveAttribute('aria-label', '066186.TW');
+  await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['20.00', '20.20', '1.00%']);
+  await expect(row(page, '066188.TW')).toContainText('無法解析證交所報價');
+  await expect(page.getByText(/已查 5／5 · 4 檔有來源結果 · 2 檔可比較/)).toBeVisible();
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toHaveCount(0);
+
+  await order.selectOption({ label: '買賣價差（小到大）' });
+  await expect(list(page).first()).toHaveAttribute('aria-label', '066187.TW');
+  await expect(row(page, '066187.TW').locator('.warrant-book dd')).toHaveText(['1.00', '1.04', '3.92%']);
+  await expect(row(page, '066187.TW').getByText('0.04', { exact: true })).toBeVisible();
+
+  await spreadLimit.selectOption('2');
+  await expect(list(page)).toHaveCount(1);
+  await expect(list(page).first()).toHaveAttribute('aria-label', '066186.TW');
+  await spreadLimit.selectOption('');
+  await order.selectOption('trading-end-desc');
+  await expect(list(page).first()).toHaveAttribute('aria-label', '066190.TW');
+  expect(requests).toHaveLength(1);
+
+  const minimum = page.getByLabel('剩餘可交易天數');
+  await expect(minimum.locator('option[value="120"]')).toHaveText('至少 120 個交易日');
+  await expect(minimum.locator('option[value="150"]')).toHaveText('至少 150 個交易日');
+  await minimum.selectOption('180');
+  await expect(list(page)).toHaveCount(1);
+  await expect(row(page, '066190.TW').locator('.warrant-session-count')).toHaveText(/可交易 \d+\+ 天（含今日交易日）/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
 
 test('warrants include a proved long-expiry lower bound and stop counting the Taipei session at close', async ({ page }) => {
