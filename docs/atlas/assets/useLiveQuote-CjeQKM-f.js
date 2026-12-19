@@ -1,0 +1,1 @@
+import{r as s,v as o}from"./index-XriWI0EV.js";import{l as c}from"./LiveQuotes-BBtcw_E_.js";function n(e,t=!0){const[r,a]=s.useState(),u=o();return s.useEffect(()=>{if(!(!t||!u))return c().subscribe(e,i=>a({symbol:e,data:i}))},[e,t,u]),r?.symbol===e?r.data:void 0}export{n as u};
