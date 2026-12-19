@@ -25,7 +25,7 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 import pandas as pd
 from kline_integrity import accept_frame, usable_frame
 from scripts import jsonio
-from scripts.kline_instruments import shanghai_session_done
+from scripts.kline_instruments import shanghai_session_done, sydney_session_done
 
 KEEP_BARS = 320
 # 重疊區間收盤相差超過此比例視為歷史被調整（分割、除權、減資）
@@ -347,6 +347,8 @@ def session_done(day, market, now):
     """day（YYYY-MM-DD）的交易時段是否已結束（now 為 aware datetime）。"""
     if market == "CN":
         return shanghai_session_done(day, now)
+    if market == "AU":
+        return sydney_session_done(day, now)
     try:
         from zoneinfo import ZoneInfo
 

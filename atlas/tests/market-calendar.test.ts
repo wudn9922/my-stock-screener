@@ -157,6 +157,28 @@ describe('existing LiveQuoteFeed with calendar', () => {
     return { feed, fetcher, unsubscribe, advance: (ms: number) => { now += ms; } };
   }
 
+  it('polls Sydney final cash prints in its own verified window, not the New York session', async () => {
+    const date = '2026-12-18';
+    const au = { timezone: 'Australia/Sydney', sessions: { [date]: {
+      open: at('2026-12-17T23:00:00Z') / 1000, close: at(date + 'T05:00:00Z') / 1000, earlyClose: false,
+    } } };
+    const calendar = store({ ...fixture, markets: { ...fixture.markets, AU: au } });
+    const { feed, fetcher, unsubscribe, advance } = setup(date + 'T05:14:00Z', true, calendar, '^AXJO');
+    try {
+      await feed.poll(false);
+      expect(fetcher).toHaveBeenCalledTimes(1);
+      advance(120_000);
+      await feed.poll(true);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      advance(15 * 60_000);
+      await feed.poll(true);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      advance(10 * 60 * 60_000); // New York session is now open.
+      await feed.poll(true);
+      expect(fetcher).toHaveBeenCalledTimes(2);
+    } finally { unsubscribe(); }
+  });
+
   it.each([
     ['US Thanksgiving', '2026-11-26T16:00:00Z', 'AAPL'],
     ['Taiwan national holiday', '2026-10-09T03:00:00Z', '2330.TW'],
@@ -221,4 +243,23 @@ describe('existing LiveQuoteFeed with calendar', () => {
       expect(value.fetcher).toHaveBeenCalledTimes(2);
     } finally { value.unsubscribe(); }
   });
+});
+
+
+it('validates optional AU independently; missing/malformed AU is not an invented holiday', async () => {
+  const date = '2026-12-24';
+  const au = { timezone: 'Australia/Sydney', sessions: { [date]: {
+    open: at('2026-12-23T23:00:00Z') / 1000, close: at('2026-12-24T03:10:00Z') / 1000, earlyClose: true,
+  } } };
+  const load = async (value: unknown) => {
+    const calendar = store(value);
+    await calendar.ensure(at('2026-12-24T03:26:00Z'));
+    return calendar;
+  };
+  const valid = await load({ ...fixture, markets: { ...fixture.markets, AU: au } });
+  expect(valid.sessionForDate('AU', date)).toEqual(au.sessions[date]);
+  expect(valid.sessionForDate('AU', '2026-12-25')).toBeNull();
+  const invalid = await load({ ...fixture, markets: { ...fixture.markets, AU: { ...au, timezone: 'Asia/Taipei' } } });
+  expect(invalid.sessionForDate('AU', date)).toBeUndefined();
+  expect(invalid.sessionForDate('US', '2026-11-27')).toEqual(fixture.markets.US.sessions['2026-11-27']);
 });

@@ -1,5 +1,6 @@
 import { MAINLAND_INDEX_REGEX } from '../../../supabase/functions/_shared/mainlandIndices';
 import { TAIWAN_INDEX_EXCHANGES } from './MarketProfile';
+import type { MarketCalendarStore } from './MarketCalendar';
 
 // World benchmarks supported by Atlas. These are exchange time zones, NOT trading calendars.
 // The US/TW bar storage profile does not establish hours or currency for a foreign index.
@@ -14,6 +15,8 @@ export function indexZone(symbol = ''): string | undefined {
 }
 export interface IndexObservation {
   currency?: string;
+  /** Exact raw Yahoo ^AXJO/INDEX/AUD/Sydney/1d identity and unique, unrepaired rows. */
+  sydneyCashIndex?: { price?: number; rawDailyTimes: readonly number[] };
   asOf?: number; // a source-reported print, never the timestamp of a daily bar
   regular?: { start: number; end: number };
 }
@@ -31,6 +34,31 @@ export function foreignIndexDailyDate(symbol: string, time?: number) {
 export function foreignIndexPrintDate(symbol: string, observation?: IndexObservation) {
   const zone = indexZone(symbol);
   return zone && timestamp(observation?.asOf) ? day(observation.asOf, zone) : null;
+}
+
+const noOtherClosures: ReadonlySet<string> = new Set();
+export function previousSydneySession(calendar: Pick<MarketCalendarStore, 'recentSessions'>, day: string) {
+  const [previous, current] = calendar.recentSessions('AU', day, 2, noOtherClosures);
+  return current === day ? previous : undefined;
+}
+
+/** Archive-unavailable comparisons may use earlier native Sydney bar dates,
+ * but today's close must go through the verified XASX closing-print path. */
+export function earlierSydneyDailyBars<T extends { time: number }>(bars: T[], now: number): T[] {
+  const today = foreignIndexPrintDate('^AXJO', { asOf: now });
+  if (!today) return [];
+  return bars.filter(bar => {
+    const day = foreignIndexDailyDate('^AXJO', bar.time);
+    return day !== null && day < today;
+  });
+}
+
+/** Only raw, unambiguous daily rows from the same Sydney source packet. */
+export function provenSydneyDailyBars<T extends { time: number }>(bars: readonly T[], observation?: IndexObservation): T[] {
+  const raw = observation?.sydneyCashIndex?.rawDailyTimes;
+  if (!Array.isArray(raw)) return [];
+  const proven = new Set(raw);
+  return bars.filter(bar => proven.has(bar.time));
 }
 
 export function observeIndex(symbol: string, meta: {

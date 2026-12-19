@@ -1,3 +1,1 @@
--c ../requirements.txt
 -r archive-http.txt
-exchange-calendars

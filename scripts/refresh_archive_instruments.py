@@ -91,7 +91,10 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
         # valid daily shares. Never let a v7 index quote manufacture an archive 0.
         # Shanghai also uses only verified v8 chart candles; a stock-shaped
         # batch quote is insufficient to establish its exact instrument and session.
-        yahoo_symbols = sorted(s for s in selected if s not in ('^TWOII', '^TWII', instruments.SHANGHAI_INDEX))
+        # Sydney also uses native daily candles with exact venue metadata.
+        yahoo_symbols = sorted(s for s in selected if s not in (
+            '^TWOII', '^TWII', instruments.SHANGHAI_INDEX, instruments.SYDNEY_INDEX,
+        ))
         yahoo_ready = not any(s != '^TWOII' for s in selected) or job.connect_yahoo()
         if not yahoo_ready: warnings.append('Yahoo unavailable; keep accepted cache and archive')
         quotes = job.quote_bars(yahoo_symbols, 'Archive ETFs/indices') if yahoo_symbols and yahoo_ready else {}
@@ -136,7 +139,7 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     raise ValueError('no data from source: no valid completed sessions')
                 if initial_shanghai and not instruments.has_shanghai_seed_history(frame.index, now):
                     raise ValueError('Shanghai initial history does not cover the 1Y and YTD references')
-                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if market == 'CN' else job.closed_dates(market))
+                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if market in ('CN', 'AU') else job.closed_dates(market))
                 uc.record_frame(state, symbol, frame, now.date().isoformat(), full=not uc.is_complete(entry), verified=True)
                 counts['appended'] += 1
             except Exception as exc:

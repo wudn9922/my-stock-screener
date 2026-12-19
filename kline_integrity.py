@@ -22,7 +22,7 @@ import pandas as pd
 import alpaca_bars
 from scripts import http_fetch, kline_journal
 
-from scripts.kline_instruments import INDEX_METADATA, SHANGHAI_INDEX, shanghai_session_done
+from scripts.kline_instruments import INDEX_METADATA, SHANGHAI_INDEX, SYDNEY_INDEX, shanghai_session_done, sydney_session_done
 from scripts.kline_journal import dump_journal, fact, prune_main_journal
 from scripts import tw_archive_split_basis as tw_split_basis
 from scripts.kline_journal import merge_logs  # noqa: F401 - documented public compatibility export
@@ -242,7 +242,7 @@ def read_csv(path, **kwargs):
     return usable_frame(frame, Path(path).stem)
 
 
-_ASIA_INDEX_CALENDARS = {"^N225": "XTKS", "^KS11": "XKRX", "^HSI": "XHKG", "^AXJO": "XASX"}
+_ASIA_INDEX_CALENDARS = {"^N225": "XTKS", "^KS11": "XKRX", "^HSI": "XHKG"}
 
 
 @lru_cache(maxsize=16)
@@ -263,6 +263,8 @@ def session_complete(day, symbol, now=None, zone=None):
         raise ValueError("Session validation requires a timezone-aware clock")
     if symbol == SHANGHAI_INDEX:
         return shanghai_session_done(day, now)
+    if symbol == SYDNEY_INDEX:
+        return sydney_session_done(pd.Timestamp(day).date().isoformat(), now)
     if not zone and symbol in _ASIA_INDEX_CALENDARS:
         session_day = pd.Timestamp(day).date()
         today = now.astimezone(ZoneInfo(INDEX_METADATA[symbol]["timezone"])).date()
