@@ -746,3 +746,8 @@
 {"kind":"workflow","id":"universe-full.yml","status":"success","lastSuccessAt":"2026-12-18T19:23:08+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-18T19:25:03.632724+00:00"}
 {"kind":"workflow","id":"breadth-calibration.yml","status":"pending","lastSuccessAt":null,"reasonCode":"schedule-missing","observedAt":"2026-12-18T19:25:03.632724+00:00"}
 {"kind":"workflow","id":"market-extras.yml","status":"failure","lastSuccessAt":"2026-12-17T18:42:51+00:00","reasonCode":"schedule-missing","observedAt":"2026-12-18T19:25:03.632724+00:00"}
+{"kind":"workflow","id":"breadth-calibration.yml","status":"success","lastSuccessAt":"2026-12-18T19:30:31+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T00:43:59.291213+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"failure","lastSuccessAt":"2026-12-18T10:14:03+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T00:43:59.291213+00:00"}
+{"kind":"source","id":"themes-us","status":"late","reasonCode":"late-source","lastSuccessAt":"2026-12-18T18:25:11+00:00","observedAt":"2026-12-19T00:43:59.291213+00:00"}
+{"kind":"source","id":"breakout-warning-us","status":"late","reasonCode":"late-source","lastSuccessAt":"2026-12-18T19:13:50+00:00","observedAt":"2026-12-19T00:43:59.291213+00:00"}
+{"kind":"source","id":"rates","status":"late","reasonCode":"late-source","lastSuccessAt":"2026-12-18T18:25:12+00:00","observedAt":"2026-12-19T00:43:59.291213+00:00"}
