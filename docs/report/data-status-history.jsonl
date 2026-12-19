@@ -751,3 +751,7 @@
 {"kind":"source","id":"themes-us","status":"late","reasonCode":"late-source","lastSuccessAt":"2026-12-18T18:25:11+00:00","observedAt":"2026-12-19T00:43:59.291213+00:00"}
 {"kind":"source","id":"breakout-warning-us","status":"late","reasonCode":"late-source","lastSuccessAt":"2026-12-18T19:13:50+00:00","observedAt":"2026-12-19T00:43:59.291213+00:00"}
 {"kind":"source","id":"rates","status":"late","reasonCode":"late-source","lastSuccessAt":"2026-12-18T18:25:12+00:00","observedAt":"2026-12-19T00:43:59.291213+00:00"}
+{"kind":"workflow","id":"nightly-market-slices.yml","status":"skipped","lastSuccessAt":"2026-12-18T19:24:00+00:00","reasonCode":"run-observed","observedAt":"2026-12-19T05:04:51.649716+00:00"}
+{"kind":"workflow","id":"breadth-calibration.yml","status":"skipped","lastSuccessAt":"2026-12-18T19:30:31+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-19T05:04:51.649716+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"failure","lastSuccessAt":"2026-12-18T10:14:03+00:00","reasonCode":"schedule-late","observedAt":"2026-12-19T05:04:51.649716+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-18T22:27:07+00:00","reasonCode":"schedule-late","observedAt":"2026-12-19T05:04:51.649716+00:00"}
