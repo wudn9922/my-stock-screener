@@ -79,6 +79,19 @@ class V2RulesTest(unittest.TestCase):
         self.assertIs(picked[0], index)
         self.assertEqual(picked[2]["group_id"], "us_g1")
 
+    def test_completed_rules_do_not_cross_owner_even_with_the_same_list_key(self):
+        lists = parse_ready_v2_settings(v2({f"watchlist:{RULES}": flags(True, True)}), REVISION)
+        completed = {"date": TODAY, "members": [{"symbol": "AAPL"}]}
+        future = {"date": "2026-12-03", "members": [{"symbol": "MSFT"}]}
+        allowed_row = watchlist(RULES, kind="rules", history=[completed, future])
+        another_owner = {**watchlist(RULES, kind="rules", history=[
+            {"date": TODAY, "members": [{"symbol": "NVDA"}]},
+        ]), "line_user_id": "U" + "9" * 32}
+        result = v2_allowed_tickers(lists, [], [allowed_row, another_owner], {"US": TODAY}, owner=OWNER)
+        self.assertEqual(result, {"ma": {"AAPL"}, "drawing": {"AAPL"}})
+        after = v2_allowed_tickers(lists, [], [allowed_row], {"US": "2026-12-04"}, owner=OWNER)
+        self.assertEqual(after, {"ma": set(), "drawing": set()})
+
     def test_version_readiness_and_canonical_rules(self):
         lists = {f"watchlist:{MANUAL.upper()}": flags(True, False, ["2330", "2330.TW", "2330.TWO", "brk.b"])}
         parsed = parse_ready_v2_settings(v2(lists), REVISION)

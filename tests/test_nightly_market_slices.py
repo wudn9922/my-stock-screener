@@ -264,6 +264,40 @@ class TestNightlyMarketSlices(TestCase):
                     nightly.stage(parent, REPO, 41, 3, active, root / "bad")
                 self.assertFalse((root / "bad").exists())
 
+    def test_nightly_only_excludes_proven_low_and_validates_all_taiwan_receipts(self):
+        docs = reports()
+        b = docs["breadth.json"]["markets"]["tw"]
+        w = docs["breakout-warning.json"]["markets"]["tw"]
+        u = docs["universe.json"]["markets"]["TW"]
+        expected = {"market": "tw", "asOf": DAY, "rule": "prior-completed-sessions-v1",
+                    "windowSessions": 20, "minObservations": 16, "minAverageShares": 5000,
+                    "excludedLow": 1, "unknown": 1, "qualified": 10, "listed": 12, "coverageUniverse": 11}
+        b["liquidity"] = dict(expected)
+        b["segments"]["all"]["count"] = 10
+        w["liquidity"] = {**expected, "evaluated": 10}
+        u["rsLiquidity"] = {**expected, "evaluated": 10}
+        docs["universe.json"]["fields"].append("rsRank")
+        for i, row in enumerate(u["rows"]):
+            row.append(i + 1 if i < 10 else None)
+        docs["breadth.json"]["markets"]["us"] = {"update": {"status": "retained"}}
+        _, _, rs = nightly.validate_taiwan(docs["breadth.json"], docs["breakout-warning.json"], docs["universe.json"], DAY)
+        self.assertEqual(len(rs["ranks"]), 10)
+        b["liquidity"]["coverageUniverse"] = 10  # Would wrongly remove the unknown-volume name.
+        with self.assertRaisesRegex(ValueError, "liquidity"):
+            nightly.validate_taiwan(docs["breadth.json"], docs["breakout-warning.json"], docs["universe.json"], DAY)
+        b["liquidity"]["coverageUniverse"] = 11
+        w["liquidity"]["evaluated"] = 9  # 9/11 still fails the unchanged coverage gate.
+        with self.assertRaisesRegex(ValueError, "complete"):
+            nightly.validate_taiwan(docs["breadth.json"], docs["breakout-warning.json"], docs["universe.json"], DAY)
+        w["liquidity"]["evaluated"] = 10
+        u["rows"][0][-1] = "1"
+        with self.assertRaisesRegex(ValueError, "liquidity rank"):
+            nightly.validate_taiwan(docs["breadth.json"], docs["breakout-warning.json"], docs["universe.json"], DAY)
+        u["rows"][0][-1] = 1
+        u["rsLiquidity"]["market"] = "us"
+        with self.assertRaisesRegex(ValueError, "liquidity"):
+            nightly.validate_taiwan(docs["breadth.json"], docs["breakout-warning.json"], docs["universe.json"], DAY)
+
     def test_cannot_replace_fresher_data_or_publish_old_partial_wrong_attempt_inputs(self):
         now = timestamp("2026-12-15T10:01:00Z")
         with tempfile.TemporaryDirectory() as directory:
