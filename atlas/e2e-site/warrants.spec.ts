@@ -695,6 +695,47 @@ test('a warrant source outage pauses the scan in place without treating absent p
   expect(requests.map(symbols => symbols.length)).toEqual([40, 40, 40, 21]);
 });
 
+test('a row-scoped MIS parse error leaves prices unknown and does not stop later batches', async ({ page }) => {
+  await site(page, REGULAR);
+  const warrants = Array.from({ length: 44 }, (_, i) => warrant(String(66186 + i).padStart(6, '0')));
+  const requests: string[][] = [];
+  const releaseSecond = deferred();
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: file('2330.TW', warrants) }));
+  await page.route('**/functions/v1/market-chart**', async route => {
+    const query = new URL(route.request().url()).searchParams.get('warrantQuotes');
+    if (!query) return route.fallback();
+    const symbols = query.split(',');
+    requests.push(symbols);
+    if (requests.length === 2) await releaseSecond.promise;
+    const now = await page.evaluate(() => Math.floor(Date.now() / 1000));
+    return route.fulfill({ json: reply(now, 'regular', Object.fromEntries(symbols.map(symbol => [
+      symbol, symbol === warrants[0]!.symbol ? {
+        ...book(null, null, null, 'source_unavailable'), reason: 'parse_error', errorScope: 'row',
+      } : symbol === warrants[1]!.symbol ? book(null, null, now, 'no_book') : book(1, 1.01, now),
+    ]))) });
+  });
+  try {
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    await expect(page.getByText(/已查 40／44 · 39 檔有來源結果 · 38 檔可比較/)).toBeVisible();
+    await page.getByLabel('排序方式').selectOption('symbol');
+    const unknown = row(page, warrants[0]!.symbol);
+    await expect(unknown).toContainText('無法解析證交所報價');
+    await expect(unknown.locator('.warrant-book dd')).toHaveText(['—', '—', '—']);
+    await expect(row(page, warrants[1]!.symbol)).toContainText('無掛單');
+    await page.clock.fastForward(1_200);
+    await expect.poll(() => requests.map(batch => batch.length)).toEqual([40, 4]);
+    releaseSecond.resolve();
+    await expect(page.getByText(/已查 44／44 · 43 檔有來源結果 · 42 檔可比較/)).toBeVisible();
+    await expect(page.getByText('報價來源忙碌，請稍後重試')).toHaveCount(0);
+    await page.getByRole('button', { name: '下一頁' }).click();
+    await page.getByRole('button', { name: '下一頁' }).click();
+    await expect(row(page, warrants[43]!.symbol).locator('.warrant-book dd')).toHaveText(['1.00', '1.01', '1.00%']);
+    expect(requests.map(batch => batch.length)).toEqual([40, 4]);
+  } finally {
+    releaseSecond.resolve();
+  }
+});
+
 test('a committed expiry bound survives quote clock ticks, leaving the field and paging', async ({ page }) => {
   await site(page, REGULAR);
   const warrants = Array.from({ length: 43 }, (_, i) =>
@@ -847,7 +888,8 @@ test('sorts and filters by actual warrant spreads while keeping good books from 
   await expect(list(page).first()).toHaveAttribute('aria-label', '066186.TW');
   await expect(row(page, '066186.TW').locator('.warrant-book dd')).toHaveText(['20.00', '20.20', '1.00%']);
   await expect(row(page, '066188.TW')).toContainText('無法解析證交所報價');
-  await expect(page.getByText('報價來源忙碌，請稍後重試')).toBeVisible();
+  await expect(page.getByText(/已查 5／5 · 4 檔有來源結果 · 2 檔可比較/)).toBeVisible();
+  await expect(page.getByText('報價來源忙碌，請稍後重試')).toHaveCount(0);
 
   await order.selectOption({ label: '買賣價差（小到大）' });
   await expect(list(page).first()).toHaveAttribute('aria-label', '066187.TW');

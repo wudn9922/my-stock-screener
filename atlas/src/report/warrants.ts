@@ -79,6 +79,7 @@ const quote = z.object({
   closeCandidate: levels.optional(),
   // Older proxies omit the reason; a new reason must not discard the rest of a batch.
   reason: z.enum(['timeout', 'http_error', 'parse_error', 'queue_timeout', 'network_error']).optional().catch(undefined),
+  errorScope: z.literal('row').optional().catch(undefined),
 }).and(levels);
 export const warrantQuotesSchema = z.object({
   asOf: timestamp, source: z.literal('twse-mis'), session: z.enum(['regular', 'closed']),
@@ -95,9 +96,14 @@ export function decodeWarrantQuoteBatch(payload: unknown, symbols: readonly stri
   const envelope = warrantQuoteEnvelope.parse(payload);
   const results: Record<string, WarrantQuote> = Object.fromEntries(symbols.flatMap(symbol => {
     if (!Object.hasOwn(envelope.results, symbol)) return [];
-    const parsed = quote.safeParse(envelope.results[symbol]);
+    const raw = envelope.results[symbol];
+    const parsed = quote.safeParse(raw);
+    // A producer-declared outage stays hard even if its book was malformed.
+    const declaredUnavailable = raw !== null && typeof raw === 'object' && 'status' in raw && raw.status === 'source_unavailable';
     const book: WarrantQuote = parsed.success ? parsed.data : {
-      status: 'source_unavailable', reason: 'parse_error', quoteTime: null, bid: null, bidSize: null, ask: null, askSize: null,
+      status: 'source_unavailable', reason: 'parse_error',
+      ...(!declaredUnavailable ? { errorScope: 'row' as const } : {}),
+      quoteTime: null, bid: null, bidSize: null, ask: null, askSize: null,
     };
     return [[symbol, book]];
   }));
