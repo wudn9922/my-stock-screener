@@ -101,7 +101,7 @@ def reviewed_profile(row, now, expires):
             or catalog.prices(terms["model"]) or catalog.prices(terms["endpoint"])
             or type(terms["maxPrompt"]) is not int
             or terms["maxPrompt"] < q.bench.pe.MAX_PROMPT_BYTES + q.bench.pe.CHAT_OVERHEAD_TOKENS
-            or type(row["promptVersion"]) is not int or row["promptVersion"] != q.bench.pe.PROMPT_VERSION):
+            or type(row["promptVersion"]) is not int or row["promptVersion"] != q.CONTROL_PROMPT_VERSION):
         raise ValueError
     zero = tuple((k, "0") for k in sorted(q.CHARGES))
     expected = q.Terms(zero, zero, proofs, tuple(terms["efforts"]), terms["context"], terms["maxOutput"])
@@ -150,6 +150,7 @@ class Pool:
     ratings: tuple = field(default=(), repr=False)
     expires: int = 0
     project: "Grant | None" = field(default=None, repr=False)
+    report_policy: int | None = None
 
     def include_project(self, grant):
         if not grant:
@@ -196,7 +197,7 @@ class Pool:
     def authorize(self, session, env, row, current):
         # Re-read both catalog levels AND account after pacing + durable reservation,
         # even for an evidence repair. Never POST against a stale initial choice.
-        fresh = select_pool(session, env, {}, current, pin=self.profile.candidate)
+        fresh = select_pool(session, env, {}, current, pin=self.profile.candidate, report_policy=self.report_policy)
         self.remaining = min(self.remaining, fresh.remaining)
         if not self.remaining or fresh.profile != self.profile or row != self.row():
             self.status = "recheck-blocked"
@@ -206,7 +207,7 @@ class Pool:
         return fresh.constraints
 
 
-def select_pool(session, env, rows, current, *, pin=None):
+def select_pool(session, env, rows, current, *, pin=None, report_policy=None):
     if env.get("CONSERVATIVE_PE_OPENROUTER_ENABLED") != "1":
         return Pool("disabled")
     key = env.get("OPENROUTER_API_KEY", "")
@@ -224,6 +225,11 @@ def select_pool(session, env, rows, current, *, pin=None):
             return Pool("review-invalid")
         scores = standard_scores(review, rows, now)
         expires = min(review["expires"], review["reviewedAt"] + q.RATING_TTL)
+        # Current dynamic-provider receipts describe the frozen v3 quality
+        # cohort. They can still be replayed as controls, but may not admit
+        # the changed report prompt. Keep separately sourced standard AA scores.
+        if report_policy is not None and report_policy != q.CONTROL_PROMPT_VERSION:
+            return Pool("report-policy-unreviewed", scores, expires=expires)
         profiles = [reviewed_profile(r, review["reviewedAt"], expires) for r in review["profiles"]]
         if len({p.candidate for p in profiles}) != len(profiles):
             return Pool("review-invalid")
@@ -263,7 +269,7 @@ def select_pool(session, env, rows, current, *, pin=None):
                     return Pool("selection-changed")
                 checked = tuple(r for r in ratings if q.rating_for(r, snapshot, stamp, version))
                 return Pool("qualified", {**scores, ROUTER: p.rating}, p, remaining,
-                            constraints, checked, expires)
+                            constraints, checked, expires, report_policy=report_policy)
         return Pool("expired", scores, expires=expires)
     except BAD_DATA:
         return Pool("unavailable")

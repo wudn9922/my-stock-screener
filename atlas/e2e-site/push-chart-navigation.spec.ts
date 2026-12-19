@@ -2,7 +2,8 @@ import { expect, test } from '../e2e-support/test';
 import type { Page } from '@playwright/test';
 import { SECOND_USER_ID } from './account-fixture';
 import { buildReport, mockSite } from './mocks';
-import { ANDROID_CHROME, browser, cloudAccount, IPHONE_SAFARI, seedPreviousWorkspace, seedTapInbox, simulatePushForegroundPoll, simulatePushResume, tapNotification } from './web-push-fixture';
+import { ANDROID_CHROME, browser, cloudAccount, hasPushWitness, IPHONE_SAFARI, seedPreviousWorkspace, seedTapInbox, setPushTray, simulatePushBackground,
+  simulatePushForegroundPoll, simulatePushResume, tapNotification } from './web-push-fixture';
 
 test.beforeEach(async ({ page, browserName }) => {
   if (browserName === 'webkit') await page.setViewportSize({ width: 390, height: 844 });
@@ -96,8 +97,17 @@ test('fresh cold launch, focus and foreground polling do not infer a tap from an
   await seedTapInbox(page, { pushes: [{ id: 'foreground-cleared', symbol: 'MSFT', tf: '1D' }] });
   await simulatePushForegroundPoll(page);
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
-  // A different recently witnessed notice disappears while actually resuming.
-  await seedTapInbox(page, { pushes: [{ id: 'resume-click', symbol: 'AAPL', tf: '1D' }] });
+  // A different notice must survive real foreground polls while present in the native tray.
+  await setPushTray(page, ['resume-click']);
+  await seedTapInbox(page, { pushes: [{ id: 'resume-click', symbol: 'AAPL', tf: '1D', listed: false }] });
+  await expect.poll(async () => {
+    await simulatePushForegroundPoll(page);
+    return hasPushWitness(page, 'resume-click');
+  }).toBe(true);
+  await expect(page.locator('.site')).toHaveAttribute('data-page', 'watchlist');
+  // Record the disappearance while actually backgrounded, not in a test-driver timing gap.
+  await simulatePushBackground(page);
+  await setPushTray(page, []);
   await simulatePushResume(page, true);
   await chart(page, 'AAPL', '1D');
 });

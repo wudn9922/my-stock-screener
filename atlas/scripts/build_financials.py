@@ -62,6 +62,7 @@ does not load it). Runs in the daily schedule workflow; the files are committed 
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import time
@@ -246,7 +247,7 @@ def financials_key(symbol):
         return None
     if symbol.endswith(TW_SUFFIXES):
         code = symbol.rsplit(".", 1)[0]
-        return symbol if code and code.isalnum() and len(code) <= 8 else None
+        return symbol if code and code.isalnum() and len(code) <= 8 and not code.startswith("00") else None
     # Class shares: Yahoo and the screener's lookup (growthKey) both use BRK-B, not BRK.B
     symbol = symbol.replace(".", "-")
     if len(symbol) > 12 or not all(ch.isalnum() or ch == "-" for ch in symbol):
@@ -1788,6 +1789,53 @@ def top_turnover(rows, limit):
     return [key for key, _ in rows[:limit]]
 
 
+# Narrow recently listed issuer witness; not a substitute for companyfacts or
+# Yahoo histories. SEC 424B4 (2026-11-18) identifies the exact ticker, issuer
+# and CIK: https://www.sec.gov/Archives/edgar/data/2130357/000162828026074944/anthropicpbc-424b4.htm
+SEC_NEW_LISTING_RECEIPTS = {"ANT": ("0002130357", "anthropicpbc", date(2026, 11, 18))}
+
+
+def witnessed_listings(universe):
+    """Return CIK commitments only for fresh, matching live US listings."""
+    try:
+        fields = universe["fields"]
+        published = date.fromisoformat(universe["generatedAt"][:10])
+        market = universe["markets"]["US"]
+        asof = date.fromisoformat(market["asOf"])
+        if market["scope"] != "full" or not 0 <= (published - asof).days <= 8:
+            return {}
+        symbol_at, name_at = fields.index("symbol"), fields.index("name")
+    except (TypeError, ValueError, AttributeError, KeyError):
+        return {}
+    found = {}
+    for record in market.get("rows") or []:
+        if not isinstance(record, list) or len(record) <= max(symbol_at, name_at):
+            continue
+        symbol, label = record[symbol_at], record[name_at]
+        if not isinstance(symbol, str) or symbol not in SEC_NEW_LISTING_RECEIPTS:
+            continue
+        security = re.sub(r"[^a-z0-9]", "", str(label or "").lower())
+        cik, issuer, effective = SEC_NEW_LISTING_RECEIPTS[symbol]
+        days = (asof - effective).days
+        matches = 0 <= days <= 180 and security in {issuer, issuer + "classacommonstock", issuer + "commonstock"}
+        qualified = cik if matches else None
+        found[symbol] = qualified if symbol not in found or found[symbol] == qualified else None
+    return {key: cik for key, cik in found.items() if cik}
+
+
+def supplement_witnessed_ciks(tickers, universe):
+    """Prefer current SEC directory; an exact SEC/roster conflict fails closed."""
+    result = dict(tickers)
+    for key, cik in witnessed_listings(universe).items():
+        official = result.get(key)
+        if official is not None and official != cik:
+            result.pop(key)
+            print(f"::warning::{key}: current SEC directory disagrees with the listing receipt; retained history.")
+        elif official is None:
+            result[key] = cik
+    return result
+
+
 def collect_symbols(report_dir, data_dir, tw_limit=TW_LIMIT):
     """Keys in priority order: report groups, themes, universe US, universe TW by turnover, CSVs."""
     universe = read_json(os.path.join(report_dir, "universe.json"))
@@ -1800,7 +1848,8 @@ def collect_symbols(report_dir, data_dir, tw_limit=TW_LIMIT):
         us_rows = []
     tw_rows = [(key, turnover) for key, turnover in tw_rows if key and market_of(key) == "TW"]
     candidates = (
-        nested_symbols(read_json(os.path.join(report_dir, "latest.json")), "groups", "items")
+        list(witnessed_listings(universe))
+        + nested_symbols(read_json(os.path.join(report_dir, "latest.json")), "groups", "items")
         + nested_symbols(read_json(os.path.join(report_dir, "themes.json")), "themes", "constituents")
         + us_rows
     )
@@ -2175,7 +2224,9 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         due.sort(key=lambda k: items[k].get("incomeCheckedAt", ""))
         stats["secIncomeFilled"] = []
         try:
-            ciks = sec.ticker_map() if due else {}
+            ciks = (supplement_witnessed_ciks(
+                sec.ticker_map(), read_json(os.path.join(os.path.dirname(out_dir), "universe.json"))
+            ) if due else {})
             for key in due[:MAX_EXTRA_PARTIAL_QUARTERS]:
                 if clock() >= deadline:
                     break

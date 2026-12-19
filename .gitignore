@@ -96,3 +96,6 @@ docs/report/**/*.tmp
 
 /docs/report/tw-monthly-revenue.json
 /docs/report/tw-monthly-revenue-status.json
+
+# Daily public MEXC equity route catalogue (stored on generated).
+/docs/report/mexc-equity-catalog.json

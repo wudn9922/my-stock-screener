@@ -74,9 +74,17 @@ jobs:
         working-directory: atlas
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         working-directory: atlas
+      - name: Restore public evidence cooldown
+        if: (inputs.mode || 'fill') == 'fill'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/conservative-pe-input-holds.json
+          key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: conservative-pe-input-holds-v1-
       - name: Compare or fill on the free routes
         id: fill
         env:
+          PE_INPUT_HOLDS: ${{ (inputs.mode || 'fill') == 'fill' && '1' || '0' }}
           FREE_FILL_CONFIRMED: '1'
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ZRO_API_KEY: ${{ secrets.ZRO_API_KEY }}
@@ -94,6 +102,12 @@ jobs:
           flags=(--mode "$MODE" --routes "$ROUTES" --count "$COUNT" --max-calls "$MAX_CALLS" --out "$RUNNER_TEMP/conservative-pe-compare")
           if [ "$MODE" = fill ]; then flags+=(--replace-lower-score --replace-stale); fi
           python -u -m scripts.conservative_pe_free_fill --selector /tmp/conservative-pe-selector.mjs "${flags[@]}"
+      - name: Save public evidence cooldown
+        if: ${{ !cancelled() && (inputs.mode || 'fill') == 'fill' && steps.fill.outcome != 'skipped' && hashFiles('.cache/conservative-pe-input-holds.json') != '' }}
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/conservative-pe-input-holds.json
+          key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Keep the comparison answers
         if: always() && !cancelled() && inputs.mode == 'compare'
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

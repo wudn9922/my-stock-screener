@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { dividendCashflow, supplementaryPremium, taipeiDay } from '../src/holdings/dividendCashflow';
+import { displayCashPerShare, dividendCashflow, supplementaryPremium, taipeiDay } from '../src/holdings/dividendCashflow';
 import type { Holding } from '../src/holdings/model';
 import { cashDividendsSchema, fetchCashDividends } from '../src/holdings/twCashDividends';
 
@@ -33,6 +33,19 @@ describe('Taiwan dividend cashflow', () => {
     expect(dividendCashflow([holding], {}, today).yields[0]?.yieldPct).toBeNull();
     expect(dividendCashflow([holding], { '2330.TW': { checked: '2026-01-01', events: data['2330.TW'].events } }, today).yields[0]?.yieldPct).toBeNull();
     expect(dividendCashflow([{ ...holding, averageCost: '0' }], data, today).yields[0]?.yieldPct).toBeNull();
+  });
+
+  it('restates only historical yield to the current share basis, preserving precise payout', () => {
+    const upcoming = event(today, 6.000036);
+    const past = { ...event('2026-07-16', 25.5), perCurrentShare: 2.55 };
+    const stock = { checked: today, events: [past, upcoming] };
+    const data = { '2330.TW': stock };
+    const result = dividendCashflow([holding], data, today);
+    expect(result.yields[0]?.yieldPct).toBe('2.55');
+    expect(result.total).toBe('6000.036');
+    expect(displayCashPerShare(upcoming.perShare)).toBe('6');
+    const unverified = { '2330.TW': { ...stock, events: [{ ...past, perCurrentShare: null }, upcoming] } };
+    expect(dividendCashflow([holding], unverified, today).yields[0]).toMatchObject({ yieldPct: null, basisUnknown: true });
   });
 
   it('validates structured source and Taipei date', () => {

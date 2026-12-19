@@ -1,5 +1,5 @@
 from collections import defaultdict
-from contextlib import chdir, redirect_stderr
+from contextlib import chdir, contextmanager, redirect_stderr
 from datetime import date, datetime
 from io import BytesIO, StringIO
 import json
@@ -13,6 +13,8 @@ from unittest.mock import Mock, patch
 from urllib.error import HTTPError, URLError
 
 from scripts import build_warrants as w
+from scripts import check_data_freshness as health
+from scripts.generated_branch import Storage, matches
 
 
 SESSION = date(2026, 11, 26)
@@ -41,12 +43,276 @@ ISSUES = {
 ISSUER = "元大證券股份有限公司"
 ISSUER_SELECTOR_URL = f"{w.MOPS}/t110sb02"
 ISSUER_SELECTOR = f'<select name="co_id"><option value="9800">{ISSUER}</option></select>'.encode()
+OWNER_PATHS = Path(__file__).resolve().parents[1] / ".github/generated-paths.json"
 
 
 def tls_alert(reason):
     exc = ssl.SSLError(ssl.SSL_ERROR_SSL, reason)
     exc.reason = reason
     return URLError(exc)
+
+
+@contextmanager
+def publication_repo():
+    stamp = "2026-11-26T12:30:00Z"
+    identity = {"GIT_AUTHOR_NAME": "Fixture", "GIT_AUTHOR_EMAIL": "test@example.test",
+                "GIT_COMMITTER_NAME": "Fixture", "GIT_COMMITTER_EMAIL": "test@example.test",
+                "GIT_AUTHOR_DATE": stamp, "GIT_COMMITTER_DATE": stamp}
+    with TemporaryDirectory() as directory, chdir(directory), patch.dict(os.environ, identity):
+        w.git("init", "-q")
+        w.git("commit", "-qm", "Fake main", "--allow-empty")
+        main = w.git("rev-parse", "HEAD").decode().strip()
+        yield Storage(OWNER_PATHS), main
+
+
+def anchor_catalogue(store, paths, subject, parent=None):
+    entries = {p.as_posix(): ("100644", w.git("hash-object", "--no-filters", "-w", p.as_posix()).decode().strip())
+               for p in paths}
+    return store.commit(store.tree(entries), subject, parent)
+
+
+class WarrantPublicationStateTests(unittest.TestCase):
+    def test_verified_full_official_build_publishes_state_with_catalogue_and_holds_after_squash(self):
+        def master_rows(template, prefix):
+            return [{**template, "權證代號": f"{prefix + i:06d}", "最後交易日": "1151230", "履約截止日": "1151231"}
+                    for i in range(w.MIN_WARRANTS)]
+
+        listed, otc = master_rows(TWSE, 10000), master_rows(EARLY, 20000)
+        datasets = {w.MASTERS["TWSE"]: listed, w.MASTERS["TPEx"]: otc, w.ISSUE_URL: list(ISSUES.values()),
+                    **{url: [] for url in w.DIRECTORIES}}
+        issuer_options = [(r["權證代號"], r["權證簡稱"]) for r in listed + otc]
+
+        with publication_repo() as (store, main):
+            # A bare local fixture executes the real generated owner publication.
+            w.git("init", "-q", "--bare", "fixture-origin.git")
+            w.git("remote", "add", "origin", Path("fixture-origin.git").resolve().as_uri())
+            seed = store.commit(store.tree({}), "Empty fixture seed")
+            w.git("push", "origin", f"{seed}:refs/heads/generated")
+            store.restore(seed)
+            w.DIRECTORY.parent.mkdir(parents=True)
+            w.DIRECTORY.write_text(json.dumps(INDEX))
+            actions_output = Path("actions-output")
+            env = {"GITHUB_OUTPUT": str(actions_output), "GENERATED_BRANCH_MODE": "1"}
+            timestamp = datetime.fromisoformat("2026-11-26T20:30:00+08:00")
+            with (patch.dict(os.environ, env), patch.object(w, "datetime", wraps=w.datetime) as clock,
+                  patch.object(w, "fetch", side_effect=lambda url, **_: json.dumps(datasets[url])) as source,
+                  patch.object(w, "fetch_issuer_names", return_value={"9800": ISSUER}),
+                  patch.object(w, "fetch_mops_options", return_value=(issuer_options, []))):
+                clock.now.return_value = timestamp
+                w.main(["--allow-verified-hold"])
+            self.assertTrue(set(w.MASTERS.values()) | {w.ISSUE_URL}
+                            <= {call.args[0] for call in source.call_args_list})
+            proof_before = w.PUBLICATION_STATE.read_bytes()
+            paths = sorted(w.OUTPUT.glob("*.json"))
+            self.assertEqual(len(paths), 2)
+            self.assertFalse(actions_output.exists())
+            before = {p: p.read_bytes() for p in paths}
+            store.publish("warrants")
+            published = store.fetch()
+            self.assertEqual(w.git("log", "-1", "--format=%s", published).decode().strip(), w.PUBLICATION_SUBJECT)
+            self.assertEqual(set(w.git("diff", "--name-only", seed, published).decode().splitlines()),
+                             {p.as_posix() for p in (*paths, w.PUBLICATION_STATE)})
+            tree = w.git("rev-parse", f"{published}:{w.OUTPUT}").decode().strip()
+            self.assertEqual(json.loads(proof_before)["catalogueTree"], tree)
+            self.assertEqual(json.loads(proof_before)["verifiedDay"], SESSION.isoformat())
+            store.restore(published)
+            self.assertEqual(w.verified_previous_catalogue(w.OUTPUT, SESSION), f"tree:{tree[:12]}")
+            store.publish("warrants")
+            self.assertEqual(store.fetch(), published)
+
+            # The same tree loses all original ancestry, precisely as the real daily squash.
+            squashed = store.commit(w.git("rev-parse", f"{published}^{{tree}}").decode().strip(), w.SQUASH_SUBJECT)
+            self.assertEqual(w.git("show", "-s", "--format=%P", squashed).decode().strip(), "")
+            store.restore(squashed)
+            site = Path("offline-pages")
+            store.assemble(main, squashed, site)
+            self.assertEqual({p.relative_to(site).as_posix() for p in site.rglob("*.json")},
+                             {p.relative_to("docs").as_posix() for p in paths})
+
+            def tpex_unavailable(url, **_):
+                if url == w.MASTERS["TPEx"]:
+                    raise HTTPError(url, 525, "fixture", {}, None)
+                return json.dumps(datasets[url])
+
+            with (patch.dict(os.environ, env), patch.object(w, "datetime", wraps=w.datetime) as clock,
+                  patch.object(w, "fetch", side_effect=tpex_unavailable) as outage,
+                  patch.object(w, "sleep") as pauses):
+                clock.now.return_value = datetime.fromisoformat("2026-11-27T20:30:00+08:00")
+                w.main(["--allow-verified-hold"])
+            self.assertEqual([call.args[0] for call in outage.call_args_list],
+                             [w.MASTERS["TWSE"], *([w.MASTERS["TPEx"]] * 3)])
+            self.assertEqual([call.args for call in pauses.call_args_list], [(2,), (5,)])
+            self.assertEqual(actions_output.read_text(), "retained=true\n")
+            self.assertEqual(w.PUBLICATION_STATE.read_bytes(), proof_before)
+            self.assertEqual({p: p.read_bytes() for p in paths}, before)
+            self.assertEqual(store.fetch(), published)  # Hold itself never republishes.
+
+            guard = health.scheduled_workflow_guard
+            date_string = SESSION.isoformat()
+            dt = guard.parse_timestamp
+            run_id, attempt = 7, 1
+            steps = [
+                {"name": guard.WARRANT_HELD_STEP, "status": "completed", "conclusion": "success",
+                 "completed_at": f"{date_string}T12:32:00Z"},
+                {"name": guard.WARRANT_PUBLISH_STEP, "status": "completed", "conclusion": "skipped",
+                 "completed_at": f"{date_string}T12:32:00Z"},
+            ]
+            job = {"name": "refresh", "run_id": run_id, "run_attempt": attempt,
+                   "status": "completed", "conclusion": "success", "steps": steps}
+            clock_args = (dt(f"{date_string}T12:24:00Z"), dt(f"{date_string}T12:25:00Z"),
+                          dt(f"{date_string}T12:35:00Z"))
+            self.assertEqual(health._warrant_outcome([job], run_id, attempt, False, *clock_args),
+                             (dt(f"{date_string}T12:32:00Z"), "held"))
+            steps.append({"name": f"{guard.RECEIPT} {clock_args[0].isoformat()}", "status": "completed",
+                          "conclusion": "success", "completed_at": f"{date_string}T12:33:00Z"})
+            self.assertIsNone(health._warrant_outcome([job], run_id, attempt, False, *clock_args))
+
+    def test_squash_with_a_real_different_catalogue_tree_fails_the_outage_without_publication(self):
+        with publication_repo() as (store, _main):
+            w.git("init", "-q", "--bare", "fixture-origin.git")
+            w.git("remote", "add", "origin", Path("fixture-origin.git").resolve().as_uri())
+            rows = [
+                {"market": market, "code": f"{i:06d}", "name": "Fixture", "type": "call",
+                 "symbol": f"{i:06d}." + ("TW" if market == "TWSE" else "TWO"),
+                 "lastTradingDate": "2026-11-27", "expiryDate": "2026-11-30"}
+                for market in w.MASTERS for i in range(w.MIN_WARRANTS)
+            ]
+            path = w.OUTPUT / "2454.TW.json"
+            doc = {"version": 1, "underlying": path.stem, "asOf": AS_OF, "warrants": rows}
+            w.write_documents(w.OUTPUT, {path.stem: doc})
+            w._write_publication_state(w.OUTPUT, AS_OF, SESSION)
+            proof = w.PUBLICATION_STATE.read_bytes()
+            checkpoint = json.loads(proof)
+            original_root = anchor_catalogue(store, (path, w.PUBLICATION_STATE), w.SQUASH_SUBJECT)
+            original_tree = w.git("rev-parse", f"{original_root}:{w.OUTPUT}").decode().strip()
+            self.assertEqual(checkpoint["catalogueTree"], original_tree)
+            store.restore(original_root)
+            self.assertEqual(w.verified_previous_catalogue(w.OUTPUT, SESSION), f"tree:{original_tree[:12]}")
+
+            # Build a second genuine root, not a fake hex receipt or a dirty
+            # checkout. Its semantically valid document differs from the
+            # checkpoint only in bytes; its new subtree has a real Git ID.
+            rows[0]["name"] = "Changed fixture"
+            w.write_documents(w.OUTPUT, {path.stem: doc})
+            mismatched_root = anchor_catalogue(store, (path, w.PUBLICATION_STATE), w.SQUASH_SUBJECT)
+            self.assertTrue(w._is_snapshot_root(mismatched_root))
+            mismatched_tree = w.git("rev-parse", f"{mismatched_root}:{w.OUTPUT}").decode().strip()
+            self.assertNotEqual(mismatched_tree, original_tree)
+            w.git("push", "origin", f"{mismatched_root}:refs/heads/generated")
+            store.restore(store.fetch())
+            changed = path.read_bytes()
+            self.assertEqual(w.git("show", f"{mismatched_root}:{path}"), changed)
+            self.assertEqual(w.PUBLICATION_STATE.read_bytes(), proof)
+            self.assertTrue(w._catalogue_is_holdable([path], SESSION, SESSION, AS_OF))
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+
+            actions_output = Path("actions-output")
+            with (patch.dict(os.environ, {"GITHUB_OUTPUT": str(actions_output), "GENERATED_BRANCH_MODE": "1"}),
+                  patch.object(w, "fetch", side_effect=TimeoutError) as read, patch.object(w, "sleep"),
+                  patch.object(w, "datetime", wraps=w.datetime) as clock):
+                clock.now.return_value = datetime.fromisoformat("2026-11-26T20:30:00+08:00")
+                with self.assertRaises(TimeoutError):
+                    w.main(["--allow-verified-hold"])
+            self.assertGreater(read.call_count, 0)
+            self.assertFalse(actions_output.exists())
+            self.assertEqual(path.read_bytes(), changed)
+            self.assertEqual(w.PUBLICATION_STATE.read_bytes(), proof)
+            self.assertEqual(store.fetch(), mismatched_root)
+
+    def test_proof_rejects_raw_squash_tampering_future_and_other_writers(self):
+        def doc(underlying, market):
+            return {"version": 1, "underlying": underlying, "asOf": AS_OF,
+                    "warrants": [{"market": market, "code": f"{i:06d}", "name": "Fixture", "type": "call",
+                                  "symbol": f"{i:06d}." + ("TW" if market == "TWSE" else "TWO"),
+                                  "lastTradingDate": "2026-11-26", "expiryDate": "2026-11-30"}
+                                 for i in range(w.MIN_WARRANTS)]}
+
+        with publication_repo() as (store, main):
+            w.write_documents(w.OUTPUT, {"2454.TW": doc("2454.TW", "TWSE"), "3526.TWO": doc("3526.TWO", "TPEx")})
+            terms = sorted(w.OUTPUT.glob("*.json"))
+            w._write_publication_state(w.OUTPUT, AS_OF, SESSION)
+            original_proof = w.PUBLICATION_STATE.read_bytes()
+            state = json.loads(original_proof)
+
+            def set_anchor(paths=(*terms, w.PUBLICATION_STATE), subject=w.SQUASH_SUBJECT, parent=None):
+                tip = anchor_catalogue(store, paths, subject, parent)
+                store.state.write_text(json.dumps({"generated": tip, "main": main}))
+                return tip
+
+            set_anchor(terms)
+            # An authentic-looking worktree receipt does not exist in this restored tree.
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            valid = set_anchor()
+            expected = w.verified_previous_catalogue(w.OUTPUT, SESSION)
+            self.assertIsNotNone(expected)
+
+            # The expected fixture proof in a genuine parentless snapshot is
+            # still usable after shallow fetch. A look-alike with a real parent
+            # must not acquire authority just because its parent is hidden.
+            lookalike = set_anchor(parent=valid)
+            origin = Path("shallow-origin.git").resolve().as_uri()
+            w.git("init", "-q", "--bare", "shallow-origin.git")
+            w.git("push", origin, f"{valid}:refs/heads/root", f"{lookalike}:refs/heads/not-root")
+            for name, commit, hold, real_parent in (("root", valid, expected, False),
+                                                     ("not-root", lookalike, None, True)):
+                with self.subTest(shallow=name):
+                    w.git("clone", "-q", "--depth", "1", "--branch", name, origin, name)
+                    with chdir(name):
+                        self.assertEqual(w.git("rev-parse", "--is-shallow-repository").decode().strip(), "true")
+                        self.assertEqual(w.git("show", "-s", "--format=%P", commit).decode().strip(), "")
+                        self.assertEqual(b"\nparent " in w.git("cat-file", "commit", commit).split(b"\n\n", 1)[0],
+                                         real_parent)
+                        Path(".git/generated-state.json").write_text(json.dumps({"generated": commit, "main": commit}))
+                        self.assertEqual(w.verified_previous_catalogue(w.OUTPUT, SESSION), hold)
+
+            revised = original_proof.replace(b'"verifiedDay":"2026-11-26"', b'"verifiedDay":"2026-11-25"')
+            self.assertNotEqual(revised, original_proof)
+            w.PUBLICATION_STATE.write_bytes(revised)
+            for subject in ("Regenerate status outputs", w.SQUASH_SUBJECT):
+                with self.subTest(alternate_writer=subject):
+                    changed = set_anchor(subject=subject, parent=valid)
+                    self.assertNotEqual(changed, valid)
+                    self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            set_anchor(subject=w.PUBLICATION_SUBJECT, parent=valid)
+            self.assertIsNotNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+
+            for change in ({"owner": "status"}, {"workflow": "other.yml"}, {"version": 2},
+                           {"sources": {**state["sources"], "TPEx": "unverified"}},
+                           {"sourceDays": {**AS_OF, "TWSE": "2026-11-24"}},
+                           {"verifiedDay": "2026-11-27"}, {"verifiedDay": "2026-11-18"},
+                           {"catalogueTree": "1" * 40}):
+                with self.subTest(proof=change):
+                    w.write_json_atomic(w.PUBLICATION_STATE, {**state, **change}, compact=True, ensure_ascii=True,
+                                        sort_keys=True, newline=True)
+                    set_anchor()
+                    self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            w.PUBLICATION_STATE.write_bytes(original_proof + b" ")
+            set_anchor()
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            w.PUBLICATION_STATE.write_bytes(original_proof)
+            set_anchor()
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, date(2026, 12, 4)))
+            first = terms[0]
+            raw = first.read_bytes()
+            first.write_bytes(raw + b" ")
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            set_anchor()  # Tampered bytes in the anchor also fail the full tree check.
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            first.write_bytes(raw)
+            first.unlink()
+            set_anchor([terms[1], w.PUBLICATION_STATE])
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            first.write_bytes(raw)
+            extra = w.OUTPUT / "9999.TW.json"
+            extra.write_text(json.dumps(doc("9999.TW", "TWSE")))
+            set_anchor([*terms, extra, w.PUBLICATION_STATE])
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            extra.unlink()
+
+            # Losing sufficient live warrants invalidates even a historically genuine proof.
+            set_anchor()
+            self.assertIsNotNone(w.verified_previous_catalogue(w.OUTPUT, SESSION))
+            self.assertIsNone(w.verified_previous_catalogue(w.OUTPUT, date(2026, 11, 27)))
 
 
 class WarrantTests(unittest.TestCase):
@@ -330,8 +596,10 @@ class WarrantTests(unittest.TestCase):
             w.fetch(w.MASTERS["TWSE"], max_bytes=2)
 
     def test_generated_storage_owns_the_per_underlying_reports(self):
-        config = json.loads(Path(".github/generated-paths.json").read_text())
-        self.assertEqual(config["owners"]["warrants"], ["docs/report/warrants/*.json"])
+        config = json.loads(OWNER_PATHS.read_text())
+        self.assertEqual(config["owners"]["warrants"], ["docs/report/warrants/*.json", w.PUBLICATION_STATE.as_posix()])
+        self.assertEqual([owner for owner, allowed in config["owners"].items()
+                          if matches(w.PUBLICATION_STATE.as_posix(), allowed)], ["warrants"])
         self.assertNotIn("warrants", config["records"])
 
     def test_publication_retains_active_market_codes_and_allows_expiry(self):

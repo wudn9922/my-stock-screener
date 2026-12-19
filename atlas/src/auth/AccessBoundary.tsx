@@ -1,9 +1,10 @@
-import { ForegroundInbox } from '../push/Inbox';
-import { Fragment, useEffect, useState, useSyncExternalStore } from 'react';
+import { Fragment, lazy, Suspense, useEffect, useState, useSyncExternalStore } from 'react';
 import { accessState, startAccessRefresh } from './access';
 import { LoginGate, loginGateState } from './LoginGate';
 import { deviceSessionVersion, subscribeDeviceSession } from '../cloud/deviceSession';
 import { Site } from '../app/Site';
+
+const ForegroundInbox = lazy(() => import('../push/Inbox').then(module => ({ default: module.ForegroundInbox })));
 
 /** Account/policy changes discard all rendered transient state before another account can interact. */
 export function AccessBoundary() {
@@ -17,6 +18,6 @@ export function AccessBoundary() {
   if (gate === 'wait') return <p className="login-gate" role="status">正在登入…</p>;
   if (gate === 'gate') return <LoginGate onboarding={!!access.emailAccount} onGuest={() => setGuestEpoch(access.epoch)} />;
   return <Fragment key={access.epoch}><Site />
-    {access.userId && access.storageMode === 'cloud' && <ForegroundInbox />}
+    {access.userId && access.storageMode === 'cloud' && <Suspense fallback={null}><ForegroundInbox /></Suspense>}
   </Fragment>;
 }

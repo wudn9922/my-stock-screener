@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { trustedCitationNumber } from './quantCitationNumber';
 import { financialsKey, type FinancialHistory } from './FinancialHistory';
 import { assessEligibility, conservativeEps, conservativePePriceIssue } from './conservativePe';
 import { reportUrl } from '../report/loadReport';
@@ -44,14 +45,105 @@ export function conservativePeScenarioBaseline(history: FinancialHistory): Scena
   return baseline.success ? baseline.data : null;
 }
 
+const internalNarrativeLabels = {
+  segments: '分部資料', riskFactors: '財報揭露的風險因素', affectedEarningsRatio: '盈餘減損比例',
+  scenarioEps: '情境 EPS', segmentEvidence: '分部資料依據', riskEvidence: '引用的風險因素',
+};
+const internalNarrativeKeys = new RegExp(`(?<![A-Za-z0-9_])(${Object.keys(internalNarrativeLabels).join('|')})(?![A-Za-z0-9_])`, 'g');
+
+/** Compatibility for already-published model commentary, not filing citations. */
+export function naturalizeScenarioNarrative(text: string): string {
+  return text
+    .replace(/\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?/g, '沒有可核對的分部資料')
+    .replace(/(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?/g, '無法估計盈餘減損比例')
+    .replace(internalNarrativeKeys, key => internalNarrativeLabels[key as keyof typeof internalNarrativeLabels]!);
+}
+
 const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']);
 // Keep in sync with the report writer. Apply to legacy scenarios too.
 const FILING_ONLY_MAX_SHARE = 0.5;
+const missingClickableSource = {
+  code: 'custom' as const,
+  message: 'No verified clickable scenario source',
+  params: { reason: 'missing-clickable-source' },
+};
+const officialCorroboration = {
+  'official-monthly': ['https://openapi.twse.com.tw/v1/opendata/t187ap05_L', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap05_O'],
+  'official-quarterly': ['https://mops.twse.com.tw/mops/web/t163sb04'],
+} as const satisfies Record<string, readonly string[]>;
+
+const annualFilingSource = z.enum(['official-mops-annual', 'official-issuer-annual']);
+const annualRiskSchema = z.object({ url: https, date, periodEnd: date, source: annualFilingSource,
+  page: z.number().int().min(1).max(320) }).strict();
+const secRiskSchema = z.object({ url: https, date, periodEnd: date, source: z.literal('official-sec-filing') }).strict();
+function secFilingLink(raw: string): boolean {
+  const url = new URL(raw);
+  return url.host === 'www.sec.gov' && /^\/Archives\/edgar\/.+\.(?:html?|txt)$/i.test(url.pathname);
+}
+export const officialAnnouncementSchema = z.object({ id: z.string().regex(/^A[1-4]$/), date,
+  publishedAt: z.iso.datetime({ offset: true }), title: z.string().min(1).max(150),
+  summary: z.string().max(100), url: z.enum(['https://data.gov.tw/dataset/18415', 'https://data.gov.tw/dataset/18418']),
+  attribution: z.string().min(1).max(95), license: z.literal('https://data.gov.tw/license'),
+}).strict();
+function annualFilingLink(url: string, source: z.infer<typeof annualFilingSource>, symbol: string, period: string): boolean {
+  const stock = /^([1-9][0-9]{3}[A-Z]?)\.(?:TW|TWO)$/.exec(symbol);
+  if (!stock) return false;
+  const parsed = new URL(url);
+  const fiscalYear = Number(period.slice(0, 4));
+  if (source === 'official-mops-annual') {
+    const year = parsed.searchParams.getAll('year');
+    const code = parsed.searchParams.getAll('co_id');
+    return parsed.host === 'doc.twse.com.tw' && parsed.pathname === '/server-java/t57sb01'
+      && code.length === 1 && code[0] === stock[1] && year.length === 1
+      && [String(fiscalYear - 1911), String(fiscalYear + 1 - 1911)].includes(year[0]!);
+  }
+  return symbol === '2330.TW' && parsed.host === 'investor.tsmc.com'
+    && new RegExp(`^/sites/ir/annual-report/${fiscalYear}/[^/]+\\.pdf$`, 'i').test(parsed.pathname);
+}
+const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).toISOString().slice(0, 10);
+
+const quantitativeCitationSchema = z.object({
+  id: z.string().regex(/^Q[1-8]$/),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'article']),
+  url: https, date,
+  excerpt: z.string().min(1).max(2000),
+  number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
+  cap: z.number().positive().max(1),
+  period: z.string().regex(/^[0-9]{4}-(?:0[1-9]|1[0-2])(?:-[0-9]{2})?$|^[0-9]{4}Q[1-4]$/).nullable(),
+  corroborates: z.boolean(),
+}).strict();
+type QuantitativeCitation = z.infer<typeof quantitativeCitationSchema>;
+
+const exposureKinds = new Set<QuantitativeCitation['kind']>(['segment', 'product', 'geography', 'customer']);
+// The disclosed exposure share behind a row's cap, before any kind cap.
+function exposureShare(row: QuantitativeCitation): number {
+  return row.kind !== 'segment' && /^[0-9]{1,3}(?:\.[0-9]{1,4})?[%％]$/.test(row.number)
+    ? Number(row.number.slice(0, -1)) / 100 : row.cap;
+}
+
+function containsNumber(text: string, number: string): boolean {
+  const literal = number.replaceAll('.', '\\.');
+  return new RegExp(`(?:^|[^0-9.,%％])${literal}(?![0-9,%％]|\\.[0-9])`).test(text);
+}
+
+function eligibleCitation(row: QuantitativeCitation, generatedDay: string): boolean {
+  const age = daysBetween(generatedDay, row.date);
+  return age >= 0 && age <= (row.source === 'article' ? 30 : row.source === 'official-issuer-release' ? 90 : 540)
+    && containsNumber(row.excerpt, row.number)
+    && (row.kind !== 'customer' || row.cap <= 0.15)
+    && (row.kind !== 'revenue-proxy' || row.cap <= 0.10)
+    && (!row.corroborates || row.source === 'article' && row.kind === 'revenue-proxy');
+}
+
 
 export const scenarioSchema = z.object({
   version: z.literal(1),
   promptVersion: z.number().int().positive().optional(),
   riskEvidence: z.string().min(1).refine(value => Array.from(value).length <= 250).nullable().optional(),
+  riskSource: z.union([annualRiskSchema, secRiskSchema]).optional(),
+  officialAnnouncements: z.array(officialAnnouncementSchema).max(4).optional(),
+  officialAnnouncementCoverage: z.number().int().min(0).max(90).optional(),
   symbol: z.string(),
   generatedAt: z.iso.datetime({ offset: true }),
   baseline: baselineSchema,
@@ -66,6 +158,7 @@ export const scenarioSchema = z.object({
   modelRevision: z.string().min(1).optional(),
   modelEffort: z.string().min(1).optional(),
   news: z.array(z.object({ url: https, date, title: z.string().min(1).max(300) })).max(20),
+  quantitativeCitations: z.array(quantitativeCitationSchema).max(8).optional(),
   segment: z.object({ url: https, date, periodEnd: date,
     metric: segmentMetric,
     excerpt: z.string().min(1).max(2000), maxRatio: z.number().positive().max(1) }).nullable(),
@@ -76,12 +169,71 @@ export const scenarioSchema = z.object({
   if (value.segment && (value.segment.date > generatedDay || value.segment.date < value.segment.periodEnd
       || Math.abs(daysBetween(value.baseline.annualEnd, value.segment.periodEnd)) > 7
       || daysBetween(generatedDay, value.segment.periodEnd) > 540)) return false;
-  if (!value.news.length && (!value.riskEvidence || !value.segment || value.confidence !== 'low')) return false;
+  const taipei = taipeiDay(value.generatedAt);
+  const risk = value.riskSource;
+  const secRisk = risk?.source === 'official-sec-filing';
+  if (risk && (!value.riskEvidence || risk.date < risk.periodEnd || risk.date > (secRisk ? generatedDay : taipei)
+      || daysBetween(secRisk ? generatedDay : taipei, risk.periodEnd) > 540
+      || (risk.source === 'official-sec-filing'
+        ? !secFilingLink(risk.url) || Math.abs(daysBetween(value.baseline.annualEnd, risk.periodEnd)) > 7
+        : risk.periodEnd !== value.baseline.annualEnd || !annualFilingLink(risk.url, risk.source, value.symbol, risk.periodEnd)))) return false;
+  if (value.officialAnnouncements?.some(item => !item.publishedAt.endsWith('+08:00')
+      || Date.parse(item.publishedAt) > Date.parse(value.generatedAt)
+      || taipeiDay(item.publishedAt) !== item.date || daysBetween(taipei, item.date) >= 90
+      || !value.symbol.endsWith(item.url.endsWith('18415') ? '.TW' : '.TWO'))) return false;
+  if (value.quantitativeCitations !== undefined) return true; // Validation of new estimates sanitizes numbers, not prose.
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
     return value.scenarioEps === null && value.affectedEarningsRatio === null && value.confidence === 'low';
   return value.segment !== null && value.confidence !== 'high'
     && value.affectedEarningsRatio <= value.segment.maxRatio * (value.news.length ? 1 : FILING_ONLY_MAX_SHARE)
     && Math.abs(value.scenarioEps - value.baseline.eps * (1 - value.affectedEarningsRatio)) <= 1e-8;
+}).superRefine((value, ctx) => {
+  if (value.quantitativeCitations === undefined && !value.news.length && !value.riskSource
+    && (!value.riskEvidence || !value.segment || !secFilingLink(value.segment.url) || value.confidence !== 'low')) {
+    ctx.addIssue(missingClickableSource);
+  }
+}).transform((value, ctx) => {
+  if (value.quantitativeCitations === undefined) return value; // Historical reports keep their original caps.
+  const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
+  const idCounts = new Map<string, number>();
+  for (const row of value.quantitativeCitations) idCounts.set(row.id, (idCounts.get(row.id) ?? 0) + 1);
+  const citations = value.quantitativeCitations.filter(row => {
+    if (idCounts.get(row.id) !== 1 || !trustedCitationNumber(row, value.evidence)) return false;
+    if (row.kind === 'segment' && (row.excerpt !== value.segment?.excerpt || row.url !== value.segment?.url
+        || row.date !== value.segment?.date || !secFilingLink(row.url))) return false;
+    if (row.source === 'official-monthly') return eligibleCitation(row, taipeiDay(value.generatedAt));
+    if (row.source !== 'official-mops-annual' && row.source !== 'official-issuer-annual') return eligibleCitation(row, generatedDay);
+    const share = /^[0-9]{1,3}(?:\.[0-9]{1,4})?[%％]$/.test(row.number) ? Number(row.number.slice(0, -1)) / 100 : NaN;
+    return eligibleCitation(row, taipeiDay(value.generatedAt)) && row.period === value.baseline.annualEnd
+      && row.date >= value.baseline.annualEnd && Number.isFinite(share) && share <= 1 && row.cap <= share
+      && ['product', 'geography', 'customer'].includes(row.kind)
+      && annualFilingLink(row.url, row.source, value.symbol, value.baseline.annualEnd);
+  });
+  if (!value.news.length && !value.riskSource && !citations.length) {
+    ctx.addIssue(missingClickableSource);
+    return z.NEVER;
+  }
+  const segment = value.segment;
+  // Same rule as scripts/conservative_pe_quantitative.py supported_cap: without a
+  // separately sourced adverse measurement, at most half of any cited exposure.
+  const corroborated = citations.some(row => row.kind === 'revenue-proxy'
+    && (segment === null || row.url.split('#')[0] !== segment.url.split('#')[0])
+    && ((row.source === 'official-monthly' || row.source === 'official-quarterly')
+      ? (officialCorroboration[row.source] as readonly string[]).includes(row.url)
+      : row.source === 'article' && row.corroborates));
+  const ratio = value.affectedEarningsRatio;
+  const eps = value.scenarioEps;
+  const admitted = ratio !== null && eps !== null && citations.length > 0
+    && citations.length === value.quantitativeCitations.length
+    && citations.every(row => ratio <= (corroborated || !exposureKinds.has(row.kind) ? row.cap
+      : Math.min(row.cap, exposureShare(row) * FILING_ONLY_MAX_SHARE)))
+    && (segment === null || ratio <= segment.maxRatio * (corroborated ? 1 : FILING_ONLY_MAX_SHARE))
+    && Math.abs(eps - value.baseline.eps * (1 - ratio)) <= 1e-8;
+  return { ...value, riskEvidence: value.riskSource ? value.riskEvidence : null,
+    quantitativeCitations: citations, affectedEarningsRatio: admitted ? ratio : null,
+    scenarioEps: admitted ? eps : null,
+    confidence: admitted && value.confidence !== 'low' && citations.some(row => row.corroborates)
+      ? 'medium' as const : 'low' as const };
 });
 
 export type Scenario = z.infer<typeof scenarioSchema>;
@@ -101,6 +253,10 @@ export function scenarioPe(price: { value: number; currency: string } | null, sc
     && scenario.scenarioEps !== null && scenario.scenarioEps > 0 && Number.isFinite(price.value / scenario.scenarioEps)
     ? price.value / scenario.scenarioEps : null;
 }
+export class ScenarioCitationUnavailable extends Error {
+  constructor() { super('No verified clickable scenario source'); }
+}
+
 export async function fetchScenario(symbol: string, signal: AbortSignal): Promise<Scenario | null> {
   const key = financialsKey(symbol);
   if (!key) return null;
@@ -108,9 +264,14 @@ export async function fetchScenario(symbol: string, signal: AbortSignal): Promis
   const response = await fetch(url, { signal, cache: 'no-cache' });
   if (response.status === 404) return null;
   if (!response.ok) throw new Error('Scenario unavailable');
-  const value = scenarioSchema.parse(await response.json());
-  if (value.symbol !== key) throw new Error('Symbol mismatch');
-  return value;
+  const result = scenarioSchema.safeParse(await response.json());
+  if (!result.success) {
+    if (result.error.issues.some(issue => issue.code === 'custom'
+      && issue.params?.reason === missingClickableSource.params.reason)) throw new ScenarioCitationUnavailable();
+    throw result.error;
+  }
+  if (result.data.symbol !== key) throw new Error('Symbol mismatch');
+  return result.data;
 }
 
 const stressSegment = z.object({
