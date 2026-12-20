@@ -520,7 +520,8 @@ class GeminiDiscoveryTests(unittest.TestCase):
         rank = aa.Ranking("5.1", aa.parse_entries([item("gemini-helium-high", "Gemini Helium (High)", 55)]), {}, "ok")
         upgrader = aa.Upgrades(rank, rows, {"gemini-aa": 55},
                                snapshot={"gemini-3.8-flash": 22, "deepseek-v4-1-flash-261214": 40})
-        self.assertEqual(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash"}), 25)
+        # Snapshot 22, minus the 5-point old-score penalty, plus MIN_GAIN 3.
+        self.assertEqual(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash"}), 20)
         self.assertIsNone(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash",
                                     "modelEffort": aa.UNVERIFIED_EFFORT}))
         self.assertIsNone(upgrader({"provider": "orcarouter-aa", "model": "deepseek-v4-1-flash-261214"}))

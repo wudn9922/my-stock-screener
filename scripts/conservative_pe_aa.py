@@ -25,6 +25,7 @@ AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 OVERRIDES = ROOT / "config/conservative-pe-aa-models.json"
 MAX_PAGES = 8
 MIN_GAIN = 3.0  # Index points a new model must add before an existing report is replaced.
+SNAPSHOT_PENALTY = 5.0  # Owner rule: a report scored from the dated snapshot (old index) counts 5 points lower.
 ATTRIBUTION = "Model scores: Artificial Analysis Intelligence Index (https://artificialanalysis.ai/)"
 EFFORT_WORDS = {"minimal", "low", "medium", "high", "xhigh", "max", "reasoning", "non-reasoning",
                 "thinking", "non-thinking", "adaptive", "persistent"}
@@ -390,14 +391,15 @@ class Upgrades:
         self.from_snapshot = {}
 
     def fallback(self, old):
-        """Dated snapshot score for the exact model id, when the live index no longer names it."""
+        """Dated snapshot score minus SNAPSHOT_PENALTY for the exact model id, when the live index no longer names it."""
         if not isinstance(old, dict) or old.get("modelEffort") == UNVERIFIED_EFFORT or deepseek_v41(old.get("model")):
             return None
         value = self.snapshot.get(old.get("model")) if isinstance(old.get("model"), str) else None
-        if value is not None:
-            model = str(old["model"])[:80]
-            self.from_snapshot[model] = self.from_snapshot.get(model, 0) + 1
-        return value
+        if value is None:
+            return None
+        model = str(old["model"])[:80]
+        self.from_snapshot[model] = self.from_snapshot.get(model, 0) + 1
+        return max(0.0, value - SNAPSHOT_PENALTY)
 
     def __call__(self, old):
         value = report_score(self.ranking, old, self.rows)
