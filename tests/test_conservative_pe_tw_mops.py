@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import MagicMock, Mock, patch
 
 from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_quantitative as quantitative
 from scripts import conservative_pe_tw_mops as mops
 
 NOW = dt.datetime(2026, 12, 18, 10, tzinfo=mops.TAIPEI)
@@ -162,6 +163,57 @@ class TaiwanEvidenceTests(unittest.TestCase):
         earlier = dt.datetime(2026, 12, 17, 8, tzinfo=mops.TAIPEI)
         self.assertFalse(mops.load_evidence(PUBLIC, earlier, cache=self.cache).notices)
 
+    def test_excerpt_keeps_the_substance_of_the_filing_text(self):
+        text = ("1.事實發生日:115/12/17\r\n2.公司名稱:測試公司\r\n3.與公司關係(請輸入本公司或子公司):本公司\r\n"
+                "4.相互持股比例:不適用\r\n5.發生緣由:(1)主要客戶取消第一季訂單，金額約新台幣3億元。\r\n"
+                "6.因應措施:積極開發新客戶。\r\n7.其他應敘明事項:無\r\n"
+                "8.發言人:王小明 電話 02-2345-6789\r\n9.詳見 https://example.com\r\n")
+        excerpt = mops.notice_excerpt(text)
+        self.assertEqual(excerpt, "發生緣由:(1)主要客戶取消第一季訂單，金額約新台幣3億元。\n因應措施:積極開發新客戶。")
+        self.assertTrue(mops.valid_excerpt(excerpt))
+        long = mops.notice_excerpt("發生緣由:" + "營" * 500 + "\n因應措施:調整。")
+        self.assertEqual(len(long), mops.EXCERPT_LIMIT)
+        self.assertEqual(mops.notice_excerpt("(一)1.營收減少。"), "營收減少。")
+        self.assertFalse(mops.valid_excerpt("電話 02-2345-6789"))
+
+    def test_excerpt_reaches_the_model_but_not_the_report_and_old_receipts_stay_valid(self):
+        mops.ingest_notices(self.cache, "TW", daily(self.root / "daily.csv"), dt.date(2026, 12, 17),
+                            source_url=mops.NOTICE_CSV["TW"])
+        path = self.cache / "daily" / "TW" / "2026-12-17.json"
+        stored = json.loads(path.read_text())
+        self.assertEqual(stored["rows"][0]["excerpt"], "市場訂單減少，公司已調整營運配置。")
+        out = mops.load_evidence(PUBLIC, NOW, cache=self.cache)
+        self.assertEqual(out.notices[0]["excerpt"], "市場訂單減少，公司已調整營運配置。")
+        receipts = quantitative.EvidenceNews([{"url": "https://example.com/a", "date": "2026-12-17", "title": "台達電新聞"}],
+                                                [], announcements=out.notices, announcement_coverage=1)
+        prompt, bounded, segments = pe.build_prompt(PUBLIC, receipts, None)
+        sent = json.loads(prompt.split(" Input:\n")[1])["officialAnnouncements"][0]
+        self.assertEqual(sent["excerpt"], "市場訂單減少，公司已調整營運配置。")
+        self.assertNotIn("receiptOrigin", sent)
+        response = {"concern": "關注訂單", "evidence": "公告說訂單減少。", "affectedEarningsRatio": None,
+                    "confidence": "low", "segmentEvidence": None, "riskEvidence": None,
+                    "news": [{"url": "https://example.com/a", "date": "2026-12-17"}], "officialAnnouncements": ["A1"]}
+        saved = pe.validate_answer(json.dumps(response), bounded, segments)["officialAnnouncements"][0]
+        self.assertEqual(set(saved), {"id", "date", "publishedAt", "title", "summary", "url", "attribution", "license"})
+        for row in stored["rows"]:
+            del row["excerpt"]
+        path.write_text(json.dumps(stored, ensure_ascii=False))
+        mops.daily_history.cache_clear()
+        old = mops.load_evidence(PUBLIC, NOW, cache=self.cache)
+        self.assertEqual((old.coverage_days, old.notices[0]["excerpt"]), (1, ""))
+
+    def test_long_excerpts_shrink_before_announcements_are_dropped(self):
+        notices = [mops.official_notice_source("TW") | {
+            "date": "2026-12-17", "publishedAt": f"2026-12-17T1{i}:00:00+08:00", "title": f"公告{i}",
+            "summary": "", "excerpt": "營" * mops.EXCERPT_LIMIT, "receiptOrigin": "official-api"} for i in range(4)]
+        receipts = quantitative.EvidenceNews([{"url": "https://example.com/a", "date": "2026-12-17", "title": "新聞"}],
+                                                [], announcements=notices, announcement_coverage=1)
+        prompt, bounded, _ = pe.build_prompt(PUBLIC, receipts, None)
+        self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
+        sent = json.loads(prompt.split(" Input:\n")[1])["officialAnnouncements"]
+        self.assertGreaterEqual(len(sent), 2)
+        self.assertTrue(all(len(row["excerpt"]) <= mops.EXCERPT_LIMIT for row in sent))
+
     def test_same_shape_csv_requires_market_specific_attestation(self):
         csv_path = daily(self.root / "daily.csv")
         day = dt.date(2026, 12, 17)
@@ -254,6 +306,31 @@ class TaiwanEvidenceTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "inconsistent"):
             mops.download_daily_notices(self.cache, "TW", NOW.date(), get=request, today=NOW.date())
         self.assertEqual(request.call_count, 3)
+
+    def test_latest_list_is_kept_under_its_own_day_and_today_only_late(self):
+        rows = [{"出表日期": "1151218", "發言日期": "1151218", "發言時間": "163000",
+                 "公司代號": "2308", "主旨 ": "公司營運重大揭露", "說明": "5.發生緣由:市場訂單減少。"}]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.headers = {"Content-Type": "application/json"}
+        response.iter_content.return_value = [json.dumps(rows).encode()]
+        request = Mock(return_value=response)
+        afternoon = dt.datetime(2026, 12, 18, 11, 17, tzinfo=mops.TAIPEI)
+        self.assertIsNone(mops.download_latest_notices(self.cache, "TW", get=request, now=afternoon))
+        self.assertFalse((self.cache / "daily").exists())
+        late = afternoon.replace(hour=23, minute=43)
+        self.assertTrue(mops.download_latest_notices(self.cache, "TW", get=request, now=late))
+        self.assertFalse(mops.download_latest_notices(self.cache, "TW", get=request, now=late))
+        stored = json.loads((self.cache / "daily" / "TW" / "2026-12-18.json").read_text())
+        self.assertEqual(stored["rows"][0]["excerpt"], "發生緣由:市場訂單減少。")
+        # Friday's list read on Saturday morning is a finished day.
+        self.assertTrue(mops.download_latest_notices(self.cache, "TWO", get=request,
+                                                     now=afternoon + dt.timedelta(days=1)))
+        mixed = rows + [rows[0] | {"發言日期": "1151217"}]
+        response.iter_content.return_value = [json.dumps(mixed).encode()]
+        with self.assertRaisesRegex(ValueError, "inconsistent"):
+            mops.download_latest_notices(self.cache, "TW", get=request, now=late + dt.timedelta(days=1))
 
     def test_no_rss_required_exact_official_quotes_retained_numeric_admission_still_bounded(self):
         self.authorize_short_fixture()
