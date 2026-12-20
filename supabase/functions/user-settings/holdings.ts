@@ -27,7 +27,6 @@ export interface HoldingAccount {
   cashAdjustments?: CashAdjustment[];
 }
 export interface CashAdjustment { id: string; amount: string; note: string; at: string; opening?: true; openingCash?:string }
-export const CASH_LEDGER_LEGACY_START = '2026-12-16T16:00:00.000Z';
 export const CASH_ADJUSTMENTS_MAX = 20;
 export interface CashLedgerTrade {
   /** Only set for the exact opening timestamp, from this owner's explicit reconciliation. */

@@ -9,10 +9,10 @@ interface ContractRow { id:string; symbol:string; side:'long'|'short'; leverage:
   openedAt:string; closedAt:string|null; updatedAt:string }
 const marketDay=(iso:string) => new Date(iso).toLocaleDateString('sv-SE',{timeZone:'Asia/Taipei'});
 
-export function ClosedHistory({context,scope,accounts,connected}:{
-  context:string;scope:string|null;accounts:HoldingAccount[];connected:string[]
+export function ClosedHistory({context,scope,accounts}:{
+  context:string;scope:string|null;accounts:HoldingAccount[]
 }) {
-  const eligible=accounts.filter(a=>(!scope||scope===a.id) && (a.kind!=='crypto-exchange'||connected.includes(a.id)));
+  const eligible=accounts.filter(a=>(!scope||scope===a.id) && (a.kind!=='crypto-exchange'||a.broker==='mexc'));
   const [preferred,setPreferred]=useState('');
   const account=eligible.find(a=>a.id===preferred) ?? eligible[0];
   return <section aria-label="已平倉紀錄"><h3>已平倉紀錄（不限本週）</h3>

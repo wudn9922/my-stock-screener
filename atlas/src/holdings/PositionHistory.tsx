@@ -43,7 +43,6 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
   const [selectedDay, setSelectedDay] = useState(() => taipeiDay(new Date()));
   const [draft, setDraft] = useState<string | null>(null);
   const week = monday(selectedDay), latest = shift(holdingWeek(), 6);
-  const [connected,setConnected]=useState<string[]|null>(null);
   const [mutation,setMutation]=useState<{id:string;enabled:boolean;seq:number}>({id:'',enabled:true,seq:0});
   const fallbackAllowed=useRef(true);
   const currentScope=useRef(scope);
@@ -63,7 +62,7 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
   });
   return <section className="holdings-card" aria-label="私人持倉回顧">
     {cloud && <HistoryCaptureSettings key={JSON.stringify([context,scope])} context={context} scope={scope} accounts={accounts}
-      onSettings={setConnected} onChange={(id,enabled)=>setMutation(m=>({id,enabled,seq:m.seq+1}))}/>}
+      onChange={(id,enabled)=>setMutation(m=>({id,enabled,seq:m.seq+1}))}/>}
     <details onToggle={e=>{if(e.target!==e.currentTarget)return;const shown=e.currentTarget.open;setExpanded(shown);
       if(shown){fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);}
     }}>
@@ -84,23 +83,24 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
         setIncludeOpen(e.target.checked);
         try { userStorage.setItem('history:include-open', e.target.checked ? 'on' : 'off'); } catch { /* Optional display preference. */ }
       }} />納入仍持有部位的評論</label>
-      <ClosedHistory context={context} scope={scope} accounts={accounts} connected={connected??[]}/>
-      <WeekEntries key={JSON.stringify([context, scope, week])} context={context} scope={scope} week={week} accounts={accounts} includeOpen={includeOpen} mutation={mutation} connected={connected} autoMove={autoMove}/>
+      <ClosedHistory context={context} scope={scope} accounts={accounts}/>
+      <WeekEntries key={JSON.stringify([context, scope, week])} context={context} scope={scope} week={week} accounts={accounts} includeOpen={includeOpen} mutation={mutation} autoMove={autoMove}/>
       <p className="holdings-muted">成交依私人對帳單，庫存只記錄你開啟保存後的帳戶變更；首次庫存不是買進日。未回補早期庫存，合約平倉另依 MEXC 紀錄列示。不設定自動清除期限；刪除持股帳戶會一併移除其庫存歷史。此回顧不傳送個資給 AI，也不發通知。</p>
     </>}
   </details></section>;
 }
-function WeekEntries({ context, scope, week, accounts, includeOpen, mutation,connected,autoMove }: {
-  connected:string[]|null; mutation:{id:string;enabled:boolean;seq:number}; autoMove:(day:string)=>void;
+function WeekEntries({ context, scope, week, accounts, includeOpen, mutation,autoMove }: {
+  mutation:{id:string;enabled:boolean;seq:number}; autoMove:(day:string)=>void;
   context: string; scope: string | null; week: string; accounts: HoldingAccount[]; includeOpen: boolean;
 }) {
   const [cursor, setCursor] = useState<string | null>(null), [attempt, setAttempt] = useState(0);
   const [page, setPage] = useState<Page>({ rows: [], next: null, tracking: [] });
   const [brokerRecent,setBrokerRecent]=useState<string|null|undefined>(undefined);
   const [mexcRecent,setMexcRecent]=useState<string|null|undefined>(undefined);
-  const mightHaveMexc=accounts.some(a=>a.kind==='crypto-exchange' && (!scope||scope===a.id));
-  const mexcIds=accounts.filter(a=>a.kind==='crypto-exchange' && (!scope||scope===a.id) && connected?.includes(a.id)).map(a=>a.id);
-  const waitMexc=mightHaveMexc&&(connected===null||mexcIds.length>0 && mexcRecent===undefined);
+  // Disconnection removes credentials, not that owner's stored exchange closures.
+  // These reads are database-only and never start an exchange sync.
+  const mexcIds=accounts.filter(a=>a.kind==='crypto-exchange' && a.broker==='mexc' && (!scope||scope===a.id)).map(a=>a.id);
+  const waitMexc=mexcIds.length>0 && mexcRecent===undefined;
   useEffect(()=>{
     if(waitMexc || brokerRecent===undefined || week!==holdingWeek())return;
     const candidate=[brokerRecent,mexcIds.length?mexcRecent:null].filter((d):d is string=>!!d).sort().at(-1);

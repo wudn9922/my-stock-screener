@@ -3,22 +3,22 @@ import { holdingsContextApi } from './contextApi';
 import type { HoldingAccount } from './model';
 
 /** Visible on the account page, not hidden behind the weekly review disclosure. */
-export function HistoryCaptureSettings({context,scope,accounts,onChange,onSettings}: {
+export function HistoryCaptureSettings({context,scope,accounts,onChange}: {
   context:string;scope:string|null;accounts:HoldingAccount[];
-  onChange:(id:string,enabled:boolean)=>void; onSettings:(ids:string[])=>void
+  onChange:(id:string,enabled:boolean)=>void
 }) {
   const [tracking,setTracking]=useState<string[]|null>(null),[fetchError,setFetchError]=useState(false);
   const [saving,setSaving]=useState(false),[saveError,setSaveError]=useState(false),[retry,setRetry]=useState(0);
   const roster=accounts.map(a=>a.id).join(',');
   useEffect(()=>{
     let active=true;setFetchError(false);
-    void holdingsContextApi<{tracking:string[];mexc:string[]}>(context,'holdings.historySettings',{accountId:scope})
+    void holdingsContextApi<{tracking:string[]}>(context,'holdings.historySettings',{accountId:scope})
       .then(s=>{
-        if(!Array.isArray(s?.tracking)||!Array.isArray(s?.mexc)) throw new Error();
-        if(active){setTracking(s.tracking);onSettings(s.mexc);}
+        if(!Array.isArray(s?.tracking)) throw new Error();
+        if(active)setTracking(s.tracking);
       }).catch(()=>{if(active) setFetchError(true);});
     return ()=>{active=false;};
-  },[context,scope,roster,retry,onSettings]);
+  },[context,scope,roster,retry]);
   async function update(account:HoldingAccount,enabled:boolean) {
     if(!enabled && !confirm(`停止保存「${account.name}」並清除這個帳戶已保存的庫存歷史及成交前後股數？原對帳單成交不會刪除。`))return;
     setSaving(true);setSaveError(false);

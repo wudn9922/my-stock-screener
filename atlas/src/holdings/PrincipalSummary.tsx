@@ -43,7 +43,7 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
         <div><dt>本金報酬率</dt><dd className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</dd></div>
         <div><dt>持股比重</dt><dd>{percent(metrics.weight)}</dd></div>
       </dl>
-      {metrics.belowCost && <p role="note" className="holdings-error">本金小於持股成本</p>}
+      {metrics.belowCost && <p role="note" className="holdings-error">{metrics.ledgerStatus==='unlinked'?'本金小於持股成本':'券商現金餘額為負，帳戶總值已反映此金額。'}</p>}
       {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算本金報酬率。</p>}
       {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。本金報酬率依帳戶總值與本金計算，未連結帳戶依可見現貨估值。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{

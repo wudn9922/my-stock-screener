@@ -147,9 +147,7 @@ create or replace function public.atlas_history_settings(actor text,account_key 
 language sql stable security invoker set search_path='' as $$
 select jsonb_build_object('tracking', coalesce((select jsonb_agg(account_id order by account_id)
   from atlas_private.position_history_capture where owner_id=actor and atlas_private.position_history_cloud(actor)
-    and (account_key is null or account_id=account_key)),'[]'::jsonb),
-  'mexc',coalesce((select jsonb_agg(account_id order by account_id) from atlas_private.atlas_mexc_connections
-    where line_user_id=actor and atlas_private.position_history_cloud(actor) and (account_key is null or account_id=account_key)),'[]'::jsonb))
+    and (account_key is null or account_id=account_key)),'[]'::jsonb))
 $$;
 create or replace function public.atlas_history_latest(actor text,account_key uuid) returns jsonb
 language sql stable security invoker set search_path='' as $$

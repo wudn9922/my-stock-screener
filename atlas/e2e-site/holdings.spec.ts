@@ -1022,3 +1022,43 @@ test('B21 broker opening cash and last active week through the holdings page', a
   expect(included).toEqual({'sinopac:TW:buy':true,'sinopac:TW:sell':false});
   await expect(verify).toHaveCount(0);
 });
+
+test('B21 disconnected MEXC closure history pages separately and falls back to its latest confirmed Taipei trading week', async({page})=>{
+  await installLineAccount(page);
+  const id='10000000-0000-4000-8000-000000000001',week='2025-10-06';
+  const calls:{accountId:string;week?:string;page:number}[]=[];
+  const row={id:'position-1',symbol:'RECENT_USDT',side:'short',leverage:'2',quantity:'5',entryPrice:'20',exitPrice:'18',
+    realized:'9.75',fees:'-0.05',funding:null,openedAt:'2025-10-02T10:00:00Z',closedAt:'2025-10-05T16:02:00Z',updatedAt:'2025-10-06T14:00:00Z'};
+  const envelope=(data:unknown)=>({json:{ok:true,data}});
+  await open(page,()=>page.route('**/functions/v1/user-settings',route=>{
+    const b=route.request().postDataJSON();
+    switch(b.action){
+      case 'access.get': return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+      case 'holdings.list':return route.fulfill(envelope({version:1,accounts:[{account:{id,name:'交易所範例',kind:'crypto-exchange',currency:'USDT',broker:'mexc'},revision:0,holdings:[]}]}));
+      case 'holdings.historySettings':return route.fulfill(envelope({tracking:[id],mexc:[]}));
+      case 'holdings.mexc.status':return route.fulfill(envelope({connections:[],retryAt:null,configured:false}));
+      case 'holdings.historyWeek':return route.fulfill(envelope({rows:[],tracking:[id],next:null}));
+      case 'holdings.historyLatest':return route.fulfill(envelope({day:null}));
+      case 'holdings.mexc.closed':
+        calls.push({accountId:b.accountId,page:b.page,week:b.week});
+        return route.fulfill(envelope({latestClosedDay:week,rows:b.week?(b.week===week?[row]:[]):b.page===0?[row]:
+          [{...row,id:'position-2',symbol:'UNDATED_USDT',closedAt:null}],more:!b.week&&b.page===0}));
+      default:return route.fulfill(envelope([]));
+    }
+  }));
+  await panel(page).getByText('持倉歷史與每週回顧',{exact:true}).click();
+  const all=panel(page).getByRole('region',{name:'已平倉紀錄',exact:true});
+  await expect(all).toContainText('手續費 -0.05');
+  await expect(all).toContainText('資金費 待核對');
+  await expect(all).toContainText('平倉 2025-10-06');
+  await expect(panel(page).getByLabel('查看日期')).toHaveValue(week);
+  await expect(panel(page).getByRole('region',{name:'本週合約平倉'})).toContainText('RECENT_USDT · 2025-10-06 · 已實現 9.75 USDT');
+  await all.getByRole('button',{name:'下一頁平倉紀錄'}).click();
+  await expect(all).toContainText('UNDATED_USDT');
+  await expect(all).toContainText('交易所更新 2025-10-06（平倉時間待確認）');
+  await expect(all).not.toContainText('RECENT_USDT');
+  await all.getByRole('button',{name:'上一頁平倉紀錄'}).click(); await expect(all).toContainText('RECENT_USDT');
+  expect(calls.every(c=>c.accountId===id)).toBe(true);
+  expect(calls.some(c=>c.week===week&&c.page===0)).toBe(true);
+  expect(calls.some(c=>c.week===undefined&&c.page===1)).toBe(true);
+});
