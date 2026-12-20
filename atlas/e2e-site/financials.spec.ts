@@ -819,14 +819,23 @@ for (const [statement, label] of [['balance', '資產負債'], ['cashflow', '現
 test('[PR419] legacy and invalid parameters fall back without overriding an explicit chart choice', async ({ page }) => {
   await mockFinancials(page);
   const display = page.getByRole('group', { name: '顯示方式' });
+  // The mode controls mount before the financial data. Check the rendered view
+  // and let its fonts settle before replacing the document on the next goto.
+  const growthChart = page.locator('.fin-card[data-group="growth"] .fin-bar').first();
   await page.goto('./?page=financials&symbol=2330.TW&p=q');
   await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(growthChart).toBeVisible();
+  await settleLayout(page);
   await page.goto('./?page=financials&symbol=2330.TW&p=q&view=table');
   await expect(page.getByRole('group', { name: '報表' }).getByRole('button', { name: '損益表', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByRole('region', { name: '損益表數字表，可左右捲動' })).toBeVisible();
+  await settleLayout(page);
   await page.goto('./?page=financials&symbol=2330.TW&p=invalid&view=invalid&statement=unknown');
   await expect(page).toHaveURL(/page=financials&symbol=2330\.TW$/);
   await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.getByRole('group', { name: '期間' }).getByRole('button', { name: '年度', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(growthChart).toBeVisible();
+  await settleLayout(page);
   await page.goto('./?page=financials&symbol=2330.TW&p=q&view=chart&statement=cashflow');
   await expect(display.getByRole('button', { name: '圖表', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await display.getByRole('button', { name: '表格', exact: true }).click();

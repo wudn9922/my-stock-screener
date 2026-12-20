@@ -236,8 +236,15 @@ def test_long_calibration_clips_both_provider_inputs_to_verified_session(tmp_pat
     monkeypatch.setattr(calibrate, "index_bars", index_data)
     monkeypatch.setattr(calibrate, "breadth_history", breadth)
     monkeypatch.setattr(calibrate, "calibrate", statistics)
-    assert calibrate.main(["--as-of", DAY, "--out-dir", str(tmp_path)]) == 0
+    stage = tmp_path / ".cache" / "breadth-calibration-output"
+    bars_path = stage / "index-bars.pkl"
+    assert not stage.exists()
+    assert calibrate.main(["--as-of", DAY, "--out-dir", str(stage), "--save-index-bars", str(bars_path)]) == 0
     assert calls == [("stocks", "2026-12-18"), ("indices", "2026-12-18")]
+    saved_bars = pd.read_pickle(bars_path)
+    assert set(saved_bars) == set(rules.INDICES)
+    assert all(str(frame.index[-1].date()) == DAY for frame in saved_bars.values())
+    assert (stage / rollout.CALIBRATION).is_file() and (stage / rollout.HISTORY).is_file()
 
 
 def test_real_receipt_cannot_be_replayed_by_another_attempt_or_same_age_file(tmp_path):
