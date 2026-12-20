@@ -132,6 +132,28 @@ def ipo_companies(payload, checked_at):
     return list(output.values())
 
 
+def fetch_ipo(url, *, request=None, sleep=None):
+    """Only idempotent IPO requests retry. Never multiply the extended-quote request budget."""
+    get, pause = request or fetch, sleep or time.sleep
+    for wait in (1, 3, None):
+        try:
+            return get(url)
+        except requests.RequestException as exc:
+            transient = (isinstance(exc, (requests.Timeout, requests.ConnectionError))
+                         or isinstance(exc, requests.HTTPError) and exc.response is not None
+                         and 500 <= exc.response.status_code < 600)
+            if not transient or wait is None:
+                raise
+            pause(wait)
+
+
+def prior_ipo_ok(doc, now):
+    return (isinstance(doc, dict) and doc.get('version') == 1 and instant(doc.get('generatedAt'), now) is not None
+            and isinstance(doc.get('companies'), list)
+            and all(isinstance(row, dict) and isinstance(row.get('id'), str)
+                    and isinstance(row.get('name'), str) for row in doc['companies']))
+
+
 def ipo_window(getter, now, checked):
     month = now.replace(day=1)
     months = [month, month + timedelta(days=32)]
@@ -565,12 +587,15 @@ def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=Fals
 
 
 def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort='active', sp500_loader=None, modes=MODES,
-            quote_run_number=None):
+            quote_run_number=None, record_missing=None):
     live_clock = now is None
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
     dest = root / 'docs/report'
+    allow_ipo_retention = False
+    verified_prior_ipo = False
     ipo_error_type = None
+    transport_outage = False
     ipo_status = {'state': 'not-requested'}
     if cohort == 'active':
         # Curated verified records are a floor, never stamped fresh just because a run happened.
@@ -579,16 +604,19 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         previous = read(ipo_path, {})
         if not isinstance(previous, dict):
             previous = {}
+        verified_prior_ipo = prior_ipo_ok(previous, now)
         try:
-            fresh = ipo_window(getter, now, checked)
+            fresh = ipo_window(fetch_ipo if getter is fetch else getter, now, checked)
             companies = merge_ipos(previous.get('companies', []), seeds, fresh, now)
             failure = None if fresh else '本月行事曆暫無資料'
         except (requests.RequestException, ValueError, TypeError, OutputRejected) as exc:
             # Failure reason goes to the job log; the previous file (including reason/generatedAt) stays byte-for-byte.
             reason = str(exc) if isinstance(exc, OutputRejected) else type(exc).__name__
             print(f"US Nasdaq IPO {now:%Y-%m}: {reason}; 保留前版 {len(previous.get('companies', []))} 筆", flush=True)
+            transport_outage = isinstance(exc, requests.RequestException) and not isinstance(exc, requests.JSONDecodeError)
+            allow_ipo_retention = verified_prior_ipo and transport_outage
             ipo_error_type = type(exc).__name__
-            ipo_status = {'state': 'retained' if ipo_path.is_file() else 'missing',
+            ipo_status = {'state': 'retained' if verified_prior_ipo else 'missing',
                           'checkedAt': checked, 'failureType': ipo_error_type}
         else:
             listed = listed_us_symbols(read(dest / 'universe.json', {}))
@@ -710,7 +738,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                'deadlineSkippedSlots': planned_slots - attempted_slots, 'qualifiedCurrentSlots': current_trade_slots,
                'byMode': outcomes, 'core': core_outcomes}
     print('Market extras quote diagnostic: ' + json.dumps(summary, sort_keys=True, separators=(',', ':')), flush=True)
-    if ipo_error_type and not current_trade_slots:
+    if ipo_error_type and not current_trade_slots and not allow_ipo_retention:
+        if record_missing is not None and not verified_prior_ipo and transport_outage:
+            record_missing(dest, prior_status, ipo_status)
         print(f'Market extras failed: IPO {ipo_error_type}; no verified current-session quotes; '
               f'{counts[0]} symbols skipped by deadline; previous snapshots retained', flush=True)
         return FAILED
@@ -781,10 +811,23 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
           f'coverage stale={counts_by_age["stale"]}, missing={counts_by_age["missing"]}, expired removed={deleted}', flush=True)
 
     if ipo_error_type:
-        print(f'::warning::Market extras partial: IPO {ipo_error_type} ({ipo_status["state"]}); '
+        old = prior_status.get('ipo') or {}
+        transition = '::warning::' if (old.get('state'), old.get('failureType')) != (ipo_status['state'], ipo_error_type) else ''
+        print(f'{transition}Market extras partial: IPO {ipo_error_type} ({ipo_status["state"]}); '
               f'{current_trade_slots} verified current-session quote slots', flush=True)
         return PARTIAL
+    if cohort == 'active' and (prior_status.get('ipo') or {}).get('state') in {'retained', 'missing'}:
+        print('::notice::IPO calendar resumed; verified new snapshot published when the publish step succeeds')
     return COMPLETE
+
+
+def record_missing_outage(dest, previous, ipo):
+    """Publish only operational evidence, never IPO/quote rows or a fresh data timestamp."""
+    old = previous.get("ipo") or {}
+    first = (old.get("state"), old.get("failureType")) != ("missing", ipo["failureType"])
+    status = {**previous, "version": 1, "delivery": "unavailable", "ipo": ipo}
+    write(dest / "extended-quotes-status.json", status)
+    return first
 
 
 def main():
@@ -796,8 +839,16 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     from ticker_lists import get_us_tickers
+    missing = []
+    def mark(dest, previous, ipo):
+        missing.append(record_missing_outage(dest, previous, ipo))
     outcome = collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
-                      modes=(args.mode,) if args.mode else MODES, quote_run_number=github_quote_run_number())
+                      modes=(args.mode,) if args.mode else MODES, quote_run_number=github_quote_run_number(),
+                      record_missing=mark if args.github_output else None)
+    if args.github_output and missing:
+        with args.github_output.open('a', encoding='utf-8') as output:
+            output.write(f'delivery=unavailable\nfirst_ipo_outage={str(missing[0]).lower()}\n')
+        return COMPLETE  # The workflow persists the transition BEFORE notifying the first hard outage.
     if args.github_output and outcome in (COMPLETE, PARTIAL):
         with args.github_output.open('a', encoding='utf-8') as output:
             output.write(f'delivery={"partial" if outcome == PARTIAL else "complete"}\n')

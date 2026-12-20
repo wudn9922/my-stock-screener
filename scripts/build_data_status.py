@@ -490,6 +490,8 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                         or any(type(counts.get(key)) is not int or counts[key] < 0 for key in ("stale", "missing"))
                         or type(hours) not in (int, float) or not 0 < hours <= 24 * 30):
                     raise ValueError("延長盤快照涵蓋率無效")
+                if (document.get("ipo") or {}).get("state") == "retained":
+                    result["reason"] += " IPO 行事曆來源暫時未更新，沿用前版。"
                 # Former symbols are retained for 30 days and refreshed only when
                 # the active roster leaves room. Keep their coverage separate.
                 if "formerSymbols" in document or "formerStale" in document:

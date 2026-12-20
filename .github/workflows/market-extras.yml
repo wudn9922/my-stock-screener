@@ -80,6 +80,14 @@ jobs:
           else
             python scripts/generated_branch.py publish marketExtras
           fi
+      - name: Preserve only the missing-IPO incident marker (no market records)
+        if: steps.collect_quotes.outputs.delivery == 'unavailable'
+        run: python scripts/generated_branch.py publish marketExtras --exclude-path docs/report/ipo-watch.json
+      - name: Report first hard IPO outage
+        if: steps.collect_quotes.outputs.first_ipo_outage == 'true'
+        run: |
+          echo '::error::IPO source unavailable; no verified previous calendar or current-session quotes.'
+          exit 1
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: steps.session.outputs.is_session == 'true' && needs.delivery-slot.outputs.slot != '' && steps.publish_quotes.outcome == 'success' && steps.collect_quotes.outputs.delivery == 'complete'
         run: echo 'Scheduled delivery publication was verified.'
