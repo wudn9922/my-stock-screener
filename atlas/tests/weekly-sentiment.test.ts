@@ -136,3 +136,15 @@ describe('latest weekly file loading', () => {
       expect(await fetchSentiment(url, fetcher)).toMatchObject({ status, url });
   });
 });
+
+it('rejects internal copy before publication but preserves valid numbers and independent sentences in old reports', () => {
+  const value = { ...publishedSource, notes: ['本週樣本不同。wow_change_pp全填null。'], summary: '觀察以科技業為主。缺口如實揭露、未灌水。' };
+  expect(parseSentiment(value, '', true).status).toBe('invalid');
+  const result = parseSentiment(value);
+  expect(result.status).toBe('ok');
+  if (result.status === 'ok') {
+    expect(result.report.notes).toEqual(['本週樣本不同。']);
+    expect(result.report.summary).toBe('觀察以科技業為主。');
+    expect(result.report.markets.tw.retail?.bearish_pct).toBe(value.markets.tw.retail.bearish_pct);
+  }
+});

@@ -78,10 +78,31 @@ export function sentimentUrl(
   return new URL('../sentiment/sentiment-latest.json', new URL(prefix, origin)).href;
 }
 
-export function parseSentiment(value: unknown, url = ''): SentimentLoadResult {
+// Narrative text only. Raw numbers, nullable comparisons and source URLs are never rewritten.
+const editorialTerms = /(?:[a-z][a-z0-9]*_(?:[a-z0-9]+_)*[a-z0-9]+|(?<![a-z])null(?![a-z])|缺口如實揭露|未灌水)/i;
+const sentences = (value: string) => value.match(/[^。！？；\n]+[。！？；]?/gu) ?? [];
+const cleanCopy = (value: string) => sentences(value).filter(s => !editorialTerms.test(s)).join('').trim();
+
+export function containsEditorialTerms(report: SentimentReport) {
+  return [report.summary, ...report.notes, ...report.highlights.map(x => x.summary),
+    ...Object.values(report.markets).flatMap(m => Object.values(m).map(l => l?.basis_note))]
+    .some(s => s != null && editorialTerms.test(s));
+}
+
+function readerCopy(report: SentimentReport): SentimentReport {
+  if (!containsEditorialTerms(report)) return report;
+  for (const market of Object.values(report.markets)) for (const layer of Object.values(market)) {
+    if (layer?.basis_note) layer.basis_note = cleanCopy(layer.basis_note) || null;
+  }
+  return { ...report, summary: cleanCopy(report.summary ?? '') || null,
+    notes: report.notes.map(cleanCopy).filter(Boolean),
+    highlights: report.highlights.map(h => ({ ...h, summary: cleanCopy(h.summary) })).filter(h => h.summary) };
+}
+
+export function parseSentiment(value: unknown, url = '', strictCopy = false): SentimentLoadResult {
   const parsed = reportSchema.safeParse(value);
-  return parsed.success
-    ? { status: 'ok', report: parsed.data, url }
+  return parsed.success && !(strictCopy && containsEditorialTerms(parsed.data))
+    ? { status: 'ok', report: readerCopy(parsed.data), url }
     : { status: 'invalid', message: '股市情緒報告的資料格式無法辨識。', url };
 }
 

@@ -1663,7 +1663,8 @@ export function App({
           </div>
           {worldSnapshot}
           <div className={compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
-            <span className="ws-meta-item">{compactQuoteBadge}</span>
+            {!(compactQuoteState === '收盤價' && !pendingStockClose && !showTaiwanQuoteLoading
+              && compactLiveShort?.includes('收盤')) && <span className="ws-meta-item">{compactQuoteBadge}</span>}
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 {compactIsClosed ? <span className="ws-live-short" data-testid="live-time" title={compactLiveStatus}>{compactLiveShort}</span>
