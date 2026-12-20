@@ -437,7 +437,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     expect(outside).toBe(true);
     await page.mouse.move(point.x, point.y);
   };
-  const starting = new Map<string, { flowHeight: number; plotTop: number }>();
+  const starting = new Map<string, { flowHeight: number; plotTop: number; plotHeight: number }>();
   async function collapsed() {
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     await expect(details).toBeHidden();
@@ -447,8 +447,11 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
       const wrapper = button.closest('.foreign-flow')!;
       const box = wrapper.getBoundingClientRect();
       const buttonBox = button.getBoundingClientRect();
-      const chart = document.querySelector('[data-testid="chart"]')!.getBoundingClientRect();
-      const ohlc = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
+      const chart = document.querySelector('[data-testid="chart"]')!;
+      // The inspection text can wrap differently for each candle. Its floating
+      // box is not a layout landmark; measure the real price canvas instead.
+      const workspace = chart.closest('.main-workspace')!.getBoundingClientRect();
+      const pricePane = chart.querySelector('tr:first-child td:nth-child(2) canvas')!.getBoundingClientRect();
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const textRows: DOMRect[] = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -462,7 +465,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
       return {
         native, sourceAtNativePane: !!pane && buttonBox.top >= pane.top - 1 && buttonBox.bottom <= pane.bottom + 1,
         flowHeight: box.height,
-        plotTop: chart.top - ohlc.top,
+        plotTop: pricePane.top - workspace.top, plotHeight: pricePane.height,
         horizontalOverflow: document.scrollingElement!.scrollWidth - innerWidth,
         inlineOverflow: button.scrollWidth - button.clientWidth,
         clippedText: Math.max(0, ...textRows.map(row => Math.max(row.right - buttonBox.right, buttonBox.left - row.left))),
@@ -475,6 +478,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     const state = width + ':' + current.native;
     const baseline = starting.get(state);
     expect(current.flowHeight).toBeLessThanOrEqual(46);
+    expect(current.plotHeight).toBeGreaterThan(0);
     if (current.native) expect(current.sourceAtNativePane).toBe(true);
     expect(current.horizontalOverflow).toBeLessThanOrEqual(0);
     expect(current.inlineOverflow).toBeLessThanOrEqual(1);
@@ -483,6 +487,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     if (baseline) {
       expect(Math.abs(current.flowHeight - baseline.flowHeight)).toBeLessThanOrEqual(1);
       expect(Math.abs(current.plotTop - baseline.plotTop)).toBeLessThanOrEqual(1);
+      expect(Math.abs(current.plotHeight - baseline.plotHeight)).toBeLessThanOrEqual(1);
     } else starting.set(state, current);
   }
 
