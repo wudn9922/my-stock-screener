@@ -46,7 +46,7 @@ def probe(entry):
 
 if __name__ == '__main__':
     items = [
-        ('MEXC spot', c.SPOT, 'spot'), ('MEXC contract/detail/country', c.FUTURES, 'futures'),
+        ('MEXC spot', c.SPOT, 'spot'), ('MEXC contract/detail/country', c.FUTURES + '/country', 'futures'),
         ('MEXC contract/detail', 'https://api.mexc.com/api/v1/contract/detail', 'futures'),
         ('MEXC announcements', c.LISTINGS, 'listings'), ('Ondo issuer', c.ONDO, 'issuer'),
         ('Nasdaq market', c.NYSE_NASDAQ + 'nasdaqlisted.txt', 'directory'),

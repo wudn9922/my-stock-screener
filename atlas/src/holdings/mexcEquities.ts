@@ -93,6 +93,11 @@ const SPOT_UNDERLYINGS = new Map<string, string>([
 ]);
 
 const FUTURES_UNDERLYINGS = new Map<string, string>([
+  // Chart alias only; conversion did not rename the canonical API pair.
+  // https://www.mexc.com/futures/ANTHROPIC_USDT
+  // https://www.mexc.com/announcements/article/mexc-to-convert-antusdt-pre-ipo-futures-into-standard-futures-17827791539790
+  // https://www.anthropic.com/news/ipo-close
+  ['ANTHROPIC', 'ANT'],
   // Contract identifiers are the URLs in MEXC's listing, NOT the marketing labels.
   // https://www.mexc.com/announcements/article/trade-40-stock-futures-with-market-leading-50-leverage-on-mexc-17827791532426
   ['AAPLSTOCK', 'AAPL'], ['ACNSTOCK', 'ACN'], ['ADBESTOCK', 'ADBE'], ['AMDSTOCK', 'AMD'],

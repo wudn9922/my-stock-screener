@@ -11,7 +11,7 @@ permissions:
 jobs:
   public-sources:
     runs-on: ubuntu-latest
-    timeout-minutes: 4
+    timeout-minutes: 8
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -23,3 +23,20 @@ jobs:
       # Outcome is evidence, not a release gate. No credentials, database,
       # report publication, production workflow, or notification action.
       - run: python -m scripts.mexc_catalog.public_probe
+      - name: Exercise production parser against public data (temporary path only)
+        run: |
+          python scripts/build_mexc_equity_catalog.py --output "$RUNNER_TEMP/mexc-routes.json"
+          python - "$RUNNER_TEMP/mexc-routes.json" <<'PYTHON'
+          from collections import Counter
+          import json
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          if path.is_file():
+              result = json.loads(path.read_text())
+              active = [r for r in result["rows"] if r["symbol"]]
+              pair = next((r["symbol"] for r in active if r["pair"] == "ANTHROPIC_USDT"), "unverified")
+              print(f"Verified public catalogue: {dict(Counter(r['market'] for r in active))}; ANTHROPIC_USDT: {pair}")
+          else:
+              print("Public data did not supply a verifiable partition; no file published.")
+          PYTHON

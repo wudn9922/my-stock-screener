@@ -904,7 +904,7 @@ test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusi
   }
   expect(f.urls.some(url => new URL(url).searchParams.has('mexcMarket'))).toBe(false);
   const coin = panel(page).getByRole('button', { name: 'BB_USDT', exact: true });
-  await expect(coin).toHaveAttribute('title', '開啟 MEXC BB_USDT 永續合約圖表');
+  await expect(coin).toHaveAttribute('title', '開啟 MEXC 圖表（此合約沒有上市股票）');
   await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'),
     route => route.fulfill({ json: { success: true, code: 0, data: {
       time: [1792972800], open: [0.05], high: [0.06], low: [0.04], close: [0.05], vol: [12],
@@ -1017,7 +1017,7 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
   expect(candles).toEqual([]);
 
   for (const pair of ['BTC_USDT', 'NOK_USDT', 'ARGXSTOCK_USDT']) {
-    await expect(holding(pair)).toHaveAttribute('title', `開啟 MEXC ${pair} 永續合約圖表`);
+    await expect(holding(pair)).toHaveAttribute('title', pair === 'BTC_USDT' ? '開啟 MEXC 圖表（此合約沒有上市股票）' : '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
     await holding(pair).click();
     await expect.poll(() => {
       const params = new URL(page.url()).searchParams;
@@ -1090,14 +1090,14 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   const symbol = (pair: string) => panel(page).getByRole('button', { name: pair, exact: true });
   await enterKeys(page);
   await confirmCosts(page);
-  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC ALKSSTOCK_USDT 永續合約圖表');
+  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   await expect.poll(() => [...seen]).toEqual(['missing']);
   state = 'valid';
   await tick(page, f, 5 * 60_000 + 10);
   await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 ALKS 個股圖表');
   await expect(symbol('PCVXSTOCK_USDT')).toBeDisabled();
-  await expect(symbol('BB_USDT')).toHaveAttribute('title', '開啟 MEXC BB_USDT 永續合約圖表');
-  await expect(symbol('ARGXSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC ARGXSTOCK_USDT 永續合約圖表');
+  await expect(symbol('BB_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（此合約沒有上市股票）');
+  await expect(symbol('ARGXSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   for (const status of ['invalid', 'outage'] as const) {
     state = status;
     await tick(page, f, 5 * 60_000 + 10);

@@ -831,6 +831,48 @@ def upcoming_warning(report, now):
                     "保留上次成功的事件檔，近期公告可能尚未收錄。" if stamp else "尚無可核對的事件檔。"))
 
 
+# First observed natural scheduler attempt, not a fabricated last successful date:
+# https://github.com/wudn9922/my-stock-screener/actions/runs/50585428418
+MEXC_CATALOG_FIRST_ATTEMPT = date(2026, 12, 20)
+
+
+def mexc_catalog_status(report, now):
+    today = now.astimezone(data_status_history.TAIPEI).date()
+    base = dict(id="mexc-equity-catalog", name="MEXC 圖表對照", market="全球",
+                generatedAt=None, expectedDate=None, lagTradingDays=None)
+    try:
+        doc = json.loads((report / 'mexc-equity-catalog.json').read_text())
+        if doc.get('version') != 1 or not isinstance(doc.get('rows'), list) or not doc['rows']:
+            raise ValueError
+        day = date.fromisoformat(doc['asOf'])
+        if day > today:
+            raise ValueError
+        age = (today - day).days
+        details = []
+        delayed = False
+        for market, label in [('spot', '現貨'), ('futures', '合約')]:
+            item = doc.get('partitions', {}).get(market, {})
+            if item.get('status') == 'held':
+                stamp = item.get('asOf')
+                held_age = (today - date.fromisoformat(stamp)).days if stamp else None
+                if held_age is not None and held_age < 0:
+                    raise ValueError
+                details.append(f'{label}對照已 {held_age} 天未更新' if held_age is not None else f'{label}尚未發布')
+                delayed = delayed or (held_age is not None and held_age >= 2)
+        reason = f'MEXC 圖表對照已 {age} 天未更新' if age >= 2 else f'最近可核實的公開對照：{day.isoformat()}'
+        if details:
+            reason += '；' + '、'.join(details)
+        return dict(base, dataDate=day.isoformat(), status='stale' if age >= 2 or delayed else (
+            'retained' if details else 'ok'), reason=reason + '。')
+    except (OSError, ValueError, KeyError, AttributeError, TypeError):
+        if today < MEXC_CATALOG_FIRST_ATTEMPT:
+            return None  # Historical snapshots before this product existed.
+        days = (today - MEXC_CATALOG_FIRST_ATTEMPT).days
+        reason = (f'MEXC 圖表對照已 {days} 天未更新（自首次排程起算；尚無可驗證的發布）。' if days >= 2
+                  else '尚無可驗證的 MEXC 圖表對照發布。')
+        return dict(base, dataDate=None, status='missing', reason=reason)
+
+
 def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_error=None, workflows=(), history=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -868,6 +910,8 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
                             reason=f"資料月 {hold['month']}。{observed:%m/%d %H:%M} 台北查核："
                                    "上櫃來源暫時無法取得，上市與上櫃月營收仍保留上次可驗證的整份快照，"
                                    "這不是新的月營收交付。"))
+    if mexc := mexc_catalog_status(Path(root) / 'docs/report', now):
+        sources.append(mexc)
     by_id = {row["id"]: row for row in sources}
     ma = by_id.get("ma-selector")
     if ma:

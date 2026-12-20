@@ -41,6 +41,12 @@ export function holdingChartTarget(
 export function targetLabel(target: HoldingChartTarget | null) {
   if (!target) return '暫無對應交易對圖表';
   if (target.kind === 'chart') return `開啟 ${target.symbol} ${isIndexSymbol(target.symbol) ? '指數' : '個股'}圖表`;
+  if (target.kind === 'mexc' && target.market === 'futures') {
+    // These exact crypto products have no listed stock. An unverified stock,
+    // currency collision or ambiguous share class is *not* proof of no listing.
+    return ['BTC_USDT', 'ETH_USDT', 'BB_USDT'].includes(target.pair)
+      ? '開啟 MEXC 圖表（此合約沒有上市股票）' : '開啟 MEXC 圖表（尚無可確認的上市股票對照）';
+  }
   if (target.kind === 'mexc') return `開啟 MEXC ${target.pair} ${target.market === 'spot' ? '現貨' : '永續合約'}圖表`;
   return '開啟圖表';
 }
