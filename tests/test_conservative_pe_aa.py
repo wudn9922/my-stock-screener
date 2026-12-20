@@ -459,7 +459,8 @@ class MainTests(unittest.TestCase):
 
 
 GEMINI_ITEMS = [item("gemini-helium-high", "Gemini Helium (High)", 55),
-                item("gemini-helium-xhigh", "Gemini Helium (xhigh)", 57)]
+                item("gemini-helium-xhigh", "Gemini Helium (xhigh)", 57),
+                item("gemini-4-neon-high", "Gemini 4 Neon (High)", 60)]
 
 
 def gemini_listing(*names, token=None):
@@ -530,7 +531,23 @@ class GeminiDiscoveryTests(unittest.TestCase):
         self.assertEqual(upgrader.unrated, {"gemini-3.8-flash": 1, "deepseek-v4-1-flash-261214": 1, "vendor/unknown": 1})
         self.assertTrue(aa.snapshot_scores())  # the committed snapshot parses
 
-    def run_main(self, listing, *, existing=None):
+    def test_gemini_free_tells_paid_only_models_apart(self):
+        session = Mock()
+        session.post.return_value = response(429)
+        self.assertFalse(aa.gemini_free(session, KEY, "gemini-4-neon"))
+        call = session.post.call_args
+        self.assertEqual(call.args[0], aa.GEMINI_BASE + "/models/gemini-4-neon:generateContent")
+        self.assertEqual(call.kwargs["headers"]["x-goog-api-key"], KEY)
+        self.assertNotIn(KEY, call.args[0])
+        self.assertEqual(call.kwargs["json"]["generationConfig"]["maxOutputTokens"], 8)
+        for status, usable in ((200, True), (503, True), (403, False), (404, False)):
+            session.post.return_value = response(status)
+            with self.subTest(status=status):
+                self.assertIs(aa.gemini_free(session, KEY, "gemini-helium"), usable)
+        session.post.side_effect = requests.ConnectionError()
+        self.assertTrue(aa.gemini_free(session, KEY, "gemini-helium"))
+
+    def run_main(self, listing, *, existing=None, paid=()):
         import os
         import sys
         from unittest.mock import patch
@@ -540,8 +557,10 @@ class GeminiDiscoveryTests(unittest.TestCase):
                               "pagination": {"has_more": False}}),
             listing,
         ]
-        session.post.return_value = response(payload={"modelVersion": "gemini-helium", "candidates": [
+        reply = response(payload={"modelVersion": "gemini-helium", "candidates": [
             {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(ANSWER)}]}}]})
+        session.post.side_effect = lambda url, **kwargs: (
+            response(429) if any(f"/models/{model}:" in url for model in paid) else reply)
         stamp = m.now()
         state = m.empty_budget(stamp)
         provider = m.Providers(session, {"GEMINI_API_KEY": KEY}, state=state, sleep=Mock(), clock=lambda: 0,
@@ -582,6 +601,24 @@ class GeminiDiscoveryTests(unittest.TestCase):
         self.assertIn("| gemini-aa | gemini-helium | 55 |", content)
         self.assertIn("| gemini api | gemini-helium | 55 |", content)
         self.assertNotIn(KEY, content)
+
+    def test_daily_main_skips_a_listed_paid_only_gemini_model(self):
+        provider, session, content, report = self.run_main(
+            gemini_listing("gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"),
+            existing=("gemini-hydrogen", "gemini-4-hydrogen"), paid=("gemini-4-neon",))
+        self.assertEqual(provider.rows[m.GEMINI_AA_ROUTE]["model"], "gemini-helium")
+        self.assertEqual((report["provider"], report["model"]), (m.GEMINI_AA_ROUTE, "gemini-helium"))
+        urls = [call.args[0] for call in session.post.call_args_list]
+        self.assertEqual(sum("/models/gemini-4-neon:" in url for url in urls), 1)
+        self.assertIn("| gemini api (no free quota) | gemini-4-neon | 60 |", content)
+        self.assertIn("| gemini-aa | gemini-helium | 55 |", content)
+
+    def test_daily_main_adds_no_gemini_route_when_every_new_model_is_paid_only(self):
+        provider, _, content, report = self.run_main(
+            gemini_listing("gemini-4-hydrogen", "gemini-4-neon", "gemini-helium"),
+            existing=("gemini-hydrogen", "gemini-4-hydrogen"), paid=("gemini-4-neon", "gemini-helium"))
+        self.assertNotIn(m.GEMINI_AA_ROUTE, provider.rows)
+        self.assertIn("| gemini api (no free quota) | gemini-helium | 55 |", content)
 
     def test_daily_main_adds_no_gemini_route_without_a_better_new_model(self):
         provider, _, content, _ = self.run_main(gemini_listing("gemini-4-hydrogen", "gemini-3.8-flash"))

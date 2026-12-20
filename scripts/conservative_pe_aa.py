@@ -327,6 +327,24 @@ def gemini_catalog(session, key):
     return ids
 
 
+def gemini_free(session, key, model):
+    """False when this key cannot call the model now (no free-tier quota, or not permitted).
+
+    The models list also shows paid-only models (e.g. Gemini 4 Neon/Carbon), which answer
+    429 at once on a free key. One tiny generateContent call tells them apart; a 429 costs
+    no quota, a 200 costs one request. Busy (5xx) or unreachable counts as usable.
+    """
+    try:
+        response = session.post(f"{GEMINI_BASE}/models/{model}:generateContent", timeout=60,
+                                allow_redirects=False,
+                                headers={"x-goog-api-key": key, "Content-Type": "application/json"},
+                                json={"contents": [{"role": "user", "parts": [{"text": "OK"}]}],
+                                      "generationConfig": {"maxOutputTokens": 8}})
+    except requests.RequestException:
+        return True
+    return response.status_code not in (401, 403, 404, 429)
+
+
 def best_gemini_models(ranking, ids, effort="high"):
     """Gemini API models that AA rates at this effort (lowest variant when unsure), best first."""
     picks = [(ranking.score(model, effort), model) for model in ids]
