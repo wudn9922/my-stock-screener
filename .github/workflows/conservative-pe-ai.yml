@@ -196,9 +196,9 @@ jobs:
           key: conservative-pe-tw-notices-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: conservative-pe-tw-notices-v1-
       - name: Record official Taiwan announcements (data.gov.tw open data)
-        id: tw_notices
         if: inputs.mode != 'probe'
-        continue-on-error: true
+        # Optional context: a missing list is a coverage gap the model is told about, never a job failure
+        # (and so never an extra LINE notice).
         run: |
           # One read per market; each list is kept under the day it shows, once. Today's list is
           # kept only by the late sweep (after 22:00 Taipei) so after-hours announcements are included.
@@ -206,7 +206,7 @@ jobs:
             python -m scripts.conservative_pe_tw_mops daily --market "$market" --fetch-published \
               || echo "No $market receipt kept this run (open data unavailable or not a usable list)."
           done
-          python -m scripts.conservative_pe_tw_mops notice-coverage | python -c 'import json,sys; r=json.load(sys.stdin)["markets"]; print({m: len(v["officialApiDates"]) for m, v in r.items()}, "days kept")'
+          python -m scripts.conservative_pe_tw_mops notice-coverage | python -c 'import json,sys; r=json.load(sys.stdin)["markets"]; print({m: len(v["officialApiDates"]) for m, v in r.items()}, "days kept")' || true
       - name: Save official Taiwan announcement receipts
         if: ${{ !cancelled() && inputs.mode != 'probe' && hashFiles('.cache/conservative-pe/tw-mops/daily/**') != '' }}
         uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
