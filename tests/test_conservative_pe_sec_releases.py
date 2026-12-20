@@ -1,0 +1,132 @@
+"""No network: a made-up filing index and press release, not an issuer's real text."""
+import datetime as dt
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock, patch
+
+from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_sec_releases as releases
+
+TODAY = dt.date(2026, 12, 20)
+BASELINE = dict(eps=8, basis="annual", end="2025-12-31", annualEnd="2025-12-31", currency="USD",
+                shareBasis="sec", adrRatio=None)
+NOW = dt.datetime(2026, 12, 20, 3, 17, tzinfo=dt.timezone.utc)
+CIK, ACC = "0000796343", "0000796343-26-000177"
+FOLDER = "/Archives/edgar/data/796343/000079634326000177/"
+INDEX = f"""<table class="tableFile"><tr><th>Seq</th><th>Description</th><th>Document</th><th>Type</th></tr>
+<tr><td>1</td><td>8-K</td><td><a href="/ix?doc={FOLDER}abc-20261209.htm">abc-20261209.htm</a></td><td>8-K</td></tr>
+<tr><td>2</td><td>PRESS RELEASE</td><td><a href="{FOLDER}abc-ex991.htm">abc-ex991.htm</a></td><td>EX-99.1</td></tr>
+<tr><td>3</td><td>SLIDES</td><td><a href="{FOLDER}abc-ex992.htm">abc-ex992.htm</a></td><td>EX-99.2</td></tr>
+</table>"""
+RELEASE = """<html><body><p><b>Example Corp Reports Fourth Quarter Results</b></p>
+<p>SAN JOSE, Calif., Dec. 9, 2026 &mdash; Example Corp today reported revenue of $5.2 billion, down 4% year over year,
+as demand from its largest cloud customer slowed during the quarter.</p>
+<table><tr><td>Revenue</td><td>$5,200</td><td>$5,410</td></tr></table>
+<p>&ldquo;We expect the slowdown to continue into the first half of fiscal 2027,&rdquo; said the chief executive.</p>
+<p>Forward-Looking Statements</p><p>This press release contains forward-looking statements about future results.</p>
+</body></html>"""
+
+
+def radar(*events):
+    return {"events": [dict(form="8-K", cik=CIK, accession=ACC, date="2026-12-09", items=["2.02", "9.01"],
+                            symbol="ABC", symbols=["ABC"]) | event for event in events]}
+
+
+class SecReleaseTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(self.enterContext(TemporaryDirectory()))
+        self.cache, self.reports = self.root / "cache", self.root / "reports"
+        self.reports.mkdir()
+        for name in ("ABC", "2330.TW", "XYZ"):
+            (self.reports / f"{name}.json").write_text("{}")
+        self.radar = self.root / "radar.json"
+
+    def http(self):
+        pages = {"https://www.sec.gov" + FOLDER + ACC + "-index.htm": INDEX.encode(),
+                 "https://www.sec.gov" + FOLDER + "abc-ex991.htm": RELEASE.encode()}
+        return Mock(get=Mock(side_effect=lambda url: pages[url]))
+
+    def test_index_points_to_exhibit_99_1_in_the_same_filing(self):
+        self.assertEqual(releases.exhibit_url(INDEX, CIK, ACC), "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
+        other = INDEX.replace(f'href="{FOLDER}abc-ex991.htm"', 'href="/Archives/edgar/data/1/000000000000000001/x.htm"')
+        self.assertIsNone(releases.exhibit_url(other, CIK, ACC))
+
+    def test_excerpt_is_the_narrative_without_tables_or_boilerplate(self):
+        text = releases.excerpt(releases.plain_text(RELEASE))
+        self.assertIn("revenue of $5.2 billion, down 4%", text)
+        self.assertIn("slowdown to continue", text)
+        self.assertNotIn("$5,410", text)
+        self.assertNotIn("forward-looking", text.lower())
+        self.assertLessEqual(len(releases.excerpt("Example Corp sales fell sharply. " * 200)), releases.EXCERPT_LIMIT)
+
+    def test_candidates_are_recent_earnings_filings_of_covered_us_symbols(self):
+        data = radar({}, {"accession": "0000796343-26-000100", "date": "2026-11-01"},
+                      {"symbol": "XYZ", "symbols": ["XYZ"], "items": ["5.02"]},
+                      {"symbol": "NEW", "symbols": ["NEW"]})
+        rows = releases.candidates(data, releases.report_symbols(self.reports), TODAY)
+        self.assertEqual([(r["symbol"], r["accession"]) for r in rows], [("ABC", ACC)])
+
+    def test_fetch_keeps_each_filing_once_and_load_is_offline(self):
+        self.radar.write_text(json.dumps(radar({})))
+        http = self.http()
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY), (1, 0))
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY), (0, 0))
+        self.assertEqual(http.get.call_count, 2)
+        found = releases.load({"symbol": "ABC", "market": "US"}, TODAY, cache=self.cache)
+        self.assertEqual((found["url"], found["date"]), ("https://www.sec.gov" + FOLDER + "abc-ex991.htm", "2026-12-09"))
+        self.assertIsNone(releases.load({"symbol": "ABC", "market": "US"}, TODAY + dt.timedelta(days=31), cache=self.cache))
+        self.assertIsNone(releases.load({"symbol": "2330.TW", "market": "TW"}, TODAY, cache=self.cache))
+
+    def test_a_cooldown_stops_the_run_and_other_errors_skip_one_filing(self):
+        class Cooldown(Exception):
+            pass
+        self.radar.write_text(json.dumps(radar({})))
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, today=TODAY,
+                                        http=Mock(get=Mock(side_effect=Cooldown()))), (0, 0))
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, today=TODAY,
+                                        http=Mock(get=Mock(side_effect=OSError()))), (0, 1))
+        self.assertFalse(self.cache.exists())
+
+    def test_release_is_read_first_cited_like_news_and_not_saved_in_the_report(self):
+        self.radar.write_text(json.dumps(radar({})))
+        releases.fetch(self.cache, self.radar, self.reports, http=self.http(), today=TODAY)
+        public = dict(symbol="ABC", market="US", companyName="Example Corp", baseline=BASELINE)
+        sec = Mock()
+        sec.company_name.return_value = "Example Corp"
+        sec.segments.return_value = None
+        headline = {"url": "https://news.google.com/rss/articles/x", "date": "2026-12-10",
+                    "title": "Example Corp shares slide", "publisher": "Wire"}
+        original = releases.load
+        with patch.object(releases, "load", side_effect=lambda p, today: original(p, today, cache=self.cache)), \
+             patch.object(pe, "news_items", return_value=[headline]):
+            public, receipts, segments = pe.evidence_for(public, Mock(), sec, NOW)
+        self.assertEqual(receipts[0]["publisher"], "SEC EDGAR")
+        prompt, bounded, segments = pe.build_prompt(public, receipts, segments)
+        self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
+        self.assertIn("SEC-filed earnings release", prompt)
+        sent = json.loads(prompt.split(" Input:\n")[1])["news"]
+        self.assertIn("revenue of $5.2 billion", sent[0]["excerpt"])
+        answer = {"concern": "雲端客戶需求放緩", "evidence": "公司新聞稿說營收年減，假設需求續弱。",
+                  "affectedEarningsRatio": None, "confidence": "low", "segmentEvidence": None, "riskEvidence": None,
+                  "news": [{"url": sent[0]["url"], "date": sent[0]["date"]}]}
+        saved = pe.validate_answer(json.dumps(answer), bounded, segments)["news"]
+        self.assertEqual(saved[0]["url"], "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
+        self.assertNotIn("excerpt", saved[0])
+
+    def test_a_long_release_is_shortened_to_fit_the_free_request(self):
+        rows = [{"url": "https://www.sec.gov" + FOLDER + "abc-ex991.htm", "date": "2026-12-09", "title": "release",
+                 "excerpt": "Example Corp revenue declined in every region. " * 40}]
+        rows += [{"url": f"https://news.google.com/rss/articles/{i}", "date": "2026-12-10",
+                  "title": "Example Corp headline " * 8} for i in range(7)]
+        prompt, bounded, _ = pe.build_prompt(dict(symbol="ABC", market="US", companyName="Example Corp", baseline=BASELINE),
+                                             rows, None)
+        self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
+        sent = json.loads(prompt.split(" Input:\n")[1])["news"]
+        self.assertEqual(sent[0]["url"], rows[0]["url"])
+        self.assertGreater(len(sent[0]["excerpt"]), pe.ANNOUNCEMENT_EXCERPT_FLOOR)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -865,7 +865,7 @@ def validate_answer(raw, news, segments):
         pair = (ref["url"], ref["date"])
         if pair not in allowed:
             raise ProviderInvalid("validation:citation-not-in-input")
-        selected[pair] = allowed[pair]
+        selected[pair] = {k: v for k, v in allowed[pair].items() if k != "excerpt"}
     if excerpt is not None and (not segments or excerpt not in segments["facts"]):
         raise ProviderInvalid("validation:segment-not-in-input")
     risks = {row["text"]: row for row in getattr(news, "risks", [])}
@@ -1493,7 +1493,11 @@ def build_prompt(public, news, segments, row=None):
     announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}
                      for i, item in enumerate(getattr(news, "announcements", []))]
     coverage = getattr(news, "announcement_coverage", None)
-    evidence = dict(company=company, news=list(news), segments=included, quantitativeSources=verified)
+    evidence = dict(company=company, news=[dict(row) for row in news], segments=included, quantitativeSources=verified)
+    if any(row.get("excerpt") for row in news):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A news item with an excerpt is the company's own SEC-filed earnings release; "
+                  "read it before the headlines and cite it by url and date like any news item. Input:\n" + delimiter)
     if risks or announcements or any(row["source"] in {"official-mops-annual", "official-issuer-annual"} for row in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " OfficialAnnouncements (array of A identifiers, or []) adds official context. "
@@ -1512,7 +1516,7 @@ def build_prompt(public, news, segments, row=None):
                 and (row is None or row["secret"] != "GROQ_API_KEY"
                      or request_tokens(row, candidate) <= GROQ_MINUTE_TOKENS)):
             break
-        longest = max(announcements, key=lambda item: len(item.get("excerpt", "")), default=None)
+        longest = max([*announcements, *evidence["news"]], key=lambda item: len(item.get("excerpt", "")), default=None)
         if len(evidence["news"]) > 1:
             evidence["news"].pop()
         elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
@@ -2538,13 +2542,16 @@ def evidence_for(public, session, sec, current):
     from scripts import conservative_pe_tw_mops as tw_mops
 
     tw = tw_mops.load_evidence(public, current)
+    from scripts import conservative_pe_sec_releases as sec_releases
+
+    release = sec_releases.load(public, current.date())
     # Trusted dated official receipts take precedence by source category.
     # Reviewed issuer fallbacks remain distinct for categories not found.
     primary_kinds = {fact["kind"] for fact in tw.facts}
     facts = (list(tw.facts) + [receipt for receipt in quantitative.curated_issuer_receipts(public, current.date())
                               if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
-    filing_context = (bool(tw.risk or tw.notices)
+    filing_context = (bool(tw.risk or tw.notices or release)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
     try:
         news = news_items(session, public["symbol"], public["market"], name, current.date())
@@ -2570,6 +2577,13 @@ def evidence_for(public, session, sec, current):
         retrieved = research_for_repository(public, news, current, repository=ROOT)
     except (requests.RequestException, OSError, ValueError):
         retrieved = []
+    if release:
+        # The company's own SEC-filed earnings release: read first, citable like news.
+        title = f"{name} earnings press release (SEC Form 8-K, Exhibit 99.1)"[:300]
+        news = [dict(url=release["url"], date=release["date"], title=title, publisher="SEC EDGAR",
+                     excerpt=release["excerpt"]), *(row for row in news if row["url"] != release["url"])][:8]
+        retrieved = [dict(url=release["url"], date=release["date"], title=title, body=release["body"],
+                          kind="official-filing"), *retrieved]
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date()))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")
