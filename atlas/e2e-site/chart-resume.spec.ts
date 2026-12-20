@@ -621,7 +621,11 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
   await expect(readout).toContainText('+15.00 (+1.22%)');
   await expect(readout).toContainText('2026/12/07 09:05');
   await expect(legend.locator('.indicator-chips')).toBeVisible();
+  const coverage = page.getByTestId('tw-candle-coverage');
+  await expect(coverage).toContainText('最後 K 棒');
   await settleLayout(page);
+  expect(await coverage.evaluate(el => el.getBoundingClientRect().right <= innerWidth + 1
+    && el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   // DOM text alone passes even when the signed change is behind an ellipsis.
   const geometry = await readout.evaluate(el => {
     const range = document.createRange();

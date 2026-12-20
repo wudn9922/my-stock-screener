@@ -418,6 +418,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         const accountHidden = hiddenRows.filter((row) => row.holding.accountId === entry.account.id);
         const principal = accountPrincipal(entry.account, accountRows, pendingAccounts,
           cashLedgers.get(entry.account.id), evaluated);
+        const exchange = exchangeAccounts.get(entry.account.id);
         return (
           <section
             className="holdings-account"
@@ -427,16 +428,9 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             <h3 className={selected ? 'holdings-sr-only' : 'holdings-account-title'}>
               {entry.account.name} · {entry.account.currency}
             </h3>
-            {exchangeAccounts.has(entry.account.id) ? (
-              <MexcPrincipal
-                metrics={exchangeAccounts.get(entry.account.id)!}
-                spotError={mexcSnapshot.accountErrors[entry.account.id]}
-              />
-            ) : (
-              principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
-                confirmBoundary={(ref,since,included)=>store.confirmCashBoundary(entry.account.id,ref,since,included)}
-                initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />
-            )}
+            {!exchange && principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
+              confirmBoundary={(ref,since,included)=>store.confirmCashBoundary(entry.account.id,ref,since,included)}
+              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />}
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
@@ -448,6 +442,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                   updatedAt={mexcSnapshot.futuresUpdatedAt[entry.account.id]}
                 />
               )}
+            {/* Show active contracts first so account totals and sync notes don't push positions below the fold. */}
+            {exchange && <MexcPrincipal metrics={exchange} spotError={mexcSnapshot.accountErrors[entry.account.id]} />}
             <div className="holdings-cards">
               {accountRows.map(({ holding, result, quote, target }) => (
                 <HoldingPosition

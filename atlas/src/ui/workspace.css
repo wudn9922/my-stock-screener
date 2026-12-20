@@ -2799,6 +2799,9 @@
 .chart-plot-frame:has(> .chart-host[data-inspecting]) > .chart-overlay { visibility:visible; }
 .chart-series-status:empty { display:none; }
 .chart-series-status:not(:empty) { display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; padding:1px 8px; font-size:11px; }
+.chart-series-status .tw-candle-coverage {
+  flex: 0 1 auto; min-width: 0; white-space: normal; overflow-wrap: anywhere;
+}
 .chart-stage .ma-return-readout:not([hidden]) { flex:1 1 100%; pointer-events:auto; }
 /* A source note can be hidden for a historical candle, but must not shift the plot under the pointer. */
 .main-workspace:has(.indicator-chips[data-historical-candle]) .chart-series-status [data-latest-volume-comparison] { visibility:hidden; }
@@ -2806,4 +2809,16 @@
 
 @media (max-width: 600px) {
   .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-block:0; }
+}
+
+@media (max-width: 420px) {
+  /* Respect the native price axis without turning a four-digit 5m quote
+     into a three-line readout. Reclaim internal padding before wrapping. */
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-inline: 4px; column-gap: 4px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] .ohlc-header {
+    font-size: 10px; letter-spacing: -.12px;
+  }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] .indicator-chips {
+    flex-basis: 60px;
+  }
 }

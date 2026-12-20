@@ -264,7 +264,7 @@ for (const symbol of symbols) {
       }
       expect(bounds.axis.bottom).toBeLessThanOrEqual(bounds.dock.top + 1);
       expect(bounds.dock.bottom).toBeLessThanOrEqual(bounds.navTop + 1);
-      for (const name of ['週期 1D', '指標', '繪圖工具']) await expect(toolbar.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: .99 });
+      for (const name of ['週期 1D', '管理指標', '繪圖工具']) await expect(toolbar.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: .99 });
       if (foreignOn) {
         await expect(flow).toContainText('2026/12/11 外資');
         await expect.poll(() => paint('foreign', 'plot')).toContain('2026/12/11 外資');

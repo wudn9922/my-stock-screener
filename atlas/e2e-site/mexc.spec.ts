@@ -809,6 +809,10 @@ test('six compact futures fit the phone, total equity once, and keep connection 
     expect(boxes[4]!.bottom).toBeLessThanOrEqual(await page.evaluate(() => innerHeight - 64));
   }
   expect((await mexc(page).boundingBox())!.y).toBeGreaterThan((await region.boundingBox())!.y);
+  const principal = panel(page).getByRole('region', { name: '帳戶本金摘要', exact: true });
+  await expect(principal).toBeVisible();
+  const positions = (await region.boundingBox())!;
+  expect((await principal.boundingBox())!.y).toBeGreaterThanOrEqual(positions.y + positions.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: info.outputPath('holdings-compact-futures.png') });
   await totals.scrollIntoViewIfNeeded();
