@@ -331,11 +331,17 @@ SAFE_VERDICTS = frozenset({
 
 
 def issuer_class(name):
-    parts = re.split(r'\s+[-–]\s+', name, maxsplit=1)
-    if len(parts) != 2 or not re.fullmatch(
-            r'(?:Class [A-Z] )?(?:common (?:stock|shares)|ordinary shares|ETF)', parts[1], re.I):
+    # nasdaqlisted uses "Issuer - Common Stock"; otherlisted uses e.g.
+    # "AMREP Corporation Common Stock" with no dash. Require an explicit final
+    # security class and reject the text of a preferred/depositary instrument
+    # that merely says it represents common shares.
+    suffix = r'(?:Class [A-Z] )?(?:common (?:stock|shares)|ordinary shares|ETF)'
+    match = re.fullmatch(r'(.+?)(?:\s+[-–]\s+|\s+)(' + suffix + ')', name, re.I)
+    if not match or re.search(r'\b(?:preferred|depositary|depository|warrants?|rights?|units?|notes?|debentures?)\b',
+                              match[1], re.I):
         return None
-    return tuple(word for word in issuer_words(parts[0]) if word != 'pbc')
+    company = tuple(word for word in issuer_words(match[1]) if word != 'pbc')
+    return company or None
 
 
 def product_equity(raw, ticker, listed_company):

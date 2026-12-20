@@ -8,10 +8,17 @@ export async function inspectCandle(page: Page, match?: string | RegExp, latest 
   const pane = host.locator('tr').first().locator('td').nth(1);
   await pane.scrollIntoViewIfNeeded();
   const b = (await pane.boundingBox())!;
-  const fractions = [0.60, .965, .96, .97, .19, .23, .17, .1, .9, .5, .3];
-  for (let i = 2; i < b.width; i += Math.max(3, b.width / 220)) fractions.push(1 - i / b.width);
-  for (const f of fractions) {
-    await page.mouse.move(b.x + f * b.width, b.y + b.height * .56);
+  const offsets = [0.60, .965, .96, .97, .19, .23, .17, .1, .9, .5, .3].map(f => f * b.width);
+  // A compressed candle can be narrower than 3 CSS px (e.g. 375 -> 600
+  // resize with the same history). Probe every pixel from the right rather
+  // than jumping from the previous candle straight into future whitespace.
+  for (let i = 1; i < b.width; i++) offsets.push(b.width - i);
+  for (const x of offsets) {
+    await page.mouse.move(b.x + x, b.y + b.height * .56);
+    // The chart coalesces pointer-driven readouts into an animation frame.
+    // Read the selected candle, not the text left over from the prior probe.
+    await page.evaluate(() => new Promise<void>(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
     if (!await readout.isVisible()) continue;
     if (latest && !await page.locator('.chart-overlay .indicator-chips:not([data-historical-candle])').count()) continue;
     if (!match) return;

@@ -221,6 +221,29 @@ class MexcCatalogueTest(unittest.TestCase):
                 self.assertNotIn('untrusted', str(built['sourcesHeld']))
         self.assertEqual(mexc.safe_reason(TimeoutError('secret in exception')), 'request timed out')
 
+    def test_otherlisted_ordinary_share_product_survives_an_unavailable_news_index(self):
+        # Real Nasdaq Trader otherlisted format. The feed's ticker alone must not
+        # authorize either a different issuer or a depositary/preferred share.
+        data = sources()
+        for url in (mexc.LISTINGS, mexc.LISTINGS + '?page=2'):
+            data[url] = '<html><title>Just a moment...</title></html>'
+        row = json.loads(data[mexc.FUTURES])
+        row['data'].append({'symbol': 'AXRSTOCK_USDT', 'baseCoin': 'AXRSTOCK', 'baseCoinName': 'AXR',
+                            'displayNameEn': 'AXR_USDT PERPETUAL', 'state': 0, 'futureType': 1, 'id': 700002,
+                            'quoteCoin': 'USDT', 'settleCoin': 'USDT', 'openingTime': 0,
+                            'conceptPlate': ['mc-trade-zone-Stock', 'mc-trade-zone-usstocks']})
+        data[mexc.FUTURES] = json.dumps(row)
+        data[mexc.NYSE_NASDAQ + 'otherlisted.txt'] += '\nAXR|AMREP Corporation Common Stock|N|N'
+        product = mexc.ORIGIN + '/futures/AXRSTOCK_USDT'
+        data[product] = '<h1>AXRUSDTPerpetualAMREP Corporation</h1>'
+        result = mexc.build(data.__getitem__, NOW, EMPTY)
+        self.assertEqual([(r['pair'], r['symbol']) for r in result['rows']], [('AXRSTOCK_USDT', 'AXR')])
+        self.assertTrue(result['sourcesHeld']['announcements-1'])
+        self.assertFalse(mexc.product_equity('<h1>AXRUSDTPerpetualAMREP Corporation</h1>', 'AXR',
+                                            'AMREP Depositary Shares representing two Common Shares'))
+        self.assertFalse(mexc.product_equity('<h1>AXRUSDTPerpetualDifferent Company</h1>', 'AXR',
+                                            'AMREP Corporation Common Stock'))
+
     def test_partial_directory_retains_verified_time_per_row_not_just_per_market(self):
         from datetime import timedelta
         old = mexc.build(sources().__getitem__, NOW, EMPTY)
