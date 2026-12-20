@@ -229,7 +229,8 @@ jobs:
       - name: Read recent SEC earnings releases (8-K Exhibit 99.1)
         if: inputs.mode != 'probe'
         # Optional context, bounded to 40 recent filings plus the half-year lists of 40 stocks still waiting for
-        # their first analysis a run; a cooldown or missing contact never fails the job.
+        # their first analysis, and the lawsuits/contingencies note of up to 40 stocks' newest 10-Q or 10-K a run;
+        # a cooldown or missing contact never fails the job.
         env:
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}

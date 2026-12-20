@@ -1557,7 +1557,8 @@ def build_prompt(public, news, segments, row=None):
     evidence = dict(company=company, news=[dict(row) for row in news], segments=included, quantitativeSources=verified)
     if any(row.get("excerpt") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix + " A news item with an excerpt is the company's own SEC-filed earnings release; "
+        prompt = (prefix + " A news item with an excerpt is the company's own SEC filing: an earnings release, or the "
+                  "lawsuits and contingencies note of its latest 10-Q or 10-K (amounts, settlements, rulings, reserves); "
                   "read it before the headlines and cite it by url and date like any news item. Input:\n" + delimiter)
     if window > REFRESH_DAYS:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
@@ -2673,13 +2674,14 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     from scripts import conservative_pe_sec_releases as sec_releases
 
     releases = sec_releases.load(public, current.date(), days=window, limit=2 if window > REFRESH_DAYS else 1)
+    legal = sec_releases.load_legal(public, current.date())
     # Trusted dated official receipts take precedence by source category.
     # Reviewed issuer fallbacks remain distinct for categories not found.
     primary_kinds = {fact["kind"] for fact in tw.facts}
     facts = (list(tw.facts) + [receipt for receipt in quantitative.curated_issuer_receipts(public, current.date())
                               if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
-    filing_context = (bool(tw.risk or tw.notices or releases)
+    filing_context = (bool(tw.risk or tw.notices or releases or legal)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
     try:
         news = news_items(session, public["symbol"], public["market"], name, current.date(), days=window)
@@ -2714,6 +2716,13 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                 *(row for row in news if row["url"] not in urls)][:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
         retrieved = [*(dict(url=release["url"], date=release["date"], title=title, body=release["body"],
                             kind="official-filing") for release in releases), *retrieved]
+    if legal:
+        # The company's own account of its lawsuits and investigations, right after its earnings releases.
+        row = dict(url=legal["url"], date=legal["date"], publisher="SEC EDGAR", excerpt=legal["excerpt"],
+                   title=f"{name} lawsuits and contingencies note ({legal['form']})"[:300])
+        position = len(releases)
+        news = [*news[:position], row, *(item for item in news[position:] if item["url"] != row["url"])]
+        news = news[:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")

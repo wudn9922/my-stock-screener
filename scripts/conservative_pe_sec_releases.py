@@ -4,8 +4,9 @@
 earnings filings of US companies that already have a conservative PE report, and keeps each
 filing's Exhibit 99.1 text once per accession (two EDGAR requests per filing, shared cooldown,
 declared SEC contact only). It also reads the EDGAR submissions list of US stocks still waiting
-for their first, half-year analysis, once per stock, for the earnings releases of that half year.
-`load` is offline and gives the analysis the newest releases within its window. SEC filings are
+for their first, half-year analysis, once per stock, for the earnings releases of that half year, and keeps the litigation paragraphs of each US stock's
+newest 10-Q or 10-K (see conservative_pe_sec_legal), refreshed when a newer quarterly filing exists.
+`load` and `load_legal` are offline and gives the analysis the newest releases within its window. SEC filings are
 public records; the text is kept only as model input, never published.
 """
 
@@ -20,6 +21,8 @@ from pathlib import Path
 import re
 import sys
 
+from scripts import conservative_pe_sec_legal as legal_note
+
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache/conservative-pe/sec-releases"
 RADAR = ROOT / "docs/report/research/sec-radar.json"
@@ -30,7 +33,9 @@ KEEP_DAYS = 200
 HISTORY_SYMBOLS = 40
 FINANCIALS = ROOT / "docs/report/financials"
 BODY_LIMIT = 12_000
-EXCERPT_LIMIT = 1_200
+EXCERPT_LIMIT = 2_000  # long enough for the guidance table's narrative, not only the headline
+LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
+LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
@@ -188,7 +193,39 @@ def valid_release(row):
             and (row.get("body") is None or isinstance(row["body"], str) and len(row["body"]) <= BODY_LIMIT))
 
 
-def keep(cache, symbol, release, today, *, history_read_on=None):
+def valid_legal(row):
+    return (isinstance(row, dict) and isinstance(row.get("accession"), str) and ACCESSION.fullmatch(row["accession"])
+            and row.get("form") in legal_note.FORMS and iso_day(row.get("date")) is not None
+            and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
+            and isinstance(row.get("body"), str) and len(row["body"]) <= legal_note.BODY_LIMIT)
+
+
+def legal_due(cache, symbol, today):
+    """Never looked up, or looked up a month ago and the filing read then is a quarter old."""
+    document = read_document(cache, symbol)
+    checked = iso_day(document.get("legalCheckedOn"))
+    if checked is None:
+        return True
+    if (today - checked).days < LEGAL_RECHECK_GAP:
+        return False
+    row = document.get("legal")
+    return not valid_legal(row) or (today - iso_day(row["date"])).days >= LEGAL_RECHECK_DAYS
+
+
+def read_legal(http, cache, symbol, submissions, cik, today):
+    """Keep the newest 10-Q/10-K's litigation paragraphs; one document request only when the filing is new."""
+    filing = legal_note.legal_filing(submissions, cik, today)
+    old = read_document(cache, symbol).get("legal")
+    if filing is None or valid_legal(old) and old["accession"] == filing["accession"]:
+        keep(cache, symbol, None, today, legal_checked_on=today.isoformat())
+        return False
+    body = legal_note.legal_text(http.get(filing["url"]))
+    # A filing without litigation paragraphs is remembered too, so it is not read again.
+    keep(cache, symbol, None, today, legal=dict(filing, body=body), legal_checked_on=today.isoformat())
+    return True
+
+
+def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None):
     document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
             if (release is None or row["accession"] != release["accession"])
@@ -197,6 +234,10 @@ def keep(cache, symbol, release, today, *, history_read_on=None):
     payload = {"version": VERSION, "symbol": symbol, "releases": rows}
     if history_read_on or iso_day(document.get("historyReadOn")):
         payload["historyReadOn"] = history_read_on or document["historyReadOn"]
+    if legal is not None or valid_legal(document.get("legal")):
+        payload["legal"] = legal if legal is not None else document["legal"]
+    if legal_checked_on or iso_day(document.get("legalCheckedOn")):
+        payload["legalCheckedOn"] = legal_checked_on or document["legalCheckedOn"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -284,9 +325,15 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     todo = [row for row in candidates(radar_data, report_symbols(reports), today)
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}][:limit]
     ciks = known_ciks(radar_data)
-    waiting = [symbol for symbol in waiting_symbols(reports, financials, focus)
-               if symbol in ciks and not history_read(symbol, cache)][:history]
-    if not todo and not waiting:
+    order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
+    waiting = [symbol for symbol in order if not history_read(symbol, cache)][:history]
+    # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
+    covered = [path.stem for path in sorted(Path(financials).glob("*.json"))
+               if SYMBOL.fullmatch(path.stem) and not path.stem.endswith((".TW", ".TWO"))
+               and (Path(reports) / path.name).is_file() and path.stem in ciks]
+    legal_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
+                  if legal_due(cache, symbol, today)][:history]
+    if not todo and not waiting and not legal_todo:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -303,11 +350,15 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             kept += 1
-        for symbol in waiting:
+        for symbol in dict.fromkeys([*waiting, *legal_todo]):
             try:
                 cik = ciks[symbol]
-                filings = earnings_filings(json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json")),
-                                           cik, today)
+                submissions = json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json"))
+                if symbol in legal_todo and read_legal(http, cache, symbol, submissions, cik, today):
+                    kept += 1
+                if symbol not in waiting:
+                    continue
+                filings = earnings_filings(submissions, cik, today)
                 stored = {r["accession"] for r in read_cache(cache, symbol)}
                 for row in filings[:2]:
                     if row["accession"] not in stored:
@@ -358,6 +409,18 @@ def load(public, today, *, cache=CACHE, days=WINDOW_DAYS, limit=1):
     return found[:limit]
 
 
+def load_legal(public, today, *, cache=CACHE):
+    """The litigation paragraphs of the stock's newest 10-Q/10-K, offline; None when there are none."""
+    if public.get("market") != "US":
+        return None
+    row = read_document(cache, public.get("symbol")).get("legal")
+    if (not valid_legal(row) or not row["body"]
+            or not 0 <= (today - iso_day(row["date"])).days <= legal_note.KEEP_DAYS
+            or not (text := legal_note.legal_excerpt(row["body"]))):
+        return None
+    return dict(url=row["url"], date=row["date"], form=row["form"], body=row["body"], excerpt=text)
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("command", choices=["fetch"])
@@ -371,7 +434,7 @@ def main():
     except ValueError as error:  # e.g. no declared SEC contact: analysis goes on without releases
         print(f"SEC earnings releases not read: {type(error).__name__}")
         return
-    print(f"SEC earnings releases kept: {kept}; filings not readable this run: {skipped}")
+    print(f"SEC earnings releases and contingency notes kept: {kept}; filings not readable this run: {skipped}")
 
 
 if __name__ == "__main__":
