@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { ChevronLeft, Expand, Minimize2, ZoomIn, ZoomOut } from 'lucide-react';
+import { ChevronLeft, Expand, Minimize2, SlidersHorizontal, ZoomIn, ZoomOut } from 'lucide-react';
 import type { CandleWorkspaceParts } from '../ui/DrawableCandleChart';
 import { DrawingToolGlyph, DrawingToolPicker } from '../ui/DrawingToolPicker';
 import { IconButton } from '../ui/IconButton';
+import { ConsoleDialog } from '../ui/ConsoleDialog';
 import { useChartFocus } from '../ui/useChartFocus';
 import { useCompactLayout } from '../ui/useCompactLayout';
 import { useDialogFocus } from '../ui/useDialogFocus';
@@ -16,6 +17,7 @@ export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDat
 }) {
   const compact = useCompactLayout(), focus = useChartFocus<HTMLDivElement>(true);
   const [picker, setPicker] = useState(false);
+  const [manageIndicators, setManageIndicators] = useState(false);
   useDialogFocus(picker || focus.isFocused, picker ? 'drawing-tool-picker' : 'mexc-chart-focus');
   const { isFocused, exit } = focus;
   useEffect(() => {
@@ -42,6 +44,10 @@ export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDat
       <div className="chart-toolbar" inert={picker}>
         <div className="timeframe-buttons" aria-label="K 線週期"><span className="mexc-timeframe">1D</span></div>
         <span className="toolbar-divider" aria-hidden="true" />
+        <button type="button" className="toolbar-button" aria-label="管理指標" aria-haspopup="dialog"
+          aria-expanded={manageIndicators} onClick={() => setManageIndicators(true)}>
+          <SlidersHorizontal size={17} aria-hidden="true" /><span>指標</span>
+        </button>
         <button type="button" className={`toolbar-button drawing-tools-launcher${parts.drawing.activeTool === 'select' ? '' : ' active'}`}
           aria-label="繪圖工具" aria-haspopup="dialog" aria-expanded={picker} data-active-tool={parts.drawing.activeTool} onClick={() => setPicker(true)}>
           <DrawingToolGlyph tool={parts.drawing.activeTool} /><span>繪圖</span>
@@ -63,6 +69,14 @@ export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDat
         </div></div>
       </div></div></div></div>
       <div className="source-strip" inert={picker}>{parts.status}</div>
+      {manageIndicators && <ConsoleDialog title="管理指標" onClose={() => setManageIndicators(false)}>
+        <div className="mexc-indicator-controls">
+          <label><input type="checkbox" checked={parts.volumeIndicator.visible} disabled={!parts.volumeIndicator.available}
+            onChange={event => parts.volumeIndicator.setVisible(event.currentTarget.checked)} />成交量與 MA20 量副圖</label>
+          <p>{parts.volumeIndicator.available ? '採用 MEXC 原始 K 棒的成交量單位。' : 'MEXC 未提供可顯示的成交量。'}</p>
+          <button type="button" className="ghost-button" onClick={() => setManageIndicators(false)}>回圖表</button>
+        </div>
+      </ConsoleDialog>}
       {picker && <DrawingToolPicker {...parts.drawing} mode={compact ? 'sheet' : 'desktop'} onClose={() => setPicker(false)} />}
     </> : children}
   </div>;

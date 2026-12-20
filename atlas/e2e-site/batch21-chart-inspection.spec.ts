@@ -28,6 +28,30 @@ async function examples(page: Page) {
 
 async function height(price: Locator) { return Math.round((await price.boundingBox())!.height); }
 
+async function inspectionFit(overlay: Locator) {
+  return overlay.evaluate(el => {
+    const bounds = el.getBoundingClientRect();
+    const plot = el.parentElement!.querySelector('.chart-host tr:first-child td:nth-child(2) canvas')!.getBoundingClientRect();
+    const headline = el.querySelector<HTMLElement>('.ohlc-header')!;
+    const volume = el.querySelector<HTMLElement>('.mexc-inspect-volume');
+    const fits = (node: HTMLElement) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return node.scrollWidth <= node.clientWidth + 1 && node.scrollHeight <= node.clientHeight + 1
+        && [...range.getClientRects()].every(rect => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
+          && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1);
+    };
+    const a = headline.getBoundingClientRect(), b = volume?.getBoundingClientRect();
+    return {
+      inPricePlot: bounds.left >= plot.left - 1 && bounds.right <= plot.right + 1
+        && bounds.top >= plot.top - 1 && bounds.bottom <= plot.bottom + 1,
+      headlineFits: fits(headline),
+      volumeFits: !volume || fits(volume),
+      separateVolume: !b || a.right <= b.left + 1 || a.bottom <= b.top + 1,
+    };
+  });
+}
+
 for (const [market, url] of [
   ['tw', '?page=chart&symbol=2330.TW&tf=1D'], ['us', '?page=chart&symbol=AMZN&tf=1D'],
   ['mexc', '?page=mexc&market=futures&pair=BTC_USDT'],
@@ -67,6 +91,9 @@ for (const [market, url] of [
     await expect(overlay.locator('.ohlc-header,.candle-ohlc').first()).toContainText('C ');
     await expect.poll(() => height(price)).toBe(idle);
     if (market === 'mexc') await expect(overlay.locator('.mexc-inspect-volume')).toHaveText('成交量 25 · MA20 量 25');
+    await expect.poll(() => inspectionFit(overlay)).toEqual({
+      inPricePlot: true, headlineFits: true, volumeFits: true, separateVolume: true,
+    });
     await screenshot('inspection');
     if (isMobile) {
       await price.locator('..').dispatchEvent('pointerup',{pointerType:'touch',pointerId:41,clientX:x,clientY:y,bubbles:true});
@@ -75,6 +102,26 @@ for (const [market, url] of [
     } else { await page.mouse.click(x,y); await expect(overlay).toBeHidden(); await page.mouse.move(1,1); }
     await expect(overlay).toBeHidden();
     await expect.poll(() => height(price)).toBe(idle);
-    if (market !== 'mexc') await expect(page.locator('.chart-toolbar').getByRole('button',{name:'管理指標',exact:true})).toBeVisible();
+    const manage = page.locator('.chart-toolbar').getByRole('button', { name:'管理指標', exact:true });
+    await expect(manage).toBeVisible();
+    if (market === 'mexc') {
+      const panes = host.locator('.tv-lightweight-charts tr:has(td:nth-child(2) canvas)');
+      const initialPanes = await panes.count();
+      const panel = page.getByRole('dialog', { name: '管理指標' });
+      const volume = panel.getByRole('checkbox', { name: '成交量與 MA20 量副圖' });
+      await manage.click();
+      await expect(volume).not.toBeChecked();
+      await volume.check();
+      await expect(panes).toHaveCount(initialPanes + 1);
+      await expect(panes.nth(1).locator('td:nth-child(2) canvas').first()).toBeVisible();
+      await panel.getByRole('button', { name: '回圖表' }).click();
+      await expect(panel).toBeHidden();
+      await manage.click();
+      await expect(volume).toBeChecked();
+      await volume.uncheck();
+      await expect(panes).toHaveCount(initialPanes);
+      await panel.getByRole('button', { name: '回圖表' }).click();
+      await expect.poll(() => height(price)).toBe(idle);
+    }
   });
 }

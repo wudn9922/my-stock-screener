@@ -102,6 +102,42 @@ begin
   if result->'rows'->0->>'symbol'<>'DUAL' or result->'rows'->1->>'symbol'<>'DUAL'
     or result->'rows'->0->>'quantity'<>'2' or result->'rows'->1->>'quantity'<>'1'
     or (result->'rows'->0->>'key')=(result->'rows'->1->>'key') then raise exception 'same-day proven round trips merged';end if;
+  -- A partial sale followed by a manual removal is not a recorded close, and
+  -- it must not contaminate a later independently verified purchase and sale.
+  -- Keep this proof fixture on its own account so the pagination case above
+  -- cannot inadvertently hide the months being checked.
+  insert into public.atlas_holding_accounts(line_user_id,id,definition) values
+   (actor,'e2100000-0000-4000-8000-000000000005',jsonb_build_object('id','e2100000-0000-4000-8000-000000000005',
+   'name','reset fixture','broker','cathay','kind','us-broker','currency','USD'));
+  insert into public.atlas_statement_trades(line_user_id,broker,market,trade_key,trade_date,symbol,side,quantity,price,amount,currency,message_id,account_id,applied_at,disposition,book_before,book_after)
+    select actor,'cathay','US',k,d::date,s,dir,q,p,net,'USD','offline','e2100000-0000-4000-8000-000000000005',now(),'applied',b,e from (values
+      ('reset1','2026-06-01','RESET','buy',10,10,100,0,10),
+      ('reset2','2026-06-02','RESET','sell',5,11,55,10,5),
+      ('reset3','2026-07-01','RESET','buy',3,10,31,0,3),
+      ('reset4','2026-07-02','RESET','sell',3,21,61,3,0),
+      -- Legacy rows on either side of a known-flat interval cannot be cost-paired.
+      ('no-bridge1','2026-06-01','BRIDGE','buy',4,10,40,null,null),
+      ('no-bridge2','2026-07-01','BRIDGE','buy',2,10,20,0,2),
+      ('no-bridge3','2026-07-02','BRIDGE','sell',2,12,24,2,0),
+      ('no-bridge4','2026-08-01','BRIDGE','sell',4,20,80,null,null)
+    ) x(k,d,s,dir,q,p,net,b,e);
+  if (select count(*) from jsonb_array_elements(public.atlas_history_closed(actor,'e2100000-0000-4000-8000-000000000005',null)->'rows') r
+      where r->>'symbol'='RESET')<>1 then raise exception 'manual removal hid a recorded later round trip'; end if;
+  select r into item from jsonb_array_elements(public.atlas_history_closed(actor,'e2100000-0000-4000-8000-000000000005',null)->'rows') r
+    where r->>'symbol'='RESET';
+  if item->>'closed' is distinct from '2026-07-02' or item->>'opened' is distinct from '2026-07-01'
+    or item->>'profit' is distinct from '30' or item->>'quantity' is distinct from '3'
+    or item->>'buyAvg' is distinct from '10' or item->>'sellAvg' is distinct from '21'
+    or item->>'reliable' is distinct from 'true' then raise exception 'independent reset cycle incorrect %',item;end if;
+  if not exists(select 1 from jsonb_array_elements(public.atlas_history_closed(actor,'e2100000-0000-4000-8000-000000000005',null)->'rows') r
+      where r->>'symbol'='BRIDGE' and r->>'closed'='2026-08-01' and r->>'buyAvg' is null and r->>'profit' is null)
+    or exists(select 1 from jsonb_array_elements(public.atlas_history_closed(actor,'e2100000-0000-4000-8000-000000000005',null)->'rows') r
+      where r->>'symbol'='BRIDGE' and r->>'closed'='2026-08-01' and (r->>'buyAvg' is not null or r->>'profit' is not null))
+    then raise exception 'legacy costs crossed a corroborated flat book';end if;
+  if exists(select 1 from jsonb_array_elements(public.atlas_history_closed(stranger,'e2100000-0000-4000-8000-000000000005',null)->'rows') r where r->>'symbol' in ('RESET','BRIDGE'))
+    or has_function_privilege('anon','public.atlas_history_closed(text,uuid,text)','execute')
+    or has_function_privilege('authenticated','public.atlas_history_closed(text,uuid,text)','execute')
+    then raise exception 'historical recovery leaked across private owners';end if;
   if not public.atlas_position_history_capture(actor,a,false) then raise exception 'optout failed'; end if;
   delete from public.atlas_statement_links where line_user_id=actor and account_id=a;
   insert into public.atlas_statement_links(line_user_id,account_id,broker,market) values(actor,a,'cathay','US');

@@ -22,6 +22,32 @@ function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string) 
     item.id!==exclude && (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
 }
 
+/** A verified path need not be unique; every reported fill must be reachable
+ * from the actual opening book, with balanced entries and exits ending at zero. */
+function reconciledClosingFills(trades: readonly CashLedgerTrade[], opening: InstanceType<typeof Money>) {
+  const start=decimalText(opening), degree=new Map<string,number>(), next=new Map<string,string[]>();
+  const add=(key:string,change:number)=>degree.set(key,(degree.get(key)??0)+change);
+  add(start,-1);add('0',1);
+  for(const t of trades){
+    if(t.before===null||t.after===null)return false;
+    const before=new Money(t.before),after=new Money(t.after);
+    if(before.lt(0)||after.lt(0)||!after.eq(t.side==='buy'?before.plus(t.quantity):before.minus(t.quantity)))return false;
+    const from=decimalText(before),to=decimalText(after);
+    add(from,1);add(to,-1);
+    const ends=next.get(from)??[];ends.push(to);next.set(from,ends);
+  }
+  if([...degree.values()].some(n=>n!==0))return false;
+  const stack=[start],visited=new Set<string>();
+  let connected=0;
+  while(stack.length){
+    const q=stack.pop()!;
+    if(visited.has(q))continue;
+    visited.add(q);
+    for(const target of next.get(q)??[]){connected++;stack.push(target);}
+  }
+  return connected===trades.length;
+}
+
 export function reconcileCashLedger(account: HoldingAccount, holdings: readonly Holding[], source?: CashLedgerSource): CashReconciliation {
   if (!source) return { status: 'unlinked', cash: null, realized: null, since: null };
   const since = account.principalSetAt ?? null;
@@ -78,9 +104,10 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
       const position = positions.get(symbol) ?? { q:ZERO(), c:ZERO() };
       const mixed = group.some(t => t.side === 'buy') && group.some(t => t.side === 'sell');
       // A spot position that closes entirely consumes its opening and all acquired
-      // cost. Even without within-day timestamps, this total is order invariant.
+      // cost. The total is order invariant for the old date-only receipts and
+      // for complete, corroborated book paths, even when several paths exist.
       // For partial or mixed-boundary sales the missing order still matters.
-      if(mixed && group.every(t=>t.before===null && t.after===null && !alreadyInOpeningCash.has(t.id))){
+      if(mixed && group.every(t=>!alreadyInOpeningCash.has(t.id))){
         let q=position.q, cost=position.c, proceeds=ZERO();
         for(const t of group){
           const units=new Money(t.quantity),net=new Money(t.amount);
@@ -88,7 +115,9 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
           if(t.side==='buy'){q=q.plus(units);cost=cost.plus(net);}
           else {q=q.minus(units);proceeds=proceeds.plus(net);}
         }
-        if(q.isZero()){realized=realized.plus(proceeds.minus(cost));positions.delete(symbol);continue;}
+        if(q.isZero() && (group.every(t=>t.before===null && t.after===null)||reconciledClosingFills(group,position.q))){
+          realized=realized.plus(proceeds.minus(cost));positions.delete(symbol);continue;
+        }
       }
       const pending = [...group];
       while (pending.length) {

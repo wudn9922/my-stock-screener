@@ -98,6 +98,21 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     expect(reconcileCashLedger(a,[],source({...s,openingCashIncluded:true}))).toMatchObject({status:'verified',cash:'900000',realized:'0'});
     expect(reconcileCashLedger(a,[],source({...s,openingCashIncluded:false}))).toMatchObject({status:'verified',cash:'1020000',realized:'20000'});
   });
+  it('recognizes disjoint flat-to-flat fills without assuming which same-day round trip happened first',()=>{
+    const a={...account,principal:'1000'};
+    const day='2026-12-18';
+    const buyOne=trade({id:'b1',tradeDate:day,quantity:'1',amount:'10',before:'0',after:'1'});
+    const sellOne=sell({id:'s1',tradeDate:day,quantity:'1',amount:'12',before:'1',after:'0'});
+    const buyTwo=trade({id:'b2',tradeDate:day,quantity:'2',amount:'20',before:'0',after:'2'});
+    const sellTwo=sell({id:'s2',tradeDate:day,quantity:'2',amount:'25',before:'2',after:'0'});
+    expect(reconcileCashLedger(a,[],source(sellOne,buyTwo,sellTwo,buyOne)))
+      .toMatchObject({status:'verified',cash:'1007',realized:'7'});
+    // Same total quantity and money, but a cycle starting at five cannot be
+    // reached from the actual opening book. Do not assume an inventory change.
+    expect(reconcileCashLedger(a,[],source(buyOne,sellOne,
+      {...buyTwo,before:'5',after:'7'},{...sellTwo,before:'7',after:'5'})))
+      .toMatchObject({status:'unreconciled',cash:'1007',realized:null});
+  });
   it('keeps unlinked behavior plus signed corrections and rejects cross-account money',()=>{
     const adjusted={...account,cashAdjustments:[{id:noteId,at:'2026-12-21T08:00:00.000Z',amount:'-500',note:'匯出更正'}]};
     expect(accountPrincipal(adjusted,rows(holding('1000')))).toMatchObject({cash:'899500',verifiedAccountTotal:null,percent:'1.95'});

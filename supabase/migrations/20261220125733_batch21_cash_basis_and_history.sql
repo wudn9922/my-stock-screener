@@ -168,20 +168,47 @@ with owned as (
   and atlas_private.position_history_cloud(actor) and definition->>'kind' in ('us-broker','tw-broker')
 ), fills as (
   select t.symbol,t.currency,t.trade_date,t.side,t.price,t.quantity,t.amount,t.book_before,t.book_after,
-    row_number() over day_order n,lag(t.book_after) over day_order prior_end
+    row_number() over (partition by t.symbol order by t.trade_date,t.trade_key collate "C",t.broker,t.market) seq,
+    case when t.side='buy' then t.quantity else -t.quantity end net,
+    coalesce(t.book_before>=0 and t.book_after>=0 and t.book_after=t.book_before+
+      (case when t.side='buy' then t.quantity else -t.quantity end),false) verified
   from public.atlas_statement_trades t join owned a on a.id=t.account_id
   where t.line_user_id=actor and t.applied_at is not null and t.disposition is distinct from 'skipped'
-  window day_order as(partition by t.symbol,t.currency,t.trade_date order by t.trade_key collate "C")
+), adjacent as (
+  select fills.*,lag(book_after) over receipt_order prior_end,lag(verified) over receipt_order prior_verified
+  from fills window receipt_order as(partition by symbol,currency order by seq)
+), receipt_chains as (
+  -- Neither today's position nor an unrelated old discrepancy invalidates a
+  -- closed interval with its own independently corroborated opening and exit.
+  select adjacent.*,sum(case when not verified or not coalesce(prior_verified,false)
+      or book_before=0 or prior_end is distinct from book_before then 1 else 0 end)
+    over(partition by symbol,currency order by seq rows unbounded preceding) chain
+  from adjacent
+), proven as (
+  select symbol,currency,chain,min(trade_date) opened,max(trade_date) closed,max(seq) close_seq,
+    sum(quantity) filter(where side='buy') b,sum(quantity) filter(where side='sell') s,
+    sum(price*quantity) filter(where side='buy') bv,sum(price*quantity) filter(where side='sell') sv,
+    sum(case when side='sell' then amount else -amount end) gain,
+    bool_and(side='sell' or (price>0 and amount>0)) basis,true reliable
+  from receipt_chains group by symbol,currency,chain
+  having bool_and(verified) and min(book_before)=0 and min(book_after)=0 and sum(net)=0
+), proof_gaps as (
+  select r.*,p.close_seq,
+    count(p.close_seq) filter(where r.seq=p.close_seq)
+      over(partition by r.symbol,r.currency order by r.seq rows unbounded preceding) gap,
+    count(p.close_seq) filter(where r.seq=p.close_seq) over(partition by r.symbol,r.currency) proof_count
+  from receipt_chains r left join proven p using(symbol,currency,chain)
+), legacy as (
+  -- Do not pair cost across an independently established flat-to-flat interval.
+  select g.*,row_number() over day_order n,lag(book_after) over day_order legacy_prior_end
+  from proof_gaps g where g.close_seq is null
+  window day_order as(partition by symbol,currency,gap,trade_date order by seq)
 ), pieces as (
-  -- Split intraday flat-to-flat episodes only when before/after quantities independently
-  -- corroborate every step. A date-only export is one daily pool, not an invented clock.
-  select fills.*,case when bool_and(book_before is not null and book_after is not null
-    and book_after=book_before+(case when side='buy' then quantity else -quantity end)
-    and (n=1 or prior_end=book_before)) over(partition by symbol,currency,trade_date)
-    then n else 0 end leg from fills
+  -- A date-only export is one daily pool, not an invented execution clock.
+  select legacy.*,case when bool_and(verified and (n=1 or legacy_prior_end=book_before))
+    over(partition by symbol,currency,gap,trade_date) then n else 0 end leg from legacy
 ), daily as (
-  select symbol,currency,trade_date d,leg,
-   sum(case when side='buy' then quantity else -quantity end) as net,
+  select symbol,currency,gap,proof_count,trade_date d,leg,max(seq) seq,sum(net) net,
    sum(case when side='buy' then quantity else 0 end) as buys,
    sum(case when side='sell' then quantity else 0 end) as sells,
    sum(case when side='buy' then price*quantity else 0 end) buy_value,
@@ -189,30 +216,41 @@ with owned as (
    sum(case when side='buy' then amount else 0 end) as debit,
    sum(case when side='sell' then amount else 0 end) as credit,
    case when count(*)=1 then max(book_after) end as observed_end,
-   bool_and(case when side='buy' then price>0 and amount>0 else true end) known_buy
-  from pieces group by symbol,currency,trade_date,leg
+   case when count(*)=1 and bool_and(verified) then max(book_after) end as verified_end,
+   bool_and(side='sell' or (price>0 and amount>0)) known_buy
+  from pieces group by symbol,currency,gap,proof_count,trade_date,leg
 ), running as (
- select daily.*,sum(net) over(partition by symbol,currency order by d,leg rows unbounded preceding) balance from daily
+  select daily.*,sum(net) over(qty_order rows unbounded preceding) balance,
+    last_value(verified_end) over(qty_order rows between unbounded preceding and unbounded following) latest_evidence
+  from daily window qty_order as(partition by symbol,currency,gap order by d,leg)
+), ending_balance as (
+  -- Today's inventory belongs to the latest gap only, not to a gap before
+  -- a proven opening. Without a trailing receipt, an older gap is unproven.
+  select r.*,case when gap=proof_count then coalesce(h.quantity,0)
+    else coalesce(latest_evidence,0) end end_qty,
+    gap=proof_count or latest_evidence is not null end_supported
+  from running r left join public.atlas_holdings h on h.line_user_id=actor and h.account_id=account_key and h.symbol=r.symbol
 ), book as (
- select r.*,greatest(0,coalesce(h.quantity,0)-sum(net) over(partition by r.symbol,currency),
-   -min(balance) over(partition by r.symbol,currency)) initial,
-   coalesce(h.quantity,0)-sum(net) over(partition by r.symbol,currency) implied
- from running r left join public.atlas_holdings h on h.line_user_id=actor and h.account_id=account_key and h.symbol=r.symbol
+  select ending_balance.*,greatest(0,end_qty-sum(net) over ledger,-min(balance) over ledger) initial,
+    end_qty-sum(net) over ledger implied
+  from ending_balance window ledger as(partition by symbol,currency,gap)
 ), checked as (
- select book.*,bool_and(observed_end is null or observed_end=balance+initial)
-   over(partition by symbol,currency) and initial=implied as matched from book
+  select book.*,bool_and(observed_end is null or observed_end=balance+initial)
+    over(partition by symbol,currency,gap) and initial=implied and end_supported as matched from book
 ), episodes as (
- select checked.*,coalesce(sum(case when balance+initial=0 then 1 else 0 end)
-  over(partition by symbol,currency order by d,leg rows between unbounded preceding and 1 preceding),0) episode
- from checked
+  select checked.*,coalesce(sum(case when balance+initial=0 then 1 else 0 end)
+    over(partition by symbol,currency,gap order by d,leg rows between unbounded preceding and 1 preceding),0) episode
+  from checked
 ), roundtrips as (
- select symbol,currency,episode,min(d) opened,max(d) closed,sum(buys) b,sum(sells) s,sum(buy_value) bv,sum(sell_value) sv,
-  sum(credit)-sum(debit) gain,
-  bool_and(known_buy) and (episode>0 or min(initial)=0) and sum(buys)=sum(sells) and bool_and(matched) basis,
-  bool_and(matched) reliable
- from episodes group by symbol,currency,episode having min(balance+initial)=0 and sum(sells)>0
+  select symbol,currency,opened,closed,close_seq,b,s,bv,sv,gain,basis,reliable from proven
+  union all
+  select symbol,currency,min(d),max(d),max(seq),sum(buys),sum(sells),sum(buy_value),sum(sell_value),
+    sum(credit)-sum(debit),
+    bool_and(known_buy) and (episode>0 or min(initial)=0) and sum(buys)=sum(sells) and bool_and(matched),
+    bool_and(matched)
+  from episodes group by symbol,currency,gap,episode having min(balance+initial)=0 and sum(sells)>0
 ), keyed as (
- select *,closed::text||'|'||symbol||'|'||lpad(episode::text,12,'0') k from roundtrips
+  select *,closed::text||'|'||symbol||'|'||lpad(close_seq::text,12,'0') k from roundtrips
 ), page as (
  select * from keyed where after_key is null or k collate "C" < after_key collate "C" order by k collate "C" desc limit 21
 ), shown as (select * from page order by k collate "C" desc limit 20)

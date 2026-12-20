@@ -859,8 +859,16 @@ def mexc_catalog_status(report, now):
                     raise ValueError
                 if item.get('status') == 'partial':
                     label += '部分'
-                details.append(f'{label}對照已 {held_age} 天未更新' if held_age is not None else f'{label}尚未發布')
-                delayed = delayed or (held_age is not None and held_age >= 2)
+                if held_age is None:
+                    # No initial verified row in this partition: another partition's
+                    # newer publication is not its last success. Count from the first
+                    # observed scheduled attempt and label that distinction.
+                    age_since_attempt = max(0, (today - MEXC_CATALOG_FIRST_ATTEMPT).days)
+                    details.append(f'{label}尚未發布（自首次排程已 {age_since_attempt} 天）')
+                    delayed = delayed or age_since_attempt >= 2
+                else:
+                    details.append(f'{label}對照已 {held_age} 天未更新')
+                    delayed = delayed or held_age >= 2
         reason = f'MEXC 圖表對照已 {age} 天未更新' if age >= 2 else f'最近可核實的公開對照：{day.isoformat()}'
         if details:
             reason += '；' + '、'.join(details)

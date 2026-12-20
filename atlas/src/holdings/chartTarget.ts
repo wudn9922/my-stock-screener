@@ -19,7 +19,8 @@ const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC'], ['IVV
 export function mexcChartTarget(market: MexcMarket, pair: string, catalog?: MexcCatalog | null): HoldingChartTarget | null {
   if (!validMexcPair(market, pair)) return null;
   const published = catalog?.byPair[market].get(pair);
-  if (published === null) return null; // The published catalogue verified this pair is offline.
+  if (published === null) return catalog?.exchangeOnly?.[market].has(pair)
+    ? { kind: 'mexc', market, pair } : null; // Never route a recycled or unverified instrument to either chart.
   const seed = mexcUnderlying(market, pair);
   // A live automated discovery must not silently overwrite a reviewed benchmark/venue.
   const underlying = published && (!seed || published === seed) ? published : seed;

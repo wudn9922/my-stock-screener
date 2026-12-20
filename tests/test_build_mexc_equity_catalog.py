@@ -117,6 +117,7 @@ class MexcCatalogueTest(unittest.TestCase):
                 built = mexc.build(data.__getitem__, NOW, old)
                 entry = next(row for row in built['rows'] if row['pair'] == 'ALKSSTOCK_USDT')
                 self.assertIsNone(entry['symbol'])
+                self.assertNotIn('exchangeOnly', entry)
 
     def test_prior_verified_pair_stays_usable_after_notice_scrolls_out(self):
         old = mexc.build(sources().__getitem__, NOW, EMPTY)
@@ -151,6 +152,14 @@ class MexcCatalogueTest(unittest.TestCase):
         result = mexc.build(baseline.__getitem__, NOW, old)
         self.assertEqual(len(result['rows']), 2)
         self.assertTrue(all(row['symbol'] is None for row in result['rows']))
+        alks = next(row for row in result['rows'] if row['pair'] == 'ALKSSTOCK_USDT')
+        self.assertIs(alks['exchangeOnly'], True)  # same active ID, disproven underlying
+        payload = json.loads(baseline[mexc.FUTURES])
+        next(row for row in payload['data'] if row['symbol'] == 'ALKSSTOCK_USDT')['state'] = 3
+        baseline[mexc.FUTURES] = json.dumps(payload)
+        disabled = mexc.build(baseline.__getitem__, NOW, result)
+        self.assertNotIn('exchangeOnly', next(row for row in disabled['rows'] if row['pair'] == alks['pair']))
+
 
     def test_all_sources_outage_preserves_previous_bytes_and_partial_valid_sources_can_publish(self):
         with TemporaryDirectory() as tmp:
@@ -265,6 +274,20 @@ class MexcCatalogueTest(unittest.TestCase):
             result = status.mexc_catalog_status(path, at)
             self.assertIn('現貨對照已 3 天未更新', result['reason'])
             self.assertEqual(result['status'], 'stale')
+
+    def test_never_published_partition_does_not_borrow_the_other_partition_freshness(self):
+        from scripts import build_data_status as status
+        with TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            now = datetime(2026, 12, 22, 4, tzinfo=timezone.utc)
+            data = sources(now)
+            data[mexc.SPOT] = '{}'
+            built = mexc.build(data.__getitem__, now, EMPTY)
+            self.assertIsNone(built['partitions']['spot']['asOf'])
+            (report / 'mexc-equity-catalog.json').write_text(json.dumps(built))
+            result = status.mexc_catalog_status(report, now)
+            self.assertEqual((result['dataDate'], result['status']), ('2026-12-22', 'stale'))
+            self.assertIn('現貨尚未發布（自首次排程已 2 天）', result['reason'])
 
     def test_workflow_ticks_once_daily_and_publishes_only_its_owner(self):
         root = Path(__file__).resolve().parents[1]

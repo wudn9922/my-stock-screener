@@ -412,7 +412,9 @@ export class ChartEngine {
     chartReadoutSession(this.chart).select(undefined);
     this.suppressCrosshairReadout = false;
     this.symbol = symbol;
-    const volumeFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatMarketVolume(value, symbol) };
+    const volumeFormat = calendar === 'continuous-utc'
+      ? { type: 'volume' as const, minMove: 0.00000001 }
+      : { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatMarketVolume(value, symbol) };
     this.volume.applyOptions({ priceFormat: volumeFormat });
     this.volumeAverage.applyOptions({ priceFormat: volumeFormat });
     this.timeframe = timeframe;
@@ -654,7 +656,8 @@ export class ChartEngine {
     const visibleVolume = this.legacyVolumeVisible || instances.some(i => i.type === 'Volume' && i.visible
       && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
-      && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale || this.compactTaiwan()));
+      && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale || this.compactTaiwan()
+        || this.mapper?.calendar === 'continuous-utc'));
   }
   private placeDailyVolume(separate: boolean) {
     const compact = this.compactTaiwan();
@@ -1028,8 +1031,23 @@ export class ChartEngine {
     this.updateLatestVisibility(range);
     this.scheduleStrokeRefresh();
   };
-  private scaleSizeChanged = () => this.scheduleStrokeRefresh();
+  private syncInspectionBounds() {
+    const frame = this.host.parentElement;
+    if (!frame?.classList.contains('chart-plot-frame')) return;
+    for (const axis of ['left', 'right'] as const) {
+      const property = '--chart-inspect-' + axis;
+      const inset = this.chart.priceScale(axis, 0).width() + 'px';
+      if (frame.style.getPropertyValue(property) !== inset) frame.style.setProperty(property, inset);
+    }
+  }
+  private scaleSizeChanged = () => {
+    this.syncInspectionBounds();
+    this.scheduleStrokeRefresh();
+  };
   private renderHeader() {
+    // The floating readout must never tint price badges or axis ticks. Axis
+    // sizes vary as price formats, pane series and crosshair labels change.
+    if (this.inspectionPointer) this.syncInspectionBounds();
     if (this.crosshairAxisRendered !== this.showCrosshairAxis) {
       this.crosshairAxisRendered = this.showCrosshairAxis;
       this.chart.applyOptions({ crosshair: { horzLine: { labelVisible: this.crosshairAxisRendered } } });

@@ -300,7 +300,9 @@ def previous_rows(previous):
             raise InvalidSource('invalid previous pair identity')
         if 'verifiedAt' in row and not receipt_day(row['verifiedAt'], previous_day):
             raise InvalidSource('invalid previous verification date')
-        if 'symbol' not in row or row['symbol'] not in (None, stock):
+        if ('symbol' not in row or row['symbol'] not in (None, stock)
+                or ('exchangeOnly' in row and (type(row['exchangeOnly']) is not bool
+                    or (row['exchangeOnly'] and row['symbol'] is not None)))):
             raise InvalidSource('invalid previous pair identity')
         result[market, pair] = row
     return result
@@ -461,10 +463,20 @@ def build(getter, now, previous):
     for key in sorted(candidates.keys() | prior.keys()):
         market, pair = key
         evidence, old = candidates.get(key, set()), prior.get(key)
+        exchange = futures if market == 'futures' else spot
+        def exchange_tombstone(row, instrument=pair, current=exchange):
+            # Blocking an underlying (e.g. delisted equity) is distinct from an
+            # offline/recycled exchange instrument. Only its identical positive
+            # current MEXC contract ID/address authorizes the exchange chart.
+            value = {**row, 'symbol': None, 'verifiedAt': as_of}
+            value.pop('exchangeOnly', None)
+            if current.get(instrument) == row['identity']:
+                value['exchangeOnly'] = True
+            return value
         if len(evidence) == 1:
             stock, identity, security = next(iter(evidence))
             if old and (stock, identity, security) != (old['stock'], old['identity'], old['security']):
-                result.append({**old, 'symbol': None, 'verifiedAt': as_of})
+                result.append(exchange_tombstone(old))
             else:
                 result.append({'market': market, 'pair': pair, 'stock': stock, 'identity': identity,
                                'security': security, 'symbol': stock, 'verifiedAt': as_of})
@@ -472,7 +484,6 @@ def build(getter, now, previous):
         elif old:
             # A healthy independent source may DISprove a route even while another is down.
             # Mere absence in an unavailable source cannot tombstone it or refresh its date.
-            exchange = futures if market == 'futures' else spot
             has_exchange = fut_data is not None if market == 'futures' else spot_data is not None
             contradicted = (len(evidence) > 1 or (has_exchange and (
                 pair not in exchange or exchange[pair] not in (
@@ -481,7 +492,7 @@ def build(getter, now, previous):
                 or market == 'spot' and issuer is not None and
                 {s.removesuffix('on').upper() for s in issuer.get(old['identity'], ())} != {old['stock']})
             if contradicted:
-                result.append({**old, 'symbol': None, 'verifiedAt': as_of})
+                result.append(exchange_tombstone(old))
                 updated.add(market)
             else:
                 stamp = old.get('verifiedAt') or previous.get('asOf')

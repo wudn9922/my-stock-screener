@@ -8,6 +8,7 @@ const MAX_ROWS = 3000;
 const UNDERLYING = /^(?:[A-Z]{1,8}(?:-[A-Z]{1,2})?|[0-9]{4,6}[A-Z]?\.(?:TW|TWO))$/;
 export type MexcCatalog = {
   readonly asOf: string;
+  readonly exchangeOnly?: Readonly<Record<MexcMarket, ReadonlySet<string>>>;
   readonly byPair: Readonly<Record<MexcMarket, ReadonlyMap<string, string | null>>>;
 };
 
@@ -19,14 +20,18 @@ export function parseMexcCatalog(doc: unknown, now = Date.now()): MexcCatalog | 
   if (!Number.isFinite(midnight) || midnight > now
       || new Date(midnight + 8 * 3600_000).toISOString().slice(0, 10) !== data.asOf) return null;
   const byPair = { spot: new Map<string, string | null>(), futures: new Map<string, string | null>() };
+  const exchangeOnly = { spot: new Set<string>(), futures: new Set<string>() };
   for (const row of data.rows) {
-    const entry = row as { market?: unknown; pair?: unknown; symbol?: unknown } | null;
+    const entry = row as { market?: unknown; pair?: unknown; symbol?: unknown; exchangeOnly?: unknown } | null;
     if ((entry?.market !== 'spot' && entry?.market !== 'futures') || typeof entry.pair !== 'string'
         || !validMexcPair(entry.market, entry.pair) || byPair[entry.market].has(entry.pair)
         || (entry.symbol !== null && (typeof entry.symbol !== 'string' || entry.symbol !== entry.symbol.trim() || !UNDERLYING.test(entry.symbol)))) return null;
+    if (entry.exchangeOnly !== undefined && (typeof entry.exchangeOnly !== 'boolean'
+        || (entry.exchangeOnly && entry.symbol !== null))) return null;
+    if (entry.exchangeOnly === true) exchangeOnly[entry.market].add(entry.pair);
     byPair[entry.market].set(entry.pair, entry.symbol);
   }
-  return { asOf: data.asOf, byPair };
+  return { asOf: data.asOf, byPair, exchangeOnly };
 }
 
 // This is an anonymous public catalogue shared across mounted holdings views, not a

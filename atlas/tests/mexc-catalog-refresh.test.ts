@@ -37,6 +37,15 @@ describe('publication-backed MEXC equity routes', () => {
     expect(targetLabel(mexcChartTarget('futures', 'ARGXSTOCK_USDT'))).toBe('開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   });
 
+  it('keeps only the exchange chart for an unchanged active contract that lost its verified underlying', () => {
+    const pair = 'ANTHROPIC_USDT';
+    const c = parseMexcCatalog(report([{market:'futures',pair,symbol:null,exchangeOnly:true}]),now);
+    expect(mexcChartTarget('futures',pair,c)).toEqual({kind:'mexc',market:'futures',pair});
+    const old = parseMexcCatalog(report([{market:'futures',pair,symbol:null}]),now);
+    expect(mexcChartTarget('futures',pair,old)).toBeNull();
+    expect(parseMexcCatalog(report([{market:'futures',pair,symbol:'ANT',exchangeOnly:true}]),now)).toBeNull();
+  });
+
   it('rejects duplicate, noncanonical or externally controlled routes and a future date', () => {
     const cases = [
       report([alks, { ...alks, symbol: 'OTHER' }]),
