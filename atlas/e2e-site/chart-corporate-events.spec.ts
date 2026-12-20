@@ -113,15 +113,18 @@ test("dense dividend history shrinks on zoom-out, retains every clustered date a
   const group = rail.getByRole("button", { name: clusterName!, exact: true });
   await group.press("Escape");
   await expect(rail.getByRole("status")).toBeHidden();
-  const barBox = (await page.getByTestId("chart").boundingBox())!;
   const markerBox = (await group.boundingBox())!;
-  if (compact) {
-    const axis = (await page.getByTestId("chart").locator(".tv-lightweight-charts tr").last().boundingBox())!;
-    expect(markerBox.y).toBeGreaterThanOrEqual(axis.y - 2);
-    expect(markerBox.y + markerBox.height).toBeLessThanOrEqual(axis.y + axis.height + 1);
-  } else {
-    expect(markerBox.y).toBeGreaterThanOrEqual(barBox.y + barBox.height - 1);
-  }
+  const chart = page.getByTestId('chart');
+  const pricePane = (await chart.locator('.tv-lightweight-charts tr').first().boundingBox())!;
+  const axis = (await chart.locator('.tv-lightweight-charts tr').last().boundingBox())!;
+  const logo = await chart.locator('#tv-attr-logo').boundingBox();
+  const lifted = logo && markerBox.x < logo.x + logo.width && markerBox.x + markerBox.width > logo.x && logo.y < pricePane.y + pricePane.height;
+  const bottom = lifted ? Math.min(logo.y - 2, pricePane.y + pricePane.height) : pricePane.y + pricePane.height;
+  expect(markerBox.y).toBeGreaterThanOrEqual(bottom - 27);
+  expect(markerBox.y + markerBox.height).toBeLessThanOrEqual(bottom + 1);
+  expect(markerBox.y + markerBox.height).toBeLessThanOrEqual(pricePane.y + pricePane.height + 1);
+  expect(markerBox.y + markerBox.height).toBeLessThanOrEqual(axis.y + 1);
+  await expect(page.locator('.chart-plot-frame .corporate-event-rail')).toHaveCSS('position','absolute');
   const boxes = await rail.getByRole("button").evaluateAll((els) =>
     els
       .map((e) => e.getBoundingClientRect())

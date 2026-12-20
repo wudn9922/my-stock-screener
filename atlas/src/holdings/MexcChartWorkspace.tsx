@@ -56,11 +56,11 @@ export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDat
             onClick={() => void (isFocused ? exit() : focus.enter())}>{isFocused ? <Minimize2 size={18} /> : <Expand size={18} />}</IconButton>
         </div>
       </div>
-      <div className="workspace" inert={picker}><div className="main-workspace"><div className="chart-workspace"><div className="chart-stage">
-        <div className="chart-overlay" role="group" aria-label={`${pair} 圖例`}>
+      <div className="workspace" inert={picker}><div className="main-workspace"><div className="chart-workspace"><div className="chart-stage"><div className="chart-plot-frame">
+        {parts.plot}<div className="chart-overlay" role="group" aria-label={`${pair} 圖例`}>
           {!compact && <div className="chart-heading"><b>{pair}</b><span>· 1D · MEXC {marketLabel}</span></div>}
           {parts.ohlc}
-        </div>{parts.plot}
+        </div></div>
       </div></div></div></div>
       <div className="source-strip" inert={picker}>{parts.status}</div>
       {picker && <DrawingToolPicker {...parts.drawing} mode={compact ? 'sheet' : 'desktop'} onClose={() => setPicker(false)} />}

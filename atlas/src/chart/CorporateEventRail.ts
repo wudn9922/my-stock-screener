@@ -118,13 +118,14 @@ function detail(event: ChartAction, date: string) {
   );
 }
 
-/** A separate, horizontal event strip: no glyph or touch target sits on price/volume/drawing panes. */
+/** Overlay the bottom of the actual price pane, never the time axis or a separate volume/foreign pane. */
 export class CorporateEventRail {
   private readonly rail = document.createElement("div");
   private readonly buttons = new Map<string, HTMLButtonElement>();
   private readonly tip = document.createElement("div");
   private pinned: HTMLButtonElement | null = null;
   private frame = 0;
+  private observer?: ResizeObserver;
   private items: ReturnType<typeof locateCorporateEvents> = [];
   private dates = new Map<number, string>();
   constructor(
@@ -140,7 +141,15 @@ export class CorporateEventRail {
     this.tip.setAttribute("role", "status");
     this.tip.hidden = true;
     this.rail.append(this.tip);
-    host.after(this.rail);
+    // Keep controls in the plot but outside the chart input target: native pan /
+    // drawing handlers use pointer capture and must never intercept a marker.
+    if (host.parentElement?.classList.contains('chart-plot-frame')) host.after(this.rail);
+    else host.append(this.rail);
+    const pane = chart.panes()[0]?.getHTMLElement();
+    if (pane && typeof ResizeObserver === 'function') {
+      this.observer = new ResizeObserver(this.schedule);
+      this.observer.observe(pane);
+    }
     this.chart.timeScale().subscribeVisibleLogicalRangeChange(this.schedule);
     this.chart.timeScale().subscribeSizeChange(this.schedule);
     this.rail.addEventListener("keydown", this.keydown);
@@ -150,7 +159,7 @@ export class CorporateEventRail {
     this.dates = new Map(items.map((item) => [item.event.time, item.date]));
     this.pinned = null;
     this.tip.hidden = true;
-    this.rail.hidden = items.length === 0;
+    if (!items.length) this.rail.hidden = true;
     this.schedule();
   }
   private schedule = () => {
@@ -167,6 +176,9 @@ export class CorporateEventRail {
     }
   };
   private describe(button: HTMLButtonElement) {
+    // If the attribution displaced this marker upwards, keep its detail above
+    // the touch target too. Hover-to-open must not steal the subsequent click.
+    this.tip.style.bottom = TARGET + Math.max(0, -parseFloat(button.style.top || '0')) + 'px';
     this.tip.textContent = button.getAttribute("aria-label");
     this.tip.hidden = false;
   }
@@ -181,6 +193,12 @@ export class CorporateEventRail {
       scale.width(),
       this.compactRail(),
     );
+    this.rail.hidden = !groups.length;
+    this.rail.style.top = Math.max(0, (this.chart.panes()[0]?.getHeight() ?? 0) - TARGET) + 'px';
+    const box = this.rail.getBoundingClientRect();
+    // Attribution remains clickable; lift individual markers that would otherwise
+    // sit under its native link. Neither the plot nor the time axis loses a row.
+    const logo = this.rail.parentElement?.querySelector('#tv-attr-logo')?.getBoundingClientRect();
     const retained = new Set<string>();
     for (const group of groups) {
       const first = group.entries[0]!;
@@ -212,7 +230,11 @@ export class CorporateEventRail {
         this.rail.append(b);
         button = b;
       }
-      button.style.left = this.chart.priceScale("left").width() + group.x + "px";
+      const x = this.chart.priceScale("left").width() + group.x;
+      button.style.left = x + "px";
+      const overlapsLogo = logo && logo.right > box.left + x - group.width / 2 && logo.left < box.left + x + group.width / 2 &&
+        logo.bottom > box.top && logo.top < box.top + TARGET;
+      button.style.top = overlapsLogo ? Math.min(0, logo.top - box.top - TARGET - 2) + 'px' : '0px';
       button.style.width = group.width + "px";
       button.dataset.density = group.mode;
       button.lastElementChild!.textContent = label(group);
@@ -239,6 +261,7 @@ export class CorporateEventRail {
       }
   }
   destroy() {
+    this.observer?.disconnect();
     cancelAnimationFrame(this.frame);
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.schedule);
     this.chart.timeScale().unsubscribeSizeChange(this.schedule);

@@ -292,86 +292,57 @@ test('Chinese heatmap preserves original identities and makes narrow cell names 
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
 });
 
-test('historical P/E follows the full-height K-line with an actual zoomable time series and a clear missing-data state', async ({ page }, info) => {
-  await mockMarketLogin(page); // market-chart needs a LINE login
-  await setup(page);
+async function enablePePane(page: Page) {
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await openPanel(page, 'indicators');
+  await page.getByRole('checkbox', { name: '歷史本益比（副圖）' }).check();
+  await closePanel(page);
+}
+
+test('historical P/E lives only in the native K-line pane; unavailable data has an explicit status', async ({ page }, info) => {
+  await mockMarketLogin(page); await setup(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await settleLayout(page);
   const shell = (await page.locator('.app-shell').boundingBox())!;
   const main = (await page.locator('#main').boundingBox())!;
   expect(shell.height).toBeGreaterThanOrEqual(main.height - 2);
-  const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
-  // Scrolling starts the lazy P/E read. Wait for the chart to occupy its
-  // final space before pressing the native summary below it.
-  await history.scrollIntoViewIfNeeded();
-  await expect(history.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
-  await expect(history.locator('canvas').first()).toBeVisible();
-  await expect(history.getByTestId('weekly-pe-basis')).toBeVisible();
-  await expect(history.getByTestId('weekly-pe-basis')).toHaveText(/(週收盤|週 K 參考價|收盤日未確認) · [\d.]+ · (近四季|年度) EPS [\d.]+/);
-  await settleLayout(page);
-  const explanation = history.locator('details.help-disclosure');
-  await explanation.locator('summary', { hasText: /^本益比計算與資料說明$/ }).click();
-  await expect(explanation).toHaveJSProperty('open', true);
-  await expect(history.getByText(/此處的長期走勢用每週收盤價.*日 K 為每日/)).toBeVisible();
+  await expect(page.locator('.chart-pe-history')).toHaveCount(0);
   await page.getByTestId('valuation-help-toggle').click();
-  await page.getByRole('button', { name: '查看下方本益比圖表' }).click();
-  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeHidden();
-  await expect(history.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
-  await expect(history.locator('canvas').first()).toBeVisible();
-  await history.screenshot({ path: info.outputPath('pe-history.png') });
+  await expect(page.getByRole('region', { name: '本益比說明', exact:true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '查看下方本益比圖表' })).toHaveCount(0);
+  await page.getByTestId('valuation-help-toggle').click();
+  await enablePePane(page);
+  const chart = page.getByTestId('chart');
+  await expect(chart.locator('tr:not(:last-child):has(canvas)').last().locator('canvas').first()).toBeVisible();
+  await expect(page.getByTestId('pe-history-pane')).toContainText(/日收盤.*\d{4}\/\d{2}\/\d{2} · \d+\.\d 倍/);
+  await chart.screenshot({ path: info.outputPath('pe-history-pane.png') });
   await page.goto('./?page=chart&symbol=ZZZZ&tf=1D');
-  const missing = page.getByRole('region', { name: 'ZZZZ 本益比走勢' });
-  await missing.scrollIntoViewIfNeeded();
-  await expect(missing).toContainText('尚未');
-  await expect(missing.getByRole('img')).toHaveCount(0);
+  await enablePePane(page);
+  await expect(page.getByTestId('pe-history-pane-status')).toContainText(/尚無|無法載入/);
+  await expect(page.getByTestId('pe-history-pane')).toHaveCount(0);
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
 });
 
-test('historic P/E crosshair never labels an older point with the latest weekly basis', async ({ page, isMobile }) => {
-  await mockMarketLogin(page);
-  await setup(page);
+test('historical P/E crosshair uses the selected candle and restores latest when it leaves', async ({ page, isMobile }) => {
+  await mockMarketLogin(page); await setup(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  const history = page.getByRole('region', { name: 'AAPL 本益比走勢' });
-  const plot = history.getByRole('img', { name: /歷史本益比折線圖/ });
-  await history.scrollIntoViewIfNeeded(); // Start the lazy load before looking for the canvas.
-  await expect(plot).toBeVisible();
-  await plot.scrollIntoViewIfNeeded();
-  const headings = history.locator('.chart-pe-heading');
-  const readout = headings.locator('span').first();
-  const basis = history.getByTestId('weekly-pe-basis');
-  await expect(readout).toHaveText(/^\d+(?:\.\d+)?x$/);
-  await expect(basis).toBeVisible();
-  const initial = await readout.innerText();
-  const initialBasis = await basis.innerText();
-  const pane = plot.locator('canvas').first();
-  await expect(pane).toBeVisible();
-  await expect(history.getByLabel('顯示資料點數')).toHaveText(/^[1-9]\d*$/);
-  await settleLayout(page);
+  await enablePePane(page);
+  const pe = page.getByTestId('pe-history-pane');
+  await expect(pe).toContainText(/\d{4}\/\d{2}\/\d{2} · \d+\.\d 倍/);
+  const latest = await pe.textContent();
+  const pane = page.getByTestId('chart').locator('tr').first().locator('td').nth(1);
   const box = (await pane.boundingBox())!;
-  const plotBox = (await plot.boundingBox())!;
-
-  // A real pane pointer event must choose a plotted historical point, not
-  // change text via a DOM helper or dispatch a pretend subscriber callback.
-  await plot.hover({ position: {
-    x: box.x - plotBox.x + box.width * 0.48,
-    y: box.y - plotBox.y + box.height * 0.48,
-  } });
-  await expect(readout).toHaveText(/^\d{4}-\d{2}-\d{2} · \d+(?:\.\d+)?x$/);
-  await expect(basis).toBeHidden();
-  await history.getByRole('heading', { name: '本益比走勢', exact: true }).hover();
-  await expect(readout).toHaveText(initial);
-  await expect(basis).toBeVisible();
-  await expect(basis).toHaveText(initialBasis);
-
-  // Zoom is the existing touch / keyboard control; it must not hide the
-  // truthful default quote and basis in the absence of a crosshair.
-  const zoom = history.getByRole('button', { name: '放大圖表' });
-  if (isMobile) await zoom.tap();
-  else { await zoom.focus(); await page.keyboard.press('Enter'); }
-  await expect(readout).toHaveText(initial);
-  await expect(basis).toHaveText(initialBasis);
-  await expect(basis).toBeVisible();
+  if (isMobile) await page.touchscreen.tap(box.x + box.width * .46, box.y + box.height * .48);
+  else await page.mouse.move(box.x + box.width * .46, box.y + box.height * .48);
+  await expect(pe).not.toHaveText(latest!);
+  const selected = (await pe.textContent())!.match(/\d{4}\/\d{2}\/\d{2}/)![0]!;
+  expect(selected < latest!.match(/\d{4}\/\d{2}\/\d{2}/)![0]!).toBe(true);
+  if (!isMobile) await expect(page.getByTestId('ohlc-header')).toContainText(selected);
+  await expect(page.getByTestId('weekly-pe-basis')).toHaveCount(0);
+  if (isMobile) await page.touchscreen.tap(box.x + box.width - 3,box.y + box.height / 2);
+  else await page.mouse.move(1,1);
+  await expect(pe).toHaveText(latest!);
 });
 
 test('a currently loss-making stock keeps historical P/E and explicitly says current P/E is inapplicable', async ({ page }) => {
@@ -386,11 +357,11 @@ test('a currently loss-making stock keeps historical P/E and explicitly says cur
   }
   await page.route('**/my-stock-screener/report/financials/AAPL.json', route => route.fulfill({ json: history }));
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  const section = page.getByRole('region', { name: 'AAPL 本益比走勢' });
-  await section.scrollIntoViewIfNeeded();
-  await expect(section.getByRole('img', { name: /歷史本益比折線圖/ })).toBeVisible();
-  await expect(section.locator('.chart-pe-heading')).toContainText('虧損');
-  await expect(section.locator('.chart-pe-heading')).toContainText('目前本益比不適用');
+  await enablePePane(page);
+  const pane = page.getByTestId('pe-history-pane');
+  await expect(pane).toContainText('該 K 棒沒有本益比（虧損或沒有已公布的 EPS）');
+  // Older positive periods still form a drawn series; the current loss never inherits the last valid multiple.
+  await expect(page.getByTestId('chart').locator('tr:not(:last-child):has(canvas)').nth(1)).toBeVisible();
 });
 
 test('a company with mostly negative historical quarters shows the loss-specific P/E empty state', async ({ page }) => {
@@ -402,10 +373,9 @@ test('a company with mostly negative historical quarters shows the loss-specific
   }
   await page.route('**/my-stock-screener/report/financials/AAPL.json', route => route.fulfill({ json: history }));
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
-  const section = page.getByRole('region', { name: 'AAPL 本益比走勢' });
-  await section.scrollIntoViewIfNeeded();
-  await expect(section.getByRole('status')).toHaveText('多數期間虧損，無法畫出本益比河流');
-  await expect(section.getByRole('img')).toHaveCount(0);
+  await enablePePane(page);
+  await expect(page.getByTestId('pe-history-pane-status')).toContainText('此 K 線區間沒有可計算的本益比（虧損或沒有已公布的 EPS）');
+  await expect(page.getByTestId('pe-history-pane')).toHaveCount(0);
 });
 
 test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E chart; unknown Taiwan listing keeps missing-data state', async ({ page }) => {
@@ -419,8 +389,7 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
 
   await page.goto('./?page=chart&symbol=0050.TW&tf=1D');
   const fund = page.getByRole('region', { name: '0050.TW 本益比走勢' });
-  await fund.scrollIntoViewIfNeeded();
-  await expect(fund).toContainText('ETF 不適用以單一公司歷史 EPS 計算的本益比走勢');
+  await expect(fund).toHaveCount(0);
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
@@ -432,8 +401,9 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   // No entry in the official catalog: even a leading zero is not proof of a fund.
   await page.goto('./?page=chart&symbol=00999.TW&tf=1D');
   const missing = page.getByRole('region', { name: '00999.TW 本益比走勢' });
-  await missing.scrollIntoViewIfNeeded();
-  await expect(missing.getByRole('button', { name: '重新載入本益比' })).toBeVisible();
+  await expect(missing).toHaveCount(0);
+  await enablePePane(page);
+  await expect(page.getByTestId('pe-history-pane-status')).toContainText(/尚無|無法載入/);
   expect(financialSymbols).toContain('00999.TW.json');
 });
 
@@ -772,7 +742,9 @@ test('temporary directory failure never classifies a fund as a company and retri
   offline = false;
   await searchSymbol(page, '0050.TW');
   await expect(page.getByTestId('active-symbol')).toHaveText('0050.TW');
-  await expect(fund).toContainText('ETF 不適用以單一公司歷史 EPS 計算的本益比走勢');
+  await expect(fund).toHaveCount(0);
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByRole('region',{name:'本益比說明',exact:true})).toContainText('ETF 持有一籃子資產');
   expect(attempts).toContain(false);
 });
 

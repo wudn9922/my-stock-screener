@@ -329,7 +329,7 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   const flow = page.getByRole('region', { name: '外資買賣超' });
   await expect(flow).toContainText('0.00%（2026-10-06，較舊快照）');
   const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
-  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await expect(control).toBeChecked();
   await control.uncheck();
   await expect(flow).toHaveCount(0);
@@ -603,7 +603,7 @@ test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native s
   const setForeign = async (enabled: boolean) => {
     // Use the chart's direct indicator control instead of traversing 更多 on
     // every toggle. The actual checkbox, layout, gestures and limits stay the same.
-    await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+    await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
     await expect(control).toBeVisible();
     if (enabled) await control.check();
     else await control.uncheck();
@@ -1004,7 +1004,7 @@ test('[foreign-flow] quota and empty do not appear as zero; hidden listed indica
   await expect(flow).toContainText('期間無外資買賣超紀錄');
   await expect(flow).not.toContainText('0 張');
   const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
-  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await control.uncheck();
   await expect(flow).toHaveCount(0);
   await page.reload();

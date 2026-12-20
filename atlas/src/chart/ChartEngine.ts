@@ -57,7 +57,7 @@ import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
-import { getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession, followForeignSession } from '../ui/foreignSessionSelection';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
@@ -68,6 +68,8 @@ export interface ChartCallbacks {
   horizontalPrice?: (symbol: string, price: number) => number;
   commit: (symbol: string, drawings: Drawing[], label: string, timeframe: Timeframe) => void;
   selection: (id: string | null, point?: Point) => void;
+  /** Optional exchange-native inspection values; never format crypto volume as stock shares/lots. */
+  inspectVolume?: (volume: number | null, volumeMA20: number | null) => void;
   tool: (t: ActiveTool) => void;
   view: (symbol: string, timeframe: Timeframe, range: ViewRange) => void;
 }
@@ -222,11 +224,17 @@ export class ChartEngine {
     });
     this.indicators = new IndicatorEngine(this.chart);
     this.detachReadout = followForeignSession(this.chart, chartReadoutSession(this.chart), undefined, {
-      active: () => this.compactTaiwan(),
+      // Blank space is not a historical candle on any phone chart. Use the
+      // same tap/hold/release rules for Taiwan, US and MEXC on narrow screens.
+      active: () => this.compactPhone?.matches === true,
       hasBar: time => this.barIndices.has(time),
       clear: () => this.restoreLatestReadout(),
     });
     this.chart.subscribeCrosshairMove(this.crosshair);
+    host.addEventListener('pointerdown', this.beginInspection, true);
+    host.addEventListener('pointermove', this.beginInspection, true);
+    host.addEventListener('pointerleave', this.endInspection);
+    window.addEventListener('blur', this.endInspection);
     host.addEventListener('pointerup', this.scheduleView);
     host.addEventListener('pointerdown', this.pointerDown);
     host.addEventListener('pointermove', this.pointerMove, { passive: true });
@@ -330,6 +338,7 @@ export class ChartEngine {
     this.flushView();
     this.cancelOhlcFrame();
     this.activePointers.clear();
+    this.endInspection();
     this.ohlcBar = null;
     this.bars = [];
     this.atr = null;
@@ -381,6 +390,7 @@ export class ChartEngine {
     }
     this.cancelOhlcFrame();
     this.activePointers.clear();
+    this.endInspection();
     this.ohlcBar = null;
     this.bars = [];
     this.atr = null;
@@ -913,7 +923,31 @@ export class ChartEngine {
       this.scheduleView();
     }
   }
+  private inspectionPointer = false;
+  private touchReleaseUntil = -Infinity;
+  private beginInspection = (event: PointerEvent) => {
+    if ((event.target instanceof Element && event.target.closest('button,a,.corporate-event-detail')) ||
+        (event.pointerType === 'mouse' && performance.now() < this.touchReleaseUntil)) return;
+    this.inspectionPointer = true;
+    if (event.type !== 'pointerdown' || event.pointerType === 'mouse' || this.controller?.machine.tool !== 'select') return;
+    const rect = this.host.getBoundingClientRect();
+    const x = event.clientX - rect.left - this.chart.priceScale('left').width();
+    const y = event.clientY - rect.top;
+    const time = x >= 0 && x < this.chart.timeScale().width() ? this.chart.timeScale().coordinateToTime(x) : null;
+    const price = this.candles.coordinateToPrice(y);
+    if (typeof time !== 'number' || !this.barIndices.has(time) || price === null || y < 0 || y >= this.chart.panes()[0]!.getHeight()) return;
+    // Short touches need not wait for Lightweight Charts' deferred long press.
+    this.chart.setCrosshairPosition(price, time, this.candles);
+    this.ohlcBar = this.bars[this.barIndices.get(time)!] ?? null;
+    this.host.toggleAttribute('data-inspecting', true);
+    this.scheduleVisualFrame();
+  };
+  private endInspection = () => {
+    this.inspectionPointer = false;
+    this.host.removeAttribute('data-inspecting');
+  };
   private restoreLatestReadout() {
+    this.endInspection();
     this.suppressCrosshairReadout = true;
     this.chart.clearCrosshairPosition();
     this.suppressCrosshairReadout = false;
@@ -932,6 +966,7 @@ export class ChartEngine {
     // Missing point means the crosshair left the pane. A point with no candle is drawing space.
     this.ohlcBar = !param.point ? (this.bars.at(-1) ?? null)
       : data && 'open' in data ? (data as unknown as Bar) : null;
+    this.host.toggleAttribute('data-inspecting', this.inspectionPointer && !!param.point && !!data && 'open' in data);
     this.scheduleVisualFrame();
   };
   private scheduleVisualFrame() {
@@ -969,7 +1004,11 @@ export class ChartEngine {
     if (event.buttons !== 0 || this.activePointers.has(event.pointerId)) this.scheduleStrokeRefresh();
   };
   private pointerEnd = (event: PointerEvent) => {
-    if (this.activePointers.delete(event.pointerId)) this.scheduleStrokeRefresh();
+    if (!this.activePointers.delete(event.pointerId)) return;
+    if (event.pointerType !== 'mouse') this.touchReleaseUntil = performance.now() + 650;
+    if (this.inspectionPointer && this.bars.length) this.restoreLatestReadout();
+    else this.endInspection();
+    this.scheduleStrokeRefresh();
   };
   private clearActivePointers = () => {
     if (!this.activePointers.size) return;
@@ -998,6 +1037,8 @@ export class ChartEngine {
     this.renderMaReturnReadout();
     this.refreshStrokeWidths();
     const b = this.ohlcBar;
+    this.callbacks.inspectVolume?.(b ? this.legacyVolumeValues.get(b.time) ?? null : null,
+      b ? this.legacyVolumeAverageValues.get(b.time) ?? null : null);
     if (!b) {
       this.header.textContent = this.bars.length ? '此處無 K 棒' : '';
       this.header.style.color = '';
@@ -1011,7 +1052,8 @@ export class ChartEngine {
     const candleDay = indexCandleDay(this.symbol, this.timeframe, b.time)
       ?? (this.timeframe === '1D' ? foreignIndexDailyDate(this.symbol, b.time) : null);
     const dateLabel = candleDay ? candleDay + ' 日K' : this.mapper?.market.market === 'TW'
-      ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe) : '';
+      ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe)
+      : this.timeframe === '1D' && this.mapper ? calendarDate(b.time, this.mapper.market).replaceAll('-', '/') : '';
     this.header.textContent = `${dateLabel ? dateLabel + ' · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${formatCandleChange(change, previous, price)}`;
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
@@ -1156,6 +1198,7 @@ export class ChartEngine {
     this.detachController();
     this.cancelOhlcFrame();
     this.activePointers.clear();
+    this.endInspection();
     this.ohlcBar = null;
     this.barIndices.clear();
     this.bars = [];
@@ -1170,6 +1213,10 @@ export class ChartEngine {
     this.renderHeader();
     this.clearLegendReadouts();
     this.legend = null;
+    this.host.removeEventListener('pointerdown', this.beginInspection, true);
+    this.host.removeEventListener('pointermove', this.beginInspection, true);
+    this.host.removeEventListener('pointerleave', this.endInspection);
+    window.removeEventListener('blur', this.endInspection);
     this.host.removeEventListener('pointerup', this.scheduleView);
     this.host.removeEventListener('pointerdown', this.pointerDown);
     this.host.removeEventListener('pointermove', this.pointerMove);

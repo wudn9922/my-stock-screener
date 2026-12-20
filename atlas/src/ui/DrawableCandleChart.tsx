@@ -86,7 +86,7 @@ export function DrawableCandleChart({
   const [selected, setSelected] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null),
     header = useRef<HTMLDivElement>(null),
-    hiddenSource = useRef<HTMLDivElement>(null);
+    hiddenSource = useRef<HTMLDivElement>(null), volumeNote = useRef<HTMLSpanElement>(null);
   const engine = useRef<ChartEngine | null>(null);
   const restored = useRef(false);
   const market = useMemo(() => getMarketProfile(marketSymbol), [marketSymbol]);
@@ -113,6 +113,11 @@ export function DrawableCandleChart({
       header.current,
       hiddenSource.current,
       {
+        inspectVolume: (value, average) => {
+          if (!volumeNote.current) return;
+          const display = (n: number | null) => n === null ? '—' : n.toLocaleString('zh-TW',{ maximumSignificantDigits: 10 });
+          volumeNote.current.textContent = '成交量 ' + display(value) + ' · MA20 量 ' + display(average);
+        },
         defaults: (kind) => store.getSnapshot().app.drawingDefaults[kind] ?? {},
         commit: (id, drawings, label, tf) =>
           store.commitDrawings(id, drawings, label, tf),
@@ -238,7 +243,9 @@ export function DrawableCandleChart({
       </button>
     </>
   );
-  const ohlc = <div ref={header} className={renderWorkspace ? 'candle-ohlc ohlc-header' : 'candle-ohlc'} aria-live="off" />;
+  const ohlc = <><div ref={header} className={renderWorkspace ? 'candle-ohlc ohlc-header' : 'candle-ohlc'} aria-live="off" />
+    {renderWorkspace && <span ref={volumeNote} className="mexc-inspect-volume" title="MEXC 原始 K 棒成交量；不換算為股票股數或張數。" />}
+  </>;
   const plot = <>
     <div
       ref={host}

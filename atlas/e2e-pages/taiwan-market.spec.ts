@@ -222,7 +222,7 @@ test('Pages resolves official Taiwan symbols and keeps TWD snapshots, state, and
 
   await switchSymbol(page, '2330', '2330.TW');
   await expect(page.locator('.ws-symbol')).toContainText('台積電');
-  const legend = page.getByRole('group', { name: '2330.TW 圖例', exact: true });
+  const legend = page.locator('.chart-overlay[aria-label="2330.TW 圖例"]');
   await expect(legend).toContainText('上市');
   await expect(page.locator('.ws-quote')).toContainText('TWD');
   await expect(page.getByRole('button', { name: '週期 4H', exact: true })).toHaveCount(0);

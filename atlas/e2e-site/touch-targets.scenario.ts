@@ -66,7 +66,7 @@ test('390px chart: view, period, and indicator controls have 44px targets', asyn
   await expect(page.getByTestId('valuation-help-toggle')).toBeVisible();
   await expect(page.getByRole('button', { name: '週期 5m' })).toBeInViewport({ ratio: 1 });
   await expectTouchTargets(page);
-  await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await expect(page.locator('.bottom-sheet .indicator-panel')).toBeVisible();
   await expectTouchTargets(page, '.bottom-sheet');
 });

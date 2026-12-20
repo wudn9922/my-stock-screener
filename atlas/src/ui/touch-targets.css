@@ -97,8 +97,7 @@
   .app-shell .chart-toolbar .toolbar-button { padding-inline: 6px; }
   .app-shell .chart-toolbar { padding-inline: 6px; gap: 3px; }
   .app-shell .foreign-flow-mobile .foreign-flow-disclosure,
-  .app-shell .foreign-flow-mobile a,
-  .chart-pe-history .help-disclosure > summary {
+  .app-shell .foreign-flow-mobile a {
     min-width: 44px;
     min-height: 44px;
   }

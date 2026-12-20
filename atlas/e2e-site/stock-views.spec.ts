@@ -218,7 +218,9 @@ test('C9: 0050 keeps public T86 and official notices without loading company fin
   await page.getByRole('button', { name: 'K線', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toHaveText(/0050/);
   await expect(page.locator('.ws-symbol-name').filter({ hasText: '元大' }).first()).toBeVisible();
-  await expect(page.getByRole('region', { name: '0050.TW 本益比走勢' })).toContainText('ETF 不適用');
+  await expect(page.getByTestId('valuation-help-toggle')).toBeVisible();
+  await expect(page.getByRole('region', { name: '0050.TW 本益比走勢' })).toHaveCount(0);
+  await expect(page.getByTestId('pe-history-pane')).toHaveCount(0);
   await expect(page.getByTestId('valuation')).toHaveCount(0);
   expect(requests).toEqual([]);
 });
@@ -240,7 +242,9 @@ test('C9: a chart waiting for Taiwan classification does not flash the company P
   await expect(page.getByRole('status').filter({ hasText: '載入證券分類中…' })).toBeVisible();
   await expect(page.getByTestId('valuation')).toHaveCount(0);
   releaseCatalog();
-  await expect(page.getByRole('region', { name: '0050.TW 本益比走勢' })).toContainText('ETF 不適用');
+  await expect(page.getByTestId('valuation-help-toggle')).toBeVisible();
+  await expect(page.getByRole('region', { name: '0050.TW 本益比走勢' })).toHaveCount(0);
+  await expect(page.getByTestId('pe-history-pane')).toHaveCount(0);
   await expect(page.getByTestId('valuation')).toHaveCount(0);
   expect(financialRequests).toEqual([]);
 });

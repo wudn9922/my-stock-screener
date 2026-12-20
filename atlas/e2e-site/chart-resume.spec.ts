@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { restoreViewRange } from '../src/chart/ChartPreferences';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
@@ -303,6 +304,7 @@ test('[chart-resume] MA return overlay is off by default, inspectable and scoped
   await off();
   await activate();
   await closePanel(page);
+  await inspectCandle(page);
   await expect(page.getByTestId('default-ma-chip')).toBeVisible();
   await expect(readout).toContainText('已完成 0 筆標記');
   await expect(readout).toContainText('預設 EMA20 僅供顯示');
@@ -613,6 +615,7 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
     return route.fulfill({ json: packet });
   });
   await page.goto('./?page=chart&symbol=2454.TW&tf=5m');
+  await inspectCandle(page, '+15.00 (+1.22%)');
   const legend = page.getByRole('group', { name: '2454.TW 圖例' });
   const readout = legend.getByTestId('ohlc-header');
   await expect(readout).toContainText('+15.00 (+1.22%)');
@@ -690,7 +693,8 @@ for (const closeReturned of [true, false]) test(
   await page.clock.pauseAt(readyAt + 60_001);
   await Promise.all([graceFetch, graceAccess].map(async pending => (await pending).finished()));
   expect(requests).toBe(beforeGrace + 1);
-  await expect(coverage.locator('..')).toHaveClass(/indicator-chips/);
+  await expect(coverage.locator('..')).toHaveClass(/chart-series-status/);
+  await expect(coverage).toBeVisible();
   const beforeWindowAccess = waitForAccessRefresh();
   await page.clock.fastForward(at('13:46:00') - await page.evaluate(() => Date.now()));
   await (await beforeWindowAccess).finished();

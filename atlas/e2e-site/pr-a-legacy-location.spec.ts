@@ -4,14 +4,15 @@ import { mockSite } from './mocks';
 import { mockDeviceAccount } from './account-fixture';
 const routes = {
   watchlist: '.watchlist-board', markets: '.markets-page', screener: '.screener-page',
-  'chart&symbol=AAPL': '[data-testid="ohlc-header"]',
+  'chart&symbol=AAPL': '[data-testid="chart"] canvas:first-of-type',
 } as const;
 
 async function visit(page: Page, route: string, ready: string) {
   await page.goto(`./?page=${route}`);
   // A missing-card check passes even on the bootstrap screen. Assert the route
   // actually mounted before checking absence or starting the next navigation.
-  await expect(page.locator(ready)).toBeVisible();
+  await expect(page.locator(ready).first()).toBeVisible();
+  if (route.startsWith('chart')) await expect(page.getByTestId('ohlc-header')).toContainText('O ');
 }
 
 test.beforeEach(async ({ page, networkGuard }) => {
