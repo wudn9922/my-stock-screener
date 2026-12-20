@@ -25,3 +25,18 @@ it('requires the v2 quarantine digest and never reads the event shards', () => {
   writeFileSync(join(root, 'kline-quarantine.json'), small + ' ');
   expect(() => prepareQuarantine(root, out)).toThrow('mismatch');
 });
+
+it('bootstraps a cold Vite config before bundling anything that needs the quarantine projection', async () => {
+  const { build } = await import('esbuild');
+  const { fileURLToPath } = await import('node:url');
+  const result = await build({
+    entryPoints:[fileURLToPath(new URL('../vite.config.ts', import.meta.url))], bundle:true,
+    write:false, platform:'node', packages:'external', format:'esm',
+    plugins:[{ name:'no-prepared-projection', setup(api) {
+      api.onResolve({ filter:/compiled-kline-quarantine/ }, () => {
+        throw new Error('config tried to import the projection before bootstrap');
+      });
+    } }],
+  });
+  expect(result.outputFiles[0].text).toContain('loadConfigFromFile');
+});
