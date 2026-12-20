@@ -74,10 +74,12 @@ class SecReleaseTests(unittest.TestCase):
         self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY), (1, 0))
         self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY), (0, 0))
         self.assertEqual(http.get.call_count, 2)
-        found = releases.load({"symbol": "ABC", "market": "US"}, TODAY, cache=self.cache)
+        [found] = releases.load({"symbol": "ABC", "market": "US"}, TODAY, cache=self.cache)
         self.assertEqual((found["url"], found["date"]), ("https://www.sec.gov" + FOLDER + "abc-ex991.htm", "2026-12-09"))
-        self.assertIsNone(releases.load({"symbol": "ABC", "market": "US"}, TODAY + dt.timedelta(days=31), cache=self.cache))
-        self.assertIsNone(releases.load({"symbol": "2330.TW", "market": "TW"}, TODAY, cache=self.cache))
+        self.assertEqual(releases.load({"symbol": "ABC", "market": "US"}, TODAY + dt.timedelta(days=31), cache=self.cache), [])
+        self.assertEqual(len(releases.load({"symbol": "ABC", "market": "US"}, TODAY + dt.timedelta(days=31),
+                                           cache=self.cache, days=183)), 1)
+        self.assertEqual(releases.load({"symbol": "2330.TW", "market": "TW"}, TODAY, cache=self.cache), [])
 
     def test_a_cooldown_stops_the_run_and_other_errors_skip_one_filing(self):
         class Cooldown(Exception):
@@ -99,7 +101,7 @@ class SecReleaseTests(unittest.TestCase):
         headline = {"url": "https://news.google.com/rss/articles/x", "date": "2026-12-10",
                     "title": "Example Corp shares slide", "publisher": "Wire"}
         original = releases.load
-        with patch.object(releases, "load", side_effect=lambda p, today: original(p, today, cache=self.cache)), \
+        with patch.object(releases, "load", side_effect=lambda p, today, **k: original(p, today, cache=self.cache, **k)), \
              patch.object(pe, "news_items", return_value=[headline]):
             public, receipts, segments = pe.evidence_for(public, Mock(), sec, NOW)
         self.assertEqual(receipts[0]["publisher"], "SEC EDGAR")

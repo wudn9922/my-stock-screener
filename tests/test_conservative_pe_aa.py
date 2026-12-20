@@ -166,7 +166,7 @@ class FetchTests(unittest.TestCase):
 
 def write(output, symbol, provider, model, age_days):
     answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=provider, model=model)
-    m.write_report(output / (symbol + ".json"), dict(PUBLIC, symbol=symbol), answer, NOW - dt.timedelta(days=age_days))
+    m.write_report(output / (symbol + ".json"), dict(PUBLIC, symbol=symbol), answer, NOW - dt.timedelta(days=age_days), window=m.FIRST_LOOKBACK_DAYS)
 
 
 class PlanTests(unittest.TestCase):
@@ -380,7 +380,7 @@ class MainTests(unittest.TestCase):
             output = Path(directory) / "reports"
             output.mkdir()
             answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="groq-qwen", model="qwen/qwen3.8-27b")
-            m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=2))
+            m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                    "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test",
@@ -396,7 +396,7 @@ class MainTests(unittest.TestCase):
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
                   patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
-                  patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
+                  patch.object(m, "evidence_for", side_effect=lambda c, *a, **k: (c, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
             self.assertEqual(json.loads((output / "BBB.json").read_text())["provider"], m.AA_ROUTE)
@@ -445,7 +445,7 @@ class MainTests(unittest.TestCase):
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
                   patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
-                  patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
+                  patch.object(m, "evidence_for", side_effect=lambda c, *a, **k: (c, NEWS, SEGMENTS))):
                 m.main()
             content = path.read_text(encoding="utf-8")
             self.assertEqual(json.loads((output / "AAA.json").read_text())["provider"], m.ORCA_ROUTE)
@@ -571,7 +571,7 @@ class GeminiDiscoveryTests(unittest.TestCase):
             output.mkdir()
             if existing:
                 answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=existing[0], model=existing[1])
-                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=2))
+                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                        "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "GEMINI_API_KEY": KEY}
@@ -585,7 +585,7 @@ class GeminiDiscoveryTests(unittest.TestCase):
                   patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
                   patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
                   patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
-                  patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
+                  patch.object(m, "evidence_for", side_effect=lambda c, *a, **k: (c, NEWS, SEGMENTS))):
                 m.main()
             report = json.loads((output / "AAA.json").read_text())
             return provider, session, path.read_text(encoding="utf-8"), report

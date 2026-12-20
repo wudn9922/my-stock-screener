@@ -57,10 +57,10 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
       {data.officialAnnouncements.map(item => <li key={item.id}><a href={item.url} target="_blank" rel="noreferrer">
         {item.date} {item.title}</a>{item.summary && <>：{item.summary}</>}<br />
         {item.attribution}（<a href={item.license} target="_blank" rel="noreferrer">授權</a>）</li>)}
-    </ul><p>僅顯示本次引用；先前 90 天彙總憑證已核 {data.officialAnnouncementCoverage ?? 0} 日，非完整歷史查詢。</p></details>}
+    </ul><p>僅顯示本次引用；先前 {Math.max(90, data.evidenceWindowDays ?? 30)} 天彙總憑證已核 {data.officialAnnouncementCoverage ?? 0} 日，非完整歷史查詢。</p></details>}
     {!data.officialAnnouncements?.length && data.officialAnnouncementCoverage !== undefined && <p>
       {data.officialAnnouncementCoverage === 0 ? '尚無已核對的重大訊息歷史憑證，未視為沒有重大訊息。'
-        : `近 90 天已有 ${data.officialAnnouncementCoverage} 日官方憑證；本次未引用，並不代表公司沒有公告。`}
+        : `近 ${Math.max(90, data.evidenceWindowDays ?? 30)} 天已有 ${data.officialAnnouncementCoverage} 日官方憑證；本次未引用，並不代表公司沒有公告。`}
     </p>}
     {data.quantitativeCitations && data.quantitativeCitations.length > 0 && <details><summary>可核對的量化來源</summary><ul>
       {data.quantitativeCitations.map(item => <li key={item.id}>
@@ -71,7 +71,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
         })[item.source]}</a>{item.period && ` · ${citationDayLabel(item.source)} ${item.date}`}：{item.excerpt}
       </li>)}
     </ul></details>}
-    {data.news.length > 0 && <details><summary>新聞來源（標題）</summary><ul>{data.news.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.date} {item.title}</a></li>)}</ul></details>}
+    {data.news.length > 0 && <details><summary>新聞來源（標題，近 {data.evidenceWindowDays ?? 30} 天）</summary><ul>{data.news.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.date} {item.title}</a></li>)}</ul></details>}
     <p>以基期 EPS × (1 − 盈餘損失比例) 計算，再使用上方可比較的收盤價除以情境 EPS；非保證最低盈餘。</p>
   </section>;
 }

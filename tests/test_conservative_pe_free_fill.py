@@ -54,7 +54,7 @@ def free_catalog_row(**changes):
                 model_price=0, model_ratio=0, completion_ratio=0) | changes
 
 
-def evidence(c, *args):
+def evidence(c, *args, **kwargs):
     return dict(c, companyName="Test Inc."), NEWS, SEGMENTS
 
 
@@ -345,7 +345,7 @@ class CompareTests(unittest.TestCase):
             factories = {"orca-hy4": fill.make_providers(session, ENV, "orca-hy4", 3, 10_000, current=lambda: NOW,
                                                          clock=lambda: 0, sleep=Mock())}
 
-            def flaky(company, *args):
+            def flaky(company, *args, **kwargs):
                 if company["symbol"] == "A":
                     raise pe.Invalid("RSS unavailable")
                 return evidence(company, *args)
@@ -367,7 +367,7 @@ class CompareTests(unittest.TestCase):
                                             clock=lambda: 0, sleep=Mock())
             down = {"A", "C", "D", "E", "F"}
 
-            def flaky(company, *args):
+            def flaky(company, *args, **kwargs):
                 if company["symbol"] in down:
                     raise pe.Invalid("RSS unavailable")
                 return evidence(company, *args)

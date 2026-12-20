@@ -55,6 +55,11 @@ REFRESH_DAYS = 30  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
 MAX_ELIGIBLE = 600
 LEGACY_WEEKLY_LIMIT = 20
 MAX_PROMPT_BYTES = 6200
+# A stock's first analysis (no report yet, or one made before half-year evidence) reads about half a
+# year of news, announcements and earnings releases; later refreshes read the last REFRESH_DAYS.
+FIRST_LOOKBACK_DAYS = 183
+FIRST_NEWS_LIMIT = 12
+FIRST_PROMPT_BYTES = 9000
 PROMPT_ONLY_ANNOUNCEMENT = {"excerpt", "receiptOrigin"}
 ANNOUNCEMENT_EXCERPT_FLOOR = 80
 CHAT_OVERHEAD_TOKENS = 128
@@ -243,13 +248,34 @@ def news_noise_reason(title):
     return next((kind for kind, pattern in NEWS_NOISE.items() if pattern.search(title)), None)
 
 
-def news_items(session, symbol, market, name, today):
+def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     language = market == "TW"
     ticker = symbol.split(".")[0]
     alias = company_term(name)
     if not alias or '"' in alias:
         raise Invalid("Public company name unavailable")
-    query = f'"{alias}" (股票 OR 財報 OR {ticker}) when:30d' if language else f'"{alias}" (stock OR earnings OR {ticker}) when:30d'
+    query = f'"{alias}" (股票 OR 財報 OR {ticker})' if language else f'"{alias}" (stock OR earnings OR {ticker})'
+    # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
+    found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
+    kept = []
+    for row in sorted(found.values(), key=lambda row: row["date"], reverse=True):
+        if not any(same_story(row["title"], other["title"]) for other in kept):
+            kept.append(row)
+    if days <= REFRESH_DAYS:
+        return kept[:8]
+    return spread_by_month(kept, today)[:FIRST_NEWS_LIMIT]
+
+
+def spread_by_month(rows, today):
+    """Newest item of each 30-day slice first, then the second of each, so trimming keeps every month."""
+    slices = {}
+    for row in rows:
+        slices.setdefault((today - dt.date.fromisoformat(row["date"])).days // 30, []).append(row)
+    ordered = [slices[key] for key in sorted(slices)]
+    return [group[i] for i in range(max(map(len, ordered), default=0)) for group in ordered if i < len(group)]
+
+
+def news_feed(session, query, language, alias, ticker, today, days):
     response = session.get("https://news.google.com/rss/search", params={
         "q": query, "hl": "zh-TW" if language else "en-US", "gl": "TW" if language else "US",
         "ceid": "TW:zh-Hant" if language else "US:en",
@@ -277,17 +303,13 @@ def news_items(session, symbol, market, name, today):
         finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
             r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
         if (https(url) and urlparse(url).hostname == "news.google.com" and urlparse(url).path.startswith("/rss/articles/")
-                and len(url) <= 4096 and matches and (finance or SUBSTANTIVE_NEWS.search(title)) and 0 <= (today - day).days <= 30):
+                and len(url) <= 4096 and matches and (finance or SUBSTANTIVE_NEWS.search(title)) and 0 <= (today - day).days <= days):
             row = {"url": url, "date": day.isoformat(), "title": title[:300]}
             publisher = " ".join(source.split())[:80]
             if publisher:
                 row["publisher"] = publisher  # lets the model weigh the outlet; the RSS link hides it
             found.setdefault(url, row)
-    kept = []
-    for row in sorted(found.values(), key=lambda row: row["date"], reverse=True):
-        if not any(same_story(row["title"], other["title"]) for other in kept):
-            kept.append(row)
-    return kept[:8]
+    return found
 
 
 SEGMENT_PARSER_VERSION = 4
@@ -1493,11 +1515,20 @@ def build_prompt(public, news, segments, row=None):
     announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}
                      for i, item in enumerate(getattr(news, "announcements", []))]
     coverage = getattr(news, "announcement_coverage", None)
+    window = getattr(news, "window", REFRESH_DAYS)
+    # Cloudflare's reviewed neuron budget is sized for MAX_PROMPT_BYTES.
+    limit = (FIRST_PROMPT_BYTES if window > REFRESH_DAYS and (row is None or row["secret"] != "CLOUDFLARE_API_TOKEN")
+             else MAX_PROMPT_BYTES)
     evidence = dict(company=company, news=[dict(row) for row in news], segments=included, quantitativeSources=verified)
     if any(row.get("excerpt") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A news item with an excerpt is the company's own SEC-filed earnings release; "
                   "read it before the headlines and cite it by url and date like any news item. Input:\n" + delimiter)
+    if window > REFRESH_DAYS:
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + f" This is the stock's first analysis: the input spans about {window} days, so weigh "
+                  "how the story developed over those months, and give recent items more weight than old ones. "
+                  "Input:\n" + delimiter)
     if risks or announcements or any(row["source"] in {"official-mops-annual", "official-issuer-annual"} for row in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " OfficialAnnouncements (array of A identifiers, or []) adds official context. "
@@ -1512,7 +1543,7 @@ def build_prompt(public, news, segments, row=None):
         evidence["officialAnnouncementReceiptDays"] = coverage
     while True:
         candidate = prompt + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
-        if (len(candidate.encode("utf-8")) <= MAX_PROMPT_BYTES
+        if (len(candidate.encode("utf-8")) <= limit
                 and (row is None or row["secret"] != "GROQ_API_KEY"
                      or request_tokens(row, candidate) <= GROQ_MINUTE_TOKENS)):
             break
@@ -1542,7 +1573,7 @@ def build_prompt(public, news, segments, row=None):
         raise Skipped("No recent public evidence")
     # The validator sees only the evidence the provider saw under the free request budgets.
     return candidate, quantitative.EvidenceNews(evidence["news"], verified, risks=risks, announcements=announcements,
-                                                announcement_coverage=coverage), included
+                                                announcement_coverage=coverage, window=window), included
 
 
 def incomplete_reason(reason):
@@ -2150,6 +2181,7 @@ def recent(path, current, baseline):
         value = json.loads(path.read_text())
         stamp = dt.datetime.fromisoformat(value["generatedAt"])
         return (value["version"] == 1 and value.get("promptVersion") == PROMPT_VERSION and value["baseline"] == baseline
+                and half_year_reviewed(value) is not None
                 and dt.timedelta(0) <= current - stamp < dt.timedelta(days=REFRESH_DAYS))
     except (OSError, ValueError, KeyError, TypeError):
         return False
@@ -2222,7 +2254,7 @@ def report_change_summary(changes):
     return "\n".join(lines) + "\n\n"
 
 
-def write_report(path, public, answer, current):
+def write_report(path, public, answer, current, *, window=REFRESH_DAYS):
     baseline = public["baseline"]
     ratio = answer["affectedEarningsRatio"]
     scenario = None if ratio is None else baseline["eps"] * (1 - ratio)
@@ -2236,6 +2268,10 @@ def write_report(path, public, answer, current):
             old = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         old = None
+    reviewed = current.date() if window > REFRESH_DAYS else half_year_reviewed(old)
+    result["evidenceWindowDays"] = window
+    if reviewed:
+        result["halfYearReviewedOn"] = reviewed.isoformat()
     write_json(path, result)
     if not isinstance(old, dict):
         return None
@@ -2461,6 +2497,8 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
     re-analyzed after all of those, and only by a provider reaching that score;
     the thresholds are returned in upgrade.thresholds when upgrade is given.
     """
+    from scripts import conservative_pe_sec_releases as sec_releases
+
     remaining = max(0, min(limit, DAILY_LIMIT) - state["used"])
     candidates = []
     thresholds = {}
@@ -2498,10 +2536,16 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
             if prompt_version < PROMPT_VERSION:
                 priority = -1
             else:
-                priority = 1 if baseline_changed or prompt_version != PROMPT_VERSION else 2
+                # Reports made before half-year evidence are redone as first analyses before age refreshes.
+                priority = (1 if baseline_changed or prompt_version != PROMPT_VERSION or not half_year_reviewed(old)
+                            else 2)
             age = stamp.timestamp()
         except (OSError, ValueError, KeyError, TypeError):
             priority, age = 0, 0
+        if (priority == 1 and company["market"] == "US" and evidence_window(path) > REFRESH_DAYS
+                and not sec_releases.history_read(company["symbol"])):
+            # Half a year of SEC earnings releases is read before analysis; wait for it within the cohort.
+            priority += 0.5
         # Keep existing ordering within cohorts; no evidence tier blocks either market.
         tier = 2
         if company["market"] == "US":
@@ -2530,7 +2574,25 @@ class NewsPacer:
         return self.session.get(*args, **kwargs)
 
 
-def evidence_for(public, session, sec, current):
+def half_year_reviewed(report):
+    """The day a report's analysis last read about half a year of evidence, carried by later refreshes."""
+    value = report.get("halfYearReviewedOn") if isinstance(report, dict) else None
+    try:
+        return dt.date.fromisoformat(value) if isinstance(value, str) and len(value) == 10 else None
+    except ValueError:
+        return None
+
+
+def evidence_window(path):
+    """Days of evidence for the next analysis of a report path: half a year until one has been read."""
+    try:
+        old = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return FIRST_LOOKBACK_DAYS
+    return REFRESH_DAYS if half_year_reviewed(old) else FIRST_LOOKBACK_DAYS
+
+
+def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     from scripts import conservative_pe_quantitative as quantitative
 
     try:
@@ -2541,20 +2603,20 @@ def evidence_for(public, session, sec, current):
     segments = sec.segments(public, current.date())
     from scripts import conservative_pe_tw_mops as tw_mops
 
-    tw = tw_mops.load_evidence(public, current)
+    tw = tw_mops.load_evidence(public, current, days=max(window, tw_mops.REFRESH_TENORS))
     from scripts import conservative_pe_sec_releases as sec_releases
 
-    release = sec_releases.load(public, current.date())
+    releases = sec_releases.load(public, current.date(), days=window, limit=2 if window > REFRESH_DAYS else 1)
     # Trusted dated official receipts take precedence by source category.
     # Reviewed issuer fallbacks remain distinct for categories not found.
     primary_kinds = {fact["kind"] for fact in tw.facts}
     facts = (list(tw.facts) + [receipt for receipt in quantitative.curated_issuer_receipts(public, current.date())
                               if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
-    filing_context = (bool(tw.risk or tw.notices or release)
+    filing_context = (bool(tw.risk or tw.notices or releases)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
     try:
-        news = news_items(session, public["symbol"], public["market"], name, current.date())
+        news = news_items(session, public["symbol"], public["market"], name, current.date(), days=window)
     except Invalid as error:
         if str(error) == "Public company name unavailable":
             raise MissingCompanyName("Public company name unavailable") from None
@@ -2577,18 +2639,21 @@ def evidence_for(public, session, sec, current):
         retrieved = research_for_repository(public, news, current, repository=ROOT)
     except (requests.RequestException, OSError, ValueError):
         retrieved = []
-    if release:
-        # The company's own SEC-filed earnings release: read first, citable like news.
+    if releases:
+        # The company's own SEC-filed earnings releases: read first, citable like news.
         title = f"{name} earnings press release (SEC Form 8-K, Exhibit 99.1)"[:300]
-        news = [dict(url=release["url"], date=release["date"], title=title, publisher="SEC EDGAR",
-                     excerpt=release["excerpt"]), *(row for row in news if row["url"] != release["url"])][:8]
-        retrieved = [dict(url=release["url"], date=release["date"], title=title, body=release["body"],
-                          kind="official-filing"), *retrieved]
-    facts.extend(quantitative.prose_receipts(public, retrieved, current.date()))
+        urls = {release["url"] for release in releases}
+        news = [*(dict(url=release["url"], date=release["date"], title=title, publisher="SEC EDGAR",
+                       excerpt=release["excerpt"]) for release in releases),
+                *(row for row in news if row["url"] not in urls)][:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
+        retrieved = [*(dict(url=release["url"], date=release["date"], title=title, body=release["body"],
+                            kind="official-filing") for release in releases), *retrieved]
+    facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")
     return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
-                                            announcement_coverage=tw.coverage_days if public["market"] == "TW" else None), segments
+                                            announcement_coverage=tw.coverage_days if public["market"] == "TW" else None,
+                                            window=window), segments
 
 
 def load_input_holds(current):
@@ -2596,12 +2661,12 @@ def load_input_holds(current):
     return InputHolds(CACHE if os.environ.get("PE_INPUT_HOLDS") == "1" else None, current.date())
 
 
-def public_evidence_with_hold(company, session, sec, current, holds):
+def public_evidence_with_hold(company, session, sec, current, holds, *, window=REFRESH_DAYS):
     if holds is None:
-        return evidence_for(company, session, sec, current)
+        return evidence_for(company, session, sec, current, window=window)
     symbol = company["symbol"]
     try:
-        evidence = evidence_for(company, session, sec, current)
+        evidence = evidence_for(company, session, sec, current, window=window)
     except MissingCompanyName:
         holds.remember(symbol, "missing-name", current.date())
         raise
@@ -2726,7 +2791,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         counts["attempted"] += 1
         stop = False
         try:
-            public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds)
+            window = evidence_window(output / (company["symbol"] + ".json"))
+            public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds, window=window)
             path = output / (public["symbol"] + ".json")
             if old is not None:
                 reserve_upgrade(public, news, segments, providers, state, publish)
@@ -2745,7 +2811,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                         or answer.get("modelEffort") != best.effort
                         or json.loads(path.read_text(encoding="utf-8")) != old):
                     raise Skipped("Prior analysis retained")
-            write_report(path, public, answer, completed)
+            write_report(path, public, answer, completed, window=window)
             if answer.get("affectedEarningsRatio") is None:
                 counts["unquantified"] = counts.get("unquantified", 0) + 1
             if old is not None:

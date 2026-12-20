@@ -154,7 +154,7 @@ class EvidenceRepairTests(unittest.TestCase):
                   patch.object(m, "OUTPUT", reports),
                   patch.object(m, "STRESS_OUTPUT", tmp / "stress.json"),
                   patch.object(m, "publish_budget"),
-                  patch.object(m, "evidence_for", side_effect=lambda company, *_: (company, NEWS, FILING))):
+                  patch.object(m, "evidence_for", side_effect=lambda company, *_, **__: (company, NEWS, FILING))):
                 m.main()
             fields = dict(line.split("=", 1) for line in (tmp / "outputs").read_text().splitlines())
             self.assertEqual(fields["analysis_outcome"], "validation-skip")

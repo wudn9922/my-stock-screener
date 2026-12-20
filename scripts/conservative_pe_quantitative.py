@@ -47,8 +47,9 @@ HOST = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 
 class EvidenceNews(list):
-    def __init__(self, rows, quantitative=(), *, risks=(), announcements=(), announcement_coverage=None):
+    def __init__(self, rows, quantitative=(), *, risks=(), announcements=(), announcement_coverage=None, window=30):
         super().__init__(rows)
+        self.window = window
         self.quantitative = list(quantitative)
         self.risks = list(risks)
         self.announcements = list(announcements)
@@ -253,7 +254,7 @@ def passage_period(text, reference, maximum_age):
     return match[0] if 0 <= (reference - end).days <= maximum_age else None
 
 
-def prose_receipts(public, retrieved, today):
+def prose_receipts(public, retrieved, today, *, days=30):
     """Take exact short passages from a dated direct document, never headline metadata."""
     results = []
     for item in list(retrieved or ())[:6]:
@@ -266,7 +267,7 @@ def prose_receipts(public, retrieved, today):
             continue
         if (source == "official-filing" and host not in OFFICIAL_HOSTS
                 or source == "article" and host in {"news.google.com", "www.google.com"}
-                or not 0 <= (today - day).days <= (540 if source == "official-filing" else 30)):
+                or not 0 <= (today - day).days <= (540 if source == "official-filing" else days)):
             continue
         title = item.get("title")
         text = "".join(ch for ch in body[:3000] if ch in "\n\t" or unicodedata.category(ch) not in ("Cc", "Cf"))

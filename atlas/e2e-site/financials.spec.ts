@@ -1552,7 +1552,7 @@ test('conservative PE shows exact filing risk and separate US-only mechanical st
   await expect(scenario.getByText(`引用的風險因素：${risk}`, { exact: true })).toBeVisible();
   await expect(scenario).toContainText('信心：低');
   await expect(scenario).toContainText('假設盈餘損失 20.0%');
-  await expect(scenario.getByText('新聞來源（標題）')).toHaveCount(0);
+  await expect(scenario.getByText('新聞來源（標題')).toHaveCount(0);
   await scenario.getByText('財報分部營業利益', { exact: true }).click();
   const legacyFiling = scenario.getByRole('link', { name: '2025-12-31 財報' });
   await expect(legacyFiling).toBeVisible();

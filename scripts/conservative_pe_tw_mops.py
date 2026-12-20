@@ -40,7 +40,8 @@ NOTICE_CSV = {"TW": "https://mopsfin.twse.com.tw/opendata/t187ap04_L.csv",
               "TWO": "https://mopsfin.twse.com.tw/opendata/t187ap04_O.csv"}
 NOTICE_ORIGINS = {"official-api": NOTICE_OPEN_API, "operator-attested-csv": NOTICE_CSV}
 NOTICE_FIELDS = {"公司代號", "發言日期", "發言時間", "主旨", "說明"}
-TENORS = 90
+TENORS = 183  # daily lists kept for a stock's first, half-year analysis
+REFRESH_TENORS = 90  # announcements read by later refreshes
 ANNUAL_ID = ("version", "symbol", "source", "url", "periodEnd", "date", "sha256")
 SYMBOL = re.compile(r"([1-9][0-9]{3}[A-Z]?)\.(TW|TWO)")
 HEX = re.compile(r"[0-9a-f]{64}")
@@ -565,12 +566,12 @@ def notice_receipt(cache, venue, day):
     return obj["origin"]["kind"], obj["rows"]
 
 
-def notice_days(today):
-    return (today - dt.timedelta(days=n) for n in range(TENORS))
+def notice_days(today, days=TENORS):
+    return (today - dt.timedelta(days=n) for n in range(min(days, TENORS)))
 
 
 def notice_coverage(cache, today):
-    """Read-only 90-calendar-day receipt audit. Missing is unknown, not zero events."""
+    """Read-only TENORS-calendar-day receipt audit. Missing is unknown, not zero events."""
     report = {"timezone": "Asia/Taipei", "through": today.isoformat(),
               "from": (today - dt.timedelta(days=TENORS - 1)).isoformat(), "calendarDays": TENORS,
               "markets": {}}
@@ -588,9 +589,9 @@ def notice_coverage(cache, today):
 
 
 @lru_cache(maxsize=8)
-def daily_history(cache, venue, today):
+def daily_history(cache, venue, today, window=REFRESH_TENORS):
     days, records = 0, []
-    for day in notice_days(today):
+    for day in notice_days(today, window):
         origin, rows = notice_receipt(cache, venue, day)
         if rows:
             days += 1
@@ -598,7 +599,7 @@ def daily_history(cache, venue, today):
     return days, tuple(records)
 
 
-def load_evidence(public, current, *, cache=CACHE):
+def load_evidence(public, current, *, cache=CACHE, days=REFRESH_TENORS):
     symbol = public.get("symbol")
     if public.get("market") != "TW" or not isinstance(symbol, str) or not (matched := SYMBOL.fullmatch(symbol)):
         return Evidence()
@@ -643,7 +644,8 @@ def load_evidence(public, current, *, cache=CACHE):
                 facts.append(q.source_row(kind, stored["source"], stored["url"], stored["date"],
                                           excerpt, literal, cap, period=stored["periodEnd"]))
     venue = matched[2]
-    coverage, received = daily_history(cache, venue, today)
+    days = min(days, TENORS)
+    coverage, received = daily_history(cache, venue, today, days)
     seen = set()
     for row in received:
         if not isinstance(row, dict) or row.get("symbol") != symbol:
@@ -654,7 +656,7 @@ def load_evidence(public, current, *, cache=CACHE):
             title, summary = row["title"], row["summary"]
         except (TypeError, KeyError, ValueError):
             continue
-        if (stamp.utcoffset() != dt.timedelta(hours=8) or not 0 <= age < TENORS or stamp > current
+        if (stamp.utcoffset() != dt.timedelta(hours=8) or not 0 <= age < days or stamp > current
                 or not isinstance(title, str) or not 0 < len(title) <= 150 or not isinstance(summary, str)
                 or len(summary) > 100 or (stamp, title) in seen):
             continue

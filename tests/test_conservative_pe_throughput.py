@@ -33,7 +33,7 @@ class ThroughputTests(unittest.TestCase):
             publish = lambda ledger: m.write_json(path, ledger)
             providers = m.Providers(session, {"GROQ_API_KEY": "fake"}, state=state, publish=publish,
                                     current=lambda: NOW, sleep=Mock(), clock=lambda: 0)
-            with patch.object(m, "evidence_for", side_effect=lambda row, *a: (row, NEWS, SEGMENTS)):
+            with patch.object(m, "evidence_for", side_effect=lambda row, *a, **k: (row, NEWS, SEGMENTS)):
                 counts = m.refresh_reports(chosen, out, state, Mock(), Mock(), providers, publish, current=lambda: NOW)
             self.assertEqual(counts, dict(attempted=1, written=1, skipped=0, failed=0, upstream_failed=0, capacity_failed=0))
             self.assertEqual(m.budget_state(path, NOW)["providers"], {"groq-qwen": 1})
@@ -96,7 +96,7 @@ class ThroughputTests(unittest.TestCase):
     def test_log_has_one_safe_terminal_result_for_every_reserved_stock(self):
         codes = ("GOOD", "NONE", "RSS", "INVALID", "RAW", "LAST")
         selected = [PUBLIC | {"symbol": s} for s in codes]
-        def evidence(row, *args):
+        def evidence(row, *args, **kwargs):
             if row["symbol"] == "NONE":
                 raise m.Skipped("No recent public evidence")
             if row["symbol"] == "RSS":

@@ -286,7 +286,7 @@ class PrivateFreePool(unittest.TestCase):
               patch.object(m, "budget_state", return_value=state), patch.object(m, "publish_budget"),
               patch.object(m, "OUTPUT", out), patch.object(m, "STRESS_OUTPUT", tmp / "stress.json"),
               patch.object(m, "refresh_reports", side_effect=partial(m.refresh_reports, current=self.current)),
-              patch.object(m, "evidence_for", side_effect=evidence or (lambda company, *_: (company, NEWS, SEGMENTS))),
+              patch.object(m, "evidence_for", side_effect=evidence or (lambda company, *_, **__: (company, NEWS, SEGMENTS))),
               patch.object(m.Providers, "wait_for_request")):
             m.main()
         for private in (KEY, sha256(KEY.encode()).hexdigest(), "private-index", "private-decision", "29.875"):
@@ -342,7 +342,7 @@ class PrivateFreePool(unittest.TestCase):
         path.parent.mkdir(exist_ok=True)
         answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS),
                       provider=row["id"], model=row["model"], modelRevision=row["model"], modelEffort="low")
-        m.write_report(path, PUBLIC, answer | override, NOW - m.dt.timedelta(days=1))
+        m.write_report(path, PUBLIC, answer | override, NOW - m.dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
         return path
 
     def test_fill_first_then_upgrade_only_the_lower_proven_profile(self):
@@ -364,7 +364,7 @@ class PrivateFreePool(unittest.TestCase):
         for error, calls in ((m.NoEvidence("No recent public evidence"), 1),
                              (m.Skipped("Public company name unavailable"), 0),
                              (m.Invalid("RSS unavailable"), 0)):
-            def evidence(company, *_, error=error):
+            def evidence(company, *_, error=error, **__):
                 if company["symbol"] == "MISS":
                     raise error
                 return company, NEWS, SEGMENTS

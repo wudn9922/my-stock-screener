@@ -3,8 +3,10 @@
 `fetch` runs in the workflow before analysis: it reads the restored 8-K radar, picks recent
 earnings filings of US companies that already have a conservative PE report, and keeps each
 filing's Exhibit 99.1 text once per accession (two EDGAR requests per filing, shared cooldown,
-declared SEC contact only). `load` is offline and gives the analysis the newest release within
-30 days. SEC filings are public records; the text is kept only as model input, never published.
+declared SEC contact only). It also reads the EDGAR submissions list of US stocks still waiting
+for their first, half-year analysis, once per stock, for the earnings releases of that half year.
+`load` is offline and gives the analysis the newest releases within its window. SEC filings are
+public records; the text is kept only as model input, never published.
 """
 
 from __future__ import annotations
@@ -22,7 +24,10 @@ CACHE = ROOT / ".cache/conservative-pe/sec-releases"
 RADAR = ROOT / "docs/report/research/sec-radar.json"
 REPORTS = ROOT / "docs/report/conservative-pe"
 WINDOW_DAYS = 30
-KEEP_DAYS = 120
+HALF_YEAR_DAYS = 183
+KEEP_DAYS = 200
+HISTORY_SYMBOLS = 40
+FINANCIALS = ROOT / "docs/report/financials"
 BODY_LIMIT = 12_000
 EXCERPT_LIMIT = 1_200
 MAX_FILINGS = 40
@@ -155,15 +160,24 @@ def cache_file(cache, symbol):
     return Path(cache) / f"{symbol}.json"
 
 
-def read_cache(cache, symbol):
+def read_document(cache, symbol):
     path = cache_file(cache, symbol)
     try:
         data = json.loads(path.read_text()) if path.is_file() and not path.is_symlink() else None
     except (OSError, ValueError):
-        return []
+        return {}
     if not isinstance(data, dict) or data.get("version") != VERSION or data.get("symbol") != symbol:
-        return []
-    return [row for row in data.get("releases", []) if valid_release(row)]
+        return {}
+    return data
+
+
+def read_cache(cache, symbol):
+    return [row for row in read_document(cache, symbol).get("releases", []) if valid_release(row)]
+
+
+def history_read(symbol, cache=CACHE):
+    """Whether this stock's half year of earnings releases has been looked up on EDGAR."""
+    return iso_day(read_document(cache, symbol).get("historyReadOn")) is not None
 
 
 def valid_release(row):
@@ -173,18 +187,91 @@ def valid_release(row):
             and (row.get("body") is None or isinstance(row["body"], str) and len(row["body"]) <= BODY_LIMIT))
 
 
-def keep(cache, symbol, release, today):
+def keep(cache, symbol, release, today, *, history_read_on=None):
+    document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
-            if row["accession"] != release["accession"] and (today - iso_day(row["date"])).days <= KEEP_DAYS]
-    rows = sorted([release, *rows], key=lambda row: row["date"], reverse=True)[:4]
+            if (release is None or row["accession"] != release["accession"])
+            and (today - iso_day(row["date"])).days <= KEEP_DAYS]
+    rows = sorted([*([release] if release else []), *rows], key=lambda row: row["date"], reverse=True)[:4]
+    payload = {"version": VERSION, "symbol": symbol, "releases": rows}
+    if history_read_on or iso_day(document.get("historyReadOn")):
+        payload["historyReadOn"] = history_read_on or document["historyReadOn"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
-    temporary.write_text(json.dumps({"version": VERSION, "symbol": symbol, "releases": rows}, ensure_ascii=False))
+    temporary.write_text(json.dumps(payload, ensure_ascii=False))
     temporary.replace(path)
 
 
-def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS):
+def waiting_symbols(reports=REPORTS, financials=FINANCIALS):
+    """US stocks without a half-year analysis: no report first, then the oldest reports."""
+    missing, dated = [], []
+    for path in sorted(Path(financials).glob("*.json")):
+        symbol = path.stem
+        if not SYMBOL.fullmatch(symbol) or symbol.endswith((".TW", ".TWO")):
+            continue
+        report = Path(reports) / path.name
+        try:
+            old = json.loads(report.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            missing.append(symbol)
+            continue
+        if not isinstance(old, dict) or iso_day(old.get("halfYearReviewedOn")) is None:
+            dated.append((str(old.get("generatedAt", "")) if isinstance(old, dict) else "", symbol))
+    return missing + [symbol for _, symbol in sorted(dated)]
+
+
+def known_ciks(radar):
+    """CIKs the 8-K radar already resolved, by symbol."""
+    found = {}
+    if not isinstance(radar, dict):
+        return found
+    checked = radar.get("checkedSymbols")
+    for symbol, row in (checked.items() if isinstance(checked, dict) else ()):
+        if isinstance(row, dict) and isinstance(row.get("cik"), str) and row["cik"].isdigit():
+            found[symbol] = row["cik"]
+    for event in radar.get("events", []):
+        cik = event.get("cik") if isinstance(event, dict) else None
+        if isinstance(cik, str) and cik.isdigit():
+            for symbol in event.get("symbols") or [event.get("symbol")]:
+                if isinstance(symbol, str):
+                    found.setdefault(symbol, cik)
+    return found
+
+
+def earnings_filings(submissions, cik, today, days=HALF_YEAR_DAYS):
+    """Earnings 8-Ks (Item 2.02) of the last `days` from an EDGAR submissions document, newest first."""
+    if not isinstance(submissions, dict) or str(submissions.get("cik", "")).lstrip("0") != str(int(cik)):
+        return []
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    columns = [recent.get(key) for key in ("form", "accessionNumber", "filingDate", "items")]
+    if not all(isinstance(column, list) for column in columns):
+        return []
+    rows = []
+    for form, accession, day, items in zip(*columns, strict=False):
+        filed = iso_day(day)
+        if (form in ("8-K", "8-K/A") and isinstance(accession, str) and ACCESSION.fullmatch(accession)
+                and filed and 0 <= (today - filed).days <= days and isinstance(items, str)
+                and "2.02" in re.findall(r"\b[1-9]\.\d{2}\b", items)):
+            rows.append(dict(date=filed.isoformat(), accession=accession, cik=str(int(cik)).zfill(10), amended=form != "8-K"))
+    # One release per day: an amendment only when the original is missing.
+    by_day = {}
+    for row in sorted(rows, key=lambda row: row["amended"]):
+        by_day.setdefault(row["date"], row)
+    return sorted(by_day.values(), key=lambda row: row["date"], reverse=True)
+
+
+def read_release(http, cache, symbol, row, today):
+    base = "https://www.sec.gov" + folder(row["cik"], row["accession"])
+    url = exhibit_url(http.get(base + row["accession"] + "-index.htm"), row["cik"], row["accession"])
+    body = plain_text(http.get(url))[:BODY_LIMIT] if url else None
+    # A filing without a usable Exhibit 99 is remembered so it is not read again.
+    keep(cache, symbol, dict(accession=row["accession"], date=row["date"],
+                             url=url or base + row["accession"] + "-index.htm", body=body), today)
+
+
+def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
+          financials=FINANCIALS, history=HISTORY_SYMBOLS):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown."""
     today = today or dt.datetime.now(dt.timezone.utc).date()
     try:
@@ -193,28 +280,46 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
         return 0, 0
     todo = [row for row in candidates(radar_data, report_symbols(reports), today)
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}][:limit]
-    if not todo:
+    ciks = known_ciks(radar_data)
+    waiting = [symbol for symbol in waiting_symbols(reports, financials)
+               if symbol in ciks and not history_read(symbol, cache)][:history]
+    if not todo and not waiting:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
         from build_sec_radar import SecHttp
         http = SecHttp({})
     kept = skipped = 0
-    for row in todo:
-        base = "https://www.sec.gov" + folder(row["cik"], row["accession"])
-        try:
-            url = exhibit_url(http.get(base + row["accession"] + "-index.htm"), row["cik"], row["accession"])
-            body = plain_text(http.get(url))[:BODY_LIMIT] if url else None
-        except Exception as error:  # noqa: BLE001 - one filing never stops the others, a cooldown does
-            if type(error).__name__ == "Cooldown":
-                print("SEC cooldown; remaining releases wait for the next run", flush=True)
-                break
-            skipped += 1
-            continue
-        # A filing without a usable Exhibit 99 is remembered so it is not read again.
-        keep(cache, row["symbol"], dict(accession=row["accession"], date=row["date"],
-                                        url=url or base + row["accession"] + "-index.htm", body=body), today)
-        kept += 1
+    try:
+        for row in todo:
+            try:
+                read_release(http, cache, row["symbol"], row, today)
+            except Exception as error:  # noqa: BLE001 - one filing never stops the others, a cooldown does
+                if type(error).__name__ == "Cooldown":
+                    raise
+                skipped += 1
+                continue
+            kept += 1
+        for symbol in waiting:
+            try:
+                cik = ciks[symbol]
+                filings = earnings_filings(json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json")),
+                                           cik, today)
+                stored = {r["accession"] for r in read_cache(cache, symbol)}
+                for row in filings[:2]:
+                    if row["accession"] not in stored:
+                        read_release(http, cache, symbol, row, today)
+                        kept += 1
+            except Exception as error:  # noqa: BLE001 - one stock never stops the others, a cooldown does
+                if type(error).__name__ == "Cooldown":
+                    raise
+                skipped += 1
+                continue
+            keep(cache, symbol, None, today, history_read_on=today.isoformat())
+    except Exception as error:  # noqa: BLE001
+        if type(error).__name__ != "Cooldown":
+            raise
+        print("SEC cooldown; remaining releases wait for the next run", flush=True)
     return kept, skipped
 
 
@@ -238,15 +343,16 @@ def excerpt(body, limit=EXCERPT_LIMIT):
     return "\n".join(kept)
 
 
-def load(public, today, *, cache=CACHE):
-    """The newest release with text filed within the window, offline."""
+def load(public, today, *, cache=CACHE, days=WINDOW_DAYS, limit=1):
+    """The newest releases with text filed within the window, offline, newest first."""
     if public.get("market") != "US":
-        return None
+        return []
+    found = []
     for row in read_cache(cache, public.get("symbol")):
         day = iso_day(row["date"])
-        if row.get("body") and 0 <= (today - day).days <= WINDOW_DAYS and (text := excerpt(row["body"])):
-            return dict(url=row["url"], date=row["date"], body=row["body"], excerpt=text)
-    return None
+        if row.get("body") and 0 <= (today - day).days <= days and (text := excerpt(row["body"])):
+            found.append(dict(url=row["url"], date=row["date"], body=row["body"], excerpt=text))
+    return found[:limit]
 
 
 def main():
