@@ -167,7 +167,7 @@ class MexcCatalogueTest(unittest.TestCase):
                 self.assertTrue(mexc.refresh(file, data.__getitem__, NOW))
                 after = json.loads(file.read_text())
                 self.assertEqual(after['rows'], json.loads(before)['rows'])
-                self.assertEqual(after['partitions']['spot'], {'asOf': '2026-12-19', 'status': 'held'})
+                self.assertEqual(after['partitions']['spot'], {'asOf': '2026-12-19', 'status': 'held', 'oldestRetained': '2026-12-19'})
                 self.assertEqual(after['partitions']['futures']['status'], 'updated')
                 self.assertEqual(after['sourcesHeld']['mexc-spot'], 'spot catalogue timestamp unavailable or stale')
 
@@ -211,6 +211,24 @@ class MexcCatalogueTest(unittest.TestCase):
                     self.assertIn('incomplete stock announcements index', built['sourcesHeld'].values())
                 self.assertNotIn('untrusted', str(built['sourcesHeld']))
         self.assertEqual(mexc.safe_reason(TimeoutError('secret in exception')), 'request timed out')
+
+    def test_partial_directory_retains_verified_time_per_row_not_just_per_market(self):
+        from datetime import timedelta
+        old = mexc.build(sources().__getitem__, NOW, EMPTY)
+        evidence = old['rows'][0]
+        old['rows'].append({**evidence, 'stock': 'OTHER', 'symbol': 'OTHER', 'security': 'other ordinary shares',
+                            'pair': 'BB_USDT', 'identity': '129'})
+        later = NOW + timedelta(days=3)
+        data = sources(later)
+        data[mexc.NYSE_NASDAQ + 'nasdaqlisted.txt'] = data[mexc.NYSE_NASDAQ + 'nasdaqlisted.txt'].replace(
+            'OTHER|OTHER - Ordinary Shares|N|N','')
+        data[mexc.NYSE_NASDAQ + 'otherlisted.txt'] = 'unavailable'
+        result = mexc.build(data.__getitem__, later, old)
+        dates = {r['pair']: r['verifiedAt'] for r in result['rows']}
+        self.assertEqual(dates['BB_USDT'], '2026-12-19')
+        self.assertEqual(dates['ALKSSTOCK_USDT'], '2026-12-22')
+        self.assertEqual(result['partitions']['futures'],
+                         {'status': 'partial', 'asOf': '2026-12-22', 'oldestRetained': '2026-12-19'})
 
     def test_status_calendar_days_in_taipei_not_trading_days_or_invented_publication(self):
         from scripts import build_data_status as status

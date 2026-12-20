@@ -437,7 +437,7 @@ def build(getter, now, previous):
             candidates[key] = {(row['stock'], row['identity'], row['security'])}
         if market == 'spot' and pair in spot and spot[pair] in ('', row['identity']):
             add_spot(pair, row['identity'])
-    result, updated = [], set()
+    result, updated, held_rows = [], set(), {'futures': [], 'spot': []}
     as_of = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
     for key in sorted(candidates.keys() | prior.keys()):
         market, pair = key
@@ -445,10 +445,10 @@ def build(getter, now, previous):
         if len(evidence) == 1:
             stock, identity, security = next(iter(evidence))
             if old and (stock, identity, security) != (old['stock'], old['identity'], old['security']):
-                result.append({**old, 'symbol': None})
+                result.append({**old, 'symbol': None, 'verifiedAt': as_of})
             else:
                 result.append({'market': market, 'pair': pair, 'stock': stock, 'identity': identity,
-                               'security': security, 'symbol': stock})
+                               'security': security, 'symbol': stock, 'verifiedAt': as_of})
             updated.add(market)
         elif old:
             # A healthy independent source may DISprove a route even while another is down.
@@ -462,10 +462,13 @@ def build(getter, now, previous):
                 or market == 'spot' and issuer is not None and
                 {s.removesuffix('on').upper() for s in issuer.get(old['identity'], ())} != {old['stock']})
             if contradicted:
-                result.append({**old, 'symbol': None})
+                result.append({**old, 'symbol': None, 'verifiedAt': as_of})
                 updated.add(market)
             else:
-                result.append(old)
+                stamp = old.get('verifiedAt') or previous.get('asOf')
+                result.append({**old, 'verifiedAt': stamp} if stamp else old)
+                if old.get('symbol') and stamp:
+                    held_rows[market].append(stamp)
     if not updated or not result or len(result) > MAX_ROWS:
         raise InvalidSource('no verified equity route evidence within the output budget')
     if isinstance(previous.get('asOf'), str) and as_of < previous['asOf']:
@@ -475,8 +478,10 @@ def build(getter, now, previous):
     for market in ('spot', 'futures'):
         former = previous_parts.get(market, {}) if isinstance(previous_parts, dict) else {}
         stamp = former.get('asOf', previous.get('asOf')) if isinstance(former, dict) else previous.get('asOf')
-        partitions[market] = {'status': 'updated' if market in updated else 'held',
-                              'asOf': as_of if market in updated else stamp}
+        state = ('partial' if held_rows[market] else 'updated') if market in updated else 'held'
+        partitions[market] = {'status': state, 'asOf': as_of if market in updated else stamp}
+        if held_rows[market]:
+            partitions[market]['oldestRetained'] = min(held_rows[market])
     return {'version': 1, 'asOf': as_of, 'partitions': partitions, 'sourcesHeld': errors, 'rows': result}
 
 

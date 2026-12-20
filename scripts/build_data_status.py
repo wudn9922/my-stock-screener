@@ -852,11 +852,13 @@ def mexc_catalog_status(report, now):
         delayed = False
         for market, label in [('spot', '現貨'), ('futures', '合約')]:
             item = doc.get('partitions', {}).get(market, {})
-            if item.get('status') == 'held':
-                stamp = item.get('asOf')
+            if item.get('status') in ('held', 'partial'):
+                stamp = item.get('oldestRetained') or item.get('asOf')
                 held_age = (today - date.fromisoformat(stamp)).days if stamp else None
                 if held_age is not None and held_age < 0:
                     raise ValueError
+                if item.get('status') == 'partial':
+                    label += '部分'
                 details.append(f'{label}對照已 {held_age} 天未更新' if held_age is not None else f'{label}尚未發布')
                 delayed = delayed or (held_age is not None and held_age >= 2)
         reason = f'MEXC 圖表對照已 {age} 天未更新' if age >= 2 else f'最近可核實的公開對照：{day.isoformat()}'
