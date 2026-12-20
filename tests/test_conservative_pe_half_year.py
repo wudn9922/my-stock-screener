@@ -16,9 +16,9 @@ from tests.test_conservative_pe_sec_releases import ACC, CIK, FOLDER, INDEX, REL
 TODAY = NOW.date()
 
 
-def rss(rows):
+def rss(rows, first=0):
     body = "<rss><channel>"
-    for i, (title, day) in enumerate(rows):
+    for i, (title, day) in enumerate(rows, first):
         stamp = email.utils.format_datetime(dt.datetime.combine(day, dt.time(12), dt.timezone.utc))
         body += (f"<item><title>{escape(title)}</title><link>https://news.google.com/rss/articles/{i}</link>"
                  f"<pubDate>{stamp}</pubDate><source>Publisher</source></item>")
@@ -28,29 +28,82 @@ def rss(rows):
 
 
 class NewsWindowTests(unittest.TestCase):
-    TOPICS = ("opens a factory in Ohio", "faces a patent lawsuit", "raises its sales guidance", "doubles its dividend",
-              "agrees to a merger", "recalls older devices", "announces layoffs", "wins a patent case",
-              "warns on tariff costs", "starts a stock buyback", "reports a cloud outage", "signs a defense contract",
-              "workers go on strike", "gets a rating downgrade", "moves its listing", "plans a spinoff")
+    TOPICS = ("opens a factory in Ohio", "hires a new finance chief", "raises its sales guidance", "doubles its dividend",
+              "agrees to a merger", "expands in India", "announces layoffs", "wins a patent case",
+              "opens a research lab", "starts a stock buyback", "reports a cloud outage", "signs a defense contract",
+              "workers go on strike", "names a new chairman", "moves its listing", "plans a spinoff",
+              "buys a chip designer", "adds a board member", "launches a new app", "wins a big airline order")
     ROWS = [(f"Test Inc. {topic} as shares react", TODAY - dt.timedelta(days=days))
-            for topic, days in zip(TOPICS, (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 45, 75, 100, 130, 170, 200), strict=True)]
+            for topic, days in zip(TOPICS, (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 45, 75, 100, 130, 170, 200, 2, 4, 6, 8),
+                                   strict=True)]
 
     def test_refresh_reads_thirty_days(self):
         session = rss(self.ROWS)
         result = m.news_items(session, "TS", "US", "Test Inc.", TODAY)
-        self.assertIn("when:30d", session.get.call_args.kwargs["params"]["q"])
+        self.assertTrue(all("when:30d" in call.kwargs["params"]["q"] for call in session.get.call_args_list))
         self.assertEqual(len(result), 8)
         self.assertTrue(all((TODAY - dt.date.fromisoformat(r["date"])).days <= 30 for r in result))
 
     def test_first_analysis_reads_half_a_year_with_every_month_before_the_second_item_of_any(self):
         session = rss(self.ROWS)
         result = m.news_items(session, "TS", "US", "Test Inc.", TODAY, days=m.FIRST_LOOKBACK_DAYS)
-        self.assertIn("when:183d", session.get.call_args.kwargs["params"]["q"])
-        self.assertEqual(session.get.call_count, 1)
+        queries = [call.kwargs["params"]["q"] for call in session.get.call_args_list]
+        self.assertEqual(len(queries), 2)  # the general search and the risk-topic search
+        self.assertTrue(all("when:183d" in q for q in queries), queries)
         self.assertEqual(len(result), m.FIRST_NEWS_LIMIT)
         ages = [(TODAY - dt.date.fromisoformat(r["date"])).days for r in result]
         self.assertEqual(ages[:6], [1, 45, 75, 100, 130, 170])  # newest of each 30-day slice first
         self.assertNotIn(200, ages)
+
+
+def feeds(general, risk):
+    """A session that answers the stock/earnings search and the risk-topic search with different headlines."""
+    def answer(url, params, **kwargs):
+        if "lawsuit" in params["q"] or "訴訟" in params["q"]:
+            return rss(risk, first=100).get.return_value  # the two feeds never share an article link
+        return rss(general).get.return_value
+    session = Mock()
+    session.get.side_effect = answer
+    return session
+
+
+class RiskNewsTests(unittest.TestCase):
+    GENERAL = [(f"Test Inc. {topic} as shares react", TODAY - dt.timedelta(days=days)) for topic, days in (
+        ("raises its sales guidance", 1), ("doubles its dividend", 2), ("starts a stock buyback", 3),
+        ("signs a defense contract", 4), ("opens a factory in Ohio", 5), ("expands in India", 6),
+        ("reports quarterly revenue", 7), ("names a new chairman", 8), ("plans a spinoff", 9))]
+
+    def test_lawsuits_and_rivals_come_first_and_survive_trimming(self):
+        session = feeds(self.GENERAL, [
+            ("Test Inc. settles patient lawsuit for $26 million", TODAY - dt.timedelta(days=20)),
+            ("Rival closes the gap on Test Inc.", TODAY - dt.timedelta(days=25)),
+            ("Test Inc. hosts an investor day", TODAY - dt.timedelta(days=10)),  # no risk word: left to the general search
+        ])
+        result = m.news_items(session, "TS", "US", "Test Inc.", TODAY)
+        titles = [row["title"] for row in result]
+        self.assertEqual(titles[:2], ["Test Inc. settles patient lawsuit for $26 million", "Rival closes the gap on Test Inc."])
+        self.assertNotIn("Test Inc. hosts an investor day", titles)
+        self.assertEqual(len(result), 8)
+
+    def test_chinese_rival_headline_without_a_finance_word_is_kept(self):
+        session = feeds([("台積電11月營收創新高", TODAY - dt.timedelta(days=3))],
+                        [("三星2奈米追趕台積電", TODAY - dt.timedelta(days=5)),
+                         ("英特爾18A挑戰台積電", TODAY - dt.timedelta(days=9))])
+        result = m.news_items(session, "2330.TW", "TW", "台積電", TODAY)
+        self.assertEqual([row["title"] for row in result], ["三星2奈米追趕台積電", "英特爾18A挑戰台積電", "台積電11月營收創新高"])
+
+    def test_risk_search_failure_keeps_the_general_news(self):
+        def answer(url, params, **kwargs):
+            if "lawsuit" in params["q"]:
+                return Mock(status_code=503, content=b"")
+            return rss(self.GENERAL[:2]).get.return_value
+        session = Mock()
+        session.get.side_effect = answer
+        self.assertEqual(len(m.news_items(session, "TS", "US", "Test Inc.", TODAY)), 2)
+
+    def test_price_move_headlines_are_noise(self):
+        for title in ("台積電跌破2000元 外資賣超", "台積電股價重挫5%", "Test Inc. stock tumbles after the bell"):
+            self.assertEqual(m.news_noise_reason(title), "price-move", title)
 
 
 class ReportWindowTests(unittest.TestCase):

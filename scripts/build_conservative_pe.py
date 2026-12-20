@@ -58,7 +58,7 @@ MAX_PROMPT_BYTES = 6200
 # A stock's first analysis (no report yet, or one made before half-year evidence) reads about half a
 # year of news, announcements and earnings releases; later refreshes read the last REFRESH_DAYS.
 FIRST_LOOKBACK_DAYS = 183
-FIRST_NEWS_LIMIT = 12
+FIRST_NEWS_LIMIT = 16
 FIRST_PROMPT_BYTES = 9000
 PROMPT_ONLY_ANNOUNCEMENT = {"excerpt", "receiptOrigin"}
 ANNOUNCEMENT_EXCERPT_FLOOR = 80
@@ -221,7 +221,9 @@ NEWS_NOISE = {
         r"is nosediving|up \d|down \d)\b|\b(?:up|down) \d+(?:\.\d+)?% (?:since|today|this week)\b|"
         r"\b(?:unusual volume alert|seasonal returns chart|stock price, news, quote & history|precision trading)\b|"
         r"股價.{0,12}(?:上漲|下跌|大漲|大跌|漲停|跌停|轉強|轉弱|創新高|創新低)|"
-        r"(?:盤中|收盤|開盤).{0,15}(?:漲|跌|平盤)|股價漲跌", re.I),
+        r"(?:盤中|收盤|開盤).{0,15}(?:漲|跌|平盤)|股價漲跌|"
+        r"重挫|失守|跌破|站上|收復|血洗|噴出|慘跌|急殺|爆量|漲停|跌停|"
+        r"\b(?:stock|shares?) (?:tumbles?|plunges?|soars?|sinks?|rall(?:y|ies)|tanks?|skyrockets?)\b", re.I),
 }
 
 
@@ -248,6 +250,22 @@ def news_noise_reason(title):
     return next((kind for kind, pattern in NEWS_NOISE.items() if pattern.search(title)), None)
 
 
+# Risks a conservative view needs and a stock/earnings search rarely surfaces: courts, regulators, rivals.
+RISK_QUERY_EN = ("lawsuit OR litigation OR settlement OR verdict OR investigation OR probe OR fine OR penalty OR "
+                 "recall OR antitrust OR regulation OR tariff OR competition OR competitor OR rival OR \"market share\" "
+                 "OR downgrade OR \"guidance cut\" OR \"cuts guidance\"")
+RISK_QUERY_ZH = ("訴訟 OR 官司 OR 和解 OR 判決 OR 調查 OR 罰款 OR 裁罰 OR 召回 OR 反壟斷 OR 法規 OR 關稅 OR 禁令 OR "
+                 "競爭 OR 對手 OR 追趕 OR 挑戰 OR 搶單 OR 市占 OR 降評 OR 下修")
+RISK_NEWS = re.compile(
+    r"\b(?:lawsuits?|litigation|sued|sues|settle(?:s|d|ment)?|verdicts?|jury|court|investigations?|probes?|"
+    r"subpoena|fined?|fines|penalt(?:y|ies)|recalls?|antitrust|regulat\w*|tariffs?|sanctions?|"
+    r"competition|competitors?|rivals?|market share|downgrad\w*|(?:cuts?|lowers?|slashes?) (?:its )?(?:guidance|outlook|forecast))\b|"
+    r"訴訟|官司|和解|判決|法院|調查|罰款|裁罰|召回|反壟斷|法規|關稅|禁令|制裁|競爭|對手|追趕|挑戰|搶單|威脅|市占|降評|下修",
+    re.I,
+)
+RISK_LIMIT = {REFRESH_DAYS: 4, FIRST_LOOKBACK_DAYS: 8}
+
+
 def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     language = market == "TW"
     ticker = symbol.split(".")[0]
@@ -257,13 +275,30 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     query = f'"{alias}" (股票 OR 財報 OR {ticker})' if language else f'"{alias}" (stock OR earnings OR {ticker})'
     # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
     found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
-    kept = []
-    for row in sorted(found.values(), key=lambda row: row["date"], reverse=True):
-        if not any(same_story(row["title"], other["title"]) for other in kept):
-            kept.append(row)
-    if days <= REFRESH_DAYS:
-        return kept[:8]
-    return spread_by_month(kept, today)[:FIRST_NEWS_LIMIT]
+    risky = {}
+    try:
+        risk_query = f'"{alias}" ({RISK_QUERY_ZH if language else RISK_QUERY_EN}) when:{days}d'
+        risky = {url: row for url, row in news_feed(session, risk_query, language, alias, ticker, today, days).items()
+                 if RISK_NEWS.search(row["title"])}
+    except (RssUnavailable, Invalid, requests.RequestException, ET.ParseError):
+        pass  # the general search still stands; risk headlines are an addition, never a requirement
+    risky.update((url, row) for url, row in found.items() if RISK_NEWS.search(row["title"]))
+
+    def distinct(rows, kept):
+        out = []
+        for row in sorted(rows, key=lambda row: row["date"], reverse=True):
+            if not any(same_story(row["title"], other["title"]) for other in kept + out):
+                out.append(row)
+        return out
+
+    # Lawsuits, regulators and rivals first, so trimming never drops them for another earnings headline.
+    first = days > REFRESH_DAYS
+    risk = distinct(risky.values(), [])
+    risk = (spread_by_month(risk, today) if first else risk)[:RISK_LIMIT[FIRST_LOOKBACK_DAYS if first else REFRESH_DAYS]]
+    rest = distinct([row for url, row in found.items() if url not in risky], risk)
+    if not first:
+        return (risk + rest)[:8]
+    return (risk + spread_by_month(rest, today))[:FIRST_NEWS_LIMIT]
 
 
 def spread_by_month(rows, today):
@@ -303,7 +338,7 @@ def news_feed(session, query, language, alias, ticker, today, days):
         finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
             r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
         if (https(url) and urlparse(url).hostname == "news.google.com" and urlparse(url).path.startswith("/rss/articles/")
-                and len(url) <= 4096 and matches and (finance or SUBSTANTIVE_NEWS.search(title)) and 0 <= (today - day).days <= days):
+                and len(url) <= 4096 and matches and (finance or SUBSTANTIVE_NEWS.search(title) or RISK_NEWS.search(title)) and 0 <= (today - day).days <= days):
             row = {"url": url, "date": day.isoformat(), "title": title[:300]}
             publisher = " ".join(source.split())[:80]
             if publisher:
