@@ -1196,6 +1196,29 @@ def aa_zro_provider(daily_limit=ZRO_DAILY):
                 counts_failed_requests=True)
 
 
+GEMINI_AA_ROUTE = "gemini-aa"
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_AA_DAILY = 18  # Same own cap as the configured Gemini rows (free tier, quota per model)
+
+
+def aa_gemini_provider(model, daily_limit=GEMINI_AA_DAILY):
+    """Daily route on the best AA-rated Gemini API model the key lists that no configured row uses."""
+    row = dict(id=GEMINI_AA_ROUTE, type="gemini", secret="GEMINI_API_KEY", base_url=GEMINI_BASE, model=model,
+               daily_limit=daily_limit, min_interval_seconds=15, max_output_tokens=8192, thinking_level="HIGH",
+               timeout_seconds=180, counts_failed_requests=True)
+    check_aa_gemini(row)
+    return row
+
+
+def check_aa_gemini(row):
+    if (row.get("id") != GEMINI_AA_ROUTE or row.get("type") != "gemini" or row.get("secret") != "GEMINI_API_KEY"
+            or row.get("base_url") != GEMINI_BASE or not isinstance(row.get("model"), str)
+            or not re.fullmatch(r"gemini-[a-z0-9][a-z0-9.-]{0,63}", row["model"]) or ".." in row["model"]
+            or row.get("thinking_level") != "HIGH" or row.get("counts_failed_requests") is not True
+            or type(row.get("daily_limit")) is not int or not 1 <= row["daily_limit"] <= GEMINI_AA_DAILY):
+        raise Invalid("Invalid AA Gemini route")
+
+
 def check_aa_zro(row):
     # Only the free-allowance model on the Zro endpoint, never 'auto' or a paid model.
     if (not ORCA_ROUTE_FIELDS <= row.keys() <= ORCA_ROUTE_FIELDS | {"reasoning_effort"} or row["id"] != ZRO_ROUTE
@@ -1238,6 +1261,9 @@ def check_openrouter(row):
         return
     if row.get("id") == ZRO_ROUTE or row.get("secret") == ZRO_SECRET or row.get("base_url") == ZRO_BASE:
         check_aa_zro(row)
+        return
+    if row.get("id") == GEMINI_AA_ROUTE:
+        check_aa_gemini(row)
         return
     expected = openrouter_provider()
     if not any(row.get(field) == expected[field] for field in ("secret", "base_url", "model", "id")):
@@ -2888,7 +2914,7 @@ def main():
     providers = Providers(session, private or env, state=state, publish=publish_budget if args.mode != "probe" else None,
                           deadline=deadline, current=now, pool=pool, project_only=bool(private))
     from scripts import conservative_pe_aa as aa
-    ranking, free_picks, orca_picks, upgrader = aa.Ranking(status="not-used"), [], [], None
+    ranking, free_picks, orca_picks, gemini_picks, upgrader = aa.Ranking(status="not-used"), [], [], [], None
     if args.mode == "normal" and not private and cap:
         ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
         free_key = env.get("CONSERVATIVE_PE_AA_OPENROUTER_KEY", "").strip()
@@ -2911,6 +2937,16 @@ def main():
         if (ranking and env.get(ZRO_SECRET, "").strip() and ZRO_ROUTE not in providers.rows
                 and ranking.score(ZRO_MODEL) is not None and state["providers"].get(ZRO_ROUTE, 0) < ZRO_DAILY):
             providers.add_route(aa_zro_provider())
+        gemini_key = env.get("GEMINI_API_KEY", "").strip()
+        if ranking and gemini_key and GEMINI_AA_ROUTE not in providers.rows:
+            # New Gemini API models (e.g. a successor to the configured ones) are found here, not in config.
+            gemini_picks = aa.best_gemini_models(ranking, aa.gemini_catalog(session, gemini_key))
+            configured = {r["model"]: r for r in providers.rows.values() if r["type"] == "gemini"}
+            configured_scores = [ranking.score(r["model"], aa.provider_effort(r)) for r in configured.values()]
+            best_configured = max((value for value in configured_scores if value is not None), default=None)
+            fresh = [pick for pick in gemini_picks if pick[1] not in configured]
+            if fresh and (best_configured is None or fresh[0][0] > best_configured):
+                providers.add_route(aa_gemini_provider(fresh[0][1]))
         providers.aa_scores = aa.provider_scores(ranking, providers.rows)
         if ranking:
             upgrader = aa.Upgrades(ranking, {**{r["id"]: r for r in load_providers()}, **providers.rows},
@@ -2964,8 +3000,9 @@ def main():
                f'Reviewed-pool unrated: {", ".join(k for k in providers.rows if not pool.score(k, int(now().timestamp()))) or "-"}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap} | reviewed route requests: {state["providers"].get("openrouter-free", 0)}/50\n\n'
                f'AA upgrades: planned {len(upgrader.thresholds) if upgrader else 0} | replaced {counts.get("aa_upgraded", 0)} | '
-               f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"}\n\n'
-               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]])}\n'
+               f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"} | '
+               f'scored from the dated AA snapshot: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.from_snapshot.items())) if upgrader and upgrader.from_snapshot else "-"}\n\n'
+               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]] + [("gemini api", *p) for p in gemini_picks[:5]])}\n'
                f'{validation_skip_summary(counts)}'
                f'{report_change_summary(REPORT_CHANGES[changes_from:])}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")

@@ -25,6 +25,7 @@ AA_URL = "https://artificialanalysis.ai/api/v2/language/models/free"
 OVERRIDES = ROOT / "config/conservative-pe-aa-models.json"
 MAX_PAGES = 8
 MIN_GAIN = 3.0  # Index points a new model must add before an existing report is replaced.
+SNAPSHOT_PENALTY = 5.0  # Owner rule: a report scored from the dated snapshot (old index) counts 5 points lower.
 ATTRIBUTION = "Model scores: Artificial Analysis Intelligence Index (https://artificialanalysis.ai/)"
 EFFORT_WORDS = {"minimal", "low", "medium", "high", "xhigh", "max", "reasoning", "non-reasoning",
                 "thinking", "non-thinking", "adaptive", "persistent"}
@@ -287,6 +288,67 @@ def free_orcarouter_models(ranking, catalog_rows):
     return sorted(((score, model) for score, model in picks if score is not None), key=lambda item: (-item[0], item[1]))
 
 
+GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_ID = re.compile(r"gemini-[a-z0-9][a-z0-9.-]{0,63}")
+# Not text-generation models for this prompt (speech, pictures, embeddings, realtime, agents).
+GEMINI_SKIP = re.compile(r"(?:^|-)(?:tts|image|images|embedding|embed|live|audio|native|robotics|computer|aqa|veo|imagen)(?:-|$)")
+
+
+def gemini_catalog(session, key):
+    """Gemini API model ids this key can call with generateContent, or [] when unavailable.
+
+    One GET per page (at most MAX_PAGES); the key goes in the x-goog-api-key header only.
+    """
+    key = (key or "").strip()
+    if not key:
+        return []
+    ids, token = [], None
+    try:
+        for _ in range(MAX_PAGES):
+            params = {"pageSize": 1000, **({"pageToken": token} if token else {})}
+            response = session.get(GEMINI_BASE + "/models", params=params, timeout=20, allow_redirects=False,
+                                   headers={"x-goog-api-key": key, "Accept": "application/json"})
+            if response.status_code != 200:
+                return []
+            payload = response.json()
+            for row in payload.get("models") or ():
+                if not isinstance(row, dict):
+                    continue
+                name = str(row.get("name") or "").removeprefix("models/")
+                methods = row.get("supportedGenerationMethods")
+                if (GEMINI_ID.fullmatch(name) and ".." not in name and not GEMINI_SKIP.search(name)
+                        and isinstance(methods, list) and "generateContent" in methods and name not in ids):
+                    ids.append(name)
+            token = payload.get("nextPageToken")
+            if not isinstance(token, str) or not token:
+                break
+    except (requests.RequestException, ValueError, AttributeError, TypeError):
+        return []
+    return ids
+
+
+def best_gemini_models(ranking, ids, effort="high"):
+    """Gemini API models that AA rates at this effort (lowest variant when unsure), best first."""
+    picks = [(ranking.score(model, effort), model) for model in ids]
+    return sorted(((score, model) for score, model in picks if score is not None),
+                  key=lambda item: (-item[0], item[1]))
+
+
+SNAPSHOT = ROOT / "config/conservative-pe-aa-snapshot.json"
+
+
+def snapshot_scores(path=SNAPSHOT):
+    """Exact model id -> score from the dated AA snapshot, or {} when unreadable."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8")).get("scores")
+    except (OSError, ValueError, AttributeError):
+        return {}
+    if not isinstance(raw, dict):
+        return {}
+    return {k: float(v) for k, v in raw.items()
+            if isinstance(k, str) and type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 100}
+
+
 def summary_table(ranking, scores, rows, extra=()):
     if not ranking:
         return f"AA ranking: {ranking.status} (no model scores; age-based refresh only)\n"
@@ -320,14 +382,29 @@ def openrouter_free_left(session, key):
 class Upgrades:
     """Callable for plan_reports: minimum AA score to replace an existing report, or None."""
 
-    def __init__(self, ranking, rows, scores):
+    def __init__(self, ranking, rows, scores, snapshot=None):
         self.ranking, self.rows = ranking, rows
         self.best = max(scores.values(), default=None)
         self.thresholds = {}
         self.unrated = {}
+        self.snapshot = snapshot_scores() if snapshot is None else snapshot
+        self.from_snapshot = {}
+
+    def fallback(self, old):
+        """Dated snapshot score minus SNAPSHOT_PENALTY for the exact model id, when the live index no longer names it."""
+        if not isinstance(old, dict) or old.get("modelEffort") == UNVERIFIED_EFFORT or deepseek_v41(old.get("model")):
+            return None
+        value = self.snapshot.get(old.get("model")) if isinstance(old.get("model"), str) else None
+        if value is None:
+            return None
+        model = str(old["model"])[:80]
+        self.from_snapshot[model] = self.from_snapshot.get(model, 0) + 1
+        return max(0.0, value - SNAPSHOT_PENALTY)
 
     def __call__(self, old):
         value = report_score(self.ranking, old, self.rows)
+        if value is None:
+            value = self.fallback(old)
         if value is None:
             model = str(old.get("model") or old.get("provider") or "-")[:80]
             self.unrated[model] = self.unrated.get(model, 0) + 1

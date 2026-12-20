@@ -458,6 +458,137 @@ class MainTests(unittest.TestCase):
         self.assertNotIn(KEY, content)
 
 
+GEMINI_ITEMS = [item("gemini-helium-high", "Gemini Helium (High)", 55),
+                item("gemini-helium-xhigh", "Gemini Helium (xhigh)", 57)]
+
+
+def gemini_listing(*names, token=None):
+    rows = [{"name": "models/" + name, "supportedGenerationMethods": ["generateContent", "countTokens"]}
+            for name in names]
+    return response(payload={"models": rows, **({"nextPageToken": token} if token else {})})
+
+
+class GeminiDiscoveryTests(unittest.TestCase):
+    def test_catalog_pages_filters_and_sends_the_key_in_a_header_only(self):
+        session = Mock()
+        embed = {"name": "models/gemini-embedding-2", "supportedGenerationMethods": ["embedContent"]}
+        session.get.side_effect = [
+            gemini_listing("gemini-helium", "gemini-4-hydrogen", "gemini-3.8-flash-tts", token="next"),
+            response(payload={"models": [embed, {"name": "models/gemini-4-hydrogen-image",
+                                                  "supportedGenerationMethods": ["generateContent"]},
+                                          {"name": "models/gemma-5-27b", "supportedGenerationMethods": ["generateContent"]},
+                                          {"name": "models/gemini-helium"}, "broken"]}),
+        ]
+        self.assertEqual(aa.gemini_catalog(session, KEY), ["gemini-helium", "gemini-4-hydrogen"])
+        first, second = session.get.call_args_list
+        self.assertEqual(first.args[0], aa.GEMINI_BASE + "/models")
+        self.assertEqual(first.kwargs["headers"]["x-goog-api-key"], KEY)
+        self.assertNotIn(KEY, json.dumps(first.kwargs["params"]))
+        self.assertEqual(second.kwargs["params"]["pageToken"], "next")
+
+    def test_catalog_fails_soft_and_needs_a_key(self):
+        session = Mock()
+        self.assertEqual(aa.gemini_catalog(session, " "), [])
+        session.get.assert_not_called()
+        session.get.return_value = response(403)
+        self.assertEqual(aa.gemini_catalog(session, KEY), [])
+        session.get.side_effect = requests.ConnectionError()
+        self.assertEqual(aa.gemini_catalog(session, KEY), [])
+
+    def test_best_gemini_models_use_the_requested_effort(self):
+        rank = aa.Ranking("5.1", aa.parse_entries(ITEMS + GEMINI_ITEMS), {}, "ok")
+        self.assertEqual(aa.best_gemini_models(rank, ["gemini-4-hydrogen", "gemini-helium", "gemini-unknown"]),
+                         [(55, "gemini-helium"), (51, "gemini-4-hydrogen")])
+
+    def test_gemini_route_is_validated_and_needs_the_key(self):
+        row = m.aa_gemini_provider("gemini-helium")
+        self.assertEqual((row["thinking_level"], row["daily_limit"], row["secret"]), ("HIGH", 18, "GEMINI_API_KEY"))
+        m.check_openrouter(row)
+        for bad in (dict(row, model="vendor/gemini-helium"), dict(row, model="gemini-../x"), dict(row, daily_limit=19),
+                    dict(row, thinking_level="LOW"), dict(row, base_url="https://example.com/v1"),
+                    dict(row, secret="OPENROUTER_API_KEY"), dict(row, counts_failed_requests=False)):
+            with self.subTest(bad=bad), self.assertRaises(m.Invalid):
+                m.check_openrouter(bad)
+        providers = m.Providers(Mock(), {"GEMINI_API_KEY": "fake"}, sleep=Mock(), clock=lambda: 0)
+        providers.add_route(row)
+        self.assertEqual(providers.rows[m.GEMINI_AA_ROUTE]["model"], "gemini-helium")
+        with self.assertRaises(m.Invalid):
+            m.Providers(Mock(), {"GROQ_API_KEY": "fake"}, sleep=Mock(), clock=lambda: 0).add_route(row)
+
+    def test_snapshot_scores_reports_the_live_index_no_longer_names(self):
+        rows = {row["id"]: row for row in m.load_providers()}
+        rank = aa.Ranking("5.1", aa.parse_entries([item("gemini-helium-high", "Gemini Helium (High)", 55)]), {}, "ok")
+        upgrader = aa.Upgrades(rank, rows, {"gemini-aa": 55},
+                               snapshot={"gemini-3.8-flash": 22, "deepseek-v4-1-flash-261214": 40})
+        # Snapshot 22, minus the 5-point old-score penalty, plus MIN_GAIN 3.
+        self.assertEqual(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash"}), 20)
+        self.assertIsNone(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash",
+                                    "modelEffort": aa.UNVERIFIED_EFFORT}))
+        self.assertIsNone(upgrader({"provider": "orcarouter-aa", "model": "deepseek-v4-1-flash-261214"}))
+        self.assertIsNone(upgrader({"provider": "x", "model": "vendor/unknown"}))
+        self.assertEqual(upgrader.from_snapshot, {"gemini-3.8-flash": 1})
+        self.assertEqual(upgrader.unrated, {"gemini-3.8-flash": 1, "deepseek-v4-1-flash-261214": 1, "vendor/unknown": 1})
+        self.assertTrue(aa.snapshot_scores())  # the committed snapshot parses
+
+    def run_main(self, listing, *, existing=None):
+        import os
+        import sys
+        from unittest.mock import patch
+        session = Mock()
+        session.get.side_effect = [
+            response(payload={"intelligence_index_version": "5.1", "data": ITEMS + GEMINI_ITEMS,
+                              "pagination": {"has_more": False}}),
+            listing,
+        ]
+        session.post.return_value = response(payload={"modelVersion": "gemini-helium", "candidates": [
+            {"finishReason": "STOP", "content": {"parts": [{"text": json.dumps(ANSWER)}]}}]})
+        stamp = m.now()
+        state = m.empty_budget(stamp)
+        provider = m.Providers(session, {"GEMINI_API_KEY": KEY}, state=state, sleep=Mock(), clock=lambda: 0,
+                               current=lambda: stamp)
+        selected = [dict(PUBLIC, symbol="AAA")]
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "reports"
+            output.mkdir()
+            if existing:
+                answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=existing[0], model=existing[1])
+                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=2))
+            path = Path(directory) / "summary"
+            run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
+                       "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "GEMINI_API_KEY": KEY}
+            with (patch.dict(os.environ, run_env, clear=True),
+                  patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
+                  patch.object(m, "public_symbols", return_value=["AAA"]),
+                  patch.object(m.subprocess, "run", return_value=Mock(stdout=json.dumps(selected))),
+                  patch.object(m, "budget_state", return_value=state),
+                  patch.object(m.requests, "Session", return_value=session),
+                  patch.object(m, "Providers", return_value=provider),
+                  patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
+                  patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
+                  patch.object(m, "evidence_for", side_effect=lambda c, *a: (c, NEWS, SEGMENTS))):
+                m.main()
+            report = json.loads((output / "AAA.json").read_text())
+            return provider, session, path.read_text(encoding="utf-8"), report
+
+    def test_daily_main_adds_a_new_higher_scored_gemini_model(self):
+        provider, session, content, report = self.run_main(
+            gemini_listing("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-helium"),
+            existing=("gemini-hydrogen", "gemini-4-hydrogen"))
+        self.assertEqual(provider.rows[m.GEMINI_AA_ROUTE]["model"], "gemini-helium")
+        self.assertEqual((report["provider"], report["model"]), (m.GEMINI_AA_ROUTE, "gemini-helium"))
+        self.assertIn("/models/gemini-helium:generateContent", session.post.call_args.args[0])
+        self.assertIn("AA upgrades: planned 1 | replaced 1", content)
+        self.assertIn("| gemini-aa | gemini-helium | 55 |", content)
+        self.assertIn("| gemini api | gemini-helium | 55 |", content)
+        self.assertNotIn(KEY, content)
+
+    def test_daily_main_adds_no_gemini_route_without_a_better_new_model(self):
+        provider, _, content, _ = self.run_main(gemini_listing("gemini-4-hydrogen", "gemini-3.8-flash"))
+        self.assertNotIn(m.GEMINI_AA_ROUTE, provider.rows)
+        self.assertNotIn("| gemini-aa |", content)
+
+
 class PreviewTests(unittest.TestCase):
     def test_preview_names_each_routes_model_without_model_requests(self):
         from scripts import conservative_pe_aa_preview as preview
