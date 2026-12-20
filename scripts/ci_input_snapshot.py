@@ -25,7 +25,8 @@ DIGEST = re.compile(r"[0-9a-f]{64}")
 WORLD_RECORDS = "world-records/"
 WORLD_RESOLVER = Path(__file__).resolve().parents[1] / "atlas/tests/fixtures/world-records/resolve.py"
 OVERLAYS = ("docs/report/research", "docs/report/financials", "docs/report/fundamentals",
-            "docs/report/universe.json", "docs/report/growth.json", "docs/report/kline-corrections.json", "data")
+            "docs/report/universe.json", "docs/report/growth.json", "docs/report/kline-corrections.json",
+            "docs/report/kline-quarantine.json", "docs/report/kline-correction-events", "data")
 WORLD_INDEX = "docs/report/research/world-assets.json"
 WORLD_BUNDLE = (WORLD_INDEX, "docs/report/research/candles", "data/world")
 REFS = {part: "refs/heads/" + branch for part, branch in

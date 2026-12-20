@@ -41,9 +41,9 @@
   },
   "append_only": ["docs/report/breakouts-archive/*.json", "docs/report/signal-ledger/*.json", "docs/report/signal-ledger-meta/ambush-v2.json"],
   "records": {
-    "daily": ["data/*.csv", "docs/report/kline-corrections.json"],
-    "research": ["data/world/*.csv", "docs/report/kline-corrections.json"],
-    "universe": ["docs/report/kline-corrections.json", "docs/report/market-warnings-log.csv"],
+    "daily": ["data/*.csv", "docs/report/kline-corrections.json", "docs/report/kline-quarantine.json", "docs/report/kline-correction-events/*.json.gz"],
+    "research": ["data/world/*.csv", "docs/report/kline-corrections.json", "docs/report/kline-quarantine.json", "docs/report/kline-correction-events/*.json.gz"],
+    "universe": ["docs/report/kline-corrections.json", "docs/report/kline-quarantine.json", "docs/report/kline-correction-events/*.json.gz", "docs/report/market-warnings-log.csv"],
     "financials": ["docs/report/financials/**"],
     "fundamentals": ["docs/report/financials/**", "docs/report/fundamentals/tw-financials-finmind.json"],
     "atlas": ["docs/.nojekyll"],
@@ -65,6 +65,8 @@
     },
     "records": {
       "docs/report/kline-corrections.json": {"writers": ["daily", "research", "universe"], "conflict": "merge-journal"},
+      "docs/report/kline-quarantine.json": {"writers": ["daily", "research", "universe"], "conflict": "merge-journal"},
+      "docs/report/kline-correction-events/*.json.gz": {"writers": ["daily", "research", "universe"], "conflict": "merge-journal"},
       "docs/report/financials/**": {"writers": ["financials", "fundamentals"], "conflict": "reject"}
     }
   }

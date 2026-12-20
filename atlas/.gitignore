@@ -21,3 +21,5 @@ scripts/*.tmp
 public/symbols/directory.json
 public/symbols/*.tmp
 public/valuation/
+
+/.inputs/

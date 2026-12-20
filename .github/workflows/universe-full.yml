@@ -311,6 +311,7 @@ jobs:
         id: publish_generated
         if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: |
+          python scripts/kline_journal.py migrate docs/report/kline-corrections.json
           python scripts/generated_branch.py publish universe \
             --exclude-path docs/report/breadth-us-calibration.json \
             --exclude-path docs/report/breadth-us-history.csv \
@@ -334,6 +335,8 @@ jobs:
           if [ -f docs/report/market-warnings-log.csv ]; then git add -f -- docs/report/market-warnings-log.csv; fi
           if [ -f docs/report/breakouts-history.json ]; then git add -f -- docs/report/breakouts-history.json; fi
           if [ -f docs/report/kline-corrections.json ]; then git add -- docs/report/kline-corrections.json; fi
+          if [ -f docs/report/kline-quarantine.json ]; then git add -- docs/report/kline-quarantine.json; fi
+          if [ -d docs/report/kline-correction-events ]; then git add -A -- docs/report/kline-correction-events; fi
           # The same immutable 20-calendar-day snapshots are committed before cutover too.
           if [ -d docs/report/breakouts-archive ]; then
             git add --ignore-removal -- docs/report/breakouts-archive

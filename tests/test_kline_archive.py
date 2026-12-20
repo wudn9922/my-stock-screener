@@ -1175,7 +1175,7 @@ class JournalTests(_ArchiveCase):
                 return str(counts[0])
 
             def publish_one(self, branch, base, patterns, message):
-                if branch != "main" or patterns != [ka.LOG]:
+                if branch != "main" or patterns != sorted(generated_branch.UNION_JOURNALS):
                     raise AssertionError("Publisher escaped the journal allowlist")
                 counts[0] += 1
                 if counts[0] == 1:
@@ -1183,7 +1183,13 @@ class JournalTests(_ArchiveCase):
                 return True
 
         def read(*args):
-            return json.dumps(snapshots[int(args[-1].split(":")[0])]).encode()
+            ref, filename = args[-1].split(":", 1)
+            state = snapshots[int(ref)]
+            if ref == "0":
+                return json.dumps(state).encode()  # first writer used v1
+            # The racing writer on the retry migrated to v2; old checkout has none of its parts.
+            files = generated_branch.journals.pack(state, force=True)
+            return files[filename.removeprefix("docs/report/")]
 
         with patch.object(generated_branch, "Storage", return_value=Store()), patch.object(generated_branch, "git", side_effect=read):
             self.assertTrue(kg.publish_main_journal(self.archive, sleep=lambda _: None, main_root=main))

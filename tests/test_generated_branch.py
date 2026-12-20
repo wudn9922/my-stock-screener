@@ -588,6 +588,32 @@ class GeneratedStorageTests(unittest.TestCase):
         self.store.publish("daily")  # A rerun must neither lose nor duplicate events.
         self.assertEqual(json.loads(self.body(self.remote("main"), journal)), merged)
 
+    def test_concurrent_split_journals_verify_projection_and_prune_superseded_parts(self):
+        prefix = "docs/report/"
+        local = self.journal("SHARED", "LOCAL")
+        remote = self.journal("SHARED", "REMOTE")
+        for logical in (local, remote):
+            row = logical["events"][-1]
+            row["status"] = "quarantined"
+            logical["quarantined"] = [dict(symbol=row["symbol"], date=row["date"], reason=row["reason"])]
+        family = gb.journals.pack(local, force=True)
+        for name, body in family.items():
+            self.write(prefix + name, body)
+        old = gb.journals.pack(remote, force=True)
+        self.concurrent_main({prefix + name: body for name, body in old.items()})
+        self.store.publish("daily")
+        tip = self.remote("main")
+        merged, split = gb.git_journal(self.store.entries(tip))
+        self.assertTrue(split)
+        self.assertEqual(sorted(e["id"] for e in merged["events"]), ["LOCAL", "REMOTE", "SHARED"])
+        self.assertEqual({q["symbol"] for q in merged["quarantined"]}, {"LOCAL", "REMOTE"})
+        shard_paths = {prefix + n for n in old if gb.journals.shard_path(n)}
+        self.assertTrue(shard_paths)
+        self.assertFalse(shard_paths.intersection(self.store.entries(tip)))
+        self.store.publish("daily")
+        again, _ = gb.git_journal(self.store.entries(self.remote("main")))
+        self.assertEqual(again, merged)
+
     def test_journal_unions_repeated_push_races_with_bounded_retries(self):
         journal = "docs/report/kline-corrections.json"
         self.write(journal, json.dumps(self.journal("LOCAL")).encode())
@@ -1007,7 +1033,7 @@ class InventoryTests(unittest.TestCase):
         config = json.loads((REPO / ".github/generated-paths.json").read_text())
         self.assertEqual(shared_owner_violations(config), [])
         self.assertEqual(len(config["shared_paths"]["owners"]), 11)
-        self.assertEqual(len(config["shared_paths"]["records"]), 2)
+        self.assertEqual(len(config["shared_paths"]["records"]), 4)
 
     def test_new_or_stale_declarations_do_not_authorize_overlap(self):
         config = json.loads((REPO / ".github/generated-paths.json").read_text())

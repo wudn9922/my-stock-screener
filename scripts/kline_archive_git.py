@@ -122,10 +122,24 @@ def publish_main_journal(path, sleep=time.sleep, main_root=None):
         head = store.fetch("main")
         text = generated.git("show", f"{head}:{archive.LOG}")
         target = Path(main_root or ROOT) / archive.LOG
+        family = {}
+        def lookup(name, ref=head, parts=family):
+            body = generated.git("show", f"{ref}:{generated.JOURNAL_DIR}{name}")
+            parts[name] = body
+            return body
+        # Validate and hydrate siblings from the SAME commit, never from the
+        # workflow's possibly older checkout. The separate archive journal stays v1.
+        generated.journals.unpack(text, lookup)
+        for name, data in family.items():
+            dest = target.parent / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
         archive.atomic(target, text.decode())
-        archive.merge_main_log(path, target)
+        archive.ki._load_log.cache_clear()
+        if not archive.merge_main_log(path, target):
+            return False
         try:
-            return store.publish_one("main", head, [archive.LOG], "Record permanent K-line archive adjustments")
+            return store.publish_one("main", head, sorted(generated.UNION_JOURNALS), "Record permanent K-line archive adjustments")
         except ValueError as exc:
             if "Concurrent same-path change" not in str(exc):
                 raise

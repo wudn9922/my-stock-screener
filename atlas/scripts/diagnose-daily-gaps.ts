@@ -1,4 +1,4 @@
-/** Offline scan. Bundle with esbuild and pass CURRENT_ARCHIVE PREVIOUS_ARCHIVE DATA_DIR CLOSURES_JSON.
+/** Offline scan. First run node --experimental-strip-types scripts/prepare-kline-quarantine.ts in atlas/. Bundle with esbuild and pass CURRENT_ARCHIVE PREVIOUS_ARCHIVE DATA_DIR CLOSURES_JSON.
  * Each archive directory must be a complete checkout of a pinned kline-archive revision.
  * DATA_DIR is a local daily snapshot, used as a comparison sample rather than an authenticated live feed.
  * Optional arguments are SYMBOL (default ZTS) and Yahoo-shaped recent and full daily responses for that symbol.
@@ -15,7 +15,7 @@ import { closedMarketDates, marketClosuresSchema } from '../src/market-data/Mark
 import { calendarDate, getMarketProfile } from '../src/market-data/MarketProfile';
 import type { Bar, BarResult } from '../src/market-data/MarketDataProvider';
 import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
-import { quarantined } from '../../docs/report/kline-corrections.json';
+import { quarantined } from '../.inputs/compiled-kline-quarantine.json';
 
 const [current, previous, data, closures, traceSymbol = 'ZTS', recentFile, fullFile] = process.argv.slice(2);
 if (!current || !previous || !data || !closures) {

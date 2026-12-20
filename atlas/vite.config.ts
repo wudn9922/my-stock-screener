@@ -1,5 +1,6 @@
 import { secProxy } from './src/fundamentals/secProxy';
 import { defineConfig } from 'vitest/config';
+import { prepareQuarantine } from './scripts/prepare-kline-quarantine';
 import { fileURLToPath } from 'node:url';
 import { loadEnv } from 'vite';
 import { marketProxyCsp } from './src/app/marketProxyCsp';
@@ -7,6 +8,7 @@ import react from '@vitejs/plugin-react';
 import { versionedServiceWorker } from './src/app/buildPlugins';
 import { yahooProxy } from './src/market-data/yahooProxy';
 export default defineConfig(({ mode }) => {
+  prepareQuarantine();
   const env = loadEnv(mode, fileURLToPath(new URL('.', import.meta.url)), 'VITE_');
   const isStaticHosting = process.env.VITE_STATIC_HOSTING === '1';
   // Playwright can serve local fixtures, but local dev API paths must never

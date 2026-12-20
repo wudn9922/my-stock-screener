@@ -25,6 +25,8 @@ else
     guard
     overlay
     git add docs/report/research data docs/report/kline-corrections.json
+    if [ -f docs/report/kline-quarantine.json ]; then git add docs/report/kline-quarantine.json; fi
+    if [ -d docs/report/kline-correction-events ]; then git add -A -- docs/report/kline-correction-events; fi
     if git diff --cached --quiet; then
       echo 'No research data changes; no commit or Pages deployment.'
       exit 0

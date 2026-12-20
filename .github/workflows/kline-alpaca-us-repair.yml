@@ -56,6 +56,8 @@ jobs:
           if [ "$REPAIR_APPLY" = true ]; then
             python scripts/kline_archive.py verify --archive-dir "$archive" --base "$(cat "$output/archive-base")"
             git add -- data docs/report/kline-corrections.json
+            if [ -f docs/report/kline-quarantine.json ]; then git add -- docs/report/kline-quarantine.json; fi
+            if [ -d docs/report/kline-correction-events ]; then git add -A -- docs/report/kline-correction-events; fi
             git -C "$archive" add -A
             git diff --cached --binary > "$output/main.patch"
             git -C "$archive" diff --cached --binary > "$output/archive.patch"
@@ -118,7 +120,10 @@ jobs:
           from scripts.kline_archive_git import assert_archive
           assert_archive('.cache/kline-archive')
           paths = subprocess.check_output(['git', 'diff', '--cached', '--name-only'], text=True).splitlines()
-          assert all(p == 'docs/report/kline-corrections.json' or
+          from scripts.generated_branch import journal_member
+          from scripts.kline_journal import read_path
+          read_path('docs/report/kline-corrections.json')  # reject a partial or mismatched family
+          assert all(journal_member(p) or
                      (p.startswith('data/') and p.endswith('.csv')) for p in paths), paths
           PY
           for repo in . "$archive"; do

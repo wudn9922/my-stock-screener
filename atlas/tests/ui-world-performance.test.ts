@@ -25,7 +25,7 @@ import {
 } from '../src/pages/worldPerformance';
 
 // These fixed sessions are unrelated to the generated archive quarantine ledger.
-vi.mock('../../docs/report/kline-corrections.json', () => ({ quarantined: [] }));
+vi.mock('../.inputs/compiled-kline-quarantine.json', () => ({ quarantined: [] }));
 
 const day = (iso: string) => Date.parse(`${iso}T13:30:00Z`) / 1000;
 const bars = (rows: [string, number][]): CloseBar[] => rows.map(([date, close]) => ({ time: day(date), close }));

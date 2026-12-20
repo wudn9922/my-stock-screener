@@ -70,7 +70,7 @@ jobs:
         env:
           KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
         run: |
-          cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
+          python scripts/kline_journal.py export docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
           python -m unittest discover -s tests -v
           python -m pytest tests/test_breadth_signals.py tests/test_breadth_calibration_rollout.py -q
   python:
@@ -145,7 +145,7 @@ jobs:
         env:
           KLINE_CORRECTIONS_LOG: /tmp/test-kline-corrections.json
         run: |
-          cp docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
+          python scripts/kline_journal.py export docs/report/kline-corrections.json "$KLINE_CORRECTIONS_LOG"
           python -m unittest discover -s tests -v
           python -m pytest tests/test_breadth_signals.py tests/test_breadth_calibration_rollout.py -q
       - name: Offline cash dividends dry-run on actual financial records

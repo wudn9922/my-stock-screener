@@ -23,11 +23,48 @@ import time
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from kline_journal import dump_journal, merge_logs, prune_main_journal
+import kline_journal as journals
+from kline_journal import merge_logs, prune_main_journal
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG = ROOT / ".github/generated-paths.json"
-UNION_JOURNALS = {"docs/report/kline-corrections.json"}
+JOURNAL_DIR = "docs/report/"
+JOURNAL = JOURNAL_DIR + journals.HEAD
+UNION_JOURNALS = {JOURNAL, JOURNAL_DIR + journals.PROJECTION, JOURNAL_DIR + journals.PARTS + "/*.json.gz"}
+
+
+def journal_member(path):
+    return path in (JOURNAL, JOURNAL_DIR + journals.PROJECTION) or (
+        path.startswith(JOURNAL_DIR) and journals.shard_path(path[len(JOURNAL_DIR):]))
+
+
+def git_journal(tree):
+    def lookup(name):
+        entry = tree.get(JOURNAL_DIR + name)
+        if not entry or entry[0] != "100644":
+            raise ValueError("Invalid K-line correction log: missing or changed journal family")
+        return git("cat-file", "blob", entry[1])
+    raw = lookup(journals.HEAD)
+    return journals.unpack(raw, lookup), json.loads(raw).get("version") == 2
+
+
+def journal_patch(local, current, original):
+    # Reconstruct the coherent latest tree even on a second push race; never
+    # union hashes or quarantine projections independently of their evidence.
+    payload, split = local
+    if JOURNAL in current:
+        remote, remote_split = git_journal(current)
+        split |= remote_split
+        if current[JOURNAL] != original.get(JOURNAL):
+            payload = merge_logs(remote, payload)
+            if not split:
+                payload = prune_main_journal(payload)
+    parts = journals.pack(payload, force=split)
+    entries = {JOURNAL_DIR + name: ("100644", git("hash-object", "-w", "--stdin", data=data).decode().strip())
+               for name, data in parts.items()}
+    paths = entries.keys() | {p for p in current if journal_member(p)}
+    return {p: entries.get(p) for p in paths if entries.get(p) != current.get(p)}
+
 WARNINGS_LOG = "docs/report/market-warnings-log.csv"
 # Written by both the daily report (main.py) and the full-market job; each keeps
 # the other's markets, so a concurrent write merges per market instead of failing.
@@ -291,7 +328,14 @@ class Storage:
                         raise ValueError("Refusing a partial breadth calibration switch: " + reason)
                     print(f"::warning::Kept published {path}: {reason}")
                     del delta[path]
-        if not delta:
+        family = None
+        if branch == "main" and any(journal_member(p) for p in delta):
+            if not delta.get(JOURNAL):
+                raise ValueError("Invalid K-line correction log: journal deletion or unbound part")
+            # The local artifact set was read relative to this exact base, not the newest remote.
+            family = git_journal({**original, **delta})
+            delta = {p: v for p, v in delta.items() if not journal_member(p)}
+        if not delta and family is None:
             print(f"No {branch} changes")
             return False
         for attempt in range(5):
@@ -307,7 +351,7 @@ class Storage:
                 # Only the append-only journal (main) and the per-market universe
                 # (generated) merge. Deletion, mode changes and all other conflicts
                 # remain fail-closed.
-                mergeable = UNION_JOURNALS | {WARNINGS_LOG} if branch == "main" else {UNIVERSE} if branch == "generated" else set()
+                mergeable = {WARNINGS_LOG} if branch == "main" else {UNIVERSE} if branch == "generated" else set()
                 if any(
                     p not in mergeable or not current.get(p) or not delta[p]
                     or current[p][0] != "100644" or delta[p][0] != "100644"
@@ -326,23 +370,15 @@ class Storage:
                         continue
                     remote = json.loads(git("cat-file", "blob", current[path][1]))
                     local = json.loads(git("cat-file", "blob", delta[path][1]))
-                    if path == UNIVERSE:
-                        merged = merge_universe(remote, local)
-                        body = json.dumps(merged, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
-                        label = "full-market universe per market"
-                    else:
-                        for journal in (remote, local):
-                            if (journal.get("version") != 1 or not isinstance(journal.get("events"), list)
-                                    or not isinstance(journal.get("quarantined"), list)):
-                                raise ValueError("Invalid K-line correction log; refusing concurrent union")
-                        merged = prune_main_journal(merge_logs(remote, local))
-                        body = dump_journal(merged).encode()
-                        label = "correction journal"
+                    merged = merge_universe(remote, local)
+                    body = json.dumps(merged, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode()
+                    label = "full-market universe per market"
                     delta[path] = ("100644", git("hash-object", "-w", "--stdin", data=body).decode().strip())
                     original[path] = current[path]
                     print(f"Merged concurrent {label} on attempt {attempt + 1}: {path}")
             with self.index(head) as env:
-                self.update_index(delta, env)
+                changes = delta if family is None else {**delta, **journal_patch(family, current, original)}
+                self.update_index(changes, env)
                 tree = git("write-tree", env=env).decode().strip()
             if tree == git("rev-parse", head + "^{tree}").decode().strip():
                 return head
