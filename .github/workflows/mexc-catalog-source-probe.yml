@@ -1,0 +1,25 @@
+name: MEXC public catalogue source diagnostics
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'scripts/build_mexc_equity_catalog.py'
+      - 'scripts/mexc_catalog/**'
+      - '.github/workflows/mexc-catalog-source-probe.yml'
+permissions:
+  contents: read
+jobs:
+  public-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 4
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: pip install -c requirements.txt lxml
+      # Outcome is evidence, not a release gate. No credentials, database,
+      # report publication, production workflow, or notification action.
+      - run: python -m scripts.mexc_catalog.public_probe
