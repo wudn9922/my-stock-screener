@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
 import datetime as dt
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
+import difflib
 import email.utils
 import json
 import math
@@ -217,6 +218,23 @@ NEWS_NOISE = {
 }
 
 
+# Quote, chart and auto-generated ticker pages are not news even when they say "earnings".
+QUOTE_PAGE = re.compile(
+    r"\bstock price,? news\b|\bstock price and data\b|\bstock price today\b|\blive (?:streaming )?share prices\b|"
+    r"\(\$?[A-Z0-9.]{1,10}\) stock chart\s*$|\bstock quote\s*$|"
+    r"【\s*\d{1,2}:\d{2}\s*即時新聞】|【[^】]{0,12}股價(?:漲幅|跌幅)】|即時股價變動|即時報價", re.I)
+# Two outlets repeating one release share its figures; years and plain integers are not enough.
+TITLE_FIGURE = re.compile(r"\d+(?:[.,]\d+)+%?|\d+%")
+
+
+def same_story(title, other):
+    a, b = (re.sub(r"[\W_]+", "", value).casefold() for value in (title, other))
+    if a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.8:
+        return True
+    figures = set(TITLE_FIGURE.findall(title)) & set(TITLE_FIGURE.findall(other))
+    return len(figures) >= 2
+
+
 def news_noise_reason(title):
     if SUBSTANTIVE_NEWS.search(title):
         return None
@@ -250,15 +268,24 @@ def news_items(session, symbol, market, name, today):
             day = email.utils.parsedate_to_datetime(item.findtext("pubDate", "")).date()
         except (ValueError, TypeError, AttributeError):
             continue
-        if re.search(r"排行榜|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or news_noise_reason(title):
+        if (re.search(r"排行榜|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
+                or news_noise_reason(title)):
             continue
         matches = alias in title if language else re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", title, re.I)
         finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
             r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
         if (https(url) and urlparse(url).hostname == "news.google.com" and urlparse(url).path.startswith("/rss/articles/")
                 and len(url) <= 4096 and matches and (finance or SUBSTANTIVE_NEWS.search(title)) and 0 <= (today - day).days <= 30):
-            found.setdefault(url, {"url": url, "date": day.isoformat(), "title": title[:300]})
-    return sorted(found.values(), key=lambda row: row["date"], reverse=True)[:8]
+            row = {"url": url, "date": day.isoformat(), "title": title[:300]}
+            publisher = " ".join(source.split())[:80]
+            if publisher:
+                row["publisher"] = publisher  # lets the model weigh the outlet; the RSS link hides it
+            found.setdefault(url, row)
+    kept = []
+    for row in sorted(found.values(), key=lambda row: row["date"], reverse=True):
+        if not any(same_story(row["title"], other["title"]) for other in kept):
+            kept.append(row)
+    return kept[:8]
 
 
 SEGMENT_PARSER_VERSION = 4
