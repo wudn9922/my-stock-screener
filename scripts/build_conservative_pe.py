@@ -2490,8 +2490,36 @@ def followup_has_budget(path, current, env):
             or (cap == DAILY_LIMIT and (hint or env.get("PROJECT_REVIEW_PRESENT") == "1")))
 
 
-def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None):
+FOCUS_LIMIT = 10
+FOCUS_SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.-]{0,11}")
+
+
+def focus_symbols(env=os.environ):
+    """Owner-named stocks for a manual run (CONSERVATIVE_PE_FOCUS), redone first even when recent."""
+    raw = env.get("CONSERVATIVE_PE_FOCUS") or ""
+    found = []
+    for part in re.split(r"[\s,]+", raw.strip().upper()):
+        if part and FOCUS_SYMBOL.fullmatch(part) and part not in found:
+            found.append(part)
+    return found[:FOCUS_LIMIT]
+
+
+def resolve_focus(names, selected):
+    """Map names like 2330 or ZTS to selected symbols such as 2330.TW; returns (symbols, unknown)."""
+    chosen, unknown = [], []
+    for name in names:
+        match = next((s for s in (name, name + ".TW", name + ".TWO") if s in selected), None)
+        if match is None:
+            unknown.append(name)
+        elif match not in chosen:
+            chosen.append(match)
+    return chosen, unknown
+
+
+def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None, focus=()):
     """Missing, policy/baseline changes and REFRESH_DAYS-old reports first.
+
+    focus: symbols named for a manual run, redone ahead of everything even when recent.
 
     upgrade(old_report) -> minimum AA score or None. A current report is only
     re-analyzed after all of those, and only by a provider reaching that score;
@@ -2507,6 +2535,9 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
         if last_attempt == state["day"]:
             continue
         path = output / (symbol + ".json")
+        if symbol in focus:
+            candidates.append((-2, focus.index(symbol), "", 0, symbol, company))
+            continue
         if recent(path, current, company["baseline"]):
             if upgrade is None:
                 continue
@@ -3094,7 +3125,12 @@ def main():
     deferred = {symbol: hold for symbol, company in eligible.items()
                 if (hold := input_holds.active(company, current.date(), sec))}
     eligible = {symbol: company for symbol, company in eligible.items() if symbol not in deferred}
-    chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader)
+    focus, unknown_focus = resolve_focus(focus_symbols(), eligible)
+    if unknown_focus:
+        print("Named stocks not eligible for analysis now:", ", ".join(unknown_focus))
+    if focus:
+        print("Named stocks redone first:", ", ".join(focus))
+    chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader, focus=focus)
     extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
         # Keep initial evidence ordering, but put all unpublished reports
@@ -3108,6 +3144,8 @@ def main():
         rest = [r for r in chosen if r["symbol"] not in reserved]
         chosen = missing_first + pending
         chosen.extend(rest[:max(0, cap - state["used"] - len(chosen))])
+        # Named stocks stay first, whatever else this sweep adds.
+        chosen.sort(key=lambda r: r["symbol"] not in focus)
     changes_from = len(REPORT_CHANGES)
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
                              upgrade=eligible if extra and not private else None,

@@ -83,6 +83,18 @@ class ReportWindowTests(unittest.TestCase):
         plan = m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW)
         self.assertEqual([p["symbol"] for p in plan], ["NEW", "THIN", "AGED"])
 
+    def test_named_stocks_are_redone_first_even_when_recent(self):
+        selected = {s: dict(PUBLIC, symbol=s) for s in ("NEW", "DONE", "2330.TW")}
+        for symbol in ("DONE", "2330.TW"):
+            m.write_report(self.output / (symbol + ".json"), selected[symbol], self.answer,
+                           NOW - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
+        focus, unknown = m.resolve_focus(m.focus_symbols({"CONSERVATIVE_PE_FOCUS": " 2330, done,nope;x nope"}), selected)
+        self.assertEqual((focus, unknown), (["2330.TW", "DONE"], ["NOPE"]))
+        plan = m.plan_reports(selected, m.empty_budget(NOW), 2, self.output, NOW, focus=focus)
+        self.assertEqual([p["symbol"] for p in plan], ["2330.TW", "DONE"])
+        self.assertEqual([p["symbol"] for p in m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW)],
+                         ["NEW"])
+
     def test_first_analysis_prompt_has_more_room_and_says_so(self):
         from scripts import conservative_pe_quantitative as quantitative
 
@@ -114,6 +126,10 @@ class SecHistoryTests(unittest.TestCase):
                                 "0000796343-26-000050", "0000796343-25-000010"],
             "filingDate": ["2026-12-09", "2026-09-09", "2026-09-01", "2026-08-01", "2026-03-01"],
             "items": ["2.02,9.01", "2.02,9.01", "", "5.02", "2.02,9.01"]}}}
+
+    def test_named_stocks_wait_first_even_after_a_half_year_analysis(self):
+        self.assertEqual(releases.waiting_symbols(self.reports, self.financials, ["DONE", "2330.TW", "ZZZ"]),
+                         ["DONE", "ABC"])
 
     def test_earnings_filings_are_item_2_02_eight_ks_of_the_half_year(self):
         rows = releases.earnings_filings(self.submissions(), CIK, dt.date(2026, 12, 20))
