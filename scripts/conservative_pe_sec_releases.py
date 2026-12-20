@@ -15,6 +15,7 @@ import argparse
 import datetime as dt
 from html.parser import HTMLParser
 import json
+import os
 from pathlib import Path
 import re
 import sys
@@ -203,12 +204,14 @@ def keep(cache, symbol, release, today, *, history_read_on=None):
     temporary.replace(path)
 
 
-def waiting_symbols(reports=REPORTS, financials=FINANCIALS):
-    """US stocks without a half-year analysis: no report first, then the oldest reports."""
+def waiting_symbols(reports=REPORTS, financials=FINANCIALS, focus=()):
+    """US stocks without a half-year analysis: named stocks, no report, then the oldest reports."""
+    named = [symbol for symbol in focus if SYMBOL.fullmatch(symbol) and not symbol.endswith((".TW", ".TWO"))
+             and (Path(financials) / (symbol + ".json")).is_file()]
     missing, dated = [], []
     for path in sorted(Path(financials).glob("*.json")):
         symbol = path.stem
-        if not SYMBOL.fullmatch(symbol) or symbol.endswith((".TW", ".TWO")):
+        if not SYMBOL.fullmatch(symbol) or symbol.endswith((".TW", ".TWO")) or symbol in named:
             continue
         report = Path(reports) / path.name
         try:
@@ -218,7 +221,7 @@ def waiting_symbols(reports=REPORTS, financials=FINANCIALS):
             continue
         if not isinstance(old, dict) or iso_day(old.get("halfYearReviewedOn")) is None:
             dated.append((str(old.get("generatedAt", "")) if isinstance(old, dict) else "", symbol))
-    return missing + [symbol for _, symbol in sorted(dated)]
+    return named + missing + [symbol for _, symbol in sorted(dated)]
 
 
 def known_ciks(radar):
@@ -271,7 +274,7 @@ def read_release(http, cache, symbol, row, today):
 
 
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS):
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=()):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown."""
     today = today or dt.datetime.now(dt.timezone.utc).date()
     try:
@@ -281,7 +284,7 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     todo = [row for row in candidates(radar_data, report_symbols(reports), today)
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}][:limit]
     ciks = known_ciks(radar_data)
-    waiting = [symbol for symbol in waiting_symbols(reports, financials)
+    waiting = [symbol for symbol in waiting_symbols(reports, financials, focus)
                if symbol in ciks and not history_read(symbol, cache)][:history]
     if not todo and not waiting:
         return 0, 0
@@ -361,7 +364,10 @@ def main():
     cli.add_argument("--limit", type=int, default=MAX_FILINGS)
     opts = cli.parse_args()
     try:
-        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)))
+        # Stocks named for a manual run have their half-year history read first.
+        focus = [part for part in re.split(r"[\s,]+", os.environ.get("CONSERVATIVE_PE_FOCUS", "").upper())
+                 if SYMBOL.fullmatch(part)]
+        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus)
     except ValueError as error:  # e.g. no declared SEC contact: analysis goes on without releases
         print(f"SEC earnings releases not read: {type(error).__name__}")
         return
