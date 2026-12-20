@@ -1,3 +1,4 @@
+import { earlierSydneyDailyBars, foreignIndexDailyDate, provenSydneyDailyBars } from '../market-data/foreignIndex';
 /**
  * The site's single integration point with the data layer (market data, symbol directory,
  * valuation). Pages and the chart workspace import from here only.
@@ -123,6 +124,7 @@ export async function getCompletedResearchDailyResult(symbol: string, now = Date
 
 /** Public date-keyed history for the overseas index comparator, separate from workspace chart candles. */
 export async function getWorldIndexHistory(symbol: string): Promise<{ bars: Bar[]; archiveDate?: string }> {
+  const sydneyCalendar = symbol === '^AXJO' ? marketCalendar.ensure(Date.now()) : null;
   if (isGlobalArchivedIndex(symbol)) {
     const now = new Date();
     // The longest view is 1Y. One additional month preserves a reference close
@@ -131,12 +133,21 @@ export async function getWorldIndexHistory(symbol: string): Promise<{ bars: Bar[
     const to = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()) / 1000;
     try {
       const result = await klineArchive().getGlobalIndexDaily(symbol, { from, to });
-      if (result?.archive) return { bars: result.bars, archiveDate: result.archive.lastDate };
+      if (result?.archive) {
+        await sydneyCalendar;
+        return { bars: result.bars, archiveDate: result.archive.lastDate };
+      }
     } catch (error) {
       if (error instanceof Error && error.name === 'AbortError') throw error;
     }
   }
-  return { bars: await getDailyBars(symbol) };
+  if (symbol !== '^AXJO') return { bars: await getDailyBars(symbol) };
+  const [result] = await Promise.all([getDailyBarResult(symbol), sydneyCalendar]);
+  return { bars: result.dataState !== 'simulated'
+    ? earlierSydneyDailyBars(provenSydneyDailyBars(result.bars, result.indexObservation), Date.now() / 1000).filter(bar => {
+      const day = foreignIndexDailyDate(symbol, bar.time);
+      return day !== null && marketCalendar.sessionForDate('AU', day) !== null;
+    }) : [] };
 }
 
 export function sixMonthRange(now = Date.now()) {

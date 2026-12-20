@@ -3,6 +3,7 @@ import { normalizeSymbol } from './MarketDataProvider';
 import { calendarDate, calendarPeriodStart, getMarketProfile, marketDateTime, type MarketProfile } from './MarketProfile';
 import { normalizeYahooResponse, YAHOO_SOURCE } from './YahooNormalizer';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from './EdgeYahooProvider';
+import { foreignIndexPrintDate, type IndexObservation } from './foreignIndex';
 import { worldAssetFor } from './worldAssets';
 import { calendarSessionOpen, marketCalendar, type MarketCalendarStore } from './MarketCalendar';
 import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type MarketProxyAccess } from './marketProxyAccess';
@@ -39,6 +40,8 @@ export interface LiveDaily {
   missingVolumeAt?: number[];
   healedDailyCloseAt?: number;
   quote?: Quote;
+  /** Native Sydney proof remains available when the previous complete candle is absent. */
+  sydneyObservation?: IndexObservation;
   /** Unix seconds the batch was received. */
   retrievedAt: number;
   /** Provenance of the recent daily rows (may differ from a retained Yahoo close). */
@@ -55,6 +58,14 @@ export interface LiveSubscriptionOptions {
 }
 
 export const LIVE_INTERVAL_MS = 60_000;
+/** Sydney alone uses its published cash session rather than the US storage profile. */
+function liveCalendarOpen(calendar: MarketCalendarStore, symbol: string, nowMs: number) {
+  if (symbol !== '^AXJO') return calendarSessionOpen(calendar, getMarketProfile(symbol), nowMs);
+  const day = foreignIndexPrintDate(symbol, { asOf: nowMs / 1000 });
+  const session = day ? calendar.sessionForDate('AU', day) : undefined;
+  return !!session && nowMs >= session.open * 1000 && nowMs < (session.close + 1800) * 1000;
+}
+
 export const LIVE_MAX_INTERVAL_MS = 300_000;
 /** Matches MAX_QUOTE_SYMBOLS in supabase/functions/market-chart/validate.ts. */
 export const MAX_BATCH = 40;
@@ -162,7 +173,9 @@ export function normalizeLive(raw: unknown, symbol: string, retrievedAt: number)
   try {
     const result: BarResult = normalizeYahooResponse(raw, retrievedAt, '1D', symbol);
     const quote = result.quote && { ...result.quote, market: result.market, source: (result.quote.source ?? YAHOO_SOURCE).replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
+    const sydneyObservation = result.indexObservation?.sydneyCashIndex ? result.indexObservation : undefined;
     return { symbol, bars: result.bars, ...(quote ? { quote } : {}), retrievedAt,
+      ...(sydneyObservation ? { sydneyObservation } : {}),
       ...(result.normalization?.healedDailyClose ? { healedDailyCloseAt: result.normalization.healedDailyClose.time } : {}),
       ...(result.missingVolumeAt?.length ? { missingVolumeAt: result.missingVolumeAt } : {}),
       source: result.source.replace(YAHOO_SOURCE, EDGE_YAHOO_SOURCE) };
@@ -224,7 +237,7 @@ export class LiveQuoteFeed {
     this.access = options.access ?? marketProxyAccess;
     this.lifetime = options.lifetime ?? (() => pageLifetime?.current.signal);
     this.loadCalendar = !options.inSession;
-    this.inSession = options.inSession ?? ((symbol, nowMs) => calendarSessionOpen(this.calendar, getMarketProfile(symbol), nowMs)
+    this.inSession = options.inSession ?? ((symbol, nowMs) => liveCalendarOpen(this.calendar, symbol, nowMs)
       ?? inRegularSession(getMarketProfile(symbol), nowMs));
   }
 
@@ -391,7 +404,7 @@ export class LiveQuoteFeed {
       now - entry.fetchedAt >= FRESH_MS &&
       // Opening still reads the last close once. Known closed sessions never
       // retry periodically, including an unsuccessful first quote request.
-      (!periodic || !this.loadCalendar || calendarSessionOpen(this.calendar, getMarketProfile(symbol), now) !== false) &&
+      (!periodic || !this.loadCalendar || liveCalendarOpen(this.calendar, symbol, now) !== false) &&
       (!entry.fetchedAt || (this.refreshRequested && now - entry.fetchedAt >= (this.minimumInterval(entry) > LIVE_INTERVAL_MS
         ? Math.max(this.minimumInterval(entry), this.interval - 5000) : this.interval - 5000) && this.inSession(symbol, now))))
       .map(([symbol]) => symbol);

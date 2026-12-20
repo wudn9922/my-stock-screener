@@ -82,8 +82,11 @@ class ClosureRulesTest(unittest.TestCase):
         self.assertIn('group: archive-review',before)
         self.assertIn('-r archive-yahoo.txt', (ROOT/'requirements/archive-review.txt').read_text().splitlines())
         archive_profile = (ROOT / "requirements/archive-yahoo.txt").read_text().splitlines()
-        self.assertIn("-c ../requirements.txt", archive_profile)
-        self.assertIn("exchange-calendars", archive_profile)
+        self.assertIn("-r archive-http.txt", archive_profile)
+        self.assertIn("-r archive-base.txt", (ROOT / "requirements/archive-http.txt").read_text().splitlines())
+        base_profile = (ROOT / "requirements/archive-base.txt").read_text().splitlines()
+        self.assertIn("-c ../requirements.txt", base_profile)
+        self.assertIn("exchange-calendars", base_profile)
         self.assertIn("exchange-calendars==4.13.2", (ROOT / "requirements.txt").read_text().splitlines())
 
     def test_calendar_session_with_only_official_tpex_bar_is_missing_data_not_closed(self):

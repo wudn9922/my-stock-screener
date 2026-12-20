@@ -11,12 +11,11 @@ ROOT = Path(__file__).resolve().parents[1]
 ACTION = "./.github/actions/setup-python-deps"
 ACTION_PATH = ROOT / ACTION
 GROUPS = {
-    "archive-base": ["pandas"],
-    "archive-review": ["pandas", "requests", "curl_cffi>=0.7,<1",
-                       "exchange-calendars", "pyyaml", "yfinance"],
-    "archive-http": ["pandas", "requests"],
-    "archive-yahoo": ["pandas", "requests", "curl_cffi>=0.7,<1", "exchange-calendars"],
-    "archive-official": ["pandas", "requests", "exchange-calendars"],
+    "archive-base": ["pandas", "exchange-calendars"],
+    "archive-review": ["pandas", "exchange-calendars", "requests", "curl_cffi>=0.7,<1", "pyyaml", "yfinance"],
+    "archive-http": ["pandas", "exchange-calendars", "requests"],
+    "archive-yahoo": ["pandas", "exchange-calendars", "requests", "curl_cffi>=0.7,<1"],
+    "archive-official": ["pandas", "exchange-calendars", "requests"],
 }
 CALLERS = {
     "kline-alpaca-us-compare": {"compare": "archive-http"},
@@ -27,9 +26,6 @@ CALLERS = {
     "kline-archive-five-years": {"fetch": "archive-yahoo", "publish": "archive-base"},
     "kline-archive-official-repair": {"prepare": "archive-official", "publish": "archive-base"},
 }
-
-
-CALENDAR_CONSUMERS = {"archive-review", "archive-yahoo", "archive-official"}
 
 
 def expand_requirements(path):
@@ -127,6 +123,7 @@ class SetupPythonDepsTest(unittest.TestCase):
                     packages, constraints = expand_requirements(Path(args[3]))
                     self.assertEqual(packages, GROUPS[group])
                     shared = ROOT / "requirements.txt"
-                    self.assertEqual(constraints, [shared] if group in CALENDAR_CONSUMERS else [])
-                    if constraints:
-                        self.assertIn("exchange-calendars==4.13.2", shared.read_text().splitlines())
+                    self.assertEqual(packages.count("exchange-calendars"), 1)
+                    self.assertEqual(constraints, [shared])
+                    self.assertEqual([line for line in shared.read_text().splitlines()
+                                      if line.startswith("exchange-calendars")], ["exchange-calendars==4.13.2"])

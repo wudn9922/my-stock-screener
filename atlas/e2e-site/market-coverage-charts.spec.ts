@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
-import { buildReport, dailyBars, mockSite } from './mocks';
+import { buildReport, dailyBars, mockSite, yahooChart } from './mocks';
 import { accessEnvelope, installLineAccount, mockDeviceAccount, mockEmptyCloudDrawings, mockMarketLogin } from './account-fixture';
 import { formatMarketVolume } from '../src/ui/format';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
@@ -392,3 +392,61 @@ test('world table keeps the close but does not label a tiny drop across a missin
   await expect(row.getByRole('cell').first()).toContainText('6,075.15');
   await expect(row.getByRole('cell').nth(1)).toHaveText('—');
 });
+
+
+for (const scenario of ['daily', 'wrong-currency', '5m'] as const) {
+  const verified = scenario === 'daily';
+  test(`Sydney world comparison ${verified ? 'uses the verified cash close' : `retains history with ${scenario} cash-print metadata`}`, async ({ page }) => {
+    const date = '2026-12-18', previous = '2026-12-17', symbol = '^AXJO';
+    const sec = (iso: string) => Date.parse(iso) / 1000;
+    await page.clock.setFixedTime(new Date('2026-12-18T05:16:00Z'));
+    await mockMarketLogin(page);
+    const report = buildReport(1);
+    const indices = report.worldIndices as Array<Record<string, unknown>>;
+    report.worldIndices = [{ ...indices.find(index => index.symbol === '^N225'), symbol, name: '澳洲ASX 200',
+      market: 'au', close: 8800, changePct: 1, asOf: date }];
+    await mockSite(page, { report });
+    const calendar = { version: 1, generatedAt: date + 'T00:00:00Z', validFrom: previous, validTo: date, markets: {
+      AU: { timezone: 'Australia/Sydney', sessions: {
+        [previous]: { open: sec('2026-12-16T23:00:00Z'), close: sec(previous + 'T05:00:00Z'), earlyClose: false },
+        [date]: { open: sec(previous + 'T23:00:00Z'), close: sec(date + 'T05:00:00Z'), earlyClose: false } } },
+      TW: { timezone: 'Asia/Taipei', sessions: { [date]: { open: sec(date + 'T01:00:00Z'), close: sec(date + 'T05:30:00Z'), earlyClose: false } } },
+      US: { timezone: 'America/New_York', sessions: { [previous]: { open: sec(previous + 'T14:30:00Z'), close: sec(previous + 'T21:00:00Z'), earlyClose: false } } },
+    } };
+    await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+    const files = { 2026: 'Date,Open,High,Low,Close,Volume\n2026-12-10,8868,8890,8860,8874.80,\n2026-12-11,8870,8900,8870,8874.80,\n2026-12-17,8721,8782,8721,8724.40,\n' };
+    const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+    await page.route(root + 'index/global/%255EAXJO.json', route => route.fulfill({ json: archiveIndexFixture(symbol, files, 'global') }));
+    await page.route(root + 'global/%5EAXJO/2026.csv', route => route.fulfill({ contentType: 'text/csv', body: files[2026] }));
+    const raw = yahooChart(symbol, '1d'), batch = raw.chart.result[0]!;
+    Object.assign(batch.meta, { symbol, currency: scenario === 'wrong-currency' ? 'USD' : 'AUD', dataGranularity: scenario === '5m' ? '5m' : '1d', instrumentType: 'INDEX',
+      exchangeTimezoneName: 'Australia/Sydney', regularMarketTime: sec(date + 'T05:11:00Z'), regularMarketPrice: 8788.30,
+      currentTradingPeriod: { regular: { start: sec(previous + 'T23:00:00Z'), end: sec(date + 'T05:00:00Z') } } });
+    // Yahoo daily opening instants are the previous UTC date in Sydney summer.
+    batch.timestamp = [sec('2026-12-16T23:00:00Z'), sec(scenario === '5m' ? date + 'T05:05:00Z' : '2026-12-17T23:00:00Z')];
+    batch.indicators.quote = [{ open: [8721, 8730], high: [8782, 8790], low: [8721, 8726],
+      close: [8724.40, 8788.30], volume: [101, 202] }];
+    let requests = 0;
+    await page.route('**/functions/v1/market-chart**', route => {
+      const url = new URL(route.request().url());
+      if (!url.searchParams.get('quotes')?.includes(symbol)) return route.fallback();
+      requests++;
+      return route.fulfill({ json: { results: { [symbol]: raw }, errors: {} } });
+    });
+    await page.goto('./?page=world&view=indices');
+    const world = page.getByRole('region', { name: '世界指數表現' });
+    await expect(world.locator('tbody')).toHaveAttribute('aria-busy', 'false');
+    await expect.poll(() => requests).toBeGreaterThan(0);
+    const row = world.getByRole('row', { name: /澳洲ASX 200/ });
+    if (verified) {
+      await expect(row.locator('td').nth(0)).toHaveText(/8,788\.30\s*收盤 2026-12-18$/);
+      await expect(row.locator('td').nth(1)).toHaveText('+0.73%');
+      await expect(row.locator('td').nth(2)).toHaveText('-0.97%');
+      await expect(row.getByText('至 12/17')).toHaveCount(0);
+    } else {
+      await expect(row.locator('td').nth(0)).toHaveText(/8,800\.00\s*日報 2026-12-18$/);
+      await expect(row.locator('td').nth(2)).toHaveText(/-1\.69%\s*至 12\/17$/);
+    }
+    await expect(page.locator('.world-legend-range')).toHaveAttribute('data-through', verified ? date : previous);
+  });
+}

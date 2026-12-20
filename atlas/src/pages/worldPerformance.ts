@@ -1,8 +1,9 @@
 import { formatPercent } from '../ui/format';
 import { usesWesternClose, worldWesternClose } from './worldWesternClose';
 import { hasWorldDailyReference, TINY_WORLD_MOVE, watchRoundedIndex } from './worldDailyReference';
-import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
+import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone, previousSydneySession } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
+import { marketCalendar, type MarketCalendarStore } from '../market-data/MarketCalendar';
 import { calendarDate, getMarketProfile, marketDateTime, TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
 
 /**
@@ -269,11 +270,16 @@ export function worldIndexClose(report: { close: number | null; asOf: string | n
 
 // A missing one-day history return falls back to the report, even when the price is from history.
 export function worldIndexDayReturn(report: { symbol: string; asOf: string | null; close?: number | null; changePct: number | null },
-  perf: PerformanceRow | null, archiveDate?: string) {
+  perf: PerformanceRow | null, archiveDate?: string, calendar: Pick<MarketCalendarStore, 'recentSessions'> = marketCalendar) {
   const dayStamp = dailyStamp(report, perf?.asOf, archiveDate);
   const verify = watchRoundedIndex(report.symbol);
   const proof = hasPerformanceReference(report.symbol, perf);
   if (dayStamp && perf?.r1d != null && Number.isFinite(perf.r1d)) {
+    if (report.symbol === '^AXJO') {
+      const day = worldSessionDay(report.symbol, perf.asOf);
+      const preceding = day && previousSydneySession(calendar, day);
+      if (!preceding || preceding !== worldSessionDay(report.symbol, perf.previous?.time)) return { r1d: null, dayStamp: null };
+    }
     if (verify && Math.abs(perf.r1d) < TINY_WORLD_MOVE && !proof) return { r1d: null, dayStamp: null };
     return { r1d: perf.r1d, dayStamp };
   }

@@ -831,12 +831,13 @@ def local_day(timestamp, timezone_name=None, gmtoffset=None):
     return (datetime.fromtimestamp(int(timestamp), timezone.utc) + timedelta(seconds=offset)).date()
 
 
-def parse_yahoo_chart(payload, symbol=""):
+def parse_yahoo_chart(payload, symbol="", *, require_unique_daily=False):
     """
     v8 chart 日 K → (rows, splits, meta)。
     rows：[(YYYY-MM-DD, open, high, low, close, volume)] 依日期排序、同日取最後一筆；
     未知成交量保留 None，由快取區分缺值與真實 0 量。close 是 Yahoo 分割調整後、未含股利還原的收盤（同 data/*.csv）。
     splits：[(YYYY-MM-DD, numerator, denominator)]。無資料時 rows 為空串列。
+    The Sydney archive opts into an explicit 1d packet and excludes all same-session siblings.
     """
     chart = (payload or {}).get("chart") if isinstance(payload, dict) else None
 
@@ -858,9 +859,19 @@ def parse_yahoo_chart(payload, symbol=""):
     zone_name = meta.get("exchangeTimezoneName")
     gmtoffset = meta.get("gmtoffset")
     timestamps = result.get("timestamp") or []
+    if require_unique_daily and meta.get("dataGranularity") != "1d":
+        raise SourceFormatError(f"Yahoo chart {symbol}: expected explicitly daily bars")
     quotes = ((result.get("indicators") or {}).get("quote") or [{}])[0] or {}
     columns = [quotes.get(key) or [] for key in ("open", "high", "low", "close", "volume")]
     rows = {}
+    ambiguous = set()
+    if require_unique_daily:
+        seen = set()
+        for stamp in timestamps:
+            day = local_day(stamp, zone_name, gmtoffset)
+            if day in seen:
+                ambiguous.add(day)
+            seen.add(day)
 
     for index, stamp in enumerate(timestamps):
         try:
@@ -870,7 +881,10 @@ def parse_yahoo_chart(payload, symbol=""):
 
         open_, high, low, close, volume = (number(value) for value in values)
 
-        day = local_day(stamp, zone_name, gmtoffset).isoformat()
+        session = local_day(stamp, zone_name, gmtoffset)
+        if session in ambiguous:
+            continue
+        day = session.isoformat()
         rows[day] = (day, open_, high, low, close, volume)
 
     events = result.get("events")

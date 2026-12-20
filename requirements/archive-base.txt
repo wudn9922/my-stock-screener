@@ -1,1 +1,4 @@
+-c ../requirements.txt
 pandas
+# Shared archive readers/writers validate XASX trading dates as well.
+exchange-calendars
