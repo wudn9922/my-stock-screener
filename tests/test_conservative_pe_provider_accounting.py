@@ -294,7 +294,7 @@ class ProviderAccountingTests(unittest.TestCase):
             answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS) | {"provider": "mock", "model": "mock"}
             for symbol in ("1737.TW", "AAA", "ZZZ"):
                 path = output / (symbol + ".json")
-                m.write_report(path, selected[symbol], answer, NOW - dt.timedelta(days=1))
+                m.write_report(path, selected[symbol], answer, NOW - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
                 m.write_json(path, dict(json.loads(path.read_text()), promptVersion=m.PROMPT_VERSION - 1))
             state = m.empty_budget(NOW)
             state["attempted"] = {"1737.TW": "2026-11-23", "AAA": "2026-11-24", "ZZZ": "2026-11-26"}
@@ -323,7 +323,7 @@ class ProviderAccountingTests(unittest.TestCase):
                 session = Mock()
                 session.post.side_effect = [bad_answer] * actionable + [response(429)] * (5 - actionable)
                 provider, _, _ = self.providers(session, ["groq-qwen"])
-                with patch.object(m, "evidence_for", side_effect=lambda row, *_: (row, NEWS, SEGMENTS)):
+                with patch.object(m, "evidence_for", side_effect=lambda row, *_, **__: (row, NEWS, SEGMENTS)):
                     counts = m.refresh_reports(chosen, Path(directory), provider.state, Mock(), Mock(),
                                                provider, Mock(), current=lambda: NOW)
                 self.assertEqual(counts, dict(attempted=5, failed=5, upstream_failed=5-actionable, capacity_failed=5-actionable,

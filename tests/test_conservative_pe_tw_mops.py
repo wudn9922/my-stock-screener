@@ -227,7 +227,7 @@ class TaiwanEvidenceTests(unittest.TestCase):
     def test_offline_coverage_distinguishes_licensed_origin_gaps_and_legacy(self):
         end = NOW.date()
         prior = end - dt.timedelta(days=1)
-        beginning = end - dt.timedelta(days=89)
+        beginning = end - dt.timedelta(days=mops.TENORS - 1)
         out_of_bounds = beginning - dt.timedelta(days=1)
         manual = daily(self.root / "manual.csv", day=prior.isoformat())
         mops.ingest_notices(self.cache, "TW", manual, prior, source_url=mops.NOTICE_CSV["TW"])
@@ -248,15 +248,15 @@ class TaiwanEvidenceTests(unittest.TestCase):
         with patch.object(mops.requests, "Session", side_effect=AssertionError("network prohibited")):
             audit = mops.notice_coverage(self.cache, end)
         self.assertEqual((audit["calendarDays"], audit["from"], audit["through"]),
-                         (90, beginning.isoformat(), end.isoformat()))
+                         (mops.TENORS, beginning.isoformat(), end.isoformat()))
         tw, otc = (audit["markets"][key] for key in ("TW", "TWO"))
         self.assertEqual(tw["operatorAttestedCsvDates"], [prior.isoformat()])
         self.assertEqual(tw["officialApiDates"], [])
         self.assertEqual(tw["unverifiedDates"], [end.isoformat()])
-        self.assertEqual(len(tw["missingDates"]), 88)
+        self.assertEqual(len(tw["missingDates"]), mops.TENORS - 2)
         self.assertEqual(otc["officialApiDates"], [beginning.isoformat()])
         self.assertEqual(otc["operatorAttestedCsvDates"], [])
-        self.assertEqual(len(otc["missingDates"]), 89)
+        self.assertEqual(len(otc["missingDates"]), mops.TENORS - 1)
         self.assertNotIn("不外傳", json.dumps(audit, ensure_ascii=False))
         self.assertEqual(manual_receipt.read_bytes(), recorded)
         self.assertTrue(legacy.exists())
@@ -341,7 +341,7 @@ class TaiwanEvidenceTests(unittest.TestCase):
         sec.company_name.return_value = PUBLIC["companyName"]
         sec.segments.return_value = None
         original = mops.load_evidence
-        with patch.object(mops, "load_evidence", side_effect=lambda p, c: original(p, c, cache=self.cache)), \
+        with patch.object(mops, "load_evidence", side_effect=lambda p, c, **k: original(p, c, cache=self.cache, **k)), \
              patch.object(pe, "news_items", side_effect=pe.RssUnavailable("rss-http-503")):
             public, receipts, segments = pe.evidence_for(PUBLIC, Mock(), sec, NOW)
         self.assertIsNone(segments)

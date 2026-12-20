@@ -1,0 +1,147 @@
+"""A stock's first analysis reads about half a year of evidence; later refreshes read 30 days. No network."""
+import datetime as dt
+import email.utils
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock
+from xml.sax.saxutils import escape
+
+from scripts import build_conservative_pe as m
+from scripts import conservative_pe_sec_releases as releases
+from tests.test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS
+from tests.test_conservative_pe_sec_releases import ACC, CIK, FOLDER, INDEX, RELEASE
+
+TODAY = NOW.date()
+
+
+def rss(rows):
+    body = "<rss><channel>"
+    for i, (title, day) in enumerate(rows):
+        stamp = email.utils.format_datetime(dt.datetime.combine(day, dt.time(12), dt.timezone.utc))
+        body += (f"<item><title>{escape(title)}</title><link>https://news.google.com/rss/articles/{i}</link>"
+                 f"<pubDate>{stamp}</pubDate><source>Publisher</source></item>")
+    session = Mock()
+    session.get.return_value = Mock(status_code=200, content=(body + "</channel></rss>").encode())
+    return session
+
+
+class NewsWindowTests(unittest.TestCase):
+    TOPICS = ("opens a factory in Ohio", "faces a patent lawsuit", "raises its sales guidance", "doubles its dividend",
+              "agrees to a merger", "recalls older devices", "announces layoffs", "wins a patent case",
+              "warns on tariff costs", "starts a stock buyback", "reports a cloud outage", "signs a defense contract",
+              "workers go on strike", "gets a rating downgrade", "moves its listing", "plans a spinoff")
+    ROWS = [(f"Test Inc. {topic} as shares react", TODAY - dt.timedelta(days=days))
+            for topic, days in zip(TOPICS, (1, 3, 5, 7, 9, 11, 13, 15, 17, 19, 45, 75, 100, 130, 170, 200), strict=True)]
+
+    def test_refresh_reads_thirty_days(self):
+        session = rss(self.ROWS)
+        result = m.news_items(session, "TS", "US", "Test Inc.", TODAY)
+        self.assertIn("when:30d", session.get.call_args.kwargs["params"]["q"])
+        self.assertEqual(len(result), 8)
+        self.assertTrue(all((TODAY - dt.date.fromisoformat(r["date"])).days <= 30 for r in result))
+
+    def test_first_analysis_reads_half_a_year_with_every_month_before_the_second_item_of_any(self):
+        session = rss(self.ROWS)
+        result = m.news_items(session, "TS", "US", "Test Inc.", TODAY, days=m.FIRST_LOOKBACK_DAYS)
+        self.assertIn("when:183d", session.get.call_args.kwargs["params"]["q"])
+        self.assertEqual(session.get.call_count, 1)
+        self.assertEqual(len(result), m.FIRST_NEWS_LIMIT)
+        ages = [(TODAY - dt.date.fromisoformat(r["date"])).days for r in result]
+        self.assertEqual(ages[:6], [1, 45, 75, 100, 130, 170])  # newest of each 30-day slice first
+        self.assertNotIn(200, ages)
+
+
+class ReportWindowTests(unittest.TestCase):
+    def setUp(self):
+        self.output = Path(self.enterContext(TemporaryDirectory()))
+        self.answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="gemini",
+                           model="gemini-3.8-flash")
+
+    def test_half_year_until_one_has_been_read_then_thirty_days_and_the_day_is_carried(self):
+        path = self.output / "TEST.json"
+        self.assertEqual(m.evidence_window(path), m.FIRST_LOOKBACK_DAYS)
+        m.write_report(path, PUBLIC, self.answer, NOW - dt.timedelta(days=40))
+        self.assertEqual(m.evidence_window(path), m.FIRST_LOOKBACK_DAYS)  # an earlier, 30-day analysis
+        m.write_report(path, PUBLIC, self.answer, NOW - dt.timedelta(days=35), window=m.FIRST_LOOKBACK_DAYS)
+        first = json.loads(path.read_text())
+        self.assertEqual((first["evidenceWindowDays"], first["halfYearReviewedOn"]),
+                         (183, (NOW - dt.timedelta(days=35)).date().isoformat()))
+        self.assertEqual(m.evidence_window(path), m.REFRESH_DAYS)
+        m.write_report(path, PUBLIC, self.answer, NOW, window=m.evidence_window(path))
+        later = json.loads(path.read_text())
+        self.assertEqual((later["evidenceWindowDays"], later["halfYearReviewedOn"]), (30, first["halfYearReviewedOn"]))
+
+    def test_reports_without_half_year_evidence_are_redone_before_age_refreshes(self):
+        selected = {s: dict(PUBLIC, symbol=s) for s in ("NEW", "THIN", "AGED", "DONE")}
+        m.write_report(self.output / "THIN.json", selected["THIN"], self.answer, NOW - dt.timedelta(days=2))
+        m.write_report(self.output / "AGED.json", selected["AGED"], self.answer, NOW - dt.timedelta(days=40),
+                       window=m.FIRST_LOOKBACK_DAYS)
+        m.write_report(self.output / "DONE.json", selected["DONE"], self.answer, NOW - dt.timedelta(days=2),
+                       window=m.FIRST_LOOKBACK_DAYS)
+        plan = m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW)
+        self.assertEqual([p["symbol"] for p in plan], ["NEW", "THIN", "AGED"])
+
+    def test_first_analysis_prompt_has_more_room_and_says_so(self):
+        from scripts import conservative_pe_quantitative as quantitative
+
+        news = quantitative.EvidenceNews(NEWS, window=m.FIRST_LOOKBACK_DAYS)
+        prompt, bounded, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
+        self.assertIn("first analysis", prompt)
+        self.assertEqual(bounded.window, m.FIRST_LOOKBACK_DAYS)
+        refresh, _, _ = m.build_prompt(PUBLIC, NEWS, SEGMENTS)
+        self.assertNotIn("first analysis", refresh)
+
+
+class SecHistoryTests(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.cache, self.reports, self.financials = root / "cache", root / "reports", root / "financials"
+        self.reports.mkdir()
+        self.financials.mkdir()
+        for name in ("ABC", "2330.TW", "DONE"):
+            (self.financials / f"{name}.json").write_text("{}")
+        (self.reports / "DONE.json").write_text(json.dumps({"halfYearReviewedOn": "2026-12-01"}))
+        self.radar = root / "radar.json"
+        self.radar.write_text(json.dumps({"events": [], "checkedSymbols": {"ABC": {"cik": CIK},
+                                                                           "DONE": {"cik": "0000000001"}}}))
+
+    def submissions(self):
+        return {"cik": CIK.lstrip("0"), "filings": {"recent": {
+            "form": ["8-K", "8-K", "10-Q", "8-K", "8-K"],
+            "accessionNumber": [ACC, "0000796343-26-000100", "0000796343-26-000090",
+                                "0000796343-26-000050", "0000796343-25-000010"],
+            "filingDate": ["2026-12-09", "2026-09-09", "2026-09-01", "2026-08-01", "2026-03-01"],
+            "items": ["2.02,9.01", "2.02,9.01", "", "5.02", "2.02,9.01"]}}}
+
+    def test_earnings_filings_are_item_2_02_eight_ks_of_the_half_year(self):
+        rows = releases.earnings_filings(self.submissions(), CIK, dt.date(2026, 12, 20))
+        self.assertEqual([r["date"] for r in rows], ["2026-12-09", "2026-09-09"])
+
+    def test_waiting_stock_history_is_read_once_and_loaded_for_its_first_analysis(self):
+        second = "/Archives/edgar/data/796343/000079634326000100/"
+        pages = {"https://data.sec.gov/submissions/CIK" + CIK + ".json": json.dumps(self.submissions()).encode(),
+                 "https://www.sec.gov" + FOLDER + ACC + "-index.htm": INDEX.encode(),
+                 "https://www.sec.gov" + FOLDER + "abc-ex991.htm": RELEASE.encode(),
+                 "https://www.sec.gov" + second + "0000796343-26-000100-index.htm":
+                     INDEX.replace(FOLDER, second).encode(),
+                 "https://www.sec.gov" + second + "abc-ex991.htm": RELEASE.replace("Dec. 9", "Sep. 9").encode()}
+        http = Mock(get=Mock(side_effect=lambda url: pages[url]))
+        self.assertEqual(releases.waiting_symbols(self.reports, self.financials), ["ABC"])
+        kept = releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),
+                              financials=self.financials)
+        self.assertEqual(kept, (2, 0))
+        self.assertTrue(releases.history_read("ABC", self.cache))
+        calls = http.get.call_count
+        releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),
+                       financials=self.financials)
+        self.assertEqual(http.get.call_count, calls)
+        public = {"symbol": "ABC", "market": "US"}
+        found = releases.load(public, dt.date(2026, 12, 20), cache=self.cache, days=183, limit=2)
+        self.assertEqual([r["date"] for r in found], ["2026-12-09", "2026-09-09"])
+        self.assertEqual(len(releases.load(public, dt.date(2026, 12, 20), cache=self.cache)), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -186,7 +186,7 @@ class ScenarioTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "TEST.json"
             answer = m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS)
-            m.write_report(path, PUBLIC, dict(answer, provider="gemini-hydrogen", model="gemini-4-hydrogen"), NOW)
+            m.write_report(path, PUBLIC, dict(answer, provider="gemini-hydrogen", model="gemini-4-hydrogen"), NOW, window=m.FIRST_LOOKBACK_DAYS)
             self.assertEqual(json.loads(path.read_text())["scenarioEps"], 8)
             self.assertTrue(m.recent(path, NOW + dt.timedelta(days=29), BASELINE))
             self.assertFalse(m.recent(path, NOW + dt.timedelta(days=29), dict(BASELINE, eps=11)))
@@ -226,7 +226,7 @@ class ScenarioTests(unittest.TestCase):
                 public = selected[symbol]
                 if symbol == "CHANGE":
                     public = dict(public, baseline=dict(BASELINE, eps=12))
-                m.write_report(output / (symbol + ".json"), public, answer, NOW - dt.timedelta(days=age))
+                m.write_report(output / (symbol + ".json"), public, answer, NOW - dt.timedelta(days=age), window=m.FIRST_LOOKBACK_DAYS)
             state = m.empty_budget(NOW)
             self.assertEqual([p["symbol"] for p in m.plan_reports(selected, state, 30, output, NOW)],
                              ["NEW", "CHANGE", "OLD", "LESSOLD"])

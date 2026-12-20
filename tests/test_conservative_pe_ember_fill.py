@@ -107,7 +107,7 @@ class RunTests(unittest.TestCase):
                             current=lambda: NOW, clock=lambda: 0, sleep=Mock())
 
     def go(self, chosen, providers, **options):
-        with patch.object(pe, "evidence_for", side_effect=lambda c, *a: (dict(c, companyName="Test Inc."), NEWS, SEGMENTS)), \
+        with patch.object(pe, "evidence_for", side_effect=lambda c, *a, **k: (dict(c, companyName="Test Inc."), NEWS, SEGMENTS)), \
                 redirect_stdout(StringIO()) as log:
             result = fill.run(chosen, self.output, Mock(), Mock(), providers, current=lambda: NOW, **options)
         self.assertNotIn(KEY, log.getvalue())
@@ -266,7 +266,7 @@ class ReasonTests(unittest.TestCase):
         providers = pe.Providers(session, {"OPENROUTER_API_KEY": KEY}, config=[row],
                                  current=lambda: NOW, clock=lambda: 0, sleep=Mock())
         with TemporaryDirectory() as directory, \
-                patch.object(pe, "evidence_for", side_effect=lambda c, *a: (dict(c, companyName="T"), NEWS, SEGMENTS)), \
+                patch.object(pe, "evidence_for", side_effect=lambda c, *a, **k: (dict(c, companyName="T"), NEWS, SEGMENTS)), \
                 redirect_stdout(StringIO()) as log:
             fill.run([("missing", company("A"))], Path(directory), Mock(), Mock(), providers, current=lambda: NOW,
                      quota_left=lambda: (40, 50), sleep=Mock(), explain=explain)

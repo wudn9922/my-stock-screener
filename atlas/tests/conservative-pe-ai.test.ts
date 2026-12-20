@@ -35,6 +35,18 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...sample, provider: 'untrusted url' }).success).toBe(false);
   });
 
+  it('accepts half a year of news only on a first analysis that says it read that window', () => {
+    const older = { news: [{ ...sample.news[0], date: '2026-07-01' }] };
+    expect(scenarioSchema.safeParse({ ...sample, ...older }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...sample, ...older, evidenceWindowDays: 30 }).success).toBe(false);
+    expect(scenarioSchema.parse({ ...sample, ...older, evidenceWindowDays: 183, halfYearReviewedOn: '2026-11-27' }))
+      .toMatchObject({ evidenceWindowDays: 183, halfYearReviewedOn: '2026-11-27' });
+    expect(scenarioSchema.safeParse({ ...sample, news: [{ ...sample.news[0], date: '2026-05-01' }], evidenceWindowDays: 183 }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...sample, evidenceWindowDays: 90 }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...sample, evidenceWindowDays: 30, halfYearReviewedOn: '2026-12-01' }).success).toBe(false);
+    expect(scenarioSchema.parse({ ...sample, evidenceWindowDays: 30, halfYearReviewedOn: '2026-10-01' }).evidenceWindowDays).toBe(30);
+  });
+
   it('divides a comparable close by the validated scenario EPS', () => {
     const data = scenarioSchema.parse(sample);
     expect(scenarioPe(price, data, data.baseline, current)).toBe(10);

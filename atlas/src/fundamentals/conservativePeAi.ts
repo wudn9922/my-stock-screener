@@ -62,6 +62,9 @@ export function naturalizeScenarioNarrative(text: string): string {
 const segmentMetric = z.enum(['operating-income', 'pre-tax-income', 'net-income', 'issuer-reported-profit']);
 // Keep in sync with the report writer. Apply to legacy scenarios too.
 const FILING_ONLY_MAX_SHARE = 0.5;
+const REFRESH_LOOKBACK_DAYS = 30;
+const FIRST_LOOKBACK_DAYS = 183;
+const windowDays = (value: { evidenceWindowDays?: number }) => value.evidenceWindowDays ?? REFRESH_LOOKBACK_DAYS;
 const missingClickableSource = {
   code: 'custom' as const,
   message: 'No verified clickable scenario source',
@@ -127,9 +130,10 @@ function containsNumber(text: string, number: string): boolean {
   return new RegExp(`(?:^|[^0-9.,%％])${literal}(?![0-9,%％]|\\.[0-9])`).test(text);
 }
 
-function eligibleCitation(row: QuantitativeCitation, generatedDay: string): boolean {
+function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookbackDays: number): boolean {
   const age = daysBetween(generatedDay, row.date);
-  return age >= 0 && age <= (row.source === 'article' ? 30 : row.source === 'official-issuer-release' ? 90 : 540)
+  return age >= 0 && age <= (row.source === 'article' ? lookbackDays
+    : row.source === 'official-issuer-release' ? Math.max(90, lookbackDays) : 540)
     && containsNumber(row.excerpt, row.number)
     && (row.kind !== 'customer' || row.cap <= 0.15)
     && (row.kind !== 'revenue-proxy' || row.cap <= 0.10)
@@ -143,7 +147,10 @@ export const scenarioSchema = z.object({
   riskEvidence: z.string().min(1).refine(value => Array.from(value).length <= 250).nullable().optional(),
   riskSource: z.union([annualRiskSchema, secRiskSchema]).optional(),
   officialAnnouncements: z.array(officialAnnouncementSchema).max(4).optional(),
-  officialAnnouncementCoverage: z.number().int().min(0).max(90).optional(),
+  officialAnnouncementCoverage: z.number().int().min(0).max(FIRST_LOOKBACK_DAYS).optional(),
+  // A stock's first analysis reads about half a year of evidence; later refreshes read 30 days.
+  evidenceWindowDays: z.union([z.literal(REFRESH_LOOKBACK_DAYS), z.literal(FIRST_LOOKBACK_DAYS)]).optional(),
+  halfYearReviewedOn: date.optional(),
   symbol: z.string(),
   generatedAt: z.iso.datetime({ offset: true }),
   baseline: baselineSchema,
@@ -165,7 +172,8 @@ export const scenarioSchema = z.object({
 }).strict().refine(value => {
   const generatedDay = new Date(value.generatedAt).toISOString().slice(0, 10);
   if (value.baseline.end > generatedDay || value.baseline.annualEnd > generatedDay
-      || value.news.some(item => daysBetween(generatedDay, item.date) > 30 || item.date > generatedDay)) return false;
+      || value.news.some(item => daysBetween(generatedDay, item.date) > windowDays(value) || item.date > generatedDay)
+      || (value.halfYearReviewedOn !== undefined && value.halfYearReviewedOn > taipeiDay(value.generatedAt))) return false;
   if (value.segment && (value.segment.date > generatedDay || value.segment.date < value.segment.periodEnd
       || Math.abs(daysBetween(value.baseline.annualEnd, value.segment.periodEnd)) > 7
       || daysBetween(generatedDay, value.segment.periodEnd) > 540)) return false;
@@ -179,7 +187,7 @@ export const scenarioSchema = z.object({
         : risk.periodEnd !== value.baseline.annualEnd || !annualFilingLink(risk.url, risk.source, value.symbol, risk.periodEnd)))) return false;
   if (value.officialAnnouncements?.some(item => !item.publishedAt.endsWith('+08:00')
       || Date.parse(item.publishedAt) > Date.parse(value.generatedAt)
-      || taipeiDay(item.publishedAt) !== item.date || daysBetween(taipei, item.date) >= 90
+      || taipeiDay(item.publishedAt) !== item.date || daysBetween(taipei, item.date) >= Math.max(90, windowDays(value))
       || !value.symbol.endsWith(item.url.endsWith('18415') ? '.TW' : '.TWO'))) return false;
   if (value.quantitativeCitations !== undefined) return true; // Validation of new estimates sanitizes numbers, not prose.
   if (value.scenarioEps === null || value.affectedEarningsRatio === null)
@@ -201,10 +209,10 @@ export const scenarioSchema = z.object({
     if (idCounts.get(row.id) !== 1 || !trustedCitationNumber(row, value.evidence)) return false;
     if (row.kind === 'segment' && (row.excerpt !== value.segment?.excerpt || row.url !== value.segment?.url
         || row.date !== value.segment?.date || !secFilingLink(row.url))) return false;
-    if (row.source === 'official-monthly') return eligibleCitation(row, taipeiDay(value.generatedAt));
-    if (row.source !== 'official-mops-annual' && row.source !== 'official-issuer-annual') return eligibleCitation(row, generatedDay);
+    if (row.source === 'official-monthly') return eligibleCitation(row, taipeiDay(value.generatedAt), windowDays(value));
+    if (row.source !== 'official-mops-annual' && row.source !== 'official-issuer-annual') return eligibleCitation(row, generatedDay, windowDays(value));
     const share = /^[0-9]{1,3}(?:\.[0-9]{1,4})?[%％]$/.test(row.number) ? Number(row.number.slice(0, -1)) / 100 : NaN;
-    return eligibleCitation(row, taipeiDay(value.generatedAt)) && row.period === value.baseline.annualEnd
+    return eligibleCitation(row, taipeiDay(value.generatedAt), windowDays(value)) && row.period === value.baseline.annualEnd
       && row.date >= value.baseline.annualEnd && Number.isFinite(share) && share <= 1 && row.cap <= share
       && ['product', 'geography', 'customer'].includes(row.kind)
       && annualFilingLink(row.url, row.source, value.symbol, value.baseline.annualEnd);
