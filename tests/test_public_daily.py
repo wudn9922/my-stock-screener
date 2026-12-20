@@ -147,3 +147,37 @@ class PublicDaily(unittest.TestCase):
             self.file.write_bytes(baseline.replace(old, new))
             with self.assertRaises(ValueError):
                 self.run_stage()
+
+    def test_stock_session_gap_across_2027_lunar_new_year(self):
+        def on(day):
+            self.now = f"2027-02-{day:02d}T08:30:00+00:00"
+            self.data = {k: fixture(k, f"11602{day:02d}") for k in feed.SOURCES}
+            return self.run_stage()
+
+        self.assertTrue(on(1))
+        original = self.file.read_bytes()
+        self.request.reset_mock()
+        for day in range(2, 11):
+            with self.subTest(day=day), self.assertRaises(ValueError):
+                on(day)
+        self.request.assert_not_called()
+        self.assertEqual(original, self.file.read_bytes())
+        self.assertTrue(on(11))
+        self.assertEqual([s["date"] for s in json.loads(self.file.read_bytes())["sessions"]],
+                         ["2027-02-01", "2027-02-11"])
+
+    def test_official_holidays_and_coverage(self):
+        pairs = [
+            ("2025-01-22", "2025-02-03"), ("2026-02-11", "2026-02-23"),
+            ("2026-12-31", "2027-01-04"), ("2027-04-02", "2027-04-07"),
+            ("2027-04-29", "2027-05-03"), ("2027-12-23", "2027-12-27"),
+        ]
+        for before, after in pairs:
+            self.assertEqual(feed.next_session(before), after)
+        for day in ("2027-04-06", "2027-12-24", "2027-12-31", "2024-12-31", "2028-01-03"):
+            self.now = day + "T09:00:00+00:00"
+            with self.subTest(day=day), self.assertRaises(ValueError):
+                self.run_stage()
+        self.request.assert_not_called()
+        with self.assertRaisesRegex(ValueError, "unreviewed"):
+            feed.next_session("2027-12-30")

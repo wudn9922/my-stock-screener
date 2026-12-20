@@ -8,12 +8,9 @@ import os
 import re
 import tempfile
 import urllib.request
-from datetime import date, datetime, time, timezone
-from functools import lru_cache
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
-
-import exchange_calendars as xcals
 
 TAIPEI = ZoneInfo("Asia/Taipei")
 LIMIT = 4 * 1024 * 1024
@@ -59,18 +56,35 @@ def encode(value):
                        separators=(",", ":")) + "\n").encode()
 
 
-@lru_cache(maxsize=8)
-def calendar(year):
-    return xcals.get_calendar("XTAI", start=f"{year - 1}-12-01", end=f"{year + 1}-01-31")
+# Stock sessions only. Weekday closures common to both annual tables, including
+# settlement-only days. See public_daily.md for the two official sources per year.
+CLOSED_WEEKDAYS = {
+    2025: frozenset("0101 0123 0124 0127 0128 0129 0130 0131 0228 0403 0404 "
+                    "0501 0530 0929 1006 1010 1024 1225".split()),
+    2026: frozenset("0101 0212 0213 0216 0217 0218 0219 0220 0227 0403 0406 "
+                    "0501 0619 0925 0928 1009 1026 1225".split()),
+    2027: frozenset("0101 0202 0203 0204 0205 0208 0209 0210 0301 0405 0406 "
+                    "0430 0609 0915 0928 1011 1025 1224 1231".split()),
+}
+
+
+def trading_day(day):
+    require(day.year in CLOSED_WEEKDAYS, "unreviewed TWSE/TPEx calendar year")
+    return day.weekday() < 5 and day.strftime("%m%d") not in CLOSED_WEEKDAYS[day.year]
+
+
+def next_session(previous):
+    day = date.fromisoformat(previous) + timedelta(days=1)
+    while not trading_day(day):
+        day += timedelta(days=1)
+    return day.isoformat()
 
 
 def session(clock):
     require(clock.utcoffset() is not None, "timezone required")
     local = clock.astimezone(TAIPEI)
     day = local.date()
-    cal = calendar(day.year)
-    require(cal.is_session(day.isoformat()) and local.time() >= time(16)
-            and cal.session_close(day.isoformat()) < clock, "not a settled XTAI session")
+    require(trading_day(day) and local.time() >= time(16), "not a settled TWSE/TPEx session")
     return day.isoformat()
 
 
@@ -148,8 +162,7 @@ def validate(doc):
         require(set(item) == {"date", "observedAt", "markets"} and day == session(when)
                 and item["markets"].keys() == SOURCES.keys(), "incomplete observation")
         if last:
-            cal = calendar(int(last[:4]))
-            require(day == cal.next_session(last).date().isoformat(), "session gap or replay")
+            require(day == next_session(last), "session gap or replay")
         last = day
         for dataset, market in item["markets"].items():
             require(set(market) == {"csvSha256", "bars"}
