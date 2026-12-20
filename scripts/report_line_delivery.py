@@ -12,14 +12,16 @@ from zoneinfo import ZoneInfo
 import requests
 
 from line_messaging import resolve_line_recipient
-from report_line_messages import split_line_text
+from report_line_messages import build_line_messages, split_line_text
+from . import report_line_bundle as daily_bundle
 from .report_line_receipts import (
     REPLAY_WINDOW, ReceiptError, fingerprint, read_history, recipient_secret, seal, unseal,
 )
 from .scheduled_workflow_guard import DAILY, EARLY_DISPATCH, github_request, parse_timestamp
 
 TAIPEI = ZoneInfo("Asia/Taipei")
-KINDS = ("daily", "dify")
+KINDS = ("daily",)
+STAGED = (*KINDS, "news-part")
 LINE_ENDPOINT = "https://api.line.me/v2/bot/message/push"
 REPORT_PATH = Path("docs/report/latest.json")
 
@@ -27,7 +29,7 @@ REPORT_PATH = Path("docs/report/latest.json")
 def outbox(kind, env=None):
     env = os.environ if env is None else env
     target = env.get("ATLAS_LINE_OUTBOX")
-    return Path(target) / f"{kind}.json" if target and kind in KINDS else None
+    return Path(target) / f"{kind}.json" if target and kind in STAGED else None
 
 
 def stage(kind, day, messages, *, env=None):
@@ -46,7 +48,41 @@ def stage(kind, day, messages, *, env=None):
 
 def stage_daily(day, parts, *, env=None):
     content = "\n\n".join(str(part).strip() for part in parts if part)
-    return stage("daily", day, [{"type": "text", "text": text} for text in split_line_text(content)], env=env)
+    parts = [{"type": "text", "text": text} for text in split_line_text(content)]
+    # Even oversized source reports get one capped delivery, not a missing outbox.
+    return stage("daily", day, daily_bundle.combine(parts) if len(parts) > 30 else parts, env=env)
+
+
+def stage_news(day, text, image_urls, *, env=None):
+    if not isinstance(text, str) or not text.strip() or not image_urls:
+        return False
+    # Anything beyond these five chunks can never fit beside even one daily object.
+    # combine() will replace screenshots with the website link before truncating.
+    text = daily_bundle.prefix(text, daily_bundle.TEXT_UNITS * daily_bundle.MAX_OBJECTS)
+    return stage("news-part", day, build_line_messages(text, image_urls, as_flex=True), env=env)
+
+
+def current_bundle(env):
+    bundle = read_bundle("daily", outbox("daily", env))
+    origin = outbox("news-part", env)
+    news = None
+    if origin and origin.is_file():
+        try:
+            candidate = read_bundle("news-part", origin)
+            if candidate["day"] == bundle["day"]:
+                news = candidate["messages"]
+            messages = daily_bundle.combine(bundle["messages"], news)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError):
+            messages = daily_bundle.combine(bundle["messages"])
+    else:
+        messages = daily_bundle.combine(bundle["messages"])
+    return {**bundle, "messages": messages}
+
+
+def freeze_intent(run, attempt, day, current, now, bundle, key, env):
+    if env.get("ATLAS_LINE_USE_ENVELOPE") == "true":
+        daily_bundle.save_frozen(Path(env["ATLAS_LINE_OUTBOX"]) / daily_bundle.FILE, bundle, key)
+    return intent(run, attempt, day, current, now, bundle, key)
 
 
 def slot_day(raw):
@@ -224,8 +260,14 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
         if live:
             # Do not check whether the session is new, but never change which
             # published session, recipient, message contents or UUID are retried.
-            bundle = read_bundle("daily", outbox("daily", env))
-            ensure_replay(pending, current, bundle["messages"], key, now)
+            if env.get("ATLAS_LINE_USE_ENVELOPE") == "true":
+                if pending[4] != current:
+                    raise ReceiptError("published sessions differ from the original attempt")
+                if env.get("GITHUB_OUTPUT"):
+                    with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                        output.write(f"original_run={pending[1]}\noriginal_attempt={pending[2]}\n")
+            else:
+                ensure_replay(pending, current, current_bundle(env)["messages"], key, now)
             return "retry", seal(pending, key)
         if baseline and baseline[4] == current:
             if pending:
@@ -234,10 +276,12 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
             return "already-accepted", ""
         if baseline and any(current.get(market, "9") < day for market, day in baseline[4].items()):
             raise ReceiptError("published market sessions would regress a successful LINE receipt")
+        if baseline and baseline[0] != "s" and baseline[3] == delivery_day(env, now):
+            return "already-accepted" if baseline[0] == "a" else "skipped", ""
         # The owner explicitly asked: no new-session requirement. A fresh
         # intent has its own retry keys, so it can never collide with another.
-        bundle = read_bundle("daily", outbox("daily", env))
-        return "ready", intent(run, attempt, bundle["day"], current, now, bundle, key)
+        bundle = current_bundle(env)
+        return "ready", freeze_intent(run, attempt, bundle["day"], current, now, bundle, key, env)
 
     if not baseline:
         raise ReceiptError("no verified prior LINE receipt; an owner-confirmed migration is required")
@@ -245,11 +289,13 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
         if live:
             raise ReceiptError("an earlier LINE attempt is unresolved; use the explicit daily LINE retry")
         return "skipped", ""
-    bundle = read_bundle("daily", outbox("daily", env))
     day = delivery_day(env, now)
+    if baseline[0] != "s" and baseline[3] == day:
+        return "skipped", ""
+    bundle = current_bundle(env)
     if bundle["day"] != day:
         raise ReceiptError("the staged LINE bundle is not for the scheduled slot")
-    return "ready", intent(run, attempt, day, current, now, bundle, key)
+    return "ready", freeze_intent(run, attempt, day, current, now, bundle, key, env)
 
 
 def intent(run, attempt, day, dates, now, bundle, key):
@@ -268,16 +314,15 @@ def ensure_replay(record, dates, messages, key, now):
 
 
 def send_parts(kind, scope, messages, token, recipient, http, *, check_window=None):
-    for start in range(0, len(messages), 5):
-        if check_window:
-            check_window()
-        response = http.post(LINE_ENDPOINT, json={"to": recipient, "messages": messages[start:start + 5]},
-                             headers={"Authorization": f"Bearer {token}",
-                                      "X-Line-Retry-Key": retry_key(kind, scope, start // 5)},
-                             timeout=15, allow_redirects=False)
-        if not accepted(response):
-            status = response.status_code
-            raise ReceiptError(f"LINE did not accept the batch (HTTP {status})")
+    if kind != "daily" or not 1 <= len(messages) <= daily_bundle.MAX_OBJECTS:
+        raise ReceiptError("only one daily LINE push of up to five objects is permitted")
+    if check_window:
+        check_window()
+    response = http.post(LINE_ENDPOINT, json={"to": recipient, "messages": messages},
+                         headers={"Authorization": f"Bearer {token}", "X-Line-Retry-Key": retry_key(kind, scope, 0)},
+                         timeout=15, allow_redirects=False)
+    if not accepted(response):
+        raise ReceiptError(f"LINE did not accept the batch (HTTP {response.status_code})")
 
 
 def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path=REPORT_PATH):
@@ -287,16 +332,16 @@ def publish(kind, env=None, *, now=None, session=None, resolve=None, report_path
     day = delivery_day(env, clock())
     if day is None:
         raise ReceiptError("publication, owner or scheduled LINE window could not be verified")
-    dates = read_market_dates(report_path) if kind == "daily" else {}
-    bundle = read_bundle(kind, outbox(kind, env))
+    if kind != "daily":
+        raise ReceiptError("standalone news LINE delivery is disabled")
+    dates = read_market_dates(report_path)
     token, recipient, key = authorization(env, resolve)
+    if env.get("ATLAS_LINE_USE_ENVELOPE") == "true":
+        bundle = daily_bundle.restore_frozen(Path(env["ATLAS_LINE_OUTBOX"]) / daily_bundle.FILE, key)
+    else:
+        bundle = current_bundle(env)
     messages = bundle["messages"]
     http = requests if session is None else session
-    if kind == "dify":
-        if manual(env) or bundle["day"] != day:
-            raise ReceiptError("the staged news report is not for this scheduled delivery")
-        send_parts(kind, day, messages, token, recipient, http)
-        return "accepted", ""
     if env.get("ATLAS_LINE_INTENT_RECORDED") != "true":
         raise ReceiptError("original LINE intent was not durably recorded")
     record = unseal(env.get("ATLAS_LINE_INTENT", ""), key)

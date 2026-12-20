@@ -10,8 +10,8 @@ from breakout_alert.atlas_links import plain_ticker_links
 from breakout_alert.account_permissions import is_public_report_owner
 
 
-from dify_config import LINE_ACCESS_TOKEN, LINE_USER_ID
-from scripts.report_line_delivery import stage, intended_day
+from dify_config import LINE_USER_ID
+from scripts.report_line_delivery import stage_news, intended_day
 
 
 from news_screenshots import (
@@ -46,10 +46,7 @@ from us_rates_report import (
 
 from dify_client import run_dify_workflow
 
-from report_line_messages import (
-    build_line_messages,
-    push_line_messages,
-)
+from report_line_messages import build_line_messages as build_line_messages  # legacy formatting API
 
 def save_trending_stocks(stocks, fetched_at, path="docs/report/trending-stocks.json"):
     """Save the same ordered symbols sent to LINE; an empty fetch retains the last good report."""
@@ -133,51 +130,6 @@ def save_news_digest(report_text, captured_news, *, source_user_id, path="docs/r
     return True
 
 
-def send_line_report(message, image_urls):
-    """將 Dify 文字報告及新聞截圖推送至 LINE（合併為一到兩則訊息）。"""
-    print("正在準備 LINE 推播...")
-
-    if not LINE_ACCESS_TOKEN:
-        raise ValueError(
-            "未設定 LINE_ACCESS_TOKEN"
-        )
-
-    if not LINE_USER_ID:
-        raise ValueError(
-            "未設定 LINE_USER_ID"
-        )
-
-    messages = build_line_messages(message, image_urls)
-
-    if not messages:
-        print("沒有任何內容可以發送。")
-        return
-
-    response = push_line_messages(messages)
-    if response is None:
-        return
-
-    has_flex = any(m["type"] == "flex" for m in messages)
-
-    if not response.ok and has_flex:
-        # Flex 被 LINE 拒絕（例如圖片過大）時，退回一般圖片訊息
-        print(
-            "LINE 拒絕 Flex 訊息，改用一般圖片訊息："
-            f"HTTP {response.status_code}"
-        )
-
-        response = push_line_messages(
-            build_line_messages(message, image_urls, as_flex=False)
-        )
-
-    if response is None:
-        return
-    if not response.ok:
-        raise RuntimeError(f"LINE 推播失敗：HTTP {response.status_code}")
-
-    print("LINE 財經報表與截圖推播成功。")
-
-
 def build_daily_dify():
     # 1. 只使用新取得且不重複的截圖，其餘說明實際擷取狀態。
     captured_news, no_news = capture_prepare_and_publish()
@@ -204,10 +156,9 @@ def build_daily_dify():
             has_summary = bool(report_text.strip())
 
         except Exception as exc:
-            # Dify 即使發生 504、模型輸出空白或服務異常，
-            # 仍保留 LINE 圖片及熱門股推播功能。
+            # 網站熱門股仍可更新；失敗的新聞不進 LINE 日報。
             print(
-                "Dify 分析失敗，但仍會發送新聞截圖："
+                "Dify 分析失敗，本次 LINE 僅保留日報："
                 f"{type(exc).__name__}"
             )
 
@@ -285,10 +236,8 @@ def build_daily_dify():
 
     if report_text or image_urls:
         save_trending_stocks(stocks_live, stocks_fetched_at)
-        # Plain image messages are valid even when LINE rejects a Flex layout.
-        # The sender batches these without dropping images above the API limit.
-        stage("dify", intended_day().isoformat(),
-              build_line_messages(report_text, image_urls, as_flex=False))
+        if has_summary and image_urls:
+            stage_news(intended_day().isoformat(), report_text, image_urls)
     else:
         print("沒有報告或圖片可以發送。")
 

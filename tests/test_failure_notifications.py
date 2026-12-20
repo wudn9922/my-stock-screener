@@ -249,19 +249,19 @@ class WorkflowCoverageTest(unittest.TestCase):
             step = next(s for s in steps if s.get('name') == name)
             self.assertNotIn('LINE_ACCESS_TOKEN', step['env'])
             self.assertIn('ATLAS_LINE_OUTBOX', step['env'])
-        for channel in ('daily', 'dify'):
-            sender = next(s for s in steps if s.get('id') == f'notice_soft_{channel}_line')
-            self.assertIn("steps.publish_generated.outcome == 'success'", sender['if'])
-            self.assertIn("steps.publish_legacy.outcome == 'success'", sender['if'])
-            self.assertIn("steps.guard.outputs.slot != ''", sender['if'])
-            if channel == 'daily':
-                self.assertIn("inputs.send_line", sender['if'])
-                self.assertIn("steps.daily_line_intent.outcome == 'success'", sender['if'])
-                self.assertIn("steps.notice_soft_daily_line_prepare.outputs.result == 'retry'", sender['if'])
-            else:
-                self.assertNotIn("inputs.send_line", sender['if'])
-            self.assertEqual(sender['env']['LINE_ACCESS_TOKEN'], '${{ secrets.LINE_ACCESS_TOKEN }}')
-            self.assertEqual(sender['env']['LINE_USER_ID'], '${{ secrets.LINE_USER_ID }}')
+        deliveries = [s for s in steps if s.get("run", "").startswith("python -m scripts.report_line_delivery ")
+                      and s["run"].strip() != "python -m scripts.report_line_delivery prepare"]
+        self.assertEqual([s["id"] for s in deliveries], ["notice_soft_daily_line"])
+        sender, = deliveries
+        self.assertNotIn("notice_soft_dify_line", str(steps))
+        self.assertIn("steps.publish_generated.outcome == 'success'", sender['if'])
+        self.assertIn("steps.publish_legacy.outcome == 'success'", sender['if'])
+        self.assertIn("steps.guard.outputs.slot != ''", sender['if'])
+        self.assertIn("inputs.send_line", sender['if'])
+        self.assertIn("steps.daily_line_intent.outcome == 'success'", sender['if'])
+        self.assertIn("steps.notice_soft_daily_line_prepare.outputs.result == 'retry'", sender['if'])
+        self.assertEqual(sender['env']['LINE_ACCESS_TOKEN'], '${{ secrets.LINE_ACCESS_TOKEN }}')
+        self.assertEqual(sender['env']['LINE_USER_ID'], '${{ secrets.LINE_USER_ID }}')
         prepare = next(s for s in steps if s.get('id') == 'notice_soft_daily_line_prepare')
         collector = next(s for s in steps if s.get('id') == 'collect_notification_outcomes')
         self.assertEqual(prepare['continue-on-error'], 'true')

@@ -11,3 +11,4 @@ xlrd>=2,<3
 exchange-calendars==4.13.2
 tzdata>=2024.1
 gunicorn>=22.0,<24.0
+cryptography>=46,<52

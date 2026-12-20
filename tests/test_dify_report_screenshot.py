@@ -530,22 +530,9 @@ class LineMessagesTest(unittest.TestCase):
             [m["type"] for m in messages], ["text", "image", "image"]
         )
 
-    def test_flex_rejected_falls_back_to_images(self):
-        responses = [FakeResponse(status=400), FakeResponse(status=200)]
-        sent = []
-
-        def fake_push(messages):
-            sent.append([m["type"] for m in messages])
-            return responses.pop(0)
-
-        with mock.patch.object(dify_report, "LINE_ACCESS_TOKEN", "t"), \
-             mock.patch.object(dify_report, "LINE_USER_ID", "U1"), \
-             mock.patch.object(dify_report, "push_line_messages", fake_push):
-            dify_report.send_line_report("report", self.URLS)
-
-        self.assertEqual(
-            sent, [["text", "flex"], ["text", "image", "image"]]
-        )
+    def test_news_module_exposes_no_direct_line_sender(self):
+        self.assertFalse(hasattr(dify_report, "send_line_report"))
+        self.assertFalse(hasattr(dify_report, "push_line_messages"))
 
 
 if __name__ == "__main__":
@@ -560,7 +547,7 @@ class DifyDailyBuildTests(unittest.TestCase):
         self.assertIn("RuntimeError", str(output.mock_calls))
         self.assertNotIn("private-fixture", str(output.mock_calls))
 
-    def test_failed_translation_still_stages_verified_original_screenshot_without_delivery(self):
+    def test_failed_translation_cannot_stage_a_news_or_image_push(self):
         screenshot = {"url": "https://images.example.invalid/sample.jpg", "name": "Sample"}
         with mock.patch.multiple(
             dify_report,
@@ -570,14 +557,10 @@ class DifyDailyBuildTests(unittest.TestCase):
             run_dify_workflow=mock.Mock(side_effect=RuntimeError("fixture")),
             insert_rates_below_trending=mock.Mock(side_effect=lambda text, rates: text),
             save_trending_stocks=mock.Mock(return_value=True),
-            send_line_report=mock.Mock(side_effect=AssertionError("real delivery is not part of the producer")),
-            stage=mock.DEFAULT,
+            stage_news=mock.DEFAULT,
         ) as patched:
             self.assertEqual(dify_report.main(), 0)
-        kind, _day, messages = patched["stage"].call_args.args
-        self.assertEqual(kind, "dify")
-        self.assertEqual([message["type"] for message in messages], ["text", "image"])
-        self.assertEqual(messages[-1]["originalContentUrl"], screenshot["url"])
+        patched["stage_news"].assert_not_called()
 
 
 class PublishScreenshotsTest(unittest.TestCase):
@@ -799,24 +782,20 @@ class NewsDigestTest(unittest.TestCase):
                     fetch_us_rates_report=mock.Mock(return_value=""),
                     run_dify_workflow=mock.DEFAULT,
                     intended_day=mock.Mock(return_value=now.date()),
-                    send_line_report=mock.DEFAULT,
-                    stage=mock.DEFAULT,
+                    stage_news=mock.DEFAULT,
                 ) as patched, mock.patch("report_line_messages.push_line_messages") as push:
                     self.assertEqual(dify_report.main(), 0)
                 self.assertEqual(captured, [])
                 self.assertEqual(state["sources"]["WSJ"]["failureCode"], "connection-reset")
                 patched["run_dify_workflow"].assert_not_called()
-                patched["send_line_report"].assert_not_called()
                 push.assert_not_called()
-                patched["stage"].assert_called_once()
-                producer, day, messages = patched["stage"].call_args.args
-                self.assertEqual((producer, day), ("dify", "2026-12-18"))
-                self.assertEqual([m["type"] for m in messages], ["text"])
-                self.assertIn("WSJ：未取得新截圖（連線重設）；原站 https://www.wsj.com/", messages[0]["text"])
+                patched["stage_news"].assert_not_called()
+                status_text = dify_report.no_news_lines(notices)
+                self.assertIn("WSJ：未取得新截圖（連線重設）；原站 https://www.wsj.com/", status_text)
                 barrons = "截圖與上次相同，未重送" if same_image else "未取得新截圖（連線逾時）"
-                self.assertIn(f"Barron's：{barrons}；原站 https://www.barrons.com/", messages[0]["text"])
+                self.assertIn(f"Barron's：{barrons}；原站 https://www.barrons.com/", status_text)
                 for forbidden in ("old.jpg", "今日無新聞", "遭來源拒絕", "private-detail"):
-                    self.assertNotIn(forbidden, messages[0]["text"])
+                    self.assertNotIn(forbidden, status_text)
                 self.assertEqual(digest.read_bytes(), previous)
 
     def test_public_news_uses_daily_source_before_line_only_enrichment(self):
