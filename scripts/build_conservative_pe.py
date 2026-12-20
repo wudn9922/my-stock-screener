@@ -55,6 +55,8 @@ REFRESH_DAYS = 30  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
 MAX_ELIGIBLE = 600
 LEGACY_WEEKLY_LIMIT = 20
 MAX_PROMPT_BYTES = 6200
+PROMPT_ONLY_ANNOUNCEMENT = {"excerpt", "receiptOrigin"}
+ANNOUNCEMENT_EXCERPT_FLOOR = 80
 CHAT_OVERHEAD_TOKENS = 128
 GROQ_DAILY_TOKENS = 200_000
 GROQ_MINUTE_TOKENS = 8_000
@@ -882,7 +884,9 @@ def validate_answer(raw, news, segments):
     if (not isinstance(announcement_refs, list) or len(announcement_refs) > 4
             or any(not isinstance(key, str) or key not in allowed_announcements for key in announcement_refs)):
         raise ProviderInvalid("validation:official-announcement-not-in-input")
-    selected_announcements = [allowed_announcements[key] for key in dict.fromkeys(announcement_refs)]
+    # The excerpt is prompt context; the report keeps the citation, title and summary.
+    selected_announcements = [{k: v for k, v in allowed_announcements[key].items() if k not in PROMPT_ONLY_ANNOUNCEMENT}
+                              for key in dict.fromkeys(announcement_refs)]
     facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
              else quantitative.prompt_facts(news, segments))
     citations, can_quantify = quantitative.cited_facts(
@@ -1486,13 +1490,15 @@ def build_prompt(public, news, segments, row=None):
         included["riskFactors"] = list(segments.get("riskFactors", []))
     verified = quantitative.prompt_facts(news, included)
     risks = list(getattr(news, "risks", []))
-    announcements = [dict(item, id=f"A{i + 1}") for i, item in enumerate(getattr(news, "announcements", []))]
+    announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}
+                     for i, item in enumerate(getattr(news, "announcements", []))]
     coverage = getattr(news, "announcement_coverage", None)
     evidence = dict(company=company, news=list(news), segments=included, quantitativeSources=verified)
     if risks or announcements or any(row["source"] in {"official-mops-annual", "official-issuer-annual"} for row in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " OfficialAnnouncements (array of A identifiers, or []) adds official context. "
-                  "Announcement summaries and receipt coverage cannot replace a clickable supporting citation or numeric evidence. "
+                  "An announcement excerpt is the company's own filed statement (cause, impact, response) and outweighs headlines; "
+                  "excerpts, summaries and receipt coverage cannot replace a clickable supporting citation or numeric evidence. "
                   "Input:\n" + delimiter)
     if risks:
         evidence["taiwanAnnualRisks"] = {"riskFactors": risks}
@@ -1506,8 +1512,12 @@ def build_prompt(public, news, segments, row=None):
                 and (row is None or row["secret"] != "GROQ_API_KEY"
                      or request_tokens(row, candidate) <= GROQ_MINUTE_TOKENS)):
             break
+        longest = max(announcements, key=lambda item: len(item.get("excerpt", "")), default=None)
         if len(evidence["news"]) > 1:
             evidence["news"].pop()
+        elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
+            text = longest["excerpt"]
+            longest["excerpt"] = text[:max(ANNOUNCEMENT_EXCERPT_FLOOR, len(text) * 2 // 3)].rstrip() + "…"
         elif len(announcements) > 1:
             announcements.pop()
         elif len(risks) > 1:

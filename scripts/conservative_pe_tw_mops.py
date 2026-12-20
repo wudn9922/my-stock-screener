@@ -64,6 +64,12 @@ AMOUNT_PCT_ROW = re.compile(r"^([\w\s·（）()&、\-/]{1,75}?)\s+(\d{1,3}(?:,\d
 ONE_SHARE_COLUMN = re.compile(r"^(?:項目|名稱|產品別|地區別|客戶|Item|Category)\s+(?:營收金額|金額|Revenue|Amount)\s+(?:比重|比例|占比|Share|[%％])$", re.I)
 AMBIGUOUS_ROW = re.compile(r"變動|增減|成長|成長率|總計|合計|total|year.over.year|growth", re.I)
 FINANCIAL_DEAL = re.compile(r"營收|訂單|重大|損失|停工|訴訟|客戶|財務|關係人|資產|投資|營運")
+EXCERPT_LIMIT = 400
+# Filing boilerplate in 說明: who/when/which rule, not what happened.
+NOTICE_BOILERPLATE = re.compile(
+    r"(?:事實發生日|公司名稱|發言人|聯絡電話|與公司關係|符合條款|相互持股比例|代表人|職稱|電子郵件|發言人職稱)(?:[(（][^)）]{0,30}[)）])?\s*[:：]")
+EMPTY_FIELD = re.compile(r"^[^:：]{1,20}[:：]\s*(?:無|不適用|N/?A|none)?[。.]?$", re.I)
+CONTACT = re.compile(r"https?://|www\.|@[A-Za-z0-9._-]+|\(?0\d{1,2}\)?[- ]?\d{3,4}[- ]?\d{4}", re.I)
 
 
 @dataclass(frozen=True)
@@ -375,6 +381,35 @@ def notice_summary(text):
     return ""
 
 
+def strip_brackets(line):
+    while (cleaned := BRACKET.sub("", line)) != line:
+        line = cleaned
+    return line.strip()
+
+
+def notice_excerpt(text):
+    """The substance of 說明 (cause, impact, response), without filing boilerplate or contact details."""
+    if not isinstance(text, str):
+        return ""
+    kept, size = [], 0
+    for line in re.split(r"[\r\n]+", text[:5000]):
+        clean = strip_brackets(" ".join(line.split()))
+        if (not clean or NOTICE_BOILERPLATE.match(clean) or EMPTY_FIELD.match(clean) or CONTACT.search(clean)):
+            continue
+        if size + len(clean) + bool(kept) > EXCERPT_LIMIT:
+            if not kept:
+                kept.append(clean[:EXCERPT_LIMIT].rstrip())
+            break
+        kept.append(clean)
+        size += len(clean) + (len(kept) > 1)
+    return "\n".join(kept)
+
+
+def valid_excerpt(excerpt):
+    return (isinstance(excerpt, str) and len(excerpt) <= EXCERPT_LIMIT and "\r" not in excerpt
+            and not CONTACT.search(excerpt))
+
+
 def ingest_notices(cache, venue, csv_path, day, *, source_url=None):
     """Record an operator-attested licensed daily CSV, not an authenticated download."""
     if not notice_origin_matches(venue, {"kind": "operator-attested-csv", "url": source_url}):
@@ -427,7 +462,7 @@ def ingest_notice_rows(cache, venue, raw, day, rows, *, origin):
         title = " ".join(subject.split())
         if SYMBOL.fullmatch(symbol) and 0 < len(title) <= 150 and not re.search(r"https?://|www\.", title, re.I):
             frozen.append(dict(symbol=symbol, title=title, summary=notice_summary(r.get("說明")),
-                               publishedAt=stamp.isoformat()))
+                               excerpt=notice_excerpt(r.get("說明")), publishedAt=stamp.isoformat()))
     if not frozen:
         raise ValueError("no usable listed/OTC announcement rows")
     stored = write_once(cache / "daily" / venue / f"{day}.json",
@@ -438,17 +473,7 @@ def ingest_notice_rows(cache, venue, raw, day, rows, *, origin):
     return stored
 
 
-def download_daily_notices(cache, venue, day, *, get=None, today=None):
-    """Explicit one-off read of the licensed daily OpenAPI, never MOPS history."""
-    today = today or dt.datetime.now(TAIPEI).date()
-    if venue not in DATASETS or not 0 <= (today - day).days < TENORS:
-        raise ValueError("unsupported market or expected publication day")
-    if (cache / "daily" / venue / f"{day}.json").exists():
-        return False
-    if get is None:
-        with requests.Session() as session:
-            session.trust_env = False
-            return download_daily_notices(cache, venue, day, get=session.get, today=today)
+def read_open_api(venue, get):
     with get(NOTICE_OPEN_API[venue], stream=True, timeout=(5, 10), allow_redirects=False) as response:
         if response.status_code != 200:
             raise ValueError(f"live OpenData receipt unavailable (HTTP {response.status_code})")
@@ -460,7 +485,51 @@ def download_daily_notices(cache, venue, day, *, get=None, today=None):
             raw.extend(part)
             if len(raw) > MAX_TEXT:
                 raise ValueError("live OpenData receipt exceeded size bound")
-    return ingest_notice_rows(cache, venue, raw, day, json.loads(raw),
+    return raw, json.loads(raw)
+
+
+def with_session(call):
+    with requests.Session() as session:
+        session.trust_env = False
+        return call(session.get)
+
+
+def download_daily_notices(cache, venue, day, *, get=None, today=None):
+    """Explicit one-off read of the licensed daily OpenAPI, never MOPS history."""
+    today = today or dt.datetime.now(TAIPEI).date()
+    if venue not in DATASETS or not 0 <= (today - day).days < TENORS:
+        raise ValueError("unsupported market or expected publication day")
+    if (cache / "daily" / venue / f"{day}.json").exists():
+        return False
+    if get is None:
+        return with_session(lambda session_get: download_daily_notices(cache, venue, day, get=session_get, today=today))
+    raw, rows = read_open_api(venue, get)
+    return ingest_notice_rows(cache, venue, raw, day, rows,
+                              origin={"kind": "official-api", "url": NOTICE_OPEN_API[venue]})
+
+
+def download_latest_notices(cache, venue, *, get=None, now=None):
+    """One read of the daily OpenAPI, kept under the day it shows.
+
+    Today's list is kept only from 22:00 Taipei, so after-hours announcements are not cut off;
+    a finished earlier day (e.g. Friday's list read on Saturday) is kept whenever it is read."""
+    now = now or dt.datetime.now(TAIPEI)
+    if venue not in DATASETS:
+        raise ValueError("unsupported market")
+    if get is None:
+        return with_session(lambda session_get: download_latest_notices(cache, venue, get=session_get, now=now))
+    raw, rows = read_open_api(venue, get)
+    stamps = ({receipt_timestamp({str(k).strip(): v for k, v in row.items()}) if isinstance(row, dict) else None
+               for row in rows} if isinstance(rows, list) and rows else {None})
+    days = {stamp.date() for stamp in stamps if stamp}
+    if None in stamps or len(days) != 1:
+        raise ValueError("missing or inconsistent announcement date")
+    day = days.pop()
+    if day > now.date() or (day == now.date() and now.hour < 22) or not 0 <= (now.date() - day).days < TENORS:
+        return None
+    if (cache / "daily" / venue / f"{day}.json").exists():
+        return False
+    return ingest_notice_rows(cache, venue, raw, day, rows,
                               origin={"kind": "official-api", "url": NOTICE_OPEN_API[venue]})
 
 
@@ -475,7 +544,9 @@ def valid_notice(row, venue, day):
     return (code[2] == venue and stamp.utcoffset() == dt.timedelta(hours=8) and stamp.date() == day
             and isinstance(title, str) and 0 < len(title) <= 150 and not re.search(r"https?://|www\.", title, re.I)
             and isinstance(summary, str) and len(summary) <= 100
-            and (not summary or summary == notice_summary(summary)))
+            and (not summary or summary == notice_summary(summary))
+            # Receipts from before excerpts were kept have none.
+            and valid_excerpt(row.get("excerpt", "")))
 
 
 def notice_receipt(cache, venue, day):
@@ -589,7 +660,8 @@ def load_evidence(public, current, *, cache=CACHE):
             continue
         seen.add((stamp, title))
         notices.append(official_notice_source(venue) | {"date": stamp.date().isoformat(), "publishedAt": stamp.isoformat(),
-                                                        "title": title, "summary": summary, "receiptOrigin": row["receiptOrigin"]})
+                                                        "title": title, "summary": summary, "excerpt": row.get("excerpt", ""),
+                                                        "receiptOrigin": row["receiptOrigin"]})
     notices.sort(key=lambda row: row["publishedAt"], reverse=True)
     return Evidence(tuple(risk), tuple(facts), tuple(notices[:4]), coverage)
 
@@ -604,7 +676,7 @@ def main():
     annual.add_argument("--enrich-risk", action="store_true", help="append approved short quotes from identical local PDF, never overwrite receipt")
     daily = choices.add_parser("daily", help="import one licensed daily CSV obtained from dataset 18415/18418")
     daily.add_argument("--market", choices=DATASETS, required=True)
-    daily.add_argument("--day", type=dt.date.fromisoformat, required=True)
+    daily.add_argument("--day", type=dt.date.fromisoformat)
     source = daily.add_mutually_exclusive_group(required=True)
     source.add_argument("--csv", type=Path)
     source.add_argument("--fetch-published", action="store_true", help="one read of current official OpenData, not date backfill")
@@ -621,7 +693,15 @@ def main():
         elif opts.fetch_published:
             if opts.csv_source:
                 raise ValueError("CSV attribution is only for local import")
-            stored = download_daily_notices(opts.cache, opts.market, opts.day)
+            if opts.day is None:
+                stored = download_latest_notices(opts.cache, opts.market)
+                if stored is None:
+                    print("today's list is kept only from 22:00 Taipei")
+                    return
+            else:
+                stored = download_daily_notices(opts.cache, opts.market, opts.day)
+        elif opts.day is None:
+            raise ValueError("a local CSV import needs its day")
         else:
             stored = ingest_notices(opts.cache, opts.market, opts.csv, opts.day, source_url=opts.csv_source)
     except (OSError, UnicodeError, ValueError, requests.RequestException, subprocess.SubprocessError) as error:
