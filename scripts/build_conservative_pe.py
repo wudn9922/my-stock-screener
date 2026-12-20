@@ -2555,7 +2555,7 @@ def resolve_focus(names, selected):
 def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None, focus=()):
     """Missing, policy/baseline changes and REFRESH_DAYS-old reports first.
 
-    focus: symbols named for a manual run, redone ahead of everything even when recent.
+    focus: symbols named for a manual run, redone ahead of everything even when recent or tried today.
 
     upgrade(old_report) -> minimum AA score or None. A current report is only
     re-analyzed after all of those, and only by a provider reaching that score;
@@ -2568,7 +2568,8 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
     thresholds = {}
     for symbol, company in selected.items():
         last_attempt = state["attempted"].get(symbol, "")
-        if last_attempt == state["day"]:
+        # A stock named for a manual run is redone even if an earlier run tried it this UTC day.
+        if last_attempt == state["day"] and symbol not in focus:
             continue
         path = output / (symbol + ".json")
         if symbol in focus:
