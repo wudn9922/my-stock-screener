@@ -196,6 +196,9 @@ class SecHistoryTests(unittest.TestCase):
                  "https://www.sec.gov" + second + "0000796343-26-000100-index.htm":
                      INDEX.replace(FOLDER, second).encode(),
                  "https://www.sec.gov" + second + "abc-ex991.htm": RELEASE.replace("Dec. 9", "Sep. 9").encode()}
+        # DONE (already analysed) is only looked up for its contingencies note; it has no 10-Q in the window.
+        pages["https://data.sec.gov/submissions/CIK0000000001.json"] = json.dumps({"cik": "1", "filings": {"recent": {
+            "form": [], "accessionNumber": [], "filingDate": [], "primaryDocument": []}}}).encode()
         http = Mock(get=Mock(side_effect=lambda url: pages[url]))
         self.assertEqual(releases.waiting_symbols(self.reports, self.financials), ["ABC"])
         kept = releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),

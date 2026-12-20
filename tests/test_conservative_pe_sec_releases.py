@@ -107,7 +107,7 @@ class SecReleaseTests(unittest.TestCase):
         self.assertEqual(receipts[0]["publisher"], "SEC EDGAR")
         prompt, bounded, segments = pe.build_prompt(public, receipts, segments)
         self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
-        self.assertIn("SEC-filed earnings release", prompt)
+        self.assertIn("SEC filing: an earnings release", prompt)
         sent = json.loads(prompt.split(" Input:\n")[1])["news"]
         self.assertIn("revenue of $5.2 billion", sent[0]["excerpt"])
         answer = {"concern": "雲端客戶需求放緩", "evidence": "公司新聞稿說營收年減，假設需求續弱。",
