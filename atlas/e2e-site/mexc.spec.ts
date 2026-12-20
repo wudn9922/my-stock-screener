@@ -872,6 +872,7 @@ test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusi
     { symbol: 'BBSTOCK_USDT', fairPrice: '9' },
     { symbol: 'BB_USDT', fairPrice: '0.05' },
     { symbol: 'PYPLSTOCK_USDT', fairPrice: '60' },
+    { symbol: 'ANTHROPIC_USDT', fairPrice: '130' },
     { symbol: 'IWM_USDT', fairPrice: '280' },
     { symbol: 'SPY_USDT', fairPrice: '700' },
   ];
@@ -886,6 +887,7 @@ test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusi
   for (const [holding, symbol, label] of [
     ['BBSTOCK_USDT', 'BB', '個股'],
     ['PYPLSTOCK_USDT', 'PYPL', '個股'],
+    ['ANTHROPIC_USDT', 'ANT', '個股'],
     ['IWM_USDT', '^RUT', '指數'],
     ['IWMON/USDT', '^RUT', '指數'],
     ['SPY_USDT', '^GSPC', '指數'],

@@ -82,7 +82,6 @@ PR 的路徑篩選以各 workflow 連結內的 `on.pull_request.paths` 為準。
 | 檔名 | 名稱 | 分類 | 觸發方式 | 用途 | 失敗通知 |
 |---|---|---|---|---|---|
 | [`atlas-review.yml`](../.github/workflows/atlas-review.yml) | Atlas PR verification | PR 驗證 | PR 至 `main`（限定路徑） | 驗證 Atlas 建置、單元與瀏覽器回歸，以及資料和帳戶儲存整合。 | 否 |
-| [`mexc-catalog-source-probe.yml`](../.github/workflows/mexc-catalog-source-probe.yml) | MEXC public-source PR probe | PR 驗證 | MEXC 對照目錄相關 PR | 在 Ubuntu 上查核各公開資料來源；不讀金鑰、不發布、不發通知。 | 否 |
 | [`failure-notice-review.yml`](../.github/workflows/failure-notice-review.yml) | System notification verification | PR 驗證 | PR（限定路徑） | 離線驗證故障通知、取消通知規則、資料日期與 workflow 對照表一致性。 | 否 |
 | [`holdings-principal-review.yml`](../.github/workflows/holdings-principal-review.yml) | Holdings principal review | PR 驗證 | PR 至 `main`（限定持股本金相關路徑） | 稽核帳戶重建路徑，執行相關 Vitest／Edge handler、PostgreSQL、永豐及手機 WebKit 測試並上傳 390px 截圖。 | 否 |
 | [`kline-archive-review.yml`](../.github/workflows/kline-archive-review.yml) | Permanent K-line archive verification | PR 驗證 | PR 至 `main`（限定路徑） | 驗證永久日 K 封存格式、追加與修正規則，以及每日追加效能。 | 否 |
