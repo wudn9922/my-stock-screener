@@ -639,6 +639,46 @@ class InputTests(unittest.TestCase):
         self.assertEqual([item["title"] for item in result], ["Test stock earnings"])
         self.assertIn('"Test" (stock OR earnings OR TS)', session.get.call_args.kwargs["params"]["q"])
 
+    def rss_news(self, rows, symbol="TS", market="US", name="Test Inc."):
+        rss = "<rss><channel>"
+        for i, (title, published, source) in enumerate(rows):
+            rss += (f"<item><title>{escape(title)}</title><link>https://news.google.com/rss/articles/{i}</link>"
+                    f"<pubDate>{published}</pubDate><source>{escape(source)}</source></item>")
+        session = Mock()
+        session.get.return_value = Mock(status_code=200, content=(rss + "</channel></rss>").encode())
+        return m.news_items(session, symbol, market, name, NOW.date())
+
+    def test_news_drops_quote_pages_and_keeps_the_publisher(self):
+        day = "Wed, 25 Nov 2026 12:00:00 GMT"
+        result = self.rss_news([
+            ("Test Inc. (TS) stock price, news, quote and history", day, "Stock Site"),
+            ("Test Inc. (TS) Stock Price and Data", day, "Exchange"),
+            ("Test Inc. Live Share Prices and Trades. TS.US Live Streaming Share Prices.", day, "Quotes"),
+            ("Test Inc. (TS) Stock Chart", day, "Charts"),
+            ("Test Inc. Stock Price Today | TS Live Chart & News", day, "Quotes"),
+            ("Test Inc. cuts revenue guidance after weak quarter", day, "Reuters"),
+        ])
+        self.assertEqual([(item["title"], item["publisher"]) for item in result],
+                         [("Test Inc. cuts revenue guidance after weak quarter", "Reuters")])
+        tw = self.rss_news([
+            ("【12:38 即時新聞】測試(2480)股價走強，AI動能續受關注", day, "股市爆料"),
+            ("【11/24日股價跌幅】測試(-9.94%)、其他(-5.93%)", day, "股市爆料"),
+            ("測試11月營收年減20%", day, "經濟日報"),
+        ], symbol="2480.TW", market="TW", name="測試股份有限公司")
+        self.assertEqual([item["title"] for item in tw], ["測試11月營收年減20%"])
+
+    def test_news_keeps_one_headline_per_story(self):
+        result = self.rss_news([
+            ("玉山金11月營收49.03億元年減39.43% 1—11月達927.76億元", "Wed, 25 Nov 2026 12:00:00 GMT", "鉅亨"),
+            ("玉山金 115年11月營收49.03億、年減39.43%", "Tue, 24 Nov 2026 12:00:00 GMT", "工商時報"),
+            ("玉山金法說會：明年獲利成長", "Mon, 23 Nov 2026 12:00:00 GMT", "經濟日報"),
+            ("玉山金法說會: 明年獲利成長!", "Mon, 23 Nov 2026 08:00:00 GMT", "中央社"),
+            ("玉山金11月營收年減39.43%", "Sun, 22 Nov 2026 12:00:00 GMT", "聯合報"),
+        ], symbol="2884.TW", market="TW", name="玉山金")
+        self.assertEqual([(item["date"], item["publisher"]) for item in result],
+                         [("2026-11-25", "鉅亨"), ("2026-11-23", "經濟日報"), ("2026-11-22", "聯合報")])
+        self.assertFalse(m.same_story("Test raises 2027 outlook", "Test cuts 2027 outlook to $1.2 billion"))
+
     def test_sec_segment_parser_uses_operating_income_for_exact_period_currency(self):
         def context(id, member="", end="2025-12-31"):
             tag = f'<xbrldi:explicitMember dimension="us-gaap:StatementBusinessSegmentsAxis">{member}</xbrldi:explicitMember>' if member else ""
