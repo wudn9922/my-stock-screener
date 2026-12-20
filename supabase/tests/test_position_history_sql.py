@@ -148,5 +148,26 @@ class PositionHistoryTests(_PostgresFixture):
         self.assertEqual(len({r["key"] for r in first["rows"]+second["rows"]}),102)
 
 
+class Batch21CashHistoryTests(_PostgresFixture):
+    # Keep the original manual SQL regression cases on their historical schema.
+    # Its explicit-opt-in expectations must not depend on unittest method order.
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for name in ('atlas_statement_sync.sql', 'atlas_position_history.sql', 'atlas_mexc_holdings.sql'):
+            cls.run_sql((SQL / name).read_text())
+        migration, = (SQL.parent / 'migrations').glob('*_batch21_cash_basis_and_history.sql')
+        cls.run_sql(migration.read_text())
+        cls.run_sql(migration.read_text())
+
+    def setUp(self):
+        # This scenario is transactional and owns its disposable fixture rows.
+        # Keep the parent class's generic truncation away from the new foreign keys.
+        pass
+
+    def test_batch21_cash_history_and_owner_isolation(self):
+        self.run_sql(Path(__file__).with_name('batch21_cash_history.sql').read_text())
+
+
 if __name__ == "__main__":
     unittest.main()

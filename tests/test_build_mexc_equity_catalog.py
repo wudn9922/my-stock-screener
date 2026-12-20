@@ -117,6 +117,7 @@ class MexcCatalogueTest(unittest.TestCase):
                 built = mexc.build(data.__getitem__, NOW, old)
                 entry = next(row for row in built['rows'] if row['pair'] == 'ALKSSTOCK_USDT')
                 self.assertIsNone(entry['symbol'])
+                self.assertNotIn('exchangeOnly', entry)
 
     def test_prior_verified_pair_stays_usable_after_notice_scrolls_out(self):
         old = mexc.build(sources().__getitem__, NOW, EMPTY)
@@ -151,8 +152,16 @@ class MexcCatalogueTest(unittest.TestCase):
         result = mexc.build(baseline.__getitem__, NOW, old)
         self.assertEqual(len(result['rows']), 2)
         self.assertTrue(all(row['symbol'] is None for row in result['rows']))
+        alks = next(row for row in result['rows'] if row['pair'] == 'ALKSSTOCK_USDT')
+        self.assertIs(alks['exchangeOnly'], True)  # same active ID, disproven underlying
+        payload = json.loads(baseline[mexc.FUTURES])
+        next(row for row in payload['data'] if row['symbol'] == 'ALKSSTOCK_USDT')['state'] = 3
+        baseline[mexc.FUTURES] = json.dumps(payload)
+        disabled = mexc.build(baseline.__getitem__, NOW, result)
+        self.assertNotIn('exchangeOnly', next(row for row in disabled['rows'] if row['pair'] == alks['pair']))
 
-    def test_transport_or_partial_source_preserves_previous_bytes(self):
+
+    def test_all_sources_outage_preserves_previous_bytes_and_partial_valid_sources_can_publish(self):
         with TemporaryDirectory() as tmp:
             file = Path(tmp) / 'routes.json'
             with patch('sys.stdout', new_callable=StringIO):
@@ -164,8 +173,144 @@ class MexcCatalogueTest(unittest.TestCase):
                 self.assertEqual(file.read_bytes(), before)
                 data = sources()
                 data[mexc.SPOT] = '{"symbols":[]}'
-                self.assertFalse(mexc.refresh(file, data.__getitem__, NOW))
-                self.assertEqual(file.read_bytes(), before)
+                self.assertTrue(mexc.refresh(file, data.__getitem__, NOW))
+                after = json.loads(file.read_text())
+                self.assertEqual(after['rows'], json.loads(before)['rows'])
+                self.assertEqual(after['partitions']['spot'], {'asOf': '2026-12-19', 'status': 'held', 'oldestRetained': '2026-12-19'})
+                self.assertEqual(after['partitions']['futures']['status'], 'updated')
+                self.assertEqual(after['sourcesHeld']['mexc-spot'], 'spot catalogue timestamp unavailable or stale')
+
+    def test_runner_fixture_independent_product_address_and_positive_evidence(self):
+        proof = json.loads((Path(__file__).parent / 'fixtures/mexc-equity/public-runner-2026-12-20.json').read_text())
+        def make():
+            data = sources()
+            future = json.loads(data[mexc.FUTURES])
+            future['data'].append(proof['contract'])
+            data[mexc.FUTURES] = json.dumps(future)
+            spot = json.loads(data[mexc.SPOT])
+            next(row for row in spot['symbols'] if row['symbol'] == 'AAPLONUSDT')['contractAddress'] = proof['spotAddress']
+            data[mexc.SPOT] = json.dumps(spot)
+            issuer = json.loads(data[mexc.ONDO])
+            issuer['tokens'].append(dict(chainId=1, symbol='AAPLon', address=proof['spotAddress'],
+                                         name='Apple (Ondo Tokenized)'))
+            data[mexc.ONDO] = json.dumps(issuer)
+            data[mexc.NYSE_NASDAQ + 'nasdaqlisted.txt'] += '\nANT|' + proof['listed'] + '|N|N\nAAPL|Apple Inc. - Common Stock|N|N'
+            data[mexc.ORIGIN + '/futures/ANTHROPIC_USDT'] = '<h1>' + proof['heading'] + '</h1>'
+            return data
+        for mode in ('all-ok', 'announcements-blocked', 'ondo-down', 'wrong-company', 'wrong-ticker', 'ambiguous-class'):
+            with self.subTest(mode=mode):
+                data = make()
+                if mode == 'announcements-blocked':
+                    for url in (mexc.LISTINGS, mexc.LISTINGS + '?page=2'):
+                        data[url] = '<html><title>Just a moment...</title></html>'
+                if mode == 'ondo-down':
+                    data[mexc.ONDO] = 'untrusted error details'
+                if mode == 'wrong-company':
+                    data[mexc.ORIGIN + '/futures/ANTHROPIC_USDT'] = '<h1>ANTUSDTPerpetualAnt Group</h1>'
+                if mode == 'wrong-ticker':
+                    data[mexc.ORIGIN + '/futures/ANTHROPIC_USDT'] = '<h1>AAAUSDTPerpetualAnthropic</h1>'
+                if mode == 'ambiguous-class':
+                    data[mexc.NYSE_NASDAQ + 'nasdaqlisted.txt'] += '\nANTB|Anthropic, PBC - Class B Common Stock|N|N'
+                built = mexc.build(data.__getitem__, NOW, EMPTY)
+                pairs = {row['pair']: row['symbol'] for row in built['rows']}
+                self.assertEqual(pairs.get('ANTHROPIC_USDT'), None if mode in (
+                    'wrong-company', 'wrong-ticker', 'ambiguous-class') else 'ANT')
+                self.assertEqual(pairs.get('AAPLON/USDT'), None if mode == 'ondo-down' else 'AAPL')
+                if mode == 'announcements-blocked':
+                    self.assertIn('incomplete stock announcements index', built['sourcesHeld'].values())
+                self.assertNotIn('untrusted', str(built['sourcesHeld']))
+        self.assertEqual(mexc.safe_reason(TimeoutError('secret in exception')), 'request timed out')
+
+    def test_otherlisted_ordinary_share_product_survives_an_unavailable_news_index(self):
+        # Real Nasdaq Trader otherlisted format. The feed's ticker alone must not
+        # authorize either a different issuer or a depositary/preferred share.
+        data = sources()
+        for url in (mexc.LISTINGS, mexc.LISTINGS + '?page=2'):
+            data[url] = '<html><title>Just a moment...</title></html>'
+        row = json.loads(data[mexc.FUTURES])
+        row['data'].append({'symbol': 'AXRSTOCK_USDT', 'baseCoin': 'AXRSTOCK', 'baseCoinName': 'AXR',
+                            'displayNameEn': 'AXR_USDT PERPETUAL', 'state': 0, 'futureType': 1, 'id': 700002,
+                            'quoteCoin': 'USDT', 'settleCoin': 'USDT', 'openingTime': 0,
+                            'conceptPlate': ['mc-trade-zone-Stock', 'mc-trade-zone-usstocks']})
+        data[mexc.FUTURES] = json.dumps(row)
+        data[mexc.NYSE_NASDAQ + 'otherlisted.txt'] += '\nAXR|AMREP Corporation Common Stock|N|N'
+        product = mexc.ORIGIN + '/futures/AXRSTOCK_USDT'
+        data[product] = '<h1>AXRUSDTPerpetualAMREP Corporation</h1>'
+        result = mexc.build(data.__getitem__, NOW, EMPTY)
+        self.assertEqual([(r['pair'], r['symbol']) for r in result['rows']], [('AXRSTOCK_USDT', 'AXR')])
+        self.assertTrue(result['sourcesHeld']['announcements-1'])
+        self.assertFalse(mexc.product_equity('<h1>AXRUSDTPerpetualAMREP Corporation</h1>', 'AXR',
+                                            'AMREP Depositary Shares representing two Common Shares'))
+        self.assertFalse(mexc.product_equity('<h1>AXRUSDTPerpetualDifferent Company</h1>', 'AXR',
+                                            'AMREP Corporation Common Stock'))
+
+    def test_partial_directory_retains_verified_time_per_row_not_just_per_market(self):
+        from datetime import timedelta
+        old = mexc.build(sources().__getitem__, NOW, EMPTY)
+        evidence = old['rows'][0]
+        old['rows'].append({**evidence, 'stock': 'OTHER', 'symbol': 'OTHER', 'security': 'other ordinary shares',
+                            'pair': 'BB_USDT', 'identity': '129'})
+        later = NOW + timedelta(days=3)
+        data = sources(later)
+        data[mexc.NYSE_NASDAQ + 'nasdaqlisted.txt'] = data[mexc.NYSE_NASDAQ + 'nasdaqlisted.txt'].replace(
+            'OTHER|OTHER - Ordinary Shares|N|N','')
+        data[mexc.NYSE_NASDAQ + 'otherlisted.txt'] = 'unavailable'
+        result = mexc.build(data.__getitem__, later, old)
+        dates = {r['pair']: r['verifiedAt'] for r in result['rows']}
+        self.assertEqual(dates['BB_USDT'], '2026-12-19')
+        self.assertEqual(dates['ALKSSTOCK_USDT'], '2026-12-22')
+        self.assertEqual(result['partitions']['futures'],
+                         {'status': 'partial', 'asOf': '2026-12-22', 'oldestRetained': '2026-12-19'})
+
+    def test_retention_rejects_invalid_row_verification_receipts_without_replacing_file(self):
+        import copy
+        baseline = mexc.build(sources().__getitem__, NOW, EMPTY)
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'routes.json'
+            for field, value in [('verifiedAt', 42), ('verifiedAt', '2026-02-30'),
+                                 ('verifiedAt', '2026-12-20'), ('symbol', 'DIFFERENT')]:
+                with self.subTest(field=field, value=value):
+                    invalid = copy.deepcopy(baseline)
+                    invalid['rows'][0][field] = value
+                    file.write_text(json.dumps(invalid))
+                    before = file.read_bytes()
+                    with patch('sys.stdout', new_callable=StringIO):
+                        self.assertFalse(mexc.refresh(file, sources().__getitem__, NOW))
+                    self.assertEqual(file.read_bytes(), before)
+
+    def test_status_calendar_days_in_taipei_not_trading_days_or_invented_publication(self):
+        from scripts import build_data_status as status
+        with TemporaryDirectory() as tmp:
+            path = Path(tmp)
+            at = datetime(2026, 12, 21, 16, 1, tzinfo=timezone.utc)
+            result = status.mexc_catalog_status(path, at)
+            self.assertIn('已 2 天未更新', result['reason'])
+            self.assertIsNone(result['dataDate'])
+            built = mexc.build(sources().__getitem__, NOW, EMPTY)
+            (path / 'mexc-equity-catalog.json').write_text(json.dumps(built))
+            result = status.mexc_catalog_status(path, at)
+            self.assertIn('已 3 天未更新', result['reason'])
+            self.assertEqual(result['status'], 'stale')
+            built.update(asOf='2026-12-22')
+            built['partitions']['spot'] = {'status': 'held', 'asOf': '2026-12-19'}
+            (path / 'mexc-equity-catalog.json').write_text(json.dumps(built))
+            result = status.mexc_catalog_status(path, at)
+            self.assertIn('現貨對照已 3 天未更新', result['reason'])
+            self.assertEqual(result['status'], 'stale')
+
+    def test_never_published_partition_does_not_borrow_the_other_partition_freshness(self):
+        from scripts import build_data_status as status
+        with TemporaryDirectory() as tmp:
+            report = Path(tmp)
+            now = datetime(2026, 12, 22, 4, tzinfo=timezone.utc)
+            data = sources(now)
+            data[mexc.SPOT] = '{}'
+            built = mexc.build(data.__getitem__, now, EMPTY)
+            self.assertIsNone(built['partitions']['spot']['asOf'])
+            (report / 'mexc-equity-catalog.json').write_text(json.dumps(built))
+            result = status.mexc_catalog_status(report, now)
+            self.assertEqual((result['dataDate'], result['status']), ('2026-12-22', 'stale'))
+            self.assertIn('現貨尚未發布（自首次排程已 2 天）', result['reason'])
 
     def test_workflow_ticks_once_daily_and_publishes_only_its_owner(self):
         root = Path(__file__).resolve().parents[1]

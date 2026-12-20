@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { mockSite } from './mocks';
@@ -141,6 +142,7 @@ test('weekly SMAs are a separate parameter set and intraday charts stay independ
   await expect(chips(page)).toHaveText(['SMA 20', 'SMA 60']);
   await timeframe(page, '1W');
   await expect(chips(page)).toHaveCount(0);
+  await inspectCandle(page);
   await expect(defaultChip(page)).toBeVisible();
   await addSma(page, 10); await closePanel(page);
   await expect.poll(() => cloud.stocks).toEqual([stock('NVDA', 7, [20, 60], { '1W': [10] })]);
@@ -207,6 +209,7 @@ test('a chart with nothing configured shows EMA20; deleting it keeps the chart e
   await expect(defaultChip(page)).toHaveCount(0);
   await expect(chips(page)).toHaveCount(0);
   await timeframe(page, '1D');
+  await inspectCandle(page);
   await expect(defaultChip(page)).toBeVisible();
   expect(cloud.writes).toHaveLength(0);
 });

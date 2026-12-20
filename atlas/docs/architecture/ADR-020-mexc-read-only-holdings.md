@@ -74,3 +74,12 @@ labelled. Failed retained futures stay visible but are excluded from totals with
 explicit warning. Futures remain RAM-only; backend API and storage are unchanged.
 Spot quotes merge per account in RAM to retain missing/older symbols and timestamps.
 Data precedes operations, and all original details remain accessible in disclosures.
+
+### Batch 21: separate realized-history ledger
+Live open positions remain memory-only. The owner-scoped history RPC stores only normalized
+USDT cumulative position results and matched closing fills, not raw responses, open portfolio
+dumps or credentials. It uses the existing read-only key checks and GET endpoints; no write,
+transfer, order or webhook permission is requested. Apply `20261220125839_mexc_position_history.sql`
+after the existing holdings/MEXC SQL and **before** deploying user-settings and the UI.
+Quota, access recheck, private tables, RLS and owner+account foreign/unique keys are independent of spot.
+An incomplete or rate-limited history does not block refreshing spot and equity.

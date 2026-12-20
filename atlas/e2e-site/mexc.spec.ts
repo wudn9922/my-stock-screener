@@ -1,3 +1,4 @@
+import { historyFixtures } from '../tests/fixtures/mexc/history';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -808,6 +809,10 @@ test('six compact futures fit the phone, total equity once, and keep connection 
     expect(boxes[4]!.bottom).toBeLessThanOrEqual(await page.evaluate(() => innerHeight - 64));
   }
   expect((await mexc(page).boundingBox())!.y).toBeGreaterThan((await region.boundingBox())!.y);
+  const principal = panel(page).getByRole('region', { name: '帳戶本金摘要', exact: true });
+  await expect(principal).toBeVisible();
+  const positions = (await region.boundingBox())!;
+  expect((await principal.boundingBox())!.y).toBeGreaterThanOrEqual(positions.y + positions.height);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: info.outputPath('holdings-compact-futures.png') });
   await totals.scrollIntoViewIfNeeded();
@@ -872,6 +877,7 @@ test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusi
     { symbol: 'BBSTOCK_USDT', fairPrice: '9' },
     { symbol: 'BB_USDT', fairPrice: '0.05' },
     { symbol: 'PYPLSTOCK_USDT', fairPrice: '60' },
+    { symbol: 'ANTHROPIC_USDT', fairPrice: '130' },
     { symbol: 'IWM_USDT', fairPrice: '280' },
     { symbol: 'SPY_USDT', fairPrice: '700' },
   ];
@@ -886,6 +892,7 @@ test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusi
   for (const [holding, symbol, label] of [
     ['BBSTOCK_USDT', 'BB', '個股'],
     ['PYPLSTOCK_USDT', 'PYPL', '個股'],
+    ['ANTHROPIC_USDT', 'ANT', '個股'],
     ['IWM_USDT', '^RUT', '指數'],
     ['IWMON/USDT', '^RUT', '指數'],
     ['SPY_USDT', '^GSPC', '指數'],
@@ -904,7 +911,7 @@ test('[mexc-chart] opens BlackBerry, PayPal and the Russell 2000 without confusi
   }
   expect(f.urls.some(url => new URL(url).searchParams.has('mexcMarket'))).toBe(false);
   const coin = panel(page).getByRole('button', { name: 'BB_USDT', exact: true });
-  await expect(coin).toHaveAttribute('title', '開啟 MEXC BB_USDT 永續合約圖表');
+  await expect(coin).toHaveAttribute('title', '開啟 MEXC 圖表（此合約沒有上市股票）');
   await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.has('mexcMarket'),
     route => route.fulfill({ json: { success: true, code: 0, data: {
       time: [1792972800], open: [0.05], high: [0.06], low: [0.04], close: [0.05], vol: [12],
@@ -1017,7 +1024,7 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
   expect(candles).toEqual([]);
 
   for (const pair of ['BTC_USDT', 'NOK_USDT', 'ARGXSTOCK_USDT']) {
-    await expect(holding(pair)).toHaveAttribute('title', `開啟 MEXC ${pair} 永續合約圖表`);
+    await expect(holding(pair)).toHaveAttribute('title', pair === 'BTC_USDT' ? '開啟 MEXC 圖表（此合約沒有上市股票）' : '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
     await holding(pair).click();
     await expect.poll(() => {
       const params = new URL(page.url()).searchParams;
@@ -1090,14 +1097,14 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   const symbol = (pair: string) => panel(page).getByRole('button', { name: pair, exact: true });
   await enterKeys(page);
   await confirmCosts(page);
-  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC ALKSSTOCK_USDT 永續合約圖表');
+  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   await expect.poll(() => [...seen]).toEqual(['missing']);
   state = 'valid';
   await tick(page, f, 5 * 60_000 + 10);
   await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 ALKS 個股圖表');
   await expect(symbol('PCVXSTOCK_USDT')).toBeDisabled();
-  await expect(symbol('BB_USDT')).toHaveAttribute('title', '開啟 MEXC BB_USDT 永續合約圖表');
-  await expect(symbol('ARGXSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC ARGXSTOCK_USDT 永續合約圖表');
+  await expect(symbol('BB_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（此合約沒有上市股票）');
+  await expect(symbol('ARGXSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   for (const status of ['invalid', 'outage'] as const) {
     state = status;
     await tick(page, f, 5 * 60_000 + 10);
@@ -1107,4 +1114,33 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   await symbol('ALKSSTOCK_USDT').click();
   await expect(page).toHaveURL(/page=chart&symbol=ALKS(?:&|$)/);
   await expect(page.getByTestId('active-symbol')).toHaveText('ALKS');
+});
+
+test('C3: shows exchange cash, total equity, confirmed PnL and open contracts before spot cost review', async ({
+  page,
+}) => {
+  const f = await setup(page);
+  f.setFutures({ ...documentedFuturesResponses(), ...historyFixtures() });
+  await enterKeys(page);
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await expect(summary).toContainText('800.12 USDT');
+  await expect(summary).toContainText('15,900.12 USDT');
+  await expect(
+    summary
+      .locator('div')
+      .filter({ has: page.locator('dt', { hasText: '已實現損益' }) })
+      .locator('dd'),
+  ).toContainText('0.22 USDT');
+  await expect(summary).not.toContainText('未連結對帳單');
+  const totals = panel(page).getByRole('region', { name: '持股總計', exact: true });
+  await expect(totals.getByRole('region', { name: '持股總計的未平倉合約' })).toContainText('BTC_USDT');
+  await expect(totals).toContainText('合約已實現損益（已同步紀錄） 0.22 USDT');
+  await expect(mexc(page)).toContainText('有新的餘額或數量增加');
+  const attempts = () => f.bodies.filter((x) => x.action === 'holdings.mexc.sync').length;
+  const before = attempts();
+  await tick(page, f, 301000);
+  await expect.poll(attempts).toBe(before + 1);
+  await expect(mexc(page)).toContainText('有新的餘額或數量增加');
+  expect(f.bodies.filter((x) => x.action === 'holdings.mexc.apply')).toHaveLength(0);
+  await privateStorage(page);
 });

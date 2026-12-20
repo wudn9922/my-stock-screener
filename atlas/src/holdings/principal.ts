@@ -1,5 +1,5 @@
 import {
-  CASH_LEDGER_LEGACY_START, Money, accountMarket, decimalText,
+  Money, accountMarket, decimalText,
   type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount, type HoldingCurrency, type HoldingValue,
 } from './model';
 
@@ -10,25 +10,52 @@ export interface CashReconciliation {
   cash: string | null;
   realized: string | null;
   since: string | null;
+  pendingOpening?:CashLedgerTrade[];
 }
 const ZERO = () => new Money(0);
 const dayInMarket = (value: string, currency: HoldingCurrency) => new Date(value).toLocaleString('sv-SE', {
   timeZone: currency === 'USD' ? 'America/New_York' : 'Asia/Taipei', hourCycle: 'h23',
 });
-function adjustmentSum(account: HoldingAccount, since?: string) {
+function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string) {
   const cutoff = since ? Date.parse(since) : -Infinity;
   return (account.cashAdjustments ?? []).reduce((sum, item) =>
-    Date.parse(item.at) > cutoff ? sum.plus(item.amount) : sum, ZERO());
+    item.id!==exclude && (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
+}
+
+/** A verified path need not be unique; every reported fill must be reachable
+ * from the actual opening book, with balanced entries and exits ending at zero. */
+function reconciledClosingFills(trades: readonly CashLedgerTrade[], opening: InstanceType<typeof Money>) {
+  const start=decimalText(opening), degree=new Map<string,number>(), next=new Map<string,string[]>();
+  const add=(key:string,change:number)=>degree.set(key,(degree.get(key)??0)+change);
+  add(start,-1);add('0',1);
+  for(const t of trades){
+    if(t.before===null||t.after===null)return false;
+    const before=new Money(t.before),after=new Money(t.after);
+    if(before.lt(0)||after.lt(0)||!after.eq(t.side==='buy'?before.plus(t.quantity):before.minus(t.quantity)))return false;
+    const from=decimalText(before),to=decimalText(after);
+    add(from,1);add(to,-1);
+    const ends=next.get(from)??[];ends.push(to);next.set(from,ends);
+  }
+  if([...degree.values()].some(n=>n!==0))return false;
+  const stack=[start],visited=new Set<string>();
+  let connected=0;
+  while(stack.length){
+    const q=stack.pop()!;
+    if(visited.has(q))continue;
+    visited.add(q);
+    for(const target of next.get(q)??[]){connected++;stack.push(target);}
+  }
+  return connected===trades.length;
 }
 
 export function reconcileCashLedger(account: HoldingAccount, holdings: readonly Holding[], source?: CashLedgerSource): CashReconciliation {
   if (!source) return { status: 'unlinked', cash: null, realized: null, since: null };
-  const since = account.principalSetAt ?? CASH_LEDGER_LEGACY_START;
+  const since = account.principalSetAt ?? null;
   const blank = (status: CashLedgerState): CashReconciliation => ({ status, since, cash: null, realized: null });
   if (source.status !== 'ready' || source.accountId !== account.id)
     return blank(source.status === 'loading' ? 'loading' : 'unavailable');
   const opening = account.principalOpening;
-  if (!account.principal || !account.principalSetAt || !opening) return blank('basis');
+  if (!account.principal || !since || !opening) return blank('basis');
   try {
     const when = Date.parse(since);
     const local = dayInMarket(since, account.currency);
@@ -47,13 +74,17 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
       a.tradeDate.localeCompare(b.tradeDate) || a.id.localeCompare(b.id,'en'));
     // A broker reports the date, not the execution instant. A late imported old date
     // cannot count as a fresh trade; an ambiguous date-of-reset row cannot be guessed.
-    if (!wholeDay && sorted.some(t => t.tradeDate === cutoffDay && Date.parse(t.appliedAt) > when))
-      return blank('unreconciled');
+    const ambiguous=wholeDay ? [] : sorted.filter(t=>t.tradeDate===cutoffDay && Date.parse(t.appliedAt)>when);
+    const pendingOpening=ambiguous.filter(t=>t.openingCashIncluded===undefined);
+    if(pendingOpening.length) return {...blank('unreconciled'),pendingOpening};
+    const alreadyInOpeningCash=new Set(ambiguous.filter(t=>t.openingCashIncluded).map(t=>t.id));
     const eligible = sorted.filter(t => Date.parse(t.appliedAt) > when
-      && (t.tradeDate > cutoffDay || wholeDay && t.tradeDate === cutoffDay));
+      && t.tradeDate >= cutoffDay);
     const openingCost = opening.reduce((sum,[,q,avg]) => sum.plus(new Money(q).times(avg)),ZERO());
-    let cash = new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since));
-    for (const t of eligible) cash = t.side === 'buy' ? cash.minus(t.amount) : cash.plus(t.amount);
+    const origin=account.cashAdjustments?.find(i=>i.opening&&i.at===since&&i.openingCash!==undefined);
+    let cash = origin ? new Money(origin.openingCash!).plus(adjustmentSum(account,since,origin.id))
+      : new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since));
+    for (const t of eligible) if(!alreadyInOpeningCash.has(t.id)) cash = t.side === 'buy' ? cash.minus(t.amount) : cash.plus(t.amount);
     const knownCash = decimalText(cash);
     const withUnverifiedBasis: CashReconciliation = { status:'unreconciled', since, cash:knownCash, realized:null };
     // A verified cash flow doesn't prove cost basis. Manually changed inventory
@@ -72,6 +103,22 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
       const symbol = group[0]!.symbol;
       const position = positions.get(symbol) ?? { q:ZERO(), c:ZERO() };
       const mixed = group.some(t => t.side === 'buy') && group.some(t => t.side === 'sell');
+      // A spot position that closes entirely consumes its opening and all acquired
+      // cost. The total is order invariant for the old date-only receipts and
+      // for complete, corroborated book paths, even when several paths exist.
+      // For partial or mixed-boundary sales the missing order still matters.
+      if(mixed && group.every(t=>!alreadyInOpeningCash.has(t.id))){
+        let q=position.q, cost=position.c, proceeds=ZERO();
+        for(const t of group){
+          const units=new Money(t.quantity),net=new Money(t.amount);
+          if(units.lte(0)||net.lt(0)||(t.side==='buy'&&net.isZero()))return withUnverifiedBasis;
+          if(t.side==='buy'){q=q.plus(units);cost=cost.plus(net);}
+          else {q=q.minus(units);proceeds=proceeds.plus(net);}
+        }
+        if(q.isZero() && (group.every(t=>t.before===null && t.after===null)||reconciledClosingFills(group,position.q))){
+          realized=realized.plus(proceeds.minus(cost));positions.delete(symbol);continue;
+        }
+      }
       const pending = [...group];
       while (pending.length) {
         const choices = pending.filter(t => t.before !== null && position.q.eq(t.before));
@@ -90,7 +137,7 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
         } else {
           if (position.q.lt(q) || position.c.isZero()) return withUnverifiedBasis;
           const sold = position.c.times(q).div(position.q);
-          realized = realized.plus(amount.minus(sold));
+          if (!alreadyInOpeningCash.has(trade.id)) realized = realized.plus(amount.minus(sold));
           position.q = position.q.minus(q);
           position.c = position.q.isZero() ? ZERO() : position.c.minus(sold);
         }
@@ -106,7 +153,7 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
         || !p.q.eq(item.quantity) || p.c.div(p.q).minus(item.averageCost).abs().gt('0.000000000000000001');
     })) return withUnverifiedBasis;
     return { status: eligible.length ? 'verified' : 'waiting-trades', since, cash: knownCash,
-      realized: eligible.length ? decimalText(realized) : null };
+      realized: eligible.length || account.cashAdjustments?.some(a => a.opening && a.at === since) ? decimalText(realized) : null };
   } catch { return blank('unavailable'); }
 }
 
@@ -121,6 +168,7 @@ export interface PrincipalMetrics {
   realized: string | null;
   ledgerStatus: CashLedgerState;
   ledgerSince: string | null;
+  pendingOpening?:CashLedgerTrade[];
   percent: string | null;
   weight: string | null;
   costPercent: string | null;
@@ -161,10 +209,8 @@ function metrics(
       ? new Money(account.principal!).minus(visible.filter(row=>row.holding.accountId===account.id)
         .reduce((costSum,row)=>costSum.plus(row.result.cost),ZERO())).plus(adjustmentSum(account,account.principalSetAt))
       : ledger.cash!),ZERO());
-  const total = cash === null || value === null || linked.some(state =>
-    state.ledger.status !== 'verified' && state.ledger.status !== 'waiting-trades') ? null : cash.plus(value);
-  const totalProfit = profit === null || linked.some(state=>state.ledger.status!=='verified') ? null
-    : profit.plus(realized ?? 0);
+  // Unknown realised basis does not change a known cash balance or market value.
+  const total = cash === null || value === null ? null : cash.plus(value);
   const verifiedAccountTotal = total !== null && total.gt(0) && linked.length===accounts.length && ledgerStatus==='verified'
     ? decimalText(total) : null;
   return {
@@ -178,7 +224,8 @@ function metrics(
     realized: realized === null ? null : decimalText(realized),
     ledgerStatus,
     ledgerSince: linked.length===1 ? linked[0]!.ledger.since : null,
-    percent: principal === null || totalProfit === null ? null : decimalText(totalProfit.div(principal).times(100)),
+    pendingOpening: linked.length===1 ? linked[0]!.ledger.pendingOpening : undefined,
+    percent: principal === null || total === null ? null : decimalText(total.minus(principal).div(principal).times(100)),
     weight: value === null || total === null || total.isZero() ? null : decimalText(value.div(total).times(100)),
     costPercent: profit === null || cost.isZero() ? null : decimalText(profit.div(cost).times(100)),
     belowCost: cash !== null && cash.isNegative(),

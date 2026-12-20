@@ -22,7 +22,7 @@ USDT沿用現貨既有兩組TWD匯率：USDT/TWD除以USD/TWD，有兩者才換�
 - [Change Log](https://www.mexc.com/api-docs/futures/update-log)：2026-01-19 把 Futures REST 網域改為 `https://api.mexc.com`。依任務「有出入以官方文件為準」採此固定網域；不接受外部 URL 或網域參數。這與任務預期的舊 `contract.mexc.com` 有差異。
 - [Get All Account Assets](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-all-account-assets)：私有 `GET /api/v1/private/account/assets`，只取唯一的 USDT 列。
 - [Get Open Positions](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-open-positions)：私有 `GET /api/v1/private/position/open_positions`；文件列 View Order Details 權限。`unRealizedPnl` 為 2026-06-18 更新的欄位，不使用歷史 `realised` 或 `profitRatio` 代替未實現盈虧。
-- [Get Contract Info](https://www.mexc.com/api-docs/futures/market-endpoints/get-contract-info)：現行為公開 `GET /api/v1/contract/detail/country`，與任務預期的舊 `/detail` 有差異，讀取 `contractSize`。選填參數 `symbol`（字串，合約名稱，如 `BTC_USDT`）；省略時回全部合約。
+- 合約規格使用 MEXC [公開完整合約目錄](https://mexcdevelop.github.io/apidocs/contract_v1_en/) 的 GET `/api/v1/contract/detail`，讀取 `symbol` 與 `contractSize`。另有[按地區目錄](https://www.mexc.com/api-docs/futures/market-endpoints/get-contract-info)，可能缺少股票合約；此處不使用地區目錄。
 - [Get Ticker](https://www.mexc.com/api-docs/futures/market-endpoints/get-ticker-contract-market-data)：公開 `GET /api/v1/contract/ticker`，以 `fairPrice` 作標記價格，不使用成交價 lastPrice。選填參數 `symbol`（字串，合約名稱）；省略時回全部合約。另有 `GET /api/v1/contract/fair_price/{symbol}`（官方列 20 次／2 秒），不採用，避免多一種回應格式。
 - [Error Code](https://www.mexc.com/api-docs/futures/error-code)：私有端點 HTTP 403 或代碼 511／701／703 顯示 no-permission；其他來源錯誤顯示 unavailable。
 
@@ -34,7 +34,7 @@ USDT沿用現貨既有兩組TWD匯率：USDT/TWD除以USD/TWD，有兩者才換�
 
 修正後只查實際持有的合約：
 
-1. 取 open_positions 中有效且未平倉的代號去重。代號已通過 `^[A-Z0-9]{1,20}_USDT$`，才放入固定 origin、固定路徑的唯一 query：`/api/v1/contract/detail/country?symbol=XXX_USDT` 與 `/api/v1/contract/ticker?symbol=XXX_USDT`。
+1. 取 open_positions 中有效且未平倉的代號去重。代號已通過 `^[A-Z0-9]{1,20}_USDT$`，才放入固定 origin、固定路徑的唯一 query：`/api/v1/contract/detail?symbol=XXX_USDT` 與 `/api/v1/contract/ticker?symbol=XXX_USDT`。
 2. 不超過 **20** 個代號時逐代號讀取，兩端點合計最多 40 個請求，**同時最多 4 個**。每個回應沿用 2 MiB 上限。單一合約回應可為包裝物件或陣列；都必須正好含該代號，否則 unavailable。任一請求失敗即停止排程並中止其餘進行中的請求，只記一筆診斷。
 3. 超過 20 個代號時，逐代號請求在共用 9 秒期限內不可行（最多 400 個請求，也會撞到公開端點頻率限制），改回各讀一次全清單；**只有這兩個公開全清單**上限放寬為 **8 MiB**（2026-11 前實測 1.4 MB／0.6 MB，保留約 6 倍成長空間），私有端點與逐代號讀取仍為 2 MiB。超過 8 MiB 仍降級 unavailable，不截斷。
 4. 其他不變：固定 `https://api.mexc.com`、GET、`redirect: error`、no-store、no-referrer、宣告與串流雙重大小檢查、共用 9 秒 AbortController、嚴格解析與精度。診斷仍只記 step／status／固定 reason／允許的 code 與 msg，不記代號、金額、query 或 Key。
@@ -112,3 +112,29 @@ USDT沿用現貨既有兩組TWD匯率：USDT/TWD除以USD/TWD，有兩者才換�
 3. 發布Atlas前端；舊版前端在步驟1、2後仍可走原connect／sync。若需回退前端，新增RPC可保留；不要刪除原金鑰或持股。
 
 本PR僅使用離線假資料與靜態SQL檢查；沒有執行SQL、連真實MEXC／正式Supabase或部署。限流SQL的正式整合需維護者依上述順序驗證，瀏覽器測試不等同實機iPhone驗證。
+
+### Batch 21: equity and history
+The exchange summary uses actual spot USDT plus available futures balance for cash, and all spot
+market value plus total futures equity for account value. It does not count unrealized PnL,
+margin or notional twice. Unpriced assets suppress a complete valuation. USD and USDT are
+not assumed equal. Applied spot costs are still separately reviewed by the account holder.
+
+Read-only official references:
+[positions](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-historical-positions),
+[orders](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-all-historical-orders),
+[order fills](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-trade-records-by-order-id),
+[position-filtered funding](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-funding-fee-details).
+History (including open positions with partial closes) requires only [View Order Details](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-open-positions); only exchange-accessible history is imported. The account
+sum uses cumulative position `realised`, including partially closed positions, not gross
+`closeProfitLoss`. Fees and funding are disclosed separately, never added to realized PnL
+again. A position update timestamp is not a closing timestamp: only matched fills covering
+the complete closed quantity can establish it. Unavailable details stay unknown.
+
+Before deploying user-settings, the owner applies `20261220125839_mexc_position_history.sql`
+after the existing manual MEXC SQL. The weekly view uses Taipei dates and only confirmed closing
+times. To stay within the access lease, signed reads share a 9.5-second deadline;
+an unavailable optional source does not block saving confirmed realized PnL. Order pages
+and position-matched deals resume across syncs in seven-day request windows. If the exchange
+omits its position funding amount and its scoped funding breakdown cannot be proven complete
+(up to five 100-row pages per observation), funding remains unknown rather than a partial sum.
+No production keys or private API calls are required for the test suite.

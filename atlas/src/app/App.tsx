@@ -220,8 +220,6 @@ export interface ChartWorkspaceProps {
   onViewChange?: (view: StockView) => void;
   comparison?: ResearchComparison;
   onComparisonChange?: (choice: ResearchComparison) => void;
-  onShowPeChart?: () => void;
-  onSymbolNotFound?: (symbol: string, provider: ProviderId, missing: boolean) => void;
   /** Phone/tablet header back button: returns to the page the chart was opened from. */
   onBack?: () => void;
   /** Opens 我的 › 清單 from the 加入清單 sheet. */
@@ -239,8 +237,6 @@ export function App({
   onViewChange,
   comparison,
   onComparisonChange,
-  onShowPeChart,
-  onSymbolNotFound,
   onManageLists,
   onBack,
 }: ChartWorkspaceProps = {}) {
@@ -595,7 +591,6 @@ export function App({
         );
         setResult(result);
         setAbsentSymbol(null);
-        onSymbolNotFound?.(symbol, providerId, false);
         storageScopeReloads.current = 0;
         liveState.current.result = result;
         intradayClock.current = { key: chartContext, lastAttempt: Date.now() };
@@ -650,7 +645,6 @@ export function App({
           if (error instanceof MarketSymbolNotFoundError && error.symbol === symbol) {
             setAbsentSymbol({ symbol, provider: providerId });
             setListPickerOpen(false);
-            onSymbolNotFound?.(symbol, providerId, true);
           }
           setDataError(reportError('market', error));
         }
@@ -664,7 +658,7 @@ export function App({
       abort.abort();
       chart.flushView();
     };
-  }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext, onSymbolNotFound]);
+  }, [symbolReady, symbol, tf, providerId, reloadToken, loadHistory, chartContext]);
   // Header quote (daily change, independent of the chart interval) and P/E.
   useEffect(() => {
     if (!symbolReady) return;
@@ -923,6 +917,7 @@ export function App({
   const reflectPostPrice = useCallback((price: number | null) => {
     engine.current?.setPostPrice(symbol, currentSeries && active && stockView === 'chart' ? price : null);
   }, [symbol, currentSeries, active, stockView]);
+  const latestSourceWarning = currentSeries?.bars.at(-1)?.volumeSuspect;
   const pendingCandleDay = currentSeries && pendingIndexCandleDay(symbol, tf, result?.bars.at(-1)?.time, headerQuote);
   const unit = asset?.unit ?? indexUnit(symbol, headerQuote?.indexObservation ?? result?.indexObservation) ?? market.currency;
   const worldSnapshot = asset && headerQuote && providerId !== 'demo' ? (
@@ -1208,7 +1203,7 @@ export function App({
       setNotice(reportError('import', e));
     }
   };
-  const pePaneSupported = !symbolNotFound && !isIndex && !asset && providerId !== 'demo';
+  const pePaneSupported = symbolReady && !fund && !waitingForValuationCatalog && !symbolNotFound && !isIndex && !asset && providerId !== 'demo';
   const pePaneEnabled = s.preferences.pePane === true;
   const togglePePane = () => store.updateSymbol(symbol, current => ({
     ...current, preferences: { ...current.preferences, pePane: current.preferences.pePane !== true },
@@ -1522,7 +1517,6 @@ export function App({
     ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
   const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
     : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
-  const dataStateBadge = <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>;
   const compactQuoteState = closedQuoteLabel ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel);
   const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">收盤資料更新中…</span>
@@ -1702,7 +1696,6 @@ export function App({
                   <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
                   <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
                   {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
-                  {onShowPeChart && <button type="button" className="ghost-button" onClick={onShowPeChart}>查看下方本益比圖表</button>}
                 </StockStatsMenu>
               </span>
             )}
@@ -1768,7 +1761,6 @@ export function App({
               <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
               <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
               {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
-              {onShowPeChart && <button type="button" className="ghost-button" onClick={onShowPeChart}>查看下方本益比圖表</button>}
             </StockStatsMenu>
           </div>
         )}
@@ -1884,13 +1876,14 @@ export function App({
           onClick={() => { engine.current?.returnToLatest(); hostRef.current?.focus({ preventScroll: true }); }}>
           <ChevronsRight size={18} aria-hidden="true" />
         </button>
+        {!mobile && !showMarketLogin && <span className={`demo-badge ${providerId}`} data-testid="chart-data-state">{dataStateLabel}</span>}
         <span className="toolbar-divider" aria-hidden="true" />
         <ChartDateJump key={chartContext} onLocated={setNotice} enabled={!!currentSeries && !loading && !dataError}
           onJump={date => engine.current?.jumpToDate(date) ?? { status: 'unavailable' }} />
         <button
           type="button"
           className="toolbar-button"
-          aria-label="指標"
+          aria-label="管理指標" title="管理指標"
           onClick={() => (mobile || chartFocus.isFocused ? openPanel('indicators') : toggleDock('indicators'))}
         >
           <SlidersHorizontal size={16} />
@@ -1962,20 +1955,8 @@ export function App({
           {!pendingCandleDay && !pendingUsDaily && result?.archive?.status === 'unavailable' && <p className="archive-availability" role="status" data-testid="archive-availability">
             即時報價暫時無法取得，顯示至 {result.archive.lastDate} 收盤
           </p>}
-          <div className="chart-workspace">
-            <div className="chart-stage">
-              <div className="chart-overlay" data-share-day={chartVolumeUnit === '股' && tf === '1D' || undefined} data-lot-day={chartVolumeUnit === '張' && market.market === 'TW' && !isIndex && tf === '1D' || undefined} data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined}
-                data-tw-intraday={market.market === 'TW' && !['1D', '1W', '1M'].includes(tf) || undefined} role="group" aria-label={`${symbol} 圖例`}>
-                {!mobile && (
-                  <div className="chart-heading">
-                    <b>{displayTicker(symbol)}</b>
-                    <span>· {tf} · {marketLabel}</span>
-                    {!showMarketLogin && dataStateBadge}
-                  </div>
-                )}
-                {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
-                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
-                <div className="indicator-chips" ref={legendRef}>
+          <div className="chart-series-status">
+                  {latestSourceWarning && <span className="volume-readout-chip" role="status" data-testid="latest-candle-warning">最新量柱與同場累計不符，疑似來源異常，保留原量</span>}
                   {stockView === 'chart' && intradayCoverage && <span className="volume-readout-chip tw-candle-coverage" role="status" data-testid="tw-candle-coverage">{intradayCoverage}</span>}
                   {/* First for unverified index volume (no Taiwan coverage on that market). */}
                   {unverifiedChartVolume && (
@@ -1988,6 +1969,39 @@ export function App({
                     <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
+          </div>
+          <div className="chart-workspace">
+            <div className="chart-stage">
+              {tf === '1D' && showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
+                <ForeignFlowRegion>
+                    {symbol.endsWith('.TW') ? (
+                      <ListedSession quote={entryQuote} status={quoteAccess.status}>
+                        {currentSeries && engine.current &&
+                          catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
+                          ? <Suspense fallback={<ListedFlowLoading />}>
+                              <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars} onListedPane={setListedPane}
+                                chart={engine.current.chart} colors={colorConvention} />
+                            </Suspense>
+                          : <ListedFlowLoading />}
+                      </ListedSession>
+                    )
+                    : currentSeries && result && engine.current
+                      ? <Suspense fallback={<span>載入外資買賣超…</span>}>
+                          <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
+                            chart={engine.current.chart} colors={colorConvention} />
+                        </Suspense>
+                      : <span>外資買賣超 · 等待日 K 線</span>}
+                </ForeignFlowRegion>
+              )}
+              <div className="chart-plot-frame">
+              {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
+              <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart" />
+              <div className="chart-overlay" data-share-day={chartVolumeUnit === '股' && tf === '1D' || undefined} data-lot-day={chartVolumeUnit === '張' && market.market === 'TW' && !isIndex && tf === '1D' || undefined} data-index-day={isIndex && market.market === 'TW' && tf === '1D' || undefined}
+                data-tw-intraday={market.market === 'TW' && !['1D', '1W', '1M'].includes(tf) || undefined} role="group" aria-label={`${symbol} 圖例`}>
+                {!mobile && <div className="chart-heading"><b>{displayTicker(symbol)}</b><span>· {tf} · {marketLabel}</span></div>}
+                {/* The chart engine owns this node; hide its loading readout without detaching the ref. */}
+                <div ref={headerRef} className="ohlc-header" data-testid="ohlc-header" hidden={showMarketLogin} />
+                <div className="indicator-chips" ref={legendRef}>
                   {chartIndicators.map((i) => {
                     const repeatedPeriod =
                       i.type !== 'Volume' &&
@@ -2035,38 +2049,13 @@ export function App({
                     </div>
                   )}
                 </div>
-                <IconButton className="manage-indicators" label="管理指標" onClick={() => openPanel('indicators')}>
-                  <Settings2 size={16} />
-                </IconButton>
-              </div>
               {showMaReturnControl && (
                 <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"
                   data-testid="ma-return-readout" role="region" aria-label="均線區段極值與影線穿插明細"
                   tabIndex={0} aria-live="off" />
               )}
-              {tf === '1D' && showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
-                <ForeignFlowRegion>
-                    {symbol.endsWith('.TW') ? (
-                      <ListedSession quote={entryQuote} status={quoteAccess.status}>
-                        {currentSeries && engine.current &&
-                          catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
-                          ? <Suspense fallback={<ListedFlowLoading />}>
-                              <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars} onListedPane={setListedPane}
-                                chart={engine.current.chart} colors={colorConvention} />
-                            </Suspense>
-                          : <ListedFlowLoading />}
-                      </ListedSession>
-                    )
-                    : currentSeries && result && engine.current
-                      ? <Suspense fallback={<span>載入外資買賣超…</span>}>
-                          <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
-                            chart={engine.current.chart} colors={colorConvention} />
-                        </Suspense>
-                      : <span>外資買賣超 · 等待日 K 線</span>}
-                </ForeignFlowRegion>
-              )}
-              {/* Keep the plot (including its native volume/foreign panes) flush with the compact toolbar. */}
-              <div className="chart-host" ref={hostRef} tabIndex={-1} data-testid="chart" />
+              </div>
+              </div>
               {active && state.ready && pePaneSupported && pePaneEnabled && pePaneTimeframe(tf) && currentSeries && engine.current && (
                 <Suspense fallback={null}>
                   <ChartPePane key={`${symbol}:${tf}`} symbol={symbol} timeframe={tf}

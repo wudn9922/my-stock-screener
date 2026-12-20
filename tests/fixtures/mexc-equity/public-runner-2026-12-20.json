@@ -1,0 +1,7 @@
+{
+  "provenance": "Reduced public fields, GitHub ubuntu job 156220744464, run 50628175488. JSON row is from the full contract/detail catalogue. HTML heading text is from /futures/ANTHROPIC_USDT; the directory row is from Nasdaq Trader. No private data.",
+  "contract": {"baseCoin":"ANTHROPIC","baseCoinName":"ANT","symbol":"ANTHROPIC_USDT","state":0,"futureType":1,"id":1845,"preMarket":false,"openingTime":1776138300000,"displayNameEn":"ANT_USDT PERPETUAL","conceptPlate":["mc-trade-zone-Stock","mc-trade-zone-0fees","mc-trade-zone-tradfi","mc-trade-zone-usstocks"],"quoteCoin":"USDT","settleCoin":"USDT"},
+  "heading": "ANTUSDTPerpetualAnthropic",
+  "listed": "Anthropic, PBC - Class A Common Stock",
+  "spotAddress": "0x14c3abF95Cb9C93a8b82C1CdCB76D72Cb87b2d4c"
+}

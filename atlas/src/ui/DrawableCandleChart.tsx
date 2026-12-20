@@ -31,6 +31,7 @@ export type CandleWorkspaceParts = {
   plot: ReactNode;
   status: ReactNode;
   selectedActions: ReactNode;
+  volumeIndicator: { available: boolean; visible: boolean; setVisible: (visible: boolean) => void };
   drawing: Omit<ComponentProps<typeof DrawingToolPicker>, 'mode' | 'onClose'>;
 };
 
@@ -82,11 +83,14 @@ export function DrawableCandleChart({
       ? saved.preferences.timeframe
       : "1D",
   );
+  // The MEXC workspace can show its exchange-native volume/MA20 without
+  // changing stock indicator preferences or fetching its prices again.
+  const [workspaceVolume, setWorkspaceVolume] = useState(false);
   const [tool, setTool] = useState<ActiveTool>("select");
   const [selected, setSelected] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null),
     header = useRef<HTMLDivElement>(null),
-    hiddenSource = useRef<HTMLDivElement>(null);
+    hiddenSource = useRef<HTMLDivElement>(null), volumeNote = useRef<HTMLSpanElement>(null);
   const engine = useRef<ChartEngine | null>(null);
   const restored = useRef(false);
   const market = useMemo(() => getMarketProfile(marketSymbol), [marketSymbol]);
@@ -97,6 +101,8 @@ export function DrawableCandleChart({
         : aggregateBars(bars, timeframe as "1W" | "1M", market),
     [bars, timeframe, market],
   );
+  const volumeAvailable = !!renderWorkspace && shown.some(bar => bar.volume > 0);
+  const drawVolume = showVolume || (volumeAvailable && workspaceVolume);
   useEffect(() => {
     void initializeChartStore(store);
   }, []);
@@ -113,6 +119,11 @@ export function DrawableCandleChart({
       header.current,
       hiddenSource.current,
       {
+        inspectVolume: (value, average) => {
+          if (!volumeNote.current) return;
+          const display = (n: number | null) => n === null ? '—' : n.toLocaleString('zh-TW',{ maximumSignificantDigits: 10 });
+          volumeNote.current.textContent = '成交量 ' + display(value) + ' · MA20 量 ' + display(average);
+        },
         defaults: (kind) => store.getSnapshot().app.drawingDefaults[kind] ?? {},
         commit: (id, drawings, label, tf) =>
           store.commitDrawings(id, drawings, label, tf),
@@ -185,7 +196,7 @@ export function DrawableCandleChart({
       showIndicators ? saved.indicators : [],
       saved.preferences.magnet,
       tool,
-      showVolume,
+      drawVolume,
     );
   }, [
     saved.drawings,
@@ -197,7 +208,7 @@ export function DrawableCandleChart({
     state.ready,
     shown,
     timeframe,
-    showVolume,
+    drawVolume,
   ]);
   const changeTimeframe = (tf: Timeframe) => {
     engine.current?.flushView();
@@ -238,7 +249,9 @@ export function DrawableCandleChart({
       </button>
     </>
   );
-  const ohlc = <div ref={header} className={renderWorkspace ? 'candle-ohlc ohlc-header' : 'candle-ohlc'} aria-live="off" />;
+  const ohlc = <><div ref={header} className={renderWorkspace ? 'candle-ohlc ohlc-header' : 'candle-ohlc'} aria-live="off" />
+    {renderWorkspace && <span ref={volumeNote} className="mexc-inspect-volume" title="MEXC 原始 K 棒成交量；不換算為股票股數或張數。" />}
+  </>;
   const plot = <>
     <div
       ref={host}
@@ -264,7 +277,9 @@ export function DrawableCandleChart({
         : "已儲存"}
     {tool !== "select" && ` · ${toolNames[tool]}：依原圖表操作方式畫線`}
   </p>;
-  if (renderWorkspace) return renderWorkspace({ identity, symbol, calendar, ohlc, plot, status, selectedActions, drawing: {
+  if (renderWorkspace) return renderWorkspace({ identity, symbol, calendar, ohlc, plot, status, selectedActions,
+    volumeIndicator: { available: volumeAvailable, visible: workspaceVolume && volumeAvailable, setVisible: setWorkspaceVolume },
+    drawing: {
     activeTool: tool, canUndo: store.history(symbol, timeframe).canUndo, canRedo: store.history(symbol, timeframe).canRedo, magnetEnabled: saved.preferences.magnet,
     onChooseTool: setTool, onUndo: () => store.undo(symbol, timeframe), onRedo: () => store.redo(symbol, timeframe),
     onToggleMagnet: () => store.updateSymbol(symbol, s => ({ ...s, preferences: { ...s.preferences, magnet: !s.preferences.magnet } })),

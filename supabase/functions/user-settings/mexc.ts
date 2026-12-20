@@ -15,7 +15,13 @@ import {
   type MexcBalance,
   type MexcQuote,
 } from './mexcContract.ts';
-import { readMexcFutures, futuresDiagnosticMetadata, type FuturesStep } from './mexcFutures.ts';
+import { readHistoryPage } from './mexcHistory.ts';
+import {
+  mexcFuturesReader,
+  readMexcFutures,
+  futuresDiagnosticMetadata,
+  type FuturesStep,
+} from './mexcFutures.ts';
 
 type ErrorCode = keyof typeof MEXC_ERRORS;
 export class MexcError extends Error {
@@ -561,6 +567,80 @@ export async function handleMexc(
   }
   const accountId =
     operation === 'connect' ? validateHoldingAccount(body.account).id : holdingsId(body.accountId);
+  if (operation === 'closed') {
+    const page = body.page ?? 0;
+    if (!Number.isSafeInteger(page) || Number(page) < 0 || Number(page) > 100000)
+      throw new MexcError('invalid');
+    const week = body.week;
+    if (
+      week !== undefined &&
+      (typeof week !== 'string' ||
+        !/^\d{4}-\d{2}-\d{2}$/.test(week) ||
+        !Number.isFinite(Date.parse(week + 'T00:00:00Z')) ||
+        new Date(week + 'T00:00:00Z').toISOString().slice(0, 10) !== week ||
+        new Date(week + 'T00:00:00Z').getUTCDay() !== 1)
+    )
+      throw new MexcError('invalid');
+    const { rows, more, realized, syncedAt, complete, latestClosedDay } = await database(
+      db,
+      owner,
+      'list',
+      { accountId, page, ...(week ? { week } : {}) },
+      'atlas_mexc_history_action',
+    );
+    return { rows, more, realized, syncedAt, complete, latestClosedDay };
+  }
+  if (operation === 'historySync') {
+    const key = await encryptionKey(master),
+      requestId = crypto.randomUUID(),
+      rpc = 'atlas_mexc_history_action';
+    const claim = await database(db, owner, 'claim', { accountId, requestId }, rpc);
+    const auth = await decryptMexcCredentials(claim.credential, key, owner, accountId);
+    const controller = new AbortController(),
+      timer = setTimeout(() => controller.abort(), 9500); // Leave room for the access recheck/commit inside the UI's 15 s deadline.
+    try {
+      const info = await readMexc('/api/v3/apiKeyInfo', fetcher, controller.signal, now(), auth);
+      assertReadOnlyKey(info.value, auth.apiKey, info.status, info.diagnosticValue);
+      const permissions = String(holdingsObject(info.value).permissions)
+        .split(',')
+        .map((p) => p.trim());
+      if (!permissions.includes('CONTRACT_DEAL_READ')) throw new MexcError('historyPermission', 403);
+      const result = await readHistoryPage(
+        mexcFuturesReader(auth, fetcher, controller.signal, now, diagnostic),
+        Number(claim.page),
+        Number(claim.end),
+        true, // Both historical and open positions require View Order Details, already verified above.
+        claim.pending as Parameters<typeof readHistoryPage>[4],
+      );
+      try {
+        await authorize();
+      } catch {
+        throw new MexcError('authorization', 403);
+      }
+      const { realized, syncedAt, complete } = await database(
+        db,
+        owner,
+        'finish',
+        {
+          accountId,
+          requestId,
+          credential: claim.credential,
+          rows: result.rows,
+          deals: result.deals,
+          detailProgress: result.progress,
+          openCovered: result.openCovered,
+          more: result.more,
+        },
+        rpc,
+      );
+      return { realized, syncedAt, complete };
+    } catch (e) {
+      if (e instanceof MexcError) throw e;
+      throw new MexcError('source', 502);
+    } finally {
+      clearTimeout(timer);
+    }
+  }
   if (operation === 'disconnect') {
     const row = await database(db, owner, 'disconnect', { accountId });
     return {

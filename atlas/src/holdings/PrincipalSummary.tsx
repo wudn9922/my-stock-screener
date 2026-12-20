@@ -1,13 +1,37 @@
 import { useRef, useState } from 'react';
 import { toneClass } from '../ui/format';
-import { formatAmount, holdingDecimal, validateCashAdjustmentInput, type CashAdjustment, type HoldingAccount } from './model';
+import { formatAmount, holdingDecimal, brokerOpeningCash, validateCashAdjustmentInput, type CashAdjustment, type HoldingAccount } from './model';
 import type { PrincipalMetrics } from './principal';
 
 function percent(value: string | null) {
   return value === null ? '—' : formatAmount(value) + '%';
 }
 
-export function PrincipalSummary({ account, metrics }: { account: HoldingAccount; metrics: PrincipalMetrics }) {
+function OpeningCash({currency,disabled,initialize}: {
+  currency:string; disabled:boolean; initialize:(cash:string,id:string)=>Promise<void>
+}) {
+  const [cash,setCash]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);
+  const pending=useRef(false),receipt=useRef<string | null>(null);
+  return <form className="holdings-principal-settings" aria-label="券商現金起點" onSubmit={async event=>{
+    event.preventDefault();
+    if (pending.current) return;
+    setError('');
+    let amount: string;
+    try {amount=brokerOpeningCash(cash.trim());} catch {setError('請輸入券商顯示的現金餘額，可填零或負數。');return;}
+    pending.current=true;setBusy(true);receipt.current??=crypto.randomUUID();
+    try {await initialize(amount,receipt.current);}
+    catch {setError('未能確認設定，請重新載入帳戶後核對。');}
+    finally {pending.current=false;setBusy(false);}
+  }}>
+    <label>輸入券商目前的現金餘額（{currency}）<input inputMode="decimal" value={cash} disabled={disabled || busy}
+      onChange={event=>{setCash(event.target.value);receipt.current=null;setError('');}} /></label>
+    <button className="primary-button" disabled={disabled || busy || !cash.trim()}>設定現金起點</button>
+    {error && <p role="alert">{error}</p>}
+  </form>;
+}
+export function PrincipalSummary({ account, metrics, initialize, confirmBoundary, disabled=false }: { account: HoldingAccount; metrics: PrincipalMetrics;
+  confirmBoundary?:(tradeId:string,since:string,included:boolean)=>Promise<void>; initialize?:(cash:string,id:string)=>Promise<void>; disabled?:boolean }) {
+  const [confirming,setConfirming]=useState(false),[confirmError,setConfirmError]=useState(false);
   const money = (value: string | null) => value === null ? '—' : formatAmount(value) + ' ' + account.currency;
   return (
     <section className="holdings-principal-summary" aria-label="帳戶本金摘要">
@@ -19,19 +43,28 @@ export function PrincipalSummary({ account, metrics }: { account: HoldingAccount
         <div><dt>本金報酬率</dt><dd className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</dd></div>
         <div><dt>持股比重</dt><dd>{percent(metrics.weight)}</dd></div>
       </dl>
-      {metrics.belowCost && <p role="note" className="holdings-error">本金小於持股成本</p>}
+      {metrics.belowCost && <p role="note" className="holdings-error">{metrics.ledgerStatus==='unlinked'?'本金小於持股成本':'券商現金餘額為負，帳戶總值已反映此金額。'}</p>}
       {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算本金報酬率。</p>}
-      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。本金報酬率只含未實現盈虧；依可見現貨持股計算，不含合約權益。</p> : <>
+      {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。本金報酬率依帳戶總值與本金計算，未連結帳戶依可見現貨估值。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
-        }</time> 台北{!account.principalSetAt ? '（舊帳戶採固定起算點）' : ''}。只計入起算後已套用的交易；起算當日無法分辨先後的成交不納入。</p>}
-        {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率含已實現與未實現盈虧；現金更正不當作獲利。尚無可核對的股利入帳，不含合約權益。</p>
+        }</time> 台北。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
+        {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率＝（帳戶總值－本金）÷ 本金；現金調整不是已實現損益。</p>
           : <p className="holdings-muted">{metrics.ledgerStatus==='loading' ? '正在核對對帳單現金帳…'
-            : metrics.ledgerStatus==='basis' ? '未取得可核對的期初成本，暫不提供現金帳總值。'
-            : metrics.ledgerStatus==='waiting-trades' ? '還沒有可核對的起算後成交，暫不提供已實現盈虧或帳戶資金來源。'
+            : metrics.ledgerStatus==='basis' ? '還沒有券商現金餘額作為起點，因此現金與帳戶總值顯示「—」。輸入一次即可開始記帳。'
+            : metrics.ledgerStatus==='waiting-trades' ? '起算後尚無已套用的成交。'
             : metrics.ledgerStatus==='unreconciled' ? '庫存成本、交易順序或起算日待核對，不把手動持股修正視為買賣。'
             : '無法確認對帳單現金帳，暫不提供帳戶總值。'}</p>}
       </>}
+      {metrics.pendingOpening?.length && metrics.ledgerSince && confirmBoundary ? <section aria-label="核對起算日成交">
+        <h4>核對起算日成交</h4><p>券商沒有提供成交時間。請對照輸入的起始現金，逐筆選擇是否已反映；已包含的金額不重複入帳。</p>
+        {metrics.pendingOpening.map(t=><div key={t.id}>{t.tradeDate} · {t.symbol} · {t.side==='buy'?'買入':'賣出'} {t.quantity} · {formatAmount(t.amount)} {t.currency}
+          {[true,false].map(included=><button key={String(included)} type="button" className="ghost-button" disabled={disabled||confirming} onClick={async()=>{
+            setConfirming(true);setConfirmError(false);
+            try {await confirmBoundary(t.id,metrics.ledgerSince!,included);} catch {setConfirmError(true);} finally {setConfirming(false);}
+          }}>{included?'已含在起始現金':'尚未計入起始現金'}</button>)}</div>)}
+        {confirmError&&<p role="alert">未能確認，請重新載入後核對。</p>}</section>:null}
+      {metrics.ledgerStatus==='basis' && initialize && <OpeningCash currency={account.currency} disabled={disabled} initialize={initialize} />}
     </section>
   );
 }
@@ -45,7 +78,7 @@ export function PrincipalGroupSummary({ currency, metrics }: { currency: string;
         <>
           <p>{currency} 本金合計 {formatAmount(metrics.principal)} · 本金報酬率 <span className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</span></p>
           {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算本金報酬率。</p>}
-          <p className="holdings-muted">{metrics.ledgerStatus === 'unlinked' ? '本金報酬率只含未實現盈虧；僅同幣別現貨。'
+          <p className="holdings-muted">{metrics.ledgerStatus === 'unlinked' ? '按同幣別帳戶總值與本金計算。'
             : '含可核對的已實現與未實現盈虧；沒有足夠資料時不顯示合計報酬率。僅同幣別現貨。'}</p>
         </>
       )}

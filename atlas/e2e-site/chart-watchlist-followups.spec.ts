@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { directional } from './series-colors';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
@@ -184,6 +185,7 @@ test('stock OHLC, default EMA and volume remain readable on narrow charts', asyn
     return route.fulfill({ json: payload });
   });
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  await inspectCandle(page, 'C 2,010.00', true);
   const legend = page.getByRole('group', { name: '2330.TW 圖例' });
   await expect(legend.getByTestId('ohlc-header')).toContainText('C 2,010.00');
   await expect(legend.getByTestId('default-ma-chip')).toContainText(/\d,\d{3}\.\d{2}/);
@@ -191,6 +193,7 @@ test('stock OHLC, default EMA and volume remain readable on narrow charts', asyn
   for (const width of [375, 390, 600]) {
     await page.setViewportSize({ width, height: 844 });
     await settleLayout(page);
+    await inspectCandle(page, 'C 2,010.00', true);
     const clipped = await legend.evaluate(el => {
       const bounds = el.getBoundingClientRect();
       const chips = el.querySelector('.indicator-chips')!.getBoundingClientRect();

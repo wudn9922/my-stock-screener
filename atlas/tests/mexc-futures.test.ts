@@ -772,3 +772,19 @@ describe('read-only Futures V1', () => {
     });
   });
 });
+
+it('retains a stock future omitted by the country catalogue without extra private calls', async () => {
+  const f = createMexcFixture(), data = futuresResponses();
+  const original = (data[positionsPath] as Record<string, unknown>[])[0]!;
+  data[positionsPath] = [{ ...original, symbol: 'AAPLSTOCK_USDT', holdVol: '3', holdAvgPrice:'150' }];
+  // Controlled market sizes/prices; only the exact full-catalogue endpoint is available.
+  data['/api/v1/contract/detail'] = [{symbol:'AAPLSTOCK_USDT',contractSize:'0.1'}];
+  data[tickerPath] = [{symbol:'AAPLSTOCK_USDT',fairPrice:'155'}];
+  f.setFutures(data);
+  const response = await f.handler()(connect);
+  expect(response.body.data.futures).toMatchObject({status:'ok',skippedPositions:0,positions:[{symbol:'AAPLSTOCK_USDT',size:'0.3',markPrice:'155'}]});
+  const urls = f.upstream.map(c=>new URL(c.url)).filter(u=>u.pathname.startsWith('/api/v1/'));
+  expect(urls.filter(u=>u.pathname.startsWith('/api/v1/private/')).map(u=>u.pathname).sort()).toEqual([assetsPath,positionsPath].sort());
+  expect(urls.filter(u=>!u.pathname.includes('/private/')).map(u=>u.pathname+u.search).sort()).toEqual(
+    ['/api/v1/contract/detail?symbol=AAPLSTOCK_USDT','/api/v1/contract/ticker?symbol=AAPLSTOCK_USDT'].sort());
+});

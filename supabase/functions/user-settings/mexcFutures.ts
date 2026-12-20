@@ -9,16 +9,20 @@ import {
 
 // Official Futures V1 REST domain since 2026-01-19. Never accept a caller-supplied URL.
 export const MEXC_FUTURES_ORIGIN = 'https://api.mexc.com';
-export type FuturesStep = 'futures-assets' | 'futures-positions' | 'futures-detail';
+export type FuturesStep = 'futures-assets' | 'futures-positions' | 'futures-detail' | 'futures-history';
 type Diagnostic = (step: FuturesStep, status: number | null, value: unknown, reason: string) => void;
 interface Credentials {
   apiKey: string;
   apiSecret: string;
 }
 type Path =
+  | '/api/v1/private/position/list/history_positions'
+  | '/api/v1/private/order/list/history_orders'
+  | '/api/v1/private/position/funding_records'
+  | `/api/v1/private/order/deal_details/${string}`
   | '/api/v1/private/account/assets'
   | '/api/v1/private/position/open_positions'
-  | '/api/v1/contract/detail/country'
+  | '/api/v1/contract/detail'
   | '/api/v1/contract/ticker';
 /** Every futures response is capped; only the two public full-list fallbacks get more room. */
 export const FUTURES_RESPONSE_CAP = 2 * 1024 * 1024;
@@ -192,17 +196,8 @@ class ReadFailure extends Error {
   }
 }
 
-/** Optional read-only data. All failures stay outside the spot success/error contract. */
-export async function readMexcFutures(
-  auth: Credentials,
-  permitted: boolean,
-  fetcher: typeof fetch,
-  signal: AbortSignal,
-  now: () => number,
-  diagnostic: Diagnostic,
-): Promise<MexcFutures> {
-  if (!permitted) return { status: 'no-permission' };
-  const read = async (
+export function mexcFuturesReader(auth: Credentials, fetcher: typeof fetch, signal: AbortSignal, now: () => number, diagnostic: Diagnostic) {
+  return async (
     path: Path,
     step: FuturesStep,
     {
@@ -218,9 +213,11 @@ export async function readMexcFutures(
     const privateRead = path.startsWith('/api/v1/private/');
     try {
       readSignal.throwIfAborted();
-      const authHeaders = privateRead ? (await futuresAuth(auth, now())).headers : {};
-      // Fixed origin and path; the only query value is a symbol that already matched FUTURES_SYMBOL.
-      const search = query ? '?' + new URLSearchParams(query).toString() : '';
+      const signed = privateRead ? await futuresAuth(auth, now(), query) : null;
+      const authHeaders = signed?.headers ?? {};
+      // Query byte order must match the authenticated message.
+      const encoded = signed?.query ?? new URLSearchParams(query).toString();
+      const search = encoded ? '?' + encoded : '';
       const response = await abortable(
         fetcher(MEXC_FUTURES_ORIGIN + path + search, {
           method: 'GET',
@@ -285,6 +282,19 @@ export async function readMexcFutures(
       throw error instanceof ReadFailure ? error : new ReadFailure(privateRead && status === 403);
     }
   };
+}
+
+/** Optional read-only data. All failures stay outside the spot success/error contract. */
+export async function readMexcFutures(
+  auth: Credentials,
+  permitted: boolean,
+  fetcher: typeof fetch,
+  signal: AbortSignal,
+  now: () => number,
+  diagnostic: Diagnostic,
+): Promise<MexcFutures> {
+  if (!permitted) return { status: 'no-permission' };
+  const read = mexcFuturesReader(auth, fetcher, signal, now, diagnostic);
   const parse = <T>(
     step: FuturesStep,
     response: { data: unknown; status: number },
@@ -388,7 +398,7 @@ export async function readMexcFutures(
     const sizes = new Map<string, string>(),
       prices = new Map<string, string>();
     const sources = [
-      { path: '/api/v1/contract/detail/country', field: 'contractSize', into: sizes },
+      { path: '/api/v1/contract/detail', field: 'contractSize', into: sizes },
       { path: '/api/v1/contract/ticker', field: 'fairPrice', into: prices },
     ] as const;
     if (wanted.length <= FUTURES_PER_SYMBOL_LIMIT) {

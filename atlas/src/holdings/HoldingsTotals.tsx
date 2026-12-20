@@ -1,6 +1,8 @@
 import type { ReactNode } from 'react';
 import { formatDateTime, toneClass } from '../ui/format';
-import { formatAmount, type Holding, type HoldingValue, type FxRate } from './model';
+import { MexcGroupPrincipal } from './MexcPrincipal';
+import { totalForeignRealized, sumKnown, type ExchangeMetrics } from './mexcMetrics';
+import { Money, decimalText, formatAmount, type Holding, type HoldingValue, type FxRate } from './model';
 import { roundedPnl } from './Signed';
 import { portfolioTotals, type PortfolioAmount, type FuturesTotalInput } from './portfolioTotals';
 import { PrincipalGroupSummary } from './PrincipalSummary';
@@ -13,6 +15,7 @@ export function HoldingsTotals({
   pending,
   hidden,
   principalGroups,
+  exchangeAccounts = [],
   children,
 }: {
   rows: { holding: Holding; result: HoldingValue }[];
@@ -20,10 +23,15 @@ export function HoldingsTotals({
   rates: FxRate[];
   pending: boolean;
   hidden: number;
+  exchangeAccounts?: ExchangeMetrics[];
   principalGroups?: ReadonlyMap<HoldingCurrency, PrincipalMetrics>;
   children?: ReactNode;
 }) {
   const total = portfolioTotals(rows, futures, rates);
+  const mexcRealized = sumKnown(exchangeAccounts.map((a) => a.realized));
+  const convertedMexc =
+    total.factor && mexcRealized !== null ? new Money(mexcRealized).times(total.factor) : null;
+  const foreignRealized = totalForeignRealized(total.factor, mexcRealized, principalGroups?.get('USDT'), principalGroups?.get('USD'));
   const principalGroup = (currency: HoldingCurrency) => {
     const group = principalGroups?.get(currency);
     return group ? <PrincipalGroupSummary currency={currency} metrics={group} /> : null;
@@ -46,7 +54,9 @@ export function HoldingsTotals({
         <dt>{value.missing ? '未實現盈虧（有報價部分）' : '未實現盈虧'}</dt>
         <dd title={value.profit} className={toneClass(Number(roundedPnl(value.profit)))}>
           {formatAmount(roundedPnl(value.profit))} {currency}{' '}
-          <small title={value.percent ?? undefined}>（{value.percent === null ? '—' : formatAmount(roundedPnl(value.percent)) + '%'}）</small>
+          <small title={value.percent ?? undefined}>
+            （{value.percent === null ? '—' : formatAmount(roundedPnl(value.percent)) + '%'}）
+          </small>
         </dd>
       </div>
     </dl>
@@ -62,6 +72,33 @@ export function HoldingsTotals({
           {metrics(total.foreign, 'USD')}
           {principalGroup('USD')}
           {principalGroup('USDT')}
+          {exchangeAccounts.length > 0 && (
+            <>
+              <MexcGroupPrincipal accounts={exchangeAccounts} />
+              <p>
+                合約已實現損益（已同步紀錄） {formatAmount(mexcRealized)} USDT
+                {convertedMexc !== null ? '（' + formatAmount(decimalText(convertedMexc)) + ' USD）' : ''}
+              </p>
+              <p>美股含加密資產已實現損益 {formatAmount(foreignRealized)} USD</p>
+            </>
+          )}
+          {futures.some((f) => !f.failed && f.data?.status === 'ok' && f.data.positions.length > 0) && (
+            <section aria-label="持股總計的未平倉合約">
+              <h5>未平倉合約</h5>
+              <ul>
+                {futures.flatMap((f) =>
+                  !f.failed && f.data?.status === 'ok'
+                    ? f.data.positions.map((p, i) => (
+                        <li key={f.id + ':' + p.symbol + ':' + i}>
+                          {p.symbol} · {p.side === 'long' ? '多' : '空'} · {p.contracts} 口 · 未實現{' '}
+                          {formatAmount(p.unrealized)} USDT
+                        </li>
+                      ))
+                    : [],
+                )}
+              </ul>
+            </section>
+          )}
           {!total.factor && (
             <div aria-label="USDT 分列總計">
               <p className="holdings-muted">
@@ -88,7 +125,11 @@ export function HoldingsTotals({
         </section>
       </div>
       {(pending || total.tw.missing + total.foreign.missing > 0) && (
-        <p role="note">{pending ? '總計尚未完整：部分 MEXC 餘額與成本尚未確認，暫不納入總計。' : '總計尚未完整：缺少報價的持股只計成本，不計入市值與盈虧。'}</p>
+        <p role="note">
+          {pending
+            ? '總計尚未完整：部分 MEXC 餘額與成本尚未確認，暫不納入總計。'
+            : '總計尚未完整：缺少報價的持股只計成本，不計入市值與盈虧。'}
+        </p>
       )}
       {hidden > 0 && (
         <p className="holdings-muted" data-testid="holdings-hidden-total-note">
@@ -108,7 +149,14 @@ export function HoldingsTotals({
           換算匯率時分列，不混加幣別。未讀到或讀取失敗的合約不計入總計，持倉區仍可查看註明時間的上次資料。
         </p>
       </details>
-      {futures.filter(f => f.at).map((f, index) => <p className="holdings-muted" key={f.id}>合約帳戶 {index + 1} 資料時間 {formatDateTime(f.at!)}{f.failed ? '（讀取失敗，未計入）' : ''}</p>)}
+      {futures
+        .filter((f) => f.at)
+        .map((f, index) => (
+          <p className="holdings-muted" key={f.id}>
+            合約帳戶 {index + 1} 資料時間 {formatDateTime(f.at!)}
+            {f.failed ? '（讀取失敗，未計入）' : ''}
+          </p>
+        ))}
       {children}
     </section>
   );

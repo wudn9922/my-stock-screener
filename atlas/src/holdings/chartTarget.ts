@@ -19,7 +19,8 @@ const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC'], ['IVV
 export function mexcChartTarget(market: MexcMarket, pair: string, catalog?: MexcCatalog | null): HoldingChartTarget | null {
   if (!validMexcPair(market, pair)) return null;
   const published = catalog?.byPair[market].get(pair);
-  if (published === null) return null; // The published catalogue verified this pair is offline.
+  if (published === null) return catalog?.exchangeOnly?.[market].has(pair)
+    ? { kind: 'mexc', market, pair } : null; // Never route a recycled or unverified instrument to either chart.
   const seed = mexcUnderlying(market, pair);
   // A live automated discovery must not silently overwrite a reviewed benchmark/venue.
   const underlying = published && (!seed || published === seed) ? published : seed;
@@ -41,6 +42,12 @@ export function holdingChartTarget(
 export function targetLabel(target: HoldingChartTarget | null) {
   if (!target) return '暫無對應交易對圖表';
   if (target.kind === 'chart') return `開啟 ${target.symbol} ${isIndexSymbol(target.symbol) ? '指數' : '個股'}圖表`;
+  if (target.kind === 'mexc' && target.market === 'futures') {
+    // These exact crypto products have no listed stock. An unverified stock,
+    // currency collision or ambiguous share class is *not* proof of no listing.
+    return ['BTC_USDT', 'ETH_USDT', 'BB_USDT'].includes(target.pair)
+      ? '開啟 MEXC 圖表（此合約沒有上市股票）' : '開啟 MEXC 圖表（尚無可確認的上市股票對照）';
+  }
   if (target.kind === 'mexc') return `開啟 MEXC ${target.pair} ${target.market === 'spot' ? '現貨' : '永續合約'}圖表`;
   return '開啟圖表';
 }

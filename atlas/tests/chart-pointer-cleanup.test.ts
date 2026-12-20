@@ -63,7 +63,14 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   vi.stubGlobal('requestAnimationFrame', requestFrame);
   vi.stubGlobal('cancelAnimationFrame', vi.fn());
 
-  const host = new EventTarget() as HTMLElement;
+  class ElementStub extends EventTarget {
+    readonly attrs = new Set<string>();
+    closest() { return null; }
+    removeAttribute(name: string) { this.attrs.delete(name); }
+  }
+  vi.stubGlobal('Element', ElementStub);
+  const element = new ElementStub();
+  const host = element as unknown as HTMLElement;
   const add = vi.spyOn(host, 'addEventListener');
   const remove = vi.spyOn(host, 'removeEventListener');
   const header = { textContent: '', style: {} } as unknown as HTMLElement;
@@ -84,7 +91,9 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   expect(requestFrame).toHaveBeenCalledTimes(1);
   runFrame();
 
+  element.attrs.add('data-inspecting');
   windowTarget.dispatchEvent(pointerEvent('pointerup', 7, 0));
+  expect(element.attrs.has('data-inspecting')).toBe(false);
   expect(requestFrame).toHaveBeenCalledTimes(2);
   runFrame();
   host.dispatchEvent(pointerEvent('pointermove', 7, 0));

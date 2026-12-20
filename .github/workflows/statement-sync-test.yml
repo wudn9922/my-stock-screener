@@ -10,6 +10,8 @@ on:
       - 'supabase/tests/test_statement_sync_sql.py'
       - 'supabase/manual/atlas_position_history.sql'
       - 'supabase/tests/test_position_history_sql.py'
+      - 'supabase/tests/batch21_cash_history.sql'
+      - 'supabase/migrations/*_batch21_cash_basis_and_history.sql'
       - 'supabase/functions/user-settings/statement.ts'
       - 'Dockerfile.statement-sync*'
       - '.github/workflows/statement-sync*.yml'

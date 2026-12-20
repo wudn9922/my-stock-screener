@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -220,6 +221,7 @@ for (const kind of ['guest', 'none', 'denied'] as const) {
     await expect(page.getByTestId('legacy-import-card')).toHaveCount(0);
     await expect(page.getByTestId('legacy-import-reopen')).toHaveCount(0);
     await page.getByRole('button', { name: '個股', exact: true }).click();
+    await inspectCandle(page);
     await expect(page.getByTestId('ohlc-header')).toBeVisible();
     if (publicArchive) expect(publicArchive).toContain(`index/tw/${SYMBOL}.json`);
     await expect(page.getByTestId('legacy-import-confirm')).toHaveCount(0);
@@ -235,6 +237,7 @@ for (const mode of ['device', 'cloud'] as const) {
     const before = await readBrowserData(page, DEVICE_USER_ID, mode);
     const calls = await installStoragePolicy(page, mode);
     await page.goto('./?page=chart&symbol=2330.TW');
+    await inspectCandle(page);
     await expect(page.getByTestId('ohlc-header')).toBeVisible();
     await expect(page.getByTestId('legacy-import-card')).toHaveCount(0);
     await page.getByRole('button', { name: '我的', exact: true }).click();
@@ -273,6 +276,7 @@ for (const mode of ['device', 'cloud'] as const) {
     } else expect(calls).toEqual([]);
     await page.goto('./?page=chart&symbol=2330.TW');
     await page.reload();
+    await inspectCandle(page);
     await expect(page.getByTestId('ohlc-header')).toBeVisible();
     await expect(page.getByTestId('legacy-import-card')).toHaveCount(0);
     await page.getByRole('button', { name: '我的', exact: true }).click();
@@ -298,6 +302,7 @@ test('cloud import preserves server-only drawings before merging shared legacy r
   await seedBrowser(page, 'cloud', false);
   const calls = await installStoragePolicy(page, 'cloud', false, [drawing('shared-drawing', 2500), drawing('cloud-only', 2600)]);
   await page.goto('./?page=chart&symbol=2330.TW');
+  await inspectCandle(page);
   await expect(page.getByTestId('ohlc-header')).toBeVisible();
   await expect(page.getByTestId('legacy-import-card')).toHaveCount(0);
   await page.getByRole('button', { name: '我的', exact: true }).click();

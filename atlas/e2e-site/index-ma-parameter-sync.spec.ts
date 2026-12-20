@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -192,6 +193,7 @@ test('signed-out visitors see the shared index MAs read-only, and an unconfigure
   await page.locator('.indicator-panel').first().getByRole('button', { name: '移除預設 EMA 20', exact: true }).click();
   await expect(page.locator('.indicator-panel').first().getByRole('alert')).toHaveText('指數均線由管理員設定');
   await closePanel(page);
+  await inspectCandle(page);
   await expect(defaultChip(page)).toBeVisible();
   expect(cloud.writes).toEqual([]);
   expect(cloud.publicReads.every(credential => credential === null)).toBe(true);

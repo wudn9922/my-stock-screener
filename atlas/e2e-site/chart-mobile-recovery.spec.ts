@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { settleLayout } from './layout';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
@@ -50,6 +51,7 @@ test('guest NVDA intraday legend stops claiming to load and daily prices return'
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   const legend = page.getByRole('group', { name: 'NVDA 圖例', exact: true });
   const prices = legend.getByTestId('ohlc-header');
+  await inspectCandle(page);
   await expect(prices).toBeVisible();
   await expect(prices).toContainText('O ');
 
@@ -66,6 +68,7 @@ test('guest NVDA intraday legend stops claiming to load and daily prices return'
   await gate.getByRole('button', { name: '改看日 K', exact: true }).click();
   await expect(page).toHaveURL(/tf=1D$/);
   await expect(gate).toHaveCount(0);
+  await inspectCandle(page);
   await expect(prices).toBeVisible();
   await expect(prices).toContainText('O ');
   expect(requests).toEqual([]);
@@ -245,7 +248,7 @@ test('340px quarterly statements and cash flow explain horizontal scrolling and 
 test('chart drawing space has no candle prices or indicator values; leaving restores the latest bar', async ({ page }) => {
   await signedOutChart(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  const legend = page.getByRole('group', { name: '2330.TW 圖例', exact: true });
+  const legend = page.locator('.chart-overlay[aria-label="2330.TW 圖例"]');
   const prices = legend.getByTestId('ohlc-header');
   const ma = legend.locator('[data-default-indicator-id] [data-indicator-value]');
   const volume = legend.locator('[data-legacy-volume] [data-volume-value]');
@@ -364,5 +367,6 @@ test('[chart-resume] B17 IP4 the narrow desktop dock leaves all indicator values
   const overflow = await chips.evaluate(node => node.scrollWidth - node.clientWidth);
   await info.attach('landscape legend overflow', { body: String(overflow), contentType: 'text/plain' });
   expect(overflow).toBeLessThanOrEqual(1);
+  await inspectCandle(page);
   await expect(legend).toBeVisible();
 });

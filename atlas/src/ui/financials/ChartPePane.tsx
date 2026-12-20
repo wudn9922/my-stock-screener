@@ -88,7 +88,9 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
     const session = chartReadoutSession(chart);
     const render = () => {
       const time = session.get();
-      const point = time === undefined ? points.at(-1) : byTime.get(time);
+      // Never present the previous valid P/E as the latest when the current EPS is a loss.
+      const candle = time ?? result.bars.at(-1)?.time;
+      const point = candle === undefined ? undefined : byTime.get(candle);
       const label = point?.label.replaceAll('-', '/');
       const value = point ? `${label} · ${point.value.toFixed(1)} 倍` : '該 K 棒沒有本益比（虧損或沒有已公布的 EPS）';
       if (value === lastValue) return;
@@ -101,7 +103,7 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
       if (readout.current) readout.current.textContent = value;
     };
     return session.subscribe(render);
-  }, [chart, segments, title]);
+  }, [chart, segments, title, result.bars]);
   if (hasData) return <span className="sr-only" data-testid="pe-history-pane">{title} <span ref={readout} /></span>;
   const error = failed || (financials && financials.status !== 'ok' && financials.status !== 'missing');
   const message = error ? '歷史本益比暫時無法載入。'

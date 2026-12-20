@@ -154,6 +154,16 @@ class _PostgresFixture(unittest.TestCase):
             f"insert into public.atlas_storage_access(line_user_id,storage_mode,updated_by) values ('{user}','{mode}','{OWNER}') on conflict(line_user_id) do update set storage_mode=excluded.storage_mode,updated_by=excluded.updated_by;"
         )
 
+class MexcHistorySqlTests(_PostgresFixture):
+    def test_private_position_history_replay_partial_to_closed_and_owner_scope(self):
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        self.run_sql((MIGRATION.parent / "atlas_mexc_holdings.sql").read_text())
+        migration, = (MIGRATION.parent.parent / "migrations").glob("*_mexc_position_history.sql")
+        self.run_sql(migration.read_text())
+        self.run_sql(Path(__file__).with_name("mexc_position_history.sql").read_text())
+
+
 class EventDigestSqlTests(_PostgresFixture):
     def test_cover_foreign_keys_without_exposing_digest_rows(self):
         migration, = (MIGRATION.parent.parent / "migrations").glob("*_event_digest_foreign_key_indexes.sql")

@@ -7,6 +7,7 @@ import {
   validateSkippedAssetNames,
   type MexcState,
 } from '../../../supabase/functions/user-settings/mexcContract';
+import type { MexcRealized } from './mexcMetrics';
 import { holdingsStore } from './store';
 import { retainQuotes } from './quoteRetention';
 import {
@@ -30,6 +31,7 @@ const inactive = {
   accountSkippedAssetNames: {} as Record<string, string[]>,
   accountRetainedQuotes: {} as Record<string, string[]>,
   accountFutures: {} as Record<string, MexcFutures>,
+  accountHistory: {} as Record<string, MexcRealized>,
   futuresLoading: {} as Record<string, boolean>,
   futuresErrors: {} as Record<string, boolean>,
   futuresUpdatedAt: {} as Record<string, string>,
@@ -47,6 +49,7 @@ export class MexcStore {
     accountSkippedAssetNames: {} as Record<string, string[]>,
     accountRetainedQuotes: {} as Record<string, string[]>,
     accountFutures: {} as Record<string, MexcFutures>,
+    accountHistory: {} as Record<string, MexcRealized>,
     futuresLoading: {} as Record<string, boolean>,
     futuresErrors: {} as Record<string, boolean>,
     futuresUpdatedAt: {} as Record<string, string>,
@@ -55,6 +58,85 @@ export class MexcStore {
   private futuresAttempts = new Map<string, number>();
   private futuresRequests = new Map<string, Promise<void>>();
   private futuresGeneration = new Map<string, number>();
+  private readonly historyAttempts = new Map<string, number>();
+  private readonly historyGeneration = new Map<string, number>();
+  private readonly spotAttempts = new Map<string, number>();
+  async refreshSpot(accountId: string) {
+    const c = this.snapshot.state.connections.find((c) => c.accountId === accountId);
+    if (
+      !c ||
+      this.mode !== 'cloud' ||
+      this.context !== getStorageContextKey() ||
+      this.snapshot.busy ||
+      this.snapshot.loading ||
+      this.snapshot.accountErrors[accountId] === MEXC_ERRORS.credentials ||
+      Date.now() < Date.parse(this.snapshot.state.retryAt ?? '') ||
+      Date.now() - Math.max(Date.parse(c.syncedAt), this.spotAttempts.get(accountId) ?? -Infinity) < 300000
+    )
+      return;
+    this.spotAttempts.set(accountId, Date.now());
+    try {
+      await this.call('sync', { accountId });
+    } catch {
+      /* Safe account error is retained. */
+    }
+  }
+  async loadHistory(accountId: string) {
+    if (
+      this.context !== getStorageContextKey() ||
+      this.mode !== 'cloud' ||
+      !this.snapshot.state.connections.some((c) => c.accountId === accountId) ||
+      Date.now() - (this.historyAttempts.get(accountId) ?? -Infinity) < 300000
+    )
+      return;
+    this.historyAttempts.set(accountId, Date.now());
+    const generation = this.historyGeneration.get(accountId);
+    const accept = (h: MexcRealized) => {
+      if (
+        this.historyGeneration.get(accountId) === generation &&
+        this.snapshot.state.connections.some((c) => c.accountId === accountId)
+      )
+        this.set({ accountHistory: { ...this.snapshot.accountHistory, [accountId]: h } });
+    };
+    const parse = (r: Record<string, unknown>): MexcRealized => {
+      if (
+        (r.realized !== null &&
+          (typeof r.realized !== 'string' || !/^-?\d{1,32}(?:\.\d{1,18})?$/.test(r.realized))) ||
+        (r.syncedAt !== null &&
+          (typeof r.syncedAt !== 'string' || !Number.isFinite(Date.parse(r.syncedAt)))) ||
+        typeof r.complete !== 'boolean'
+      )
+        throw new Error();
+      return {
+        realized: r.realized as string | null,
+        syncedAt: r.syncedAt as string | null,
+        complete: r.complete,
+      };
+    };
+    let saved = this.snapshot.accountHistory[accountId] ?? {
+      realized: null,
+      syncedAt: null,
+      complete: false,
+    };
+    try {
+      const current = parse(
+        await holdingsContextApi(this.context, 'holdings.mexc.closed', { accountId, page: 0 }),
+      );
+      this.active();
+      saved = current;
+      accept(current);
+      if (current.syncedAt && Date.now() - Date.parse(current.syncedAt) < 300000) return;
+      const fresh = parse(await holdingsContextApi(this.context, 'holdings.mexc.historySync', { accountId }));
+      this.active();
+      accept(fresh);
+    } catch (e) {
+      const safe =
+        e instanceof Error && (Object.values(MEXC_ERRORS) as string[]).includes(e.message)
+          ? e.message
+          : MEXC_ERRORS.service;
+      accept({ ...saved, error: safe });
+    }
+  }
   private invalidateFutures(accountId: string) {
     this.futuresGeneration.set(accountId, (this.futuresGeneration.get(accountId) ?? 0) + 1);
   }
@@ -235,6 +317,14 @@ export class MexcStore {
       if (accountId && action === 'disconnect') delete accountSkippedAssets[accountId];
       if (accountId && action === 'disconnect') delete accountSkippedAssetNames[accountId];
       if (accountId && action === 'disconnect') delete accountFutures[accountId];
+      if (accountId && (action === 'connect' || action === 'disconnect')) {
+        this.historyGeneration.set(accountId, (this.historyGeneration.get(accountId) ?? 0) + 1);
+        this.historyAttempts.delete(accountId);
+        this.spotAttempts.delete(accountId);
+        const accountHistory = { ...this.snapshot.accountHistory };
+        delete accountHistory[accountId];
+        this.set({ accountHistory });
+      }
       this.acceptState(state, action === 'connect' ? accountId : undefined);
       this.set({
         accountErrors,

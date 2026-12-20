@@ -1,6 +1,6 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { parseMexcCatalog } from '../src/holdings/mexcCatalog';
-import { holdingChartTarget, mexcChartTarget } from '../src/holdings/chartTarget';
+import { holdingChartTarget, mexcChartTarget, targetLabel } from '../src/holdings/chartTarget';
 
 const now = Date.parse('2026-12-19T01:00:00Z');
 const report = (rows: unknown[], asOf = '2026-12-19') => ({ version: 1, asOf, rows });
@@ -27,6 +27,23 @@ describe('publication-backed MEXC equity routes', () => {
     expect(holdingChartTarget({ market: 'CRYPTO', symbol: 'NEWON/USDT' }, 'mexc', catalog))
       .toEqual({ kind: 'chart', symbol: 'NEW' });
     expect(holdingChartTarget({ market: 'CRYPTO', symbol: 'NEWON/USDT' }, undefined, catalog)).toBeNull();
+  });
+
+  it('routes only the verified Anthropic futures ID; explains crypto vs unknown without claiming a listing', () => {
+    expect(mexcChartTarget('futures', 'ANTHROPIC_USDT')).toEqual({ kind: 'chart', symbol: 'ANT' });
+    expect(mexcChartTarget('futures', 'ANT_USDT')?.kind).toBe('mexc');
+    expect(mexcChartTarget('spot', 'ANTHROPIC/USDT')?.kind).toBe('mexc');
+    expect(targetLabel(mexcChartTarget('futures', 'BTC_USDT'))).toBe('開啟 MEXC 圖表（此合約沒有上市股票）');
+    expect(targetLabel(mexcChartTarget('futures', 'ARGXSTOCK_USDT'))).toBe('開啟 MEXC 圖表（尚無可確認的上市股票對照）');
+  });
+
+  it('keeps only the exchange chart for an unchanged active contract that lost its verified underlying', () => {
+    const pair = 'ANTHROPIC_USDT';
+    const c = parseMexcCatalog(report([{market:'futures',pair,symbol:null,exchangeOnly:true}]),now);
+    expect(mexcChartTarget('futures',pair,c)).toEqual({kind:'mexc',market:'futures',pair});
+    const old = parseMexcCatalog(report([{market:'futures',pair,symbol:null}]),now);
+    expect(mexcChartTarget('futures',pair,old)).toBeNull();
+    expect(parseMexcCatalog(report([{market:'futures',pair,symbol:'ANT',exchangeOnly:true}]),now)).toBeNull();
   });
 
   it('rejects duplicate, noncanonical or externally controlled routes and a future date', () => {

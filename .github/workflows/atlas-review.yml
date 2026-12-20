@@ -7,6 +7,7 @@ on:
       - 'scripts/build_market_calendar.py'
       - 'tests/test_market_calendar.py'
       - 'scripts/build_mexc_equity_catalog.py'
+      - 'scripts/mexc_catalog/**'
       - 'tests/test_build_mexc_equity_catalog.py'
       - '.github/workflows/market-calendar.yml'
       - 'scripts/build_market_extras.py'
@@ -108,6 +109,52 @@ concurrency:
   group: atlas-review-${{ github.event.pull_request.number }}
   cancel-in-progress: true
 jobs:
+  mexc-public-sources:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Select only public catalogue changes
+        id: gate
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if git diff --quiet "$BASE_SHA" HEAD -- scripts/build_mexc_equity_catalog.py scripts/mexc_catalog; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        if: steps.gate.outputs.changed == 'true'
+        with:
+          python-version: '3.12'
+      - if: steps.gate.outputs.changed == 'true'
+        run: pip install -c requirements.txt lxml
+      # Outcome is evidence, not a release gate. No credentials, database,
+      # report publication, production workflow, or notification action.
+      - if: steps.gate.outputs.changed == 'true'
+        run: python -m scripts.mexc_catalog.public_probe
+      - name: Exercise production parser against public data (temporary path only)
+        if: steps.gate.outputs.changed == 'true'
+        run: |
+          python scripts/build_mexc_equity_catalog.py --output "$RUNNER_TEMP/mexc-routes.json"
+          python - "$RUNNER_TEMP/mexc-routes.json" <<'PYTHON'
+          from collections import Counter
+          import json
+          from pathlib import Path
+          import sys
+          path = Path(sys.argv[1])
+          if path.is_file():
+              result = json.loads(path.read_text())
+              active = [r for r in result["rows"] if r["symbol"]]
+              pair = next((r["symbol"] for r in active if r["pair"] == "ANTHROPIC_USDT"), "unverified")
+              print(f"Verified public catalogue: {dict(Counter(r['market'] for r in active))}; ANTHROPIC_USDT: {pair}")
+          else:
+              print("Public data did not supply a verifiable partition; no file published.")
+          PYTHON
   input-snapshot:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -429,6 +476,7 @@ jobs:
             atlas/test-results/site/**/dividend-cashflow-390.png
             atlas/test-results/site/**/screener-health-*.png
             atlas/test-results/site/**/pwa-*.png
+            atlas/test-results/site/**/batch21-chart-*.png
             atlas/test-results/site/**/batch20-sentiment-*.png
             atlas/test-results/site/**/a2-closed-header.png
           if-no-files-found: ignore

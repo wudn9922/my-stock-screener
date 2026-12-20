@@ -1,0 +1,89 @@
+import type { MexcConnection } from './mexc';
+import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
+import { Money, decimalText } from './model';
+export interface MexcRealized {
+  realized: string | null;
+  complete: boolean;
+  syncedAt: string | null;
+  error?: string;
+}
+export interface ExchangeMetrics {
+  cash: string | null;
+  total: string | null;
+  percent: string | null;
+  realized: string | null;
+  principal: string | null;
+  spotAt?: string;
+  futuresAt?: string;
+  history?: MexcRealized;
+}
+export function exchangeMetrics(
+  principal: string | undefined,
+  connection: MexcConnection,
+  futures: MexcFutures | undefined,
+  opts: {
+    failed?: boolean;
+    uncapturedSpot?: boolean;
+    spotFailed?: boolean;
+    retained?: readonly string[];
+    futuresAt?: string;
+    history?: MexcRealized;
+  } = {},
+): ExchangeMetrics {
+  const result: ExchangeMetrics = {
+    principal: principal ?? null,
+    cash: null,
+    total: null,
+    percent: null,
+    realized: opts.history?.realized ?? null,
+    spotAt: connection.syncedAt,
+    futuresAt: opts.futuresAt,
+    history: opts.history,
+  };
+  if (opts.failed || opts.spotFailed || futures?.status !== 'ok') return result;
+  const usdt = connection.balances.find((b) => b.asset === 'USDT');
+  result.cash = decimalText(new Money(futures.account.available).plus(usdt?.quantity ?? 0));
+  if (opts.uncapturedSpot) return result;
+  let value = new Money(futures.account.equity);
+  for (const b of connection.balances) {
+    if (b.asset === 'USDT') {
+      value = value.plus(b.quantity);
+      continue;
+    }
+    const quote = connection.quotes[b.symbol];
+    if (!quote || opts.retained?.includes(b.symbol)) return result;
+    value = value.plus(new Money(b.quantity).times(quote.price));
+  }
+  result.total = decimalText(value);
+  if (principal && new Money(principal).gt(0))
+    result.percent = decimalText(value.minus(principal).div(principal).times(100));
+  return result;
+}
+/** Null means no verified coverage; a known zero is distinct. Never add realized to equity. */
+export function sumKnown(values: readonly (string | null | undefined)[]): string | null {
+  return !values.length || values.some((v) => v == null)
+    ? null
+    : decimalText(values.reduce<InstanceType<typeof Money>>((a, b) => a.plus(b!), new Money(0)));
+}
+
+/** Missing currency groups contribute nothing; present groups with unverified realized PnL are unknown. */
+export function totalForeignRealized(
+  usdPerUsdt: string | null,
+  mexc: string | null,
+  otherUsdt?: { realized: string | null },
+  usd?: { realized: string | null },
+): string | null {
+  if (
+    !usdPerUsdt ||
+    mexc === null ||
+    (otherUsdt && otherUsdt.realized === null) ||
+    (usd && usd.realized === null)
+  )
+    return null;
+  return decimalText(
+    new Money(mexc)
+      .plus(otherUsdt?.realized ?? 0)
+      .times(usdPerUsdt)
+      .plus(usd?.realized ?? 0),
+  );
+}

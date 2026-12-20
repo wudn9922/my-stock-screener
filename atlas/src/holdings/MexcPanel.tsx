@@ -82,7 +82,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
     }
   };
   useEffect(() => {
-    if (!connection || disabled || keyForm || connection.needsReview || needsReauthorization || !pageActive) return;
+    if (!connection || disabled || keyForm || needsReauthorization || !pageActive) return;
     const sync = () => {
       if (
         document.visibilityState !== 'visible' ||
@@ -480,7 +480,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
         <details>
           <summary>同步範圍與成本說明</summary>
           <p>
-            只讀取現貨的可用＋凍結餘額，不含合約、理財或已實現損益。MEXC
+            現貨同步讀取可用與凍結餘額，不包含理財產品；有合約讀取權限時，另外同步合約權益、部位及已實現損益。MEXC
             不提供買進均價，減少餘額時沿用原均價；新增或增加餘額需你補成本。相同餘額下的賣出再買回無法從餘額判斷，仍需自行核對均價。同步報價未提供前日收盤，今日損益顯示未知。
           </p>
           <a href="https://www.mexc.com/user/openapi" target="_blank" rel="noreferrer">

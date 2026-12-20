@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { directional } from './series-colors';
 import { test } from '../e2e-support/test';
 import { expect, type Locator } from '@playwright/test';
@@ -141,7 +142,7 @@ test('keyboard reader inspects real candles and leaves unrelated controls alone'
   const summary = page.locator('summary', { hasText: '逐根讀取 K 線' });
   // The desktop dock can already be open; its toolbar control is a toggle.
   if (!await summary.isVisible()) {
-    const indicators = page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true });
+    const indicators = page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true });
     await indicators.focus();
     await page.keyboard.press('Enter');
   }
@@ -189,6 +190,8 @@ test('NVDA 5m shows the final regular candle and the whole share MA20 in the leg
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');
   const average = page.locator('[data-volume-average]');
   await expect(average).toHaveText('2,422,597 股');
+  await inspectCandle(page, undefined, true);
+  await expect(average).toBeVisible();
   await expect(page.locator('[data-volume-value]')).toHaveText('2,422,596 股');
   if (page.viewportSize()!.width === 1440) {
     const clipped = await average.evaluate(el => el.getBoundingClientRect().right -
@@ -288,6 +291,7 @@ test('C11: the Taiwan lot-sized MA20 readout fits a narrow stock chart', async (
   await mockSite(page);
   for (const symbol of ['2308.TW', '0050.TW']) {
     await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+    await inspectCandle(page);
     const average = page.locator('[data-volume-average]:visible');
     await expect(average).toHaveText(/[\d,]+ 張/);
     const clipped = await average.evaluate(element => element.getBoundingClientRect().right -

@@ -329,7 +329,7 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   const flow = page.getByRole('region', { name: '外資買賣超' });
   await expect(flow).toContainText('0.00%（2026-10-06，較舊快照）');
   const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
-  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await expect(control).toBeChecked();
   await control.uncheck();
   await expect(flow).toHaveCount(0);
@@ -437,7 +437,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     expect(outside).toBe(true);
     await page.mouse.move(point.x, point.y);
   };
-  const starting = new Map<string, { flowHeight: number; plotTop: number }>();
+  const starting = new Map<string, { flowHeight: number; plotTop: number; plotHeight: number }>();
   async function collapsed() {
     await expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     await expect(details).toBeHidden();
@@ -447,8 +447,11 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
       const wrapper = button.closest('.foreign-flow')!;
       const box = wrapper.getBoundingClientRect();
       const buttonBox = button.getBoundingClientRect();
-      const chart = document.querySelector('[data-testid="chart"]')!.getBoundingClientRect();
-      const ohlc = document.querySelector('[data-testid="ohlc-header"]')!.getBoundingClientRect();
+      const chart = document.querySelector('[data-testid="chart"]')!;
+      // The inspection text can wrap differently for each candle. Its floating
+      // box is not a layout landmark; measure the real price canvas instead.
+      const workspace = chart.closest('.main-workspace')!.getBoundingClientRect();
+      const pricePane = chart.querySelector('tr:first-child td:nth-child(2) canvas')!.getBoundingClientRect();
       const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
       const textRows: DOMRect[] = [];
       for (let node = walker.nextNode(); node; node = walker.nextNode()) {
@@ -462,7 +465,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
       return {
         native, sourceAtNativePane: !!pane && buttonBox.top >= pane.top - 1 && buttonBox.bottom <= pane.bottom + 1,
         flowHeight: box.height,
-        plotTop: chart.top - ohlc.top,
+        plotTop: pricePane.top - workspace.top, plotHeight: pricePane.height,
         horizontalOverflow: document.scrollingElement!.scrollWidth - innerWidth,
         inlineOverflow: button.scrollWidth - button.clientWidth,
         clippedText: Math.max(0, ...textRows.map(row => Math.max(row.right - buttonBox.right, buttonBox.left - row.left))),
@@ -475,6 +478,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     const state = width + ':' + current.native;
     const baseline = starting.get(state);
     expect(current.flowHeight).toBeLessThanOrEqual(46);
+    expect(current.plotHeight).toBeGreaterThan(0);
     if (current.native) expect(current.sourceAtNativePane).toBe(true);
     expect(current.horizontalOverflow).toBeLessThanOrEqual(0);
     expect(current.inlineOverflow).toBeLessThanOrEqual(1);
@@ -483,6 +487,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     if (baseline) {
       expect(Math.abs(current.flowHeight - baseline.flowHeight)).toBeLessThanOrEqual(1);
       expect(Math.abs(current.plotTop - baseline.plotTop)).toBeLessThanOrEqual(1);
+      expect(Math.abs(current.plotHeight - baseline.plotHeight)).toBeLessThanOrEqual(1);
     } else starting.set(state, current);
   }
 
@@ -603,7 +608,7 @@ test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native s
   const setForeign = async (enabled: boolean) => {
     // Use the chart's direct indicator control instead of traversing 更多 on
     // every toggle. The actual checkbox, layout, gestures and limits stay the same.
-    await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+    await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
     await expect(control).toBeVisible();
     if (enabled) await control.check();
     else await control.uncheck();
@@ -627,7 +632,10 @@ test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native s
         paneY: rect.top - headerBox.top,
         paneH: rect.height,
         toolbarGap: toolbar.top - host.getBoundingClientRect().bottom,
-        plotAfterHeader: rect.top >= headerBox.bottom,
+        // Batch 21: the readout is now inside the price pane instead of
+        // pushing the canvas below a dedicated header. Retain containment.
+        readoutInsidePrice: headerBox.top >= rect.top - 1 && headerBox.bottom <= rect.bottom + 1
+          && getComputedStyle(document.querySelector('.chart-plot-frame > .chart-overlay')!).position === 'absolute',
         controlsAfterPlot: toolbar.top >= rect.bottom,
         sourceInsideFlow: !disclosure || !!flowPane && disclosure.top >= flowPane.top - 1 && disclosure.bottom <= flowPane.bottom + 1,
         dockBeforeNav: toolbar.bottom <= nav.top + 1,
@@ -671,7 +679,7 @@ test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native s
     });
     expect(Math.abs(withFlow.paneY - without.paneY)).toBeLessThanOrEqual(1);
     expect(Math.abs(withFlow.toolbarGap)).toBeLessThanOrEqual(2);
-    expect(withFlow.plotAfterHeader).toBe(true);
+    expect(withFlow.readoutInsidePrice).toBe(true);
     expect(withFlow.controlsAfterPlot).toBe(true);
     // The fixed viewport is shared among natives panes, not expanded behind the
     // site nav. Adding one must leave a usable majority for prices.
@@ -1004,7 +1012,7 @@ test('[foreign-flow] quota and empty do not appear as zero; hidden listed indica
   await expect(flow).toContainText('期間無外資買賣超紀錄');
   await expect(flow).not.toContainText('0 張');
   const control = page.getByRole('checkbox', { name: '外資買賣超（日線副圖）' });
-  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '指標', exact: true }).click();
+  if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await control.uncheck();
   await expect(flow).toHaveCount(0);
   await page.reload();
