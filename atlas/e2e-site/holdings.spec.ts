@@ -443,7 +443,7 @@ test('W3 principal setting validates, persists across import and correction, and
   await submit.click();
   await expect(principal).toContainText('200,000.00');
   await expect(principal).not.toContainText('本金小於持股成本');
-  await expect(principal).toContainText('本金報酬率只含未實現盈虧');
+  await expect(principal).toContainText('本金報酬率依帳戶總值與本金計算');
   await panel(page).getByRole('button', { name: '匯入持股', exact: true }).click();
   await paste(page, '代號,股數,平均成本\n2330,500,800');
   await save(page);
@@ -765,6 +765,9 @@ test('private position history: weekly exits remain separate from inventory, opt
     const b = route.request().postDataJSON();
     if (b.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
     if (b.action === 'holdings.list') return route.fulfill({ json: { ok: true, data: { version: 1, accounts: ids.map(entry) } } });
+    if (b.action === 'holdings.historySettings') return route.fulfill({json:{ok:true,data:{tracking:[...tracking],mexc:[]}}});
+    if (b.action === 'holdings.historyClosed') return route.fulfill({json:{ok:true,data:{rows:[],next:null}}});
+    if (b.action === 'holdings.historyLatest') return route.fulfill({json:{ok:true,data:{day:null}}});
     if (b.action === 'holdings.historyCapture') {
       if (b.enabled) tracking.add(b.accountId); else tracking.delete(b.accountId);
       return route.fulfill({json:{ok:true,data:{saved:true}}});
@@ -785,6 +788,7 @@ test('private position history: weekly exits remain separate from inventory, opt
   await open(page);
   const history = panel(page).getByText('持倉歷史與每週回顧', {exact:true});
   await expect(history).toBeVisible();
+  await expect(panel(page).getByRole('button',{name:'開始保存庫存歷史 · 範例帳戶0'})).toBeVisible();
   expect(scopes).toEqual([]);
   await history.click();
   const region=panel(page).getByRole('region',{name:'私人持倉回顧'});
@@ -803,7 +807,7 @@ test('private position history: weekly exits remain separate from inventory, opt
   await expect(region).toContainText('本週已平倉 · 0 筆');
   await expect(region.getByText('EXIT',{exact:true})).toHaveCount(0);
   expect([...tracking]).toEqual([]);
-  await region.getByText('庫存歷史保存設定').click();
+  await expect(region.getByRole('heading',{name:'庫存歷史保存設定'})).toBeVisible();
   await region.getByRole('button',{name:'開始保存庫存歷史 · 範例帳戶1'}).click();
   await expect.poll(() => [...tracking]).toEqual([ids[1]]);
   await expect(region).toContainText('範例帳戶1：保存中');
@@ -824,6 +828,8 @@ test('private position history: date tracks week buttons; confirmed clear surviv
     const b = route.request().postDataJSON();
     if (b.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud') });
     if (b.action === 'holdings.list') return route.fulfill({ json: { ok: true, data: { version: 1, accounts } } });
+    if (b.action === 'holdings.historySettings') return route.fulfill({json:{ok:true,data:{tracking:ids,mexc:[]}}});
+    if (b.action === 'holdings.historyClosed') return route.fulfill({json:{ok:true,data:{rows:[],next:null}}});
     if (b.action === 'holdings.historyCapture' && b.enabled === false) {
       clears.push(b.accountId);
       failRead = clears.length === 2;
@@ -856,7 +862,7 @@ test('private position history: date tracks week buttons; confirmed clear surviv
   await panel(page).getByRole('button', { name: '下一週' }).click();
   await expect(date).toHaveValue('2026-11-04');
   await expect(region).toContainText('2026-11-02');
-  await region.getByText('庫存歷史保存設定').click();
+  await expect(region.getByRole('heading',{name:'庫存歷史保存設定'})).toBeVisible();
   const clear = region.getByRole('button', { name: '停止並清除庫存歷史 · 範例帳戶0' });
   page.on('dialog', dialog => dialog.accept());
   await clear.click();
@@ -911,6 +917,7 @@ test('F4 reconciled cash and negative adjustment fit desktop, iPad and phone', a
     if (body.action==='stocks.list' || body.action==='watchlists.list') return route.fulfill({json:{ok:true,data:[]}});
     if (body.action==='holdings.mexc.status') return route.fulfill({json:{ok:true,data:{connections:[],retryAt:null,configured:false}}});
     if (body.action==='holdings.sinopac.status') return route.fulfill({status:403,json:{ok:false,error:'此帳號無永豐同步權限。'}});
+    if (body.action==='holdings.historySettings') return route.fulfill({json:{ok:true,data:{tracking:[accountId],mexc:[]}}});
     if (body.action==='holdings.list') return route.fulfill({json:{ok:true,data:purchasedOldAccount()}});
     if (body.action==='holdings.statement.status') return route.fulfill({json:{ok:true,data:{
       links:[{accountId,broker:'sinopac',market:'TW',pending:0}],messages:[],unlinkedPending:0,
@@ -949,4 +956,47 @@ test('F4 reconciled cash and negative adjustment fit desktop, iPad and phone', a
     expect((await adjust.getByRole('button',{name:'調整現金'}).boundingBox())!.height).toBeGreaterThanOrEqual(43.5);
     expect(await page.evaluate(()=>document.documentElement.scrollWidth-innerWidth)).toBeLessThanOrEqual(0);
   }
+});
+
+test('B21 broker opening cash and last active week through the holdings page', async({page})=>{
+  await installLineAccount(page);
+  const id='c6729953-265c-477b-a250-8a3fadeaab5d', at='2026-09-30T12:00:00.000Z';
+  const old='2025-10-09', week='2025-10-06';
+  let receipt='', attempts=0;
+  const document=()=>({version:1,accounts:[{account:{id,name:'範例台股',kind:'tw-broker',broker:'sinopac',currency:'TWD',
+    principal:'1000000',...(receipt?{principalSetAt:at,principalOpening:[],cashAdjustments:[{id:receipt,at,opening:true,amount:'23000',note:'券商起始現金'}]}:{})},holdings:[],revision:receipt?3:2}]});
+  const envelope=(data:unknown)=>({json:{ok:true,data}});
+  await open(page,()=>page.route('**/functions/v1/user-settings',route=>{
+    const b=route.request().postDataJSON();
+    switch(b.action){
+      case 'access.get':return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+      case 'holdings.list':return route.fulfill(envelope(document()));
+      case 'holdings.historySettings':return route.fulfill(envelope({tracking:[id],mexc:[]}));
+      case 'holdings.statement.status':return route.fulfill(envelope({links:[{accountId:id,broker:'sinopac',market:'TW',pending:0}],messages:[],unlinkedPending:0}));
+      case 'holdings.statement.cashLedger':return route.fulfill(envelope({accounts:[{accountId:id,revision:receipt?3:2,status:'ready',trades:[]}]}));
+      case 'holdings.initializeCash':
+        attempts++;
+        expect({cash:b.cash,rev:b.expectedRevision,id:b.accountId}).toEqual({cash:'1023000',rev:2,id});
+        expect(b.receiptId).toMatch(/^[a-f\d-]{36}$/i);
+        receipt=b.receiptId;return route.fulfill(envelope(document()));
+      case 'holdings.historyLatest':return route.fulfill(envelope({day:old}));
+      case 'holdings.historyWeek':return route.fulfill(envelope({tracking:[id],next:null,rows:b.week!==week?[]:[{
+        key:'real',symbol:'XYZ',kind:'trade',day:old,accountId:id,quantity:'2',currency:'TWD',side:'sell',amount:'33',outcome:'unknown'}]}));
+      case 'holdings.historyClosed': return route.fulfill(envelope({rows:[{key:'x',symbol:'XYZ',currency:'TWD',opened:null,closed:old,quantity:'2',buyAvg:null,sellAvg:'17',profit:null,days:null,reliable:true}],next:null}));
+      default:return route.fulfill(envelope([]));
+    }
+  }));
+  const p=panel(page).getByRole('region',{name:'帳戶本金摘要'});
+  await expect(p).toContainText('輸入一次即可開始記帳');
+  await expect(p).not.toContainText('固定起算點');
+  await p.getByLabel('輸入券商目前的現金餘額（TWD）').fill('1023000');
+  await p.getByRole('button',{name:'設定現金起點'}).click();
+  await expect(p.getByText('1,023,000.00 TWD',{exact:true})).toHaveCount(2);
+  await expect(p).toContainText('2.30%');await expect(p).toContainText('0.00 TWD');expect(attempts).toBe(1);
+  await expect(panel(page).getByRole('button',{name:/停止並清除庫存歷史/})).toBeVisible();
+  await panel(page).getByText('持倉歷史與每週回顧',{exact:true}).click();
+  await expect(panel(page).getByLabel('查看日期')).toHaveValue(old);
+  await expect(panel(page).getByRole('region',{name:'已平倉紀錄'})).toContainText('買進成本未知');
+  await panel(page).getByRole('button',{name:'下一週'}).click();
+  await expect(panel(page).getByLabel('查看日期')).toHaveValue('2025-10-16');
 });

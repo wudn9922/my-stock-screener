@@ -3,7 +3,7 @@ import { canPersist, getStorageContextKey, userStorage } from '../auth/storage';
 import { holdingsContextApi } from './contextApi';
 import {
   emptyHoldings,
-  holdingDecimal,
+  holdingDecimal, brokerOpeningCash,
   replaceAccount,
   validateHoldingsDocument,
   validateCashAdjustmentInput,
@@ -90,6 +90,14 @@ export class HoldingsStore {
       ),
     });
     await this.write(next, 'holdings.setPrincipal', { accountId: id, principal, expectedRevision: previous.revision });
+  }
+  async initializeCash(id: string, cash: string, receiptId: string) {
+    this.active();
+    const entry = this.snapshot.document.accounts.find(row => row.account.id === id);
+    if (this.mode !== 'cloud' || !entry?.account.principal) throw new Error('請先載入已連結的帳戶。');
+    await this.write(this.snapshot.document,'holdings.initializeCash', {
+      accountId:id,cash:brokerOpeningCash(cash),receiptId,expectedRevision:entry.revision,
+    });
   }
   async adjustCash(id: string, input: Omit<CashAdjustment, 'at'>) {
     this.active();

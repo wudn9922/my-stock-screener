@@ -400,7 +400,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             <h3 className={selected ? 'holdings-sr-only' : 'holdings-account-title'}>
               {entry.account.name} · {entry.account.currency}
             </h3>
-            {principal && <PrincipalSummary account={entry.account} metrics={principal} />}
+            {principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
+              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />}
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel

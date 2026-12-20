@@ -1,7 +1,10 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { userStorage } from '../auth/storage';
 import { holdingsContextApi } from './contextApi';
 import { formatAmount, Money, type HoldingAccount } from './model';
+
+import { ClosedHistory, MexcClosedWeek } from './ClosedHistory';
+import { HistoryCaptureSettings } from './HistoryCaptureSettings';
 
 interface Row {
   key: string; kind: 'trade' | 'observation' | 'open'; accountId: string; day: string; at?: string; symbol: string;
@@ -40,14 +43,30 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
   const [selectedDay, setSelectedDay] = useState(() => taipeiDay(new Date()));
   const [draft, setDraft] = useState<string | null>(null);
   const week = monday(selectedDay), latest = shift(holdingWeek(), 6);
+  const [connected,setConnected]=useState<string[]|null>(null);
+  const [mutation,setMutation]=useState<{id:string;enabled:boolean;seq:number}>({id:'',enabled:true,seq:0});
+  const fallbackAllowed=useRef(true);
+  const currentScope=useRef(scope);
+  useEffect(()=>{if(currentScope.current!==scope){currentScope.current=scope;fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);}},[scope]);
+  const autoMove=useCallback((day:string)=>{
+    if (!fallbackAllowed.current) return;
+    fallbackAllowed.current=false;
+    if (/^\d{4}-\d\d-\d\d$/.test(day) && day<taipeiDay(new Date())) setSelectedDay(day);
+  },[]);
   function moveWeek(delta: number) {
+    fallbackAllowed.current=false;
     setDraft(null);
     setSelectedDay(day => shift(day, delta));
   }
   const [includeOpen, setIncludeOpen] = useState(() => {
     try { return userStorage.getItem('history:include-open') !== 'off'; } catch { return true; }
   });
-  return <details className="holdings-card" onToggle={e => setExpanded(e.currentTarget.open)}>
+  return <section className="holdings-card" aria-label="私人持倉回顧">
+    {cloud && <HistoryCaptureSettings key={JSON.stringify([context,scope])} context={context} scope={scope} accounts={accounts}
+      onSettings={setConnected} onChange={(id,enabled)=>setMutation(m=>({id,enabled,seq:m.seq+1}))}/>}
+    <details onToggle={e=>{const shown=e.currentTarget.open;setExpanded(shown);
+      if(shown){fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);}
+    }}>
     <summary>持倉歷史與每週回顧</summary>
     {!cloud ? <p>此預覽使用私人雲端持股帳本；僅裝置模式不會上傳庫存，也不會留存雲端歷史。</p> : expanded && <>
       <p>週一至週日；成交採券商交易日，庫存變更採台北時間。已平倉的成交逐筆列出，沒有證據的庫存變動不當成交易。</p>
@@ -56,7 +75,7 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
         <strong>{week} ～ {shift(week, 6)}</strong>
         <button type="button" className="ghost-button" disabled={week >= holdingWeek()} onClick={() => moveWeek(7)}>下一週</button>
         <label>查看日期<input type="date" max={latest} value={draft ?? selectedDay} onChange={e => {
-          const day = e.currentTarget.value;
+          fallbackAllowed.current=false;const day = e.currentTarget.value;
           setDraft(day);
           if (/^\d{4}-\d\d-\d\d$/.test(day) && day <= latest) setSelectedDay(day);
         }} onBlur={() => setDraft(null)} /></label>
@@ -65,17 +84,37 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
         setIncludeOpen(e.target.checked);
         try { userStorage.setItem('history:include-open', e.target.checked ? 'on' : 'off'); } catch { /* Optional display preference. */ }
       }} />納入仍持有部位的評論</label>
-      <WeekEntries key={JSON.stringify([context, scope, week])} context={context} scope={scope} week={week} accounts={accounts} includeOpen={includeOpen} />
-      <p className="holdings-muted">成交依私人對帳單，庫存只記錄你開啟保存後的帳戶變更；首次庫存不是買進日。未回補早期庫存，未涵蓋合約部位。不設定自動清除期限；刪除持股帳戶會一併移除其庫存歷史。此回顧不傳送個資給 AI，也不發通知。</p>
+      <ClosedHistory context={context} scope={scope} accounts={accounts} connected={connected??[]}/>
+      <WeekEntries key={JSON.stringify([context, scope, week])} context={context} scope={scope} week={week} accounts={accounts} includeOpen={includeOpen} mutation={mutation} connected={connected} autoMove={autoMove}/>
+      <p className="holdings-muted">成交依私人對帳單，庫存只記錄你開啟保存後的帳戶變更；首次庫存不是買進日。未回補早期庫存，合約平倉另依 MEXC 紀錄列示。不設定自動清除期限；刪除持股帳戶會一併移除其庫存歷史。此回顧不傳送個資給 AI，也不發通知。</p>
     </>}
-  </details>;
+  </details></section>;
 }
-function WeekEntries({ context, scope, week, accounts, includeOpen }: {
+function WeekEntries({ context, scope, week, accounts, includeOpen, mutation,connected,autoMove }: {
+  connected:string[]|null; mutation:{id:string;enabled:boolean;seq:number}; autoMove:(day:string)=>void;
   context: string; scope: string | null; week: string; accounts: HoldingAccount[]; includeOpen: boolean;
 }) {
   const [cursor, setCursor] = useState<string | null>(null), [attempt, setAttempt] = useState(0);
   const [page, setPage] = useState<Page>({ rows: [], next: null, tracking: [] });
-  const [saving, setSaving] = useState(false), [saveError, setSaveError] = useState(false);
+  const [brokerRecent,setBrokerRecent]=useState<string|null|undefined>(undefined);
+  const [mexcRecent,setMexcRecent]=useState<string|null|undefined>(undefined);
+  const mightHaveMexc=accounts.some(a=>a.kind==='crypto-exchange' && (!scope||scope===a.id));
+  const mexcIds=accounts.filter(a=>a.kind==='crypto-exchange' && (!scope||scope===a.id) && connected?.includes(a.id)).map(a=>a.id);
+  const waitMexc=mightHaveMexc&&(connected===null||mexcIds.length>0 && mexcRecent===undefined);
+  useEffect(()=>{
+    if(waitMexc || brokerRecent===undefined || week!==holdingWeek())return;
+    const candidate=[brokerRecent,mexcIds.length?mexcRecent:null].filter((d):d is string=>!!d).sort().at(-1);
+    if(candidate && monday(candidate)<week) autoMove(candidate);
+  },[brokerRecent,mexcRecent,mexcIds.length,waitMexc,week,autoMove]);
+  const cleared=useRef(mutation.seq);
+  useEffect(()=>{
+    if(cleared.current===mutation.seq)return;
+    cleared.current=mutation.seq;
+    if(!mutation.enabled) setPage(prior=>({...prior,next:null,
+      rows:prior.rows.filter(r=>r.accountId!==mutation.id||r.kind==='trade').map(r=>
+        r.accountId===mutation.id&&r.side==='sell'&&r.outcome!=='skipped'?{...r,outcome:'unknown'}:r)}));
+    setCursor(null);setAttempt(n=>n+1);
+  },[mutation]);
   const [busy, setBusy] = useState(true), [error, setError] = useState(false);
   useEffect(() => {
     let current = true;
@@ -84,28 +123,14 @@ function WeekEntries({ context, scope, week, accounts, includeOpen }: {
       .then(result => {
         if (!Array.isArray(result.rows) || !Array.isArray(result.tracking)) throw new Error();
         if (current) setPage(prior => ({ rows: [...new Map([...(cursor ? prior.rows : []), ...result.rows].map(row => [row.key, row])).values()], next: result.next, tracking: result.tracking }));
+        if (current && week===holdingWeek() && !cursor && !result.next && !result.rows.some(r=>r.kind!=='open' || monday(r.day)===week)) {
+          void holdingsContextApi<{day:string|null}>(context,'holdings.historyLatest',{accountId:scope})
+            .then(recent=>{if(current)setBrokerRecent(recent.day);})
+            .catch(()=>{/* Only the suggested week is unavailable. The selected week remains accessible. */});
+        }
       }).catch(() => { if (current) setError(true); }).finally(() => { if (current) setBusy(false); });
     return () => { current = false; };
-  }, [context, scope, week, cursor, attempt]);
-  const setCapture = async (account: HoldingAccount, enabled: boolean) => {
-    if (!enabled && !confirm(`停止保存「${account.name}」並清除這個帳戶已保存的庫存歷史及成交前後股數？原對帳單成交不會刪除。`)) return;
-    setSaving(true); setSaveError(false);
-    try {
-      const result = await holdingsContextApi<{ saved: boolean }>(context, 'holdings.historyCapture', {accountId:account.id,enabled});
-      if (result?.saved !== true) throw new Error();
-      // Do not wait for a second request to hide deleted observations. Statement
-      // trades remain, but a sale may no longer have evidence of its outcome.
-      if (!enabled) setPage(prior => ({
-        tracking: prior.tracking.filter(id => id !== account.id),
-        next: null,
-        rows: prior.rows.filter(row => row.accountId !== account.id || row.kind === 'trade')
-          .map(row => row.accountId === account.id && row.side === 'sell' && row.outcome !== 'skipped'
-            ? { ...row, outcome: 'unknown' as const } : row),
-      }));
-      setCursor(null); setAttempt(n => n+1);
-    } catch { setSaveError(true); }
-    finally { setSaving(false); }
-  };
+  }, [context, scope, week, cursor, attempt,autoMove]);
   const isClosed = (r: Row) => r.kind === 'trade' && (r.outcome === 'closed' || r.outcome === 'closed-inventory');
   const closed = page.rows.filter(isClosed);
   const open = page.rows.filter(r => r.kind === 'open');
@@ -126,19 +151,11 @@ function WeekEntries({ context, scope, week, accounts, includeOpen }: {
       <time dateTime={row.at}> {new Date(row.at).toLocaleTimeString('zh-TW', {hour12:false,timeZone:'Asia/Taipei'})} 台北</time>}<br />{historyLine(row)}
     {row.kind === 'open' && !page.next && <span>本週可核對的成交：買進 {fills(row, 'buy')} 筆、賣出 {fills(row, 'sell')} 筆。</span>}
   </li>)}</ul>;
-  return <div aria-label="私人持倉回顧" role="region">
-    {!busy && !error && <details><summary>庫存歷史保存設定</summary>
-      <p>預設不保存。啟用時只為你選定的帳戶建立今天的庫存起點，再保存之後的變動；原有對帳單不受影響。</p>
-      {accounts.filter(a => !scope || a.id===scope).map(a => {
-        const active=page.tracking.includes(a.id);
-        return <p key={a.id}>{a.name}：{active ? '保存中' : '尚未啟用'} <button type="button" className="ghost-button" disabled={saving}
-          onClick={() => void setCapture(a,!active)}>{active ? '停止並清除庫存歷史' : '開始保存庫存歷史'} · {a.name}</button></p>;
-      })}
-      {saveError && <p role="alert">未能確認變更，請重新載入後再試。</p>}
-    </details>}
+  return <div>
     {busy && <p role="status">正在讀取私人持倉紀錄…</p>}
     {error && <p role="alert">無法載入本週回顧。<button type="button" className="ghost-button" onClick={() => setAttempt(n => n+1)}>重試讀取回顧</button></p>}
     {(page.rows.length > 0 || (!busy && !error)) && <>
+      <MexcClosedWeek key={JSON.stringify([context,scope,week,mexcIds])} context={context} week={week} accounts={mexcIds} onLatest={setMexcRecent}/>
       <h3>本週已平倉{page.next ? '（尚有紀錄待載入）' : ''} · {closed.length} 筆</h3>
       {closed.length > 0 && <p>已核對 {new Set(closed.map(r => [r.accountId, r.symbol].join(':'))).size} 個帳戶／標的組合的平倉，賣出淨收{[...cash].map(([ccy, sum]) => ` ${formatAmount(sum.toFixed())} ${ccy}`).join('、')}。不同幣別不相加；本金也在淨收中。</p>}
       {closed.length ? lines(closed) : <p>已讀取的成交沒有可確認的平倉紀錄。</p>}
@@ -146,6 +163,6 @@ function WeekEntries({ context, scope, week, accounts, includeOpen }: {
       <details><summary>其他成交（含待核對） · {other.length} 筆</summary>{lines(other)}</details>
       <details><summary>庫存變更 · {changes.length} 筆</summary>{lines(changes)}</details>
     </>}
-    {page.next && !error && !busy && <button type="button" className="ghost-button" disabled={saving} onClick={() => setCursor(page.next)}>載入本週更多紀錄</button>}
+    {page.next && !error && !busy && <button type="button" className="ghost-button" onClick={() => setCursor(page.next)}>載入本週更多紀錄</button>}
   </div>;
 }

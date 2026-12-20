@@ -1,5 +1,5 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
-import { CASH_LEDGER_LEGACY_START, HoldingsError, holdingDecimal, validateHoldingsDocument,
+import { HoldingsError, holdingDecimal, validateHoldingsDocument,
   type CashLedgerSource, type CashLedgerTrade } from './holdings.ts';
 
 /**
@@ -87,16 +87,22 @@ async function cashLedgers(db: Db, owner: string): Promise<{ accounts: CashLedge
   }]));
   // Two calendar days of padding cover both exchange-local dates. The
   // client applies the exact cutoff; never count imports by received mail date.
-  const earliest = Math.min(...[...scoped.keys()]
-    .map(id => Date.parse(known.get(id)!.account.principalSetAt ?? CASH_LEDGER_LEGACY_START)));
+  // An uninitialized linked broker has no cutoff. Don't fetch the owner's historical
+  // fills just to display the opening-cash form (an old, large history is not a failure).
+  const initialized = [...scoped.keys()].filter(id => {
+    const a=known.get(id)!.account;
+    return a.principalSetAt && a.principalOpening;
+  });
+  if (!initialized.length) return {accounts:[...result.values()]};
+  const earliest = Math.min(...initialized.map(id => Date.parse(known.get(id)!.account.principalSetAt!)));
   const fromDay = new Date(earliest - 2 * 86400000).toISOString().slice(0, 10);
   const { data, count, error } = await db.from('atlas_statement_trades')
     .select('account_id,broker,market,trade_key,trade_date,applied_at,symbol,side,quantity::text,amount::text,currency,book_before::text,book_after::text', { count: 'exact' })
-    .eq('line_user_id', owner).in('account_id', [...scoped.keys()])
+    .eq('line_user_id', owner).in('account_id', initialized)
     .eq('disposition', 'applied').not('applied_at', 'is', null).gte('trade_date', fromDay)
     .order('trade_date').order('trade_key').limit(LEDGER_MAX_TRADES);
-  const fallback = () => ({ accounts: [...result.values()].map(({ accountId,revision }) =>
-    ({accountId,revision,status:'unavailable' as const,trades:[]})) });
+  const fallback = () => ({accounts:[...result.values()].map(item => initialized.includes(item.accountId)
+    ? {accountId:item.accountId,revision:item.revision,status:'unavailable' as const,trades:[]} : item)});
   if (error || !Array.isArray(data) || count === null || count !== data.length || count > LEDGER_MAX_TRADES)
     return fallback();
   try {

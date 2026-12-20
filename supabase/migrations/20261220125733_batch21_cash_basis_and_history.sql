@@ -1,0 +1,182 @@
+-- Owner-run after atlas_holdings, atlas_statement_sync, atlas_position_history and atlas_mexc_holdings.
+-- SQL first, then user-settings, then UI. No credentials, requests or notifications.
+begin;
+create or replace function public.atlas_initialize_broker_cash(actor text,account_key uuid,
+  cash_value text,receipt_key uuid,expected_revision bigint) returns jsonb
+language plpgsql security invoker set search_path='' as $$
+declare a public.atlas_holding_accounts%rowtype; lots jsonb; cost numeric; stamp text; delta numeric;
+  adjustments jsonb; updated jsonb; result jsonb; prior_receipt jsonb;
+begin
+  if not atlas_private.position_history_cloud(actor) or cash_value is null or receipt_key is null
+     or cash_value !~ '^-?(0|[1-9][0-9]{0,14})(\.[0-9]{1,18})?$' then
+    return jsonb_build_object('status','invalid'); end if;
+  perform pg_advisory_xact_lock(hashtextextended('atlas-holdings:'||actor,0));
+  select * into a from public.atlas_holding_accounts where line_user_id=actor and id=account_key for update;
+  if not found or not(a.definition?'principal') or not exists(
+    select 1 from public.atlas_statement_links l where l.line_user_id=actor and l.account_id=a.id
+    and ((l.market='US' and a.definition->>'kind'='us-broker') or (l.market='TW' and a.definition->>'kind'='tw-broker'))
+  ) then return jsonb_build_object('status','invalid'); end if;
+  adjustments:=coalesce(a.definition->'cashAdjustments','[]');
+  select i into prior_receipt from jsonb_array_elements(adjustments) i where i->>'id'=receipt_key::text
+    and i->>'opening'='true' and i->>'at'=a.definition->>'principalSetAt';
+  if found then
+    select coalesce(sum((lot->>1)::numeric*(lot->>2)::numeric),0) into cost
+      from jsonb_array_elements(a.definition->'principalOpening') lot;
+    if (prior_receipt->>'amount')::numeric <> round(cash_value::numeric-((a.definition->>'principal')::numeric-cost),18)
+      then return jsonb_build_object('status','conflict'); end if;
+    return public.atlas_holdings_action('list',actor,'{}',null);
+  end if;
+  if a.revision is distinct from expected_revision or a.definition ?& array['principalSetAt','principalOpening']
+    or exists(select 1 from jsonb_array_elements(adjustments) i where i->>'id'=receipt_key::text) then
+    return jsonb_build_object('status','conflict'); end if;
+  select coalesce(jsonb_agg(jsonb_build_array(symbol,trim_scale(quantity)::text,trim_scale(average_cost)::text)
+    order by symbol),'[]'),coalesce(sum(quantity*average_cost),0)
+    into lots,cost from public.atlas_holdings where line_user_id=actor and account_id=account_key;
+  delta:=round(cash_value::numeric - ((a.definition->>'principal')::numeric-cost),18);
+  if jsonb_array_length(lots)>60 or jsonb_array_length(adjustments)>=20 or abs(delta)>=1e15
+    then return jsonb_build_object('status','limit'); end if;
+  stamp:=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
+  updated:=a.definition||jsonb_build_object('principalSetAt',stamp,'principalOpening',lots,
+    'cashAdjustments',adjustments||jsonb_build_array(jsonb_build_object('id',receipt_key::text,'amount',trim_scale(delta)::text,
+      'note','券商起始現金','at',stamp,'opening',true)));
+  if octet_length(updated::text)>4096 then return jsonb_build_object('status','limit'); end if;
+  update public.atlas_holding_accounts set definition=updated,revision=revision+1,updated_at=clock_timestamp()
+    where line_user_id=actor and id=account_key;
+  result:=public.atlas_holdings_action('list',actor,'{}',null);
+  return result;
+end $$;
+revoke all on function public.atlas_initialize_broker_cash(text,uuid,text,uuid,bigint) from public, anon, authenticated;
+grant execute on function public.atlas_initialize_broker_cash(text,uuid,text,uuid,bigint) to service_role;
+
+-- An absent capture row used to mean both "never enabled" and "disabled".
+-- Retain explicit off across reconnects while keeping historical erasure behaviour.
+create table if not exists atlas_private.position_history_optout (
+  owner_id text not null,account_id uuid not null,primary key(owner_id,account_id),
+  foreign key(owner_id,account_id) references public.atlas_holding_accounts(line_user_id,id) on delete cascade
+);
+alter table atlas_private.position_history_optout enable row level security;
+revoke all on atlas_private.position_history_optout from public,anon,authenticated;
+grant select,insert,delete on atlas_private.position_history_optout to service_role;
+create or replace function public.atlas_position_history_capture(actor text,account_key uuid,enabled boolean)
+returns boolean language plpgsql security invoker set search_path='' as $$
+declare a public.atlas_holding_accounts%rowtype;
+begin
+  perform pg_advisory_xact_lock(hashtextextended('atlas-holdings:'||actor,0));
+  if enabled is null or not atlas_private.position_history_cloud(actor) then return false; end if;
+  select * into a from public.atlas_holding_accounts where line_user_id=actor and id=account_key for update;
+  if not found then return false; end if;
+  if enabled then
+    delete from atlas_private.position_history_optout where owner_id=actor and account_id=account_key;
+    insert into atlas_private.position_history_capture(owner_id,account_id) values(actor,account_key) on conflict do nothing;
+    perform atlas_private.record_position_book(actor,account_key,a.revision,a.definition->>'currency');
+  else
+    insert into atlas_private.position_history_optout values(actor,account_key) on conflict do nothing;
+    delete from atlas_private.position_history_capture where owner_id=actor and account_id=account_key;
+  end if;
+  return true;
+end $$;
+create or replace function atlas_private.default_position_history(actor text,account_key uuid)
+returns void language plpgsql security invoker set search_path='' as $$
+begin
+  perform pg_advisory_xact_lock(hashtextextended('atlas-holdings:'||actor,0));
+  if not exists(select 1 from atlas_private.position_history_optout where owner_id=actor and account_id=account_key)
+    and not exists(select 1 from atlas_private.position_history_capture where owner_id=actor and account_id=account_key)
+  then perform public.atlas_position_history_capture(actor,account_key,true); end if;
+end $$;
+create or replace function atlas_private.history_link_inserted() returns trigger
+language plpgsql security invoker set search_path='' as $$
+begin
+  perform atlas_private.default_position_history(new.line_user_id,new.account_id);
+  return new;
+end $$;
+revoke all on function atlas_private.default_position_history(text,uuid),atlas_private.history_link_inserted() from public,anon,authenticated;
+grant execute on function atlas_private.default_position_history(text,uuid),atlas_private.history_link_inserted() to service_role;
+drop trigger if exists atlas_history_on_link on public.atlas_statement_links;
+create trigger atlas_history_on_link after insert on public.atlas_statement_links for each row execute function atlas_private.history_link_inserted();
+drop trigger if exists atlas_history_on_link on atlas_private.atlas_mexc_connections;
+create trigger atlas_history_on_link after insert on atlas_private.atlas_mexc_connections for each row execute function atlas_private.history_link_inserted();
+-- The requesting owner confirmed the existing linked accounts never enabled capture.
+-- For *other* already linked owners the legacy absence is ambiguous: don't override a possible opt-out.
+do $$ declare link record; begin
+  for link in select line_user_id,account_id from public.atlas_statement_links where line_user_id=public.atlas_storage_owner_id()
+    union select line_user_id,account_id from atlas_private.atlas_mexc_connections where line_user_id=public.atlas_storage_owner_id()
+  loop perform atlas_private.default_position_history(link.line_user_id,link.account_id); end loop;
+end $$;
+
+create or replace function public.atlas_history_settings(actor text,account_key uuid) returns jsonb
+language sql stable security invoker set search_path='' as $$
+select jsonb_build_object('tracking', coalesce((select jsonb_agg(account_id order by account_id)
+  from atlas_private.position_history_capture where owner_id=actor and atlas_private.position_history_cloud(actor)
+    and (account_key is null or account_id=account_key)),'[]'::jsonb),
+  'mexc',coalesce((select jsonb_agg(account_id order by account_id) from atlas_private.atlas_mexc_connections
+    where line_user_id=actor and atlas_private.position_history_cloud(actor) and (account_key is null or account_id=account_key)),'[]'::jsonb))
+$$;
+create or replace function public.atlas_history_latest(actor text,account_key uuid) returns jsonb
+language sql stable security invoker set search_path='' as $$
+with owned as (select id from public.atlas_holding_accounts where line_user_id=actor and atlas_private.position_history_cloud(actor)
+  and (account_key is null or id=account_key)), days as (
+ select max(trade_date) d from public.atlas_statement_trades join owned on id=account_id where line_user_id=actor
+ union all select (max(observed_at) at time zone 'Asia/Taipei')::date from atlas_private.position_history join owned on id=account_id where owner_id=actor)
+select jsonb_build_object('day',max(d)) from days
+$$;
+
+-- Use statement execution price for the two averages, fee-inclusive debit and net credit for P&L.
+-- Pool each trading date, not a hash-based ordering of same-day trades. A missing initial lot
+-- is *not* purchased at zero cost. Keep orphan sales visible and mark their closure unconfirmed.
+create or replace function public.atlas_history_closed(actor text,account_key uuid,after_key text) returns jsonb
+language sql stable security invoker set search_path='' as $$
+with owned as (
+  select id from public.atlas_holding_accounts where line_user_id=actor and id=account_key
+  and atlas_private.position_history_cloud(actor) and definition->>'kind' in ('us-broker','tw-broker')
+), daily as (
+  select t.symbol,t.currency,t.trade_date d,
+   sum(case when side='buy' then quantity else -quantity end) as net,
+   sum(case when side='buy' then quantity else 0 end) as buys,
+   sum(case when side='sell' then quantity else 0 end) as sells,
+   sum(case when side='buy' then price*quantity else 0 end) buy_value,
+   sum(case when side='sell' then price*quantity else 0 end) sell_value,
+   sum(case when side='buy' then amount else 0 end) as debit,
+   sum(case when side='sell' then amount else 0 end) as credit,
+   case when count(*)=1 then max(book_after) end as observed_end,
+   bool_and(case when side='buy' then price>0 and amount>0 else true end) known_buy
+  from public.atlas_statement_trades t join owned a on a.id=t.account_id
+  where t.line_user_id=actor and t.applied_at is not null and t.disposition is distinct from 'skipped'
+  group by t.symbol,t.currency,t.trade_date
+), running as (
+ select daily.*,sum(net) over(partition by symbol,currency order by d rows unbounded preceding) balance from daily
+), book as (
+ select r.*,greatest(0,coalesce(h.quantity,0)-sum(net) over(partition by r.symbol,currency),
+   -min(balance) over(partition by r.symbol,currency)) initial,
+   coalesce(h.quantity,0)-sum(net) over(partition by r.symbol,currency) implied
+ from running r left join public.atlas_holdings h on h.line_user_id=actor and h.account_id=account_key and h.symbol=r.symbol
+), checked as (
+ select book.*,bool_and(observed_end is null or observed_end=balance+initial)
+   over(partition by symbol,currency) and initial=implied as matched from book
+), episodes as (
+ select checked.*,coalesce(sum(case when balance+initial=0 then 1 else 0 end)
+  over(partition by symbol,currency order by d rows between unbounded preceding and 1 preceding),0) episode
+ from checked
+), roundtrips as (
+ select symbol,currency,min(d) opened,max(d) closed,sum(buys) b,sum(sells) s,sum(buy_value) bv,sum(sell_value) sv,
+  sum(credit)-sum(debit) gain,
+  bool_and(known_buy) and (episode>0 or min(initial)=0) and sum(buys)=sum(sells) and bool_and(matched) basis,
+  bool_and(matched) reliable
+ from episodes group by symbol,currency,episode having min(balance+initial)=0 and sum(sells)>0
+), keyed as (
+ select *,closed::text||'|'||symbol k from roundtrips
+), page as (
+ select * from keyed where after_key is null or k collate "C" < after_key collate "C" order by k collate "C" desc limit 21
+), shown as (select * from page order by k collate "C" desc limit 20)
+select jsonb_build_object('rows',coalesce((select jsonb_agg(jsonb_build_object(
+ 'key',k,'symbol',symbol,'currency',currency,'opened',case when basis then opened end,'closed',closed,
+ 'quantity',trim_scale(s)::text,'buyAvg',case when basis then trim_scale(bv/nullif(b,0))::text end,
+ 'sellAvg',trim_scale(sv/s)::text,'profit',case when basis then trim_scale(gain)::text end,
+ 'days',case when basis then closed-opened end,'reliable',reliable
+ ) order by k collate "C" desc) from shown),'[]'::jsonb),'next',case when (select count(*) from page)>20 then (select min(k collate "C") from shown) end)
+$$;
+revoke all on function public.atlas_history_settings(text,uuid), public.atlas_history_latest(text,uuid),
+ public.atlas_history_closed(text,uuid,text) from public,anon,authenticated;
+grant execute on function public.atlas_history_settings(text,uuid), public.atlas_history_latest(text,uuid),
+ public.atlas_history_closed(text,uuid,text) to service_role;
+notify pgrst, 'reload schema';
+commit;

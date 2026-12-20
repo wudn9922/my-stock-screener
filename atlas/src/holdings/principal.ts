@@ -1,5 +1,5 @@
 import {
-  CASH_LEDGER_LEGACY_START, Money, accountMarket, decimalText,
+  Money, accountMarket, decimalText,
   type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount, type HoldingCurrency, type HoldingValue,
 } from './model';
 
@@ -18,17 +18,17 @@ const dayInMarket = (value: string, currency: HoldingCurrency) => new Date(value
 function adjustmentSum(account: HoldingAccount, since?: string) {
   const cutoff = since ? Date.parse(since) : -Infinity;
   return (account.cashAdjustments ?? []).reduce((sum, item) =>
-    Date.parse(item.at) > cutoff ? sum.plus(item.amount) : sum, ZERO());
+    (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
 }
 
 export function reconcileCashLedger(account: HoldingAccount, holdings: readonly Holding[], source?: CashLedgerSource): CashReconciliation {
   if (!source) return { status: 'unlinked', cash: null, realized: null, since: null };
-  const since = account.principalSetAt ?? CASH_LEDGER_LEGACY_START;
+  const since = account.principalSetAt ?? null;
   const blank = (status: CashLedgerState): CashReconciliation => ({ status, since, cash: null, realized: null });
   if (source.status !== 'ready' || source.accountId !== account.id)
     return blank(source.status === 'loading' ? 'loading' : 'unavailable');
   const opening = account.principalOpening;
-  if (!account.principal || !account.principalSetAt || !opening) return blank('basis');
+  if (!account.principal || !since || !opening) return blank('basis');
   try {
     const when = Date.parse(since);
     const local = dayInMarket(since, account.currency);
@@ -106,7 +106,7 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
         || !p.q.eq(item.quantity) || p.c.div(p.q).minus(item.averageCost).abs().gt('0.000000000000000001');
     })) return withUnverifiedBasis;
     return { status: eligible.length ? 'verified' : 'waiting-trades', since, cash: knownCash,
-      realized: eligible.length ? decimalText(realized) : null };
+      realized: eligible.length || account.cashAdjustments?.some(a => a.opening && a.at === since) ? decimalText(realized) : null };
   } catch { return blank('unavailable'); }
 }
 
@@ -161,10 +161,8 @@ function metrics(
       ? new Money(account.principal!).minus(visible.filter(row=>row.holding.accountId===account.id)
         .reduce((costSum,row)=>costSum.plus(row.result.cost),ZERO())).plus(adjustmentSum(account,account.principalSetAt))
       : ledger.cash!),ZERO());
-  const total = cash === null || value === null || linked.some(state =>
-    state.ledger.status !== 'verified' && state.ledger.status !== 'waiting-trades') ? null : cash.plus(value);
-  const totalProfit = profit === null || linked.some(state=>state.ledger.status!=='verified') ? null
-    : profit.plus(realized ?? 0);
+  // Unknown realised basis does not change a known cash balance or market value.
+  const total = cash === null || value === null ? null : cash.plus(value);
   const verifiedAccountTotal = total !== null && total.gt(0) && linked.length===accounts.length && ledgerStatus==='verified'
     ? decimalText(total) : null;
   return {
@@ -178,7 +176,7 @@ function metrics(
     realized: realized === null ? null : decimalText(realized),
     ledgerStatus,
     ledgerSince: linked.length===1 ? linked[0]!.ledger.since : null,
-    percent: principal === null || totalProfit === null ? null : decimalText(totalProfit.div(principal).times(100)),
+    percent: principal === null || total === null ? null : decimalText(total.minus(principal).div(principal).times(100)),
     weight: value === null || total === null || total.isZero() ? null : decimalText(value.div(total).times(100)),
     costPercent: profit === null || cost.isZero() ? null : decimalText(profit.div(cost).times(100)),
     belowCost: cash !== null && cash.isNegative(),

@@ -76,9 +76,24 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     expect(previous?.cash).toBe('900000');
     expect(edited).toMatchObject({cash:'900000',ledgerStatus:'unreconciled',verifiedAccountTotal:null});
   });
+  it('starts at confirmed broker cash without treating old profits or corrections as realized income',()=>{
+    const legacy={...account,principalSetAt:undefined,principalOpening:undefined};
+    expect(reconcileCashLedger(legacy,[],source())).toMatchObject({status:'basis',since:null,cash:null});
+    const opened={...account,cashAdjustments:[
+      {id:other,at:'2026-12-10T03:00:00.000Z',amount:'88',note:'old'},
+      {id:noteId,at:when,amount:'3500',note:'券商起始現金',opening:true as const}
+    ]};
+    expect(accountPrincipal(opened,[],new Set(),source())).toMatchObject({cash:'1003500',total:'1003500',realized:'0',percent:'0.35'});
+    const buy=trade({id:'b',before:'0',after:'1000'});
+    const partial=sell({id:'a',quantity:'250',amount:'29900',before:'1000',after:'750',tradeDate:buy.tradeDate});
+    const final=sell({id:'c',quantity:'750',amount:'89400',before:'750',after:'0'});
+    expect(accountPrincipal(opened,rows(holding('1000')),new Set(),source(buy))).toMatchObject({cash:'903500',realized:'0'});
+    expect(accountPrincipal(opened,rows(holding('750')),new Set(),source(partial,buy))).toMatchObject({cash:'933400',realized:'4900'});
+    expect(accountPrincipal(opened,[],new Set(),source(final,buy,partial))).toMatchObject({cash:'1022800',total:'1022800',realized:'19300',percent:'2.28'});
+  });
   it('keeps unlinked behavior plus signed corrections and rejects cross-account money',()=>{
     const adjusted={...account,cashAdjustments:[{id:noteId,at:'2026-12-21T08:00:00.000Z',amount:'-500',note:'匯出更正'}]};
-    expect(accountPrincipal(adjusted,rows(holding('1000')))).toMatchObject({cash:'899500',verifiedAccountTotal:null,percent:'2'});
+    expect(accountPrincipal(adjusted,rows(holding('1000')))).toMatchObject({cash:'899500',verifiedAccountTotal:null,percent:'1.95'});
     const ledger=source(trade(),sell({accountId:other}));
     expect(accountPrincipal(adjusted,[],new Set(),ledger)).toMatchObject({ledgerStatus:'unavailable',cash:null});
     expect(accountPrincipal(adjusted,[],new Set(),source(trade(),sell()))).toMatchObject({cash:'1019500',verifiedAccountTotal:'1019500'});
