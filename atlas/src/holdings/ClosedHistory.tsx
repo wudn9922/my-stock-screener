@@ -66,8 +66,9 @@ function ClosedPage({context,account}:{context:string;account:HoldingAccount}) {
 }
 
 interface WeekContracts {rows:ContractRow[];more:boolean;latestClosedDay:string|null}
+export type MexcLatestWeek = {kind:'available';day:string|null}|{kind:'unavailable'};
 export function MexcClosedWeek({context,week,accounts,onLatest}:{
-  context:string;week:string;accounts:string[];onLatest:(day:string|null)=>void
+  context:string;week:string;accounts:string[];onLatest:(result:MexcLatestWeek)=>void
 }) {
   const key=accounts.join(',');
   const [retry,setRetry]=useState(0),[error,setError]=useState(false);
@@ -86,8 +87,12 @@ export function MexcClosedWeek({context,week,accounts,onLatest}:{
       if(!active) return;
       setData(Object.fromEntries(list.map(([id,r])=>[id,{rows:r.rows,page:0,more:r.more}])));
       const latest=list.map(([,r])=>r.latestClosedDay).filter((d):d is string=>!!d).sort().at(-1);
-      onLatest(latest??null);
-    }).catch(()=>{if(active)setError(true);});
+      onLatest({kind:'available',day:latest??null});
+    }).catch(()=>{
+      if(!active)return;
+      setError(true);
+      onLatest({kind:'unavailable'});
+    });
     return ()=>{active=false;};
   },[context,key,week,retry,onLatest]);
   if (!key) return null;

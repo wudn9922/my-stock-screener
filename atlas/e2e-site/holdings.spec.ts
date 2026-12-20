@@ -1062,3 +1062,38 @@ test('B21 disconnected MEXC closure history pages separately and falls back to i
   expect(calls.some(c=>c.week===week&&c.page===0)).toBe(true);
   expect(calls.some(c=>c.week===undefined&&c.page===1)).toBe(true);
 });
+
+test('B21 broker review suggests the recent broker week even when MEXC history is unavailable', async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-12-15T02:00:00Z'));
+  await installLineAccount(page);
+  const broker='10000000-0000-4000-8000-000000000001',mexc='10000000-0000-4000-8000-000000000002';
+  const recent='2026-12-11',week='2026-12-07';
+  const entry=(id:string,name:string,kind:string,source:string,currency:string)=>({
+    account:{id,name,kind,broker:source,currency},revision:0,holdings:[],
+  });
+  const ok=(data:unknown)=>({json:{ok:true,data}});
+  await open(page,()=>page.route('**/functions/v1/user-settings',route=>{
+    const b=route.request().postDataJSON();
+    switch(b.action){
+      case 'access.get':return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+      case 'holdings.list':return route.fulfill(ok({version:1,accounts:[
+        entry(broker,'券商範例','us-broker','cathay','USD'),entry(mexc,'交易所範例','crypto-exchange','mexc','USDT')]}));
+      case 'holdings.historySettings':return route.fulfill(ok({tracking:[broker,mexc]}));
+      case 'holdings.mexc.status':return route.fulfill(ok({connections:[],retryAt:null,configured:false}));
+      case 'holdings.historyClosed':return route.fulfill(ok({rows:[],next:null}));
+      case 'holdings.historyLatest':return route.fulfill(ok({day:recent}));
+      case 'holdings.historyWeek':return route.fulfill(ok({tracking:[broker,mexc],next:null,rows:b.week===week?[{
+        key:'exit',symbol:'BROKEREXIT',kind:'trade',day:recent,accountId:broker,quantity:'2',currency:'USD',side:'sell',amount:'33',outcome:'closed',
+      }]:[]}));
+      case 'holdings.mexc.closed':return route.fulfill({status:503,json:{ok:false}});
+      default:return route.fulfill(ok([]));
+    }
+  }));
+  await panel(page).getByText('持倉歷史與每週回顧',{exact:true}).click();
+  await expect(panel(page).getByLabel('查看日期')).toHaveValue(recent);
+  await expect(panel(page).getByText('BROKEREXIT',{exact:true})).toBeVisible();
+  await expect(panel(page).getByRole('region',{name:'私人持倉回顧'}).getByRole('note')).toContainText('先顯示有券商紀錄的最近一週');
+  const contracts=panel(page).getByRole('region',{name:'本週合約平倉'});
+  await expect(contracts.getByRole('alert')).toContainText('未能讀取本週合約');
+  await expect(contracts).not.toContainText('本週沒有可核對平倉日期的合約');
+});

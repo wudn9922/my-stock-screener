@@ -3,7 +3,7 @@ import { userStorage } from '../auth/storage';
 import { holdingsContextApi } from './contextApi';
 import { formatAmount, Money, type HoldingAccount } from './model';
 
-import { ClosedHistory, MexcClosedWeek } from './ClosedHistory';
+import { ClosedHistory, MexcClosedWeek, type MexcLatestWeek } from './ClosedHistory';
 import { HistoryCaptureSettings } from './HistoryCaptureSettings';
 
 interface Row {
@@ -45,16 +45,19 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
   const week = monday(selectedDay), latest = shift(holdingWeek(), 6);
   const [mutation,setMutation]=useState<{id:string;enabled:boolean;seq:number}>({id:'',enabled:true,seq:0});
   const fallbackAllowed=useRef(true);
+  const [brokerOnlyFallback,setBrokerOnlyFallback]=useState(false);
   const currentScope=useRef(scope);
-  useEffect(()=>{if(currentScope.current!==scope){currentScope.current=scope;fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);}},[scope]);
-  const autoMove=useCallback((day:string)=>{
+  useEffect(()=>{if(currentScope.current!==scope){currentScope.current=scope;fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);setBrokerOnlyFallback(false);}},[scope]);
+  const autoMove=useCallback((day:string,brokerOnly:boolean)=>{
     if (!fallbackAllowed.current) return;
     fallbackAllowed.current=false;
-    if (/^\d{4}-\d\d-\d\d$/.test(day) && day<taipeiDay(new Date())) setSelectedDay(day);
+    if (/^\d{4}-\d\d-\d\d$/.test(day) && day<taipeiDay(new Date())) {
+      setSelectedDay(day);setBrokerOnlyFallback(brokerOnly);
+    }
   },[]);
   function moveWeek(delta: number) {
     fallbackAllowed.current=false;
-    setDraft(null);
+    setDraft(null);setBrokerOnlyFallback(false);
     setSelectedDay(day => shift(day, delta));
   }
   const [includeOpen, setIncludeOpen] = useState(() => {
@@ -64,7 +67,7 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
     {cloud && <HistoryCaptureSettings key={JSON.stringify([context,scope])} context={context} scope={scope} accounts={accounts}
       onChange={(id,enabled)=>setMutation(m=>({id,enabled,seq:m.seq+1}))}/>}
     <details onToggle={e=>{if(e.target!==e.currentTarget)return;const shown=e.currentTarget.open;setExpanded(shown);
-      if(shown){fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);}
+      if(shown){fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);setBrokerOnlyFallback(false);}
     }}>
     <summary>持倉歷史與每週回顧</summary>
     {!cloud ? <p>此預覽使用私人雲端持股帳本；僅裝置模式不會上傳庫存，也不會留存雲端歷史。</p> : expanded && <>
@@ -74,11 +77,12 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
         <strong>{week} ～ {shift(week, 6)}</strong>
         <button type="button" className="ghost-button" disabled={week >= holdingWeek()} onClick={() => moveWeek(7)}>下一週</button>
         <label>查看日期<input type="date" max={latest} value={draft ?? selectedDay} onChange={e => {
-          fallbackAllowed.current=false;const day = e.currentTarget.value;
+          fallbackAllowed.current=false;setBrokerOnlyFallback(false);const day = e.currentTarget.value;
           setDraft(day);
           if (/^\d{4}-\d\d-\d\d$/.test(day) && day <= latest) setSelectedDay(day);
         }} onBlur={() => setDraft(null)} /></label>
       </div>
+      {brokerOnlyFallback&&<p role="note">MEXC 合約紀錄暫時無法核對，先顯示有券商紀錄的最近一週。</p>}
       <label><input type="checkbox" checked={includeOpen} onChange={e => {
         setIncludeOpen(e.target.checked);
         try { userStorage.setItem('history:include-open', e.target.checked ? 'on' : 'off'); } catch { /* Optional display preference. */ }
@@ -90,22 +94,25 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
   </details></section>;
 }
 function WeekEntries({ context, scope, week, accounts, includeOpen, mutation,autoMove }: {
-  mutation:{id:string;enabled:boolean;seq:number}; autoMove:(day:string)=>void;
+  mutation:{id:string;enabled:boolean;seq:number}; autoMove:(day:string,brokerOnly:boolean)=>void;
   context: string; scope: string | null; week: string; accounts: HoldingAccount[]; includeOpen: boolean;
 }) {
   const [cursor, setCursor] = useState<string | null>(null), [attempt, setAttempt] = useState(0);
   const [page, setPage] = useState<Page>({ rows: [], next: null, tracking: [] });
   const [brokerRecent,setBrokerRecent]=useState<string|null|undefined>(undefined);
-  const [mexcRecent,setMexcRecent]=useState<string|null|undefined>(undefined);
+  const [mexcRead,setMexcRead]=useState<{key:string;result:MexcLatestWeek}>();
   // Disconnection removes credentials, not that owner's stored exchange closures.
   // These reads are database-only and never start an exchange sync.
   const mexcIds=accounts.filter(a=>a.kind==='crypto-exchange' && a.broker==='mexc' && (!scope||scope===a.id)).map(a=>a.id);
+  const mexcKey=mexcIds.join(',');
+  const mexcRecent=mexcRead?.key===mexcKey ? mexcRead.result : undefined;
+  const reportMexc=useCallback((result:MexcLatestWeek)=>setMexcRead({key:mexcKey,result}),[mexcKey]);
   const waitMexc=mexcIds.length>0 && mexcRecent===undefined;
   useEffect(()=>{
     if(waitMexc || brokerRecent===undefined || week!==holdingWeek())return;
-    const candidate=[brokerRecent,mexcIds.length?mexcRecent:null].filter((d):d is string=>!!d).sort().at(-1);
-    if(candidate && monday(candidate)<week) autoMove(candidate);
-  },[brokerRecent,mexcRecent,mexcIds.length,waitMexc,week,autoMove]);
+    const candidate=[brokerRecent,mexcRecent?.kind==='available'?mexcRecent.day:null].filter((d):d is string=>!!d).sort().at(-1);
+    if(candidate && monday(candidate)<week) autoMove(candidate,mexcRecent?.kind==='unavailable');
+  },[brokerRecent,mexcRecent,waitMexc,week,autoMove]);
   const cleared=useRef(mutation.seq);
   useEffect(()=>{
     if(cleared.current===mutation.seq)return;
@@ -154,8 +161,8 @@ function WeekEntries({ context, scope, week, accounts, includeOpen, mutation,aut
   return <div>
     {busy && <p role="status">正在讀取私人持倉紀錄…</p>}
     {error && <p role="alert">無法載入本週回顧。<button type="button" className="ghost-button" onClick={() => setAttempt(n => n+1)}>重試讀取回顧</button></p>}
+    {mexcIds.length>0&&<MexcClosedWeek key={JSON.stringify([context,scope,week,mexcIds])} context={context} week={week} accounts={mexcIds} onLatest={reportMexc}/>}
     {(page.rows.length > 0 || (!busy && !error)) && <>
-      <MexcClosedWeek key={JSON.stringify([context,scope,week,mexcIds])} context={context} week={week} accounts={mexcIds} onLatest={setMexcRecent}/>
       <h3>本週已平倉{page.next ? '（尚有紀錄待載入）' : ''} · {closed.length} 筆</h3>
       {closed.length > 0 && <p>已核對 {new Set(closed.map(r => [r.accountId, r.symbol].join(':'))).size} 個帳戶／標的組合的平倉，賣出淨收{[...cash].map(([ccy, sum]) => ` ${formatAmount(sum.toFixed())} ${ccy}`).join('、')}。不同幣別不相加；本金也在淨收中。</p>}
       {closed.length ? lines(closed) : <p>已讀取的成交沒有可確認的平倉紀錄。</p>}
