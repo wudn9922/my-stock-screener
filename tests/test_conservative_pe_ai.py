@@ -637,7 +637,8 @@ class InputTests(unittest.TestCase):
         session.get.return_value = Mock(status_code=200, content=(rss + "</channel></rss>").encode())
         result = m.news_items(session, "TS", "US", "Test Inc.", NOW.date())
         self.assertEqual([item["title"] for item in result], ["Test stock earnings"])
-        self.assertIn('"Test" (stock OR earnings OR TS)', session.get.call_args.kwargs["params"]["q"])
+        queries = [call.kwargs["params"]["q"] for call in session.get.call_args_list]
+        self.assertTrue(any('"Test" (stock OR earnings OR TS)' in q for q in queries), queries)
 
     def rss_news(self, rows, symbol="TS", market="US", name="Test Inc."):
         rss = "<rss><channel>"
