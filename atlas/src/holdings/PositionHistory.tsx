@@ -64,7 +64,7 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
   return <section className="holdings-card" aria-label="私人持倉回顧">
     {cloud && <HistoryCaptureSettings key={JSON.stringify([context,scope])} context={context} scope={scope} accounts={accounts}
       onSettings={setConnected} onChange={(id,enabled)=>setMutation(m=>({id,enabled,seq:m.seq+1}))}/>}
-    <details onToggle={e=>{const shown=e.currentTarget.open;setExpanded(shown);
+    <details onToggle={e=>{if(e.target!==e.currentTarget)return;const shown=e.currentTarget.open;setExpanded(shown);
       if(shown){fallbackAllowed.current=true;setSelectedDay(taipeiDay(new Date()));setDraft(null);}
     }}>
     <summary>持倉歷史與每週回顧</summary>

@@ -52,13 +52,6 @@ class PositionHistoryTests(_PostgresFixture):
     def link(self):
         self.run_sql(f"insert into public.atlas_statement_links(line_user_id,account_id,broker,market) values('{OWNER}','{ACCOUNT}','cathay','US');")
 
-    def test_batch21_cash_history_and_owner_isolation(self):
-        self.run_sql((SQL / 'atlas_mexc_holdings.sql').read_text())
-        migration, = (SQL.parent / 'migrations').glob('*_batch21_cash_basis_and_history.sql')
-        self.run_sql(migration.read_text())
-        self.run_sql(migration.read_text())  # Deployment/replay must be idempotent.
-        self.run_sql(Path(__file__).with_name('batch21_cash_history.sql').read_text())
-
     def test_partial_exit_reentry_retry_out_of_order_and_no_fake_legacy(self):
         self.link()
         for day, side, qty, key in [(7,"buy",10,"a"),(8,"sell",4,"b"),(9,"sell",6,"c"),(10,"buy",2,"d")]:
@@ -153,6 +146,27 @@ class PositionHistoryTests(_PostgresFixture):
         second=self.week(cursor="'"+first["next"]+"'")
         self.assertIsNone(second["next"])
         self.assertEqual(len({r["key"] for r in first["rows"]+second["rows"]}),102)
+
+
+class Batch21CashHistoryTests(_PostgresFixture):
+    # Keep the original manual SQL regression cases on their historical schema.
+    # Its explicit-opt-in expectations must not depend on unittest method order.
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        for name in ('atlas_statement_sync.sql', 'atlas_position_history.sql', 'atlas_mexc_holdings.sql'):
+            cls.run_sql((SQL / name).read_text())
+        migration, = (SQL.parent / 'migrations').glob('*_batch21_cash_basis_and_history.sql')
+        cls.run_sql(migration.read_text())
+        cls.run_sql(migration.read_text())
+
+    def setUp(self):
+        # This scenario is transactional and owns its disposable fixture rows.
+        # Keep the parent class's generic truncation away from the new foreign keys.
+        pass
+
+    def test_batch21_cash_history_and_owner_isolation(self):
+        self.run_sql(Path(__file__).with_name('batch21_cash_history.sql').read_text())
 
 
 if __name__ == "__main__":

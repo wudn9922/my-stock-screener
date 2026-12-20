@@ -1,3 +1,4 @@
+import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
@@ -397,8 +398,10 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
     expect(tag.x + tag.width).toBeLessThanOrEqual(icon.x);
     expect(icon.x + icon.width).toBeLessThanOrEqual(price.x);
   }
+  await inspectCandle(page, undefined, true);
   for (const selector of ['[data-volume-value]', '[data-volume-average]']) {
     const field = page.locator(selector);
+    await expect(field).toBeVisible();
     await expect(field).toHaveText('271,591,579 股');
     expect(await field.evaluate(el => {
       const strip = el.closest('.indicator-chips')!.getBoundingClientRect();

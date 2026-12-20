@@ -91,6 +91,13 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     expect(accountPrincipal(opened,rows(holding('750')),new Set(),source(partial,buy))).toMatchObject({cash:'933400',realized:'4900'});
     expect(accountPrincipal(opened,[],new Set(),source(final,buy,partial))).toMatchObject({cash:'1022800',total:'1022800',realized:'19300',percent:'2.28'});
   });
+  it('resolves date-only opening-day ambiguity once without double-counting broker cash or realized profit',()=>{
+    const a={...account,principalOpening:[['2330.TW','1000','100']] as [string,string,string][]};
+    const s=sell({tradeDate:'2026-12-17',appliedAt:'2026-12-17T08:00:00Z',before:'1000',after:'0'});
+    expect(reconcileCashLedger(a,[],source(s))).toMatchObject({cash:null,pendingOpening:[{id:s.id}]});
+    expect(reconcileCashLedger(a,[],source({...s,openingCashIncluded:true}))).toMatchObject({status:'verified',cash:'900000',realized:'0'});
+    expect(reconcileCashLedger(a,[],source({...s,openingCashIncluded:false}))).toMatchObject({status:'verified',cash:'1020000',realized:'20000'});
+  });
   it('keeps unlinked behavior plus signed corrections and rejects cross-account money',()=>{
     const adjusted={...account,cashAdjustments:[{id:noteId,at:'2026-12-21T08:00:00.000Z',amount:'-500',note:'匯出更正'}]};
     expect(accountPrincipal(adjusted,rows(holding('1000')))).toMatchObject({cash:'899500',verifiedAccountTotal:null,percent:'1.95'});
@@ -101,7 +108,9 @@ describe('F4 accounting, no market-value-only fallback',()=>{
   it('never treats a conflicting duplicate key or ambiguous mixed-day order as proven cost',()=>{
     expect(reconcileCashLedger(account,[],source(trade(),trade({amount:'80000'})))).toMatchObject({status:'unavailable'});
     expect(reconcileCashLedger(account,[],source(trade(),sell({tradeDate:'2026-12-18'}))))
-      .toMatchObject({status:'unreconciled',cash:'1020000',realized:null});
+      .toMatchObject({status:'verified',cash:'1020000',realized:'20000'}); // flat-to-flat is order invariant
+    expect(reconcileCashLedger(account,[holding('500')],source(trade(),sell({tradeDate:'2026-12-18',quantity:'500',amount:'60000'}))))
+      .toMatchObject({status:'unreconciled',cash:'960000',realized:null});
   });
 });
 
@@ -121,13 +130,13 @@ describe('F4 offline Edge gates',()=>{
     ]})).toThrow();
   });
   it('reads only the verified owner and disposition=applied, binds the matching account and revision',async()=>{
-    const chain={ eq:vi.fn(), in:vi.fn(), not:vi.fn(), gte:vi.fn(), order:vi.fn(), select:vi.fn(),
+    const chain={ or:vi.fn(),eq:vi.fn(), in:vi.fn(), not:vi.fn(), gte:vi.fn(), order:vi.fn(), select:vi.fn(),
       limit:vi.fn().mockResolvedValue({error:null,count:1,data:[{
         account_id:id,broker:'sinopac',market:'TW',trade_key:'one',trade_date:'2026-12-18',
         applied_at:'2026-12-18T09:00:00Z',symbol:'2330.TW',side:'buy',quantity:'1',amount:'100',
-        currency:'TWD',book_before:'0',book_after:'1',
+        currency:'TWD',disposition:'applied',book_before:'0',book_after:'1',
       }]})};
-    for(const name of ['eq','in','not','gte','order','select'] as const) chain[name].mockReturnValue(chain);
+    for(const name of ['or','eq','in','not','gte','order','select'] as const) chain[name].mockReturnValue(chain);
     const links = { select: vi.fn().mockReturnValue({eq:vi.fn().mockResolvedValue({
       data:[{account_id:id,broker:'sinopac',market:'TW'}],error:null})}) };
     const db={from:vi.fn().mockImplementation((name:string)=>name==='atlas_statement_links'?links:chain),
@@ -137,7 +146,7 @@ describe('F4 offline Edge gates',()=>{
     expect(db.from).not.toHaveBeenCalled();
     const result=await handleStatement(db,owner,owner,{action:'holdings.statement.cashLedger',accountId:other});
     expect(chain.eq).toHaveBeenCalledWith('line_user_id',owner);
-    expect(chain.eq).toHaveBeenCalledWith('disposition','applied');
+    expect(chain.or).toHaveBeenCalledWith('disposition.eq.applied,disposition.is.null');
     expect(chain.not).toHaveBeenCalledWith('applied_at','is',null);
     expect(chain.in).toHaveBeenCalledWith('account_id',[id]);
     expect(result).toMatchObject({accounts:[{accountId:id,revision:7,status:'ready',trades:[{id:'sinopac:TW:one',accountId:id}]}]});

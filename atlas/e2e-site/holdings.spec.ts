@@ -962,9 +962,14 @@ test('B21 broker opening cash and last active week through the holdings page', a
   await installLineAccount(page);
   const id='c6729953-265c-477b-a250-8a3fadeaab5d', at='2026-09-30T12:00:00.000Z';
   const old='2025-10-09', week='2025-10-06';
-  let receipt='', attempts=0;
+  let receipt='', attempts=0, late=false;
+  const included:Record<string,boolean>={};
+  const revision=()=>2+(receipt?1:0)+Object.keys(included).length;
+  const lateTrades=()=>[{side:'buy',amount:'100',before:'0',after:'1'},{side:'sell',amount:'130',before:'1',after:'0'}]
+    .map(t=>({id:'sinopac:TW:'+t.side,accountId:id,quantity:'1',symbol:'2330.TW',currency:'TWD',tradeDate:'2026-09-30',appliedAt:'2026-09-30T13:00:00Z',
+      openingCashIncluded:included['sinopac:TW:'+t.side],...t}));
   const document=()=>({version:1,accounts:[{account:{id,name:'範例台股',kind:'tw-broker',broker:'sinopac',currency:'TWD',
-    principal:'1000000',...(receipt?{principalSetAt:at,principalOpening:[],cashAdjustments:[{id:receipt,at,opening:true,amount:'23000',note:'券商起始現金'}]}:{})},holdings:[],revision:receipt?3:2}]});
+    principal:'1000000',...(receipt?{principalSetAt:at,principalOpening:[],cashAdjustments:[{id:receipt,at,opening:true,amount:'23000',note:'券商起始現金'}]}:{})},holdings:[],revision:revision()}]});
   const envelope=(data:unknown)=>({json:{ok:true,data}});
   await open(page,()=>page.route('**/functions/v1/user-settings',route=>{
     const b=route.request().postDataJSON();
@@ -973,12 +978,17 @@ test('B21 broker opening cash and last active week through the holdings page', a
       case 'holdings.list':return route.fulfill(envelope(document()));
       case 'holdings.historySettings':return route.fulfill(envelope({tracking:[id],mexc:[]}));
       case 'holdings.statement.status':return route.fulfill(envelope({links:[{accountId:id,broker:'sinopac',market:'TW',pending:0}],messages:[],unlinkedPending:0}));
-      case 'holdings.statement.cashLedger':return route.fulfill(envelope({accounts:[{accountId:id,revision:receipt?3:2,status:'ready',trades:[]}]}));
+      case 'holdings.statement.cashLedger':return route.fulfill(envelope({accounts:[{accountId:id,revision:revision(),status:'ready',trades:late?lateTrades():[]}]}));
       case 'holdings.initializeCash':
         attempts++;
         expect({cash:b.cash,rev:b.expectedRevision,id:b.accountId}).toEqual({cash:'1023000',rev:2,id});
         expect(b.receiptId).toMatch(/^[a-f\d-]{36}$/i);
         receipt=b.receiptId;return route.fulfill(envelope(document()));
+      case 'holdings.confirmCashBoundary':
+        expect(b.since).toBe(at);
+        expect(b.expectedRevision).toBe(revision());
+        expect(b.accountId).toBe(id);
+        included[b.tradeId]=b.included;return route.fulfill(envelope(document()));
       case 'holdings.historyLatest':return route.fulfill(envelope({day:old}));
       case 'holdings.historyWeek':return route.fulfill(envelope({tracking:[id],next:null,rows:b.week!==week?[]:[{
         key:'real',symbol:'XYZ',kind:'trade',day:old,accountId:id,quantity:'2',currency:'TWD',side:'sell',amount:'33',outcome:'unknown'}]}));
@@ -999,4 +1009,16 @@ test('B21 broker opening cash and last active week through the holdings page', a
   await expect(panel(page).getByRole('region',{name:'已平倉紀錄'})).toContainText('買進成本未知');
   await panel(page).getByRole('button',{name:'下一週'}).click();
   await expect(panel(page).getByLabel('查看日期')).toHaveValue('2025-10-16');
+
+  // A late date-only statement must not freeze this ledger forever or count the same cash twice.
+  late=true; await page.reload();await selectHoldings(page);
+  const verify=p.getByRole('region',{name:'核對起算日成交'});
+  await expect(verify).toContainText('2026-09-30');
+  await verify.getByRole('button',{name:'已含在起始現金',exact:true}).first().click();
+  await expect(verify.getByRole('button',{name:'尚未計入起始現金',exact:true})).toHaveCount(1);
+  await verify.getByRole('button',{name:'尚未計入起始現金',exact:true}).click();
+  await expect(p.getByText('1,023,130.00 TWD',{exact:true})).toHaveCount(2);
+  await expect(p.getByText('30.00 TWD',{exact:true})).toBeVisible();
+  expect(included).toEqual({'sinopac:TW:buy':true,'sinopac:TW:sell':false});
+  await expect(verify).toHaveCount(0);
 });

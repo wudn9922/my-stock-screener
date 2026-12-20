@@ -627,7 +627,10 @@ test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native s
         paneY: rect.top - headerBox.top,
         paneH: rect.height,
         toolbarGap: toolbar.top - host.getBoundingClientRect().bottom,
-        plotAfterHeader: rect.top >= headerBox.bottom,
+        // Batch 21: the readout is now inside the price pane instead of
+        // pushing the canvas below a dedicated header. Retain containment.
+        readoutInsidePrice: headerBox.top >= rect.top - 1 && headerBox.bottom <= rect.bottom + 1
+          && getComputedStyle(document.querySelector('.chart-plot-frame > .chart-overlay')!).position === 'absolute',
         controlsAfterPlot: toolbar.top >= rect.bottom,
         sourceInsideFlow: !disclosure || !!flowPane && disclosure.top >= flowPane.top - 1 && disclosure.bottom <= flowPane.bottom + 1,
         dockBeforeNav: toolbar.bottom <= nav.top + 1,
@@ -671,7 +674,7 @@ test('[foreign-flow] enabling OTC pane preserves candle dates and keeps native s
     });
     expect(Math.abs(withFlow.paneY - without.paneY)).toBeLessThanOrEqual(1);
     expect(Math.abs(withFlow.toolbarGap)).toBeLessThanOrEqual(2);
-    expect(withFlow.plotAfterHeader).toBe(true);
+    expect(withFlow.readoutInsidePrice).toBe(true);
     expect(withFlow.controlsAfterPlot).toBe(true);
     // The fixed viewport is shared among natives panes, not expanded behind the
     // site nav. Adding one must leave a usable majority for prices.

@@ -7,7 +7,7 @@ create table atlas_private.mexc_position_history (
   symbol text not null check(symbol ~ '^[A-Z0-9]{1,20}_USDT$'), side text not null check(side in ('long','short')),
   leverage integer not null check(leverage>0), contracts numeric(38,18) not null check(contracts>0),
   entry_price numeric(38,18) not null check(entry_price>0), exit_price numeric(38,18) not null check(exit_price>0),
-  realized numeric(38,18) not null, fees numeric(38,18) check(fees>=0), funding numeric(38,18),
+  realized numeric(38,18) not null, fees numeric(38,18), funding numeric(38,18),
   opened_at timestamptz not null, updated_at timestamptz not null, closed_at timestamptz,
   detail_after timestamptz not null default '-infinity', order_page integer not null default 1, order_offset integer not null default 0,
   fill_offset integer not null default 0, order_window_end bigint,
@@ -56,7 +56,7 @@ returns jsonb language plpgsql security invoker set search_path='' as $$
 declare
   acct uuid; req uuid; cred jsonb; p jsonb; cur atlas_private.mexc_history_sync%rowtype;
   pending jsonb; week_start date;
-  pag integer; t timestamptz := clock_timestamp(); records jsonb; seen bigint; earned text; latest_day text; has_more boolean;
+  pag integer; t timestamptz := clock_timestamp(); records jsonb; seen bigint; contributing bigint; earned text; latest_day text; has_more boolean;
 begin
   if owner_id is null or owner_id !~ '^[UE][0-9a-f]{32}$' or operation is null or operation not in('list','claim','finish')
     or jsonb_typeof(payload) is distinct from 'object' or octet_length(payload::text)>512000 then return jsonb_build_object('status','invalid'); end if;
@@ -155,10 +155,10 @@ begin
       scan_page=case when has_more then scan_page+1 else 1 end
       where line_user_id=owner_id and account_id=acct returning * into cur;
   end if;
-  select trim_scale(coalesce(sum(h.realized),0))::text, ((max(h.closed_at) at time zone 'Asia/Taipei')::date)::text
-    into earned,latest_day from atlas_private.mexc_position_history h where h.line_user_id=owner_id and h.account_id=acct;
+  select count(*),trim_scale(coalesce(sum(h.realized),0))::text, ((max(h.closed_at) at time zone 'Asia/Taipei')::date)::text
+    into contributing,earned,latest_day from atlas_private.mexc_position_history h where h.line_user_id=owner_id and h.account_id=acct;
   return jsonb_build_object('status','ok','rows',coalesce(records,'[]'::jsonb),'more',coalesce(seen,0)>20,
-    'realized',case when cur.synced_at is not null or latest_day is not null then earned else null end,
+    'realized',case when contributing>0 or (cur.through_at is not null and cur.scan_page=1 and cur.open_covered) then earned else null end,
     'complete',cur.through_at is not null and cur.scan_page=1 and cur.open_covered,'syncedAt',cur.synced_at,'latestClosedDay',latest_day);
 exception when invalid_text_representation or numeric_value_out_of_range or foreign_key_violation or not_null_violation or check_violation or datetime_field_overflow then
   -- A PL/pgSQL exception handler rolls back the entire block, never a partial page.

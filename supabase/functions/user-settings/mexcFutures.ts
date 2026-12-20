@@ -22,7 +22,7 @@ type Path =
   | `/api/v1/private/order/deal_details/${string}`
   | '/api/v1/private/account/assets'
   | '/api/v1/private/position/open_positions'
-  | '/api/v1/contract/detail/country'
+  | '/api/v1/contract/detail'
   | '/api/v1/contract/ticker';
 /** Every futures response is capped; only the two public full-list fallbacks get more room. */
 export const FUTURES_RESPONSE_CAP = 2 * 1024 * 1024;
@@ -398,7 +398,7 @@ export async function readMexcFutures(
     const sizes = new Map<string, string>(),
       prices = new Map<string, string>();
     const sources = [
-      { path: '/api/v1/contract/detail/country', field: 'contractSize', into: sizes },
+      { path: '/api/v1/contract/detail', field: 'contractSize', into: sizes },
       { path: '/api/v1/contract/ticker', field: 'fairPrice', into: prices },
     ] as const;
     if (wanted.length <= FUTURES_PER_SYMBOL_LIMIT) {

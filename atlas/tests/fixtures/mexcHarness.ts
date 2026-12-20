@@ -74,6 +74,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
     { asset: 'ETH', free: '2', locked: '0' },
     { asset: 'USDT', free: '100', locked: '0' },
   ];
+  let readPermissions: string | undefined;
   let futuresResponses: Record<string, unknown> | undefined;
   let futuresSymbolShape: 'object' | 'array' = 'object';
   const ownerDocument = (owner: string) =>
@@ -183,7 +184,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
             syncedAt: state?.at ?? null,
             complete: state?.complete ?? false,
             latestClosedDay: null,
-            realized: state?.at
+            realized: state?.at && (stored.size || state.complete)
               ? decimalText([...stored.values()].reduce((a, b) => a.plus(String(b.realized)), new Money(0)))
               : null,
           };
@@ -464,9 +465,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
         permissions:
           failure === 'write-key'
             ? 'SPOT_ACCOUNT_READ,SPOT_DEAL_WRITE'
-            : futuresResponses
-              ? 'SPOT_ACCOUNT_READ,CONTRACT_ACCOUNT_READ,CONTRACT_DEAL_READ'
-              : 'SPOT_ACCOUNT_READ',
+            : readPermissions ?? (futuresResponses ? 'SPOT_ACCOUNT_READ,CONTRACT_ACCOUNT_READ,CONTRACT_DEAL_READ' : 'SPOT_ACCOUNT_READ'),
         remainingValidity: 60,
         note: 'PRIVATE-DROP-THIS',
         apiSecret: 'upstream-echo-must-drop',
@@ -575,6 +574,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
     setBalances: (value: typeof sourceBalances) => {
       sourceBalances = value;
     },
+    setReadPermissions: (value?: string) => { readPermissions = value; },
     setFutures: (value?: Record<string, unknown>) => {
       futuresResponses = value;
     },

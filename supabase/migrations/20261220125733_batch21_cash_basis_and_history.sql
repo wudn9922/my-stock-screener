@@ -22,7 +22,7 @@ begin
   if found then
     select coalesce(sum((lot->>1)::numeric*(lot->>2)::numeric),0) into cost
       from jsonb_array_elements(a.definition->'principalOpening') lot;
-    if (prior_receipt->>'amount')::numeric <> round(cash_value::numeric-((a.definition->>'principal')::numeric-cost),18)
+    if (prior_receipt->>'openingCash')::numeric is distinct from cash_value::numeric or (prior_receipt->>'amount')::numeric <> round(cash_value::numeric-((a.definition->>'principal')::numeric-cost),18)
       then return jsonb_build_object('status','conflict'); end if;
     return public.atlas_holdings_action('list',actor,'{}',null);
   end if;
@@ -38,7 +38,7 @@ begin
   stamp:=to_char(clock_timestamp() at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.MS"Z"');
   updated:=a.definition||jsonb_build_object('principalSetAt',stamp,'principalOpening',lots,
     'cashAdjustments',adjustments||jsonb_build_array(jsonb_build_object('id',receipt_key::text,'amount',trim_scale(delta)::text,
-      'note','券商起始現金','at',stamp,'opening',true)));
+      'note','券商起始現金','at',stamp,'opening',true,'openingCash',trim_scale(cash_value::numeric)::text)));
   if octet_length(updated::text)>4096 then return jsonb_build_object('status','limit'); end if;
   update public.atlas_holding_accounts set definition=updated,revision=revision+1,updated_at=clock_timestamp()
     where line_user_id=actor and id=account_key;
@@ -47,6 +47,46 @@ begin
 end $$;
 revoke all on function public.atlas_initialize_broker_cash(text,uuid,text,uuid,bigint) from public, anon, authenticated;
 grant execute on function public.atlas_initialize_broker_cash(text,uuid,text,uuid,bigint) to service_role;
+
+-- For date-only statements imported on the same day as the confirmed broker balance,
+-- application time does not prove execution time. Preserve the owner's explicit answer,
+-- tied to that exact cutoff and private original broker receipt, not a guessed order.
+alter table public.atlas_statement_trades add column if not exists opening_cash_cutoff timestamptz;
+alter table public.atlas_statement_trades add column if not exists opening_cash_included boolean;
+
+create or replace function public.atlas_broker_cash_boundary(actor text,account_key uuid,trade_ref text,
+  expected_revision bigint,basis_stamp text,included boolean) returns jsonb
+language plpgsql security invoker set search_path='' as $$
+declare a public.atlas_holding_accounts%rowtype; t public.atlas_statement_trades%rowtype; stamp timestamptz;
+begin
+  if not atlas_private.position_history_cloud(actor) or included is null or trade_ref is null
+    or length(trade_ref)>100 then return jsonb_build_object('status','invalid'); end if;
+  perform pg_advisory_xact_lock(hashtextextended('atlas-holdings:'||actor,0));
+  select * into a from public.atlas_holding_accounts where line_user_id=actor and id=account_key for update;
+  if not found or not(a.definition ?& array['principal','principalSetAt','principalOpening'])
+    or a.definition->>'principalSetAt' is distinct from basis_stamp then return jsonb_build_object('status','conflict'); end if;
+  stamp:=(a.definition->>'principalSetAt')::timestamptz;
+  select st.* into t from public.atlas_statement_trades st join public.atlas_statement_links l
+    using(line_user_id,account_id,broker,market) where st.line_user_id=actor and st.account_id=account_key
+    and (st.broker||':'||st.market||':'||st.trade_key)=trade_ref and st.applied_at>stamp
+    and (st.disposition='applied' or (st.disposition is null and st.book_before is not null
+      and st.book_after=st.book_before+(case when st.side='buy' then st.quantity else -st.quantity end)))
+    and st.trade_date=(stamp at time zone (case when st.market='TW' then 'Asia/Taipei' else 'America/New_York' end))::date
+    for update of st;
+  if not found then return jsonb_build_object('status','invalid'); end if;
+  if t.opening_cash_cutoff=stamp then
+    if t.opening_cash_included is distinct from included then return jsonb_build_object('status','conflict'); end if;
+    return public.atlas_holdings_action('list',actor,'{}',null);
+  end if;
+  if a.revision is distinct from expected_revision then return jsonb_build_object('status','conflict'); end if;
+  update public.atlas_statement_trades set opening_cash_cutoff=stamp,opening_cash_included=included
+    where line_user_id=actor and account_id=account_key and broker=t.broker and market=t.market and trade_key=t.trade_key;
+  update public.atlas_holding_accounts set revision=revision+1,updated_at=clock_timestamp()
+    where line_user_id=actor and id=account_key;
+  return public.atlas_holdings_action('list',actor,'{}',null);
+end $$;
+revoke all on function public.atlas_broker_cash_boundary(text,uuid,text,bigint,text,boolean) from public,anon,authenticated;
+grant execute on function public.atlas_broker_cash_boundary(text,uuid,text,bigint,text,boolean) to service_role;
 
 -- An absent capture row used to mean both "never enabled" and "disabled".
 -- Retain explicit off across reconnects while keeping historical erasure behaviour.
@@ -128,8 +168,21 @@ language sql stable security invoker set search_path='' as $$
 with owned as (
   select id from public.atlas_holding_accounts where line_user_id=actor and id=account_key
   and atlas_private.position_history_cloud(actor) and definition->>'kind' in ('us-broker','tw-broker')
+), fills as (
+  select t.symbol,t.currency,t.trade_date,t.side,t.price,t.quantity,t.amount,t.book_before,t.book_after,
+    row_number() over day_order n,lag(t.book_after) over day_order prior_end
+  from public.atlas_statement_trades t join owned a on a.id=t.account_id
+  where t.line_user_id=actor and t.applied_at is not null and t.disposition is distinct from 'skipped'
+  window day_order as(partition by t.symbol,t.currency,t.trade_date order by t.trade_key collate "C")
+), pieces as (
+  -- Split intraday flat-to-flat episodes only when before/after quantities independently
+  -- corroborate every step. A date-only export is one daily pool, not an invented clock.
+  select fills.*,case when bool_and(book_before is not null and book_after is not null
+    and book_after=book_before+(case when side='buy' then quantity else -quantity end)
+    and (n=1 or prior_end=book_before)) over(partition by symbol,currency,trade_date)
+    then n else 0 end leg from fills
 ), daily as (
-  select t.symbol,t.currency,t.trade_date d,
+  select symbol,currency,trade_date d,leg,
    sum(case when side='buy' then quantity else -quantity end) as net,
    sum(case when side='buy' then quantity else 0 end) as buys,
    sum(case when side='sell' then quantity else 0 end) as sells,
@@ -139,11 +192,9 @@ with owned as (
    sum(case when side='sell' then amount else 0 end) as credit,
    case when count(*)=1 then max(book_after) end as observed_end,
    bool_and(case when side='buy' then price>0 and amount>0 else true end) known_buy
-  from public.atlas_statement_trades t join owned a on a.id=t.account_id
-  where t.line_user_id=actor and t.applied_at is not null and t.disposition is distinct from 'skipped'
-  group by t.symbol,t.currency,t.trade_date
+  from pieces group by symbol,currency,trade_date,leg
 ), running as (
- select daily.*,sum(net) over(partition by symbol,currency order by d rows unbounded preceding) balance from daily
+ select daily.*,sum(net) over(partition by symbol,currency order by d,leg rows unbounded preceding) balance from daily
 ), book as (
  select r.*,greatest(0,coalesce(h.quantity,0)-sum(net) over(partition by r.symbol,currency),
    -min(balance) over(partition by r.symbol,currency)) initial,
@@ -154,16 +205,16 @@ with owned as (
    over(partition by symbol,currency) and initial=implied as matched from book
 ), episodes as (
  select checked.*,coalesce(sum(case when balance+initial=0 then 1 else 0 end)
-  over(partition by symbol,currency order by d rows between unbounded preceding and 1 preceding),0) episode
+  over(partition by symbol,currency order by d,leg rows between unbounded preceding and 1 preceding),0) episode
  from checked
 ), roundtrips as (
- select symbol,currency,min(d) opened,max(d) closed,sum(buys) b,sum(sells) s,sum(buy_value) bv,sum(sell_value) sv,
+ select symbol,currency,episode,min(d) opened,max(d) closed,sum(buys) b,sum(sells) s,sum(buy_value) bv,sum(sell_value) sv,
   sum(credit)-sum(debit) gain,
   bool_and(known_buy) and (episode>0 or min(initial)=0) and sum(buys)=sum(sells) and bool_and(matched) basis,
   bool_and(matched) reliable
  from episodes group by symbol,currency,episode having min(balance+initial)=0 and sum(sells)>0
 ), keyed as (
- select *,closed::text||'|'||symbol k from roundtrips
+ select *,closed::text||'|'||symbol||'|'||lpad(episode::text,12,'0') k from roundtrips
 ), page as (
  select * from keyed where after_key is null or k collate "C" < after_key collate "C" order by k collate "C" desc limit 21
 ), shown as (select * from page order by k collate "C" desc limit 20)

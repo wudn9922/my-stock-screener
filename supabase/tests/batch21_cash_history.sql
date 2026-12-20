@@ -29,7 +29,7 @@ begin
   select definition,aa.revision into item,revision from public.atlas_holding_accounts aa where aa.line_user_id=actor and aa.id=a;
   marker:=item->'cashAdjustments'->1;
   if item->'cashAdjustments'->0<>prior or item->'principalOpening'<>'[["OPEN","2","100"]]'::jsonb
-    or marker->>'amount'<>'-50' or marker->>'opening'<>'true' or marker->>'at'<>item->>'principalSetAt'
+    or marker->>'amount'<>'-50' or marker->>'opening'<>'true' or marker->>'openingCash'<>'750' or marker->>'at'<>item->>'principalSetAt'
     or not(revision=1 and item->>'principal'='1000') then raise exception 'basis, old adjustment or revision changed incorrectly'; end if;
   if public.atlas_initialize_broker_cash(actor,a,'750',receipt,0)->>'status'<>'ok' or
      public.atlas_initialize_broker_cash(actor,a,'751',receipt,0)->>'status'<>'conflict' or
@@ -39,6 +39,26 @@ begin
   if public.atlas_initialize_broker_cash(stranger,a,'-25.5',receipt,0)->>'status'<>'ok'
     or (select definition->'cashAdjustments'->0->>'amount' from public.atlas_holding_accounts where id=a and line_user_id=stranger)<>'-525.5'
     then raise exception 'negative settled or margin cash not preserved'; end if;
+
+  -- Date-only statement arrives later on the same local day. Only the exact
+  -- owner, account, matching receipt and basis timestamp may record the answer.
+  declare
+    origin text; d date;
+  begin
+    select definition->>'principalSetAt' into origin from public.atlas_holding_accounts where id=a and line_user_id=actor;
+    d:=(origin::timestamptz at time zone 'America/New_York')::date;
+    insert into public.atlas_statement_trades(line_user_id,broker,market,trade_key,trade_date,symbol,side,quantity,price,amount,currency,message_id,account_id,applied_at,disposition)
+      values(actor,'cathay','US','date-only',d,'OPEN','buy',1,10,10,'USD','offline',a,origin::timestamptz+interval '1 second','applied');
+    if public.atlas_broker_cash_boundary(stranger,a,'cathay:US:date-only',1,origin,true)->>'status'='ok'
+      or public.atlas_broker_cash_boundary(actor,a,'cathay:US:date-only',2,origin,true)->>'status'<>'conflict'
+      or public.atlas_broker_cash_boundary(actor,a,'cathay:US:date-only',1,origin,true)->>'status'<>'ok'
+      or public.atlas_broker_cash_boundary(actor,a,'cathay:US:date-only',1,origin,true)->>'status'<>'ok'
+      or public.atlas_broker_cash_boundary(actor,a,'cathay:US:date-only',2,origin,false)->>'status'<>'conflict'
+      then raise exception 'unconfirmed, wrong-owner or duplicate date-only boundary';end if;
+    if(select opening_cash_included from public.atlas_statement_trades where line_user_id=actor and trade_key='date-only') is not true
+      then raise exception 'boundary inclusion not persisted';end if;
+    delete from public.atlas_statement_trades where line_user_id=actor and trade_key='date-only';
+  end;
 
   -- Null disposition is common in older applied statements. A different owner's receipt for
   -- the same UUID and a skipped row must not contribute. Zero-cost orphan sales remain visible.
@@ -73,10 +93,19 @@ begin
   if jsonb_array_length(result->'rows')<>20 or jsonb_array_length(item->'rows')<>5
     or result->'rows'->0->>'symbol'<>'S022' or item->'rows'->0->>'symbol'<>'S002' or item->>'next' is not null
     then raise exception 'stable keyset pagination'; end if;
+  -- Two proven stock-to-zero cycles within the same day are two different closures/cursors.
+  insert into public.atlas_statement_trades(line_user_id,broker,market,trade_key,trade_date,symbol,side,quantity,price,amount,currency,message_id,account_id,applied_at,disposition,book_before,book_after)
+    select actor,'cathay','US',k,'2026-12-02','DUAL',dir,q,10,q*10,'USD','offline',a,now(),'applied',b,e from(values
+      ('leg1','buy',1,0,1),('leg2','sell',1,1,0),('leg3','buy',2,0,2),('leg4','sell',2,2,0)
+    ) x(k,dir,q,b,e);
+  result:=public.atlas_history_closed(actor,a,null);
+  if result->'rows'->0->>'symbol'<>'DUAL' or result->'rows'->1->>'symbol'<>'DUAL'
+    or result->'rows'->0->>'quantity'<>'2' or result->'rows'->1->>'quantity'<>'1'
+    or (result->'rows'->0->>'key')=(result->'rows'->1->>'key') then raise exception 'same-day proven round trips merged';end if;
   if not public.atlas_position_history_capture(actor,a,false) then raise exception 'optout failed'; end if;
   delete from public.atlas_statement_links where line_user_id=actor and account_id=a;
   insert into public.atlas_statement_links(line_user_id,account_id,broker,market) values(actor,a,'cathay','US');
   if public.atlas_history_settings(actor,a)->'tracking'<>'[]'::jsonb then raise exception 'explicit off lost on reconnect'; end if;
-  if public.atlas_history_latest(actor,a)->>'day'<>'2026-12-01' then raise exception 'latest not scoped'; end if;
+  if public.atlas_history_latest(actor,a)->>'day'<>'2026-12-02' then raise exception 'latest not scoped'; end if;
 end $fixture$;
 rollback;

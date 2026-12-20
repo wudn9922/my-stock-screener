@@ -97,9 +97,9 @@ async function cashLedgers(db: Db, owner: string): Promise<{ accounts: CashLedge
   const earliest = Math.min(...initialized.map(id => Date.parse(known.get(id)!.account.principalSetAt!)));
   const fromDay = new Date(earliest - 2 * 86400000).toISOString().slice(0, 10);
   const { data, count, error } = await db.from('atlas_statement_trades')
-    .select('account_id,broker,market,trade_key,trade_date,applied_at,symbol,side,quantity::text,amount::text,currency,book_before::text,book_after::text', { count: 'exact' })
+    .select('account_id,broker,market,trade_key,trade_date,applied_at,symbol,side,quantity::text,amount::text,currency,book_before::text,book_after::text,disposition,opening_cash_cutoff,opening_cash_included', { count: 'exact' })
     .eq('line_user_id', owner).in('account_id', initialized)
-    .eq('disposition', 'applied').not('applied_at', 'is', null).gte('trade_date', fromDay)
+    .or('disposition.eq.applied,disposition.is.null').not('applied_at', 'is', null).gte('trade_date', fromDay)
     .order('trade_date').order('trade_key').limit(LEDGER_MAX_TRADES);
   const fallback = () => ({accounts:[...result.values()].map(item => initialized.includes(item.accountId)
     ? {accountId:item.accountId,revision:item.revision,status:'unavailable' as const,trades:[]} : item)});
@@ -117,7 +117,20 @@ async function cashLedgers(db: Db, owner: string): Promise<{ accounts: CashLedge
           || typeof row.trade_date !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(row.trade_date)
           || !Number.isFinite(Date.parse(row.trade_date)) || new Date(row.trade_date).toISOString().slice(0,10) !== row.trade_date
           || typeof row.applied_at !== 'string' || !Number.isFinite(Date.parse(row.applied_at))) return fallback();
-      result.get(accountId)!.trades.push({
+      const cutoff=known.get(accountId)?.account.principalSetAt;
+      if(!cutoff||Date.parse(row.applied_at)<=Date.parse(cutoff))continue;
+      // A null marker predates the explicit applied/skipped distinction. It is not
+      // proof of booking: only accept exact stored before/after share evidence.
+      if(row.disposition!=='applied'){
+        const localDay=new Date(cutoff).toLocaleDateString('sv-SE',{timeZone:currency==='USD'?'America/New_York':'Asia/Taipei'});
+        if(row.trade_date<localDay) continue;
+        const units=(n:unknown)=>{const [whole,frac='']=holdingDecimal(n,true).split('.');return BigInt(whole!+frac.padEnd(18,'0'));};
+        if(row.disposition!==null||row.book_before==null||row.book_after==null||
+            units(row.book_after)!==units(row.book_before)+(row.side==='buy'?1n:-1n)*units(row.quantity)) return fallback();
+      }
+      const openingCashIncluded=typeof row.opening_cash_cutoff==='string'&&Date.parse(row.opening_cash_cutoff)===Date.parse(cutoff)
+        && typeof row.opening_cash_included==='boolean' ? row.opening_cash_included : undefined;
+      result.get(accountId)!.trades.push({...(openingCashIncluded===undefined?{}:{openingCashIncluded}),
         id: `${source.broker}:${source.market}:${row.trade_key}`, accountId, symbol: row.symbol,
         tradeDate: row.trade_date, appliedAt: row.applied_at, currency, side: row.side as 'buy' | 'sell',
         quantity: holdingDecimal(row.quantity), amount: holdingDecimal(row.amount,true),

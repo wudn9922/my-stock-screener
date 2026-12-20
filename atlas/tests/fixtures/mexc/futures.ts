@@ -1,7 +1,7 @@
 /** Synthetic read-only Futures V1 fixture, fields cross-checked with official 2026-11-07 docs. */
 export const assetsPath = '/api/v1/private/account/assets';
 export const positionsPath = '/api/v1/private/position/open_positions';
-export const detailPath = '/api/v1/contract/detail/country';
+export const detailPath = '/api/v1/contract/detail';
 export const tickerPath = '/api/v1/contract/ticker';
 export function futuresResponses(): Record<string, unknown> {
   return {

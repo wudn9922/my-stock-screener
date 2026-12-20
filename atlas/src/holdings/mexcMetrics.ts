@@ -65,3 +65,25 @@ export function sumKnown(values: readonly (string | null | undefined)[]): string
     ? null
     : decimalText(values.reduce<InstanceType<typeof Money>>((a, b) => a.plus(b!), new Money(0)));
 }
+
+/** Missing currency groups contribute nothing; present groups with unverified realized PnL are unknown. */
+export function totalForeignRealized(
+  usdPerUsdt: string | null,
+  mexc: string | null,
+  otherUsdt?: { realized: string | null },
+  usd?: { realized: string | null },
+): string | null {
+  if (
+    !usdPerUsdt ||
+    mexc === null ||
+    (otherUsdt && otherUsdt.realized === null) ||
+    (usd && usd.realized === null)
+  )
+    return null;
+  return decimalText(
+    new Money(mexc)
+      .plus(otherUsdt?.realized ?? 0)
+      .times(usdPerUsdt)
+      .plus(usd?.realized ?? 0),
+  );
+}

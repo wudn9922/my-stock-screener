@@ -29,8 +29,9 @@ function OpeningCash({currency,disabled,initialize}: {
     {error && <p role="alert">{error}</p>}
   </form>;
 }
-export function PrincipalSummary({ account, metrics, initialize, disabled=false }: { account: HoldingAccount; metrics: PrincipalMetrics;
-  initialize?:(cash:string,id:string)=>Promise<void>; disabled?:boolean }) {
+export function PrincipalSummary({ account, metrics, initialize, confirmBoundary, disabled=false }: { account: HoldingAccount; metrics: PrincipalMetrics;
+  confirmBoundary?:(tradeId:string,since:string,included:boolean)=>Promise<void>; initialize?:(cash:string,id:string)=>Promise<void>; disabled?:boolean }) {
+  const [confirming,setConfirming]=useState(false),[confirmError,setConfirmError]=useState(false);
   const money = (value: string | null) => value === null ? '—' : formatAmount(value) + ' ' + account.currency;
   return (
     <section className="holdings-principal-summary" aria-label="帳戶本金摘要">
@@ -47,7 +48,7 @@ export function PrincipalSummary({ account, metrics, initialize, disabled=false 
       {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。本金報酬率依帳戶總值與本金計算，未連結帳戶依可見現貨估值。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
-        }</time> 台北。只計入起算後已套用的交易；起算當日無法分辨先後的成交不納入。</p>}
+        }</time> 台北。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
         {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率＝（帳戶總值－本金）÷ 本金；現金調整不是已實現損益。</p>
           : <p className="holdings-muted">{metrics.ledgerStatus==='loading' ? '正在核對對帳單現金帳…'
             : metrics.ledgerStatus==='basis' ? '還沒有券商現金餘額作為起點，因此現金與帳戶總值顯示「—」。輸入一次即可開始記帳。'
@@ -55,6 +56,14 @@ export function PrincipalSummary({ account, metrics, initialize, disabled=false 
             : metrics.ledgerStatus==='unreconciled' ? '庫存成本、交易順序或起算日待核對，不把手動持股修正視為買賣。'
             : '無法確認對帳單現金帳，暫不提供帳戶總值。'}</p>}
       </>}
+      {metrics.pendingOpening?.length && metrics.ledgerSince && confirmBoundary ? <section aria-label="核對起算日成交">
+        <h4>核對起算日成交</h4><p>券商沒有提供成交時間。請對照輸入的起始現金，逐筆選擇是否已反映；已包含的金額不重複入帳。</p>
+        {metrics.pendingOpening.map(t=><div key={t.id}>{t.tradeDate} · {t.symbol} · {t.side==='buy'?'買入':'賣出'} {t.quantity} · {formatAmount(t.amount)} {t.currency}
+          {[true,false].map(included=><button key={String(included)} type="button" className="ghost-button" disabled={disabled||confirming} onClick={async()=>{
+            setConfirming(true);setConfirmError(false);
+            try {await confirmBoundary(t.id,metrics.ledgerSince!,included);} catch {setConfirmError(true);} finally {setConfirming(false);}
+          }}>{included?'已含在起始現金':'尚未計入起始現金'}</button>)}</div>)}
+        {confirmError&&<p role="alert">未能確認，請重新載入後核對。</p>}</section>:null}
       {metrics.ledgerStatus==='basis' && initialize && <OpeningCash currency={account.currency} disabled={disabled} initialize={initialize} />}
     </section>
   );

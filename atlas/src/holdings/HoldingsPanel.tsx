@@ -434,6 +434,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
               />
             ) : (
               principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
+                confirmBoundary={(ref,since,included)=>store.confirmCashBoundary(entry.account.id,ref,since,included)}
                 initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />
             )}
             {entry.account.broker === 'mexc' &&

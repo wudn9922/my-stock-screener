@@ -609,7 +609,7 @@ export async function handleMexc(
         mexcFuturesReader(auth, fetcher, controller.signal, now, diagnostic),
         Number(claim.page),
         Number(claim.end),
-        permissions.includes('CONTRACT_ACCOUNT_READ'),
+        true, // Both historical and open positions require View Order Details, already verified above.
         claim.pending as Parameters<typeof readHistoryPage>[4],
       );
       try {

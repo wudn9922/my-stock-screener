@@ -55,7 +55,7 @@ export function historyPosition(p: Record<string, unknown>): MexcClosedPosition 
     entryPrice: sourceDecimal(p.openAvgPriceFullyScale || p.openAvgPrice, false, true),
     exitPrice: sourceDecimal(p.closeAvgPrice, false, true),
     realized: sourceDecimal(p.realised, true),
-    fees: p.totalFee == null ? null : sourceDecimal(p.totalFee),
+    fees: p.totalFee == null ? null : sourceDecimal(p.totalFee, true),
     funding: p.holdFee == null ? null : sourceDecimal(p.holdFee, true),
     openedAt,
     updatedAt,

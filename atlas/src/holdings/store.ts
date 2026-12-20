@@ -99,6 +99,14 @@ export class HoldingsStore {
       accountId:id,cash:brokerOpeningCash(cash),receiptId,expectedRevision:entry.revision,
     });
   }
+  async confirmCashBoundary(id:string,tradeId:string,since:string,included:boolean) {
+    this.active();
+    const entry=this.snapshot.document.accounts.find(e=>e.account.id===id);
+    if(this.mode!=='cloud'||!entry||entry.account.principalSetAt!==since) throw new Error('請重新載入起點。');
+    await this.write(this.snapshot.document,'holdings.confirmCashBoundary',{
+      accountId:id,tradeId,since,included,expectedRevision:entry.revision,
+    });
+  }
   async adjustCash(id: string, input: Omit<CashAdjustment, 'at'>) {
     this.active();
     const previous = this.snapshot.document.accounts.find(entry => entry.account.id === id);

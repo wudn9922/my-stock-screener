@@ -230,6 +230,22 @@ class MexcCatalogueTest(unittest.TestCase):
         self.assertEqual(result['partitions']['futures'],
                          {'status': 'partial', 'asOf': '2026-12-22', 'oldestRetained': '2026-12-19'})
 
+    def test_retention_rejects_invalid_row_verification_receipts_without_replacing_file(self):
+        import copy
+        baseline = mexc.build(sources().__getitem__, NOW, EMPTY)
+        with TemporaryDirectory() as tmp:
+            file = Path(tmp) / 'routes.json'
+            for field, value in [('verifiedAt', 42), ('verifiedAt', '2026-02-30'),
+                                 ('verifiedAt', '2026-12-20'), ('symbol', 'DIFFERENT')]:
+                with self.subTest(field=field, value=value):
+                    invalid = copy.deepcopy(baseline)
+                    invalid['rows'][0][field] = value
+                    file.write_text(json.dumps(invalid))
+                    before = file.read_bytes()
+                    with patch('sys.stdout', new_callable=StringIO):
+                        self.assertFalse(mexc.refresh(file, sources().__getitem__, NOW))
+                    self.assertEqual(file.read_bytes(), before)
+
     def test_status_calendar_days_in_taipei_not_trading_days_or_invented_publication(self):
         from scripts import build_data_status as status
         with TemporaryDirectory() as tmp:

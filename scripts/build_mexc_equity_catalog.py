@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import io
 import json
 from pathlib import Path
@@ -270,6 +270,21 @@ def issuer_tokens(doc):
 def previous_rows(previous):
     if not isinstance(previous, dict) or previous.get('version') != 1 or not isinstance(previous.get('rows'), list):
         raise InvalidSource('invalid previous catalogue')
+    # A retained verification receipt must never refresh a stale route with a future
+    # or malformed timestamp. Older v1 catalogues predate per-row verifiedAt.
+    def receipt_day(value, ceiling=None):
+        if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+            return False
+        try:
+            return date.fromisoformat(value).isoformat() == value and (ceiling is None or value <= ceiling)
+        except ValueError:
+            return False
+
+    previous_day = previous.get('asOf')
+    if previous_day is not None and not receipt_day(previous_day):
+        raise InvalidSource('invalid previous verification date')
+    if previous['rows'] and previous_day is None:
+        raise InvalidSource('invalid previous verification date')
     result = {}
     for row in previous['rows']:
         if not isinstance(row, dict):
@@ -282,6 +297,10 @@ def previous_rows(previous):
                 or not (US_TICKER.fullmatch(stock) or TW_TICKER.fullmatch(stock))
                 or not isinstance(identity, str) or not re.fullmatch(r'\d{1,20}|0x[0-9a-f]{40}', identity)
                 or not isinstance(security, str) or not 0 < len(security) <= 250):
+            raise InvalidSource('invalid previous pair identity')
+        if 'verifiedAt' in row and not receipt_day(row['verifiedAt'], previous_day):
+            raise InvalidSource('invalid previous verification date')
+        if 'symbol' not in row or row['symbol'] not in (None, stock):
             raise InvalidSource('invalid previous pair identity')
         result[market, pair] = row
     return result
@@ -305,7 +324,7 @@ SAFE_VERDICTS = frozenset({
     'MEXC catalogue omitted liquid baseline pairs', 'incomplete Ondo issuer list', 'invalid Ondo token row',
     'insufficient verified Ethereum Ondo issuer entries', 'invalid previous catalogue', 'invalid previous catalogue item',
     'invalid previous pair identity', 'no verified equity route evidence within the output budget',
-    'catalogue date regressed', 'verified catalogue exceeded the output budget',
+    'catalogue date regressed', 'verified catalogue exceeded the output budget', 'invalid previous verification date',
 })
 
 

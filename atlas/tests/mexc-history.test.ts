@@ -18,7 +18,7 @@ import {
   fillId,
 } from './fixtures/mexc/history';
 import { documentedFuturesResponses, positionsPath } from './fixtures/mexc/futures';
-import { exchangeMetrics } from '../src/holdings/mexcMetrics';
+import { exchangeMetrics, totalForeignRealized } from '../src/holdings/mexcMetrics';
 import { validateMexcState } from '../../supabase/functions/user-settings/mexcContract';
 import { futuresJson, futuresAuth } from '../../supabase/functions/user-settings/mexcFutures';
 import { holdingsObject } from '../../supabase/functions/user-settings/holdings';
@@ -318,4 +318,29 @@ it('does not treat a partial funding page as a complete amount', async () => {
   const res = await readHistoryPage(read, 1, historyRow.updateTime, false);
   expect(calls).toEqual(['1', '2']);
   expect(res.rows[0]?.funding).toBe('1');
+});
+
+it('includes other USD and USDT account ledgers once, converts by observed FX and keeps unknown groups unknown', () => {
+  expect(totalForeignRealized('0.995', '10', { realized: '-2' }, { realized: '15' })).toBe('22.96');
+  expect(totalForeignRealized('1.001', '10', undefined, { realized: null })).toBeNull();
+  expect(totalForeignRealized(null, '10')).toBeNull();
+});
+
+it('preserves a signed exchange fee rebate without applying it to realized PnL a second time', () => {
+  const row = historyPosition(
+    holdingsObject(futuresJson(JSON.stringify({ ...historyRow, totalFee: -0.01 }))),
+  );
+  expect(row).toMatchObject({ fees: '-0.01', realized: '0.2155' });
+});
+
+it('uses View Order Details alone for historical and open position PnL, never asks for extra privileges', async () => {
+  const f = await setup({
+    [historyPath]: [],
+    [positionsPath]: [{ ...historyRow, state: 1, holdVol: 1, closeVol: 1, realised: 0.1 }],
+  });
+  f.setReadPermissions('SPOT_ACCOUNT_READ,CONTRACT_DEAL_READ');
+  expect((await f.request(sync)).body.data).toMatchObject({ realized: '0.1', complete: true });
+  f.advance(300001);
+  f.setReadPermissions('SPOT_ACCOUNT_READ,CONTRACT_ACCOUNT_READ');
+  expect((await f.request(sync)).status).toBe(403);
 });

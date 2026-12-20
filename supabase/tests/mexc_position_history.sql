@@ -13,7 +13,7 @@ declare
   p jsonb := jsonb_build_object('accountId',a,'requestId',req);
   item jsonb := '{"id":"901","symbol":"BTC_USDT","side":"long","leverage":"2","quantity":"1","entryPrice":"60000","exitPrice":"61000","realized":"9.9","fees":"0.1","funding":"0","openedAt":"2026-10-01T02:00:00Z","updatedAt":"2026-10-02T06:00:10Z","partial":true,"closedAt":null}';
   d jsonb := '{"id":"5555555555555555555","positionId":"901","orderId":"123","qty":"1","price":"61000","fee":"0.1","profit":"10","at":"2026-10-02T06:00:00Z"}';
-  change jsonb; outj jsonb;
+  change jsonb; outj jsonb; other_claim jsonb;
 begin
   if has_function_privilege('anon','public.atlas_mexc_history_action(text,text,jsonb)','execute')
   or has_function_privilege('authenticated','public.atlas_mexc_history_action(text,text,jsonb)','execute')
@@ -23,6 +23,9 @@ begin
   if public.atlas_mexc_history_action('list',u,p)->'realized'<>'null'::jsonb then raise exception 'unknown before first sync'; end if;
   outj:=public.atlas_mexc_history_action('claim',u,p);
   if outj->>'status'<>'ok' or outj->>'page'<>'1' then raise exception 'first claim failed'; end if;
+  other_claim:=public.atlas_mexc_history_action('claim',b,p);
+  change:=p||jsonb_build_object('credential',other_claim->'credential','rows','[]'::jsonb,'deals','[]'::jsonb,'openCovered',false,'more',false);
+  if public.atlas_mexc_history_action('finish',b,change)->'realized'<>'null'::jsonb then raise exception 'partial empty snapshot must not fabricate a zero'; end if;
   if public.atlas_mexc_history_action('claim',u,p)->>'status'<>'rate_limited' then raise exception 'missing quota'; end if;
   change:=p||jsonb_build_object('credential',outj->'credential','rows',jsonb_build_array(item),'deals',jsonb_build_array(d),'openCovered',true,'more',true);
   if public.atlas_mexc_history_action('finish',b,change)->>'status'<>'conflict' then raise exception 'owner mismatch'; end if;

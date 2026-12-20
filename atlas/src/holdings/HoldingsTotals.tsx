@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { formatDateTime, toneClass } from '../ui/format';
 import { MexcGroupPrincipal } from './MexcPrincipal';
-import { sumKnown, type ExchangeMetrics } from './mexcMetrics';
+import { totalForeignRealized, sumKnown, type ExchangeMetrics } from './mexcMetrics';
 import { Money, decimalText, formatAmount, type Holding, type HoldingValue, type FxRate } from './model';
 import { roundedPnl } from './Signed';
 import { portfolioTotals, type PortfolioAmount, type FuturesTotalInput } from './portfolioTotals';
@@ -29,13 +29,9 @@ export function HoldingsTotals({
 }) {
   const total = portfolioTotals(rows, futures, rates);
   const mexcRealized = sumKnown(exchangeAccounts.map((a) => a.realized));
-  const usRealized = principalGroups?.get('USD')?.realized;
   const convertedMexc =
     total.factor && mexcRealized !== null ? new Money(mexcRealized).times(total.factor) : null;
-  const foreignRealized =
-    convertedMexc !== null && (usRealized != null || !principalGroups?.has('USD'))
-      ? decimalText(convertedMexc.plus(usRealized ?? 0))
-      : null;
+  const foreignRealized = totalForeignRealized(total.factor, mexcRealized, principalGroups?.get('USDT'), principalGroups?.get('USD'));
   const principalGroup = (currency: HoldingCurrency) => {
     const group = principalGroups?.get(currency);
     return group ? <PrincipalGroupSummary currency={currency} metrics={group} /> : null;
