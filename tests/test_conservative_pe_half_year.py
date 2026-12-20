@@ -145,6 +145,10 @@ class ReportWindowTests(unittest.TestCase):
         self.assertEqual((focus, unknown), (["2330.TW", "DONE"], ["NOPE"]))
         plan = m.plan_reports(selected, m.empty_budget(NOW), 2, self.output, NOW, focus=focus)
         self.assertEqual([p["symbol"] for p in plan], ["2330.TW", "DONE"])
+        tried = m.empty_budget(NOW)
+        tried["attempted"].update({"2330.TW": tried["day"], "NEW": tried["day"]})
+        self.assertEqual([p["symbol"] for p in m.plan_reports(selected, tried, 30, self.output, NOW, focus=focus)],
+                         ["2330.TW", "DONE"])  # a named stock is redone even after an earlier try today; NEW waits
         self.assertEqual([p["symbol"] for p in m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW)],
                          ["NEW"])
 
