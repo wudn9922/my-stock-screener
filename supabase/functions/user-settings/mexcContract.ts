@@ -112,6 +112,7 @@ export function validateSkippedAssetNames(value: unknown, count: number): string
 export const MEXC_ERRORS = {
   invalid: 'MEXC 資料格式不正確，請檢查輸入。',
   setup: 'MEXC 同步尚未啟用，請由維護者完成設定。',
+  historyPermission: '這把金鑰未開啟合約訂單明細的讀取權限；不需要交易或轉帳權限。',
   permission: '請使用只含讀取權限的 MEXC API 金鑰，不可包含交易、提幣或其他寫入權限。',
   authorization: '雲端儲存授權已變更，請重新開啟 Atlas 確認。',
   credentials: 'MEXC API Key 已失效，請到 MEXC 重新建立唯讀 Key 後重新填入',

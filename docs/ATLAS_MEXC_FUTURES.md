@@ -112,3 +112,29 @@ USDT沿用現貨既有兩組TWD匯率：USDT/TWD除以USD/TWD，有兩者才換�
 3. 發布Atlas前端；舊版前端在步驟1、2後仍可走原connect／sync。若需回退前端，新增RPC可保留；不要刪除原金鑰或持股。
 
 本PR僅使用離線假資料與靜態SQL檢查；沒有執行SQL、連真實MEXC／正式Supabase或部署。限流SQL的正式整合需維護者依上述順序驗證，瀏覽器測試不等同實機iPhone驗證。
+
+### Batch 21: equity and history
+The exchange summary uses actual spot USDT plus available futures balance for cash, and all spot
+market value plus total futures equity for account value. It does not count unrealized PnL,
+margin or notional twice. Unpriced assets suppress a complete valuation. USD and USDT are
+not assumed equal. Applied spot costs are still separately reviewed by the account holder.
+
+Read-only official references:
+[positions](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-historical-positions),
+[orders](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-all-historical-orders),
+[order fills](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-trade-records-by-order-id),
+[position-filtered funding](https://www.mexc.com/api-docs/futures/account-and-trading-endpoints/get-funding-fee-details).
+History requires View Order Details; only exchange-accessible history is imported. The account
+sum uses cumulative position `realised`, including partially closed positions, not gross
+`closeProfitLoss`. Fees and funding are disclosed separately, never added to realized PnL
+again. A position update timestamp is not a closing timestamp: only matched fills covering
+the complete closed quantity can establish it. Unavailable details stay unknown.
+
+Before deploying user-settings, the owner applies `20261220125839_mexc_position_history.sql`
+after the existing manual MEXC SQL. The weekly view uses Taipei dates and only confirmed closing
+times. To stay within the access lease, signed reads share a 9.5-second deadline;
+an unavailable optional source does not block saving confirmed realized PnL. Order pages
+and position-matched deals resume across syncs in seven-day request windows. If the exchange
+omits its position funding amount and its scoped funding breakdown cannot be proven complete
+(up to five 100-row pages per observation), funding remains unknown rather than a partial sum.
+No production keys or private API calls are required for the test suite.

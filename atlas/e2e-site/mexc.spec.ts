@@ -1,3 +1,4 @@
+import { historyFixtures } from '../tests/fixtures/mexc/history';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
@@ -1109,4 +1110,33 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   await symbol('ALKSSTOCK_USDT').click();
   await expect(page).toHaveURL(/page=chart&symbol=ALKS(?:&|$)/);
   await expect(page.getByTestId('active-symbol')).toHaveText('ALKS');
+});
+
+test('C3: shows exchange cash, total equity, confirmed PnL and open contracts before spot cost review', async ({
+  page,
+}) => {
+  const f = await setup(page);
+  f.setFutures({ ...documentedFuturesResponses(), ...historyFixtures() });
+  await enterKeys(page);
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await expect(summary).toContainText('800.12 USDT');
+  await expect(summary).toContainText('15,900.12 USDT');
+  await expect(
+    summary
+      .locator('div')
+      .filter({ has: page.locator('dt', { hasText: '已實現損益' }) })
+      .locator('dd'),
+  ).toContainText('0.22 USDT');
+  await expect(summary).not.toContainText('未連結對帳單');
+  const totals = panel(page).getByRole('region', { name: '持股總計', exact: true });
+  await expect(totals.getByRole('region', { name: '持股總計的未平倉合約' })).toContainText('BTC_USDT');
+  await expect(totals).toContainText('合約已實現損益（已同步紀錄） 0.22 USDT');
+  await expect(mexc(page)).toContainText('有新的餘額或數量增加');
+  const attempts = () => f.bodies.filter((x) => x.action === 'holdings.mexc.sync').length;
+  const before = attempts();
+  await tick(page, f, 301000);
+  await expect.poll(attempts).toBe(before + 1);
+  await expect(mexc(page)).toContainText('有新的餘額或數量增加');
+  expect(f.bodies.filter((x) => x.action === 'holdings.mexc.apply')).toHaveLength(0);
+  await privateStorage(page);
 });

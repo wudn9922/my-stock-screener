@@ -1,3 +1,4 @@
+import { historyPath } from './mexc/history';
 import { manageFugleSelfGrant } from '../../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
@@ -17,7 +18,7 @@ import type {
   MexcBalance,
   MexcQuote,
 } from '../../../supabase/functions/user-settings/mexcContract';
-import { replaceAccount } from '../../src/holdings/model';
+import { Money, decimalText, replaceAccount } from '../../src/holdings/model';
 
 export const MEXC_USER = 'U11111111111111111111111111111111';
 export const OTHER_USER = 'U22222222222222222222222222222222';
@@ -47,6 +48,11 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
   const documents = new Map<string, holdings.HoldingsDocument>();
   const connections = new Map<string, PrivateConnection>();
   const reservations = new Map<string, Reservation>();
+  const historyRows = new Map<string, Map<string, Row>>();
+  const historySync = new Map<
+    string,
+    { requestId: string; next: number; at: string | null; complete: boolean }
+  >();
   const futuresLimits = new Map<string, { next: number; requestId: string; expires: number }>();
   const grants = new Map<string, policy.StorageMode>([[MEXC_USER, mode]]);
   const calls: { name: string; parameters: Row }[] = [],
@@ -154,6 +160,62 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
           return result({ status: 'ok', document });
         }
         throw new Error('Unexpected holdings operation');
+      }
+      if (name === 'atlas_mexc_history_action') {
+        const acct = String(payload.accountId),
+          key = slot(owner, acct);
+        const connection = connections.get(key),
+          account = document.accounts.find((a) => a.account.id === acct);
+        if (!account || (operation !== 'list' && !connection)) return result({ status: 'missing' });
+        const state = historySync.get(key),
+          stored = historyRows.get(key) ?? new Map<string, Row>();
+        const publicPage = () => {
+          const ordered = [...stored.values()]
+            .filter((r) => !r.partial)
+            .sort((a, b) =>
+              String(b.closedAt ?? b.updatedAt).localeCompare(String(a.closedAt ?? a.updatedAt)),
+            );
+          const start = Number(payload.page ?? 0) * 20;
+          return {
+            status: 'ok',
+            rows: ordered.slice(start, start + 20),
+            more: ordered.length > start + 20,
+            syncedAt: state?.at ?? null,
+            complete: state?.complete ?? false,
+            latestClosedDay: null,
+            realized: state?.at
+              ? decimalText([...stored.values()].reduce((a, b) => a.plus(String(b.realized)), new Money(0)))
+              : null,
+          };
+        };
+        if (operation === 'list') return result(publicPage());
+        if (operation === 'claim') {
+          if (state && state.next > currentTime) return result({ status: 'rate_limited', retryAfter: 300 });
+          historySync.set(key, {
+            requestId: String(payload.requestId),
+            at: state?.at ?? null,
+            next: currentTime + 300000,
+            complete: state?.complete ?? false,
+          });
+          return result({
+            status: 'ok',
+            credential: connection!.credential,
+            page: 1,
+            start: null,
+            end: currentTime,
+          });
+        }
+        if (
+          operation !== 'finish' ||
+          state?.requestId !== payload.requestId ||
+          JSON.stringify(connection!.credential) !== JSON.stringify(payload.credential)
+        )
+          return result({ status: 'conflict' });
+        for (const r of payload.rows as Row[]) stored.set(String(r.id), r);
+        historyRows.set(key, stored);
+        state!.at = new Date(currentTime).toISOString();
+        state!.complete = !payload.more && payload.openCovered === true;
+        return result(publicPage());
       }
       if (name === 'atlas_mexc_futures_read') {
         const accountId = String(payload.accountId),
@@ -367,11 +429,13 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
     const path = new URL(url).pathname;
     await beforeUpstream?.(path);
     if (path.startsWith('/api/v1/')) {
+      if (path === historyPath && (!futuresResponses || !(path in futuresResponses)))
+        return Response.json({ success: true, code: 0, data: [] });
       if (!futuresResponses || !(path in futuresResponses)) throw new Error('Unexpected futures path');
       const body = futuresResponses[path];
       if (typeof body === 'function') return body(input, init);
       const symbol = new URL(url).searchParams.get('symbol');
-      if (symbol !== null && Array.isArray(body)) {
+      if (path.startsWith('/api/v1/contract/') && symbol !== null && Array.isArray(body)) {
         // Documented per-symbol query: one wrapped object by default, or a one-row array.
         const rows = body.filter((row) => (row as Row | null)?.symbol === symbol);
         return Response.json({

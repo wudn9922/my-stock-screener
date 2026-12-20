@@ -82,7 +82,7 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
     }
   };
   useEffect(() => {
-    if (!connection || disabled || keyForm || connection.needsReview || needsReauthorization || !pageActive) return;
+    if (!connection || disabled || keyForm || needsReauthorization || !pageActive) return;
     const sync = () => {
       if (
         document.visibilityState !== 'visible' ||

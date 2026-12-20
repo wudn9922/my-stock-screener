@@ -31,6 +31,8 @@ import { holdingChartTarget, mexcChartTarget, type HoldingChartTarget } from './
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
 import { PositionHistory } from './PositionHistory';
+import { MexcPrincipal } from './MexcPrincipal';
+import { exchangeMetrics } from './mexcMetrics';
 import { HoldingsTotals } from './HoldingsTotals';
 import { accountPrincipal, principalByCurrency } from './principal';
 import { useOwnedCashLedgers } from './useOwnedCashLedgers';
@@ -75,15 +77,6 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot);
   const mexc = mexcStore();
   const mexcSnapshot = useSyncExternalStore(mexc.subscribe, mexc.getSnapshot);
-  useFuturesRefresh(
-    mexc,
-    mexcSnapshot.state.connections
-      .map((c) => c.accountId)
-      .sort()
-      .join(','),
-    snapshot.loading || mexcSnapshot.loading || !!snapshot.error,
-    Object.values(mexcSnapshot.futuresUpdatedAt).join(','),
-  );
   const visibility = holdingsVisibility();
   const visibilityPreferences = useSyncExternalStore(visibility.subscribe, visibility.getSnapshot);
   const [directory, setDirectory] = useState<ImportSymbol[] | null>(null),
@@ -161,6 +154,16 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   );
   // `selected` is the single account being viewed; undefined in 全部帳號, where account-level tools are hidden.
   const selected = document.accounts.find((entry) => entry.account.id === view);
+  useFuturesRefresh(
+    mexc,
+    mexcSnapshot.state.connections
+      .map((c) => c.accountId)
+      .sort()
+      .join(','),
+    snapshot.loading || mexcSnapshot.loading || !!snapshot.error,
+    Object.values(mexcSnapshot.futuresUpdatedAt).join(','),
+    selected?.account.id,
+  );
   const symbols = [...new Set(document.accounts.flatMap((entry) => entry.holdings.map((h) => h.symbol)))]
     .sort()
     .join(',');
@@ -238,8 +241,32 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   // Hidden holdings are a view preference: every total, subtotal and note below uses `all` (visible only).
   const all = evaluated.filter((row) => row.hidden === null);
   const cashLedgers = useOwnedCashLedgers(document, statementStatus === null || statementStatus.links.length > 0, statementRefresh);
-  const principalGroups = principalByCurrency(document.accounts.map((entry) => entry.account),
-    all, pendingAccounts, cashLedgers, evaluated);
+  const exchangeAccounts = new Map(
+    mexcSnapshot.state.connections.flatMap((c) => {
+      const account = document.accounts.find((e) => e.account.id === c.accountId)?.account;
+      if (!account || account.broker !== 'mexc') return [];
+      return [
+        [
+          c.accountId,
+          exchangeMetrics(account.principal, c, mexcSnapshot.accountFutures[c.accountId], {
+            failed: mexcSnapshot.futuresErrors[c.accountId],
+            spotFailed: !!mexcSnapshot.accountErrors[c.accountId],
+            uncapturedSpot: mexcSnapshot.accountSkippedAssets[c.accountId] !== 0,
+            retained: mexcSnapshot.accountRetainedQuotes[c.accountId],
+            futuresAt: mexcSnapshot.futuresUpdatedAt[c.accountId],
+            history: mexcSnapshot.accountHistory[c.accountId],
+          }),
+        ] as const,
+      ];
+    }),
+  );
+  const principalGroups = principalByCurrency(
+    document.accounts.map((entry) => entry.account).filter((a) => !exchangeAccounts.has(a.id)),
+    all,
+    pendingAccounts,
+    cashLedgers,
+    evaluated,
+  );
   const hiddenRows = evaluated.filter(
     (row): row is (typeof evaluated)[number] & { hidden: HiddenReason } => row.hidden !== null,
   );
@@ -400,8 +427,15 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             <h3 className={selected ? 'holdings-sr-only' : 'holdings-account-title'}>
               {entry.account.name} · {entry.account.currency}
             </h3>
-            {principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
-              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />}
+            {exchangeAccounts.has(entry.account.id) ? (
+              <MexcPrincipal
+                metrics={exchangeAccounts.get(entry.account.id)!}
+                spotError={mexcSnapshot.accountErrors[entry.account.id]}
+              />
+            ) : (
+              principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
+                initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />
+            )}
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
@@ -459,6 +493,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           pending={pendingAccounts.size > 0}
           hidden={hiddenRows.length}
           principalGroups={principalGroups}
+          exchangeAccounts={[...exchangeAccounts.values()]}
         >
           <details data-testid="holdings-spot-subtotals">
             <summary>市場小計</summary>
