@@ -64,7 +64,8 @@ RUN_SECONDS = 45 * 60
 MIN_REMAINING = 180  # Do not start another stock late in the analysis window.
 MIN_REQUEST_SECONDS = 10
 REQUEST_CLEANUP_SECONDS = 15  # Preserve the buffer before the analysis deadline.
-CAPACITY_ERRORS = frozenset({"http-402", "http-429", "http-503", "timeout"})
+# http-524 is Cloudflare's origin timeout in front of a provider (e.g. Zro): a provider timeout.
+CAPACITY_ERRORS = frozenset({"http-402", "http-429", "http-503", "http-524", "timeout"})
 PROVIDER_DAY_HOLD_SECONDS = 60 * 60
 MINOR_FAILURE_LIMIT = 2
 MINOR_FAILURE_PERCENT = 10
@@ -1198,6 +1199,7 @@ def aa_zro_provider(daily_limit=ZRO_DAILY):
 
 GEMINI_AA_ROUTE = "gemini-aa"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
+GEMINI_AA_PROBES = 4  # Paid-only checks per run before giving up on a new Gemini model
 GEMINI_AA_DAILY = 18  # Same own cap as the configured Gemini rows (free tier, quota per model)
 
 
@@ -2915,6 +2917,7 @@ def main():
                           deadline=deadline, current=now, pool=pool, project_only=bool(private))
     from scripts import conservative_pe_aa as aa
     ranking, free_picks, orca_picks, gemini_picks, upgrader = aa.Ranking(status="not-used"), [], [], [], None
+    gemini_paid = set()
     if args.mode == "normal" and not private and cap:
         ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
         free_key = env.get("CONSERVATIVE_PE_AA_OPENROUTER_KEY", "").strip()
@@ -2944,9 +2947,14 @@ def main():
             configured = {r["model"]: r for r in providers.rows.values() if r["type"] == "gemini"}
             configured_scores = [ranking.score(r["model"], aa.provider_effort(r)) for r in configured.values()]
             best_configured = max((value for value in configured_scores if value is not None), default=None)
-            fresh = [pick for pick in gemini_picks if pick[1] not in configured]
-            if fresh and (best_configured is None or fresh[0][0] > best_configured):
-                providers.add_route(aa_gemini_provider(fresh[0][1]))
+            fresh = [pick for pick in gemini_picks if pick[1] not in configured
+                     and (best_configured is None or pick[0] > best_configured)]
+            for _, model in fresh[:GEMINI_AA_PROBES]:
+                # Paid-only models are listed too; take the best one this free key can call.
+                if aa.gemini_free(session, gemini_key, model):
+                    providers.add_route(aa_gemini_provider(model))
+                    break
+                gemini_paid.add(model)
         providers.aa_scores = aa.provider_scores(ranking, providers.rows)
         if ranking:
             upgrader = aa.Upgrades(ranking, {**{r["id"]: r for r in load_providers()}, **providers.rows},
@@ -3002,7 +3010,7 @@ def main():
                f'AA upgrades: planned {len(upgrader.thresholds) if upgrader else 0} | replaced {counts.get("aa_upgraded", 0)} | '
                f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"} | '
                f'scored from the dated AA snapshot: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.from_snapshot.items())) if upgrader and upgrader.from_snapshot else "-"}\n\n'
-               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]] + [("gemini api", *p) for p in gemini_picks[:5]])}\n'
+               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]] + [("gemini api (no free quota)" if p[1] in gemini_paid else "gemini api", *p) for p in gemini_picks[:5]])}\n'
                f'{validation_skip_summary(counts)}'
                f'{report_change_summary(REPORT_CHANGES[changes_from:])}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")
