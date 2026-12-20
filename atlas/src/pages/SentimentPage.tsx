@@ -12,7 +12,7 @@ const MARKET_KEYS = ['tw', 'us'] as const;
 const LAYER_KEYS = ['retail', 'youtube', 'analysts'] as const;
 const STANCE_KEYS = ['bullish', 'bearish', 'neutral'] as const;
 const number = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
-const percent = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 1 });
+const percent = new Intl.NumberFormat('zh-TW', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
 const pct = (value: number) => `${percent.format(value)}%`;
 const point = (value: number) => `${value > 0 ? '+' : value < 0 ? '−' : ''}${percent.format(Math.abs(value))}`;
 type LayerData = NonNullable<SentimentReport['markets'][SentimentMarket][SentimentLayer]>;
@@ -118,6 +118,11 @@ function MarketTable({ market, cohorts }: { market: SentimentMarket; cohorts: Se
           })}
         </tbody>
       </table>
+      {LAYER_KEYS.some(layer => cohorts[layer]?.basis_note) &&
+        <details className="sentiment-sample-notes"><summary>樣本說明</summary><dl>
+          {LAYER_KEYS.map(layer => cohorts[layer]?.basis_note &&
+            <div key={layer}><dt>{LAYERS[layer]}</dt><dd>{cohorts[layer]?.basis_note}</dd></div>)}
+        </dl></details>}
       {!LAYER_KEYS.some(layer => cohorts[layer]?.wow_change_pp) &&
         <p className="sentiment-card-note">未提供與上週比較。</p>}
     </section>

@@ -223,7 +223,7 @@ class MarketExtrasTests(unittest.TestCase):
             quotes = dest / 'extended-quotes'
             quotes.mkdir(parents=True)
             ipo = dest / 'ipo-watch.json'
-            ipo_before = b'{ "version": 1, "companies": [], "generatedAt": "kept" }\n'
+            ipo_before = b'{ "version": 1, "companies": [], "generatedAt": "2026-11-01T00:00:00Z" }\n'
             ipo.write_bytes(ipo_before)
             stocks = [f'ZZ{i:03d}' for i in range(240 - len(CORE_QUOTES))]
             (dest / 'trending-stocks.json').write_text(json.dumps({'symbols': stocks}))

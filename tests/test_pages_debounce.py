@@ -57,8 +57,10 @@ class PagesDebounceTest(unittest.TestCase):
         steps = pages["jobs"]["deploy"]["steps"]
         delay = int(steps[0]["run"].split()[1])
         pin = next(step for step in steps if step.get("name") == "Pin latest storage and main snapshots")
-        self.assertIn("git fetch --no-tags origin", pin["run"])
-        self.assertIn("+refs/heads/generated:refs/remotes/origin/generated", pin["run"])
+        self.assertEqual(pin["run"], "bash scripts/pages_fetch.sh")
+        fetch = (ROOT / "scripts/pages_fetch.sh").read_text()
+        self.assertIn("git fetch --atomic --no-tags origin", fetch)
+        self.assertIn("+refs/heads/main:refs/remotes/origin/main +refs/heads/generated:refs/remotes/origin/generated", fetch)
         self.assertGreater(steps.index(pin), 0)
         # Deterministic counterexample: the status push takes 210 seconds.
         # The independent nightly event pins at +90; this job starts only

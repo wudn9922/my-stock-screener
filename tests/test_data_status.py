@@ -255,6 +255,11 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual((row["status"], row["lagTradingDays"], row["counts"]), ("late", 0, doc["counts"]))
         self.assertEqual(history[0]["reasonCode"], "late-source")
         self.assertIn("243/373 檔（65.1%）", row["reason"])
+        for state, explanation in (("retained", "沿用前版"), ("missing", "暫無可驗證的前版")):
+            with self.subTest(ipo=state):
+                summary = evaluate(source, {**doc, "ipo": {"state": state}}, observed)
+                self.assertIn("243/373", summary["reason"])
+                self.assertIn(explanation, summary["reason"])
         self.assertNotIn("已達正常更新範圍", row["reason"])
         for total, expired, expected in [(0, 0, "ok"), (5, 1, "ok"), (4, 1, "late"), (1, 2, "missing")]:
             sample = {**doc, "formerSymbols": total, "formerStale": expired}

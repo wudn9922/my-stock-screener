@@ -502,6 +502,11 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                             result["status"], history_reason = "late", "late-source"
                             result["reason"] = f"快照日期 {day}，保留名單過期比例超過 {FORMER_QUOTE_STALE_PERCENT}%。"
                         result["reason"] += f"已離開關注名單的保留報價過期 {expired}/{former} 檔（{expired / former:.1%}）。"
+                ipo_state = (document.get("ipo") or {}).get("state")
+                if ipo_state == "retained":
+                    result["reason"] += " IPO 行事曆來源暫時未更新，沿用前版。"
+                elif ipo_state == "missing":
+                    result["reason"] += " IPO 行事曆暫無可驗證的前版。"
                 if document.get("rosterValidated") is not True:
                     result["reason"] += "目前清單未通過完整性檢查，涵蓋數僅供參考。"
                 result["reason"] += f"過期或落後指任一延長時段逾 {hours:g} 小時未嘗試擷取或缺少嘗試紀錄，不是最後成交的時間。關注名單："

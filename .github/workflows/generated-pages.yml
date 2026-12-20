@@ -80,9 +80,7 @@ jobs:
         with:
           ref: main
       - name: Pin latest storage and main snapshots
-        run: |
-          git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main +refs/heads/generated:refs/remotes/origin/generated
-          git rev-parse origin/main origin/generated
+        run: bash scripts/pages_fetch.sh
       - name: Assemble original docs layout and enforce Pages size limit
         run: python scripts/generated_branch.py assemble --main origin/main --generated origin/generated --dest _site
       - uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0

@@ -42,6 +42,8 @@ for (const phase of ['open', 'closed'] as const) test(`A2 ${phase}: header and s
   if (phase === 'closed' && await page.locator('.ws-header-compact').isVisible()) {
     await expect(stamp).toHaveText('收盤 11/05 05:00 台北');
     await expect(stamp).toHaveAttribute('title', expected as string);
+    await expect(page.locator('.ws-header-compact .ws-price-meta')).not.toContainText('收盤價');
+    await expect(page.getByTestId('header-quote').getByTestId('chart-data-state')).toHaveText('收盤價');
   } else await expect(stamp).toHaveText(expected);
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();

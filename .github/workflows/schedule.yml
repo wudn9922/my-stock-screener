@@ -235,6 +235,7 @@ jobs:
         continue-on-error: true
         env:
           ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_USE_ENVELOPE: 'true'
           ATLAS_LINE_PUBLISHED: ${{ steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success' }}
           ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
           ATLAS_LINE_EXPLICIT: ${{ inputs.send_line }}
@@ -246,11 +247,29 @@ jobs:
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: python -m scripts.report_line_delivery prepare
 
+      - name: Preserve encrypted daily bundle before recording its original intent
+        id: save_frozen_line
+        if: steps.notice_soft_daily_line_prepare.outputs.result == 'ready'
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: daily-line-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/atlas-line-outbox/daily.bundle.enc
+          if-no-files-found: error
+          retention-days: 2
+      - name: Restore only the verified original intent on an explicit retry
+        if: steps.notice_soft_daily_line_prepare.outputs.result == 'retry'
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.notice_soft_daily_line_prepare.outputs.original_run }}
+          name: daily-line-${{ steps.notice_soft_daily_line_prepare.outputs.original_run }}-${{ steps.notice_soft_daily_line_prepare.outputs.original_attempt }}
+          path: ${{ runner.temp }}/atlas-line-outbox
+
       # Actions records step names as immutable run/attempt evidence. These
       # markers contain only market dates and signed, recipient-scoped metadata.
       - name: "${{ steps.notice_soft_daily_line_prepare.outputs.marker }}"
         id: daily_line_intent
-        if: steps.notice_soft_daily_line_prepare.outcome == 'success' && steps.notice_soft_daily_line_prepare.outputs.result == 'ready'
+        if: steps.save_frozen_line.outcome == 'success' && steps.notice_soft_daily_line_prepare.outcome == 'success' && steps.notice_soft_daily_line_prepare.outputs.result == 'ready'
         run: echo 'Original daily LINE intent recorded before sending.'
 
       - name: "${{ steps.notice_soft_daily_line_prepare.outputs.marker }}"
@@ -268,6 +287,7 @@ jobs:
         continue-on-error: true
         env:
           ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
+          ATLAS_LINE_USE_ENVELOPE: 'true'
           ATLAS_LINE_PUBLISHED: 'true'
           ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
           ATLAS_LINE_EXPLICIT: ${{ inputs.send_line }}
@@ -282,26 +302,6 @@ jobs:
       - name: "${{ steps.notice_soft_daily_line.outputs.marker }}"
         if: steps.notice_soft_daily_line.outcome == 'success' && steps.notice_soft_daily_line.outputs.result == 'accepted'
         run: echo 'LINE Platform accepted every batch of the daily report.'
-
-      - name: Deliver completed news report to LINE
-        id: notice_soft_dify_line
-        if: >-
-          github.ref == 'refs/heads/main' && steps.notice_soft_dify_build.outcome == 'success' &&
-          (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success') &&
-          steps.guard.outputs.slot != ''
-        continue-on-error: true
-        env:
-          ATLAS_LINE_OUTBOX: ${{ runner.temp }}/atlas-line-outbox
-          ATLAS_LINE_PUBLISHED: 'true'
-          ATLAS_LINE_SLOT: ${{ steps.guard.outputs.slot }}
-          LINE_ACCESS_TOKEN: ${{ secrets.LINE_ACCESS_TOKEN }}
-          LINE_USER_ID: ${{ secrets.LINE_USER_ID }}
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
-          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-        run: python -m scripts.report_line_delivery dify
-      - name: Record news LINE delivery receipt
-        if: steps.notice_soft_dify_line.outputs.result == 'accepted'
-        run: echo 'LINE Platform accepted the news batch.'
 
       - name: "Scheduled delivery receipt ${{ steps.guard.outputs.slot }}"
         if: steps.guard.outputs.slot != '' && (steps.publish_generated.outcome == 'success' || steps.publish_legacy.outcome == 'success')
@@ -319,7 +319,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line_prepare": "Verify daily LINE delivery window and receipts", "notice_soft_daily_line": "Deliver completed daily report to LINE", "notice_soft_dify_build": "Run Dify Wall Street Report", "notice_soft_dify_line": "Deliver completed news report to LINE"}'
+          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line_prepare": "Verify daily LINE delivery window and receipts", "notice_soft_daily_line": "Deliver completed daily report to LINE", "notice_soft_dify_build": "Run Dify Wall Street Report"}'
         run: |
           python - <<'PY'
           import json, os, re

@@ -119,9 +119,28 @@ test('one data path replaces the weekly report and recovers from invalid and una
   await expect(report.getByText('自動化驗收用報告 27', { exact: true })).toBeVisible();
   await expect(report.getByText('自動化驗收用報告 20', { exact: true })).toHaveCount(0);
   await expect(tw).toContainText('35 則');
-  await expect(tw).toContainText('看空 60%');
+  await expect(tw).toContainText('看空 60.0%');
   await expect(report.locator('time[datetime="2026-12-27T22:00:00+08:00"]')).toHaveCount(1);
   await expect(page).toHaveURL(/\?page=sentiment$/);
   await page.reload();
   await expect(report.getByText('自動化驗收用報告 27', { exact: true })).toBeVisible();
+});
+
+
+test('500px and 390px sample descriptions open outside the narrow table column', async ({ page }, info) => {
+  await mockSite(page);
+  await page.route(weeklyAsset, route => route.fulfill({ status: 404 }));
+  await page.goto('./?page=sentiment');
+  for (const width of [500, 390]) {
+    await page.setViewportSize({ width, height: 844 });
+    const panel = page.getByRole('region', { name: '台股', exact: true });
+    const details = panel.locator('details');
+    await expect(panel.locator('.sentiment-basis').first()).toBeHidden();
+    await expect(details.getByText(/含離題/)).toBeHidden();
+    await details.locator('summary').click();
+    await expect(details.getByText(/含離題/)).toBeVisible();
+    expect(await details.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await page.screenshot({ path: info.outputPath('batch20-sentiment-' + width + '.png') });
+    await details.locator('summary').click();
+  }
 });

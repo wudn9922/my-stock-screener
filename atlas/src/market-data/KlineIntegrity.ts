@@ -1,4 +1,4 @@
-import { quarantined } from '../../../docs/report/kline-corrections.json';
+import { quarantined } from '../../.inputs/compiled-kline-quarantine.json';
 import type { Bar, BarResult, Timeframe } from './MarketDataProvider';
 import { calendarPeriodStart } from './MarketDataProvider';
 import { calendarDate, getMarketProfile } from './MarketProfile';

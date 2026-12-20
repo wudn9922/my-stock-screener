@@ -76,7 +76,7 @@ def violation(row):
 def _load_log(path, mtime):
     if mtime is None:
         return {"version": 1, "quarantined": [], "events": []}
-    data = json.loads(Path(path).read_text())
+    data = kline_journal.read_path(path)
     if data.get("version") != 1 or not isinstance(data.get("quarantined"), list) or not isinstance(data.get("events"), list):
         raise ValueError("Invalid K-line correction log; refusing to ignore quarantine")
     return data
@@ -103,7 +103,13 @@ def read_log(path=None):
 
 def write_log(path, data):
     """Every main-journal writer: retention/dedup (kline_journal) and the line-per-event format."""
-    _atomic(path, dump_journal(prune_main_journal(data)))
+    target = Path(path)
+    if target.name == kline_journal.HEAD and target.parent.name == "report":
+        # Do not run legacy age/cap pruning over archived audits. Collector
+        # retries already deduplicate; migration must preserve the complete prior history.
+        kline_journal.write_path(target, data, force=True)
+    else:
+        _atomic(path, dump_journal(prune_main_journal(data)))
     _load_log.cache_clear()
     _tw_price_factors.cache_clear()
 

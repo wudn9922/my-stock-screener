@@ -30,7 +30,15 @@ def receipts(root):
     path = Path(root) / "docs/report/kline-corrections.json"
     if not path.is_file():
         return found
-    for item in json.loads(path.read_text(encoding="utf-8")).get("events", []):
+    # This reader also consumes the permanent archive branch's native audit format.
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if raw.get('version') == 2 and 'shards' in raw:
+        if __package__:
+            from .kline_journal import read_path
+        else:
+            from kline_journal import read_path
+        raw = read_path(path)
+    for item in raw.get("events", []):
         if not isinstance(item, dict) or not item.get("officialBasis"):
             continue
         symbol, day = item.get("symbol"), item.get("date")

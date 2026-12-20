@@ -74,3 +74,12 @@
 @media (min-width: 980px) {
   .sentiment-markets, .sentiment-summary-markets { grid-template-columns:repeat(2, minmax(0, 1fr)); }
 }
+
+.sentiment-sample-notes { display:none; }
+@media (max-width:500px) {
+  .sentiment-basis { display:none; }
+  .sentiment-sample-notes { display:block; margin-block-start:8px; }
+  .sentiment-sample-notes summary { min-height:44px; align-content:center; cursor:pointer; }
+  .sentiment-sample-notes dt { font-weight:600; }
+  .sentiment-sample-notes dd { margin:0 0 8px; }
+}

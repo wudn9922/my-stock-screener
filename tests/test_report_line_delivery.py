@@ -175,6 +175,55 @@ class ReportLineDeliveryTests(unittest.TestCase):
         self.session.post.assert_not_called()
         self.resolve.assert_not_called()
 
+    def test_news_link_fallback_daily_only_and_single_request_even_if_sessions_move_again(self):
+        from scripts.report_line_bundle import NEWS_LINK
+        line.stage_daily(DAY, ["daily first"], env=self.env)
+        # A broken/absent optional producer must not block the day.
+        line.outbox("news-part", self.env).write_text("{bad")
+        self.assertEqual(line.current_bundle(self.env)["messages"], [{"type": "text", "text": "daily first"}])
+        self.assertFalse(line.stage_news(DAY, "", ["https://example.org/x.jpg"], env=self.env))
+        self.assertFalse(line.stage_news(DAY, "text only", [], env=self.env))
+        line.stage_news(DAY, "long news " * 4000, ["https://example.org/x.jpg"], env=self.env)
+        _, marker = self.prepare()
+        self.add_history(90, marker, completed=NOW.isoformat())
+        result, receipt = self.send(marker)
+        self.assertEqual(result, "accepted")
+        self.add_history(90, receipt, completed=NOW.isoformat())
+        self.session.post.assert_called_once()
+        payload = self.session.post.call_args.kwargs["json"]["messages"]
+        self.assertEqual(len(payload), 5)
+        self.assertEqual(payload[0]["text"], "daily first")
+        self.assertTrue(payload[-1]["text"].endswith(NEWS_LINK))
+        self.assertTrue(all(row["type"] == "text" for row in payload))
+        self.write_dates(DAY, DAY)  # A second publication on the same delivery day.
+        self.assertEqual(self.prepare(GITHUB_RUN_ID="92"), ("skipped", ""))
+        with self.assertRaisesRegex(receipts.ReceiptError, "standalone"):
+            line.publish("dify", self.env, now=NOW, session=self.session)
+        self.session.post.assert_called_once()
+
+    def test_five_full_daily_chunks_keep_every_daily_character_and_only_link_to_news(self):
+        from scripts.report_line_bundle import combine, NEWS_LINK, TEXT_UNITS, units
+        daily = [{"type":"text", "text":"量" * TEXT_UNITS} for _ in range(5)]
+        result = combine(daily, [{"type":"text","text":"news"}, {"type":"flex"}])
+        self.assertEqual(len(result), 5)
+        self.assertEqual(result[:-1], daily[:-1])
+        self.assertEqual(result[-1]["text"], daily[-1]["text"] + "\n\n" + NEWS_LINK)
+        self.assertLessEqual(units(result[-1]["text"]), 5000)
+
+    def test_private_envelope_refuses_corruption_and_another_recipient(self):
+        from scripts import report_line_bundle as bundle
+        target = Path(self.env["ATLAS_LINE_OUTBOX"]) / bundle.FILE
+        original = {"messages": [{"type": "text", "text": "fixture-private-news"}]}
+        bundle.save_frozen(target, original, b"test-owner-A")
+        self.assertNotIn(b"fixture-private-news", target.read_bytes())
+        self.assertEqual(bundle.restore_frozen(target, b"test-owner-A"), original)
+        with self.assertRaises(receipts.ReceiptError):
+            bundle.restore_frozen(target, b"test-owner-B")
+        target.write_bytes(target.read_bytes()[:-8])
+        with self.assertRaises(receipts.ReceiptError):
+            bundle.restore_frozen(target, b"test-owner-A")
+        self.session.post.assert_not_called()
+
     def test_delay_crosses_taipei_midnight_but_never_the_next_expected_slot(self):
         delayed = datetime.fromisoformat("2026-12-16T19:07:00+00:00")
         env = {**self.env, "ATLAS_LINE_SLOT": "2026-12-16T08:47:00+00:00"}
@@ -285,14 +334,18 @@ class ReportLineDeliveryTests(unittest.TestCase):
         self.assertEqual(self.prepare()[0], "ready")
         self.session.post.assert_not_called()
 
-    def test_partial_multi_batch_retry_reuses_uuid5_in_order_and_cannot_deliver_twice(self):
+    def test_one_bundle_retry_reuses_uuid5_and_frozen_body_with_changed_news(self):
         batch = [{"type": "text", "text": f"secret part {i}"} for i in range(7)]
+        self.env["ATLAS_LINE_USE_ENVELOPE"] = "true"
         line.stage("daily", DAY, batch, env=self.env)
+        line.stage_news(DAY, "verified news", ["https://example.org/mock.jpg"], env=self.env)
         _, intent = self.prepare()
         self.add_history(90, intent, completed=NOW.isoformat())
-        self.session.post.side_effect = [OK, REJECTED, DUPLICATE, OK]
+        self.session.post.side_effect = [REJECTED, DUPLICATE]
         with self.assertRaisesRegex(receipts.ReceiptError, "503"):
             self.send(intent)
+        line.stage_daily(DAY, ["different next-day text"], env=self.env)
+        line.stage_news(DAY, "changed news", ["https://example.org/replaced.jpg"], env=self.env)
         with patch.object(line, "latest_has_new_session", side_effect=AssertionError("retry must skip new-session check")):
             result, replay = self.prepare(**self.explicit)
         self.assertEqual((result, replay), ("retry", intent))
@@ -302,12 +355,15 @@ class ReportLineDeliveryTests(unittest.TestCase):
         self.assertEqual(self.prepare(**(self.explicit | {"GITHUB_RUN_ID": "92"})), ("already-accepted", ""))
         calls = [item.kwargs for item in self.session.post.call_args_list]
         keys = [item["headers"]["X-Line-Retry-Key"] for item in calls]
-        self.assertEqual([UUID(k).version for k in keys], [5] * 4)
-        self.assertEqual(keys[:2], keys[2:])
-        self.assertNotEqual(keys[0], keys[1])
-        self.assertEqual([len(c["json"]["messages"]) for c in calls], [5, 2, 5, 2])
-        self.assertEqual([c["json"]["messages"] for c in calls[:2]], [batch[:5], batch[5:]])
-        self.assertEqual([c["json"] for c in calls[:2]], [c["json"] for c in calls[2:]])
+        self.assertEqual([UUID(k).version for k in keys], [5, 5])
+        self.assertEqual(keys[0], keys[1])
+        self.assertEqual(calls[0]["json"], calls[1]["json"])
+        payload = calls[0]["json"]["messages"]
+        self.assertLessEqual(len(payload), 5)
+        self.assertEqual([m["type"] for m in payload], ["text", "text", "flex"])
+        self.assertTrue(all(row["text"] in payload[0]["text"] for row in batch))
+        self.assertEqual(payload[1]["text"], "verified news")
+        self.assertNotIn("changed news", str(payload))
         self.assertTrue(all(c["json"]["to"] == "test-recipient" and not c["allow_redirects"] for c in calls))
         serialized = receipts.unseal(receipt, self.key())
         for forbidden in ("private-mock-owner", "private-mock-token", "test-recipient", "secret part"):

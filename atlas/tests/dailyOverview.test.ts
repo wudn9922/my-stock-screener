@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { BarResult, MarketDataProvider } from '../src/market-data/MarketDataProvider';
 
 // Synthetic bars have no quarantined sessions; cache behavior must not depend on the live correction ledger.
-vi.mock('../../docs/report/kline-corrections.json', () => ({ quarantined: [] }));
+vi.mock('../.inputs/compiled-kline-quarantine.json', () => ({ quarantined: [] }));
 
 afterEach(() => {
   vi.restoreAllMocks();

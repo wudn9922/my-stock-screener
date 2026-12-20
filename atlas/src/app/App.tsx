@@ -1578,6 +1578,8 @@ export function App({
     .replace(/^更新於 (\d{2}:\d{2}:\d{2} 台北)$/, '$1')
     .replace(/^已收盤 · 最後成交 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北$/, (_, date, time) =>
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
+  const stampLabelsClosingPrice = compactQuoteState === '收盤價' && !pendingStockClose && !showTaiwanQuoteLoading
+    && compactIsClosed && compactLiveShort?.includes('收盤');
   const compactHeader = (
     <header className="ws-header ws-header-compact" inert={inertBackground} aria-hidden={inertBackground}>
       <div className="ws-title-row">
@@ -1655,6 +1657,9 @@ export function App({
       <section className="ws-price-row" aria-label="報價">
         <div className="ws-price-block">
           <div className={`ws-quote ${changeTone}`} aria-live="polite" data-testid="header-quote" title={closedUsDaily ? `紐約交易日 ${closedUsDaily.day} 收盤` : undefined}>
+            {/* The compact timestamp already supplies the visual label. Keep the basis
+                associated with the announced price even after the timestamp arrives. */}
+            {stampLabelsClosingPrice && <span className="sr-only" data-testid="chart-data-state">{compactQuoteState}</span>}
             <b>{formatPrice(headerPrice, asset?.precision)}</b>
             <span>
               {headerChange !== null ? `${headerChange > 0 ? '▲ ' : headerChange < 0 ? '▼ ' : ''}${formatHeaderChange(Math.abs(headerChange), market.market)} (${formatPercent(headerChangePercent)})` : ''}
@@ -1663,7 +1668,7 @@ export function App({
           </div>
           {worldSnapshot}
           <div className={compactLiveStatus?.startsWith('已收盤 · 尚待收盤價') ? 'ws-price-meta ws-delayed-stamp' : 'ws-price-meta'}>
-            <span className="ws-meta-item">{compactQuoteBadge}</span>
+            {!stampLabelsClosingPrice && <span className="ws-meta-item">{compactQuoteBadge}</span>}
             {compactLiveStatus !== null && (
               <span className="ws-meta-item">
                 {compactIsClosed ? <span className="ws-live-short" data-testid="live-time" title={compactLiveStatus}>{compactLiveShort}</span>

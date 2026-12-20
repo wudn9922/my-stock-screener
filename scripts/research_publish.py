@@ -138,7 +138,11 @@ def stage(root, dest, module, records_root=None):
     if module == "world":
         corrections = root.parent / 'kline-corrections.json'
         if corrections.exists():
-            shutil.copyfile(corrections, target / '_kline-corrections.json')
+            # A collector artifact stays self-contained across runners; the final publisher
+            # expands and independently verifies the HEAD/projection/monthly family.
+            from kline_integrity import read_log
+            from scripts.kline_journal import dump_journal
+            (target / '_kline-corrections.json').write_text(dump_journal(read_log(corrections)), encoding='utf-8')
         for asset in world_files(root).values():
             name = asset["symbol"] + ".csv"
             path = target / "_records" / name
