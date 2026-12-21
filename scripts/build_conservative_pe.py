@@ -941,6 +941,8 @@ def validate_answer(raw, news, segments):
         dates.setdefault(row["url"], set()).add(row["date"])
     resolved = []
     for ref in refs:
+        if ref == {}:
+            continue  # an empty placeholder cites nothing; the other citations still stand
         url = ref if isinstance(ref, str) else ref.get("url") if isinstance(ref, dict) else None
         date = ref.get("date") if isinstance(ref, dict) else None
         if date is None and isinstance(url, str) and len(dates.get(url, ())) == 1:

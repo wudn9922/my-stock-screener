@@ -10,7 +10,7 @@ class AnswerCleanupTest(unittest.TestCase):
         echoed = dict(ANSWER, news=[dict(NEWS[0], publisher="Example Wire")])
         validated = m.validate_answer(json.dumps(echoed), NEWS, SEGMENTS)
         self.assertEqual([(row["url"], row["date"]) for row in validated["news"]], [(NEWS[0]["url"], NEWS[0]["date"])])
-        for bare in ([NEWS[0]["url"]], [{"url": NEWS[0]["url"]}]):
+        for bare in ([NEWS[0]["url"]], [{"url": NEWS[0]["url"]}], [{}, {"url": NEWS[0]["url"], "date": NEWS[0]["date"]}]):
             with self.subTest(bare=bare):
                 validated = m.validate_answer(json.dumps(dict(ANSWER, news=bare)), NEWS, SEGMENTS)
                 self.assertEqual(validated["news"][0]["date"], NEWS[0]["date"])
