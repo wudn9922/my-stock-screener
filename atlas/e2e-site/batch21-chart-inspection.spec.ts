@@ -1,6 +1,7 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { settleLayout } from './layout';
 
 async function height(price: Locator) { return Math.round((await price.boundingBox())!.height); }
 
@@ -56,11 +57,9 @@ for (const [market, url] of [
       const file = info.outputPath('batch21-chart-' + market + '-' + name + '.png');
       await page.screenshot({ path: file }); await info.attach(market + '-' + name,{path:file,contentType:'image/png'});
     };
-    const idle = await height(price);
-    console.log('price-pane',info.project.name,market,idle);
-    await info.attach('price-pane-height',{body:String(idle)+' CSS px',contentType:'text/plain'});
-    await screenshot('idle');
     await expect(overlay).toBeHidden();
+    await settleLayout(page);
+    await screenshot('idle');
     expect(await overlay.evaluate(e => getComputedStyle(e).position)).toBe('absolute');
     expect(Math.abs((await host.boundingBox())!.y - (await page.locator('.chart-plot-frame').boundingBox())!.y)).toBeLessThanOrEqual(1);
     if (market === 'us') {
@@ -69,6 +68,13 @@ for (const [market, url] of [
       await expect(rail).toBeHidden();
       await expect(page.locator('.chart-pe-history')).toHaveCount(0);
     }
+    // Measure the painted, font-settled chart, not the placeholder laid out
+    // before the offscreen study/price-axis fonts were available. Neither
+    // showing nor clearing a crosshair may change this height by even 1px.
+    await settleLayout(page);
+    const idle = await height(price);
+    console.log('price-pane',info.project.name,market,idle);
+    await info.attach('price-pane-height',{body:String(idle)+' CSS px',contentType:'text/plain'});
     const box = (await price.boundingBox())!, x = box.x + box.width * .64, y = box.y + box.height * .45;
     if (isMobile) await page.touchscreen.tap(x,y); else await page.mouse.move(x,y);
     await expect(overlay).toBeVisible();

@@ -1,7 +1,7 @@
 import { beforeAll, expect, it, vi } from 'vitest';
 import { ChartEngine } from '../src/chart/ChartEngine';
 import { CompactMaAxis, maLabelSlots } from '../src/chart/CompactMaAxis';
-import { axisFontSize, compactAxisPrice } from '../src/chart/AxisAppearance';
+import { axisFontSize, compactAxisPrice, CrosshairTickMask } from '../src/chart/AxisAppearance';
 import { postAxisUntil } from '../src/chart/PostMarketAxis';
 import { MarketCalendarStore } from '../src/market-data/MarketCalendar';
 import fixture from './fixtures/market-calendar.json';
@@ -100,4 +100,19 @@ it('reprojects axis badges on scaling and removes an out-of-range price without 
   expect(p.priceAxisViews()[0]!.fixedCoordinate?.()).toBe(72);
   p.set([]);
   expect(p.priceAxisViews()).toHaveLength(0);
+});
+
+it('suppresses only overlapping background tick text and does not rebuild on every cursor move', () => {
+  const mask = new CrosshairTickMask(p => p, () => 12);
+  const points = [20, 60, 100];
+  const format = (p: number) => String(p);
+  expect(mask.format(points, format)).toEqual(['20', '60', '100']);
+  expect(mask.move(35)).toBe(true);
+  expect(mask.format(points, format)).toEqual(['', '60', '100']);
+  expect(mask.move(31)).toBe(false);
+  expect(mask.move(60)).toBe(true);
+  expect(mask.format(points, format)).toEqual(['20', '', '100']);
+  expect(mask.move(null)).toBe(true);
+  expect(mask.format(points, format)).toEqual(['20', '60', '100']);
+  expect(mask.move(null)).toBe(false);
 });

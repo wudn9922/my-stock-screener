@@ -64,7 +64,7 @@ import { averageTrueRange } from '../indicators/AverageTrueRange';
 import { calendarDate, getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession, followForeignSession } from '../ui/foreignSessionSelection';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
-import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
+import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
 import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
 export interface InspectedPriceStudy { name: string; text: string; color: string }
@@ -85,6 +85,8 @@ export class ChartEngine {
   private latestPrice: number | null = null;
   private showCrosshairAxis = true;
   private crosshairAxisRendered = true;
+  private crosshairAxisY: number | null = null;
+  private readonly crosshairTicks = new CrosshairTickMask(price => this.candles.priceToCoordinate(price), axisFontSize);
   private readonly latestAxisView: ISeriesPrimitiveAxisView = {
     coordinate: () => -10_000,
     fixedCoordinate: () => this.latestAxisY() ?? undefined,
@@ -286,7 +288,7 @@ export class ChartEngine {
     });
     this.candles.applyOptions({ priceFormat: {
       type: 'custom', base: 10 ** this.pricePrecision, formatter: formatter ?? price.format,
-      tickmarksFormatter: (values: readonly number[]) => values.map(value => {
+      tickmarksFormatter: (values: readonly number[]) => this.crosshairTicks.format(values, value => {
         // Suppress the whole tick, rather than painting over half its text.
         const y = this.compactTaiwan() ? this.candles.priceToCoordinate(value) : null;
         return y !== null && this.nearLatestAxis(y) ? '' : compactAxisPrice((formatter ?? price.format)(value));
@@ -962,6 +964,7 @@ export class ChartEngine {
   }
   private endInspection() {
     this.cancelTapFrame();
+    this.crosshairAxisY = null;
     this.host.removeAttribute('data-inspecting');
   }
   private blurInspection = () => {
@@ -982,6 +985,7 @@ export class ChartEngine {
       this.chart.setCrosshairPosition(price, time as UTCTimestamp, this.candles);
       // Programmatic v5 positioning expressly does not emit crosshairMove.
       this.showCrosshairAxis = !this.compactTaiwan() || !this.nearLatestAxis(y);
+      this.crosshairAxisY = y;
       this.applyInspection(bar, true);
     });
   }
@@ -1011,6 +1015,7 @@ export class ChartEngine {
     // Missing point means the crosshair left the pane. A point with no candle is drawing space.
     const bar = typeof param.time === 'number' && data && 'open' in data
       ? this.bars[this.barIndices.get(param.time) ?? -1] ?? null : null;
+    this.crosshairAxisY = bar && param.paneIndex === 0 ? param.point?.y ?? null : null;
     if (param.point && !bar) this.chart.clearCrosshairPosition();
     this.applyInspection(param.point ? bar : this.bars.at(-1) ?? null, !!param.point && !!bar);
   };
@@ -1116,6 +1121,11 @@ export class ChartEngine {
     if (this.crosshairAxisRendered !== this.showCrosshairAxis) {
       this.crosshairAxisRendered = this.showCrosshairAxis;
       this.chart.applyOptions({ crosshair: { horzLine: { labelVisible: this.crosshairAxisRendered } } });
+    }
+    if (this.crosshairTicks.move(this.compactPhone?.matches && this.showCrosshairAxis ? this.crosshairAxisY : null)) {
+      // Normal cursor movement only repaints LWC's top canvas. Invalidate the
+      // base right scale when a tick needs to vanish or come back (not every move).
+      this.candles.priceScale().applyOptions({});
     }
     this.renderMaReturnReadout();
     this.refreshStrokeWidths();

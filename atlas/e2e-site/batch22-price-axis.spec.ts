@@ -4,15 +4,20 @@ import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
 
 type Paint = { text: string; y: number; end: number; font: string; background: string; color: string; digitSpread: number };
-declare global { interface Window { __priceAxisPaint?: Paint[]; __pricePaneStrokes?: string[] } }
+declare global { interface Window { __priceAxisPaint?: Paint[]; __pricePaneStrokes?: string[]; __priceAxisCursor?: string[] } }
 
 // Observe what the library actually painted on its right scale. No fake
 // data-* labels, chart API calls or reliance on the (normally hidden) legend.
 async function observeAxis(page: Page) {
   await page.addInitScript(() => {
-    const p = CanvasRenderingContext2D.prototype, fillText = p.fillText, fillRect = p.fillRect, stroke = p.stroke;
+    const p = CanvasRenderingContext2D.prototype, fillText = p.fillText, fillRect = p.fillRect, stroke = p.stroke, clearRect = p.clearRect;
     const axis = (ctx: CanvasRenderingContext2D) => ctx.canvas.matches('.chart-host tr:first-child td:last-child canvas:first-child');
     const pane = (ctx: CanvasRenderingContext2D) => ctx.canvas.matches('.chart-host tr:first-child td:nth-child(2) canvas:first-child');
+    const cursor = (ctx: CanvasRenderingContext2D) => ctx.canvas.matches('.chart-host tr:first-child td:last-child canvas:nth-child(2)');
+    p.clearRect = function(x, y, w, h) {
+      if (x === 0 && y === 0 && w >= this.canvas.width && h >= this.canvas.height && cursor(this)) window.__priceAxisCursor = [];
+      clearRect.call(this, x, y, w, h);
+    };
     p.stroke = function(path?: Path2D) {
       if (pane(this)) (window.__pricePaneStrokes ??= []).push(String(this.strokeStyle).toLowerCase());
       Reflect.apply(stroke, this, path === undefined ? [] : [path]);
@@ -33,6 +38,7 @@ async function observeAxis(page: Page) {
         (window.__priceAxisPaint ??= []).push({ text, y, end: x + this.measureText(text).width,
           font: this.font, background, digitSpread: Math.max(...digits) - Math.min(...digits), color: String(this.fillStyle).toLowerCase() });
       }
+      if (text && cursor(this)) (window.__priceAxisCursor ??= []).push(text);
       if (maxWidth === undefined) fillText.call(this, text, x, y);
       else fillText.call(this, text, x, y, maxWidth);
     };
@@ -96,6 +102,22 @@ for (const [symbol, base, url] of [
     }
     console.log('B22-price-width', info.project.name, symbol, 'axis', width, 'plot', (await pane.boundingBox())!.width,
       'EMA/last', tag!.text, last!.text, 'vertical separation', Math.abs(tag!.y - last!.y));
+    if (isMobile && symbol === 'AMZN') {
+      // Tap a real candle 9px below a visible background tick. The badge's
+      // 21px fill would otherwise obscure only the lower half of that tick.
+      const tick = ticks.find(p => p.text === '310');
+      expect(tick).toBeTruthy();
+      const box = (await pane.boundingBox())!;
+      await page.touchscreen.tap(box.x + Math.round(0.67 * box.width), Math.round(box.y + tick!.y + 9));
+      await expect(host).toHaveAttribute('data-inspecting', '');
+      await expect.poll(() => page.evaluate(() => window.__priceAxisCursor?.length ?? 0)).toBeGreaterThan(0);
+      const paint = () => page.evaluate(() => (window.__priceAxisPaint || []).map(p => p.text));
+      await expect.poll(paint).not.toContain('310');
+      for (const kept of ['300', '320', close, ema]) await expect.poll(paint).toContain(kept);
+      await page.touchscreen.tap(box.x + box.width - 2, Math.round(box.y + tick!.y + 9));
+      await expect(host).not.toHaveAttribute('data-inspecting', '');
+      await expect.poll(paint).toContain('310');
+    }
     if (symbol === 'BTC_USDT') {
       await page.getByRole('button', { name: '管理指標' }).click();
       const dialog = page.getByRole('dialog', { name: '管理指標' });

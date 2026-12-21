@@ -11,7 +11,8 @@ const wholeCount = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
 export function inspectionVolume(raw: number, symbol: string, average: boolean): string {
   const unit = marketVolumeUnit(symbol);
   // Don't relabel a source-specific index or exchange contract as shares.
-  if (unit !== '股' && unit !== '張') return formatMarketVolume(raw, symbol);
+  // Index aggregates retain their documented native readout, including TPEx lots.
+  if (symbol.startsWith('^') || (unit !== '股' && unit !== '張')) return formatMarketVolume(raw, symbol);
   const amount = unit === '張' ? raw / 1_000 : raw;
   if (Math.abs(amount) < 10_000) return formatMarketVolume(raw, symbol, average && unit === '股' ? 0 : 3);
   const yi = Math.abs(amount) >= 100_000_000;

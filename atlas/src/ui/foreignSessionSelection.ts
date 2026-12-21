@@ -28,6 +28,13 @@ export function chartReadoutSession(chart: IChartApi) {
   return current;
 }
 
+/** Project against the price plot already on screen; LWC can apply new axis
+ * options before mounting the corresponding widget when a pane is resized. */
+export function releasedPlotPoint(bounds: Pick<DOMRect, 'left'|'right'|'top'|'bottom'> | undefined, x: number, y: number) {
+  if (!bounds || x < bounds.left || x >= bounds.right || y < bounds.top || y >= bounds.bottom) return null;
+  return { x:x-bounds.left, y:y-bounds.top };
+}
+
 export function followForeignSession(chart: IChartApi, selection: ForeignSession, now = () => performance.now(),
   compactTouch?: { active: () => boolean; hasBar: (time: number) => boolean; clear: () => void;
     pinTap?: (time: number, y: number) => void; cancelTap?: () => void }) {
@@ -129,12 +136,12 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
       const pane = chart.panes().find(p => p.getHTMLElement()?.contains(event.target as Element));
       if (pane) {
         const scale = chart.timeScale();
-        const x = touchStart.clientX - element.getBoundingClientRect().left - chart.priceScale('left').width();
-        const time = x >= 0 && x < scale.width() ? scale.coordinateToTime(x) : null;
-        if (typeof time === 'number' && (!compactTouch || compactTouch.hasBar(time))) {
+        const plot = pane.getHTMLElement()?.querySelector(':scope > td:nth-child(2)')?.getBoundingClientRect();
+        const point = releasedPlotPoint(plot, touchStart.clientX, touchStart.clientY);
+        const time = point ? scale.coordinateToTime(point.x) : null;
+        if (point && typeof time === 'number' && (!compactTouch || compactTouch.hasBar(time))) {
           selection.select(time);
-          const bounds = pane.getHTMLElement()?.getBoundingClientRect();
-          if (pane.paneIndex() === 0 && bounds) compactTouch?.pinTap?.(time, touchStart.clientY - bounds.top);
+          if (pane.paneIndex() === 0) compactTouch?.pinTap?.(time, point.y);
         } else { ignoredTouchClick = true; clear(); }
       }
     }

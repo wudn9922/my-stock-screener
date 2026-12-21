@@ -16,6 +16,7 @@ describe('inspection readout', () => {
     expect(inspectionVolume(9_555_000,'2330.TW',false)).toBe('9,555 張');
     expect(inspectionVolume(876,'2330.TW',false)).toBe('876 股');
     expect(inspectionVolume(82_881_111,'^TWII',false)).toBe('82,881,111 單位');
+    expect(inspectionVolume(991_841_000,'^TWOII',false)).toBe('991,841 張');
   });
   it('avoids the full high/low wick and does not move for unrelated bars', () => {
     const wick = { x: 55, halfBar: 3, top: 18, bottom: 55 };

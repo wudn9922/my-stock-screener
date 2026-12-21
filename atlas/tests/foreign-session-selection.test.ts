@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { IChartApi, MouseEventParams } from 'lightweight-charts';
-import { followForeignSession, foreignSessionSelection } from '../src/ui/foreignSessionSelection';
+import { followForeignSession, foreignSessionSelection, releasedPlotPoint } from '../src/ui/foreignSessionSelection';
 
 function harness(compact = false) {
   const element = new EventTarget();
@@ -89,4 +89,13 @@ describe('foreign session readouts', () => {
     expect(h.clears()).toBe(2);
     h.setup();
   });
+});
+
+it('projects a released touch into the mounted price plot, not a hidden/pending axis widget', () => {
+  const rect = {left:35, right:330, top:80, bottom:480};
+  expect(releasedPlotPoint(rect, 35, 80)).toEqual({x:0,y:0});
+  expect(releasedPlotPoint(rect, 135, 200)).toEqual({x:100,y:120});
+  for (const [x,y] of [[34,100],[330,100],[100,79],[100,480]] as const)
+    expect(releasedPlotPoint(rect, x,y)).toBeNull();
+  expect(releasedPlotPoint(undefined,135,200)).toBeNull();
 });
