@@ -159,6 +159,9 @@ def evidence_failure(error):
     return f"evidence unavailable ({type(error).__name__})"
 
 
+EVIDENCE_ONLY = "evidence"
+
+
 def release_summary(symbol, cache=None):
     """What the cached SEC releases hold for one stock: dates, sizes and readers, no text."""
     cache = cache or sec_releases.CACHE
@@ -168,7 +171,13 @@ def release_summary(symbol, cache=None):
         rows.append(dict(accession=row["accession"], date=row["date"], url=row["url"], reader=row.get("reader", 1),
                          bodyChars=len(body), excerptChars=len(sec_releases.excerpt(body)) if body else 0))
     document = sec_releases.read_document(cache, symbol)
-    return dict(symbol=symbol, historyReadOn=document.get("historyReadOn"), releases=rows)
+    legal = document.get("legal") if sec_releases.valid_legal(document.get("legal")) else None
+    note = None
+    if legal:
+        # Each litigation paragraph's opening words, so a missing case can be told from a short excerpt.
+        note = dict(accession=legal["accession"], form=legal["form"], date=legal["date"], bodyChars=len(legal["body"]),
+                    paragraphs=[line[:160] for line in legal["body"].split("\n") if line][:40])
+    return dict(symbol=symbol, historyReadOn=document.get("historyReadOn"), releases=rows, legal=note)
 
 
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None,
@@ -285,7 +294,12 @@ def main(argv=None):
     names = [name.strip() for name in args.routes.split(",") if name.strip()]
     if env.get("FREE_FILL_DELIVERY") == "1":
         names = scheduled_route(names, args.mode, args.max_calls)
-    if env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(name not in ROUTES for name in names):
+    evidence_only = names == [EVIDENCE_ONLY] and args.mode == "compare"
+    if evidence_only:
+        names = []  # no model request: the stocks' inputs and SEC cache summaries only
+    elif env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(name not in ROUTES for name in names):
+        raise pe.Invalid("Owner confirmation and a known route required")
+    if env.get("FREE_FILL_CONFIRMED") != "1":
         raise pe.Invalid("Owner confirmation and a known route required")
     if len(set(names)) != len(names) or any(not env.get(ROUTES[name][0], "").strip() for name in names):
         raise pe.Invalid("Owner confirmation and a known route required")
