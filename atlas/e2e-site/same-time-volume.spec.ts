@@ -71,6 +71,36 @@ async function chart(page: Page, symbol: string, sessions: Session[], todayDaily
 const estimateChip = (page: Page) => page.getByTestId('stock-volume-forecast');
 const estimatePanel = (page: Page) => page.getByRole('region', { name:'盤中收盤成交量', exact:true });
 
+async function openForecastDetails(page: Page) {
+  const chip = estimateChip(page);
+  if (!await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)) {
+    await chip.click();
+    return;
+  }
+  const target = await chip.evaluate(button => {
+    const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
+    const row = button.closest('.chart-series-status')!.getBoundingClientRect();
+    const label = button.querySelector('.stock-volume-chip-label')!.getBoundingClientRect();
+    return {
+      width, height, visualHeight: label.height, visualTop: label.top - top,
+      withinRow: left >= row.left && right <= row.right && top >= row.top && bottom <= row.bottom,
+      missedPoints: [left + 1, left + width / 2, right - 1].flatMap(x =>
+        [top + 1, top + height / 2, bottom - 1].flatMap(y => {
+          const hit = document.elementFromPoint(x, y);
+          return button.contains(hit) ? [] : [{ x: x - left, y: y - top, hit: hit?.className }];
+        })),
+    };
+  });
+  expect(target.width).toBeGreaterThanOrEqual(44);
+  expect(target.height).toBeGreaterThanOrEqual(44);
+  expect(target.visualHeight).toBeLessThanOrEqual(24);
+  expect(target.visualTop).toBeGreaterThan(2);
+  expect(target.withinRow).toBe(true);
+  expect(target.missedPoints).toEqual([]);
+  // The added space is usable, not just a larger visual outline.
+  await chip.tap({ position: { x: target.width / 2, y: 2 } });
+}
+
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
@@ -96,7 +126,7 @@ test('stock legend replaces raw same-time ratio with the full-day estimate; touc
   const chip = estimateChip(page);
   await expect(chip).toContainText('估量較昨 +21.6%');
   await expect(chip).not.toContainText('1.35×');
-  await chip.click();
+  await openForecastDetails(page);
   const tip = page.getByRole('tooltip');
   await expect(tip).toContainText('累計至 10:30（台北）');
   for (const text of ['486,000 股', '1,080,000 股', '1,313,442 股', '1.35×', '富果', '2026/10/07'])
@@ -484,7 +514,7 @@ test('US live chart uses only completed Yahoo bars and exposes both time and tra
     await page.keyboard.press('Escape');
     await expect(page.getByRole('tooltip')).toHaveCount(0);
   }
-  await chip.click();
+  await openForecastDetails(page);
   await expect(page.getByRole('tooltip')).toContainText('累計至 10:30（紐約） · 截止時點落後 17 分鐘');
   await expect(page.getByRole('tooltip')).toContainText('今日實際累計量360,000 股');
   await expect(page.getByRole('tooltip')).toContainText('基準日同期量比1.50×');

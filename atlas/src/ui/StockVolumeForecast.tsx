@@ -110,10 +110,12 @@ export function StockVolumeForecastChip({ symbol, forecast: f }: ForecastProps) 
       aria-describedby={open ? id : undefined}
       onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setMode(m => m === 'closed' ? 'peek' : m); }}
       onClick={() => setMode(m => m === 'pinned' ? 'closed' : 'pinned')}>
-      {headline(f, symbol)}{early && <small>{f.timeKey && f.timeKey >= (marketVolumeUnit(symbol) === '張' ? '09:15' : '09:45') ? '量能進度偏低' : '早盤 15 分波動大'}</small>}
-      {f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped' &&
-        <small>至 {f.timeKey} {marketVolumeUnit(symbol) === '張' ? '台北' : 'ET'}</small>}
-      <span aria-hidden="true">ⓘ</span>
+      <span className="stock-volume-chip-label">
+        {headline(f, symbol)}{early && <small>{f.timeKey && f.timeKey >= (marketVolumeUnit(symbol) === '張' ? '09:15' : '09:45') ? '量能進度偏低' : '早盤 15 分波動大'}</small>}
+        {f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped' &&
+          <small>至 {f.timeKey} {marketVolumeUnit(symbol) === '張' ? '台北' : 'ET'}</small>}
+        <span aria-hidden="true">ⓘ</span>
+      </span>
     </button>
     {open && <div className="stock-volume-tip" role="tooltip" id={id}><Facts symbol={symbol} forecast={f} /></div>}
   </div>;

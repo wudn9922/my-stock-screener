@@ -1,12 +1,21 @@
 .chart-series-status:has(.stock-volume-shell) { position: relative; }
-.stock-volume-shell { max-width: 100%; }
+.stock-volume-shell { min-width: 0; max-width: 100%; }
 .stock-volume-chip {
-  background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
-  border-radius: 6px; padding: 2px 6px; line-height: 1.4; font-size: 12px;
-  font-variant-numeric: tabular-nums; cursor: pointer; touch-action: manipulation;
-  min-height: 24px; max-width: 100%; flex-wrap: wrap; white-space: normal;
+  background: transparent; border: 0; padding: 0; border-radius: 6px;
+  line-height: 1.4; font-size: 12px; font-variant-numeric: tabular-nums;
+  cursor: pointer; touch-action: manipulation; max-width: 100%; justify-content: center;
 }
-.stock-volume-chip.early { color: var(--text-3); border-style: dashed; }
+.stock-volume-chip-label {
+  display: inline-flex; align-items: center; gap: 4px; flex-wrap: wrap;
+  min-height: 24px; min-width: 0; max-width: 100%; white-space: normal;
+  background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 2px 6px;
+}
+/* Reserve a real touch target, without drawing a taller pill or extending over the plot/tabs. */
+@media (max-width: 767px), (any-pointer: coarse) {
+  .stock-volume-chip { min-width: 44px; min-height: 44px; border-radius: 0; }
+}
+.stock-volume-chip.early .stock-volume-chip-label { color: var(--text-3); border-style: dashed; }
 .stock-volume-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .stock-volume-chip small { color: var(--text-3); font: inherit; font-size: 11px; }
 .stock-volume-tip {
