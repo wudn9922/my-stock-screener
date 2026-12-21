@@ -389,21 +389,28 @@ def cited_facts(references, facts, evidence, ratio, segment_excerpt):
     seen = set()
     selected = {}
     all_valid = True
+    problems = []
     for ref in references:
-        if not (isinstance(ref, dict) and ref.keys() == {"id", "number"} and isinstance(ref["id"], str)):
+        # An echoed field beside id and number (a period, the excerpt) is ignored; only the two are read.
+        if not (isinstance(ref, dict) and {"id", "number"} <= ref.keys() and isinstance(ref["id"], str)):
             all_valid = False
+            problems.append("shape")
             continue
         key = ref["id"]
         row = rows_by_id.get(key)
-        if (key in seen or row is None or not public_url(row["url"]) or not iso_day(row["date"])
-                or not contextual_number(row["excerpt"], row["number"])
-                or not cited_number(row, ref["number"], evidence)
-                or (row["kind"] == "segment" and row["excerpt"] != segment_excerpt)):
-            all_valid = False
-            seen.add(key)
-            continue
+        problem = ("repeat" if key in seen else "unknown-id" if row is None
+                   else "source" if not public_url(row["url"]) or not iso_day(row["date"])
+                   else "number-not-in-excerpt" if not contextual_number(row["excerpt"], row["number"])
+                   else "number-not-in-evidence" if not cited_number(row, ref["number"], evidence)
+                   else "segment" if row["kind"] == "segment" and row["excerpt"] != segment_excerpt else None)
         seen.add(key)
+        if problem:
+            all_valid = False
+            problems.append(problem)
+            continue
         selected[key] = row
+    if problems:
+        print("quantitative_citation_problems=" + ",".join(dict.fromkeys(problems)), flush=True)
     rows = list(selected.values())
     valid = bool(rows) and all_valid and type(ratio) in (int, float) and 0 <= ratio <= 1 and math.isfinite(ratio)
     return rows, valid and ratio <= min(row["cap"] for row in rows)

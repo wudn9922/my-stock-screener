@@ -894,6 +894,9 @@ def naturalize_scenario_narrative(value):
     return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
 
 
+TEXT_LIMIT = 2000
+
+
 def citation_shape(refs):
     """Kinds of news citations a model gave, in fixed words only, never its text."""
     def kind(ref):
@@ -925,9 +928,25 @@ def validate_answer(raw, news, segments):
         print(f"schema_shape missing={'+'.join(sorted(fields - answer.keys())) if isinstance(answer, dict) else type(answer).__name__}",
               flush=True)
         raise ProviderInvalid("validation:schema")
+    facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
+             else quantitative.prompt_facts(news, segments))
+    ids = {row["id"] for row in facts}
     for field in ("concern", "evidence"):
-        if (not isinstance(answer[field], str) or not 0 < len(answer[field].strip()) <= 2000
-                or re.search(r"https?://|www\.", answer[field], re.I)):
+        value = answer[field]
+        if isinstance(value, str) and ids:
+            # A source id written in parentheses, 8.4%（Q1）, is the bracketed marker [Q1] the validators read.
+            answer[field] = value = re.sub(r"[（(]\s*([Qq][0-9]+)\s*[）)]",
+                                           lambda m: f"[{m[1].upper()}]" if m[1].upper() in ids else m[0], value)
+        if isinstance(value, str) and len(value.strip()) > TEXT_LIMIT:
+            # Long-context routes can write past the limit: keep whole sentences up to it.
+            cut = value.strip()[:TEXT_LIMIT]
+            end = max(cut.rfind(mark) for mark in ("。", ". ", "；", "！", "？"))
+            answer[field] = value = cut[:end + 1].rstrip() if end >= TEXT_LIMIT // 2 else cut
+        if (not isinstance(value, str) or not value.strip()
+                or re.search(r"https?://|www\.", value, re.I)):
+            print(f"text_shape field={field} type={type(value).__name__ if type(value) in (str, int, float, bool, list, dict, type(None)) else 'other'}"
+                  f" chars={len(value) if isinstance(value, str) else 0}"
+                  f" link={'yes' if isinstance(value, str) and re.search(r'https?://|www[.]', value, re.I) else 'no'}", flush=True)
             raise ProviderInvalid(f"validation:{field}-text")
     ratio = answer["affectedEarningsRatio"]
     if ratio is not None and (type(ratio) not in (float, int) or not 0 <= ratio <= 1):
@@ -957,6 +976,9 @@ def validate_answer(raw, news, segments):
         if ref == {}:
             continue  # an empty placeholder cites nothing; the other citations still stand
         url = ref if isinstance(ref, str) else ref.get("url") if isinstance(ref, dict) else None
+        if url is None and isinstance(ref, dict):
+            # Under another key name ("link", "href"): only an exact input url counts.
+            url = next((value for value in ref.values() if isinstance(value, str) and value in dates), None)
         date = ref.get("date") if isinstance(ref, dict) else None
         if date is None and isinstance(url, str) and len(dates.get(url, ())) == 1:
             date = next(iter(dates[url]))
@@ -994,8 +1016,8 @@ def validate_answer(raw, news, segments):
     # The excerpt is prompt context; the report keeps the citation, title and summary.
     selected_announcements = [{k: v for k, v in allowed_announcements[key].items() if k not in PROMPT_ONLY_ANNOUNCEMENT}
                               for key in dict.fromkeys(announcement_refs)]
-    facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
-             else quantitative.prompt_facts(news, segments))
+    if ratio is not None and not answer.get("quantitativeEvidence"):
+        print("quantitative_citation_problems=none-given", flush=True)
     citations, can_quantify = quantitative.cited_facts(
         answer.get("quantitativeEvidence", []), facts, answer["evidence"], ratio, excerpt)
     if not selected and not risk_source and not citations:
