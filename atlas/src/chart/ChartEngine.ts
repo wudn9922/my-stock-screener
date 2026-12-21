@@ -157,7 +157,7 @@ export class ChartEngine {
   private header: HTMLElement;
   private sourceLabel: HTMLElement;
   private legend: HTMLElement | null;
-  private readonly detachInspectionDetails: () => void;
+  private readonly inspectionDetails: ReturnType<typeof bindInspectionDetails>;
   private upDown = { up: palette.red, down: palette.green };
   constructor(
     readonly host: HTMLElement,
@@ -167,7 +167,7 @@ export class ChartEngine {
     legend?: HTMLElement,
   ) {
     this.header = header;
-    this.detachInspectionDetails = bindInspectionDetails(host, header);
+    this.inspectionDetails = bindInspectionDetails(host, header);
     this.sourceLabel = sourceLabel;
     this.legend = legend ?? null;
     this.chart = createChart(host, {
@@ -962,10 +962,17 @@ export class ChartEngine {
     if (this.tapFrame) cancelAnimationFrame(this.tapFrame);
     this.tapFrame = 0;
   }
+  private setInspecting(visible: boolean) {
+    if (visible) this.host.toggleAttribute('data-inspecting', true);
+    else {
+      this.host.removeAttribute('data-inspecting');
+      this.inspectionDetails.clear();
+    }
+  }
   private endInspection() {
     this.cancelTapFrame();
     this.crosshairAxisY = null;
-    this.host.removeAttribute('data-inspecting');
+    this.setInspecting(false);
   }
   private blurInspection = () => {
     if (this.bars.length) this.restoreLatestReadout();
@@ -991,7 +998,7 @@ export class ChartEngine {
   }
   private applyInspection(bar: Bar | null, visible: boolean) {
     this.ohlcBar = bar;
-    this.host.toggleAttribute('data-inspecting', visible && !!bar);
+    this.setInspecting(visible && !!bar);
     this.scheduleVisualFrame();
   }
   private restoreLatestReadout() {
@@ -1325,7 +1332,7 @@ export class ChartEngine {
     this.volumeAverage.setData([]);
     this.renderHeader();
     this.clearLegendReadouts();
-    this.detachInspectionDetails();
+    this.inspectionDetails.dispose();
     this.legend = null;
     window.removeEventListener('blur', this.blurInspection);
     this.host.removeEventListener('pointerup', this.scheduleView);

@@ -1,6 +1,8 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { inspectCandle } from '../e2e-support/inspect-candle';
+import { candlePaint } from '../e2e-support/candle-paint';
+import { touchSequence } from '../e2e-support/candle-touch';
 import { chartExamples } from '../e2e-support/chart-inspection-fixture';
 import { closePanel, openPanel } from '../e2e/site-helpers';
 import { yahooChart } from './mocks';
@@ -84,6 +86,12 @@ test('B22: multiple configured averages remain readable without slicing a number
     await expect(detail).toContainText((await row.locator('[data-indicator-value]').textContent())!);
   }
   await more.press('Escape'); await expect(detail).toHaveCount(0);
+  // No second chart click: leaving must also close a keyboard-expanded list.
+  await more.focus(); await more.press('Enter'); await expect(detail).toBeVisible();
+  await page.mouse.move(0,0);
+  await expect(overlay).toBeHidden();
+  await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+  await expect(detail).toHaveCount(0);
 });
 
 test('B22: a compact number exposes the original share and lot count on long-press', async ({page, browserName})=>{
@@ -105,6 +113,7 @@ test('B22: a compact number exposes the original share and lot count on long-pre
       await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
       await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1}]});
       await expect(detail).toContainText('37,534,000 股');
+      await expect(detail).toContainText('37,534 張');
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     } finally { await cdp.detach(); }
   } else {
@@ -114,11 +123,38 @@ test('B22: a compact number exposes the original share and lot count on long-pre
       document.elementFromPoint(x,y)!.dispatchEvent(new PointerEvent('pointerdown',{
         clientX:x,clientY:y,pointerType:'touch',pointerId:5,buttons:1,bubbles:true,composed:true}));
     },{x,y});
+    const touch=await touchSequence(page,false), contact=touch.point({x,y},5);
+    await touch.send('touchStart',[contact]);
     await expect(detail).toContainText('37,534,000 股');
+    await expect(detail).toContainText('37,534 張');
     await page.evaluate(({x,y})=>{
-      document.elementFromPoint(x,y)!.dispatchEvent(new PointerEvent('pointerup',{
+      window.dispatchEvent(new PointerEvent('pointerup',{
         clientX:x,clientY:y,pointerType:'touch',pointerId:5,bubbles:true,composed:true}));
     },{x,y});
+    await touch.send('touchEnd',[],[contact]); await touch.close();
   }
-  await expect(detail).toContainText('37,534 張');
+  // This is a Taiwan phone chart: the original long-press release clears
+  // the cursor. Both precise units were visible while held; none can linger.
+  await expect(page.locator('.chart-overlay')).toBeHidden();
+  await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+  await expect(detail).toHaveCount(0);
+});
+
+test('B22: a pending volume hold cannot reopen details after inspection ends', async ({page})=>{
+  await page.setViewportSize({width:390,height:844}); await chartExamples(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D'); await inspectCandle(page);
+  const overlay=page.locator('.chart-overlay'), detail=page.locator('.inspection-field-detail');
+  const volume=overlay.locator('[data-volume-value]'); await expect(volume).toBeVisible();
+  const b=(await volume.boundingBox())!; await page.clock.install();
+  await page.evaluate(({x,y})=>{
+    // A focus loss during an out-of-process touch can arrive before pointerup.
+    // Dispatch it in the very same turn to test the outstanding hold timer.
+    document.elementFromPoint(x,y)!.dispatchEvent(new PointerEvent('pointerdown',{
+      clientX:x,clientY:y,pointerType:'touch',pointerId:42,buttons:1,bubbles:true,composed:true}));
+    window.dispatchEvent(new Event('blur'));
+  },{x:b.x+b.width/2,y:b.y+b.height/2});
+  await expect(overlay).toBeHidden();
+  await page.clock.runFor(650);
+  await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+  await expect(detail).toHaveCount(0);
 });

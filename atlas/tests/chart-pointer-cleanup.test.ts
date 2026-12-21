@@ -104,6 +104,7 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   const chosen = { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 5 };
   const current = { ...chosen, time: 200 };
   const move = vi.mocked(chart.chart.subscribeCrosshairMove).mock.calls.at(-1)![0];
+  const detail = vi.spyOn((chart as unknown as { inspectionDetails: { clear(): void } }).inspectionDetails, 'clear');
   Object.assign(chart, { bars: [chosen, current], barIndices: new Map([[100, 0], [200, 1]]) });
   // The library reports a real candle before release; pointerup alone is
   // not a crosshair move. Retain its exact OHLC rather than the latest bar.
@@ -112,6 +113,7 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   windowTarget.dispatchEvent(pointerEvent('pointerup', 7, 0));
   expect(element.attrs.has('data-inspecting')).toBe(true);
   expect((chart as unknown as { ohlcBar: typeof chosen }).ohlcBar).toEqual(chosen);
+  expect(detail).not.toHaveBeenCalled(); // pinning retains visible detail on finger release
   expect(requestFrame).toHaveBeenCalledTimes(2);
   runFrame();
   host.dispatchEvent(pointerEvent('pointermove', 7, 0));
@@ -124,6 +126,7 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   windowTarget.dispatchEvent(new Event('blur'));
   expect(element.attrs.has('data-inspecting')).toBe(false);
   expect(chart.chart.clearCrosshairPosition).toHaveBeenCalled();
+  expect(detail).toHaveBeenCalled(); // clear accessible output and outstanding holds as well as the frame
   expect((chart as unknown as { ohlcBar: typeof current }).ohlcBar).toEqual(current);
   expect(requestFrame).toHaveBeenCalledTimes(4);
   runFrame();

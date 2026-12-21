@@ -37,10 +37,11 @@ const hit = (box: DOMRect,x: number,y: number) => box.width > 0 && x >= box.left
  * exact title to the event-receiving canvas; long-press the same field to read
  * it on touch devices, which don't expose native hover titles. */
 export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
+  const idle = { clear: () => {}, dispose: () => {} };
   const frame = host.parentElement;
-  if (!frame?.classList.contains('chart-plot-frame')) return () => {};
+  if (!frame?.classList.contains('chart-plot-frame')) return idle;
   const overlay = header.closest<HTMLElement>('.chart-overlay');
-  if (!overlay) return () => {};
+  if (!overlay) return idle;
   let hold: ReturnType<typeof setTimeout> | undefined;
   let start: { x: number; y: number; text: string; more: boolean; pointer: number } | null = null;
   let detail: HTMLElement | null = null;
@@ -48,9 +49,12 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
   const clearTitle = () => { if (titled) titled.removeAttribute('title'); titled = null; };
   const dismiss = () => { detail?.remove(); detail = null; };
   const cancel = () => { clearTimeout(hold); hold = undefined; start = null; };
+  // A tooltip/list and a pending long press belong to the current inspection,
+  // even though the accessible detail is mounted beside the plot overlay.
+  const clear = () => { cancel(); clearTitle(); dismiss(); };
   const show = (text: string) => {
     dismiss();
-    if (!text) return;
+    if (!text || !host.hasAttribute('data-inspecting')) return;
     detail = document.createElement('output');
     detail.className = 'inspection-field-detail'; detail.setAttribute('role','status');
     detail.textContent = text;
@@ -100,10 +104,11 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
   window.addEventListener('pointercancel',cancel,true);
   frame.addEventListener('pointerleave',clearTitle);
   frame.addEventListener('keydown',keyboard);
-  return () => {
-    cancel(); dismiss(); clearTitle();
+  const dispose = () => {
+    clear();
     frame.removeEventListener('pointerdown',down,true); frame.removeEventListener('pointermove',move,true);
     window.removeEventListener('pointerup',up,true); window.removeEventListener('pointercancel',cancel,true);
     frame.removeEventListener('pointerleave',clearTitle); frame.removeEventListener('keydown',keyboard);
   };
+  return { clear, dispose };
 }
