@@ -23,6 +23,20 @@ class AnswerCleanupTest(unittest.TestCase):
                 finally:
                     log.assert_called_once_with(f"citation_schema_shape={shape}", flush=True)
 
+    def test_extra_keys_are_ignored_and_missing_optional_evidence_is_null(self):
+        loose = {key: value for key, value in ANSWER.items() if key != "riskEvidence"} | {"notes": "內部筆記"}
+        validated = m.validate_answer(json.dumps(loose), NEWS, SEGMENTS)
+        self.assertIsNone(validated["riskEvidence"])
+        self.assertNotIn("notes", validated)
+        for broken, line in (({key: value for key, value in ANSWER.items() if key != "concern"}, "schema_shape missing=concern"),
+                             (dict(ANSWER, segmentEvidence=["a"]), "schema_shape field=segmentEvidence type=list")):
+            with self.subTest(line=line), patch("builtins.print") as log, \
+                    self.assertRaisesRegex(m.ProviderInvalid, "^validation:schema$"):
+                try:
+                    m.validate_answer(json.dumps(broken), NEWS, SEGMENTS)
+                finally:
+                    log.assert_called_once_with(line, flush=True)
+
     def test_long_context_routes_get_the_whole_half_year_input(self):
         news = [dict(NEWS[0], url=f"https://news.google.com/rss/articles/{i}", title="Test lawsuit " + "x" * 400)
                 for i in range(16)]

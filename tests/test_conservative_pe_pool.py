@@ -391,7 +391,7 @@ class PrivateFreePool(unittest.TestCase):
         self.session.post.assert_not_called()
 
     def test_abstention_and_failed_validation_retain_previous_report_and_dedup_across_midnight(self):
-        for changes in ({"affectedEarningsRatio": None, "segmentEvidence": None}, {"unknown": "bad schema"}):
+        for changes in ({"affectedEarningsRatio": None, "segmentEvidence": None}, {"confidence": "bad schema"}):
             with TemporaryDirectory() as directory:
                 state = dict(m.empty_budget(NOW), used=45)
                 old = self.previous(directory)
