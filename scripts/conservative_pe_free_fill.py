@@ -12,6 +12,7 @@ or written, and any reported charge or unexpected model stops the route.
 from __future__ import annotations
 
 import argparse
+import json
 from decimal import Decimal
 import os
 from pathlib import Path
@@ -24,6 +25,7 @@ import requests
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_ember_fill as ember
 from scripts import conservative_pe_replacement as policy
+from scripts import conservative_pe_sec_releases as sec_releases
 
 ORCA_1214_ROUTE = "orca-v41-1214"
 ORCA_PRICING_URL = "https://api.orcarouter.ai/api/pricing"
@@ -157,6 +159,18 @@ def evidence_failure(error):
     return f"evidence unavailable ({type(error).__name__})"
 
 
+def release_summary(symbol, cache=None):
+    """What the cached SEC releases hold for one stock: dates, sizes and readers, no text."""
+    cache = cache or sec_releases.CACHE
+    rows = []
+    for row in sec_releases.read_cache(cache, symbol):
+        body = row.get("body") or ""
+        rows.append(dict(accession=row["accession"], date=row["date"], url=row["url"], reader=row.get("reader", 1),
+                         bodyChars=len(body), excerptChars=len(sec_releases.excerpt(body)) if body else 0))
+    document = sec_releases.read_document(cache, symbol)
+    return dict(symbol=symbol, historyReadOn=document.get("historyReadOn"), releases=rows)
+
+
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None,
             *, pinned_lower=None, window=pe.REFRESH_DAYS):
     """factories: {route: Providers}. Returns rows of (symbol, route, status, reason).
@@ -192,6 +206,9 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
             continue
         used += 1
         (out / "evidence" / (safe + ".txt")).write_text(prompt, encoding="utf-8")
+        if public.get("market") == "US":
+            (out / "sec-cache").mkdir(parents=True, exist_ok=True)
+            (out / "sec-cache" / (safe + ".json")).write_text(json.dumps(release_summary(public["symbol"]), indent=1))
         old = output / (public["symbol"] + ".json")
         if old.is_file():
             (out / "qwen" / (safe + ".json")).write_text(old.read_text(encoding="utf-8"), encoding="utf-8")

@@ -38,6 +38,7 @@ LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
+READER = 2  # bumped when the reader can find releases an older one missed; text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
 DOCUMENT = re.compile(r"[A-Za-z0-9_.-]+\.html?")
@@ -112,13 +113,30 @@ def folder(cik, accession):
     return f"/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/"
 
 
+RELEASE_WORDS = re.compile(r"earnings|results|press release|news release", re.I)
+
+
+def exhibit_kind(cell):
+    """EX-99, EX-99.1, EX-99.01 and EX-99.1 (PRESS RELEASE) all name an Exhibit 99 document."""
+    match = re.fullmatch(r"EX-99(?:\.0?(\d{1,2}))?(?:\s.*)?", cell.upper())
+    if not match:
+        return None
+    return f"EX-99.{int(match.group(1))}" if match.group(1) else "EX-99"
+
+
+def exhibit_types(index_html):
+    parser = IndexTable()
+    parser.feed(index_html.decode("utf-8", errors="replace") if isinstance(index_html, bytes) else index_html)
+    return [cell for cells, _ in parser.rows for cell in cells if cell.upper().startswith("EX-")]
+
+
 def exhibit_url(index_html, cik, accession):
     parser = IndexTable()
     parser.feed(index_html.decode("utf-8", errors="replace") if isinstance(index_html, bytes) else index_html)
     base = folder(cik, accession)
-    found = {}
+    found, described = {}, []
     for cells, href in parser.rows:
-        kind = next((cell.upper() for cell in cells if re.fullmatch(r"EX-99(?:\.\d{1,2})?", cell.upper())), None)
+        kind = next((exhibit_kind(cell) for cell in cells if exhibit_kind(cell)), None)
         if not kind or not isinstance(href, str):
             continue
         path = href.split("?", 1)[0]
@@ -126,9 +144,17 @@ def exhibit_url(index_html, cik, accession):
             path = path[len("/ix?doc="):]
         name = path.rsplit("/", 1)[-1]
         if path == base + name and DOCUMENT.fullmatch(name):
-            found.setdefault(kind, "https://www.sec.gov" + path)
-    # The earnings release is Exhibit 99.1; a lone EX-99 is the same document.
-    return found.get("EX-99.1") or (found.get("EX-99") if len(found) == 1 else None)
+            url = "https://www.sec.gov" + path
+            found.setdefault(kind, url)
+            if any(RELEASE_WORDS.search(cell) for cell in cells):
+                described.append(url)
+    # The earnings release is Exhibit 99.1; a lone Exhibit 99 is the same document; otherwise the
+    # first Exhibit 99 whose description calls it a press release or results.
+    if found.get("EX-99.1"):
+        return found["EX-99.1"]
+    if len(found) == 1 and found.get("EX-99"):
+        return found["EX-99"]
+    return described[0] if described else None
 
 
 def iso_day(value):
@@ -190,7 +216,8 @@ def valid_release(row):
     return (isinstance(row, dict) and isinstance(row.get("accession"), str) and ACCESSION.fullmatch(row["accession"])
             and iso_day(row.get("date")) is not None
             and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
-            and (row.get("body") is None or isinstance(row["body"], str) and len(row["body"]) <= BODY_LIMIT))
+            and (row.get("body") is None or isinstance(row["body"], str) and len(row["body"]) <= BODY_LIMIT)
+            and (row.get("reader") is None or isinstance(row["reader"], int)))
 
 
 def valid_legal(row):
@@ -307,11 +334,30 @@ def earnings_filings(submissions, cik, today, days=HALF_YEAR_DAYS):
 
 def read_release(http, cache, symbol, row, today):
     base = "https://www.sec.gov" + folder(row["cik"], row["accession"])
-    url = exhibit_url(http.get(base + row["accession"] + "-index.htm"), row["cik"], row["accession"])
+    index = http.get(base + row["accession"] + "-index.htm")
+    url = exhibit_url(index, row["cik"], row["accession"])
     body = plain_text(http.get(url))[:BODY_LIMIT] if url else None
-    # A filing without a usable Exhibit 99 is remembered so it is not read again.
+    if url is None:
+        types = ",".join(exhibit_types(index)[:8]) or "-"
+        print(f"sec_release_no_exhibit symbol={symbol} accession={row['accession']} types={types}", flush=True)
+    elif not excerpt(body or ""):
+        print(f"sec_release_no_excerpt symbol={symbol} accession={row['accession']} chars={len(body or '')}", flush=True)
+    # A filing without a usable Exhibit 99 is remembered so it is not read again by this reader version.
     keep(cache, symbol, dict(accession=row["accession"], date=row["date"],
-                             url=url or base + row["accession"] + "-index.htm", body=body), today)
+                             url=url or base + row["accession"] + "-index.htm", body=body, reader=READER), today)
+
+
+def unread_releases(cache, symbols, today):
+    """Cached filings an older reader kept without text, within the half year, newest first."""
+    rows = []
+    for symbol in symbols:
+        for row in read_cache(cache, symbol):
+            cik = re.match(r"https://www\.sec\.gov/Archives/edgar/data/(\d+)/", row["url"])
+            if (row.get("body") is None and row.get("reader", 1) < READER and cik
+                    and (today - iso_day(row["date"])).days <= HALF_YEAR_DAYS):
+                rows.append(dict(symbol=symbol, accession=row["accession"], date=row["date"],
+                                 cik=cik.group(1).zfill(10)))
+    return sorted(rows, key=lambda row: (row["date"], row["symbol"]), reverse=True)
 
 
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
@@ -322,8 +368,10 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
         radar_data = json.loads(Path(radar).read_text())
     except (OSError, ValueError):
         return 0, 0
-    todo = [row for row in candidates(radar_data, report_symbols(reports), today)
-            if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}][:limit]
+    covered_symbols = report_symbols(reports)
+    todo = [row for row in candidates(radar_data, covered_symbols, today)
+            if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}]
+    todo = [*todo, *unread_releases(cache, sorted(covered_symbols), today)][:limit]
     ciks = known_ciks(radar_data)
     order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
     waiting = [symbol for symbol in order if not history_read(symbol, cache)][:history]

@@ -117,6 +117,32 @@ class SecReleaseTests(unittest.TestCase):
         self.assertEqual(saved[0]["url"], "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
         self.assertNotIn("excerpt", saved[0])
 
+    def test_exhibit_99_01_and_described_releases_are_found(self):
+        padded = INDEX.replace("<td>EX-99.1</td>", "<td>EX-99.01</td>").replace("<td>EX-99.2</td>", "<td>EX-99.02</td>")
+        self.assertEqual(releases.exhibit_url(padded, CIK, ACC), "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
+        renamed = (INDEX.replace("<td>EX-99.1</td>", "<td>EX-99.3</td>")
+                   .replace("<td>PRESS RELEASE</td>", "<td>EARNINGS PRESS RELEASE</td>"))
+        self.assertEqual(releases.exhibit_url(renamed, CIK, ACC), "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
+        unnamed = renamed.replace("EARNINGS PRESS RELEASE", "EXHIBIT")
+        self.assertIsNone(releases.exhibit_url(unnamed, CIK, ACC))
+        self.assertEqual(releases.exhibit_types(unnamed), ["EX-99.3", "EX-99.2"])
+
+    def test_a_filing_an_older_reader_kept_without_text_is_read_once_more(self):
+        self.radar.write_text(json.dumps({"events": []}))
+        base = "https://www.sec.gov" + FOLDER
+        releases.keep(self.cache, "ABC", dict(accession=ACC, date="2026-12-09", url=base + ACC + "-index.htm",
+                                              body=None), TODAY)
+        self.assertEqual(releases.load({"symbol": "ABC", "market": "US"}, TODAY, cache=self.cache), [])
+        http = self.http()
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY,
+                                        financials=self.root / "none"), (1, 0))
+        [found] = releases.load({"symbol": "ABC", "market": "US"}, TODAY, cache=self.cache)
+        self.assertEqual(found["url"], base + "abc-ex991.htm")
+        # A filing this reader also finds without text is not read a third time.
+        releases.keep(self.cache, "ABC", dict(accession=ACC, date="2026-12-09", url=base + ACC + "-index.htm",
+                                              body=None, reader=releases.READER), TODAY)
+        self.assertEqual(releases.unread_releases(self.cache, ["ABC"], TODAY), [])
+
     def test_a_long_release_is_shortened_to_fit_the_free_request(self):
         rows = [{"url": "https://www.sec.gov" + FOLDER + "abc-ex991.htm", "date": "2026-12-09", "title": "release",
                  "excerpt": "Example Corp revenue declined in every region. " * 40}]
