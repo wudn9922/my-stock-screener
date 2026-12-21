@@ -39,7 +39,7 @@ LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
 LEGAL_READER = 2  # the whole note (was cut at 12,000 characters): notes kept by an older reader are read again
-READER = 2  # bumped when the reader can find releases an older one missed; text-less rows are read again
+READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
 DOCUMENT = re.compile(r"[A-Za-z0-9_.-]+\.html?")
@@ -118,8 +118,8 @@ RELEASE_WORDS = re.compile(r"earnings|results|press release|news release", re.I)
 
 
 def exhibit_kind(cell):
-    """EX-99, EX-99.1, EX-99.01 and EX-99.1 (PRESS RELEASE) all name an Exhibit 99 document."""
-    match = re.fullmatch(r"EX-99(?:\.0?(\d{1,2}))?(?:\s.*)?", cell.upper())
+    """EX-99, EX-99., EX-99.1, EX-99.01 and EX-99.1 (PRESS RELEASE) all name an Exhibit 99 document."""
+    match = re.fullmatch(r"EX-99(?:\.0?(\d{1,2})|\.)?(?:\s.*)?", cell.upper())
     if not match:
         return None
     return f"EX-99.{int(match.group(1))}" if match.group(1) else "EX-99"

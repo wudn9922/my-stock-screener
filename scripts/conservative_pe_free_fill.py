@@ -207,9 +207,11 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
         (out / "qwen").mkdir(parents=True, exist_ok=True)
         try:
             # Save the input the first route reads, so the file matches what was sent.
+            # With no route (evidence only) show the long input the OrcaRouter routes read.
             first = next(iter(factories.values()), None)
             prompt = pe.build_prompt(public, news, segments,
-                                     next(iter(first.rows.values())) if first and first.rows else None)[0]
+                                     next(iter(first.rows.values())) if first and first.rows
+                                     else {"secret": pe.ORCA_SECRET})[0]
         except pe.Skipped as error:
             rows.append((symbol, "-", "skipped", pe.stock_failure_reason(error)))
             continue

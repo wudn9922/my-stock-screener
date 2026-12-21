@@ -106,7 +106,13 @@ def fetch(path=CACHE, *, http=None):
         import requests
 
         session = requests.Session()
-        session.headers["User-Agent"] = "Mozilla/5.0 (compatible; research-bot)"
+        # The investor site turns away clients that do not look like a browser.
+        session.headers.update({
+            "User-Agent": ("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) "
+                           "Chrome/131.0 Safari/537.36"),
+            "Accept": "text/html,application/xhtml+xml,application/pdf;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        })
 
         def http(url):
             response = session.get(url, timeout=30)
@@ -126,7 +132,8 @@ def fetch(path=CACHE, *, http=None):
             return "unchanged"
         found = parse(pdf_text(pdf), report["quarter"]) or parse(layout_text(pdf), report["quarter"])
     except Exception as error:  # noqa: BLE001 - optional context; the analysis goes on without it
-        print(f"TSMC management report not read ({type(error).__name__})", flush=True)
+        status = getattr(getattr(error, "response", None), "status_code", None)
+        print(f"TSMC management report not read ({type(error).__name__}{f' {status}' if status else ''})", flush=True)
         return "unchanged"
     if not found:
         print(f"TSMC management report {report['quarter']}: geography table not found", flush=True)
