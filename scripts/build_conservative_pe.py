@@ -2810,6 +2810,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         news = [*news[:position], row, *(item for item in news[position:] if item["url"] != row["url"])]
         news = news[:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
+    facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")
     print(f"evidence symbol={public['symbol']} window={window} headlines={sum(row.get('publisher') != 'SEC EDGAR' for row in news)} "

@@ -220,3 +220,50 @@ class QuantitativeReports(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+RELEASE_URL = "https://www.sec.gov/Archives/edgar/data/352915/000035291526000050/ex991.htm"
+RELEASE_BODY = (
+    "Universal Health Services, Inc. reported today that its reported net income attributable to UHS was "
+    "$308.7 million, or $5.22 per diluted share, during the third quarter of 2026, as compared to $373.0 million, "
+    "or $5.86 per diluted share, during the third quarter of 2025. Our results include the following items: "
+    "(i) a favorable net pre-tax impact of $47 million recorded in connection with Medicaid supplemental payment "
+    "programs, partially offset by; (ii) an unfavorable pre-tax impact of $26 million resulting from an increase to "
+    "our reserves for self-insured professional and general liability claims due primarily to the tentative settlement "
+    "agreement reached during the third quarter of 2026 in the matter discussed below in Legal Proceedings Update. "
+    "Separately, an unfavorable impact of $5 million resulting from higher supply costs reduced margins.")
+
+
+class EarningsCharges(unittest.TestCase):
+    def receipts(self, body=RELEASE_BODY, **item):
+        retrieved = [dict(url=RELEASE_URL, date="2026-10-27", title="UHS earnings press release", body=body,
+                          kind="official-filing") | item]
+        return q.earnings_charge_receipts(PUBLIC | {"symbol": "UHS"}, retrieved, date(2026, 12, 21))
+
+    def test_legal_reserve_charge_becomes_share_of_that_quarters_net_income(self):
+        row, = self.receipts()
+        self.assertEqual((row["kind"], row["source"], row["number"], row["cap"], row["period"]),
+                         ("earnings-charge", "official-filing", "8.4%", .084, "2026Q3"))
+        self.assertIn("26 million USD", row["excerpt"])
+        self.assertIn("308.7 million USD", row["excerpt"])
+        self.assertIn("tentative settlement", row["excerpt"])
+        self.assertNotIn("supply costs", row["excerpt"])
+
+    def test_only_issuer_sec_release_within_age_counts(self):
+        self.assertFalse(self.receipts(kind="article"))
+        self.assertFalse(self.receipts(url="https://www.example.com/uhs.htm"))
+        self.assertFalse(self.receipts(date="2025-01-02"))
+        self.assertFalse(self.receipts(body=RELEASE_BODY.replace("net income attributable to UHS", "revenues")))
+        self.assertFalse(self.receipts(body=RELEASE_BODY.replace("liability claims", "costs")
+                                       .replace("settlement", "agreement").replace("Legal", "Other")))
+
+    def test_cited_charge_share_caps_the_ratio(self):
+        facts = self.receipts()
+        evidence = "假設官司和醫療責任準備金再增加，相當於該季淨利 8.4% [Q1]。"
+        good = pe.validate_answer(response_for(.084, "8.4%", evidence=evidence),
+                                  *pe.build_prompt(PUBLIC, q.EvidenceNews([], facts), None)[1:])
+        self.assertEqual(good["affectedEarningsRatio"], .084)
+        self.assertEqual(good["quantitativeCitations"][0]["kind"], "earnings-charge")
+        high = pe.validate_answer(response_for(.09, "8.4%", evidence=evidence),
+                                  *pe.build_prompt(PUBLIC, q.EvidenceNews([], facts), None)[1:])
+        self.assertIsNone(high["affectedEarningsRatio"])

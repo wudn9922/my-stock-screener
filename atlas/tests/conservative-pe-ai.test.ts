@@ -150,6 +150,18 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly' }] }).success).toBe(false);
   });
 
+  it('caps a cited SEC earnings charge share at its own cap and at most 10%', () => {
+    const citation = { id: 'Q1', kind: 'earnings-charge', source: 'official-filing',
+      url: 'https://www.sec.gov/Archives/edgar/data/1/000000000126000001/ex991.htm', date: '2026-10-27',
+      excerpt: 'TEST 2026Q3 charge 26 million USD; the charge equals 8.4% of that quarter\'s net income.',
+      number: '8.4%', cap: .084, period: '2026Q3', corroborates: false };
+    const input = { ...sample, generatedAt: '2026-12-17T20:30:00Z', news: [], segment: null, scenarioEps: 9.2,
+      affectedEarningsRatio: .08, evidence: '假設準備金再增加，相當於該季淨利 8.4% [Q1]。', quantitativeCitations: [citation] };
+    expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.08);
+    expect(scenarioSchema.parse({ ...input, affectedEarningsRatio: .09, scenarioEps: 9.1 }).affectedEarningsRatio).toBeNull();
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, cap: .2 }] }).success).toBe(false);
+  });
+
   it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
     const base = { ...sample, news: [], segment: null, scenarioEps: null,
       affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };
