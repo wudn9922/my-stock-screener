@@ -4,7 +4,8 @@ Headlines rarely say how large a lawsuit is or what the company has reserved for
 own "Commitments and Contingencies" (or "Legal Proceedings") note does. `legal_filing` picks the
 newest 10-Q/10-K from an EDGAR submissions document, `legal_text` keeps the litigation paragraphs of
 that note (the inline-XBRL text block first, the "Legal Proceedings" item as a fallback), and
-`legal_excerpt` gives the analysis the paragraphs with amounts, settlements and rulings first.
+`legal_excerpt` gives the analysis the paragraphs with verdicts and appeals first, then amounts and
+settlements, and insurance boilerplate last.
 No network here: conservative_pe_sec_releases does the bounded EDGAR reads and keeps the result.
 """
 
@@ -16,7 +17,7 @@ import re
 from lxml import etree, html
 
 KEEP_DAYS = 200
-BODY_LIMIT = 12_000
+BODY_LIMIT = 40_000  # the whole note: the case list (verdicts, appeals) comes after the insurance paragraphs
 EXCERPT_LIMIT = 1_800
 PARAGRAPH_LIMIT = 600
 FORMS = ("10-Q", "10-K")
@@ -33,6 +34,16 @@ LEGAL = re.compile(
     r"Securities and Exchange Commission|antitrust|penalt\w+|fines?|alleg\w+)\b", re.I)
 WEIGHT = re.compile(r"\$\s?[\d.,]+|\b\d[\d.,]* (?:million|billion)\b|\bsettle\w*|\bverdicts?\b|\bjudgments?\b|"
                     r"\baccru\w+|\breserves?\b|\bunfavorable\b|\bpunitive\b", re.I)
+# Rulings against the company outweigh everything; insurance structure and generic risk wording are boilerplate.
+RULING = re.compile(r"\b(?:verdicts?|jury|punitive|judgments? (?:was|were) entered|awarded|appeal\w*|"
+                    r"found (?:the company|us|[A-Z][\w.]* )?liable)\b", re.I)
+BOILERPLATE = re.compile(r"\b(?:self-insured|per occurrence|commercial insurance|insurance (?:coverage|policies)|"
+                         r"ordinary course of business|highly regulated|actuarial)\b", re.I)
+
+
+def weight(paragraph):
+    return (len(WEIGHT.findall(paragraph)) + 3 * len(RULING.findall(paragraph))
+            - 3 * len(BOILERPLATE.findall(paragraph)))
 HEADING = re.compile(r"^(?:part\s+ii\W*)?(?:item\s*(?:1|3)\.?\s*[-–—:.]?\s*)?legal proceedings\.?$", re.I)
 NEXT_ITEM = re.compile(r"^(?:part\s+[iv]+\b|item\s*\d+[a-c]?\b)", re.I)
 BLOCKS = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table"}
@@ -155,7 +166,7 @@ def legal_text(document):
 def legal_excerpt(body, limit=EXCERPT_LIMIT):
     """Paragraphs with amounts, settlements and rulings first, each shortened, shown in filing order."""
     paragraphs = [line for line in body.split("\n") if line]
-    ranked = sorted(range(len(paragraphs)), key=lambda i: (-len(WEIGHT.findall(paragraphs[i])), i))
+    ranked = sorted(range(len(paragraphs)), key=lambda i: (-weight(paragraphs[i]), i))
     chosen, size = set(), 0
     for i in ranked:
         text = paragraphs[i] if len(paragraphs[i]) <= PARAGRAPH_LIMIT else paragraphs[i][:PARAGRAPH_LIMIT].rstrip() + "…"

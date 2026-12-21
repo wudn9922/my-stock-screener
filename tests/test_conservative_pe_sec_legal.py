@@ -71,6 +71,14 @@ class LegalNoteTests(unittest.TestCase):
         self.assertIn("$26 million reserve", text)
         self.assertEqual(legal.legal_excerpt(f"{INQUIRY}\n{LAWSUIT}").split("\n"), [INQUIRY, LAWSUIT])
 
+    def test_verdicts_outrank_insurance_boilerplate(self):
+        insurance = ("Our subsidiaries are self-insured for professional and general liability up to $20 million per "
+                     "occurrence, with commercial insurance above $3 million, $10 million and $5 million per occurrence.")
+        verdict = ("In September 2025 a jury returned a verdict against the hospital, including punitive damages; "
+                   "we have appealed the judgment.")
+        text = legal.legal_excerpt("\n".join([insurance, verdict]), limit=len(verdict) + 5)
+        self.assertEqual(text, verdict)
+
 
 class LegalFetchTests(unittest.TestCase):
     def setUp(self):
@@ -116,6 +124,23 @@ class LegalFetchTests(unittest.TestCase):
         found = releases.load_legal({"symbol": "UHS", "market": "US"}, TODAY + dt.timedelta(days=105), cache=self.cache)
         self.assertEqual((found["form"], found["url"]), ("10-K", url))
         self.assertIn("$40 million", found["excerpt"])
+
+    def test_a_note_cut_by_an_older_reader_is_read_again_once(self):
+        self.fetch()
+        document = json.loads((self.cache / "UHS.json").read_text())
+        document.pop("legalReader")
+        (self.cache / "UHS.json").write_text(json.dumps(document))
+        self.assertEqual(self.fetch(TODAY + dt.timedelta(days=1)), (1, 0))  # same filing, read again
+        self.assertEqual(self.http.get.call_count, 4)
+        self.assertEqual(self.fetch(TODAY + dt.timedelta(days=2)), (0, 0))
+        self.assertEqual(self.http.get.call_count, 4)
+
+    def test_focus_only_reads_just_the_named_stocks(self):
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=self.http, today=TODAY,
+                                        financials=self.financials, focus=("ZTS",), focus_only=True), (0, 0))
+        self.http.get.assert_not_called()
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=self.http, today=TODAY,
+                                        financials=self.financials, focus=("UHS",), focus_only=True), (1, 0))
 
     def test_note_and_releases_share_the_cache_file(self):
         self.fetch()

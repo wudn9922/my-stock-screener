@@ -38,6 +38,7 @@ LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
+LEGAL_READER = 2  # the whole note (was cut at 12,000 characters): notes kept by an older reader are read again
 READER = 2  # bumped when the reader can find releases an older one missed; text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
@@ -231,7 +232,7 @@ def legal_due(cache, symbol, today):
     """Never looked up, or looked up a month ago and the filing read then is a quarter old."""
     document = read_document(cache, symbol)
     checked = iso_day(document.get("legalCheckedOn"))
-    if checked is None:
+    if checked is None or document.get("legalReader", 1) < LEGAL_READER:
         return True
     if (today - checked).days < LEGAL_RECHECK_GAP:
         return False
@@ -242,8 +243,10 @@ def legal_due(cache, symbol, today):
 def read_legal(http, cache, symbol, submissions, cik, today):
     """Keep the newest 10-Q/10-K's litigation paragraphs; one document request only when the filing is new."""
     filing = legal_note.legal_filing(submissions, cik, today)
-    old = read_document(cache, symbol).get("legal")
-    if filing is None or valid_legal(old) and old["accession"] == filing["accession"]:
+    document = read_document(cache, symbol)
+    old = document.get("legal")
+    if filing is None or (valid_legal(old) and old["accession"] == filing["accession"]
+                          and document.get("legalReader", 1) >= LEGAL_READER):
         keep(cache, symbol, None, today, legal_checked_on=today.isoformat())
         return False
     body = legal_note.legal_text(http.get(filing["url"]))
@@ -265,6 +268,10 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
         payload["legal"] = legal if legal is not None else document["legal"]
     if legal_checked_on or iso_day(document.get("legalCheckedOn")):
         payload["legalCheckedOn"] = legal_checked_on or document["legalCheckedOn"]
+    if legal_checked_on:
+        payload["legalReader"] = LEGAL_READER  # every legal lookup is made by this reader
+    elif isinstance(document.get("legalReader"), int):
+        payload["legalReader"] = document["legalReader"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -361,8 +368,10 @@ def unread_releases(cache, symbols, today):
 
 
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=()):
-    """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown."""
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False):
+    """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
+
+    focus_only: read nothing but the named stocks (a manual comparison that needs their filings now)."""
     today = today or dt.datetime.now(dt.timezone.utc).date()
     try:
         radar_data = json.loads(Path(radar).read_text())
@@ -371,7 +380,8 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     covered_symbols = report_symbols(reports)
     todo = [row for row in candidates(radar_data, covered_symbols, today)
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}]
-    todo = [*todo, *unread_releases(cache, sorted(covered_symbols), today)][:limit]
+    todo = [row for row in [*todo, *unread_releases(cache, sorted(covered_symbols), today)]
+            if not focus_only or row["symbol"] in focus][:limit]
     ciks = known_ciks(radar_data)
     order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
     waiting = [symbol for symbol in order if not history_read(symbol, cache)][:history]
@@ -381,6 +391,10 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                and (Path(reports) / path.name).is_file() and path.stem in ciks]
     legal_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
                   if legal_due(cache, symbol, today)][:history]
+    if focus_only:
+        named = set(focus)
+        waiting = [symbol for symbol in waiting if symbol in named]
+        legal_todo = [symbol for symbol in legal_todo if symbol in named]
     if not todo and not waiting and not legal_todo:
         return 0, 0
     if http is None:
@@ -473,12 +487,16 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("command", choices=["fetch"])
     cli.add_argument("--limit", type=int, default=MAX_FILINGS)
+    cli.add_argument("--focus-only", action="store_true", help="read only the stocks in CONSERVATIVE_PE_FOCUS")
     opts = cli.parse_args()
     try:
         # Stocks named for a manual run have their half-year history read first.
         focus = [part for part in re.split(r"[\s,]+", os.environ.get("CONSERVATIVE_PE_FOCUS", "").upper())
                  if SYMBOL.fullmatch(part)]
-        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus)
+        if opts.focus_only and not focus:
+            print("No named stocks; nothing read.")
+            return
+        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus, focus_only=opts.focus_only)
     except ValueError as error:  # e.g. no declared SEC contact: analysis goes on without releases
         print(f"SEC earnings releases not read: {type(error).__name__}")
         return
