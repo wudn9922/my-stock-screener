@@ -2034,7 +2034,7 @@ export function App({
                     <div className="default-ma-chip" data-default-indicator-id={defaultMovingAverage(symbol, tf).id} data-testid="default-ma-chip"
                       title="尚未設定均線時預設顯示，不會儲存為個股均線">
                       <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
-                      <small>預設</small>
+
                       <span className="indicator-value" data-indicator-value />
                     </div>
                   )}
@@ -2048,6 +2048,7 @@ export function App({
                       </span>
                     </div>
                   )}
+                  <button type="button" className="inspection-more" hidden />
                 </div>
               {showMaReturnControl && (
                 <div ref={maReturnReadoutRef} hidden={!showMaReturns} className="ma-return-readout"

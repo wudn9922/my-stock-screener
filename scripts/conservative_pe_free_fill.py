@@ -35,8 +35,9 @@ ROUTES = {
     "orca-v41": (pe.ORCA_SECRET, "deepseek/deepseek-v4.1-flash-free"),
     "zro-v41": (pe.ZRO_SECRET, pe.ZRO_MODEL),
 }
-# Owner's choice (2026-12-15): max reasoning, 16000 output tokens, up to 300 s per answer.
-MAX_OUTPUT_TOKENS = 16000
+# Owner's choice (2026-12-15): max reasoning, up to 300 s per answer. 16000 tokens cut off a Max answer on
+# half a year of evidence (2026-12-21), so the cap covering reasoning and output is doubled.
+MAX_OUTPUT_TOKENS = 32000
 TIMEOUT_SECONDS = 300
 REASONING_EFFORT = "max"
 MAX_CALLS = 50  # Keep the existing Atlas cap, independent of an upstream alias's allowance.
@@ -147,6 +148,15 @@ def qwen_reports(selected, output):
     return [row[2] for row in sorted(rows, key=lambda row: row[:2])]
 
 
+def evidence_failure(error):
+    """A safe reason for a stock without evidence: fixed codes and exception class names only, never messages."""
+    if isinstance(error, (pe.Invalid, pe.Skipped)):
+        return pe.stock_failure_reason(error)
+    if isinstance(error, pe.RssUnavailable) and re.fullmatch(r"rss-(?:http-[0-9]{3}|timeout)", str(error)):
+        return f"evidence unavailable ({error})"
+    return f"evidence unavailable ({type(error).__name__})"
+
+
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None,
             *, pinned_lower=None, window=pe.REFRESH_DAYS):
     """factories: {route: Providers}. Returns rows of (symbol, route, status, reason).
@@ -165,7 +175,7 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
         except (pe.Invalid, pe.Skipped, pe.Transient, requests.RequestException, KeyError, TypeError,
                 ValueError, pe.ET.ParseError) as error:
             # RSS outages raise Invalid; skip the stock instead of ending the whole comparison.
-            reason = pe.stock_failure_reason(error) if isinstance(error, (pe.Invalid, pe.Skipped)) else "evidence unavailable"
+            reason = evidence_failure(error)
             rows.append((symbol, "-", "skipped", reason))
             print(f"compare_result route=- symbol={pe.normalize(symbol) or '-'} status=skipped reason={reason}", flush=True)
             continue
@@ -199,7 +209,7 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
                         answer = providers.analyze(public, news, segments, one_post=True)
                     else:
                         answer = providers.analyze(public, news, segments)
-                    pe.write_report(target / (safe + ".json"), public, answer, current())
+                    pe.write_report(target / (safe + ".json"), public, answer, current(), window=window)
                     status, reason = "written", "Report written"
                 except (pe.Skipped, pe.StopRun) as error:
                     status, reason = "skipped", pe.stock_failure_reason(error)

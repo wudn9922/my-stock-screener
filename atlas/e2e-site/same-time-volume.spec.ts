@@ -1,3 +1,4 @@
+import { expectInspectionVolume } from '../e2e-support/inspection-format';
 import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { readFileSync } from 'node:fs';
@@ -250,7 +251,7 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   // A session mismatch is not proof of which bar is wrong: the OHLC header and volume
   // legend still show prices and the unmodified final bar, not a fabricated single-bar warning.
   await expect(page.getByTestId('ohlc-header')).toContainText(/O [\d,.]+.*C [\d,.]+/);
-  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('1,000,000 股');
+  await expectInspectionVolume(page, page.locator('[data-legacy-volume] [data-volume-value]'), '1,000,000 股', '100萬股');
   await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
@@ -264,7 +265,7 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   nextSession = true;
   await page.clock.setFixedTime(new Date((start + 86400 + 4600) * 1000));
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');
-  await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('3,000,000 股');
+  await expectInspectionVolume(page, page.locator('[data-legacy-volume] [data-volume-value]'), '3,000,000 股', '300萬股');
   await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
   await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
@@ -402,7 +403,7 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
   for (const selector of ['[data-volume-value]', '[data-volume-average]']) {
     const field = page.locator(selector);
     await expect(field).toBeVisible();
-    await expect(field).toHaveText('271,591,579 股');
+    await expectInspectionVolume(page, field, '271,591,579 股', '2.72億股');
     expect(await field.evaluate(el => {
       const strip = el.closest('.indicator-chips')!.getBoundingClientRect();
       const range = document.createRange();

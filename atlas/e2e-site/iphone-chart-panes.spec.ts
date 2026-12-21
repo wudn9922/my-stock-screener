@@ -1,3 +1,4 @@
+import { expectInspectionDate } from '../e2e-support/inspection-format';
 import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { closePanel, openPanel } from '../e2e/site-helpers';
@@ -214,7 +215,7 @@ for (const symbol of symbols) {
     await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
     await expect.poll(() => page.evaluate(() => [innerWidth, devicePixelRatio])).toEqual([390, 3]);
     const latest = page.getByTestId('ohlc-header');
-    await expect(latest).toContainText('2026/12/11 · O ');
+    await expectInspectionDate(page, latest, '2026/12/11');
     const canvas = plotRows(page).first().locator('td:nth-child(2) canvas').last();
     const board = page.getByTestId('chart');
     const pe = page.getByTestId('pe-history-pane');
@@ -306,8 +307,9 @@ for (const symbol of symbols) {
     await expect(latest).not.toHaveText(home!);
     await expect(flow).not.toHaveText(flowHome!);
     await expect(pe).not.toHaveText(peHome!);
-    const chosen = /^2026\/(\d{2})\/(\d{2})/.exec((await latest.textContent())!)!;
+    const chosen = /^2026\/(\d{2})\/(\d{2})/.exec((await latest.getAttribute('title'))!)!;
     expect(chosen).not.toBeNull();
+    await expectInspectionDate(page, latest, chosen[0]);
     await expect(flow).toContainText(chosen[0] + ' 外資');
     await expect(pe).toContainText(chosen[0]);
     await expect.poll(() => paint('foreign', 'plot')).toContain(chosen[0] + ' 外資');
@@ -355,10 +357,10 @@ test('iPhone index-to-stock switch restores stock volume units; Taiwan 5m label 
   await expect(page.locator('.search-results [role="option"]').first()).toBeVisible();
   await input.press('Enter');
   await expect(page.getByTestId('active-symbol')).toHaveText('2330.TW');
-  await expect(page.getByTestId('ohlc-header')).toContainText('2026/12/11 · O ');
+  await expectInspectionDate(page, page.getByTestId('ohlc-header'), '2026/12/11');
   await expect(page.locator('[data-indicator-volume-label]')).toHaveText('成交量');
   await page.goto('./?page=chart&symbol=1618.TW&tf=5m');
-  await expect(page.getByTestId('ohlc-header')).toContainText('2026/12/11 13:25 · O ');
+  await expectInspectionDate(page, page.getByTestId('ohlc-header'), '2026/12/11 13:25');
 });
 
 test('iPhone foreign scale changes cleanly from a mounted wider chart', async ({ page }) => {
@@ -425,7 +427,7 @@ for (const symbol of symbols) {
     await page.setViewportSize({ width: 390, height: 844 });
     await fixtures(page, {delayedFlow:true, wideHoldings:true});
     await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
-    await expect(page.getByTestId('ohlc-header')).toContainText('2026/12/11 · O ');
+    await expectInspectionDate(page, page.getByTestId('ohlc-header'), '2026/12/11');
     await openPanel(page, 'indicators');
     await page.getByRole('checkbox', { name: foreign }).setChecked(true);
     await page.getByRole('checkbox', { name: historicalPe }).setChecked(true);

@@ -75,12 +75,12 @@ class RouteTests(unittest.TestCase):
                        "deepseek-v4.2-flash-1214", "deepseek-v4.1-flash-1214x"):
             self.assertFalse(pe.orcarouter_model_matches(actual, requested), actual)
 
-    def test_route_effort_and_existing_16000_tokens_and_300_seconds(self):
+    def test_route_effort_32000_tokens_and_300_seconds(self):
         for name in fill.ROUTES:
             row = fill.route_row(name, 50)
             pe.check_openrouter(row)
             self.assertEqual((row["reasoning_effort"], row["max_output_tokens"], row["timeout_seconds"]),
-                             ("max", 16000, 300))
+                             ("max", 32000, 300))
             self.assertEqual(row["model"], fill.ROUTES[name][1])
 
     def test_orca_1214_checks_live_exact_free_catalog_without_credentials(self):
@@ -169,7 +169,7 @@ class RouteTests(unittest.TestCase):
                 self.assertEqual(call.kwargs["headers"]["X-OrcaRouter-Include-Cost"], "true")
                 self.assertEqual(call.kwargs["json"]["model"], pinned)
                 self.assertEqual(call.kwargs["json"]["reasoning_effort"], "max")
-                self.assertEqual(call.kwargs["json"]["max_tokens"], 16000)
+                self.assertEqual(call.kwargs["json"]["max_tokens"], 32000)
                 self.assertNotIn("models", call.kwargs["json"])
                 self.assertNotIn("provider", call.kwargs["json"])
                 if tag.startswith(("exact-free-alias", "observed-1214-snapshot")):
@@ -287,7 +287,7 @@ class RouteTests(unittest.TestCase):
     def test_validator_still_rejects_out_of_range_limits(self):
         row = fill.route_row("orca-hy4", 50)
         for bad in (dict(timeout_seconds=301), dict(reasoning_effort="ultra"), dict(daily_limit=51),
-                    dict(max_output_tokens=16385), dict(model="tencent/hy4-preview")):
+                    dict(max_output_tokens=32769), dict(model="tencent/hy4-preview")):
             with self.assertRaises(pe.Invalid):
                 pe.check_openrouter(dict(row, **bad))
         with self.assertRaises(pe.Invalid):
@@ -297,7 +297,7 @@ class RouteTests(unittest.TestCase):
         self.assertNotIn("reasoning_effort", daily)
         self.assertEqual(daily["timeout_seconds"], 180)
 
-    def test_request_body_asks_for_max_effort_and_16000_tokens(self):
+    def test_request_body_asks_for_max_effort_and_32000_tokens(self):
         session = Mock()
         session.post.return_value = completion("tencent/hy4-preview-free")
         providers = fill.make_providers(session, ENV, "orca-hy4", 5, 10_000, current=lambda: NOW,
@@ -306,7 +306,7 @@ class RouteTests(unittest.TestCase):
             providers.analyze(*evidence(company("A")))
         call = session.post.call_args
         self.assertEqual(call.args[0], pe.ORCA_BASE + "/chat/completions")
-        self.assertEqual((call.kwargs["json"]["reasoning_effort"], call.kwargs["json"]["max_tokens"]), ("max", 16000))
+        self.assertEqual((call.kwargs["json"]["reasoning_effort"], call.kwargs["json"]["max_tokens"]), ("max", 32000))
         self.assertEqual(call.kwargs["json"]["model"], "tencent/hy4-preview-free")
 
 
@@ -381,6 +381,13 @@ class CompareTests(unittest.TestCase):
                           ["--mode", "compare", "--routes", "orca-v41-1214", "--symbols", "A,B,C,D,E,F,G"]):
                 with self.subTest(flags=flags), self.assertRaisesRegex(pe.Invalid, "Request counts out of range"):
                     fill.main(["--selector", "unused", *flags])
+
+    def test_evidence_failures_name_only_codes_and_classes(self):
+        self.assertEqual(fill.evidence_failure(pe.RssUnavailable("rss-http-429")), "evidence unavailable (rss-http-429)")
+        self.assertEqual(fill.evidence_failure(pe.RssUnavailable("https://x?key=secret")),
+                         "evidence unavailable (RssUnavailable)")
+        self.assertEqual(fill.evidence_failure(KeyError("secret")), "evidence unavailable (KeyError)")
+        self.assertEqual(fill.evidence_failure(pe.Invalid("RSS unavailable")), "RSS unavailable")
 
     def test_three_news_outages_in_a_row_end_the_run(self):
         with TemporaryDirectory() as directory:

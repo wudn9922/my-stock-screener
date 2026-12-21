@@ -1,30 +1,7 @@
-import { expect, type Locator, type Page } from '@playwright/test';
+import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { mockMarketLogin } from './account-fixture';
-import { mockSite, yahooChart } from './mocks';
-
-async function examples(page: Page) {
-  await page.route(/^https:\/\//, route => route.abort());
-  await mockMarketLogin(page);
-  await mockSite(page);
-  await page.route(url => url.pathname.endsWith('/market-chart'), route => {
-    const q = new URL(route.request().url()).searchParams;
-    if (q.has('mexcMarket')) {
-      const time = Array.from({ length: 100 }, (_, i) => 1772323200 + i * 86400);
-      const open = time.map((_, i) => 100 + (i % 7)), high = open.map(v => v + 2);
-      const low = open.map(v => v - 1), close = open.map(v => v + 1), vol = time.map(() => 25);
-      return route.fulfill({ json: { success: true, code: 0, data: { time, open, high, low, close, vol } } });
-    }
-    if (q.get('symbol') === 'AMZN' && q.get('interval') === '1d') {
-      const data = yahooChart('AMZN', '1d'), r = data.chart.result[0]!;
-      // Loaded history has an old split but the visible window does not.
-      const date = r.timestamp[0]!;
-      Object.assign(r, { events: { splits: { [date]: { date, numerator: 2, denominator: 1, splitRatio: '2:1' } } } });
-      return route.fulfill({ json: data });
-    }
-    return route.fallback();
-  });
-}
+import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { settleLayout } from './layout';
 
 async function height(price: Locator) { return Math.round((await price.boundingBox())!.height); }
 
@@ -41,13 +18,25 @@ async function inspectionFit(overlay: Locator) {
         && [...range.getClientRects()].every(rect => rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1
           && rect.top >= bounds.top - 1 && rect.bottom <= bounds.bottom + 1);
     };
-    const a = headline.getBoundingClientRect(), b = volume?.getBoundingClientRect();
+    // The heading is a two-row subgrid. Its empty second-column space is
+    // deliberately occupied by volume; check the *rendered glyphs*, not
+    // the transparent grid container, against the volume glyphs.
+    const glyphs = (node: Element) => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0);
+    };
+    const prices = headline.querySelector('.inspection-prices')!, change = headline.querySelector('.inspection-change')!;
+    const words = [...glyphs(prices), ...glyphs(change)];
+    const volumes = volume ? glyphs(volume) : [];
     return {
       inPricePlot: bounds.left >= plot.left - 1 && bounds.right <= plot.right + 1
         && bounds.top >= plot.top - 1 && bounds.bottom <= plot.bottom + 1,
       headlineFits: fits(headline),
       volumeFits: !volume || fits(volume),
-      separateVolume: !b || a.right <= b.left + 1 || a.bottom <= b.top + 1,
+      separateVolume: !volume || (words.length >= 2 && volumes.length > 0
+        && words.every(a => volumes.every(b => a.right <= b.left + 1 || a.left >= b.right - 1
+          || a.bottom <= b.top + 1 || a.top >= b.bottom - 1))),
     };
   });
 }
@@ -58,7 +47,7 @@ for (const [market, url] of [
 ] as const) {
   test(`C5: ${market} candle readout occupies no idle space and inspecting leaves the price pane unchanged`, async ({ page, isMobile }, info) => {
     await page.setViewportSize(isMobile ? { width:390,height:844 } : { width:1440,height:900 });
-    await examples(page);
+    await chartExamples(page);
     await page.goto('./' + url);
     const host = page.locator('.chart-host'), overlay = page.locator('.chart-stage .chart-overlay');
     await expect(overlay.locator('.ohlc-header,.candle-ohlc').first()).toContainText('O ');
@@ -68,11 +57,9 @@ for (const [market, url] of [
       const file = info.outputPath('batch21-chart-' + market + '-' + name + '.png');
       await page.screenshot({ path: file }); await info.attach(market + '-' + name,{path:file,contentType:'image/png'});
     };
-    const idle = await height(price);
-    console.log('price-pane',info.project.name,market,idle);
-    await info.attach('price-pane-height',{body:String(idle)+' CSS px',contentType:'text/plain'});
-    await screenshot('idle');
     await expect(overlay).toBeHidden();
+    await settleLayout(page);
+    await screenshot('idle');
     expect(await overlay.evaluate(e => getComputedStyle(e).position)).toBe('absolute');
     expect(Math.abs((await host.boundingBox())!.y - (await page.locator('.chart-plot-frame').boundingBox())!.y)).toBeLessThanOrEqual(1);
     if (market === 'us') {
@@ -81,12 +68,15 @@ for (const [market, url] of [
       await expect(rail).toBeHidden();
       await expect(page.locator('.chart-pe-history')).toHaveCount(0);
     }
+    // Measure the painted, font-settled chart, not the placeholder laid out
+    // before the offscreen study/price-axis fonts were available. Neither
+    // showing nor clearing a crosshair may change this height by even 1px.
+    await settleLayout(page);
+    const idle = await height(price);
+    console.log('price-pane',info.project.name,market,idle);
+    await info.attach('price-pane-height',{body:String(idle)+' CSS px',contentType:'text/plain'});
     const box = (await price.boundingBox())!, x = box.x + box.width * .64, y = box.y + box.height * .45;
-    if (isMobile) {
-      // Playwright WebKit exposes taps but not held contacts. Exercise its native
-      // PointerEvent API for a held finger, then separately exercise a real tap below.
-      await price.locator('..').dispatchEvent('pointerdown',{pointerType:'touch',pointerId:41,clientX:x,clientY:y,buttons:1,bubbles:true});
-    } else await page.mouse.move(x,y);
+    if (isMobile) await page.touchscreen.tap(x,y); else await page.mouse.move(x,y);
     await expect(overlay).toBeVisible();
     await expect(overlay.locator('.ohlc-header,.candle-ohlc').first()).toContainText('C ');
     await expect.poll(() => height(price)).toBe(idle);
@@ -96,10 +86,12 @@ for (const [market, url] of [
     });
     await screenshot('inspection');
     if (isMobile) {
-      await price.locator('..').dispatchEvent('pointerup',{pointerType:'touch',pointerId:41,clientX:x,clientY:y,bubbles:true});
-      await expect(overlay).toBeHidden();
-      await page.touchscreen.tap(x,y);
-    } else { await page.mouse.click(x,y); await expect(overlay).toBeHidden(); await page.mouse.move(1,1); }
+      await page.touchscreen.tap(box.x + box.width - 2,y); // future whitespace
+    } else {
+      await page.mouse.click(x,y);
+      await expect(overlay).toBeVisible();
+      await page.mouse.move(1,1);
+    }
     await expect(overlay).toBeHidden();
     await expect.poll(() => height(price)).toBe(idle);
     const manage = page.locator('.chart-toolbar').getByRole('button', { name:'管理指標', exact:true });

@@ -18,6 +18,7 @@ import {
   LineSeries,
   ColorType,
   CrosshairMode,
+  TrackingModeExitMode,
   type IChartApi,
   type IPaneApi,
   type IPriceLine,
@@ -28,6 +29,9 @@ import {
   type UTCTimestamp,
   type MouseEventParams,
 } from 'lightweight-charts';
+import { bindInspectionDetails, fitInspectionChips } from './InspectionDetails';
+import { inspectionCorner, inspectionDate, inspectionVolume, renderInspectionHeader } from './InspectionReadout';
+import { CompactMaAxis, type MaBadge } from './CompactMaAxis';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, listedTailRange, restoreViewRange, type ViewRange } from './ChartPreferences';
 import { applyChartDateRange, resolveChartDate, type DateJumpResult } from './ChartDateJump';
@@ -60,16 +64,17 @@ import { averageTrueRange } from '../indicators/AverageTrueRange';
 import { calendarDate, getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession, followForeignSession } from '../ui/foreignSessionSelection';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
-import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice } from './AxisAppearance';
+import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
 import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
 import { hasUnverifiedChartVolume } from './RutVolumePresentation';
+export interface InspectedPriceStudy { name: string; text: string; color: string }
 export interface ChartCallbacks {
   defaults?: (type: ToolKind) => Partial<DrawingStyle>;
   horizontalPrice?: (symbol: string, price: number) => number;
   commit: (symbol: string, drawings: Drawing[], label: string, timeframe: Timeframe) => void;
   selection: (id: string | null, point?: Point) => void;
   /** Optional exchange-native inspection values; never format crypto volume as stock shares/lots. */
-  inspectVolume?: (volume: number | null, volumeMA20: number | null) => void;
+  inspectVolume?: (volume: number | null, volumeMA20: number | null, prices: readonly InspectedPriceStudy[]) => void;
   tool: (t: ActiveTool) => void;
   view: (symbol: string, timeframe: Timeframe, range: ViewRange) => void;
 }
@@ -80,6 +85,8 @@ export class ChartEngine {
   private latestPrice: number | null = null;
   private showCrosshairAxis = true;
   private crosshairAxisRendered = true;
+  private crosshairAxisY: number | null = null;
+  private readonly crosshairTicks = new CrosshairTickMask(price => this.candles.priceToCoordinate(price), axisFontSize);
   private readonly latestAxisView: ISeriesPrimitiveAxisView = {
     coordinate: () => -10_000,
     fixedCoordinate: () => this.latestAxisY() ?? undefined,
@@ -93,6 +100,13 @@ export class ChartEngine {
   private readonly latestAxisViews = [this.latestAxisView];
   private readonly latestAxisBadge: ISeriesPrimitive<Time> = { priceAxisViews: () => this.latestAxisViews };
 
+  private readonly compactMaAxis = new CompactMaAxis({
+    height: () => this.chart.panes()[0]?.getHeight() ?? 0,
+    latestY: () => this.latestAxisY(),
+    y: price => this.candles.priceToCoordinate(price),
+    format: price => this.priceFormatter?.(price) ?? formatPrice(price, this.pricePrecision),
+    fontSize: axisFontSize,
+  });
   private readonly maAxisLines = new Map<string, IPriceLine>();
   private postAxisLine: IPriceLine | null = null;
   readonly volume: ISeriesApi<'Histogram'>;
@@ -143,6 +157,7 @@ export class ChartEngine {
   private header: HTMLElement;
   private sourceLabel: HTMLElement;
   private legend: HTMLElement | null;
+  private readonly inspectionDetails: ReturnType<typeof bindInspectionDetails>;
   private upDown = { up: palette.red, down: palette.green };
   constructor(
     readonly host: HTMLElement,
@@ -152,6 +167,7 @@ export class ChartEngine {
     legend?: HTMLElement,
   ) {
     this.header = header;
+    this.inspectionDetails = bindInspectionDetails(host, header);
     this.sourceLabel = sourceLabel;
     this.legend = legend ?? null;
     this.chart = createChart(host, {
@@ -204,6 +220,7 @@ export class ChartEngine {
     });
     this.markers = createSeriesMarkers(this.candles, [], { autoScale: false });
     this.candles.attachPrimitive(this.maReturnMarks);
+    this.candles.attachPrimitive(this.compactMaAxis);
     this.candles.attachPrimitive(this.latestAxisBadge);
     this.volume = this.chart.addSeries(HistogramSeries, {
       priceFormat: { type: 'volume' },
@@ -224,17 +241,15 @@ export class ChartEngine {
     });
     this.indicators = new IndicatorEngine(this.chart);
     this.detachReadout = followForeignSession(this.chart, chartReadoutSession(this.chart), undefined, {
-      // Blank space is not a historical candle on any phone chart. Use the
-      // same tap/hold/release rules for Taiwan, US and MEXC on narrow screens.
-      active: () => this.compactPhone?.matches === true,
+      // Only the compact Taiwan chart has its historical hold-to-read policy.
+      active: () => this.compactTaiwan(),
       hasBar: time => this.barIndices.has(time),
       clear: () => this.restoreLatestReadout(),
+      pinTap: (time, y) => this.pinCompletedInspection(time, y),
+      cancelTap: () => this.cancelTapFrame(),
     });
     this.chart.subscribeCrosshairMove(this.crosshair);
-    host.addEventListener('pointerdown', this.beginInspection, true);
-    host.addEventListener('pointermove', this.beginInspection, true);
-    host.addEventListener('pointerleave', this.endInspection);
-    window.addEventListener('blur', this.endInspection);
+    window.addEventListener('blur', this.blurInspection);
     host.addEventListener('pointerup', this.scheduleView);
     host.addEventListener('pointerdown', this.pointerDown);
     host.addEventListener('pointermove', this.pointerMove, { passive: true });
@@ -273,10 +288,10 @@ export class ChartEngine {
     });
     this.candles.applyOptions({ priceFormat: {
       type: 'custom', base: 10 ** this.pricePrecision, formatter: formatter ?? price.format,
-      tickmarksFormatter: (values: readonly number[]) => values.map(value => {
+      tickmarksFormatter: (values: readonly number[]) => this.crosshairTicks.format(values, value => {
         // Suppress the whole tick, rather than painting over half its text.
         const y = this.compactTaiwan() ? this.candles.priceToCoordinate(value) : null;
-        return y !== null && this.nearLatestAxis(y) ? '' : (formatter ?? price.format)(value);
+        return y !== null && this.nearLatestAxis(y) ? '' : compactAxisPrice((formatter ?? price.format)(value));
       }),
     } });
     this.renderHeader();
@@ -294,10 +309,18 @@ export class ChartEngine {
     const last = this.latestAxisY();
     return last !== null && Math.abs(y - last) < axisFontSize() + 6;
   }
+  private syncTouchTracking() {
+    // End native *drag tracking* on release outside compact Taiwan. The last
+    // confirmed candle is re-pinned separately; leaving v5 in tracking mode
+    // would turn the user's next ordinary swipe back into crosshair dragging.
+    this.chart.applyOptions({ trackingMode: { exitMode: this.compactTaiwan()
+      ? TrackingModeExitMode.OnNextTap : TrackingModeExitMode.OnTouchEnd } });
+  }
   private updateCompactAxis = () => {
+    this.syncTouchTracking();
     const showNormalBadge = !this.compactTaiwan();
     this.latestCandleLine?.applyOptions({ axisLabelVisible: showNormalBadge });
-    for (const line of this.maAxisLines.values()) line.applyOptions({ axisLabelVisible: showNormalBadge });
+    this.syncMaAxis(this.indicatorInstances, this.bars);
     this.showCrosshairAxis = true;
     this.syncVolumePane(this.indicatorInstances);
     this.scheduleVisualFrame();
@@ -333,6 +356,7 @@ export class ChartEngine {
     this.setPostPrice(this.symbol, null);
     for (const line of this.maAxisLines.values()) this.candles.removePriceLine(line);
     this.maAxisLines.clear();
+    this.compactMaAxis.set([]);
     this.setLatestCandleLine();
     delete this.host.dataset.awayFromLatest;
     this.flushView();
@@ -412,6 +436,7 @@ export class ChartEngine {
     chartReadoutSession(this.chart).select(undefined);
     this.suppressCrosshairReadout = false;
     this.symbol = symbol;
+    this.syncTouchTracking();
     const volumeFormat = calendar === 'continuous-utc'
       ? { type: 'volume' as const, minMove: 0.00000001 }
       : { type: 'custom' as const, minMove: 1, formatter: (value: number) => formatMarketVolume(value, symbol) };
@@ -609,21 +634,27 @@ export class ChartEngine {
   private syncIndicators(instances: readonly IndicatorInstance[], bars: readonly Bar[], timeframe: Timeframe) {
     const display = hasUnverifiedChartVolume(this.symbol) ? instances.filter((i) => i.type !== 'Volume') : instances;
     this.indicators.sync(display, bars, timeframe, this.revision);
+    this.syncMaAxis(display, bars);
+  }
+  private syncMaAxis(display: readonly IndicatorInstance[], bars: readonly Bar[]) {
     // Native series lastValueVisible follows the viewport. Key badges to the actual last candle,
     // not the last visible candle, the hovered candle or a volume moving average.
     const lastTime = bars.at(-1)?.time;
     const retained = new Set<string>();
+    const compact: MaBadge[] = [];
     for (const i of display) {
       if (i.type === 'Volume' || !i.visible || i.symbol !== this.symbol || lastTime === undefined) continue;
       const price = this.indicators.valueAt(i.id, lastTime);
       if (price === null || !Number.isFinite(price)) continue; // warm-up or another timeframe
+      if (this.compactTaiwan()) { compact.push({ price, color: i.color }); continue; }
       retained.add(i.id);
       const line = this.maAxisLines.get(i.id);
-      if (line) line.applyOptions({ price, color: i.color, axisLabelVisible: !this.compactTaiwan() });
+      if (line) line.applyOptions({ price, color: i.color, axisLabelVisible: true });
       else this.maAxisLines.set(i.id, this.candles.createPriceLine({
-        price, color: i.color, lineVisible: false, axisLabelVisible: !this.compactTaiwan(), title: '',
+        price, color: i.color, lineVisible: false, axisLabelVisible: true, title: '',
       }));
     }
+    this.compactMaAxis.set(compact);
     for (const [id, line] of this.maAxisLines) {
       if (retained.has(id)) continue;
       this.candles.removePriceLine(line);
@@ -926,34 +957,56 @@ export class ChartEngine {
       this.scheduleView();
     }
   }
-  private inspectionPointer = false;
-  private touchReleaseUntil = -Infinity;
-  private beginInspection = (event: PointerEvent) => {
-    if ((event.target instanceof Element && event.target.closest('button,a,.corporate-event-detail')) ||
-        (event.pointerType === 'mouse' && performance.now() < this.touchReleaseUntil)) return;
-    this.inspectionPointer = true;
-    if (event.type !== 'pointerdown' || event.pointerType === 'mouse' || this.controller?.machine.tool !== 'select') return;
-    const rect = this.host.getBoundingClientRect();
-    const x = event.clientX - rect.left - this.chart.priceScale('left').width();
-    const y = event.clientY - rect.top;
-    const time = x >= 0 && x < this.chart.timeScale().width() ? this.chart.timeScale().coordinateToTime(x) : null;
-    const price = this.candles.coordinateToPrice(y);
-    if (typeof time !== 'number' || !this.barIndices.has(time) || price === null || y < 0 || y >= this.chart.panes()[0]!.getHeight()) return;
-    // Short touches need not wait for Lightweight Charts' deferred long press.
-    this.chart.setCrosshairPosition(price, time, this.candles);
-    this.ohlcBar = this.bars[this.barIndices.get(time)!] ?? null;
-    this.host.toggleAttribute('data-inspecting', true);
+  private tapFrame = 0;
+  private cancelTapFrame() {
+    if (this.tapFrame) cancelAnimationFrame(this.tapFrame);
+    this.tapFrame = 0;
+  }
+  private setInspecting(visible: boolean) {
+    if (visible) this.host.toggleAttribute('data-inspecting', true);
+    else {
+      this.host.removeAttribute('data-inspecting');
+      this.inspectionDetails.clear();
+    }
+  }
+  private endInspection() {
+    this.cancelTapFrame();
+    this.crosshairAxisY = null;
+    this.setInspecting(false);
+  }
+  private blurInspection = () => {
+    if (this.bars.length) this.restoreLatestReadout();
+    else this.endInspection();
+  };
+  /** Short taps do not place a cursor in v5. On foreign long-press release,
+   * retain the last inspected point without retaining active drag mode.
+   * Apply AFTER native touchend, never at pointerdown or during a pan. */
+  private pinCompletedInspection(time: number, y: number) {
+    this.cancelTapFrame();
+    if (this.controller?.machine.tool !== 'select') return;
+    this.tapFrame = requestAnimationFrame(() => {
+      this.tapFrame = 0;
+      const bar = this.bars[this.barIndices.get(time) ?? -1];
+      const price = this.candles.coordinateToPrice(y);
+      if (!bar || price === null) return;
+      this.chart.setCrosshairPosition(price, time as UTCTimestamp, this.candles);
+      // Programmatic v5 positioning expressly does not emit crosshairMove.
+      this.showCrosshairAxis = !this.compactTaiwan() || !this.nearLatestAxis(y);
+      this.crosshairAxisY = y;
+      this.applyInspection(bar, true);
+    });
+  }
+  private applyInspection(bar: Bar | null, visible: boolean) {
+    this.ohlcBar = bar;
+    this.setInspecting(visible && !!bar);
     this.scheduleVisualFrame();
-  };
-  private endInspection = () => {
-    this.inspectionPointer = false;
-    this.host.removeAttribute('data-inspecting');
-  };
+  }
   private restoreLatestReadout() {
     this.endInspection();
     this.suppressCrosshairReadout = true;
     this.chart.clearCrosshairPosition();
     this.suppressCrosshairReadout = false;
+    chartReadoutSession(this.chart).select(undefined);
     this.ohlcBar = this.bars.at(-1) ?? null;
     this.maReturnSelectedTime = null;
     this.showCrosshairAxis = true;
@@ -967,10 +1020,11 @@ export class ChartEngine {
     this.showCrosshairAxis = !this.compactTaiwan() || !param.point || param.paneIndex !== 0 || !this.nearLatestAxis(param.point.y);
     const data = param.seriesData.get(this.candles);
     // Missing point means the crosshair left the pane. A point with no candle is drawing space.
-    this.ohlcBar = !param.point ? (this.bars.at(-1) ?? null)
-      : data && 'open' in data ? (data as unknown as Bar) : null;
-    this.host.toggleAttribute('data-inspecting', this.inspectionPointer && !!param.point && !!data && 'open' in data);
-    this.scheduleVisualFrame();
+    const bar = typeof param.time === 'number' && data && 'open' in data
+      ? this.bars[this.barIndices.get(param.time) ?? -1] ?? null : null;
+    this.crosshairAxisY = bar && param.paneIndex === 0 ? param.point?.y ?? null : null;
+    if (param.point && !bar) this.chart.clearCrosshairPosition();
+    this.applyInspection(param.point ? bar : this.bars.at(-1) ?? null, !!param.point && !!bar);
   };
   private scheduleVisualFrame() {
     if (this.ohlcRaf) return;
@@ -1008,9 +1062,8 @@ export class ChartEngine {
   };
   private pointerEnd = (event: PointerEvent) => {
     if (!this.activePointers.delete(event.pointerId)) return;
-    if (event.pointerType !== 'mouse') this.touchReleaseUntil = performance.now() + 650;
-    if (this.inspectionPointer && this.bars.length) this.restoreLatestReadout();
-    else this.endInspection();
+    // Releasing a pointer is not leaving a candle: v5 can leave a tracked
+    // cursor on screen after touchend (and always after a mouse click).
     this.scheduleStrokeRefresh();
   };
   private clearActivePointers = () => {
@@ -1034,10 +1087,34 @@ export class ChartEngine {
   private syncInspectionBounds() {
     const frame = this.host.parentElement;
     if (!frame?.classList.contains('chart-plot-frame')) return;
-    for (const axis of ['left', 'right'] as const) {
-      const property = '--chart-inspect-' + axis;
-      const inset = this.chart.priceScale(axis, 0).width() + 'px';
+    // The rendered pane may lag a scale visibility change by one layout pass.
+    // LWC priceScale().width() can throw when the new axis widget isn't
+    // mounted yet (e.g. licensed foreign-flow across a viewport breakpoint).
+    // Read the mounted price pane's real gutters, not its pending options.
+    const row = this.chart.panes()[0]?.getHTMLElement();
+    if (row?.tagName !== 'TR') return;
+    const cells = (row as HTMLTableRowElement).cells;
+    if (cells.length !== 3 || !cells[1]?.offsetWidth) return;
+    const gutters = [['left', cells[0]!.offsetWidth], ['right', cells[2]!.offsetWidth]] as const;
+    for (const [axis, width] of gutters) {
+      const property = '--chart-inspect-' + axis, inset = width + 'px';
       if (frame.style.getPropertyValue(property) !== inset) frame.style.setProperty(property, inset);
+    }
+  }
+  private placeInspection(bar: Bar) {
+    if (!this.host.hasAttribute('data-inspecting')) return;
+    const frame = this.host.parentElement, overlay = this.header.closest<HTMLElement>('.chart-overlay');
+    if (!frame || !overlay || overlay.parentElement !== frame) return;
+    const scale = this.chart.timeScale(), firstPane = this.chart.panes()[0];
+    const x = scale.timeToCoordinate(bar.time as UTCTimestamp);
+    const high = this.candles.priceToCoordinate(bar.high), low = this.candles.priceToCoordinate(bar.low);
+    if (!firstPane || x === null || high === null || low === null) return;
+    const safeHeight = firstPane.getHeight() * (this.dailyVolumePane ? 1 : .78);
+    const point = inspectionCorner(scale.width(), safeHeight, overlay.offsetWidth, overlay.offsetHeight,
+      { x, top: Math.min(high, low), bottom: Math.max(high, low), halfBar: Math.max(1, scale.options().barSpacing / 2) });
+    for (const [key, value] of [['--inspect-x', point.x], ['--inspect-y', point.y]] as const) {
+      const px = Math.round(value) + 'px';
+      if (frame.style.getPropertyValue(key) !== px) frame.style.setProperty(key, px);
     }
   }
   private scaleSizeChanged = () => {
@@ -1047,19 +1124,30 @@ export class ChartEngine {
   private renderHeader() {
     // The floating readout must never tint price badges or axis ticks. Axis
     // sizes vary as price formats, pane series and crosshair labels change.
-    if (this.inspectionPointer) this.syncInspectionBounds();
+    if (this.host.hasAttribute('data-inspecting')) this.syncInspectionBounds();
     if (this.crosshairAxisRendered !== this.showCrosshairAxis) {
       this.crosshairAxisRendered = this.showCrosshairAxis;
       this.chart.applyOptions({ crosshair: { horzLine: { labelVisible: this.crosshairAxisRendered } } });
+    }
+    if (this.crosshairTicks.move(this.compactPhone?.matches && this.showCrosshairAxis ? this.crosshairAxisY : null)) {
+      // Normal cursor movement only repaints LWC's top canvas. Invalidate the
+      // base right scale when a tick needs to vanish or come back (not every move).
+      this.candles.priceScale().applyOptions({});
     }
     this.renderMaReturnReadout();
     this.refreshStrokeWidths();
     const b = this.ohlcBar;
     this.callbacks.inspectVolume?.(b ? this.legacyVolumeValues.get(b.time) ?? null : null,
-      b ? this.legacyVolumeAverageValues.get(b.time) ?? null : null);
+      b ? this.legacyVolumeAverageValues.get(b.time) ?? null : null,
+      b ? this.indicatorInstances.flatMap(i => {
+        if (!i.visible || i.type === 'Volume' || i.symbol !== this.symbol || (i.scope.timeframe && i.scope.timeframe !== this.timeframe)) return [];
+        const value = this.indicators.valueAt(i.id, b.time);
+        return value === null ? [] : [{ name: i.type + i.period, text: this.priceFormatter?.(value) ?? formatPrice(value, this.pricePrecision), color: i.color }];
+      }) : []);
     if (!b) {
       this.header.textContent = this.bars.length ? '此處無 K 棒' : '';
       this.header.style.color = '';
+      this.header.removeAttribute('title');
       this.renderLegend();
       return;
     }
@@ -1072,13 +1160,24 @@ export class ChartEngine {
     const dateLabel = candleDay ? candleDay + ' 日K' : this.mapper?.market.market === 'TW'
       ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe)
       : this.timeframe === '1D' && this.mapper ? calendarDate(b.time, this.mapper.market).replaceAll('-', '/') : '';
-    this.header.textContent = `${dateLabel ? dateLabel + ' · ' : ''}O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}   ${formatCandleChange(change, previous, price)}`;
+    const prices = `O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}`;
+    const move = formatCandleChange(change, previous, price);
+    let note = '';
     if (b.volumeSuspect) {
       const clock = new Date(b.time * 1000).toLocaleTimeString('en-GB', { timeZone: 'Asia/Taipei', hour: '2-digit', minute: '2-digit' });
-      this.header.textContent += ` · ${clock} 量柱與同場累計量不符，疑似來源異常，保留原量`;
+      note = clock + ' 量柱與同場累計量不符，疑似來源異常，保留原量';
     }
+    const compact = !!this.compactPhone?.matches && !!this.header.closest('.chart-overlay');
+    const year = compact && this.mapper ? calendarDate(Date.now() / 1000, this.mapper.market).slice(0,4) : '';
+    renderInspectionHeader(this.header, compact ? inspectionDate(dateLabel, year) : dateLabel, prices, move, note,
+      [dateLabel, prices, move, note].filter(Boolean).join(' · '));
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
+    if (this.host.hasAttribute('data-inspecting')) {
+      const studies = this.legend ?? this.header.parentElement?.querySelector<HTMLElement>('.mexc-inspect-studies');
+      if (studies) fitInspectionChips(studies);
+    }
+    this.placeInspection(b);
   }
   private renderLegend() {
     if (!this.legend) return;
@@ -1089,6 +1188,7 @@ export class ChartEngine {
     const reconstructed = taiwanWeighted && isReconstructedIntradayIndexVolume(bar);
     const auctionWithoutSize = !!bar && this.loadedResult?.sessionCloseObservations?.includes(bar.time) && bar.volume === 0;
     const volumeScope = this.loadedResult && chartVolumeScope(this.loadedResult, this.symbol, bar?.time);
+    const compactVolume = !!this.compactPhone?.matches && this.legend.classList.contains('indicator-chips');
     const setValue = (
       target: Element | null,
       value: number | null,
@@ -1109,7 +1209,7 @@ export class ChartEngine {
         : value === null
           ? 'N/A'
           : format === 'volume'
-            ? formatMarketVolume(value, volumeSymbol, average && marketVolumeUnit(volumeSymbol) === '股' ? 0 : 3)
+            ? compactVolume ? inspectionVolume(value, volumeSymbol, average) : formatMarketVolume(value, volumeSymbol, average && marketVolumeUnit(volumeSymbol) === '股' ? 0 : 3)
             : formatPrice(value, 2);
       const measured = format === 'volume' && !hidden && value !== null;
       const observation = measured && auctionWithoutSize && !target.hasAttribute('data-volume-average');
@@ -1120,11 +1220,13 @@ export class ChartEngine {
         && !!bar && format === 'volume' && target.hasAttribute('data-volume-average') && value === null;
       if (unknownTaiwanIndex || incompleteOtcAverage) target.textContent = '—';
       else if (observation) target.textContent = '量未提供';
+      const fullVolume = measured ? formatMarketVolume(value, volumeSymbol) : '';
+      const exact = measured && taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, volumeSymbol) : '';
       const title = incompleteOtcAverage ? '近 20 個交易日沒有完整、同口徑的成交量，無法計算 MA20。'
         : measured && taiwanWeighted ? (reconstructed && !average ? `${INTRADAY_VOLUME_NOTE}。` : '') + TWII_SOURCE_VOLUME_NOTE
         : unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
         : observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
-        : measured ? [taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, volumeSymbol) : null, volumeScope].filter(Boolean).join(' · ') : '';
+        : measured ? [exact, compactVolume && fullVolume !== target.textContent ? fullVolume : null, volumeScope].filter(Boolean).join(' · ') : '';
       if (title) target.setAttribute('title', title);
       else target.removeAttribute('title');
     };
@@ -1230,11 +1332,9 @@ export class ChartEngine {
     this.volumeAverage.setData([]);
     this.renderHeader();
     this.clearLegendReadouts();
+    this.inspectionDetails.dispose();
     this.legend = null;
-    this.host.removeEventListener('pointerdown', this.beginInspection, true);
-    this.host.removeEventListener('pointermove', this.beginInspection, true);
-    this.host.removeEventListener('pointerleave', this.endInspection);
-    window.removeEventListener('blur', this.endInspection);
+    window.removeEventListener('blur', this.blurInspection);
     this.host.removeEventListener('pointerup', this.scheduleView);
     this.host.removeEventListener('pointerdown', this.pointerDown);
     this.host.removeEventListener('pointermove', this.pointerMove);
@@ -1254,6 +1354,7 @@ export class ChartEngine {
     this.detachReadout();
     this.chart.unsubscribeCrosshairMove(this.crosshair);
     this.candles.detachPrimitive(this.maReturnMarks);
+    this.candles.detachPrimitive(this.compactMaAxis);
     this.candles.detachPrimitive(this.latestAxisBadge);
     this.chart.remove();
   }

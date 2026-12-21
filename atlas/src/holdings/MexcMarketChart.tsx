@@ -1,5 +1,5 @@
 import { DrawableCandleChart } from '../ui/DrawableCandleChart';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { loadMexcCandles, mexcDailyCandleFinal } from '../market-data/MexcCandleProvider';
 import { mexcPairParts, type MexcMarket } from './mexcPair';
@@ -56,6 +56,12 @@ function MarketCandles({ market, pair, quote, marketLabel, onBack }: WorkspacePr
     setAttempt((value) => value + 1);
   };
 
+  // An EMA is an estimate: its floating-point tail is not extra exchange precision.
+  // Use the same displayed decimals for latest and MA tags; only scale ticks trim zeros.
+  const precision = result.status === 'ready' ? displayPricePrecision(result.bars) : 2;
+  const chartPrice = useMemo(() => new Intl.NumberFormat('zh-TW', {
+    minimumFractionDigits: precision, maximumFractionDigits: precision,
+  }).format, [precision]);
   const frame = { pair, marketLabel, onBack };
   if (result.status === 'loading') return <MexcChartWorkspace {...frame}><PageState kind="loading" title="載入 MEXC K 線" /></MexcChartWorkspace>;
   if (result.status === 'error') return <MexcChartWorkspace {...frame}><PageState kind="error" title="MEXC K 線未載入" message={result.message} onRetry={retry}>
@@ -68,8 +74,8 @@ function MarketCandles({ market, pair, quote, marketLabel, onBack }: WorkspacePr
       renderWorkspace={parts => <MexcChartWorkspace {...frame} parts={parts}
         candleDate={new Date(latest.time * 1000).toISOString().slice(0, 10)} candleFinal={candleFinal}
         price={`${candleFinal ? '收盤' : '最新價'} ${numberFormat.format(latest.close)} ${quote}`} />}
-      source={`${pair} MEXC ${marketLabel}`} unit={quote} calendar="continuous-utc" dailyOnly
-      plotLabel={`${pair} MEXC ${marketLabel}日 K 線圖`} precision={displayPricePrecision(bars)} priceFormatter={numberFormat.format} />;
+      source={`${pair} MEXC ${marketLabel}`} unit={quote} calendar="continuous-utc" dailyOnly showIndicators="pair-moving-averages"
+      plotLabel={`${pair} MEXC ${marketLabel}日 K 線圖`} precision={precision} priceFormatter={chartPrice} />;
 }
 
 /** Uses Atlas' signed-in proxy for public, read-only market data; no MEXC credentials or stock state. */

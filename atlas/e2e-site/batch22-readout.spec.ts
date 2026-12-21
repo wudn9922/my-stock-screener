@@ -1,0 +1,160 @@
+import { expect, type Locator } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { inspectCandle } from '../e2e-support/inspect-candle';
+import { candlePaint } from '../e2e-support/candle-paint';
+import { touchSequence } from '../e2e-support/candle-touch';
+import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { closePanel, openPanel } from '../e2e/site-helpers';
+import { yahooChart } from './mocks';
+
+/** Measure text glyphs, not just their containing flex/grid item. Walk ancestors
+ * to catch a number clipped by a nested cell even when it fits the overlay. */
+async function typography(readout: Locator) {
+  return readout.evaluate(el => {
+    const box = el.getBoundingClientRect();
+    const bad: string[] = [], rows: number[] = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent?.trim(), owner = node.parentElement;
+      if (!owner || !text) continue;
+      const range = document.createRange(); range.selectNodeContents(node);
+      for (const ink of range.getClientRects()) {
+        if (ink.width <= 0 || ink.height <= 0) continue;
+        const style = getComputedStyle(owner);
+        if (style.visibility !== 'visible') continue;
+        if (parseFloat(style.fontSize) < 11 || text.includes('…')) bad.push('size/text: '+text);
+        const cy = (ink.top+ink.bottom)/2;
+        if (!rows.some(old => Math.abs(old-cy)<4)) rows.push(cy);
+        if (ink.left<box.left-1 || ink.right>box.right+1 || ink.top<box.top-1 || ink.bottom>box.bottom+1) bad.push('overlay: '+text);
+        for (let ancestor: HTMLElement | null = owner; ancestor && ancestor !== el; ancestor=ancestor.parentElement) {
+          const s=getComputedStyle(ancestor), clip=ancestor.getBoundingClientRect();
+          if (s.overflowX !== 'visible' && (ink.left<clip.left-1 || ink.right>clip.right+1)) bad.push('clipped: '+text);
+        }
+      }
+    }
+    const prices=el.querySelector('.inspection-prices')!.getBoundingClientRect();
+    const move=el.querySelector('.inspection-change')!.getBoundingClientRect();
+    return { bad, lines:rows.length, height:box.height, width:box.width,
+      order:move.top >= prices.bottom-1, description:el.textContent };
+  });
+}
+
+for (const [name, query] of [['2330.TW','?page=chart&symbol=2330.TW&tf=1D'], ['AMZN','?page=chart&symbol=AMZN&tf=1D'],
+  ['BTC_USDT','?page=mexc&market=futures&pair=BTC_USDT']]) {
+  test('B22: 390px inspection prints two complete text rows ('+name+')', async ({page},info)=>{
+    await page.setViewportSize({width:390,height:844}); await chartExamples(page); await page.goto('./'+query);
+    const readout=page.locator('.chart-plot-frame > .chart-overlay');
+    await inspectCandle(page);
+    const details=await typography(readout);
+    await info.attach('390px-text-measurements',{body:JSON.stringify(details),contentType:'application/json'});
+    expect(details.bad).toEqual([]);
+    expect(details.lines).toBe(2);
+    expect(details.order).toBe(true);
+    expect(details.height).toBeLessThanOrEqual(34);
+    if (name === 'BTC_USDT') {
+      await expect(readout.locator('.mexc-inspect-volume')).toContainText('MA20');
+      await expect(readout.locator('.mexc-inspect-ma')).toContainText('EMA');
+    } else {
+      await expect(readout.locator('[data-volume-average]')).toBeVisible();
+      await expect(readout.locator('[data-default-indicator-id] [data-indicator-value]')).toBeVisible();
+    }
+  });
+}
+
+test('B22: multiple configured averages remain readable without slicing a number at the 390px edge', async ({page})=>{
+  await page.setViewportSize({width:390,height:844}); await chartExamples(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D'); await openPanel(page,'indicators');
+  const panel=page.locator('.indicator-panel:visible');
+  for (const period of [11,22,44,89]) {
+    await panel.getByRole('spinbutton',{name:'SMA 週期'}).fill(String(period));
+    await panel.getByRole('button',{name:'新增 SMA',exact:true}).click();
+  }
+  await closePanel(page); await inspectCandle(page);
+  const overlay=page.locator('.chart-overlay'), more=overlay.locator('.inspection-more');
+  expect((await typography(overlay)).bad).toEqual([]);
+  expect((await typography(overlay)).lines).toBe(2);
+  const hidden=overlay.locator('[data-inspection-folded]');
+  const n=await hidden.count();
+  expect(n).toBeGreaterThan(0);
+  await expect(more).toHaveText('+'+n);
+  await expect(overlay.locator('[data-volume-average]')).toBeVisible();
+  await more.focus(); await more.press('Enter');
+  const detail=page.locator('.inspection-field-detail'); await expect(detail).toBeVisible();
+  for (let i=0; i<n; i++) {
+    const row=hidden.nth(i);
+    await expect(detail).toContainText((await row.locator('.indicator-name').textContent())!);
+    await expect(detail).toContainText((await row.locator('[data-indicator-value]').textContent())!);
+  }
+  await more.press('Escape'); await expect(detail).toHaveCount(0);
+  // No second chart click: leaving must also close a keyboard-expanded list.
+  await more.focus(); await more.press('Enter'); await expect(detail).toBeVisible();
+  await page.mouse.move(0,0);
+  await expect(overlay).toBeHidden();
+  await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+  await expect(detail).toHaveCount(0);
+});
+
+test('B22: a compact number exposes the original share and lot count on long-press', async ({page, browserName})=>{
+  await page.setViewportSize({width:390,height:844}); await chartExamples(page);
+  await page.route(url=>url.pathname.endsWith('/market-chart'), route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(q.get('symbol')!=='2330.TW' || q.get('interval')!=='1d') return route.fallback();
+    const data=yahooChart('2330.TW','1d'), quotes=data.chart.result[0]!.indicators.quote[0]!;
+    quotes.volume=quotes.volume.map(()=>37_534_000);
+    return route.fulfill({json:data});
+  });
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D'); await inspectCandle(page);
+  const value=page.locator('.chart-overlay [data-volume-value]'), detail=page.locator('.inspection-field-detail');
+  await expect(value).toHaveText('3.75萬張'); await expect(value).toHaveAttribute('title',/37,534,000 股/);
+  const b=(await value.boundingBox())!, x=b.x+b.width/2, y=b.y+b.height/2;
+  if(browserName==='chromium') {
+    const cdp=await page.context().newCDPSession(page);
+    try {
+      await cdp.send('Emulation.setTouchEmulationEnabled',{enabled:true,maxTouchPoints:1});
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y,id:1}]});
+      await expect(detail).toContainText('37,534,000 股');
+      await expect(detail).toContainText('37,534 張');
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+    } finally { await cdp.detach(); }
+  } else {
+    // WebKit exposes trusted tap() but not a held contact in Playwright.
+    // Dispatch its native PointerEvent at the actual hit-tested canvas field.
+    await page.evaluate(({x,y})=>{
+      document.elementFromPoint(x,y)!.dispatchEvent(new PointerEvent('pointerdown',{
+        clientX:x,clientY:y,pointerType:'touch',pointerId:5,buttons:1,bubbles:true,composed:true}));
+    },{x,y});
+    const touch=await touchSequence(page,false), contact=touch.point({x,y},5);
+    await touch.send('touchStart',[contact]);
+    await expect(detail).toContainText('37,534,000 股');
+    await expect(detail).toContainText('37,534 張');
+    await page.evaluate(({x,y})=>{
+      window.dispatchEvent(new PointerEvent('pointerup',{
+        clientX:x,clientY:y,pointerType:'touch',pointerId:5,bubbles:true,composed:true}));
+    },{x,y});
+    await touch.send('touchEnd',[],[contact]); await touch.close();
+  }
+  // This is a Taiwan phone chart: the original long-press release clears
+  // the cursor. Both precise units were visible while held; none can linger.
+  await expect(page.locator('.chart-overlay')).toBeHidden();
+  await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+  await expect(detail).toHaveCount(0);
+});
+
+test('B22: a pending volume hold cannot reopen details after inspection ends', async ({page})=>{
+  await page.setViewportSize({width:390,height:844}); await chartExamples(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D'); await inspectCandle(page);
+  const overlay=page.locator('.chart-overlay'), detail=page.locator('.inspection-field-detail');
+  const volume=overlay.locator('[data-volume-value]'); await expect(volume).toBeVisible();
+  const b=(await volume.boundingBox())!; await page.clock.install();
+  await page.evaluate(({x,y})=>{
+    // A focus loss during an out-of-process touch can arrive before pointerup.
+    // Dispatch it in the very same turn to test the outstanding hold timer.
+    document.elementFromPoint(x,y)!.dispatchEvent(new PointerEvent('pointerdown',{
+      clientX:x,clientY:y,pointerType:'touch',pointerId:42,buttons:1,bubbles:true,composed:true}));
+    window.dispatchEvent(new Event('blur'));
+  },{x:b.x+b.width/2,y:b.y+b.height/2});
+  await expect(overlay).toBeHidden();
+  await page.clock.runFor(650);
+  await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+  await expect(detail).toHaveCount(0);
+});
