@@ -44,6 +44,29 @@ class ThroughputTests(unittest.TestCase):
             m.write_json(path, state)
             self.assertFalse(m.followup_has_budget(path, NOW, env))
 
+    def test_named_stock_reads_half_a_year_again_and_others_keep_thirty_days(self):
+        selected = [PUBLIC | {"symbol": s} for s in ("AAA", "BBB")]
+        with TemporaryDirectory() as directory:
+            out = Path(directory)
+            for row in selected:  # Both already had their half-year analysis.
+                m.write_report(out / (row["symbol"] + ".json"), row, ANSWER, NOW, window=m.FIRST_LOOKBACK_DAYS)
+            state = m.empty_budget(NOW)
+            session = Mock()
+            session.post.return_value = model_answer("groq", json.dumps(ANSWER))
+            providers = m.Providers(session, {"GROQ_API_KEY": "fake"}, state=state, publish=Mock(),
+                                    current=lambda: NOW, sleep=Mock(), clock=lambda: 0)
+            windows = {}
+
+            def evidence(company, *args, window, **kwargs):
+                windows[company["symbol"]] = window
+                return company, NEWS, SEGMENTS
+
+            with patch.object(m, "public_evidence_with_hold", side_effect=evidence):
+                m.refresh_reports(selected, out, state, Mock(), Mock(), providers, Mock(), current=lambda: NOW,
+                                  focus=frozenset({"AAA"}))
+            self.assertEqual(windows, {"AAA": m.FIRST_LOOKBACK_DAYS, "BBB": m.REFRESH_DAYS})
+            self.assertEqual(json.loads((out / "AAA.json").read_text())["evidenceWindowDays"], m.FIRST_LOOKBACK_DAYS)
+
     def test_cloudflare_408_refund_and_fallback_on_same_stock(self):
         cf, flash = configured("cloudflare-qwen", "gemini-flash")
         session = Mock()

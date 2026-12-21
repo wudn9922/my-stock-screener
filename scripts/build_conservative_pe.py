@@ -2825,7 +2825,7 @@ def reserve_upgrade(public, news, segments, providers, state, publish):
 
 
 def refresh_reports(chosen, output, state, session, sec, providers, publish, current=now, *, upgrade=None,
-                    aa_thresholds=None, input_holds=None):
+                    aa_thresholds=None, input_holds=None, focus=()):
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     no_evidence = set()
@@ -2870,7 +2870,9 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         counts["attempted"] += 1
         stop = False
         try:
-            window = evidence_window(output / (company["symbol"] + ".json"))
+            # A stock named for a manual run is a full recheck, so it reads half a year again.
+            window = (FIRST_LOOKBACK_DAYS if symbol in focus
+                      else evidence_window(output / (company["symbol"] + ".json")))
             public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds, window=window)
             path = output / (public["symbol"] + ".json")
             if old is not None:
@@ -3197,7 +3199,8 @@ def main():
     changes_from = len(REPORT_CHANGES)
     counts = refresh_reports(chosen, OUTPUT, state, news_session, sec, providers, publish_budget,
                              upgrade=eligible if extra and not private else None,
-                             aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds)
+                             aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds,
+                             focus=frozenset(focus))
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
