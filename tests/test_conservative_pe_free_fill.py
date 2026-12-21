@@ -390,11 +390,14 @@ class CompareTests(unittest.TestCase):
             releases.keep(cache, "ZTS", dict(accession="0000000001-26-000001", date="2026-11-04",
                                              url="https://www.sec.gov/Archives/edgar/data/1/x-index.htm", body=None),
                           NOW.date())
+            built = Mock(wraps=pe.build_prompt)
             with patch.object(pe, "evidence_for", side_effect=lambda c, *a, **k: evidence(c)), \
+                    patch.object(pe, "build_prompt", built), \
                     patch.object(fill.sec_releases, "CACHE", cache), redirect_stdout(StringIO()):
                 rows = fill.compare([company("ZTS")], root, root / "out", Mock(), Mock(), {},
                                     current=lambda: NOW, sleep=Mock())
             self.assertEqual(rows, [])
+            self.assertTrue(pe.long_context(built.call_args.args[3]))  # the input the OrcaRouter routes read
             self.assertTrue((root / "out/evidence/ZTS.txt").is_file())
             summary = json.loads((root / "out/sec-cache/ZTS.json").read_text())
             self.assertEqual([(r["date"], r["bodyChars"], r["reader"]) for r in summary["releases"]],
