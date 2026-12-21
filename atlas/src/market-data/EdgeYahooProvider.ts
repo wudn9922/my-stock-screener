@@ -1,3 +1,4 @@
+import { fugleVolumeEvidence, isTwForecastSymbol, isForecastSymbol, yahooVolumeEvidence } from './volumeForecastFeed';
 import { usGridStart } from './usIntradayGrid';
 import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
 import { indexZone } from './foreignIndex';
@@ -27,6 +28,10 @@ import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type Mark
 
 /** User-facing provenance of every result served through the Supabase `market-chart` function. */
 export { EDGE_YAHOO_SOURCE } from './YahooSource';
+
+export class VolumeAccessUnavailable extends Error {
+  constructor() { super('未取得此帳號的富果整股 5 分 K，不以 Yahoo 或日 K 代算。'); }
+}
 
 export const EDGE_PROXY_NOT_CONFIGURED =
   '尚未設定行情代理網址（VITE_MARKET_PROXY_URL），無法載入 Yahoo 延遲行情。';
@@ -224,6 +229,39 @@ export class EdgeYahooProvider implements MarketDataProvider {
     if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
     return this.validated(normalized, () => annotateRealtime(
       normalizeYahooResponse(entry.raw, entry.retrievedAt, tf, normalized), entry.raw, normalized, tf));
+  }
+
+  /** Authenticated, per-view reads, isolated from HTTP/shared chart/IndexedDB caches. */
+  private async volumePayload(url: string, signal: AbortSignal) {
+    this.assertConfigured();
+    const token = await this.access.authorize();
+    signal.throwIfAborted();
+    const response = await this.access.fetch(this.fetcher, url, { headers: { Accept:'application/json' }, cache:'no-store',
+      signal:AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) });
+    if (response.status === 403) throw new VolumeAccessUnavailable();
+    if (!response.ok) throw new Error('量能來源暫不可用。');
+    const payload: unknown = await response.json();
+    signal.throwIfAborted();
+    if (token !== this.access.token()) throw new DOMException('Account changed','AbortError');
+    return payload;
+  }
+
+  async getTwVolumeEvidence(symbol: string, signal: AbortSignal) {
+    if (!isTwForecastSymbol(symbol)) throw new Error('非支援的台股普通股。');
+    const url = new URL(this.proxyUrl);
+    url.searchParams.set('volumeProfile','fugle-5m-v1');
+    url.searchParams.set('symbol',symbol);
+    const raw = await this.volumePayload(url.href,signal);
+    const packet = fugleVolumeEvidence(raw,symbol,Math.floor(this.now()/1000));
+    if (!packet) throw new Error('未取得可驗證的富果整股 5 分 K，未混用 Yahoo 或日 K。');
+    return packet;
+  }
+
+  async getUsVolumeHistory(symbol: string, signal: AbortSignal) {
+    if (!isForecastSymbol(symbol) || isTwForecastSymbol(symbol)) return null;
+    const url = this.requestUrl(symbol,'5m') + '&volumeLookback=us-v1';
+    const raw = await this.volumePayload(url,signal);
+    return yahooVolumeEvidence(normalizeYahooResponse(raw,Math.floor(this.now()/1000),'5m',symbol),symbol);
   }
 
   async getQuote(symbol: string, signal?: AbortSignal): Promise<Quote> {

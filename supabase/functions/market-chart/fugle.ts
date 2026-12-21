@@ -1,3 +1,5 @@
+import { createFugleVolumeProfile } from "./fugle-volume-profile.ts";
+
 // Licensed upstream, opt-in only. No payloads, keys or identities go to logs or errors.
 type Dict = Record<string, unknown>;
 const obj = (x: unknown): Dict | undefined =>
@@ -38,6 +40,7 @@ function windowFor(now: number, meta: Dict, timeframe: number) {
   return { date, open, close, closingAuctionOnly };
 }
 type Window = ReturnType<typeof windowFor>;
+type TradingDay = Pick<Window, "date" | "open" | "close">;
 function validPrices(row: Dict): boolean {
   return ohlc.every(k => num(row[k]) && (row[k] as number) > 0) &&
     (row.low as number) <= Math.min(row.open as number, row.close as number) &&
@@ -62,7 +65,7 @@ function annotate(raw: unknown, reason: Reason, check?: FugleRealtimeCheck) {
   }
   return { payload: copy, live: false };
 }
-function identity(row: Dict | undefined, symbol: string, w: Window) {
+function identity(row: Dict | undefined, symbol: string, w: TradingDay) {
   if (!row || row.symbol !== symbol.split(".")[0] || row.type !== "EQUITY" ||
       (symbol.endsWith(".TWO") ? row.exchange !== "TPEx" || row.market !== "OTC" :
         row.exchange !== "TWSE" || row.market !== "TSE" && row.market !== "TIB")) reject("invalid-data");
@@ -70,14 +73,14 @@ function identity(row: Dict | undefined, symbol: string, w: Window) {
   return row;
 }
 const etfClasses = new Set(["24", "26", "28", "30", "32", "45", "46", "47"]);
-function lotSize(raw: unknown, symbol: string, kind: Kind, w: Window) {
+function lotInfo(raw: unknown, symbol: string, kind: Kind, w: TradingDay) {
   const row = identity(obj(raw), symbol, w);
-  if (row.tradingCurrency !== "TWD" || row.securityStatus !== "NORMAL" ||
+  if (row.tradingCurrency !== "TWD" || (row.securityStatus !== "NORMAL" && row.securityStatus !== "SUSPENDED") ||
       !int(row.boardLot) || row.boardLot <= 0 || (kind === "stock" ? row.securityType !== "01" :
       typeof row.securityType !== "string" || !etfClasses.has(row.securityType))) reject("unsupported");
-  return row.boardLot;
+  return { shares: row.boardLot, suspended: row.securityStatus === "SUSPENDED" };
 }
-function parseBars(raw: unknown, symbol: string, tf: number, boardLot: number, w: Window, at: number) {
+function parseBars(raw: unknown, symbol: string, tf: number, boardLot: number, w: TradingDay, at: number) {
   const row = identity(obj(raw), symbol, w);
   if (row.timeframe !== String(tf) || !Array.isArray(row.data) || !row.data.length || row.data.length > 271) reject("invalid-data");
   const bars: Bar[] = [];
@@ -187,7 +190,7 @@ type Deps = { claim(signal: AbortSignal): Promise<boolean>; key(): string | unde
   fetcher: typeof fetch; now: () => number };
 /** Isolate-local caches store validated market data, never identities, credentials, or raw responses. */
 export function createFugleIntraday(deps: Deps) {
-  const lots = new Map<string, Promise<number>>(), candles = new Map<string, { expires: number; value: Promise<Witness> }>();
+  const lots = new Map<string, Promise<ReturnType<typeof lotInfo>>>(), candles = new Map<string, { expires: number; value: Promise<Witness> }>();
   function within<T>(deadline: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const remaining = deadline - deps.now();
     if (remaining <= 0) return Promise.reject(new Rejected("timeout"));
@@ -203,7 +206,7 @@ export function createFugleIntraday(deps: Deps) {
     // Recheck after admission; a slow limiter must never trigger an upstream hit after the deadline.
     return within(Math.min(deadline, deps.now() + 3500), async signal => {
       try {
-        const r = await deps.fetcher("https://api.fugle.tw/marketdata/v1.0/stock/intraday/" + path, {
+        const r = await deps.fetcher("https://api.fugle.tw/marketdata/v1.0/stock/" + path, {
           headers: { "X-API-KEY": key }, signal, redirect: "error",
         });
         if (!r.ok) { await r.body?.cancel(); reject(r.status === 429 ? "rate-limit" : "unavailable"); }
@@ -215,7 +218,39 @@ export function createFugleIntraday(deps: Deps) {
       }
     });
   }
-  return async (raw: unknown, symbol: string, interval: string, access: { isAdmin: boolean; userId?: string },
+  function ticker(symbol: string, kind: Kind, w: TradingDay, key: string, deadline: number) {
+    const id = symbol.split(".")[0], k = w.date + ":" + symbol + ":" + kind;
+    for (const old of lots.keys()) if (!old.startsWith(w.date + ":")) lots.delete(old);
+    let entry = lots.get(k);
+    if (!entry) {
+      const ref = get("intraday/ticker/" + id, key, deadline).then(body => lotInfo(body, symbol, kind, w));
+      lots.set(k, ref);
+      const forget = () => { if (lots.get(k) === ref) lots.delete(k); };
+      // Suspended is not permanent: recheck before treating the next snapshot as halted.
+      ref.then(row => { if (row.suspended) forget(); }, forget);
+      entry = ref;
+    }
+    return entry;
+  }
+  function snapshot(symbol: string, tf: number, kind: Kind, w: TradingDay, key: string, deadline: number) {
+    const now = deps.now(), id = symbol.split(".")[0], candleKey = w.date + ":" + symbol + ":" + kind + ":" + tf;
+    let entry = candles.get(candleKey);
+    if (!entry || now >= entry.expires) {
+      for (const [k, e] of candles) if (now >= e.expires) candles.delete(k);
+      const value = ticker(symbol, kind, w, key, deadline).then(async unit => {
+        if (unit.suspended) reject("unsupported");
+        const body = await get("intraday/candles/" + id + "?timeframe=" + tf + "&sort=asc", key, deadline);
+        const observed = Math.floor(deps.now() / 1000);
+        return { bars: parseBars(body, symbol, tf, unit.shares, w, observed), observed };
+      });
+      entry = { value, expires: now + 15_000 };
+      candles.set(candleKey, entry);
+      value.catch(() => { if (candles.get(candleKey)?.value === value) candles.delete(candleKey); });
+    }
+    const { value } = entry;
+    return within(deadline, () => value);
+  }
+  const overlay = async (raw: unknown, symbol: string, interval: string, access: { isAdmin: boolean; userId?: string },
     chartDeadline = Infinity) => {
     const deadline = Math.min(chartDeadline, deps.now() + OPTIONAL_BUDGET_MS);
     let authorized = access.isAdmin;
@@ -238,36 +273,22 @@ export function createFugleIntraday(deps: Deps) {
       }
       const key = primaryKey ?? deps.key();
       if (!key) reject("missing-key");
-      const id = symbol.split(".")[0], lotKey = w.date + ":" + symbol + ":" + kind, candleKey = lotKey + ":" + tf;
-      let entry = candles.get(candleKey);
-      if (!entry || now >= entry.expires) {
-        for (const [k, e] of candles) if (now >= e.expires) candles.delete(k);
-        for (const k of lots.keys()) if (!k.startsWith(w.date + ":")) lots.delete(k);
-        let lot = lots.get(lotKey);
-        if (!lot) {
-          lot = get("ticker/" + id, key, deadline).then(body => lotSize(body, symbol, kind, w));
-          lots.set(lotKey, lot);
-          lot.catch(() => { if (lots.get(lotKey) === lot) lots.delete(lotKey); });
-        }
-        const value = lot.then(async unit => {
-          const body = await get("candles/" + id + "?timeframe=" + tf + "&sort=asc", key, deadline);
-          const observed = Math.floor(deps.now() / 1000);
-          return { bars: parseBars(body, symbol, tf, unit, w, observed), observed };
-        });
-        entry = { value, expires: now + 15_000 };
-        candles.set(candleKey, entry);
-        value.catch(() => { if (candles.get(candleKey)?.value === value) candles.delete(candleKey); });
-      }
-      const { value } = entry;
-      const snapshot = await within(deadline, () => value);
+      const snap = await snapshot(symbol, tf, kind, w, key, deadline);
       if (w.closingAuctionOnly) {
         // Fugle documents that the exchange’s 13:30 auction makes its own native bucket.
         // Require actual lot volume from the feed; do not difference Yahoo/MIS totals or infer a fill.
-        const close = snapshot.bars.at(-1);
+        const close = snap.bars.at(-1);
         if (!close || close.time !== w.close || close.volume <= 0 || close.open !== close.close ||
           close.high !== close.close || close.low !== close.close) reject("incomplete-coverage");
       }
-      return merge(raw, tf, kind, w, snapshot, access.isAdmin);
+      return merge(raw, tf, kind, w, snap, access.isAdmin);
     } catch (e) { return annotate(raw, authorized && e instanceof Rejected ? e.reason : "unavailable", access.isAdmin && e instanceof Rejected ? e.check : undefined); }
   };
+  return Object.assign(overlay, { volumeProfile: createFugleVolumeProfile({
+    now: deps.now, key: deps.key,
+    ticker: (symbol, key, w, deadline) => ticker(symbol, "stock", w, key, deadline),
+    current: (symbol, key, w, deadline) => snapshot(symbol, 5, "stock", w, key, deadline),
+    prior: (id, key, from, to, deadline) => get("historical/candles/" + id + "?" +
+      new URLSearchParams({ timeframe: "5", fields: "volume", sort: "asc", from, to }), key, deadline),
+  }) });
 }

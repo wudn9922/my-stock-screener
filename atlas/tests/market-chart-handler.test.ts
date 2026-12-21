@@ -8,6 +8,8 @@ import * as validation from '../../supabase/functions/market-chart/validate';
 import * as listed from '../../supabase/functions/market-chart/listed-flow';
 import * as mexc from '../../supabase/functions/market-chart/mexc';
 import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
+import { MarketCalendarStore, parseMarketCalendar } from '../src/market-data/MarketCalendar';
+import { forecastVolume } from '../src/market-data/VolumeEstimator';
 import { MarketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
 import { coloredVolume } from '../src/indicators/Volume';
 import * as fugle from '../../supabase/functions/market-chart/fugle';
@@ -219,6 +221,85 @@ describe('private Taiwan realtime negotiation', () => {
       expect(denied.headers.get('Cache-Control')).toBe('private, no-store');
     }
     expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(2);
+  });
+});
+
+describe('dedicated private Taiwan estimator route', () => {
+  const q = 'volumeProfile=fugle-5m-v1&symbol=2330.TW';
+  it('reaches the stock estimator through the production client, handler, grants and native feed in the same units', async () => {
+    const rawCal = JSON.parse(readFileSync(new URL('./fixtures/market-calendar.json', import.meta.url), 'utf8'));
+    const calendar = new MarketCalendarStore({ fetcher:async () => Response.json(rawCal) });
+    const samples = parseMarketCalendar(rawCal)!.markets.TW.sessions;
+    const symbol = '2330.TW', day = '2026-12-08', {open, close} = samples[day];
+    let now = open + 3610, closed = false;
+    await calendar.ensure(now * 1000);
+    const bar = (t: number, volume: number) => ({ date:new Date(t * 1000).toISOString(), open:421, high:421, low:421, close:421, volume });
+    // Provider slot 54 is the 13:30 closing match (never a 13:25 continuous-trade bucket).
+    const normal = (start: number, auctionLots: number) => [
+      ...Array.from({length:53}, (_, i) => bar(start + i * 300, 10)), bar(start + 54 * 300, auctionLots),
+    ];
+    const h = harness({ now:now * 1000, env:{ FUGLE_API_KEY:'offline' }, fugleAdmission:true, fugleResponse: url => {
+      const id = {symbol:'2330', exchange:'TWSE', market:'TSE', type:'EQUITY'};
+      if (url.pathname.includes('/ticker/')) return Response.json({...id,date:day,securityType:'01',securityStatus:'NORMAL',
+        tradingCurrency:'TWD',boardLot:1000});
+      if (url.pathname.includes('/historical/')) {
+        const from = url.searchParams.get('from')!, to = url.searchParams.get('to')!;
+        return Response.json({...id, timeframe:'5', sort:'asc', data:Object.keys(samples).filter(d => from <= d && d <= to)
+          .sort().flatMap(d => normal(samples[d].open,10))});
+      }
+      return Response.json({...id,date:day,timeframe:'5',data:closed ? normal(open,110) :
+        Array.from({length:13}, (_, i) => bar(open+i*300,i === 12 ? 9_999 : 10))});
+    } });
+    const provider = new EdgeYahooProvider('https://offline.test/', {
+      access:new MarketProxyAccess(staticTokenSource('line-token-admin-001')), now:() => now * 1000,
+      fetcher:(input, init) => h.request(new URL(String(input)).searchParams.toString(),null,init),
+    });
+    const evaluate = async () => {
+      const { evidence, tradingHalted } = await provider.getTwVolumeEvidence(symbol,new AbortController().signal);
+      return forecastVolume({ day, symbol, now, evidence, calendar, haltedOrLocked:tradingHalted });
+    };
+    const early = await evaluate();
+    expect(early).toMatchObject({status:'ok',timeKey:'10:00',source:'fugle-regular-lots',currentCumVolume:120_000,
+      validHistoryDays:20, refDate:'2026-12-07',refFullDayVolume:540_000,vsRefSameTimeRatio:1,rvol20SameTime:1});
+    expect(early.estimatedFullDayVolume).toBeCloseTo(540_000,5);
+    expect(early.vsRefChangePct).toBeCloseTo(0,8);
+    closed = true;
+    h.advance((close+180-now)*1000); now=close+180;
+    const final = await evaluate();
+    expect(final).toMatchObject({status:'post_close',timeKey:'13:30',currentCumVolume:640_000,estimatedFullDayVolume:640_000});
+    expect(final.vsRefChangePct).toBeCloseTo((640_000/540_000-1)*100,8);
+    expect(h.yahooSymbols()).toEqual([]);
+    expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(4); // No second history or daily total.
+  });
+  it('freshly verifies the owner/grant even on a warmed read; no ordinary Yahoo, daily data, or other personal allowlists', async () => {
+    const secondary = { key: USER as string | null };
+    const open = Date.parse('2026-12-08T01:00:00Z') / 1000;
+    const h = harness({ now: (open + 910) * 1000, env: { FUGLE_API_KEY:'offline', FUGLE_SELF_ACCOUNT_GRANTS:'true' },
+      fugleAdmission:true, secondary, fugleResponse: url => {
+        const ref = { symbol:'2330', exchange:'TWSE', market:'TSE', type:'EQUITY' };
+        if (url.pathname.includes('/ticker/')) return Response.json({ ...ref, date:'2026-12-08', securityType:'01',
+          securityStatus:'NORMAL', tradingCurrency:'TWD', boardLot:1000 });
+        const history = url.pathname.includes('/historical/');
+        return Response.json({ ...ref, timeframe:'5', ...(history ? {sort:'asc'} : {date:'2026-12-08'}),
+          data:[0,300,600,900].map(s => ({ date:new Date((open + s - (history ? 86400 : 0))*1000).toISOString(),
+            open:40, high:40, low:40, close:40, volume:3 })) });
+      },
+    });
+    expect((await h.request(q, null)).status).toBe(401);
+    expect((await h.request(q + '&isAdmin=true','line-token-cloud-001')).status).toBe(403);
+    expect(h.calls.some(u => u.hostname === 'api.fugle.tw')).toBe(false);
+    const owner = await h.request(q,'line-token-admin-001');
+    expect(owner.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await owner.json()).toMatchObject({ source:'fugle-tw-regular-lot-5m', completedThrough:open+900 });
+    const secondaryRead = await h.request(q,'line-token-user-0001');
+    expect(secondaryRead.status).toBe(200);
+    secondary.key = null;
+    const denied = await h.request(q,'line-token-user-0001');
+    expect(denied.status).toBe(403); expect(await denied.json()).toEqual({status:'unavailable'});
+    expect(h.lineCalls.filter(t => t === 'line-token-user-0001')).toHaveLength(2);
+    expect(h.calls.filter(u => u.hostname === 'api.fugle.tw')).toHaveLength(3);
+    expect(h.yahooSymbols()).toEqual([]);
+    expect((await h.request(q + '&listedFlow=2330.TW','line-token-admin-001')).status).toBe(400);
   });
 });
 

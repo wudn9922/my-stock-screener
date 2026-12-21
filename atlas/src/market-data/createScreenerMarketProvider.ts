@@ -105,5 +105,17 @@ export function createScreenerMarketProvider(options: ScreenerMarketProviderOpti
     if (context !== getStorageContextKey()) throw new DOMException('Account changed', 'AbortError');
     return usableBarResult(result, symbol, tf);
   };
+  publicProvider.getTwVolumeEvidence = async (symbol, signal) => {
+    const context = getStorageContextKey();
+    const read = await router.live.getTwVolumeEvidence(symbol,signal);
+    if (context !== getStorageContextKey()) throw new DOMException('Account changed','AbortError');
+    return read;
+  };
+  publicProvider.getUsVolumeHistory = async (symbol, signal) => {
+    const context = getStorageContextKey();
+    const read = await router.live.getUsVolumeHistory(symbol,signal);
+    if (context !== getStorageContextKey()) throw new DOMException('Account changed','AbortError');
+    return read;
+  };
   return publicProvider;
 }

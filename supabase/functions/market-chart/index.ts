@@ -354,14 +354,20 @@ Deno.serve(async (req: Request): Promise<Response> => {
   }
   const credential = readAccountCredential(req.headers, req.headers.get(ATLAS_TOKEN_HEADER));
   const params = new URL(req.url).searchParams;
-  const personal = params.has("listedFlow");
+  const volumeProfile = params.has("volumeProfile");
+  const personal = params.has("listedFlow") && !volumeProfile;
   const grant = personal ? listedFlowGrant((name) => Deno.env.get(name)) : null;
   if (personal && !grant) return errorResponse(origin, 403, "denied", "此資料未開放");
   const access = gate
-    ? await (personal ? gate.freshGate() : gate).check(credential.token, credential.bearer)
+    ? await (personal || volumeProfile ? gate.freshGate() : gate).check(credential.token, credential.bearer)
     : GATE_UNAVAILABLE;
   if (!access.ok) return gateResponse(origin, access);
 
+  if (volumeProfile && gate) {
+    // Do not let unrelated listed-flow grants, chart flags or a cached identity open this feed.
+    const allowed = await gate.listedOwner(access.userId);
+    return gate.realtime.volumeProfile(params, allowed, corsHeaders(origin, allowedOrigins));
+  }
   if (grant) {
     const allowed = await mayReadListedFlow(grant.accounts, access.userId);
     return listedFlowResponse(params, allowed, grant, fetch, Date.now(), corsHeaders(origin, allowedOrigins));
