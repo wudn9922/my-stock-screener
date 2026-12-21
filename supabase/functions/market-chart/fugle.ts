@@ -185,12 +185,15 @@ function merge(raw: unknown, tf: number, kind: Kind, w: Window, snapshot: Witnes
 // upstream I/O use the frontend's entire request timeout, including on a cold ticker cache.
 export const REALTIME_REQUEST_BUDGET_MS = 12_000;
 const OPTIONAL_BUDGET_MS = 4000;
+const FORECAST_TICKER_MAX_AGE_MS = 120_000;
+type TickerReceipt = ReturnType<typeof lotInfo> & { observedAt: number };
 type Deps = { claim(signal: AbortSignal): Promise<boolean>; key(): string | undefined;
   authorizeSecondary?(userId: string, signal: AbortSignal): Promise<boolean>;
   fetcher: typeof fetch; now: () => number };
 /** Isolate-local caches store validated market data, never identities, credentials, or raw responses. */
 export function createFugleIntraday(deps: Deps) {
-  const lots = new Map<string, Promise<ReturnType<typeof lotInfo>>>(), candles = new Map<string, { expires: number; value: Promise<Witness> }>();
+  const lots = new Map<string, TickerReceipt>(), pendingLots = new Map<string, Promise<TickerReceipt>>();
+  const candles = new Map<string, { expires: number; value: Promise<Witness> }>();
   function within<T>(deadline: number, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
     const remaining = deadline - deps.now();
     if (remaining <= 0) return Promise.reject(new Rejected("timeout"));
@@ -218,19 +221,26 @@ export function createFugleIntraday(deps: Deps) {
       }
     });
   }
-  function ticker(symbol: string, kind: Kind, w: TradingDay, key: string, deadline: number) {
+  function ticker(symbol: string, kind: Kind, w: TradingDay, key: string, deadline: number, maxAge = Infinity) {
     const id = symbol.split(".")[0], k = w.date + ":" + symbol + ":" + kind;
     for (const old of lots.keys()) if (!old.startsWith(w.date + ":")) lots.delete(old);
-    let entry = lots.get(k);
-    if (!entry) {
-      const ref = get("intraday/ticker/" + id, key, deadline).then(body => lotInfo(body, symbol, kind, w));
-      lots.set(k, ref);
-      const forget = () => { if (lots.get(k) === ref) lots.delete(k); };
-      // Suspended is not permanent: recheck before treating the next snapshot as halted.
-      ref.then(row => { if (row.suspended) forget(); }, forget);
-      entry = ref;
-    }
-    return entry;
+    const cached = lots.get(k);
+    // Legacy chart reads keep their same-day lot-size cache. Only an opt-in forecast
+    // requires recent trading-status evidence, without discarding a good chart receipt on a failed refresh.
+    if (cached && deps.now() - cached.observedAt < maxAge) return Promise.resolve(cached);
+    const pending = pendingLots.get(k);
+    if (pending) return pending;
+    const ref = get("intraday/ticker/" + id, key, deadline).then(body => {
+      const receipt = { ...lotInfo(body, symbol, kind, w), observedAt: deps.now() };
+      // Suspended is not permanent. Do not keep an older NORMAL receipt or cache this status all day.
+      if (receipt.suspended) lots.delete(k);
+      else lots.set(k, receipt);
+      return receipt;
+    });
+    pendingLots.set(k, ref);
+    const forget = () => { if (pendingLots.get(k) === ref) pendingLots.delete(k); };
+    ref.then(forget, forget);
+    return ref;
   }
   function snapshot(symbol: string, tf: number, kind: Kind, w: TradingDay, key: string, deadline: number) {
     const now = deps.now(), id = symbol.split(".")[0], candleKey = w.date + ":" + symbol + ":" + kind + ":" + tf;
@@ -286,7 +296,10 @@ export function createFugleIntraday(deps: Deps) {
   };
   return Object.assign(overlay, { volumeProfile: createFugleVolumeProfile({
     now: deps.now, key: deps.key,
-    ticker: (symbol, key, w, deadline) => ticker(symbol, "stock", w, key, deadline),
+    ticker: async (symbol, key, w, deadline) => {
+      const receipt = await ticker(symbol, "stock", w, key, deadline, FORECAST_TICKER_MAX_AGE_MS);
+      return { ...receipt, expires: receipt.observedAt + FORECAST_TICKER_MAX_AGE_MS };
+    },
     current: (symbol, key, w, deadline) => snapshot(symbol, 5, "stock", w, key, deadline),
     prior: (id, key, from, to, deadline) => get("historical/candles/" + id + "?" +
       new URLSearchParams({ timeframe: "5", fields: "volume", sort: "asc", from, to }), key, deadline),

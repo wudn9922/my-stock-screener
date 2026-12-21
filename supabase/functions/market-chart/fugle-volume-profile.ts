@@ -5,7 +5,7 @@ interface DayWindow { date: string; open: number; close: number }
 interface Snapshot { observed: number; bars: Array<VolumeRow & {open: number; high: number; low: number; close: number}> }
 interface ProfileDeps {
   now(): number; key(): string | undefined;
-  ticker(symbol: string, key: string, w: DayWindow, deadline: number): Promise<{ shares: number; suspended: boolean }>;
+  ticker(symbol: string, key: string, w: DayWindow, deadline: number): Promise<{ shares: number; suspended: boolean; expires: number }>;
   current(symbol: string, key: string, w: DayWindow, deadline: number): Promise<Snapshot>;
   prior(id: string, key: string, from: string, to: string, deadline: number): Promise<unknown>;
 }
@@ -76,7 +76,8 @@ function currentRows(snapshot: Snapshot, w: DayWindow) {
 }
 
 interface Entry<T> { value: Promise<T>; expires: number }
-function bounded<T>(map: Map<string, Entry<T>>, key: string, now: number, ttl: number, load: () => Promise<T>) {
+function bounded<T>(map: Map<string, Entry<T>>, key: string, now: number, ttl: number, load: () => Promise<T>,
+  expiresAt?: (value: T) => number) {
   const hit = map.get(key);
   if (hit && now < hit.expires) return hit.value;
   for (const [k, entry] of map) if (now >= entry.expires) map.delete(k);
@@ -84,22 +85,28 @@ function bounded<T>(map: Map<string, Entry<T>>, key: string, now: number, ttl: n
   const entry = { value: load(), expires: now + ttl };
   map.set(key, entry);
   // Negative cache, too: a failed upstream isn't polled repeatedly; never return an older success on error.
-  entry.value.catch(() => { entry.expires = Math.min(entry.expires, now + 300_000); });
+  entry.value.then(value => {
+    if (expiresAt) entry.expires = Math.min(entry.expires, expiresAt(value));
+  }, () => { entry.expires = Math.min(entry.expires, now + 300_000); });
   return entry.value;
 }
 
 export function createFugleVolumeProfile(deps: ProfileDeps) {
   const history = new Map<string, Entry<VolumeRow[]>>();
-  const present = new Map<string, Entry<{ observed: number; rows: VolumeRow[]; suspended: boolean; shares: number }>>();
+  const present = new Map<string, Entry<{
+    observed: number; rows: VolumeRow[]; suspended: boolean; shares: number; tickerExpires: number;
+  }>>();
   return async function respond(params: URLSearchParams, allowed: boolean, cors: Record<string, string>): Promise<Response> {
     const json = (body: unknown, status = 200) => Response.json(body, { status, headers: {
       ...cors, "Cache-Control": "private, no-store", Vary: "X-Atlas-Token, Authorization, Origin",
       ...(status === 503 ? { "Retry-After": "60" } : {}),
     } });
     if (!allowed) return json({ status: "unavailable" }, 403);
-    const symbol = params.get("symbol") ?? "";
-    if (!stock.test(symbol) || params.get("volumeProfile") !== "fugle-5m-v1" || [...params].length !== 2)
+    const symbol = params.get("symbol") ?? "", accessOnly = params.get("accessOnly");
+    if (!stock.test(symbol) || params.get("volumeProfile") !== "fugle-5m-v1" ||
+      accessOnly !== null && accessOnly !== "1" || [...params].length !== (accessOnly === null ? 2 : 3))
       return json({ status: "invalid" }, 400);
+    if (accessOnly === "1") return json({ version: 1, symbol, authorized: true }); // No key, admission, candles or cache.
     const key = deps.key(); // only after both the fresh credential and current private grant
     if (!key) return json({ status: "unavailable" }, 503);
     const now = deps.now(), date = taipeiDate.format(now), w = dayWindow(date);
@@ -110,11 +117,12 @@ export function createFugleVolumeProfile(deps: ProfileDeps) {
         // Historical Fugle ordinary-share 5m volumes are in standard 1,000-share lots.
         // Never apply a current non-standard lot size retrospectively.
         if (spec.shares !== 1000) invalid();
+        const tickerExpires = spec.expires;
         if (spec.suspended || deps.now() / 1000 < w.open)
-          return { suspended: spec.suspended, shares: spec.shares, observed: Math.floor(deps.now() / 1000), rows: [] };
+          return { suspended: spec.suspended, shares: spec.shares, observed: Math.floor(deps.now() / 1000), rows: [], tickerExpires };
         const snapshot = await deps.current(symbol, key, w, deadline);
-        return { suspended: false, shares: spec.shares, observed: snapshot.observed, rows: currentRows(snapshot, w) };
-      });
+        return { suspended: false, shares: spec.shares, observed: snapshot.observed, rows: currentRows(snapshot, w), tickerExpires };
+      }, value => value.tickerExpires);
       const midnight = taipeiMidnight(date), from = taipeiDate.format(midnight - lookbackDays * dayMs);
       const to = taipeiDate.format(midnight - dayMs);
       let prior: VolumeRow[] = [], historyUnavailable = false;
@@ -123,7 +131,8 @@ export function createFugleVolumeProfile(deps: ProfileDeps) {
           await deps.prior(symbol.split(".")[0], key, from, to, deadline), symbol, from, to, current.shares,
         ));
       } catch { historyUnavailable = true; } // keep only verified current volume
-      if (taipeiDate.format(deps.now()) !== date) invalid();
+      const respondedAt = deps.now();
+      if (respondedAt >= current.tickerExpires || taipeiDate.format(respondedAt) !== date) invalid();
       const last = current.rows.at(-1);
       return json({ version: 1, source: "fugle-tw-regular-lot-5m", symbol, date, unit: "shares",
         asOf: current.observed, completedThrough: last ? last.time + 300 : null, bars: [...prior, ...current.rows],

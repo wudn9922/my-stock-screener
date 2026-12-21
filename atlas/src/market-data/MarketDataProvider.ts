@@ -152,6 +152,8 @@ export interface MarketDataProvider {
   getQuote(symbol: string, signal?: AbortSignal): Promise<Quote>;
   /** Volume-only, existing Fugle grant; never cached in shared chart storage or used for prices. */
   getTwVolumeEvidence?(symbol: string, signal: AbortSignal): Promise<import('./volumeForecastFeed').TwForecastPacket>;
+  /** Entitlement check only, never a vendor volume/quote request. */
+  verifyTwVolumeAccess?(symbol: string, signal: AbortSignal): Promise<void>;
   /** Once-per-view optional same-source historical extension. Never used as today's bars. */
   getUsVolumeHistory?(symbol: string, signal: AbortSignal): Promise<import('./VolumeEstimator').VolumeEvidence | null>;
   /** Optional private, non-persisted intraday read. Only called from the visible chart. */

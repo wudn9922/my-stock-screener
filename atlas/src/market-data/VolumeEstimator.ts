@@ -40,6 +40,8 @@ export interface VolumeEvidence {
   bars: readonly { time: number; volume: number | null }[];
   asOf: number;                // retrieval time (seconds)
   completedThrough: number;    // latest observable completed bar END, never inferred from quote price
+  /** Same-source historical retrieval failed; today's separately verified bars remain usable. */
+  historyUnavailable?: boolean;
   untrustedDates?: readonly string[];
   closedSessions?: readonly string[]; // verified MARKET closures, not stock-specific holes
 }
@@ -292,7 +294,11 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
   if (state.kind === 'special') return finish('special_day_skipped', state.reason);
   if (!sourceOK) return finish('unavailable', input.unavailableReason || '尚無同一來源、範圍與單位可驗證的正式盤 5 分 K。');
   if (state.kind !== 'normal' || !state.session) return finish('unavailable', '缺少可靠的交易日曆，無法確認基準日或特殊日。');
-  const { history, ref, skipped, densityDays, activeBarRatio } = getHistory(input, market, rules, grouped, closed);
+  const historyIssue = '同一來源的歷史正式盤 5 分 K 暫時無法驗證';
+  if (e.historyUnavailable) profileCache?.clear();
+  const { history, ref, skipped, densityDays, activeBarRatio } = e.historyUnavailable ? {
+    history: buildHistory([], slots), ref: null, skipped: [], densityDays: 0, activeBarRatio: null,
+  } : getHistory(input, market, rules, grouped, closed);
   output.validHistoryDays = history.validDays;
   output.densityHistoryDays = densityDays;
   output.activeBarRatio = activeBarRatio;
@@ -315,6 +321,7 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
     if (input.haltedOrLocked && now >= state.session.open && now < state.session.close && ref && !e.untrustedDates?.includes(day))
       return liquidityReason ? finish('insufficient_liquidity', liquidityReason) : finish('trading_halted_or_locked', haltReason);
     return finish('unavailable', e.untrustedDates?.includes(day) ? '今日分時成交量待查，暫不估量。' :
+      e.historyUnavailable ? historyIssue + '，也尚無可確認的今日累計量。' :
       now >= state.session.close ? '已收盤，尚無可核對的完整正式盤 5 分 K。' :
         now < state.session.open + STEP ? '等待第一根正式盤 5 分 K 完成。' : '今日尚無可驗證的連續已完成 5 分 K，缺漏不補零。');
   }
@@ -337,8 +344,10 @@ export function forecastVolume(input: ForecastInput): VolumeForecast {
     if (slot !== slots - 1 || current.endTime !== state.session.close)
       return finish('unavailable', '已收盤，等待完整正式盤 5 分 K，不以日 K 或未完成量代替。');
     compare(cum);
-    return finish('post_close', ref ? '正式盤全數完成，顯示實際總量。' : '正式盤全數完成；缺少可驗證的基準日，不比較增減。');
+    return finish('post_close', ref ? '正式盤全數完成，顯示實際總量。' :
+      '正式盤全數完成；' + (e.historyUnavailable ? historyIssue : '缺少可驗證的基準日') + '，不比較增減。');
   }
+  if (e.historyUnavailable) return finish('unavailable', historyIssue + '，只顯示已完成的今日累計量。');
   if (liquidityReason || history.medianDailyVolume === null)
     return finish('insufficient_liquidity', liquidityReason ?? '缺少歷史成交量。');
   if (input.haltedOrLocked) return finish('trading_halted_or_locked', haltReason);

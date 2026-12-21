@@ -35,10 +35,17 @@ function harness(symbol = '2330.TW') {
       fields: 'volume', sort: 'asc', timeframe: '5' });
     return Response.json(history, { status: historyStatus });
   });
-  const read = createFugleIntraday({ claim, key, now: () => ms, fetcher }).volumeProfile;
+  const run = createFugleIntraday({ claim, key, now: () => ms, fetcher });
   return { key, claim, fetcher, current, history, ticker, at: (sec: number) => { ms = sec * 1000; },
+    hits: (part: string) => fetcher.mock.calls.filter(([url]) => new URL(String(url)).pathname.includes(part)).length,
     historyStatus: (n: number) => { historyStatus = n; },
-    read: (allowed = true, query = params(symbol)) => read(query, allowed, { 'Access-Control-Allow-Origin': 'https://offline.test' }) };
+    read: (allowed = true, query = params(symbol)) =>
+      run.volumeProfile(query, allowed, { 'Access-Control-Allow-Origin': 'https://offline.test' }),
+    chart: () => run({ chart: { result: [{
+      meta: { symbol, currency: 'TWD', instrumentType: 'EQUITY', exchangeTimezoneName: 'Asia/Taipei', dataGranularity: '5m',
+        regularMarketTime: open+900, currentTradingPeriod: { regular: { start: open, end: close } } },
+      timestamp: [open], indicators: { quote: [{open:[611], high:[611], low:[611], close:[611], volume:[2000]}] },
+    }] } }, symbol, '5m', { isAdmin: true }) };
 }
 
 describe('Fugle native Taiwan whole-lot closing-volume profile (offline)', () => {
@@ -145,6 +152,21 @@ describe('Fugle native Taiwan whole-lot closing-volume profile (offline)', () =>
     const r = await h.read(); expect(r.status).toBe(503);
     expect(h.fetcher).not.toHaveBeenCalled();
   });
+  it('checks access for one qualified symbol without reading the key, either data cache, or the limiter', async () => {
+    const h = harness(), valid = new URLSearchParams(params('2330.TW') + '&accessOnly=1');
+    expect((await h.read(false, valid)).status).toBe(403);
+    h.key.mockReturnValue(undefined);
+    const r = await h.read(true, valid);
+    expect(r.status).toBe(200);
+    expect(r.headers.get('Cache-Control')).toBe('private, no-store');
+    expect(await r.json()).toEqual({ version:1, symbol:'2330.TW', authorized:true });
+    for (const bad of [params('AAPL') + '&accessOnly=1', params('2330.TW') + '&accessOnly=0',
+      valid + '&accessOnly=1', valid + '&symbol=2330.TW', valid + '&prepost=1'])
+      expect((await h.read(true, new URLSearchParams(bad))).status).toBe(400);
+    expect(h.key).not.toHaveBeenCalled();
+    expect(h.claim).not.toHaveBeenCalled();
+    expect(h.fetcher).not.toHaveBeenCalled();
+  });
   it('prepares strictly prior history without asking for a current candle before the session', async () => {
     const h = harness(); h.at(open-1800);
     const v = await (await h.read()).json();
@@ -162,6 +184,52 @@ describe('Fugle native Taiwan whole-lot closing-volume profile (offline)', () =>
     const resumed = await (await h.read()).json();
     expect(resumed).not.toHaveProperty('tradingHalted');
     expect(resumed.completedThrough).toBe(open+900);
+  });
+  it('recognizes a mid-session NORMAL → SUSPENDED → NORMAL even with a warm candle and status cache', async () => {
+    const h = harness();
+    expect(await (await h.read()).json()).toMatchObject({ completedThrough: open+900 });
+    h.ticker.securityStatus = 'SUSPENDED';
+    h.at(open+979); // Refresh candles after 61s; no extra ticker call within 120s.
+    expect(await (await h.read()).json()).not.toHaveProperty('tradingHalted');
+    expect(h.hits('/ticker/')).toBe(1);
+    expect(h.hits('/intraday/candles/')).toBe(2);
+    h.at(open+1037); // The just-refreshed candle response must not extend status validity past 120s.
+    expect(await (await h.read()).json()).not.toHaveProperty('tradingHalted');
+    h.at(open+1038);
+    const halted = await Promise.all([h.read(), h.read()]);
+    for (const r of halted) expect(await r.json()).toMatchObject({ tradingHalted: true, completedThrough: null });
+    expect(h.hits('/ticker/')).toBe(2);
+    expect(h.hits('/intraday/candles/')).toBe(2);
+    h.ticker.securityStatus = 'NORMAL';
+    h.at(open+1098);
+    const resumed = await (await h.read()).json();
+    expect(resumed).not.toHaveProperty('tradingHalted');
+    expect(resumed.completedThrough).toBe(open+900);
+    expect(h.hits('/ticker/')).toBe(3);
+    expect(h.hits('/intraday/candles/')).toBe(3);
+    expect(h.hits('/historical/')).toBe(1);
+    expect(h.claim).toHaveBeenCalledTimes(7);
+  });
+  it('coalesces cold chart + forecast checks and does not change chart lot caching or reuse expired forecast status on denied refresh', async () => {
+    const h = harness();
+    const [forecast, chart] = await Promise.all([h.read(), h.chart()]);
+    expect(forecast.status).toBe(200);
+    expect(chart.live).toBe(true);
+    expect(h.fetcher).toHaveBeenCalledTimes(3);
+    h.at(open+1038);
+    expect((await h.chart()).live).toBe(true);
+    expect(h.hits('/ticker/')).toBe(1); // Opt-in forecasting only, no change to existing chart.
+    h.claim.mockResolvedValueOnce(false);
+    const denied = await h.read();
+    expect(denied.status).toBe(503);
+    expect(await denied.json()).toEqual({ status: 'unavailable' });
+    expect(h.hits('/ticker/')).toBe(1); // No upstream call after quota admission declines.
+    h.at(open+1054);
+    expect((await h.chart()).live).toBe(true); // Failed forecast refresh never evicts the chart's good lot receipt.
+    expect(h.hits('/ticker/')).toBe(1);
+    expect(h.hits('/intraday/candles/')).toBe(3);
+    expect(h.hits('/historical/')).toBe(1);
+    expect(h.claim).toHaveBeenCalledTimes(6);
   });
   it('fails closed for a stock on another board, unsupported lot size or TDR', async () => {
     for (const bad of [{ exchange:'TPEx' }, { boardLot:100 }, { securityType:'19' }]) {

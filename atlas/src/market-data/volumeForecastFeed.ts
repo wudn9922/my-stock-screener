@@ -63,7 +63,7 @@ export function yahooVolumeReceipt(
   // It is a sequence boundary, NEVER a 79th bucket. A daily quote by itself does not qualify.
   if (recentSession && asOf >= recentSession.end && meta.regularMarketTime === recentSession.end) {
     const i = times.indexOf(recentSession.end), p = quote.close[i];
-    if (i >= 0 && p != null && p > 0 && quote.volume?.[i] === 0 && p === quote.open[i] && p === quote.high[i]
+    if (i >= 0 && i === times.lastIndexOf(recentSession.end) && p != null && p > 0 && quote.volume?.[i] === 0 && p === quote.open[i] && p === quote.high[i]
       && p === quote.low[i] && meta.regularMarketPrice !== undefined
       && (p === meta.regularMarketPrice || p === Math.fround(meta.regularMarketPrice))) through = Math.max(through, recentSession.end);
   }
@@ -85,15 +85,18 @@ export function yahooVolumeEvidence(result: BarResult | null, symbol: string): V
 }
 
 /** Only prepend older whole source dates; a short or missing current-day response is never
- * replaced by data from the lookback request. Any conflict in either view stays excluded. */
+ * replaced by data from the lookback request. Only carry conflicts from dates actually prepended. */
 export function prependUsHistory(current: VolumeEvidence, older: VolumeEvidence | null): VolumeEvidence {
   if (!older || older.symbol !== current.symbol || older.source !== 'yahoo-us-rth' || current.source !== older.source
     || !current.bars.length || older.asOf > current.asOf + 86400) return current;
   const first = current.bars.reduce((n,b) => Math.min(n,b.time), Infinity);
   // US RTH always falls on the same UTC calendar day as its local trading day.
   const firstDay = Math.floor(first/86400)*86400;
-  return {...current, bars:[...older.bars.filter(b=>b.time<firstDay && b.time+300<=older.completedThrough),...current.bars],
-    untrustedDates:[...new Set([...(current.untrustedDates??[]),...(older.untrustedDates??[])])]};
+  const oldBars = older.bars.filter(b => b.time < firstDay && b.time + 300 <= older.completedThrough);
+  const contributedDays = new Set(oldBars.map(b => Math.floor(b.time / 86400)));
+  const oldConflicts = (older.untrustedDates ?? []).filter(date => contributedDays.has(Date.parse(date + 'T00:00:00Z') / 86_400_000));
+  return {...current, bars:[...oldBars, ...current.bars],
+    untrustedDates:[...new Set([...(current.untrustedDates ?? []), ...oldConflicts])]};
 }
 
 export type TwForecastPacket = { evidence: VolumeEvidence; tradingHalted: boolean };
@@ -105,6 +108,7 @@ export function fugleVolumeEvidence(raw: unknown, symbol: string, now: number): 
     || typeof asOf !== 'number' || !Number.isSafeInteger(asOf) || asOf <= 0 || asOf > now + 5
     || v.date !== sessionDate(now,getMarketProfile(symbol)) || v.date !== sessionDate(asOf,getMarketProfile(symbol))
     || !(completed === null || typeof completed === 'number' && Number.isSafeInteger(completed) && completed > 0 && completed <= asOf)
+    || (v.historyUnavailable !== undefined && typeof v.historyUnavailable !== 'boolean')
     || !Array.isArray(v.bars) || v.bars.length > 60*54 || (v.tradingHalted !== undefined && typeof v.tradingHalted !== 'boolean')) return null;
   let prior = 0;
   const bars: {time:number;volume:number}[] = [];
@@ -116,5 +120,5 @@ export function fugleVolumeEvidence(raw: unknown, symbol: string, now: number): 
     bars.push({time:b.time,volume:b.volume}); prior=b.time;
   }
   return {tradingHalted:v.tradingHalted === true, evidence:{symbol,market:'TW',source:'fugle-regular-lots',asOf,
-    completedThrough:completed ?? Math.min(asOf,open-1), bars}};
+    completedThrough:completed ?? Math.min(asOf,open-1), bars, ...(v.historyUnavailable ? {historyUnavailable:true} : {})}};
 }

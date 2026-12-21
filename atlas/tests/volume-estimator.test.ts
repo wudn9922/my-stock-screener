@@ -307,6 +307,26 @@ describe('RTH, publication cutoffs, zero volume and status gates', () => {
       .toMatchObject({status:'post_close',estimatedFullDayVolume:936000,refFullDayVolume:null,vsRefChangePct:null});
   });
 
+  it('keeps separately verified current volume during a same-source history outage, not a fake liquidity classification', () => {
+    const f=fixture('TW','2025-01-14',30), profileCache=new HistoricalVolumeProfileCache();
+    expect(evaluate({...f,profileCache}).status).toBe('ok');
+    const unavailable = {...f.evidence,historyUnavailable:true};
+    expect(evaluate({...f,evidence:unavailable,profileCache})).toMatchObject({
+      status:'unavailable', statusReason:expect.stringContaining('歷史正式盤 5 分 K 暫時無法驗證'),
+      source:'fugle-regular-lots',timeKey:'11:30',currentCumVolume:360_000,
+      historicalProgressF:null,refDate:null,rvol20SameTime:null,estimatedFullDayVolume:null,activeBarRatio:null,
+    });
+    const close = fixture('TW','2025-01-14',54);
+    expect(evaluate({...close,evidence:{...close.evidence,historyUnavailable:true},profileCache})).toMatchObject({
+      status:'post_close',statusReason:expect.stringContaining('歷史正式盤 5 分 K 暫時無法驗證'),
+      timeKey:'13:30', currentCumVolume:648_000,estimatedFullDayVolume:648_000,
+      refFullDayVolume:null,vsRefRatio:null,vsRefChangePct:null,
+    });
+    expect(evaluate({...close,evidence:{...close.evidence,completedThrough:close.now-300,historyUnavailable:true}}))
+      .toMatchObject({status:'unavailable',timeKey:'13:25',currentCumVolume:636_000,estimatedFullDayVolume:null});
+    expect(evaluate({...f,profileCache})).toMatchObject({status:'ok',validHistoryDays:20});
+  });
+
   it('early clock and F < 8% independently warn; guard unavailable/wrong scope without reference leakage', () => {
     expect(evaluate(fixture('TW','2025-01-14',2)).status).toBe('early_noise');
     expect(evaluate(fixture('US','2025-02-12',5)).status).toBe('early_noise'); // 09:55 but historical F < 8%

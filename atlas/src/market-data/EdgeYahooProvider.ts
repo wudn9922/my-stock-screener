@@ -257,6 +257,19 @@ export class EdgeYahooProvider implements MarketDataProvider {
     return packet;
   }
 
+  /** Fresh grant only, no vendor candles/quotes. An open post-close panel must not outlive a grant. */
+  async verifyTwVolumeAccess(symbol: string, signal: AbortSignal): Promise<void> {
+    if (!isTwForecastSymbol(symbol)) throw new VolumeAccessUnavailable();
+    const url = new URL(this.proxyUrl);
+    url.searchParams.set('volumeProfile', 'fugle-5m-v1');
+    url.searchParams.set('symbol', symbol);
+    url.searchParams.set('accessOnly', '1');
+    const raw = await this.volumePayload(url.href, signal);
+    if (!raw || typeof raw !== 'object' || !('authorized' in raw) || raw.authorized !== true ||
+      !('version' in raw) || raw.version !== 1 || !('symbol' in raw) || raw.symbol !== symbol)
+      throw new VolumeAccessUnavailable();
+  }
+
   async getUsVolumeHistory(symbol: string, signal: AbortSignal) {
     if (!isForecastSymbol(symbol) || isTwForecastSymbol(symbol)) return null;
     const url = this.requestUrl(symbol,'5m') + '&volumeLookback=us-v1';
