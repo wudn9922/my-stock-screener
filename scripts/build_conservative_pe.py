@@ -1010,7 +1010,8 @@ def validate_answer(raw, news, segments):
     # Every non-null ratio needs at least one valid cited [Qn] source row, and
     # without corroborating adverse evidence at most half of any cited exposure.
     if (not can_quantify or not citations
-            or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", answer["evidence"], re.I)
+            # The hypothesis label may sit in either visible narrative field.
+            or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", f'{answer["concern"]}\n{answer["evidence"]}', re.I)
             or (ratio is not None and ratio > quantitative.supported_cap(segment, citations))):
         ratio = None
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"

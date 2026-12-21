@@ -267,3 +267,12 @@ class EarningsCharges(unittest.TestCase):
         high = pe.validate_answer(response_for(.09, "8.4%", evidence=evidence),
                                   *pe.build_prompt(PUBLIC, q.EvidenceNews([], facts), None)[1:])
         self.assertIsNone(high["affectedEarningsRatio"])
+
+    def test_hypothesis_label_may_sit_in_the_concern(self):
+        facts = self.receipts()
+        prompt = pe.build_prompt(PUBLIC, q.EvidenceNews([], facts), None)
+        answer = json.loads(response_for(.08, "8.4%", evidence="該季準備增加相當於該季淨利 8.4% [Q1]。"))
+        answer["concern"] = "下行情境：假設再出現同量級準備增加。"
+        self.assertEqual(pe.validate_answer(json.dumps(answer, ensure_ascii=False), *prompt[1:])["affectedEarningsRatio"], .08)
+        answer["concern"] = "準備增加。"
+        self.assertIsNone(pe.validate_answer(json.dumps(answer, ensure_ascii=False), *prompt[1:])["affectedEarningsRatio"])
