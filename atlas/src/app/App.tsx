@@ -109,6 +109,7 @@ import { isForecastSymbol, isTwForecastSymbol } from '../market-data/volumeForec
 import { useStockVolumeForecast } from '../ui/useStockVolumeForecast';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
+import { StockVolumeForecastChip } from '../ui/StockVolumeForecast';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
 import { archiveUnavailableSource, mergeArchivedLive } from '../market-data/ArchiveFirstProvider';
 import { PageActiveContext } from './pageActivity';
@@ -725,6 +726,8 @@ export function App({
   const showLegacyVolume = !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf)
     && !activeIndicators.some(i => i.type === 'Volume');
   const volumeReadoutVisible = tf === '1D' && (showLegacyVolume || activeIndicators.some(i => i.type === 'Volume' && i.visible));
+  // Share the compact view-tabs row rather than reserve another 44px above the plot.
+  const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && forecastStock;
   const forecastActive = forecastStock && active && !!currentSeries && symbolReady &&
     (stockView === 'volume' || (!stockViews && volumeMenuOpen) || (intradayVisible && volumeReadoutVisible));
   // US reuses the normal chart's authorized Yahoo 5m series. TW needs a separately verified
@@ -1715,12 +1718,17 @@ export function App({
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
-        <div className="ws-stock-controls stock-page-controls">
-          <StockTabs
-            active={stockView}
-            tabs={stockViews ? undefined : ['chart', 'financials']}
-            onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
-          />
+        <div className="ws-stock-view-row">
+          <div className="ws-stock-controls stock-page-controls">
+            <StockTabs
+              active={stockView}
+              tabs={stockViews ? undefined : ['chart', 'financials']}
+              onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
+            />
+          </div>
+          {volumeInCompactTabs && stockView === 'chart' && volumeReadoutVisible && (
+            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} />
+          )}
         </div>
       )}
     </header>
@@ -1976,7 +1984,7 @@ export function App({
                       <span className="indicator-name">量能無法驗證</span>
                     </div>
                   )}
-                  {tf === '1D' && !unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
+                  {!volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
                     <SameTimeVolumeChip symbol={symbol} ratio={sameTime} forecast={forecastStock ? stockForecast : undefined} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}

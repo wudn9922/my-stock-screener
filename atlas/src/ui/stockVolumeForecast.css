@@ -1,4 +1,17 @@
-.chart-series-status:has(.stock-volume-shell) { position: relative; }
+.chart-series-status:has(.stock-volume-shell),
+.ws-stock-view-row:has(.stock-volume-shell) { position: relative; }
+/* At widths using 40px tabs, take the extra 4px from the row's existing top gap. */
+.ws-header-compact > .ws-stock-view-row:has(.stock-volume-shell) { margin-top: 2px; }
+.ws-stock-view-row > .stock-volume-shell { margin-inline-start: auto; }
+.app-shell:has(.indicator-chips[data-historical-candle]) .ws-stock-view-row [data-latest-volume-comparison] { visibility: hidden; }
+@media (max-width: 600px) {
+  .ws-stock-view-row:has(.stock-volume-shell) { gap: 4px; }
+}
+@media (max-width: 350px) {
+  /* Use the space between, not the hitboxes of, the four view tabs. */
+  .ws-header-compact > .ws-stock-view-row:has(.stock-volume-shell) { padding-inline: 8px; }
+  .ws-stock-view-row:has(.stock-volume-shell) .stock-page-controls > .stock-tabs { gap: 4px; }
+}
 .stock-volume-shell { min-width: 0; max-width: 100%; }
 .stock-volume-chip {
   background: transparent; border: 0; padding: 0; border-radius: 6px;
@@ -17,7 +30,12 @@
 }
 .stock-volume-chip.early .stock-volume-chip-label { color: var(--text-3); border-style: dashed; }
 .stock-volume-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.stock-volume-chip small { color: var(--text-3); font: inherit; font-size: 11px; }
+.stock-volume-chip-copy { min-width: 0; }
+.stock-volume-chip small { color: var(--text-3); font: inherit; font-size: 11px; white-space: nowrap; }
+.ws-stock-view-row .stock-volume-chip-label {
+  flex-wrap: nowrap; font-size: 11px; line-height: 11px; padding: 0 4px;
+}
+.ws-stock-view-row .stock-volume-chip-label > [aria-hidden] { flex-shrink: 0; }
 .stock-volume-tip {
   position: absolute; inset-block-start: 100%; inset-inline-start: 6px; z-index: 12;
   width: min(340px, calc(100% - 12px)); max-height: min(52dvh, 420px); overflow: auto;
@@ -26,6 +44,7 @@
   background: var(--surface); color: var(--text-2); line-height: 1.5; font-size: 12px;
   overflow-wrap: anywhere;
 }
+.ws-stock-view-row .stock-volume-tip { inset-inline: auto 6px; }
 .forecast-facts { display: grid; gap: 3px; margin: 8px 0; font-variant-numeric: tabular-nums; }
 .forecast-facts > div { display: grid; grid-template-columns: minmax(6em, auto) minmax(0, 1fr); gap: 8px; }
 .forecast-facts dt { color: var(--text-3); }

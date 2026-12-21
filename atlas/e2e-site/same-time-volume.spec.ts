@@ -79,11 +79,14 @@ async function openForecastDetails(page: Page) {
   }
   const target = await chip.evaluate(button => {
     const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
-    const row = button.closest('.chart-series-status')!.getBoundingClientRect();
+    const band = button.closest('.ws-stock-view-row, .chart-series-status')!;
+    const row = band.getBoundingClientRect();
+    const tabs = band.querySelector('.stock-tabs')?.getBoundingClientRect();
     const label = button.querySelector('.stock-volume-chip-label')!.getBoundingClientRect();
     return {
       width, height, visualHeight: label.height, visualTop: label.top - top,
       withinRow: left >= row.left && right <= row.right && top >= row.top && bottom <= row.bottom,
+      tabsRemainClear: !tabs || tabs.right <= left && tabs.top < bottom && tabs.bottom > top,
       missedPoints: [left + 1, left + width / 2, right - 1].flatMap(x =>
         [top + 1, top + height / 2, bottom - 1].flatMap(y => {
           const hit = document.elementFromPoint(x, y);
@@ -96,6 +99,7 @@ async function openForecastDetails(page: Page) {
   expect(target.visualHeight).toBeLessThanOrEqual(24);
   expect(target.visualTop).toBeGreaterThan(2);
   expect(target.withinRow).toBe(true);
+  expect(target.tabsRemainClear).toBe(true);
   expect(target.missedPoints).toEqual([]);
   // The added space is usable, not just a larger visual outline.
   await chip.tap({ position: { x: target.width / 2, y: 2 } });
@@ -143,6 +147,14 @@ test('stock legend replaces raw same-time ratio with the full-day estimate; touc
   expect(intraday).toEqual(['2330.TW']);
   await page.keyboard.press('Escape');
   await expect(tip).toHaveCount(0);
+  const more = page.getByTestId('stock-more-toggle');
+  if (await more.isVisible()) {
+    await more.click();
+    await page.getByRole('button', { name:'全螢幕圖表', exact:true }).click();
+    await expect(page.locator('.chart-series-status').getByTestId('stock-volume-forecast')).toContainText('估量較昨 +21.6%');
+    await page.getByRole('button', { name:'離開全螢幕', exact:true }).click();
+    await expect(page.locator('.ws-stock-view-row').getByTestId('stock-volume-forecast')).toContainText('估量較昨 +21.6%');
+  }
   for (const tf of ['1W','1M','5m']) {
     await page.getByRole('button', { name:'週期 ' + tf, exact:true }).click();
     await expect(chip).toHaveCount(0);

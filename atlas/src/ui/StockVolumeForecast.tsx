@@ -111,9 +111,11 @@ export function StockVolumeForecastChip({ symbol, forecast: f }: ForecastProps) 
       onFocus={e => { if (e.currentTarget.matches(':focus-visible')) setMode(m => m === 'closed' ? 'peek' : m); }}
       onClick={() => setMode(m => m === 'pinned' ? 'closed' : 'pinned')}>
       <span className="stock-volume-chip-label">
-        {headline(f, symbol)}{early && <small>{f.timeKey && f.timeKey >= (marketVolumeUnit(symbol) === '張' ? '09:15' : '09:45') ? '量能進度偏低' : '早盤 15 分波動大'}</small>}
-        {f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped' &&
-          <small>至 {f.timeKey} {marketVolumeUnit(symbol) === '張' ? '台北' : 'ET'}</small>}
+        <span className="stock-volume-chip-copy">
+          {headline(f, symbol)}{early && <> <small>{f.timeKey && f.timeKey >= (marketVolumeUnit(symbol) === '張' ? '09:15' : '09:45') ? '量能進度偏低' : '早盤 15 分波動大'}</small></>}
+          {f.timeKey && f.delayMinutes !== null && f.delayMinutes >= 5 && f.status !== 'special_day_skipped' &&
+            <> <small>至 {f.timeKey} {marketVolumeUnit(symbol) === '張' ? '台北' : 'ET'}</small></>}
+        </span>
         <span aria-hidden="true">ⓘ</span>
       </span>
     </button>
