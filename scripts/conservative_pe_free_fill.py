@@ -148,10 +148,11 @@ def qwen_reports(selected, output):
 
 
 def compare(companies, output, out, session, sec, factories, current=pe.now, sleep=time.sleep, limit=None,
-            *, pinned_lower=None):
+            *, pinned_lower=None, window=pe.REFRESH_DAYS):
     """factories: {route: Providers}. Returns rows of (symbol, route, status, reason).
 
-    limit: stop after this many stocks had evidence; a stock without evidence makes way for the next one."""
+    limit: stop after this many stocks had evidence; a stock without evidence makes way for the next one.
+    window: days of evidence; owner-named stocks get a full half-year recheck."""
     rows = []
     used = 0
     for company in companies:
@@ -160,7 +161,7 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
         symbol = company["symbol"]
         stamp = current()
         try:
-            public, news, segments = pe.evidence_for(company, session, sec, stamp)
+            public, news, segments = pe.evidence_for(company, session, sec, stamp, window=window)
         except (pe.Invalid, pe.Skipped, pe.Transient, requests.RequestException, KeyError, TypeError,
                 ValueError, pe.ET.ParseError) as error:
             # RSS outages raise Invalid; skip the stock instead of ending the whole comparison.
@@ -240,6 +241,9 @@ def main(argv=None):
     parser.add_argument("--mode", choices=("compare", "fill"), required=True)
     parser.add_argument("--routes", default=DEFAULT_COMPARE_ROUTES)
     parser.add_argument("--count", type=int, default=3)
+    parser.add_argument("--symbols", default="",
+                        help="compare: owner-named stocks (e.g. ZTS,MMS,2330) instead of Qwen-made reports, "
+                             "each read over half a year")
     parser.add_argument("--max-calls", type=int, default=MAX_CALLS)
     parser.add_argument("--replace-lower-score", action="store_true",
                         help="fill: after missing reports, replace reports by models scoring below this route")
@@ -257,6 +261,9 @@ def main(argv=None):
         raise pe.Invalid("Owner confirmation and a known route required")
     if args.mode == "fill" and len(names) != 1:
         raise pe.Invalid("Fill uses exactly one route")
+    named = pe.focus_symbols({"CONSERVATIVE_PE_FOCUS": args.symbols})
+    if named and (args.mode != "compare" or len(named) > MAX_COMPARE):
+        raise pe.Invalid("Request counts out of range")
     if not 1 <= args.max_calls <= MAX_CALLS or not 1 <= args.count <= MAX_COMPARE:
         raise pe.Invalid("Request counts out of range")
     job_started = int(env.get("FREE_FILL_JOB_STARTED") or time.time())
@@ -270,9 +277,17 @@ def main(argv=None):
     pe.OUTPUT.mkdir(parents=True, exist_ok=True)
     has_segments = lambda company: company["market"] == "US" and bool(sec.segments(company, current.date()))  # noqa: E731
     if args.mode == "compare":
-        qwen = qwen_reports(selected, pe.OUTPUT)
-        # Prefer stocks with filing segments, then keep the oldest-first order.
-        qwen.sort(key=lambda company: not has_segments(company))
+        window = pe.REFRESH_DAYS
+        if named:
+            found, unknown = pe.resolve_focus(named, selected)
+            if unknown:
+                print("Named stocks not eligible for analysis now:", ", ".join(unknown))
+            qwen, window = [selected[symbol] for symbol in found], pe.FIRST_LOOKBACK_DAYS
+            args.count = max(1, len(qwen))
+        else:
+            qwen = qwen_reports(selected, pe.OUTPUT)
+            # Prefer stocks with filing segments, then keep the oldest-first order.
+            qwen.sort(key=lambda company: not has_segments(company))
         book = policy.load() if ORCA_1214_ROUTE in names else None
         pinned_lower = None
         if book is not None:
@@ -282,10 +297,10 @@ def main(argv=None):
         factories = {name: make_providers(session, env, name, args.count, deadline, book=book) for name in names}
         out = Path(args.out)
         rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count,
-                       pinned_lower=pinned_lower)
+                       pinned_lower=pinned_lower, window=window)
         content = ("## Conservative PE free-model comparison (nothing published)\n"
                    f"Routes: {', '.join(f'{n} = {ROUTES[n][1]} ({route_effort(n, book)})' for n in names)} | "
-                   f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s\n\n"
+                   f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s | evidence: {window} days\n\n"
                    "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
         content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
         failures = "".join(f"### {n}\n\n" + pe.provider_failure_summary(p) + "\n" for n, p in factories.items())
