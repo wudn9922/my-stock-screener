@@ -382,6 +382,29 @@ class CompareTests(unittest.TestCase):
                 with self.subTest(flags=flags), self.assertRaisesRegex(pe.Invalid, "Request counts out of range"):
                     fill.main(["--selector", "unused", *flags])
 
+    def test_evidence_only_writes_inputs_and_sec_summaries_without_a_model_request(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / "sec"
+            from scripts import conservative_pe_sec_releases as releases
+            releases.keep(cache, "ZTS", dict(accession="0000000001-26-000001", date="2026-11-04",
+                                             url="https://www.sec.gov/Archives/edgar/data/1/x-index.htm", body=None),
+                          NOW.date())
+            with patch.object(pe, "evidence_for", side_effect=lambda c, *a, **k: evidence(c)), \
+                    patch.object(fill.sec_releases, "CACHE", cache), redirect_stdout(StringIO()):
+                rows = fill.compare([company("ZTS")], root, root / "out", Mock(), Mock(), {},
+                                    current=lambda: NOW, sleep=Mock())
+            self.assertEqual(rows, [])
+            self.assertTrue((root / "out/evidence/ZTS.txt").is_file())
+            summary = json.loads((root / "out/sec-cache/ZTS.json").read_text())
+            self.assertEqual([(r["date"], r["bodyChars"], r["reader"]) for r in summary["releases"]],
+                             [("2026-11-04", 0, 1)])
+        with patch.dict(fill.os.environ, {"FREE_FILL_CONFIRMED": "1"}, clear=True), \
+                self.assertRaisesRegex(pe.Invalid, "Owner confirmation"):
+            fill.main(["--selector", "x", "--mode", "fill", "--routes", "evidence"])
+        with patch.dict(fill.os.environ, {}, clear=True), self.assertRaisesRegex(pe.Invalid, "Owner confirmation"):
+            fill.main(["--selector", "x", "--mode", "compare", "--routes", "evidence"])
+
     def test_evidence_failures_name_only_codes_and_classes(self):
         self.assertEqual(fill.evidence_failure(pe.RssUnavailable("rss-http-429")), "evidence unavailable (rss-http-429)")
         self.assertEqual(fill.evidence_failure(pe.RssUnavailable("https://x?key=secret")),
