@@ -118,8 +118,8 @@ RELEASE_WORDS = re.compile(r"earnings|results|press release|news release", re.I)
 
 
 def exhibit_kind(cell):
-    """EX-99, EX-99.1, EX-99.01 and EX-99.1 (PRESS RELEASE) all name an Exhibit 99 document."""
-    match = re.fullmatch(r"EX-99(?:\.0?(\d{1,2}))?(?:\s.*)?", cell.upper())
+    """EX-99, EX-99., EX-99.1, EX-99.01 and EX-99.1 (PRESS RELEASE) all name an Exhibit 99 document."""
+    match = re.fullmatch(r"EX-99(?:\.0?(\d{1,2})|\.)?(?:\s.*)?", cell.upper())
     if not match:
         return None
     return f"EX-99.{int(match.group(1))}" if match.group(1) else "EX-99"

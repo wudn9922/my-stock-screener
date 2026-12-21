@@ -127,6 +127,11 @@ class SecReleaseTests(unittest.TestCase):
         self.assertIsNone(releases.exhibit_url(unnamed, CIK, ACC))
         self.assertEqual(releases.exhibit_types(unnamed), ["EX-99.3", "EX-99.2"])
 
+    def test_a_lone_exhibit_typed_with_a_trailing_dot_is_the_release(self):
+        dotted = (INDEX.replace("<td>PRESS RELEASE</td>", "<td>EX-99.</td>").replace("<td>EX-99.1</td>", "<td>EX-99.</td>")
+                  .replace(INDEX.splitlines()[3] + "\n", ""))
+        self.assertEqual(releases.exhibit_url(dotted, CIK, ACC), "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
+
     def test_a_filing_an_older_reader_kept_without_text_is_read_once_more(self):
         self.radar.write_text(json.dumps({"events": []}))
         base = "https://www.sec.gov" + FOLDER
