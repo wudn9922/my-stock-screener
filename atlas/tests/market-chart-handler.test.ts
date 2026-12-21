@@ -255,7 +255,7 @@ describe('market-chart warrant book endpoint', () => {
     const response = await h.request(`warrantQuotes=${codes.slice(0, 40).join(',')}&limit=40`);
     expect(response.status).toBe(200);
     expect(Object.keys((await response.json()).results)).toHaveLength(40);
-    expect(h.misCalls()[0]!.searchParams.get('ex_ch')!.split('|')).toHaveLength(40);
+    expect(h.misCalls().map(call => call.searchParams.get('ex_ch')!.split('|').length)).toEqual([20, 20]);
   });
 
   it('uses the actual book timestamp and labels the recorded after-close snapshot as closed', async () => {

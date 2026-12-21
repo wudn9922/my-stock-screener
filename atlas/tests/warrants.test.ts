@@ -68,7 +68,7 @@ describe('manual warrant scan', () => {
     const load = async (ids: readonly string[]) => decodeWarrantQuoteBatch(await mis.getWarrantQuotes(ids), ids);
     const seen: WarrantScan[] = [];
     await scanWarrants('mixed', batchSymbols, new AbortController().signal, result => seen.push(result), load);
-    expect(fetcher.mock.calls.map(([input]) => misSymbols(input).length)).toEqual([40, 4]);
+    expect(fetcher.mock.calls.map(([input]) => misSymbols(input).length)).toEqual([20, 20, 4]);
     expect(seen.map(({ status, attempted, received }) => [status, attempted, received])).toEqual([
       ['loading', 0, 0], ['loading', 40, 39], ['complete', 44, 43],
     ]);
@@ -91,12 +91,13 @@ describe('manual warrant scan', () => {
     const load = async (ids: readonly string[]) => decodeWarrantQuoteBatch(await mis.getWarrantQuotes(ids), ids);
     const seen: WarrantScan[] = [];
     await scanWarrants('batch-failed', batchSymbols, new AbortController().signal, result => seen.push(result), load);
-    expect(fetcher.mock.calls.map(([input]) => misSymbols(input).length)).toEqual([1, 39]);
+    expect(fetcher.mock.calls.map(([input]) => misSymbols(input).length)).toEqual([1, 20]);
     expect(seen.at(-1)).toMatchObject({ status: 'busy', attempted: 40, received: 1 });
     const books = seen.at(-1)!.samples;
     expect(books[batchSymbols[0]!]?.book).toMatchObject({ status: 'available', bid: 1, ask: 1.01 });
     expect(books[batchSymbols[1]!]?.book).toMatchObject({ status: 'source_unavailable', reason: 'parse_error', bid: null, ask: null });
     expect(books[batchSymbols[1]!]?.book.errorScope).toBeUndefined();
+    expect(books[batchSymbols[39]!]?.book).toMatchObject({ status: 'source_unavailable', reason: 'parse_error', bid: null, ask: null });
     expect(books[batchSymbols[40]!]).toBeUndefined();
   });
 

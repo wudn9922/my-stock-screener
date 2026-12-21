@@ -5,10 +5,16 @@ const TIMEOUT_MS = 2000;
 const MAX_QUEUE_WAIT_MS = 2500;
 const WARRANT_QUEUE_MS = MIN_REQUEST_GAP_MS + TIMEOUT_MS + 500;
 const WARRANT_FAILURE_CACHE_MS = 3000;
+// MIS can take several seconds to answer a cloud region for a 40-channel
+// warrant query. Ask in smaller chunks with a longer per-request wait, but
+// stay inside one overall budget so the browser's 15 s batch limit holds.
+const WARRANT_CHUNK = 20;
+const WARRANT_TIMEOUT_MS = 5000;
+const WARRANT_BUDGET_MS = 10_000;
 type MisFailure = "timeout" | "http_error" | "parse_error" | "network_error";
 type MisResult =
   | { rows: unknown[]; reason?: never }
-  | { rows: null; reason: MisFailure; retry: boolean; status?: number };
+  | { rows: null; reason: MisFailure; retry: boolean; status?: number; detail?: string };
 const MAX_SYMBOLS = 40;
 const MAX_CACHE_ENTRIES = 10_000;
 const TAIPEI_OFFSET = 8 * 3600;
@@ -361,6 +367,7 @@ export class TwseMisClient {
   private async requestRows(
     symbols: readonly string[],
     allowed = () => true,
+    timeoutMs = this.options.timeoutMs ?? TIMEOUT_MS,
   ): Promise<MisResult> {
     const pause = MIN_REQUEST_GAP_MS - (this.now() - this.lastRequest);
     if (pause > 0) await this.sleep(pause);
@@ -375,7 +382,7 @@ export class TwseMisClient {
       }).toString();
       const response = await this.fetcher(url, {
         headers: { Accept: "application/json" },
-        signal: AbortSignal.timeout(this.options.timeoutMs ?? TIMEOUT_MS),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       if (!response.ok) {
         await response.body?.cancel();
@@ -393,11 +400,19 @@ export class TwseMisClient {
       return (payload?.rtcode === undefined || payload.rtcode === "0000") &&
           Array.isArray(payload?.msgArray)
         ? { rows: payload.msgArray }
-        : { rows: null, reason: "parse_error", retry: false };
+        : {
+          rows: null,
+          reason: "parse_error",
+          retry: false,
+          // Diagnostic only: the upstream status code, never the payload.
+          detail: `rtcode=${String(payload?.rtcode).slice(0, 8)} msgArray=${
+            Array.isArray(payload?.msgArray) ? "array" : typeof payload?.msgArray
+          }`,
+        };
     } catch (error) {
       const name = (error as { name?: string } | null)?.name;
       if (name === "SyntaxError") {
-        return { rows: null, reason: "parse_error", retry: false };
+        return { rows: null, reason: "parse_error", retry: false, detail: "not_json" };
       }
       return {
         rows: null,
@@ -422,39 +437,55 @@ export class TwseMisClient {
       queued = await this.queued(false, async () => {
         const missing = symbols.filter(needsFetch);
         if (missing.length) {
-          let result = await this.requestRows(missing);
-          if (result.rows === null && result.retry) {
-            // One retry, still serialized through the same minimum request gap.
-            await this.sleep(350);
-            result = await this.requestRows(missing);
-          }
-          const { rows, reason } = result;
-          if (result.rows === null) {
-            console.warn("MIS warrant batch", reason, result.status, missing.length);
-          }
+          const started = this.now();
+          const remaining = () => WARRANT_BUDGET_MS - (this.now() - started);
           const byChannel = new Map<string, unknown>();
-          for (const raw of rows ?? []) {
-            if (typeof raw !== "object" || raw === null) continue;
-            const row = raw as Record<string, unknown>;
-            if (
-              (row.ex !== "tse" && row.ex !== "otc") ||
-              typeof row.c !== "string"
-            ) continue;
-            const channel = `${row.ex}_${row.c.toUpperCase()}.tw`;
-            const existing = byChannel.get(channel);
-            if (
-              !existing ||
-              (warrantBook(raw, this.now()).quoteTime ?? -1) >
-                (warrantBook(existing, this.now()).quoteTime ?? -1)
-            ) {
-              byChannel.set(channel, raw);
+          const failed = new Map<string, MisFailure>();
+          let stopped: MisFailure | undefined;
+          for (let index = 0; index < missing.length; index += WARRANT_CHUNK) {
+            const chunk = missing.slice(index, index + WARRANT_CHUNK);
+            if (stopped) {
+              for (const symbol of chunk) failed.set(symbol, stopped);
+              continue;
             }
+            // Leave room for the minimum request gap before each attempt.
+            const wait = () =>
+              Math.min(
+                this.options.timeoutMs ?? WARRANT_TIMEOUT_MS,
+                remaining() - MIN_REQUEST_GAP_MS,
+              );
+            // Skip an attempt that could not get a useful share of the budget.
+            const canAsk = () =>
+              wait() >= Math.min(1000, this.options.timeoutMs ?? 1000);
+            let result: MisResult = canAsk()
+              ? await this.requestRows(chunk, canAsk, wait())
+              : { rows: null, reason: "timeout", retry: false };
+            if (result.rows === null && result.retry && canAsk()) {
+              // One retry, still serialized through the same minimum request gap.
+              await this.sleep(350);
+              result = await this.requestRows(chunk, canAsk, wait());
+            }
+            if (result.rows === null) {
+              console.warn(
+                "MIS warrant batch",
+                result.reason,
+                result.status,
+                result.detail,
+                chunk.length,
+                `${this.now() - started}ms`,
+              );
+              // Don't spend the remaining budget on an upstream that just failed.
+              stopped = result.reason;
+              for (const symbol of chunk) failed.set(symbol, result.reason);
+              continue;
+            }
+            this.collectWarrantRows(result.rows, byChannel);
           }
           for (const symbol of missing) {
             this.warrantCache.set(symbol, {
               at: this.now(),
               raw: byChannel.get(misChannel(symbol)!),
-              reason,
+              reason: failed.get(symbol),
             });
           }
         }
@@ -466,6 +497,34 @@ export class TwseMisClient {
       }, WARRANT_QUEUE_MS);
       if (!queued) console.warn("MIS warrant batch queue_timeout");
     }
+    return this.warrantResults(symbols, queued, needsFetch);
+  }
+
+  private collectWarrantRows(rows: unknown[], byChannel: Map<string, unknown>) {
+    for (const raw of rows) {
+      if (typeof raw !== "object" || raw === null) continue;
+      const row = raw as Record<string, unknown>;
+      if (
+        (row.ex !== "tse" && row.ex !== "otc") ||
+        typeof row.c !== "string"
+      ) continue;
+      const channel = `${row.ex}_${row.c.toUpperCase()}.tw`;
+      const existing = byChannel.get(channel);
+      if (
+        !existing ||
+        (warrantBook(raw, this.now()).quoteTime ?? -1) >
+          (warrantBook(existing, this.now()).quoteTime ?? -1)
+      ) {
+        byChannel.set(channel, raw);
+      }
+    }
+  }
+
+  private warrantResults(
+    symbols: readonly string[],
+    queued: boolean,
+    needsFetch: (symbol: string) => boolean,
+  ) {
     const now = this.now();
     return {
       asOf: Math.floor(now / 1000),
