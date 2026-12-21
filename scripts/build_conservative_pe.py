@@ -2800,8 +2800,10 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     # Trusted dated official receipts take precedence by source category.
     # Reviewed issuer fallbacks remain distinct for categories not found.
     primary_kinds = {fact["kind"] for fact in tw.facts}
-    facts = (list(tw.facts) + [receipt for receipt in quantitative.curated_issuer_receipts(public, current.date())
-                              if receipt["kind"] not in primary_kinds]
+    from scripts import conservative_pe_tsmc_report as tsmc_report
+
+    issuer = [*tsmc_report.receipts(public, current.date()), *quantitative.curated_issuer_receipts(public, current.date())]
+    facts = (list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices or releases or legal)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
