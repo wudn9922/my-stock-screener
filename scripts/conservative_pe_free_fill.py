@@ -183,7 +183,10 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
         (out / "evidence").mkdir(parents=True, exist_ok=True)
         (out / "qwen").mkdir(parents=True, exist_ok=True)
         try:
-            prompt = pe.build_prompt(public, news, segments)[0]
+            # Save the input the first route reads, so the file matches what was sent.
+            first = next(iter(factories.values()), None)
+            prompt = pe.build_prompt(public, news, segments,
+                                     next(iter(first.rows.values())) if first and first.rows else None)[0]
         except pe.Skipped as error:
             rows.append((symbol, "-", "skipped", pe.stock_failure_reason(error)))
             continue

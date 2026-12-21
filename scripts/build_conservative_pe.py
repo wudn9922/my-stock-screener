@@ -894,6 +894,19 @@ def naturalize_scenario_narrative(value):
     return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
 
 
+def citation_shape(refs):
+    """Kinds of news citations a model gave, in fixed words only, never its text."""
+    def kind(ref):
+        if isinstance(ref, str):
+            return "string"
+        if not isinstance(ref, dict):
+            return type(ref).__name__ if type(ref) in (int, float, bool, list, type(None)) else "other"
+        keys = sorted(key if key in {"url", "date", "title", "publisher", "id", "source"} else "other"
+                      for key in ref if isinstance(key, str))
+        return "dict:" + "+".join(dict.fromkeys(keys)) if keys else "dict:empty"
+    return ",".join(dict.fromkeys(kind(ref) for ref in refs[:20]))
+
+
 def validate_answer(raw, news, segments):
     from scripts import conservative_pe_quantitative as quantitative
 
@@ -921,11 +934,22 @@ def validate_answer(raw, news, segments):
     excerpt, risk = answer["segmentEvidence"], answer["riskEvidence"]
     if any(value is not None and not isinstance(value, str) for value in (excerpt, risk)):
         raise ProviderInvalid("validation:schema")
+    # Models echo a title beside url and date, or give the bare url; only an exact input url
+    # is matched, and a missing date is taken from the one input item with that url.
+    dates = {}
+    for row in news:
+        dates.setdefault(row["url"], set()).add(row["date"])
+    resolved = []
     for ref in refs:
-        if not isinstance(ref, dict) or not {"url", "date"} <= ref.keys() or not isinstance(ref["url"], str) or not isinstance(ref["date"], str):
+        url = ref if isinstance(ref, str) else ref.get("url") if isinstance(ref, dict) else None
+        date = ref.get("date") if isinstance(ref, dict) else None
+        if date is None and isinstance(url, str) and len(dates.get(url, ())) == 1:
+            date = next(iter(dates[url]))
+        if not isinstance(url, str) or not isinstance(date, str):
+            print(f"citation_schema_shape={citation_shape(refs)}", flush=True)
             raise ProviderInvalid("validation:citation-schema")
-    # Models often echo the title or publisher beside url and date; only the pair is matched or kept.
-    refs = [{"url": ref["url"], "date": ref["date"]} for ref in refs]
+        resolved.append({"url": url, "date": date})
+    refs = resolved
     allowed = {(x["url"], x["date"]): x for x in news
                if quantitative.public_url(x["url"]) and quantitative.iso_day(x["date"])}
     selected = {}
@@ -1531,6 +1555,16 @@ EVIDENCE_REPAIR = {
 }
 
 
+# The daily AA routes (OrcaRouter, Zro, Gemini AA) read long inputs, so headlines and the SEC
+# lawsuit note are not cut to fit the 9000-byte budget the small free tiers need.
+LONG_PROMPT_BYTES = 32000
+
+
+def long_context(row):
+    return (row is not None and (row.get("secret") in (ORCA_SECRET, ZRO_SECRET)
+                                 or row.get("id") == GEMINI_AA_ROUTE and row.get("type") == "gemini"))
+
+
 def build_prompt(public, news, segments, row=None):
     from scripts import conservative_pe_quantitative as quantitative
 
@@ -1566,7 +1600,8 @@ def build_prompt(public, news, segments, row=None):
     coverage = getattr(news, "announcement_coverage", None)
     window = getattr(news, "window", REFRESH_DAYS)
     # Cloudflare's reviewed neuron budget is sized for MAX_PROMPT_BYTES.
-    limit = (FIRST_PROMPT_BYTES if window > REFRESH_DAYS and (row is None or row["secret"] != "CLOUDFLARE_API_TOKEN")
+    limit = (LONG_PROMPT_BYTES if long_context(row)
+             else FIRST_PROMPT_BYTES if window > REFRESH_DAYS and (row is None or row["secret"] != "CLOUDFLARE_API_TOKEN")
              else MAX_PROMPT_BYTES)
     evidence = dict(company=company, news=[dict(row) for row in news], segments=included, quantitativeSources=verified)
     if any(row.get("excerpt") for row in news):
