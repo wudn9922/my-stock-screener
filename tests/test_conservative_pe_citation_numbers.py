@@ -114,6 +114,17 @@ class CitationContractTests(unittest.TestCase):
         self.assertIsNone(report["affectedEarningsRatio"])
         self.assertEqual([row["id"] for row in report["quantitativeCitations"]], ["Q1"])
 
+    def test_a_parenthesized_source_id_and_echoed_fields_still_cite(self):
+        fraction = q.source_row("product", "official-issuer-release", "https://www.deltaww.com/zh-TW/press/41275",
+                                "2026-12-09", "34% 營收占比", "34%", .34, period="2026-11")
+        offered, none = self.bounded([fraction])
+        raw = json.loads(receipt("34%", "假設營收占比 34%（Q1）；（Q9）不是來源。"))
+        raw["quantitativeEvidence"] = [{"id": "Q1", "number": "34%", "period": "2026-11"}]
+        report = pe.validate_answer(json.dumps(raw), offered, none)
+        self.assertEqual(report["affectedEarningsRatio"], .06)
+        self.assertIn("34% [Q1]", report["evidence"].replace("34%[Q1]", "34% [Q1]"))
+        self.assertIn("（Q9）", report["evidence"])
+
     def test_annual_only_half_cap_unless_a_distinct_verified_downside_is_cited(self):
         filing = SEGMENTS | {"facts": {SEGMENT_EXCERPT: .08}}
         adverse = q.source_row("revenue-proxy", "article", "https://publisher.example.com/reporting/issuer",

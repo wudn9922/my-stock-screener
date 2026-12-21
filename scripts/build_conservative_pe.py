@@ -928,8 +928,15 @@ def validate_answer(raw, news, segments):
         print(f"schema_shape missing={'+'.join(sorted(fields - answer.keys())) if isinstance(answer, dict) else type(answer).__name__}",
               flush=True)
         raise ProviderInvalid("validation:schema")
+    facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
+             else quantitative.prompt_facts(news, segments))
+    ids = {row["id"] for row in facts}
     for field in ("concern", "evidence"):
         value = answer[field]
+        if isinstance(value, str) and ids:
+            # A source id written in parentheses, 8.4%（Q1）, is the bracketed marker [Q1] the validators read.
+            answer[field] = value = re.sub(r"[（(]\s*([Qq][0-9]+)\s*[）)]",
+                                           lambda m: f"[{m[1].upper()}]" if m[1].upper() in ids else m[0], value)
         if isinstance(value, str) and len(value.strip()) > TEXT_LIMIT:
             # Long-context routes can write past the limit: keep whole sentences up to it.
             cut = value.strip()[:TEXT_LIMIT]
@@ -1009,8 +1016,8 @@ def validate_answer(raw, news, segments):
     # The excerpt is prompt context; the report keeps the citation, title and summary.
     selected_announcements = [{k: v for k, v in allowed_announcements[key].items() if k not in PROMPT_ONLY_ANNOUNCEMENT}
                               for key in dict.fromkeys(announcement_refs)]
-    facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
-             else quantitative.prompt_facts(news, segments))
+    if ratio is not None and not answer.get("quantitativeEvidence"):
+        print("quantitative_citation_problems=none-given", flush=True)
     citations, can_quantify = quantitative.cited_facts(
         answer.get("quantitativeEvidence", []), facts, answer["evidence"], ratio, excerpt)
     if not selected and not risk_source and not citations:
