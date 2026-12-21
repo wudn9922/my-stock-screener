@@ -103,13 +103,18 @@ jobs:
           restore-keys: conservative-pe-sec-releases-v1-
       - name: Read the named stocks' SEC filings now (compare only, not saved)
         # The daily analysis reads and saves them for every stock; a comparison of named stocks reads just
-        # theirs first so it sees today's filings. Nothing here is saved; a cooldown or outage only skips it.
+        # theirs first (and TSMC's quarterly report for 2330) so it sees today's filings. Nothing here is saved.
         if: inputs.mode == 'compare' && inputs.symbols != ''
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
           CONSERVATIVE_PE_FOCUS: ${{ inputs.symbols }}
-        run: python -m scripts.conservative_pe_sec_releases fetch --focus-only || echo "SEC filings were not read this run."
+        run: |
+          python -m scripts.conservative_pe_sec_releases fetch --focus-only || echo "SEC filings were not read this run."
+          if printf '%s' "$CONSERVATIVE_PE_FOCUS" | grep -q 2330; then
+            python -m pip install pypdf==6.17.0 >/dev/null && python -m scripts.conservative_pe_tsmc_report fetch \
+              || echo "TSMC management report was not read this run."
+          fi
       - name: Compare or fill on the free routes
         id: fill
         env:
