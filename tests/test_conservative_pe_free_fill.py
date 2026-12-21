@@ -358,6 +358,30 @@ class CompareTests(unittest.TestCase):
             self.assertIn("compare_result route=- symbol=A status=skipped reason=RSS unavailable", log.getvalue())
             self.assertEqual(session.post.call_count, 1)
 
+    def test_named_stocks_are_compared_over_half_a_year_and_only_in_compare_mode(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            session = Mock()
+            session.post.return_value = completion("tencent/hy4-preview-free")
+            factories = {"orca-hy4": fill.make_providers(session, ENV, "orca-hy4", 1, 10_000, current=lambda: NOW,
+                                                         clock=lambda: 0, sleep=Mock())}
+            seen = []
+
+            def read(company, *args, window, **kwargs):
+                seen.append(window)
+                return evidence(company)
+
+            with patch.object(pe, "evidence_for", side_effect=read), redirect_stdout(StringIO()):
+                rows = fill.compare([company("ZTS")], root, root / "out", Mock(), Mock(), factories,
+                                    current=lambda: NOW, sleep=Mock(), window=pe.FIRST_LOOKBACK_DAYS)
+            self.assertEqual((seen, rows[0][2]), ([pe.FIRST_LOOKBACK_DAYS], "written"))
+        env = dict(ENV, FREE_FILL_CONFIRMED="1")
+        with patch.dict(fill.os.environ, env, clear=True):
+            for flags in (["--mode", "fill", "--routes", "orca-v41-1214", "--symbols", "ZTS"],
+                          ["--mode", "compare", "--routes", "orca-v41-1214", "--symbols", "A,B,C,D,E,F,G"]):
+                with self.subTest(flags=flags), self.assertRaisesRegex(pe.Invalid, "Request counts out of range"):
+                    fill.main(["--selector", "unused", *flags])
+
     def test_three_news_outages_in_a_row_end_the_run(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
