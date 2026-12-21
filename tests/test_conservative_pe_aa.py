@@ -503,9 +503,11 @@ class GeminiDiscoveryTests(unittest.TestCase):
 
     def test_gemini_route_is_validated_and_needs_the_key(self):
         row = m.aa_gemini_provider("gemini-helium")
-        self.assertEqual((row["thinking_level"], row["daily_limit"], row["secret"]), ("HIGH", 18, "GEMINI_API_KEY"))
+        self.assertEqual((row["thinking_level"], row["daily_limit"], row["secret"], row["max_output_tokens"]),
+                         ("HIGH", 18, "GEMINI_API_KEY", 32768))
         m.check_openrouter(row)
         for bad in (dict(row, model="vendor/gemini-helium"), dict(row, model="gemini-../x"), dict(row, daily_limit=19),
+                    dict(row, max_output_tokens=65536), dict(row, max_output_tokens=1400),
                     dict(row, thinking_level="LOW"), dict(row, base_url="https://example.com/v1"),
                     dict(row, secret="OPENROUTER_API_KEY"), dict(row, counts_failed_requests=False)):
             with self.subTest(bad=bad), self.assertRaises(m.Invalid):

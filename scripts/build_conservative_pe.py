@@ -1289,13 +1289,15 @@ GEMINI_AA_ROUTE = "gemini-aa"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_AA_PROBES = 4  # Paid-only checks per run before giving up on a new Gemini model
 GEMINI_AA_DAILY = 18  # Same own cap as the configured Gemini rows (free tier, quota per model)
+# The cap counts HIGH thinking too: with half a year of evidence, 8192 cut off 7 of 14 answers on 2026-12-21.
+GEMINI_AA_OUTPUT = 32768
 
 
 def aa_gemini_provider(model, daily_limit=GEMINI_AA_DAILY):
     """Daily route on the best AA-rated Gemini API model the key lists that no configured row uses."""
     row = dict(id=GEMINI_AA_ROUTE, type="gemini", secret="GEMINI_API_KEY", base_url=GEMINI_BASE, model=model,
-               daily_limit=daily_limit, min_interval_seconds=15, max_output_tokens=8192, thinking_level="HIGH",
-               timeout_seconds=180, counts_failed_requests=True)
+               daily_limit=daily_limit, min_interval_seconds=15, max_output_tokens=GEMINI_AA_OUTPUT,
+               thinking_level="HIGH", timeout_seconds=180, counts_failed_requests=True)
     check_aa_gemini(row)
     return row
 
@@ -1305,6 +1307,7 @@ def check_aa_gemini(row):
             or row.get("base_url") != GEMINI_BASE or not isinstance(row.get("model"), str)
             or not re.fullmatch(r"gemini-[a-z0-9][a-z0-9.-]{0,63}", row["model"]) or ".." in row["model"]
             or row.get("thinking_level") != "HIGH" or row.get("counts_failed_requests") is not True
+            or type(row.get("max_output_tokens")) is not int or not 8192 <= row["max_output_tokens"] <= GEMINI_AA_OUTPUT
             or type(row.get("daily_limit")) is not int or not 1 <= row["daily_limit"] <= GEMINI_AA_DAILY):
         raise Invalid("Invalid AA Gemini route")
 
