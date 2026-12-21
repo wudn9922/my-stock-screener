@@ -1,3 +1,4 @@
+import { expectInspectionDate } from '../e2e-support/inspection-format';
 import { inspectCandle } from '../e2e-support/inspect-candle';
 import { restoreViewRange } from '../src/chart/ChartPreferences';
 import { settleLayout } from './layout';
@@ -619,7 +620,7 @@ test('[chart-resume] four-digit Taiwan 5m legend shows the entire price change b
   const legend = page.getByRole('group', { name: '2454.TW 圖例' });
   const readout = legend.getByTestId('ohlc-header');
   await expect(readout).toContainText('+15.00 (+1.22%)');
-  await expect(readout).toContainText('2026/12/07 09:05');
+  await expectInspectionDate(page, readout, '2026/12/07 09:05');
   await expect(legend.locator('.indicator-chips')).toBeVisible();
   const coverage = page.getByTestId('tw-candle-coverage');
   await expect(coverage).toContainText('最後 K 棒');

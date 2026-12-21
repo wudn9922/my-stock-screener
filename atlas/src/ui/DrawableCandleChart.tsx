@@ -7,6 +7,8 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { chartEngineIndicators } from '../app/defaultMovingAverage';
+import type { SymbolState } from '../storage/schema';
 import { ChartEngine } from "../chart/ChartEngine";
 import { getChartStore, initializeChartStore } from "../app/chartStore";
 import { canPersist } from "../auth/storage";
@@ -32,8 +34,18 @@ export type CandleWorkspaceParts = {
   status: ReactNode;
   selectedActions: ReactNode;
   volumeIndicator: { available: boolean; visible: boolean; setVisible: (visible: boolean) => void };
+  priceMas?: { visible: boolean; available: boolean; setVisible: (visible: boolean) => void };
   drawing: Omit<ComponentProps<typeof DrawingToolPicker>, 'mode' | 'onClose'>;
 };
+
+type PriceStudies = boolean | 'pair-moving-averages';
+function drawableStudies(mode: PriceStudies, state: SymbolState, timeframe: Timeframe) {
+  // World assets keep their existing saved studies. MEXC uses the synthetic
+  // pair's own MAs (never stock preferences), plus the ordinary display-only
+  // default when none were configured. Its exchange-volume switch stays independent.
+  return mode === 'pair-moving-averages' ? chartEngineIndicators(state, timeframe).filter(i => i.type !== 'Volume')
+    : mode ? state.indicators : [];
+}
 
 export function DrawableCandleChart({
   identity,
@@ -66,7 +78,7 @@ export function DrawableCandleChart({
   calendar?: 'regular' | 'continuous-utc';
   marketSymbol?: string;
   showVolume?: boolean;
-  showIndicators?: boolean;
+  showIndicators?: PriceStudies;
   loading?: boolean;
   error?: string;
 }) {
@@ -86,11 +98,13 @@ export function DrawableCandleChart({
   // The MEXC workspace can show its exchange-native volume/MA20 without
   // changing stock indicator preferences or fetching its prices again.
   const [workspaceVolume, setWorkspaceVolume] = useState(false);
+  const [pairMasVisible, setPairMasVisible] = useState(true);
   const [tool, setTool] = useState<ActiveTool>("select");
   const [selected, setSelected] = useState<string | null>(null);
   const host = useRef<HTMLDivElement>(null),
     header = useRef<HTMLDivElement>(null),
-    hiddenSource = useRef<HTMLDivElement>(null), volumeNote = useRef<HTMLSpanElement>(null);
+    hiddenSource = useRef<HTMLDivElement>(null), volumeNote = useRef<HTMLSpanElement>(null),
+    maNote = useRef<HTMLSpanElement>(null);
   const engine = useRef<ChartEngine | null>(null);
   const restored = useRef(false);
   const market = useMemo(() => getMarketProfile(marketSymbol), [marketSymbol]);
@@ -119,10 +133,20 @@ export function DrawableCandleChart({
       header.current,
       hiddenSource.current,
       {
-        inspectVolume: (value, average) => {
+        inspectVolume: (value, average, prices) => {
           if (!volumeNote.current) return;
           const display = (n: number | null) => n === null ? '—' : n.toLocaleString('zh-TW',{ maximumSignificantDigits: 10 });
           volumeNote.current.textContent = '成交量 ' + display(value) + ' · MA20 量 ' + display(average);
+          const studies = maNote.current;
+          if (!studies) return;
+          prices.forEach((study, index) => {
+            const part = studies.children.item(index) as HTMLSpanElement | null ?? studies.appendChild(document.createElement('span'));
+            const value = study.name + ' ' + study.text;
+            if (part.textContent !== value) part.textContent = value;
+            if (part.title !== value) part.title = value;
+            part.style.color = study.color;
+          });
+          while (studies.childElementCount > prices.length) studies.lastElementChild!.remove();
         },
         defaults: (kind) => store.getSnapshot().app.drawingDefaults[kind] ?? {},
         commit: (id, drawings, label, tf) =>
@@ -175,7 +199,7 @@ export function DrawableCandleChart({
         market,
       },
       s.drawings,
-      showIndicators ? s.indicators : [],
+      drawableStudies(showIndicators, s, timeframe),
       s.preferences.views[timeframe],
       showVolume,
       calendar,
@@ -193,7 +217,7 @@ export function DrawableCandleChart({
   useEffect(() => {
     engine.current?.sync(
       saved.drawings,
-      showIndicators ? saved.indicators : [],
+      drawableStudies(showIndicators === 'pair-moving-averages' && !pairMasVisible ? false : showIndicators, saved, timeframe),
       saved.preferences.magnet,
       tool,
       drawVolume,
@@ -201,6 +225,8 @@ export function DrawableCandleChart({
   }, [
     saved.drawings,
     saved.indicators,
+    saved.preferences.maEmpty,
+    pairMasVisible,
     showIndicators,
     saved.preferences.magnet,
     tool,
@@ -250,7 +276,8 @@ export function DrawableCandleChart({
     </>
   );
   const ohlc = <><div ref={header} className={renderWorkspace ? 'candle-ohlc ohlc-header' : 'candle-ohlc'} aria-live="off" />
-    {renderWorkspace && <span ref={volumeNote} className="mexc-inspect-volume" title="MEXC 原始 K 棒成交量；不換算為股票股數或張數。" />}
+    {renderWorkspace && <div className="mexc-inspect-studies"><span ref={volumeNote} className="mexc-inspect-volume" title="MEXC 原始 K 棒成交量；不換算為股票股數或張數。" />
+      <span ref={maNote} className="mexc-inspect-ma" /><button type="button" className="inspection-more" hidden /></div>}
   </>;
   const plot = <>
     <div
@@ -278,6 +305,10 @@ export function DrawableCandleChart({
     {tool !== "select" && ` · ${toolNames[tool]}：依原圖表操作方式畫線`}
   </p>;
   if (renderWorkspace) return renderWorkspace({ identity, symbol, calendar, ohlc, plot, status, selectedActions,
+    ...(showIndicators === 'pair-moving-averages' ? { priceMas: {
+      visible: pairMasVisible, available: drawableStudies(showIndicators, saved, timeframe).some(i => i.visible && (!i.scope.timeframe || i.scope.timeframe === timeframe)),
+      setVisible: setPairMasVisible,
+    } } : {}),
     volumeIndicator: { available: volumeAvailable, visible: workspaceVolume && volumeAvailable, setVisible: setWorkspaceVolume },
     drawing: {
     activeTool: tool, canUndo: store.history(symbol, timeframe).canUndo, canRedo: store.history(symbol, timeframe).canRedo, magnetEnabled: saved.preferences.magnet,

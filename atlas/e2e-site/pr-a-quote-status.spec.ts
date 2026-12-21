@@ -1,3 +1,4 @@
+import { expectInspectionDate } from '../e2e-support/inspection-format';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { asxQuoteFixture, asxSymbol } from '../tests/fixtures/asx-quote';
@@ -87,7 +88,7 @@ test('Nikkei quote can advance without an OHLC row for the new session', async (
     ? route.fulfill({ json: { results: { '^N225': raw }, errors: {} } }) : route.fulfill({ json: raw }));
   await page.goto('./?page=chart&symbol=%5EN225&tf=1D');
   await expect(page.getByTestId('pending-index-candle')).toContainText('報價日 2026-12-08 的日 K 尚未顯示');
-  await expect(page.getByTestId('ohlc-header')).toContainText('2026-12-07 日K');
+  await expectInspectionDate(page, page.getByTestId('ohlc-header'), '2026-12-07 日K');
   await expect(page.getByTestId('ohlc-header')).toContainText('C 59,623.36');
   await openStockMenu(page);
   await page.getByTestId('source-info-toggle').click();
