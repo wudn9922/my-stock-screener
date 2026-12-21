@@ -71,6 +71,8 @@ export function MexcChartWorkspace({ pair, marketLabel, onBack, price, candleDat
       <div className="source-strip" inert={picker}>{parts.status}</div>
       {manageIndicators && <ConsoleDialog title="管理指標" onClose={() => setManageIndicators(false)}>
         <div className="mexc-indicator-controls">
+          {parts.priceMas && <label><input type="checkbox" checked={parts.priceMas.visible && parts.priceMas.available}
+            disabled={!parts.priceMas.available} onChange={event => parts.priceMas?.setVisible(event.currentTarget.checked)} />顯示價格均線</label>}
           <label><input type="checkbox" checked={parts.volumeIndicator.visible} disabled={!parts.volumeIndicator.available}
             onChange={event => parts.volumeIndicator.setVisible(event.currentTarget.checked)} />成交量與 MA20 量副圖</label>
           <p>{parts.volumeIndicator.available ? '採用 MEXC 原始 K 棒的成交量單位。' : 'MEXC 未提供可顯示的成交量。'}</p>

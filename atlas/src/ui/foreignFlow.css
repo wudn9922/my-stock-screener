@@ -110,39 +110,6 @@
   }
   .foreign-flow-mobile :is(.listed-readout, .listed-report-date) { padding-inline: 8px; }
 }
-@media (max-width: 1099px) {
-  .app-shell:has(.listed-readout) .chart-overlay:not([data-index-day]) {
-    display: grid;
-    grid-template: 'ohlc' auto 'indicators' auto / minmax(0, 1fr);
-    height: auto;
-    flex-basis: auto;
-  }
-  .app-shell:has(.listed-readout) .chart-overlay:not([data-index-day]) .indicator-chips {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 2px 10px;
-    height: auto;
-    max-height: 66px;
-    overflow-y: auto;
-    overflow-x: hidden;
-    padding-block: 2px;
-  }
-}
-
-@media (min-width: 1100px) {
-  .app-shell:has(.listed-readout) .chart-overlay {
-    height: auto;
-    flex-basis: auto;
-    min-height: 40px;
-  }
-  .app-shell:has(.listed-readout) .chart-overlay .indicator-chips {
-    flex-wrap: wrap;
-    row-gap: 2px;
-    max-height: 76px;
-    overflow-y: auto;
-  }
-}
-
 .foreign-flow-native-info { display: none; }
 @media (max-width: 480px) {
   .app-shell:has(.foreign-pane-readout[data-native-pane]) > .foreign-flow-mobile {

@@ -1,0 +1,54 @@
+import { formatMarketVolume, marketVolumeUnit } from '../ui/format';
+
+/** Use the original candle's calendar day. Never run a date-only string through Date. */
+export function inspectionDate(label: string, currentYear: string): string {
+  return label.replace(/^(\d{4})[-/](\d{2})[-/](\d{2})/, (_, year, month, day) =>
+    (year === currentYear ? '' : year + '/') + month + '/' + day);
+}
+
+const compactCount = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
+const wholeCount = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 0 });
+export function inspectionVolume(raw: number, symbol: string, average: boolean): string {
+  const unit = marketVolumeUnit(symbol);
+  // Don't relabel a source-specific index or exchange contract as shares.
+  if (unit !== '股' && unit !== '張') return formatMarketVolume(raw, symbol);
+  const amount = unit === '張' ? raw / 1_000 : raw;
+  if (Math.abs(amount) < 10_000) return formatMarketVolume(raw, symbol, average && unit === '股' ? 0 : 3);
+  const yi = Math.abs(amount) >= 100_000_000;
+  const scaled = amount / (yi ? 100_000_000 : 10_000);
+  const counts = Math.abs(scaled) >= 100 ? wholeCount : compactCount;
+  return counts.format(scaled) + (yi ? '億' : '萬') + unit;
+}
+
+export interface InspectionWick { x: number; top: number; bottom: number; halfBar: number }
+/** All inputs are CSS pixels relative to pane 0's price plot (excluding its axes
+ * and any overlaid volume band). Prefer the top left unless it covers the wick. */
+export function inspectionCorner(width: number, safeHeight: number, boxWidth: number, boxHeight: number, wick: InspectionWick) {
+  const pad = 3, left = pad, right = Math.max(left, width - boxWidth - pad);
+  const top = pad, bottom = Math.max(top, safeHeight - boxHeight - pad);
+  const choices = [{ x: left, y: top }, { x: left, y: bottom }, { x: right, y: top }, { x: right, y: bottom }];
+  const area = ({ x,y }: typeof choices[number]) =>
+    Math.max(0, Math.min(x + boxWidth, wick.x + wick.halfBar + pad) - Math.max(x, wick.x - wick.halfBar - pad)) *
+    Math.max(0, Math.min(y + boxHeight, wick.bottom + pad) - Math.max(y, wick.top - pad));
+  return choices.reduce((best, pos) => area(pos) < area(best) ? pos : best);
+}
+
+/** Reuse stable text spans at chart-frame frequency; all provider text stays textContent. */
+export function renderInspectionHeader(header: HTMLElement, date: string, prices: string, change: string, note: string, full: string) {
+  let line = header.querySelector<HTMLSpanElement>('.inspection-prices');
+  if (!line) {
+    line = document.createElement('span'); line.className = 'inspection-prices';
+    const move = document.createElement('span'); move.className = 'inspection-change';
+    const warning = document.createElement('span'); warning.className = 'inspection-candle-note';
+    header.replaceChildren(line, document.createTextNode(' '), move, warning);
+  }
+  const move = header.querySelector<HTMLElement>('.inspection-change')!;
+  const warning = header.querySelector<HTMLElement>('.inspection-candle-note')!;
+  const text = (el: HTMLElement, s: string) => { if (el.textContent !== s) el.textContent = s; };
+  text(line, (date ? date + ' · ' : '') + prices);
+  text(move, change);
+  text(warning, note ? ' · ' + note : '');
+  warning.hidden = !note;
+  if (note) warning.title = note; else warning.removeAttribute('title');
+  if (header.title !== full) header.title = full;
+}

@@ -289,22 +289,6 @@
   display: inline-flex;
   gap: 3px;
 }
-/* Keep the volume and its average together within the existing desktop
-   legend height instead of cutting the MA20 number at the scroll edge. */
-@media (min-width: 1100px) {
-  .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
-    display: inline-grid;
-    grid-template-columns: auto auto;
-    row-gap: 0;
-    line-height: 16px;
-  }
-  .indicator-chips .indicator-average { grid-column: 1 / -1; }
-  /* As on phones, keep the two lot-volume lines at the start of the
-     scroller so longer OHLC text does not hide their numbers. */
-  .chart-overlay[data-lot-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
-    order: -1;
-  }
-}
 .hidden-indicator {
   color: var(--text-3);
   border-color: var(--border-strong);
@@ -2252,22 +2236,6 @@
   .ws-header > .ws-price-block > .ws-extended-line { max-width: 100%; white-space: normal; }
 }
 @media (min-width: 1100px) and (max-width: 1279px) {
-  /* The narrower plot beside the right dock gets real legend rows rather
-     than clipping later chips behind its one-line overflow scroller. */
-  .workspace:has(> .details-panel) .chart-overlay {
-    flex: 0 0 auto;
-    height: auto;
-    min-height: 40px;
-    padding-block: 5px;
-    flex-wrap: wrap;
-    overflow: visible;
-  }
-  .workspace:has(> .details-panel) .chart-overlay .indicator-chips {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-    overflow: visible;
-  }
-  .workspace:has(> .details-panel) .chart-overlay .volume-readout-chip { white-space: normal; }
   /* The shared workspace and stock header can load in separate lazy CSS chunks. */
   .app-shell > .ws-header { gap: 8px; }
   .ws-header > .ws-symbol .ws-symbol-text small { max-width: 140px; }
@@ -2498,28 +2466,6 @@
   .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .volume-readout-chip) { font: 400 11px var(--font-num); }
   .chart-overlay .manage-indicators { display: none; }
 
-  /* Give the default MA and volume their full row instead of clipping the
-     volume midway through a number. Intraday coverage keeps its own scroller. */
-  .chart-overlay:not([data-index-day], [data-share-day], [data-lot-day], [data-tw-intraday]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) {
-    display: grid;
-    grid-template: 'ohlc' auto 'indicators' 20px / minmax(0, 1fr);
-  }
-  .chart-overlay:not([data-index-day], [data-share-day], [data-lot-day], [data-tw-intraday]):has(.legacy-volume-chip):not(:has(.tw-candle-coverage)) .indicator-chips {
-    width: 100%;
-    height: 20px;
-  }
-
-  /* On a narrow index chart the candle date must not push C and the move behind an ellipsis. */
-  .chart-overlay[data-index-day] {
-    display: grid; grid-template: 'ohlc' auto 'indicators' 24px / minmax(0, 1fr);
-    height: auto; flex-basis: auto; row-gap: 0;
-  }
-  .chart-overlay[data-index-day] .ohlc-header {
-    white-space: normal; line-height: 15px; padding-block: 2px;
-  }
-  .chart-overlay[data-index-day] .ohlc-header:not([hidden]) { display: block; min-height: 0; }
-  .chart-overlay[data-index-day] .indicator-chips { width: 100%; max-width: none; }
-
   /* Keep day/week/month outside the intraday scroller; tablets also expose full screen directly. */
   .app-shell > .chart-toolbar { order: 2; }
   .chart-toolbar {
@@ -2658,53 +2604,6 @@
 .ma-sync-notice.ma-sync-error p { color: var(--negative); }
 .ma-sync-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .ma-sync-actions button { min-height: 32px; }
-/* The daily share count and MA20 must fit even when the ratio is unverified.
-   Keep the pair together and stack the readout and MA beside it. Additional
-   configured indicators retain the existing horizontal scroll. */
-.chart-overlay[data-share-day] .indicator-chips:has(.indicator-average) {
-  display: grid;
-  grid-auto-flow: column;
-  grid-auto-columns: max-content;
-  grid-template-rows: repeat(2, 16px);
-  justify-content: start;
-  row-gap: 0;
-  height: 32px;
-}
-.chart-overlay[data-share-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
-  order: -1;
-  grid-row: 1 / -1;
-  display: inline-grid;
-  grid-template-columns: auto auto;
-  row-gap: 0;
-  line-height: 16px;
-}
-.chart-overlay[data-share-day] .indicator-average { grid-column: 1 / -1; }
-@media (max-width: 1099px) {
-  .chart-overlay:is([data-share-day], [data-lot-day]):has(.indicator-average):not([data-index-day]) {
-    display: grid;
-    grid-template: 'ohlc' auto 'indicators' 32px / minmax(0, 1fr);
-  }
-  .chart-overlay[data-lot-day] .indicator-chips:has(.indicator-average) {
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: max-content;
-    grid-template-rows: repeat(2, 16px);
-    justify-content: start;
-    row-gap: 0;
-    height: 32px;
-  }
-  .chart-overlay[data-lot-day] .indicator-chips > :is(.legacy-volume-chip, .indicator-chip):has(.indicator-average) {
-    order: -1;
-    grid-row: 1 / -1;
-    display: inline-grid;
-    grid-template-columns: auto auto;
-    row-gap: 0;
-    line-height: 16px;
-  }
-  .chart-overlay[data-lot-day] .indicator-average { grid-column: 1 / -1; }
-
-}
-
 .default-ma-chip {
   display: inline-flex;
   align-items: center;
@@ -2807,18 +2706,81 @@
 .main-workspace:has(.indicator-chips[data-historical-candle]) .chart-series-status [data-latest-volume-comparison] { visibility:hidden; }
 .chart-series-status:not(:has(> :not([data-latest-volume-comparison]))):not(:has(> [data-latest-volume-comparison]:not([hidden]))) { padding:0; }
 
-@media (max-width: 600px) {
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-block:0; }
+/* The fixed two-row layout is shared by equities, index charts and MEXC.
+   Long interactive output (Ma-return diagnostics) is only a third row when
+   explicitly opened, not a permanent chart strip. */
+.chart-plot-frame > .chart-overlay {
+  top: var(--inspect-y, 3px);
+  left: calc(var(--chart-inspect-left, 0px) + var(--inspect-x, 3px));
+  right: auto;
+  width: max-content;
+  max-width: calc(100% - var(--chart-inspect-left, 0px) - var(--chart-inspect-right, 0px) - 6px);
+  max-height: none;
+  display: grid;
+  grid-template: auto auto / max-content minmax(0, 1fr);
+  gap: 0 6px;
+  padding: 2px 4px;
+  font: 12px/15px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  background: color-mix(in srgb, var(--bg) 60%, transparent);
+  text-shadow: 0 0 2px var(--bg);
+}
+.chart-plot-frame > .chart-overlay > .chart-heading { display: none; } /* duplicate of the workspace title */
+.chart-plot-frame > .chart-overlay .ohlc-header:not([hidden]) {
+  display: grid;
+  grid-area: 1 / 1 / 3 / 3;
+  grid-template-rows: subgrid;
+  grid-template-columns: subgrid;
+  align-items: center;
+  min-width: 0; max-width: none; min-height: 0; margin: 0; padding: 0;
+  font: inherit; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: visible; text-overflow: clip;
+}
+.inspection-prices { grid-area: 1 / 1 / 2 / 3; width: max-content; }
+.inspection-change { grid-area: 2 / 1; width: max-content; }
+.inspection-candle-note:not([hidden]) {
+  grid-area: 1 / 1 / 2 / 3; justify-self: end;
+  font-size: 0; /* icon and exact source warning share the same accessible field */
+}
+.inspection-candle-note:not([hidden])::after { content: '⚠'; font-size: 11px; color: var(--warn); }
+.chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies, .mexc-inspect-volume) {
+  grid-area: 2 / 2;
+  min-width: 0; max-width: 100%; height: auto; padding: 0;
+  display: flex; gap: 5px; align-items: center; flex-wrap: nowrap;
+  font: inherit; font-variant-numeric: tabular-nums;
+}
+.chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .indicator-average) {
+  display: inline-flex; height: auto; gap: 2px; align-items: baseline;
+  font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.chart-plot-frame > .chart-overlay :is(.legacy-volume-chip, .indicator-chip:has(.indicator-average)) { order: -1; }
+.chart-plot-frame > .chart-overlay .ma-return-readout:not([hidden]) { grid-area: 3 / 1 / 4 / 3; }
+@media (max-width:480px) {
+  .chart-plot-frame > .chart-overlay {
+    padding: 1px 2px;
+    gap: 0 3px;
+    font: 11px/14px var(--font-ui);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -.08px;
+  }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-block: 0; line-height: 12px; }
+  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies, .mexc-inspect-volume) { gap: 3px; }
+  .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .indicator-average) { gap: 1px; }
 }
 
-@media (max-width: 420px) {
-  /* Respect the native price axis without turning a four-digit 5m quote
-     into a three-line readout. Reclaim internal padding before wrapping. */
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-inline: 4px; column-gap: 4px; }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] .ohlc-header {
-    font-size: 10px; letter-spacing: -.12px;
-  }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] .indicator-chips {
-    flex-basis: 60px;
-  }
+.chart-overlay :is(.indicator-chips, .mexc-inspect-studies) > [data-inspection-folded], .chart-overlay .inspection-more[hidden] { display: none; }
+.chart-overlay .inspection-more { flex: none; padding: 0 2px; min-height: 0; border: 0; font: inherit; color: var(--accent); background: none; }
+.chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label] { font-size: 0; }
+.chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '量'; font-size: 11px; }
+.chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '來源量'; }
+.chart-overlay .mexc-inspect-studies { min-width: 0; }
+.chart-overlay .mexc-inspect-studies .mexc-inspect-volume { flex: none; }
+.inspection-field-detail {
+  position: absolute; z-index: 5; left: 4px; bottom: 32px;
+  max-width: calc(100% - var(--chart-inspect-right, 0px) - 8px);
+  border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text);
+  padding: 4px 7px; font: 12px/1.35 var(--font-ui); font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere; pointer-events: none;
 }
+
+.chart-plot-frame > .chart-overlay:not(:has(.ma-return-readout:not([hidden]))) { max-height: calc(2lh + 4px); }

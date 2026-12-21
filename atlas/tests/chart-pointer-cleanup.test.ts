@@ -21,11 +21,13 @@ vi.mock('lightweight-charts', () => {
     LineSeries: 'LineSeries',
     ColorType: { Solid: 'solid' },
     CrosshairMode: { Normal: 0 },
+    TrackingModeExitMode: { OnTouchEnd: 0, OnNextTap: 1 },
     createChart: (target: HTMLElement) => ({
       chartElement: () => target,
       addSeries: () => series(),
       applyOptions: vi.fn(),
       removeSeries: vi.fn(),
+      clearCrosshairPosition: vi.fn(),
       subscribeCrosshairMove: vi.fn(),
       unsubscribeCrosshairMove: vi.fn(),
       subscribeClick: vi.fn(),
@@ -65,15 +67,23 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
 
   class ElementStub extends EventTarget {
     readonly attrs = new Set<string>();
+    className = '';
+    textContent = '';
+    children: ElementStub[] = [];
     closest() { return null; }
+    querySelector(selector: string) { return this.children.find(el => '.' + el.className === selector) ?? null; }
+    replaceChildren(...children: ElementStub[]) { this.children = children; }
     removeAttribute(name: string) { this.attrs.delete(name); }
+    hasAttribute(name: string) { return this.attrs.has(name); }
+    toggleAttribute(name: string, show: boolean) { if (show) this.attrs.add(name); else this.attrs.delete(name); }
   }
   vi.stubGlobal('Element', ElementStub);
+  vi.stubGlobal('document', { createElement: () => new ElementStub(), createTextNode: () => new ElementStub() });
   const element = new ElementStub();
   const host = element as unknown as HTMLElement;
   const add = vi.spyOn(host, 'addEventListener');
   const remove = vi.spyOn(host, 'removeEventListener');
-  const header = { textContent: '', style: {} } as unknown as HTMLElement;
+  const header = Object.assign(new ElementStub(), { textContent: '', style: {}, setAttribute: vi.fn() }) as unknown as HTMLElement;
   const sourceLabel = { textContent: '', title: '' } as unknown as HTMLElement;
   const chart = new ChartEngine(host, header, sourceLabel, {
     commit: vi.fn(),
@@ -91,9 +101,17 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   expect(requestFrame).toHaveBeenCalledTimes(1);
   runFrame();
 
-  element.attrs.add('data-inspecting');
+  const chosen = { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 5 };
+  const current = { ...chosen, time: 200 };
+  const move = vi.mocked(chart.chart.subscribeCrosshairMove).mock.calls.at(-1)![0];
+  Object.assign(chart, { bars: [chosen, current], barIndices: new Map([[100, 0], [200, 1]]) });
+  // The library reports a real candle before release; pointerup alone is
+  // not a crosshair move. Retain its exact OHLC rather than the latest bar.
+  move({ time: 100, point: { x: 1, y: 2 }, seriesData: new Map([[chart.candles, chosen]]) } as unknown as Parameters<typeof move>[0]);
+  expect(element.attrs.has('data-inspecting')).toBe(true);
   windowTarget.dispatchEvent(pointerEvent('pointerup', 7, 0));
-  expect(element.attrs.has('data-inspecting')).toBe(false);
+  expect(element.attrs.has('data-inspecting')).toBe(true);
+  expect((chart as unknown as { ohlcBar: typeof chosen }).ohlcBar).toEqual(chosen);
   expect(requestFrame).toHaveBeenCalledTimes(2);
   runFrame();
   host.dispatchEvent(pointerEvent('pointermove', 7, 0));
@@ -104,6 +122,9 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   expect(requestFrame).toHaveBeenCalledTimes(3);
   runFrame();
   windowTarget.dispatchEvent(new Event('blur'));
+  expect(element.attrs.has('data-inspecting')).toBe(false);
+  expect(chart.chart.clearCrosshairPosition).toHaveBeenCalled();
+  expect((chart as unknown as { ohlcBar: typeof current }).ohlcBar).toEqual(current);
   expect(requestFrame).toHaveBeenCalledTimes(4);
   runFrame();
   host.dispatchEvent(pointerEvent('pointermove', 8, 0));
@@ -126,3 +147,40 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   windowTarget.dispatchEvent(new Event('blur'));
   expect(requestFrame).toHaveBeenCalledTimes(4);
 });
+
+it.each([['2330.TW', true], ['AMZN', false], ['BTC_USDT', false]] as const)(
+  '%s: only compact Taiwan ends a held inspection on release',
+  (symbol, clearsOnRelease) => {
+    let clock = 0;
+    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+    const win = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) });
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+    class Host extends EventTarget {
+      attrs = new Set<string>();
+      closest() { return null; }
+      removeAttribute(n: string) { this.attrs.delete(n); }
+      hasAttribute(n: string) { return this.attrs.has(n); }
+      toggleAttribute(n: string, on: boolean) { if (on) this.attrs.add(n); else this.attrs.delete(n); }
+    }
+    const el = new Host();
+    const text = { textContent: '', style: {} } as unknown as HTMLElement;
+    const engine = new ChartEngine(el as unknown as HTMLElement, text, text, {
+      commit: vi.fn(), selection: vi.fn(), tool: vi.fn(), view: vi.fn(),
+    });
+    const chosen = { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 5 };
+    Object.assign(engine, { symbol, bars: [chosen], barIndices: new Map([[100, 0]]) });
+    const listeners = vi.mocked(engine.chart.subscribeCrosshairMove).mock.calls.map(([fn]) => fn);
+    const contact = {clientX: 30, clientY: 40};
+    el.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [contact] }));
+    clock=300;
+    const e = { time: 100, point:{x:30,y:40}, sourceEvent:contact,
+      seriesData:new Map([[engine.candles,chosen]]) } as unknown as Parameters<typeof listeners[number]>[0];
+    listeners.forEach(fn=>fn(e));
+    expect(el.hasAttribute('data-inspecting')).toBe(true);
+    el.dispatchEvent(Object.assign(new Event('touchend'), {touches:[]}));
+    expect(el.hasAttribute('data-inspecting')).toBe(!clearsOnRelease);
+    expect(vi.mocked(engine.chart.clearCrosshairPosition)).toHaveBeenCalledTimes(clearsOnRelease?1:0);
+    now.mockRestore();
+  });

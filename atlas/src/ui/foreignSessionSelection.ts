@@ -29,12 +29,15 @@ export function chartReadoutSession(chart: IChartApi) {
 }
 
 export function followForeignSession(chart: IChartApi, selection: ForeignSession, now = () => performance.now(),
-  compactTouch?: { active: () => boolean; hasBar: (time: number) => boolean; clear: () => void }) {
+  compactTouch?: { active: () => boolean; hasBar: (time: number) => boolean; clear: () => void;
+    pinTap?: (time: number, y: number) => void; cancelTap?: () => void }) {
   const element = chart.chartElement();
   const scope = element.closest?.('.app-shell') ?? element;
   let input: Event | undefined;
   let touchStart: Touch | undefined;
   let heldTouch = false;
+  let movedTouch = false;
+  let lastTracked: { time: number; y: number } | undefined;
   let touchStartedAt = 0;
   let ignoredTouchClick = false;
   let mouseAt: { x: number; y: number } | undefined;
@@ -85,28 +88,55 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
     input = event;
     const compact = compactTouch?.active();
     if (event.type === 'touchstart') {
+      compactTouch?.cancelTap?.();
       touchStart = event.touches.length === 1 ? event.touches[0] : undefined;
+      movedTouch = event.touches.length !== 1;
       heldTouch = false;
+      lastTracked = undefined;
       touchStartedAt = now();
-      ignoredTouchClick = false;
+      ignoredTouchClick = movedTouch;
+      if (movedTouch) clear(); // pinching navigates; it does not select a candle
       return;
     }
-    if (event.type === 'touchmove' || event.touches.length) return;
-    if (compact && (event.type === 'touchcancel' || heldTouch || (touchStart && now() - touchStartedAt >= 250))) {
+    if (event.type === 'touchmove') {
+      const contact = event.touches[0];
+      if (!heldTouch && !movedTouch && touchStart && contact &&
+          Math.abs(touchStart.clientX - contact.clientX) + Math.abs(touchStart.clientY - contact.clientY) >= 5) {
+        movedTouch = true; // v5's native tap-cancellation distance
+        ignoredTouchClick = true;
+        clear();
+      }
+      return;
+    }
+    if (event.touches.length) return;
+    if (event.type === 'touchcancel' || (compact && (heldTouch || (touchStart && now() - touchStartedAt >= 250)))) {
       touchStart = undefined;
       ignoredTouchClick = true;
       clear();
       return;
     }
-    if (event.type === 'touchend' && touchStart && typeof Element !== 'undefined' && event.target instanceof Element &&
-        chart.panes().some(pane => pane.getHTMLElement()?.contains(event.target as Element))) {
-      // The second of two rapid taps can be consumed by v5 without emitting a
-      // click. Resolve the tapped coordinate against the shared time axis.
-      const scale = chart.timeScale();
-      const x = touchStart.clientX - element.getBoundingClientRect().left - chart.priceScale('left').width();
-      const time = x >= 0 && x < scale.width() ? scale.coordinateToTime(x) : null;
-      if (typeof time === 'number' && (!compact || compactTouch?.hasBar(time))) selection.select(time);
-      else if (compact) { ignoredTouchClick = true; clear(); }
+    if (event.type === 'touchend' && heldTouch && lastTracked && !compact) {
+      // Keep the inspected overseas candle, not v5's ACTIVE drag mode. A
+      // subsequent ordinary swipe must be available for native chart panning.
+      ignoredTouchClick = true;
+      compactTouch?.pinTap?.(lastTracked.time, lastTracked.y);
+    }
+    if (event.type === 'touchend' && !movedTouch && !heldTouch && touchStart &&
+        typeof Element !== 'undefined' && event.target instanceof Element) {
+      // A short tap (including the second of two rapid taps) selects at the
+      // released coordinate. Foreign tracking drags must stay at the last
+      // inspected candle, not the candle where the finger first touched.
+      const pane = chart.panes().find(p => p.getHTMLElement()?.contains(event.target as Element));
+      if (pane) {
+        const scale = chart.timeScale();
+        const x = touchStart.clientX - element.getBoundingClientRect().left - chart.priceScale('left').width();
+        const time = x >= 0 && x < scale.width() ? scale.coordinateToTime(x) : null;
+        if (typeof time === 'number' && (!compactTouch || compactTouch.hasBar(time))) {
+          selection.select(time);
+          const bounds = pane.getHTMLElement()?.getBoundingClientRect();
+          if (pane.paneIndex() === 0 && bounds) compactTouch?.pinTap?.(time, touchStart.clientY - bounds.top);
+        } else { ignoredTouchClick = true; clear(); }
+      }
     }
     touchStart = undefined;
   };
@@ -134,6 +164,9 @@ export function followForeignSession(chart: IChartApi, selection: ForeignSession
     } else if (touchStart && e.sourceEvent?.clientX === touchStart.clientX && e.sourceEvent.clientY === touchStart.clientY) {
       heldTouch = true;
       click(e);
+    }
+    if (heldTouch && e.point && typeof e.time === 'number' && e.paneIndex === 0 && compactTouch?.hasBar(e.time)) {
+      lastTracked = { time: e.time, y: e.point.y };
     }
   };
   chart.subscribeCrosshairMove(move);
