@@ -1146,7 +1146,7 @@ def check_aa_orcarouter(row):
 
 def check_free_route_limits(row, daily):
     # Owner-run manual fills may wait up to 300 s and ask for a reasoning effort.
-    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 300),
+    for name, low, high in (("max_output_tokens", 1, 32768), ("timeout_seconds", 10, 300),
                             ("daily_limit", 1, daily), ("min_interval_seconds", 7, 120)):
         if type(row[name]) is not int or not low <= row[name] <= high:
             raise Invalid("Invalid AA free route")
