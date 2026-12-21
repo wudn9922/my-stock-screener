@@ -272,6 +272,29 @@ describe('MIS warrant failures', () => {
     expect(batch.results[other]).toMatchObject({ reason: 'http_error' });
     expect(batch.results[symbol]).toMatchObject({ status: 'available' });
   });
+  const warrantCodes = (count: number) => Array.from({ length: count }, (_, i) => `06${String(6000 + i)}.TW`);
+  const echo = (input: RequestInfo | URL) => Response.json({ msgArray: new URL(String(input)).searchParams.get('ex_ch')!.split('|')
+    .map(channel => ({ ex: 'tse', c: channel.slice(4, -3), rch: '2330', d: '20261105', t: '09:46:55', b: '1.00', a: '1.05' })) });
+  it('asks a slow MIS in chunks of 20 and stops asking once the time budget is spent', async () => {
+    let now = MIS_NOW;
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => { now += 4500; return echo(input); });
+    const mis = new TwseMisClient({ now: () => now, fetcher, sleep: async ms => { now += ms; } });
+    const symbols = warrantCodes(60);
+    const { results } = await mis.getWarrantQuotes(symbols);
+    expect(fetcher.mock.calls.map(([input]) => new URL(String(input)).searchParams.get('ex_ch')!.split('|').length)).toEqual([20, 20]);
+    expect(symbols.slice(0, 40).every(symbol => results[symbol]?.status === 'available')).toBe(true);
+    expect(symbols.slice(40).every(symbol => results[symbol]?.status === 'source_unavailable' && results[symbol]?.reason === 'timeout')).toBe(true);
+    expect(now - MIS_NOW).toBeLessThanOrEqual(10_000);
+  });
+  it('stops asking for later chunks after one chunk fails', async () => {
+    let now = MIS_NOW;
+    const fetcher = vi.fn(async () => new Response('', { status: 503 }));
+    const mis = new TwseMisClient({ now: () => now, fetcher, sleep: async ms => { now += ms; } });
+    const symbols = warrantCodes(40);
+    const { results } = await mis.getWarrantQuotes(symbols);
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    expect(symbols.every(symbol => results[symbol]?.reason === 'http_error')).toBe(true);
+  });
   it('recovers after one transient failure without bypassing the shared rate limit', async () => {
     let now = MIS_NOW;
     const fetcher = vi.fn().mockResolvedValueOnce(new Response('', { status: 502 })).mockResolvedValueOnce(success());
