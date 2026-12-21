@@ -1,4 +1,4 @@
-"""Official earnings press releases (8-K Item 2.02, Exhibit 99.1) from SEC EDGAR.
+"""Official earnings press releases (8-K Item 2.02, or a 6-K for a Taiwan stock's ADR issuer; Exhibit 99.1) from SEC EDGAR.
 
 `fetch` runs in the workflow before analysis: it reads the restored 8-K radar, picks recent
 earnings filings of US companies that already have a conservative PE report, and keeps each
@@ -41,6 +41,10 @@ VERSION = 1
 LEGAL_READER = 2  # the whole note (was cut at 12,000 characters): notes kept by an older reader are read again
 READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
+# Taiwan stocks whose ADR issuer files its quarterly results release with the SEC on Form 6-K.
+ADR_CIKS = {"2330.TW": "0001046179"}  # TSMC (NYSE: TSM)
+EARNINGS_6K = re.compile(r"[a-z]+-\d{8}x6k\.html?")  # e.g. tsm-20261015x6k.htm; monthly revenue and board notices differ
+RESULTS_TEXT = re.compile(r"\breports?\b.{0,160}\bquarter\b|\bquarter\b.{0,80}\b(?:results|earnings)\b", re.I | re.S)
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
 DOCUMENT = re.compile(r"[A-Za-z0-9_.-]+\.html?")
 BLOCK = {"p", "div", "br", "tr", "li", "h1", "h2", "h3", "h4", "h5", "h6", "table", "center"}
@@ -218,7 +222,8 @@ def valid_release(row):
             and iso_day(row.get("date")) is not None
             and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
             and (row.get("body") is None or isinstance(row["body"], str) and len(row["body"]) <= BODY_LIMIT)
-            and (row.get("reader") is None or isinstance(row["reader"], int)))
+            and (row.get("reader") is None or isinstance(row["reader"], int))
+            and row.get("form", "8-K") in ("8-K", "6-K"))
 
 
 def valid_legal(row):
@@ -339,11 +344,33 @@ def earnings_filings(submissions, cik, today, days=HALF_YEAR_DAYS):
     return sorted(by_day.values(), key=lambda row: row["date"], reverse=True)
 
 
+def results_6k(submissions, cik, today, days=HALF_YEAR_DAYS):
+    """Form 6-K filings that look like a quarterly results release, newest first."""
+    if not isinstance(submissions, dict) or str(submissions.get("cik", "")).lstrip("0") != str(int(cik)):
+        return []
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    columns = [recent.get(key) for key in ("form", "accessionNumber", "filingDate", "primaryDocument")]
+    if not all(isinstance(column, list) for column in columns):
+        return []
+    rows = []
+    for form, accession, day, document in zip(*columns, strict=False):
+        filed = iso_day(day)
+        if (form == "6-K" and isinstance(accession, str) and ACCESSION.fullmatch(accession)
+                and isinstance(document, str) and EARNINGS_6K.fullmatch(document)
+                and filed and 0 <= (today - filed).days <= days):
+            rows.append(dict(date=filed.isoformat(), accession=accession, cik=str(int(cik)).zfill(10), form="6-K"))
+    return sorted(rows, key=lambda row: row["date"], reverse=True)
+
+
 def read_release(http, cache, symbol, row, today):
+    """Keeps the filing's Exhibit 99 text; False when a 6-K turns out not to be a results release."""
     base = "https://www.sec.gov" + folder(row["cik"], row["accession"])
     index = http.get(base + row["accession"] + "-index.htm")
     url = exhibit_url(index, row["cik"], row["accession"])
     body = plain_text(http.get(url))[:BODY_LIMIT] if url else None
+    if row.get("form") == "6-K" and not RESULTS_TEXT.search((body or "")[:1500]):
+        print(f"sec_6k_not_results symbol={symbol} accession={row['accession']}", flush=True)
+        return False
     if url is None:
         types = ",".join(exhibit_types(index)[:8]) or "-"
         print(f"sec_release_no_exhibit symbol={symbol} accession={row['accession']} types={types}", flush=True)
@@ -351,7 +378,9 @@ def read_release(http, cache, symbol, row, today):
         print(f"sec_release_no_excerpt symbol={symbol} accession={row['accession']} chars={len(body or '')}", flush=True)
     # A filing without a usable Exhibit 99 is remembered so it is not read again by this reader version.
     keep(cache, symbol, dict(accession=row["accession"], date=row["date"],
-                             url=url or base + row["accession"] + "-index.htm", body=body, reader=READER), today)
+                             url=url or base + row["accession"] + "-index.htm", body=body, reader=READER,
+                             **({"form": "6-K"} if row.get("form") == "6-K" else {})), today)
+    return True
 
 
 def unread_releases(cache, symbols, today):
@@ -395,7 +424,9 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
         named = set(focus)
         waiting = [symbol for symbol in waiting if symbol in named]
         legal_todo = [symbol for symbol in legal_todo if symbol in named]
-    if not todo and not waiting and not legal_todo:
+    adr = [symbol for symbol in ADR_CIKS
+           if (Path(reports) / f"{symbol}.json").is_file() and (not focus_only or symbol in focus)]
+    if not todo and not waiting and not legal_todo and not adr:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -432,6 +463,18 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             keep(cache, symbol, None, today, history_read_on=today.isoformat())
+        for symbol in adr:
+            # One submissions request; at most two unread results 6-Ks (the newest and the one before).
+            try:
+                cik = ADR_CIKS[symbol]
+                submissions = json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json"))
+                stored = {r["accession"] for r in read_cache(cache, symbol)}
+                for row in [row for row in results_6k(submissions, cik, today) if row["accession"] not in stored][:2]:
+                    kept += bool(read_release(http, cache, symbol, row, today))
+            except Exception as error:  # noqa: BLE001 - optional context, a cooldown stops the run
+                if type(error).__name__ == "Cooldown":
+                    raise
+                skipped += 1
     except Exception as error:  # noqa: BLE001
         if type(error).__name__ != "Cooldown":
             raise
@@ -461,13 +504,14 @@ def excerpt(body, limit=EXCERPT_LIMIT):
 
 def load(public, today, *, cache=CACHE, days=WINDOW_DAYS, limit=1):
     """The newest releases with text filed within the window, offline, newest first."""
-    if public.get("market") != "US":
+    if public.get("market") != "US" and public.get("symbol") not in ADR_CIKS:
         return []
     found = []
     for row in read_cache(cache, public.get("symbol")):
         day = iso_day(row["date"])
         if row.get("body") and 0 <= (today - day).days <= days and (text := excerpt(row["body"])):
-            found.append(dict(url=row["url"], date=row["date"], body=row["body"], excerpt=text))
+            found.append(dict(url=row["url"], date=row["date"], body=row["body"], excerpt=text,
+                              form=row.get("form", "8-K")))
     return found[:limit]
 
 
@@ -492,7 +536,7 @@ def main():
     try:
         # Stocks named for a manual run have their half-year history read first.
         focus = [part for part in re.split(r"[\s,]+", os.environ.get("CONSERVATIVE_PE_FOCUS", "").upper())
-                 if SYMBOL.fullmatch(part)]
+                 if SYMBOL.fullmatch(part) or part in ADR_CIKS]
         if opts.focus_only and not focus:
             print("No named stocks; nothing read.")
             return

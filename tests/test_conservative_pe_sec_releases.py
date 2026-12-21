@@ -42,6 +42,7 @@ class SecReleaseTests(unittest.TestCase):
         for name in ("ABC", "2330.TW", "XYZ"):
             (self.reports / f"{name}.json").write_text("{}")
         self.radar = self.root / "radar.json"
+        self.enterContext(patch.dict(releases.ADR_CIKS, clear=True))  # ADR 6-Ks have their own test
 
     def http(self):
         pages = {"https://www.sec.gov" + FOLDER + ACC + "-index.htm": INDEX.encode(),
@@ -159,6 +160,40 @@ class SecReleaseTests(unittest.TestCase):
         sent = json.loads(prompt.split(" Input:\n")[1])["news"]
         self.assertEqual(sent[0]["url"], rows[0]["url"])
         self.assertGreater(len(sent[0]["excerpt"]), pe.ANNOUNCEMENT_EXCERPT_FLOOR)
+
+
+    def test_tsmc_results_6k_is_read_for_the_taiwan_stock_and_other_6ks_are_skipped(self):
+        releases.ADR_CIKS["2330.TW"] = "0001046179"
+        self.radar.write_text(json.dumps({"events": []}))
+        tsm = "/Archives/edgar/data/1046179/"
+        submissions = {"cik": "1046179", "filings": {"recent": {
+            "form": ["6-K", "6-K", "6-K", "6-K"],
+            "accessionNumber": ["0001046179-26-000801", "0001046179-26-000726", "0001046179-26-000680",
+                                "0001046179-26-000451"],
+            "filingDate": ["2026-11-12", "2026-10-15", "2026-10-08", "2026-07-16"],
+            "primaryDocument": ["tsm-20261112x6k.htm", "tsm-20261015x6k.htm", "tsm-revenue20261008.htm",
+                                "tsm-20260716x6k.htm"]}}}
+
+        def index(accession, name):
+            folder = tsm + accession.replace("-", "") + "/"
+            return (f'<table class="tableFile"><tr><td>2</td><td>EX-99.1</td><td><a href="{folder}{name}">{name}</a></td>'
+                    f"<td>EX-99.1</td></tr></table>").encode()
+        results = ("<p>TSMC Reports Third Quarter EPS of NT$19.50</p><p>HSINCHU, Taiwan, Oct. 15, 2026 - TSMC today "
+                   "announced consolidated revenue of NT$1,000 billion for the third quarter, up 40% year over year.</p>")
+        pages = {"https://data.sec.gov/submissions/CIK0001046179.json": json.dumps(submissions).encode()}
+        for accession, name, body in (("0001046179-26-000801", "board.htm",
+                                       "<p>TSMC board of directors approved capital appropriations of about US$15 billion.</p>"),
+                                      ("0001046179-26-000726", "q3.htm", results)):
+            folder = "https://www.sec.gov" + tsm + accession.replace("-", "") + "/"
+            pages[folder + accession + "-index.htm"] = index(accession, name)
+            pages[folder + name] = body.encode()
+        http = Mock(get=Mock(side_effect=lambda url: pages[url]))
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY), (1, 0))
+        [found] = releases.load({"symbol": "2330.TW", "market": "TW"}, TODAY, cache=self.cache, days=183)
+        self.assertEqual((found["date"], found["form"]), ("2026-10-15", "6-K"))
+        self.assertIn("Third Quarter", found["excerpt"])
+        self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=http, today=TODAY,
+                                        focus=["MMS"], focus_only=True), (0, 0))
 
 
 if __name__ == "__main__":
