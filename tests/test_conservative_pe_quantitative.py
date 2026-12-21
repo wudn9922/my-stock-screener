@@ -248,6 +248,7 @@ class EarningsCharges(unittest.TestCase):
         self.assertIn("308.7 million USD", row["excerpt"])
         self.assertIn("tentative settlement", row["excerpt"])
         self.assertNotIn("supply costs", row["excerpt"])
+        self.assertIn("tentative settlement agreement; net income", row["excerpt"])
 
     def test_only_issuer_sec_release_within_age_counts(self):
         self.assertFalse(self.receipts(kind="article"))
