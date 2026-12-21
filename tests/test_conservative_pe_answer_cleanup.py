@@ -10,9 +10,33 @@ class AnswerCleanupTest(unittest.TestCase):
         echoed = dict(ANSWER, news=[dict(NEWS[0], publisher="Example Wire")])
         validated = m.validate_answer(json.dumps(echoed), NEWS, SEGMENTS)
         self.assertEqual([(row["url"], row["date"]) for row in validated["news"]], [(NEWS[0]["url"], NEWS[0]["date"])])
-        for broken in ([{"url": NEWS[0]["url"]}], [{"url": NEWS[0]["url"], "date": 20261125}], ["a"]):
-            with self.subTest(broken=broken), self.assertRaisesRegex(m.ProviderInvalid, "^validation:citation-schema$"):
-                m.validate_answer(json.dumps(dict(ANSWER, news=broken)), NEWS, SEGMENTS)
+        for bare in ([NEWS[0]["url"]], [{"url": NEWS[0]["url"]}]):
+            with self.subTest(bare=bare):
+                validated = m.validate_answer(json.dumps(dict(ANSWER, news=bare)), NEWS, SEGMENTS)
+                self.assertEqual(validated["news"][0]["date"], NEWS[0]["date"])
+        for broken, shape in (([{"url": NEWS[0]["url"], "date": 20261125, "secret words": 1}], "dict:date+other+url"),
+                              (["https://example.com/absent"], "string"), ([7], "int")):
+            with self.subTest(broken=broken), patch("builtins.print") as log, \
+                    self.assertRaisesRegex(m.ProviderInvalid, "^validation:citation-schema$"):
+                try:
+                    m.validate_answer(json.dumps(dict(ANSWER, news=broken)), NEWS, SEGMENTS)
+                finally:
+                    log.assert_called_once_with(f"citation_schema_shape={shape}", flush=True)
+
+    def test_long_context_routes_get_the_whole_half_year_input(self):
+        news = [dict(NEWS[0], url=f"https://news.google.com/rss/articles/{i}", title="Test lawsuit " + "x" * 400)
+                for i in range(16)]
+        from scripts import conservative_pe_quantitative as quantitative
+        evidence = quantitative.EvidenceNews(news, [], window=m.FIRST_LOOKBACK_DAYS)
+        small, small_sources, _ = m.build_prompt(PUBLIC, evidence, SEGMENTS)
+        for row in (m.aa_orcarouter_provider("deepseek/deepseek-v4.1-flash-1214-free"),
+                    m.aa_gemini_provider("gemini-test")):
+            with self.subTest(route=row["id"]):
+                large, sources, _ = m.build_prompt(PUBLIC, evidence, SEGMENTS, row)
+                self.assertEqual(len(sources), 16)
+                self.assertLessEqual(len(large.encode("utf-8")), m.LONG_PROMPT_BYTES)
+        self.assertLess(len(small_sources), 16)
+        self.assertLessEqual(len(small.encode("utf-8")), m.FIRST_PROMPT_BYTES)
 
     def test_citation_objects_echoed_into_prose_are_removed_for_readers(self):
         for text in ('營收占比 34% [Q1]{"id":"Q1","number":"34%"}；', "營收占比 34% [Q1]（{id:Q1, number:34%}）；",
