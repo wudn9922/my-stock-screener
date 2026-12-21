@@ -319,6 +319,10 @@ def millions(match):
     return float(match["amount"].replace(",", "")) * (1000 if match["scale"].lower() == "billion" else 1)
 
 
+def clip_words(text, limit):
+    return text if len(text) <= limit else text[:limit].rsplit(" ", 1)[0].rstrip(" ,")
+
+
 def earnings_charge_receipts(public, retrieved, today):
     """A legal or claims charge as a share of the same quarter's net income, from the issuer's own SEC release."""
     results = []
@@ -346,7 +350,7 @@ def earnings_charge_receipts(public, retrieved, today):
                 continue
             number = f"{share:g}%"
             excerpt = (f"{name} {period} SEC earnings release: unfavorable pre-tax impact of {charge['amount']} "
-                       f"{charge['scale']} USD {reason[:160]}; net income attributable to {name} that quarter was "
+                       f"{charge['scale']} USD {clip_words(reason, 160)}; net income attributable to {name} that quarter was "
                        f"{income['amount']} {income['scale']} USD; the charge equals {number} of that quarter's net income.")
             results.append(source_row("earnings-charge", "official-filing", item["url"], day.isoformat(), excerpt,
                                       number, min(share / 100, REVENUE_CAP), period=period))
