@@ -224,6 +224,9 @@ NEWS_NOISE = {
         r"(?:盤中|收盤|開盤).{0,15}(?:漲|跌|平盤)|股價漲跌|"
         r"重挫|失守|跌破|站上|收復|血洗|噴出|慘跌|急殺|爆量|漲停|跌停|"
         r"\b(?:stock|shares?) (?:tumbles?|plunges?|soars?|sinks?|rall(?:y|ies)|tanks?|skyrockets?)\b", re.I),
+    # Index wraps and personal-finance explainers name the stock without saying anything about the company.
+    "market-wrap": re.compile(r"台股.{0,12}(?:\d+\s*點|萬點|\d+\s*K\b)|加權指數|大盤.{0,8}(?:漲|跌)", re.I),
+    "personal-finance": re.compile(r"零股|贈與稅?|證交稅|存股|定期定額|分批買進", re.I),
 }
 
 
@@ -876,12 +879,18 @@ INTERNAL_NARRATIVE = {
 INTERNAL_NARRATIVE_TOKENS = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(INTERNAL_NARRATIVE) + r")(?![A-Za-z0-9_])")
 
 
+# {id,number} objects belong in quantitativeEvidence; a copy echoed into the prose is noise for readers.
+CITATION_ECHO = re.compile(
+    r"\s*[（(]?\s*\{\s*\"?id\"?\s*:\s*\"?Q\d+\"?\s*,\s*\"?number\"?\s*:\s*\"?[^{}\"]{1,40}\"?\s*\}\s*[）)]?")
+
+
 def naturalize_scenario_narrative(value):
     # Leave citations untouched: their literal text is checked against the
     # filing/news inputs. Only the model's plain-language commentary changes.
     result = re.sub(r"\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?", "沒有可核對的分部資料", value)
     result = re.sub(r"(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?",
                     "無法估計盈餘減損比例", result)
+    result = CITATION_ECHO.sub("", result)
     return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
 
 
@@ -913,8 +922,10 @@ def validate_answer(raw, news, segments):
     if any(value is not None and not isinstance(value, str) for value in (excerpt, risk)):
         raise ProviderInvalid("validation:schema")
     for ref in refs:
-        if not isinstance(ref, dict) or set(ref) != {"url", "date"} or not isinstance(ref["url"], str) or not isinstance(ref["date"], str):
+        if not isinstance(ref, dict) or not {"url", "date"} <= ref.keys() or not isinstance(ref["url"], str) or not isinstance(ref["date"], str):
             raise ProviderInvalid("validation:citation-schema")
+    # Models often echo the title or publisher beside url and date; only the pair is matched or kept.
+    refs = [{"url": ref["url"], "date": ref["date"]} for ref in refs]
     allowed = {(x["url"], x["date"]): x for x in news
                if quantitative.public_url(x["url"]) and quantitative.iso_day(x["date"])}
     selected = {}
@@ -1529,7 +1540,8 @@ def build_prompt(public, news, segments, row=None):
               "Use only supplied public sources; do not invent risks, events or verified figures. Write Traditional Chinese. "
               "Explain the assumed decline and how it could affect total net earnings, not just revenue. "
               "Clearly label hypothetical inputs (假設) and keep reported numbers distinct. Every quantified estimate must cite "
-              "a supplied quantitativeSources [Qn], its matching number and unit in its own evidence clause, plus {id,number}. "
+              "a supplied quantitativeSources [Qn] with its matching number and unit in its own evidence clause, and list it as "
+              "{id,number} in quantitativeEvidence; never write braces or JSON in concern or evidence. "
               "Separate citations with semicolons. Commas and exact same-currency unit conversions are allowed. "
               "Dates, ticker IDs and headlines cannot prove an amount. Cap by the lowest cited limit. "
               "Without separate verified adverse numeric news or official evidence, at most half of any cited "
@@ -2663,6 +2675,14 @@ def evidence_window(path):
     return REFRESH_DAYS if half_year_reviewed(old) else FIRST_LOOKBACK_DAYS
 
 
+RSS_RETRY_WAIT = 15
+
+
+def rss_reason(error):
+    code = str(error) if isinstance(error, RssUnavailable) else "rss-timeout"
+    return code if re.fullmatch(r"rss-(?:http-\d{3}|timeout)", code) else "rss-unavailable"
+
+
 def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     from scripts import conservative_pe_quantitative as quantitative
 
@@ -2687,8 +2707,19 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
              + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices or releases or legal)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
+    def read_news():
+        return news_items(session, public["symbol"], public["market"], name, current.date(), days=window)
+
     try:
-        news = news_items(session, public["symbol"], public["market"], name, current.date(), days=window)
+        try:
+            news = read_news()
+        except (RssUnavailable, requests.Timeout) as first:
+            if not facts and not filing_context:
+                raise
+            # A filed stock would otherwise go on with no news at all after one slow or refused feed.
+            print(f"news_retry symbol={public['symbol']} reason={rss_reason(first)}", flush=True)
+            time.sleep(RSS_RETRY_WAIT)
+            news = read_news()
     except Invalid as error:
         if str(error) == "Public company name unavailable":
             raise MissingCompanyName("Public company name unavailable") from None
@@ -2696,10 +2727,12 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     except requests.Timeout:
         if not facts and not filing_context:
             raise RssUnavailable("rss-timeout") from None
+        print(f"news_unavailable symbol={public['symbol']} reason=rss-timeout", flush=True)
         news = []
-    except RssUnavailable:
+    except RssUnavailable as error:
         if not facts and not filing_context:
             raise
+        print(f"news_unavailable symbol={public['symbol']} reason={rss_reason(error)}", flush=True)
         news = []
     except (requests.RequestException, ET.ParseError):
         raise Invalid("RSS unavailable") from None
@@ -2730,6 +2763,9 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     if not news and not facts and not filing_context:
         raise NoEvidence("No recent public evidence")
+    print(f"evidence symbol={public['symbol']} window={window} headlines={sum(row.get('publisher') != 'SEC EDGAR' for row in news)} "
+          f"sec_releases={len(releases)} legal_note={int(bool(legal))} facts={len(facts)} "
+          f"segments={'yes' if isinstance(segments, dict) else 'no'}", flush=True)
     return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
                                             announcement_coverage=tw.coverage_days if public["market"] == "TW" else None,
                                             window=window), segments
