@@ -2846,12 +2846,13 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         retrieved = []
     if releases:
         # The company's own SEC-filed earnings releases: read first, citable like news.
-        title = f"{name} earnings press release (SEC Form 8-K, Exhibit 99.1)"[:300]
+        def title(release):
+            return f"{name} earnings press release (SEC Form {release.get('form', '8-K')}, Exhibit 99.1)"[:300]
         urls = {release["url"] for release in releases}
-        news = [*(dict(url=release["url"], date=release["date"], title=title, publisher="SEC EDGAR",
+        news = [*(dict(url=release["url"], date=release["date"], title=title(release), publisher="SEC EDGAR",
                        excerpt=release["excerpt"]) for release in releases),
                 *(row for row in news if row["url"] not in urls)][:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
-        retrieved = [*(dict(url=release["url"], date=release["date"], title=title, body=release["body"],
+        retrieved = [*(dict(url=release["url"], date=release["date"], title=title(release), body=release["body"],
                             kind="official-filing") for release in releases), *retrieved]
     if legal:
         # The company's own account of its lawsuits and investigations, right after its earnings releases.
