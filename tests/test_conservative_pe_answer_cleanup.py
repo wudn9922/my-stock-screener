@@ -23,6 +23,19 @@ class AnswerCleanupTest(unittest.TestCase):
                 finally:
                     log.assert_called_once_with(f"citation_schema_shape={shape}", flush=True)
 
+    def test_a_citation_under_another_key_and_a_long_text_are_kept(self):
+        renamed = dict(ANSWER, news=[{"link": NEWS[0]["url"], "date": NEWS[0]["date"]}],
+                       evidence="第一句。" * 600 + "最後一句沒有句號")
+        validated = m.validate_answer(json.dumps(renamed), NEWS, SEGMENTS)
+        self.assertEqual([row["url"] for row in validated["news"]], [NEWS[0]["url"]])
+        self.assertLessEqual(len(validated["evidence"]), m.TEXT_LIMIT)
+        self.assertTrue(validated["evidence"].endswith("。"))
+        with patch("builtins.print") as log, self.assertRaisesRegex(m.ProviderInvalid, "^validation:evidence-text$"):
+            try:
+                m.validate_answer(json.dumps(dict(ANSWER, evidence="見 https://example.com")), NEWS, SEGMENTS)
+            finally:
+                log.assert_called_once_with("text_shape field=evidence type=str chars=21 link=yes", flush=True)
+
     def test_extra_keys_are_ignored_and_missing_optional_evidence_is_null(self):
         loose = {key: value for key, value in ANSWER.items() if key != "riskEvidence"} | {"notes": "內部筆記"}
         validated = m.validate_answer(json.dumps(loose), NEWS, SEGMENTS)

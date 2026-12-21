@@ -894,6 +894,9 @@ def naturalize_scenario_narrative(value):
     return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
 
 
+TEXT_LIMIT = 2000
+
+
 def citation_shape(refs):
     """Kinds of news citations a model gave, in fixed words only, never its text."""
     def kind(ref):
@@ -926,8 +929,17 @@ def validate_answer(raw, news, segments):
               flush=True)
         raise ProviderInvalid("validation:schema")
     for field in ("concern", "evidence"):
-        if (not isinstance(answer[field], str) or not 0 < len(answer[field].strip()) <= 2000
-                or re.search(r"https?://|www\.", answer[field], re.I)):
+        value = answer[field]
+        if isinstance(value, str) and len(value.strip()) > TEXT_LIMIT:
+            # Long-context routes can write past the limit: keep whole sentences up to it.
+            cut = value.strip()[:TEXT_LIMIT]
+            end = max(cut.rfind(mark) for mark in ("。", ". ", "；", "！", "？"))
+            answer[field] = value = cut[:end + 1].rstrip() if end >= TEXT_LIMIT // 2 else cut
+        if (not isinstance(value, str) or not value.strip()
+                or re.search(r"https?://|www\.", value, re.I)):
+            print(f"text_shape field={field} type={type(value).__name__ if type(value) in (str, int, float, bool, list, dict, type(None)) else 'other'}"
+                  f" chars={len(value) if isinstance(value, str) else 0}"
+                  f" link={'yes' if isinstance(value, str) and re.search(r'https?://|www[.]', value, re.I) else 'no'}", flush=True)
             raise ProviderInvalid(f"validation:{field}-text")
     ratio = answer["affectedEarningsRatio"]
     if ratio is not None and (type(ratio) not in (float, int) or not 0 <= ratio <= 1):
@@ -957,6 +969,9 @@ def validate_answer(raw, news, segments):
         if ref == {}:
             continue  # an empty placeholder cites nothing; the other citations still stand
         url = ref if isinstance(ref, str) else ref.get("url") if isinstance(ref, dict) else None
+        if url is None and isinstance(ref, dict):
+            # Under another key name ("link", "href"): only an exact input url counts.
+            url = next((value for value in ref.values() if isinstance(value, str) and value in dates), None)
         date = ref.get("date") if isinstance(ref, dict) else None
         if date is None and isinstance(url, str) and len(dates.get(url, ())) == 1:
             date = next(iter(dates[url]))
