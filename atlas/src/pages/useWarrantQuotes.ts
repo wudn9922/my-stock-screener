@@ -44,15 +44,23 @@ export async function scanWarrants(
       scan.firstAsOf ??= response.asOf;
       scan.lastAsOf = response.asOf;
       scan.session = response.session;
+      let hardFailure = false;
+      let receivedInBatch = 0;
       for (const symbol of batch) {
         const book = response.results[symbol];
-        if (!book) continue;
+        if (!book) {
+          hardFailure = true;
+          continue;
+        }
         scan.samples[symbol] = { book, session: response.session, asOf: response.asOf };
-        if (book.status !== 'source_unavailable') scan.received++;
+        if (book.status !== 'source_unavailable') receivedInBatch++;
+        else if (book.reason !== 'parse_error' || book.errorScope !== 'row') hardFailure = true;
       }
-      // A real no_book/no_quote result is not an outage. The existing proxy
-      // supplies source_unavailable even for upstream 429 with an HTTP 200.
-      if (batch.some(symbol => !response.results[symbol] || response.results[symbol]?.status === 'source_unavailable')) {
+      scan.received += receivedInBatch;
+      // HTTP 200 can contain an upstream outage or a failed MIS envelope
+      // alongside cached books. A wholly unreadable multi-row batch is also
+      // busy, but one isolated row remains soft even as the final singleton.
+      if (hardFailure || (batch.length > 1 && receivedInBatch === 0)) {
         scan.status = 'busy';
         emit();
         return;

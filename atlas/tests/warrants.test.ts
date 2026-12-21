@@ -5,7 +5,7 @@ import { validateWarrantQuotesRequest } from '../../supabase/functions/market-ch
 import { TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
 import { scanWarrants, type WarrantScan } from '../src/pages/useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, filterWarrants, loadWarrants, sortWarrants, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, decodeWarrantQuoteBatch, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
 const bookFor = (symbol: string, book: WarrantQuote) => ({ [symbol]: book });
@@ -46,6 +46,86 @@ describe('manual warrant scan', () => {
     expect(seen.at(-1)?.status).toBe('busy');
     expect(seen.at(-1)?.samples[symbols[0]!]?.book.status).toBe('no_book');
   });
+  const misDay = Date.parse('2026-11-27T11:20:00+08:00');
+  const misRow = (symbol: string) => ({
+    c: symbol.split('.')[0], ex: 'tse', rch: '2330', d: '20261127', t: '11:20:00', b: '1.00_', a: '1.01_',
+  });
+  const misSymbols = (input: RequestInfo | URL) =>
+    new URL(String(input)).searchParams.get('ex_ch')!.split('|').map(channel => channel.slice(4, -3) + '.TW');
+
+  it('continues after one identified MIS book cannot parse and counts genuine empty books separately from prices', async () => {
+    const batchSymbols = symbols.slice(0, 44);
+    const bad = batchSymbols[2]!;
+    const empty = batchSymbols[3]!;
+    let now = misDay;
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => Response.json({
+      rtcode: '0000',
+      msgArray: misSymbols(input).map(symbol => ({
+        ...misRow(symbol), ...(symbol === bad ? { b: 'broken-price_' } : symbol === empty ? { b: '-_', a: '-_' } : {}),
+      })),
+    }));
+    const mis = new TwseMisClient({ now: () => now, sleep: async ms => { now += ms; }, fetcher });
+    const load = async (ids: readonly string[]) => decodeWarrantQuoteBatch(await mis.getWarrantQuotes(ids), ids);
+    const seen: WarrantScan[] = [];
+    await scanWarrants('mixed', batchSymbols, new AbortController().signal, result => seen.push(result), load);
+    expect(fetcher.mock.calls.map(([input]) => misSymbols(input).length)).toEqual([40, 4]);
+    expect(seen.map(({ status, attempted, received }) => [status, attempted, received])).toEqual([
+      ['loading', 0, 0], ['loading', 40, 39], ['complete', 44, 43],
+    ]);
+    const books = seen.at(-1)!.samples;
+    expect(books[bad]?.book).toMatchObject({
+      status: 'source_unavailable', reason: 'parse_error', errorScope: 'row', bid: null, ask: null, quoteTime: null,
+    });
+    expect(books[empty]?.book).toMatchObject({ status: 'no_book', bid: null, ask: null });
+    expect(Object.values(books).filter(({ book }) => spreadPercent(book) !== null)).toHaveLength(42);
+    expect(books[batchSymbols[43]!]?.book).toMatchObject({ status: 'available', bid: 1, ask: 1.01 });
+  });
+
+  it('stops on a whole MIS parse failure even if the same HTTP 200 contains cached valid books', async () => {
+    const batchSymbols = symbols.slice(0, 44);
+    let now = misDay;
+    const fetcher = vi.fn(async (_input: RequestInfo | URL) => Response.json({ msgArray: {} }));
+    fetcher.mockResolvedValueOnce(Response.json({ msgArray: [misRow(batchSymbols[0]!)] }));
+    const mis = new TwseMisClient({ now: () => now, sleep: async ms => { now += ms; }, fetcher });
+    await mis.getWarrantQuotes(batchSymbols.slice(0, 1)); // warm one verified subset
+    const load = async (ids: readonly string[]) => decodeWarrantQuoteBatch(await mis.getWarrantQuotes(ids), ids);
+    const seen: WarrantScan[] = [];
+    await scanWarrants('batch-failed', batchSymbols, new AbortController().signal, result => seen.push(result), load);
+    expect(fetcher.mock.calls.map(([input]) => misSymbols(input).length)).toEqual([1, 39]);
+    expect(seen.at(-1)).toMatchObject({ status: 'busy', attempted: 40, received: 1 });
+    const books = seen.at(-1)!.samples;
+    expect(books[batchSymbols[0]!]?.book).toMatchObject({ status: 'available', bid: 1, ask: 1.01 });
+    expect(books[batchSymbols[1]!]?.book).toMatchObject({ status: 'source_unavailable', reason: 'parse_error', bid: null, ask: null });
+    expect(books[batchSymbols[1]!]?.book.errorScope).toBeUndefined();
+    expect(books[batchSymbols[40]!]).toBeUndefined();
+  });
+
+  it('completes when the only malformed book is the final one-symbol batch', async () => {
+    const load = vi.fn(async (ids: readonly string[]) => {
+      const response = makeReply(ids);
+      if (ids.length === 1) return decodeWarrantQuoteBatch({ ...response, results: {
+        [ids[0]!]: { ...quote(null, null, 'source_unavailable'), quoteTime: null, reason: 'parse_error', errorScope: 'row' },
+      } }, ids);
+      return response;
+    });
+    const seen: WarrantScan[] = [];
+    await scanWarrants('singleton', symbols.slice(0, 41), new AbortController().signal, result => seen.push(result), load);
+    expect(load.mock.calls.map(([ids]) => ids.length)).toEqual([40, 1]);
+    expect(seen.at(-1)).toMatchObject({ status: 'complete', attempted: 41, received: 40 });
+    expect(seen.at(-1)?.samples[symbols[40]!]?.book).toMatchObject({ reason: 'parse_error', errorScope: 'row' });
+  });
+
+  it('stops conservatively if every wire row failed to parse', async () => {
+    const load = vi.fn(async (ids: readonly string[]) => decodeWarrantQuoteBatch({
+      asOf: misDay / 1000, session: 'regular', source: 'twse-mis',
+      results: Object.fromEntries(ids.map(symbol => [symbol, { status: 'available', bid: 'malformed' }])),
+    }, ids));
+    const seen: WarrantScan[] = [];
+    await scanWarrants('undecodable', symbols.slice(0, 44), new AbortController().signal, result => seen.push(result), load);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(seen.at(-1)).toMatchObject({ status: 'busy', attempted: 40, received: 0 });
+  });
+
   it('cannot publish a late batch after cancellation', async () => {
     const cancel = new AbortController();
     const publish = vi.fn();
@@ -295,5 +375,61 @@ describe('warrant list retry identity', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+});
+
+
+describe('explicit warrant ranking and verified spread filter', () => {
+  it('admits a distant expiry only when enough sessions are already published, without inventing an exact count', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const today = '2026-11-27';
+    await calendar.ensure(Date.parse(today));
+    const far = { ...row('066001'), expiryDate: '2028-04-15', lastTradingDate: '2028-04-12' };
+    const days = Object.keys(calendarFixture.markets.TW.sessions).filter(day => day >= today).length;
+    const options = { price: null, maxDistance: null, today };
+    const confirmed = warrantCandidates([far], { ...options, minimum: 180 }, calendar);
+    expect(confirmed.included).toEqual([far]);
+    expect(confirmed.days.get(far.lastTradingDate)).toBeNull();
+    expect(confirmed.confirmedMinimum.get(far.lastTradingDate)).toBe(days);
+    expect(warrantCandidates([far], { ...options, minimum: days + 1 }, calendar)).toMatchObject({ included: [], unknownDays: 1 });
+  });
+  it('sorts price difference or midpoint percentage on the complete list and groups unusable books at the end', () => {
+    const rows = ['066001', '066002', '066003', '066004', '066005', '066006'].map(code => row(code));
+    rows[0]!.lastTradingDate = '2027-02-08';
+    const quotes = {
+      '066001.TW': quote(20, 20.20), '066002.TW': quote(1, 1.04),
+      '066003.TW': quote(0.20, 0.30), '066004.TW': quote(1, null),
+      '066005.TW': quote(1, 1.10, 'stale'), '066006.TW': quote(1, 0.9),
+    };
+    const codes = (value: Warrant[]) => value.map(warrant => warrant.code);
+    expect(spreadAmount(quotes['066001.TW'])).toBeCloseTo(0.20);
+    expect(spreadAmount(quotes['066005.TW'])).toBeNull();
+    expect(spreadAmount(quotes['066006.TW'])).toBeNull();
+    expect(codes(sortWarrants(rows, quotes))).toEqual(['066001', '066002', '066003', '066006', '066004', '066005']);
+    expect(codes(sortWarrants(rows, quotes, 'spread-amount'))).toEqual(['066002', '066001', '066003', '066006', '066004', '066005']);
+    expect(codes(sortWarrants(rows, quotes, 'trading-end-asc'))[0]).toBe('066002');
+    expect(codes(sortWarrants(rows, quotes, 'trading-end-desc'))[0]).toBe('066001');
+    expect(codes(sortWarrants([...rows].reverse(), quotes, 'symbol'))[0]).toBe('066001');
+    expect(codes(filterWarrantSpreads(rows, quotes, 2))).toEqual(['066001']);
+    expect(codes(filterWarrantSpreads(rows, quotes, 5))).toEqual(['066001','066002']);
+    expect(filterWarrantSpreads(rows, quotes, null)).toBe(rows);
+  });
+
+  it('preserves a valid bid/ask alongside a malformed row, with no invented book or unsolicited symbol', () => {
+    const valid = quote(1.1, 1.2);
+    const response = decodeWarrantQuoteBatch({ asOf: 15, source: 'twse-mis', session: 'regular', results: {
+      '066001.TW': valid, '066002.TW': { ...valid, bid: 'invalid-price' }, '066042.TW': valid,
+    } }, ['066001.TW', '066002.TW', '066003.TW']);
+    expect(response.results).toEqual({
+      '066001.TW': valid,
+      '066002.TW': { bid: null, ask: null, bidSize: null, askSize: null, quoteTime: null, status: 'source_unavailable', reason: 'parse_error', errorScope: 'row' },
+    });
+    expect(decodeWarrantQuoteBatch({ ...response, results: {
+      '066001.TW': { ...valid, bid: 'invalid-price', status: 'source_unavailable', reason: 'http_error' },
+    } }, ['066001.TW']).results['066001.TW']).toMatchObject({ status: 'source_unavailable', reason: 'parse_error' });
+    expect(decodeWarrantQuoteBatch({ ...response, results: {
+      '066001.TW': { ...valid, bid: 'invalid-price', status: 'source_unavailable' },
+    } }, ['066001.TW']).results['066001.TW']?.errorScope).toBeUndefined();
+    expect(() => decodeWarrantQuoteBatch({ ...response, source: 'unknown' }, ['066001.TW'])).toThrow();
   });
 });

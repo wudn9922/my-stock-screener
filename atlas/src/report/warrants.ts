@@ -79,6 +79,7 @@ const quote = z.object({
   closeCandidate: levels.optional(),
   // Older proxies omit the reason; a new reason must not discard the rest of a batch.
   reason: z.enum(['timeout', 'http_error', 'parse_error', 'queue_timeout', 'network_error']).optional().catch(undefined),
+  errorScope: z.literal('row').optional().catch(undefined),
 }).and(levels);
 export const warrantQuotesSchema = z.object({
   asOf: timestamp, source: z.literal('twse-mis'), session: z.enum(['regular', 'closed']),
@@ -87,6 +88,27 @@ export const warrantQuotesSchema = z.object({
 export type WarrantQuote = z.infer<typeof quote>;
 export type WarrantQuotes = z.infer<typeof warrantQuotesSchema>;
 export type WarrantQuoteSample = { book: WarrantQuote; session: WarrantQuotes['session']; asOf: number };
+
+const warrantQuoteEnvelope = warrantQuotesSchema.extend({ results: z.record(z.string(), z.unknown()) });
+
+/** Validate independently: an unexpected source row must not erase the verified books in its batch. */
+export function decodeWarrantQuoteBatch(payload: unknown, symbols: readonly string[]): WarrantQuotes {
+  const envelope = warrantQuoteEnvelope.parse(payload);
+  const results: Record<string, WarrantQuote> = Object.fromEntries(symbols.flatMap(symbol => {
+    if (!Object.hasOwn(envelope.results, symbol)) return [];
+    const raw = envelope.results[symbol];
+    const parsed = quote.safeParse(raw);
+    // A producer-declared outage stays hard even if its book was malformed.
+    const declaredUnavailable = raw !== null && typeof raw === 'object' && 'status' in raw && raw.status === 'source_unavailable';
+    const book: WarrantQuote = parsed.success ? parsed.data : {
+      status: 'source_unavailable', reason: 'parse_error',
+      ...(!declaredUnavailable ? { errorScope: 'row' as const } : {}),
+      quoteTime: null, bid: null, bidSize: null, ask: null, askSize: null,
+    };
+    return [[symbol, book]];
+  }));
+  return { ...envelope, results };
+}
 
 export function waitForWarrantRefresh(delay: number, signal: AbortSignal): Promise<void> {
   if (signal.aborted) return Promise.reject(signal.reason);
@@ -123,9 +145,7 @@ export async function loadWarrantQuotes(symbols: string[], signal: AbortSignal):
   url.searchParams.set('limit', String(WARRANT_BATCH));
   const response = await marketProxyAccess.fetch(fetch, url.href, { signal, cache: 'no-store', headers: { Accept: 'application/json' } });
   if (!response.ok) throw new Error(`報價載入失敗（HTTP ${response.status}）`);
-  const result = warrantQuotesSchema.parse(await response.json());
-  // An unsolicited result cannot change the rows being compared.
-  return { ...result, results: Object.fromEntries(symbols.flatMap(symbol => result.results[symbol] ? [[symbol, result.results[symbol]!]] : [])) };
+  return decodeWarrantQuoteBatch(await response.json(), symbols);
 }
 
 // Never guess Friday or a holiday from a weekday alone. Without a
@@ -162,10 +182,15 @@ export function currentWarrantQuotes(samples: Record<string, WarrantQuoteSample>
   }));
 }
 
+export function spreadAmount(value: WarrantQuote | undefined): number | null {
+  if (value?.status !== 'available' || value.bid === null || value.ask === null
+    || !Number.isFinite(value.bid) || !Number.isFinite(value.ask) || value.bid <= 0 || value.ask < value.bid) return null;
+  return value.ask - value.bid;
+}
+
 export function spreadPercent(value: WarrantQuote | undefined): number | null {
-  if (value?.status !== 'available' || value.bid === null || value.ask === null || value.bid <= 0 || value.ask < value.bid) return null;
-  const mid = (value.ask + value.bid) / 2;
-  return mid > 0 ? (value.ask - value.bid) / mid * 100 : null;
+  const amount = spreadAmount(value);
+  return amount === null || value?.bid == null || value.ask === null ? null : amount / ((value.ask + value.bid) / 2) * 100;
 }
 // A spread above 20% of the midpoint is shown, but not ranked as normally comparable.
 export const WARRANT_WIDE_SPREAD_PERCENT = 20;
@@ -199,16 +224,32 @@ export function filterWarrants(rows: Warrant[], type: '' | 'call' | 'put', from:
   return rows.filter(row => row.lastTradingDate >= today && (!type || row.type === type)
     && (!from || row.expiryDate >= from) && (!to || row.expiryDate <= to));
 }
-export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>): Warrant[] {
+export type WarrantSort = 'spread-percent' | 'spread-amount' | 'trading-end-asc' | 'trading-end-desc' | 'symbol';
+
+export function sortWarrants(rows: Warrant[], quotes: Record<string, WarrantQuote>, sort: WarrantSort = 'spread-percent'): Warrant[] {
   const quality = (book: WarrantQuote | undefined) => {
-    const spread = spreadPercent(book);
+    const spread = sort === 'spread-amount' ? spreadAmount(book) : spreadPercent(book);
     if (warrantSpreadIsAbnormal(book)) return [1, spread ?? Infinity] as const;
     if (spread !== null) return [0, spread] as const;
     return [warrantBookKind(book) === 'one-sided' ? 2 : 3, Infinity] as const;
   };
   return [...rows].sort((a, b) => {
+    const tie = a.symbol.localeCompare(b.symbol);
+    if (sort === 'symbol') return tie;
+    if (sort === 'trading-end-asc') return a.lastTradingDate.localeCompare(b.lastTradingDate) || tie;
+    if (sort === 'trading-end-desc') return b.lastTradingDate.localeCompare(a.lastTradingDate) || tie;
     const [qa, sa] = quality(quotes[a.symbol]), [qb, sb] = quality(quotes[b.symbol]);
-    return qa - qb || sa - sb || a.symbol.localeCompare(b.symbol);
+    return qa - qb || sa - sb || tie;
+  });
+}
+
+/** A quote-based filter only matches confirmed comparable books; it never requests new quotes. */
+export function filterWarrantSpreads(rows: Warrant[], quotes: Record<string, WarrantQuote>, ceiling: number | null): Warrant[] {
+  if (ceiling === null) return rows;
+  return rows.filter(row => {
+    const book = quotes[row.symbol];
+    const spread = spreadPercent(book);
+    return spread !== null && !warrantSpreadIsAbnormal(book) && spread - ceiling <= 1e-9;
   });
 }
 

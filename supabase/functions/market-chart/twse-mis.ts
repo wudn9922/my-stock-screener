@@ -186,6 +186,7 @@ type WarrantLevels = {
 };
 type WarrantBook = WarrantLevels & {
   reason?: MisFailure | "queue_timeout";
+  errorScope?: "row";
   closeCandidate?: WarrantLevels;
   quoteTime: number | null;
   status: WarrantStatus;
@@ -253,6 +254,19 @@ function warrantBook(raw: unknown, now: number): WarrantBook {
       ? now - timestamp > WARRANT_MAX_AGE_SECONDS * 1000
       : row.t !== "13:30:00"
   ) return emptyBook("stale", quoteTime);
+  // This book is bound to a requested venue/code in a valid MIS envelope.
+  // Preserve the distinction from requestRows() failing on the whole payload.
+  const invalidPriceLevel = [row.a, row.b].some((value) =>
+    !empty(value) && (typeof value !== "string" ||
+      value.split("_").some((level) => !empty(level) && number(level) === null))
+  );
+  if (invalidPriceLevel) {
+    return {
+      ...emptyBook("source_unavailable"),
+      reason: "parse_error",
+      errorScope: "row",
+    };
+  }
   if (typeof row.a !== "string" && typeof row.b !== "string") {
     return emptyBook(priorDay ? "stale" : "no_quote", quoteTime);
   }
