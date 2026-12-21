@@ -305,6 +305,56 @@ def prose_receipts(public, retrieved, today, *, days=30):
     return results
 
 
+AMOUNT = r"\$(?P<amount>[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,3})?)\s+(?P<scale>million|billion)\b"
+CHARGE = re.compile(r"\b(?:unfavorable|negative|adverse)\s+(?:net\s+)?(?:pre-tax\s+|after-tax\s+)?impact\s+of\s+"
+                    + AMOUNT + r"(?P<reason>[^;]{0,200})", re.I)
+LEGAL = re.compile(r"settlement|litigation|lawsuit|legal|liability claims|verdict|judgment", re.I)
+QUARTER_INCOME = re.compile(r"\bnet income attributable to [^$;]{1,60}?\bwas\s+" + AMOUNT
+                            + r".{0,120}?\bduring the (?P<quarter>first|second|third|fourth) quarter of (?P<year>20[0-9]{2})\b",
+                            re.I)
+QUARTERS = {"first": 1, "second": 2, "third": 3, "fourth": 4}
+
+
+def millions(match):
+    return float(match["amount"].replace(",", "")) * (1000 if match["scale"].lower() == "billion" else 1)
+
+
+def earnings_charge_receipts(public, retrieved, today):
+    """A legal or claims charge as a share of the same quarter's net income, from the issuer's own SEC release."""
+    results = []
+    name = public.get("symbol") or "Issuer"
+    for item in list(retrieved or ())[:6]:
+        if not isinstance(item, dict) or item.get("kind") != "official-filing" or public_url(item.get("url")) != "www.sec.gov":
+            continue
+        day, body = iso_day(item.get("date")), item.get("body")
+        if not day or not isinstance(body, str) or not 0 <= (today - day).days <= 540:
+            continue
+        text = " ".join(body.split())
+        income = QUARTER_INCOME.search(text)
+        if not income or millions(income) <= 0:
+            continue
+        period = f"{income['year']}Q{QUARTERS[income['quarter'].lower()]}"
+        seen = set()
+        for charge in CHARGE.finditer(text):
+            # Only the words after the amount say what the charge is; an earlier item may be legal.
+            reason = re.split(r"(?<![0-9])\.(?:\s|$)|\(i+v?\)", charge["reason"], maxsplit=1)[0].strip(" ,")
+            if not LEGAL.search(reason) or charge["amount"] in seen:
+                continue
+            seen.add(charge["amount"])
+            share = round(millions(charge) / millions(income) * 100, 1)
+            if not 0 < share < 100:
+                continue
+            number = f"{share:g}%"
+            excerpt = (f"{name} {period} SEC earnings release: unfavorable pre-tax impact of {charge['amount']} "
+                       f"{charge['scale']} USD {reason[:160]}; net income attributable to {name} that quarter was "
+                       f"{income['amount']} {income['scale']} USD; the charge equals {number} of that quarter's net income.")
+            results.append(source_row("earnings-charge", "official-filing", item["url"], day.isoformat(), excerpt,
+                                      number, min(share / 100, REVENUE_CAP), period=period))
+            if len(seen) == 2:
+                break
+    return results
+
+
 def prompt_facts(news, segments):
     facts = []
     if segments and public_url(segments.get("url")) in OFFICIAL_HOSTS and iso_day(segments.get("date")):

@@ -107,7 +107,7 @@ const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).t
 
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge']),
   source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
@@ -136,7 +136,7 @@ function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookb
     : row.source === 'official-issuer-release' ? Math.max(90, lookbackDays) : 540)
     && containsNumber(row.excerpt, row.number)
     && (row.kind !== 'customer' || row.cap <= 0.15)
-    && (row.kind !== 'revenue-proxy' || row.cap <= 0.10)
+    && (row.kind !== 'revenue-proxy' && row.kind !== 'earnings-charge' || row.cap <= 0.10)
     && (!row.corroborates || row.source === 'article' && row.kind === 'revenue-proxy');
 }
 
