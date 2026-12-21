@@ -915,7 +915,15 @@ def validate_answer(raw, news, segments):
     except (ValueError, TypeError):
         raise ProviderInvalid("invalid-json") from None
     fields = {"concern", "evidence", "affectedEarningsRatio", "confidence", "news", "segmentEvidence", "riskEvidence"}
-    if not isinstance(answer, dict) or not fields <= answer.keys() <= fields | {"quantitativeEvidence", "officialAnnouncements"}:
+    optional = {"quantitativeEvidence", "officialAnnouncements"}
+    if isinstance(answer, dict):
+        # An extra key is never read, and a missing optional citation means none was given.
+        answer = {key: value for key, value in answer.items() if key in fields | optional}
+        for key in ("segmentEvidence", "riskEvidence"):
+            answer.setdefault(key, None)
+    if not isinstance(answer, dict) or not fields <= answer.keys():
+        print(f"schema_shape missing={'+'.join(sorted(fields - answer.keys())) if isinstance(answer, dict) else type(answer).__name__}",
+              flush=True)
         raise ProviderInvalid("validation:schema")
     for field in ("concern", "evidence"):
         if (not isinstance(answer[field], str) or not 0 < len(answer[field].strip()) <= 2000
@@ -933,6 +941,11 @@ def validate_answer(raw, news, segments):
     # not hide malformed fields behind an otherwise deferrable mismatch.
     excerpt, risk = answer["segmentEvidence"], answer["riskEvidence"]
     if any(value is not None and not isinstance(value, str) for value in (excerpt, risk)):
+        print("schema_shape field=" + "+".join(name for name, value in (("segmentEvidence", excerpt), ("riskEvidence", risk))
+                                              if value is not None and not isinstance(value, str))
+              + " type=" + "+".join(type(value).__name__ for value in (excerpt, risk)
+                                    if value is not None and not isinstance(value, str)
+                                    and type(value) in (list, dict, int, float, bool)), flush=True)
         raise ProviderInvalid("validation:schema")
     # Models echo a title beside url and date, or give the bare url; only an exact input url
     # is matched, and a missing date is taken from the one input item with that url.
