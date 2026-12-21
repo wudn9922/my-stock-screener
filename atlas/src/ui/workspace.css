@@ -2784,3 +2784,12 @@
 }
 
 .chart-plot-frame > .chart-overlay:not(:has(.ma-return-readout:not([hidden]))) { max-height: calc(2lh + 4px); }
+@media (max-width: 374px) {
+  /* At 320px a five-digit index has only ~234px around the scale.
+     Keep every decimal instead of cropping the closing price; only this
+     smaller device class can wrap its price line onto a third overlay row. */
+  .chart-plot-frame > .chart-overlay .inspection-prices {
+    width: auto; max-width: 100%; white-space: normal; overflow-wrap: normal; word-break: keep-all;
+  }
+  .chart-plot-frame > .chart-overlay:not(:has(.ma-return-readout:not([hidden]))) { max-height: calc(3lh + 4px); }
+}

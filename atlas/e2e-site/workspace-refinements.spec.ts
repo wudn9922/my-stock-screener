@@ -1,4 +1,5 @@
 import './touch-targets.scenario';
+import { expectInspectionVolume } from '../e2e-support/inspection-format';
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -164,10 +165,10 @@ test('stock volume reads as whole Taiwan lots or shares, with exact data in the 
   await mockDeviceAccount(page);
   await mockSite(page);
   const samples = [
-    ['2330.TW', 29_738_013, '29,738 張', '成交量'],
-    ['1101.TW', 1_000, '1 張', '成交量'],
-    ['6488.TWO', 999, '999 股', '成交量'],
-    ['NVDA', 29_738_013, '29,738,013 股', '成交量'],
+    ['2330.TW', 29_738_013, '29,738 張', '2.97萬張', '成交量'],
+    ['1101.TW', 1_000, '1 張', '1 張', '成交量'],
+    ['6488.TWO', 999, '999 股', '999 股', '成交量'],
+    ['NVDA', 29_738_013, '29,738,013 股', '2,974萬股', '成交量'],
   ] as const;
   await page.route('https://edge.test/functions/v1/market-chart**', async route => {
     const query = new URL(route.request().url()).searchParams;
@@ -181,13 +182,13 @@ test('stock volume reads as whole Taiwan lots or shares, with exact data in the 
     await route.fulfill({ json: response });
   });
 
-  for (const [symbol, shares, display, label] of samples) {
+  for (const [symbol, shares, exact, compact, label] of samples) {
     await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
     await expect(page.getByTestId('ohlc-header')).toContainText('O ');
     const legend = page.locator('[data-legacy-volume]');
     await expect(legend.locator('.indicator-name')).toHaveText(label);
     const volume = legend.locator('[data-volume-value]');
-    await expect(volume).toHaveText(display);
+    await expectInspectionVolume(page,volume,exact,compact);
     if (symbol.endsWith('.TW')) {
       await expect(volume).toHaveAttribute('title', new RegExp(`^${shares.toLocaleString('zh-TW')} 股 · .*未驗證是否包含零股`));
     } else if (symbol.endsWith('.TWO')) {

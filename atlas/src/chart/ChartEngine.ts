@@ -1219,7 +1219,7 @@ export class ChartEngine {
         : measured && taiwanWeighted ? (reconstructed && !average ? `${INTRADAY_VOLUME_NOTE}。` : '') + TWII_SOURCE_VOLUME_NOTE
         : unknownTaiwanIndex ? '指數來源未提供這根 K 棒的成交量，並非零成交。'
         : observation ? '來源僅提供收盤價，未提供競價成交量；不代表零成交。'
-        : measured ? [compactVolume && fullVolume !== target.textContent ? fullVolume : null, exact, volumeScope].filter(Boolean).join(' · ') : '';
+        : measured ? [exact, compactVolume && fullVolume !== target.textContent ? fullVolume : null, volumeScope].filter(Boolean).join(' · ') : '';
       if (title) target.setAttribute('title', title);
       else target.removeAttribute('title');
     };
