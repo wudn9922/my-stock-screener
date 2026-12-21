@@ -1,0 +1,27 @@
+.chart-series-status:has(.stock-volume-shell) { position: relative; }
+.stock-volume-shell { max-width: 100%; }
+.stock-volume-chip {
+  background: var(--surface); color: var(--text-2); border: 1px solid var(--border);
+  border-radius: 6px; padding: 2px 6px; line-height: 1.4; font-size: 12px;
+  font-variant-numeric: tabular-nums; cursor: pointer; touch-action: manipulation;
+  min-height: 24px; max-width: 100%; flex-wrap: wrap; white-space: normal;
+}
+.stock-volume-chip.early { color: var(--text-3); border-style: dashed; }
+.stock-volume-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.stock-volume-chip small { color: var(--text-3); font: inherit; font-size: 11px; }
+.stock-volume-tip {
+  position: absolute; inset-block-start: 100%; inset-inline-start: 6px; z-index: 12;
+  width: min(340px, calc(100% - 12px)); max-height: min(52dvh, 420px); overflow: auto;
+  overscroll-behavior: contain; box-sizing: border-box; border-radius: 8px;
+  padding: 10px 12px; border: 1px solid var(--border-strong); box-shadow: 0 4px 14px var(--shadow);
+  background: var(--surface); color: var(--text-2); line-height: 1.5; font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.forecast-facts { display: grid; gap: 3px; margin: 8px 0; font-variant-numeric: tabular-nums; }
+.forecast-facts > div { display: grid; grid-template-columns: minmax(6em, auto) minmax(0, 1fr); gap: 8px; }
+.forecast-facts dt { color: var(--text-3); }
+.forecast-facts dd { text-align: right; color: var(--text); margin: 0; }
+.forecast-stamp, .forecast-note, .forecast-source { margin: 4px 0; }
+.forecast-source, .forecast-stamp { color: var(--text-3); }
+.stock-volume-panel { max-width: 36rem; }
+.stock-volume-panel .forecast-summary { color: var(--text); font-weight: 600; }

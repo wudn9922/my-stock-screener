@@ -1,0 +1,58 @@
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, it, expect } from 'vitest';
+import type { VolumeForecast } from '../src/market-data/VolumeEstimator';
+import { StockVolumeForecastPanel } from '../src/ui/StockVolumeForecast';
+import { SameTimeVolumeChip } from '../src/ui/SameTimeVolumeChip';
+
+const sample: VolumeForecast = {
+  status: 'ok', statusReason: '', date:'2026-10-08', timeKey:'10:30', source:'fugle-regular-lots',
+  currentCumVolume:486000, estimatedFullDayVolume:1313442, historicalProgressF:1 / 3, refDate:'2026-10-07',
+  refFullDayVolume:1080000, isRefDateRolledBack:false, refRollbackReason:null, vsRefRatio:1.21615,
+  vsRefChangePct:21.615, rvol20SameTime:1.35, vsRefSameTimeRatio:1.35, validHistoryDays:19,
+  activeBarRatio:.999, densityHistoryDays:20, lowDensityWarning:false, delayMinutes:2, infoBadge:null,
+};
+const chip = (f: Partial<VolumeForecast> = {}) => renderToStaticMarkup(
+  <SameTimeVolumeChip symbol="2330.TW" forecast={{...sample, ...f}} ratio={null} indexVolume={null} indexVolumeMissing={false} />,
+);
+const panel = (f: Partial<VolumeForecast> = {}, symbol = '2330.TW') =>
+  renderToStaticMarkup(<StockVolumeForecastPanel symbol={symbol} forecast={{...sample, ...f}} />);
+
+describe('native stock volume readouts', () => {
+  it('puts the predicted change (not either same-time ratio) on the chip and discloses both ratios and the cutoff', () => {
+    expect(chip()).toContain('估量較昨 +21.6%');
+    expect(chip()).not.toContain('1.35×');
+    const text = panel({ vsRefSameTimeRatio: 1.25 });
+    for (const s of ['486 張（486,000 股）','1,313.442 張（1,313,442 股）','2026/10/07','33.3%','1.35×（有效 19 日）','1.25×','19 日（最多 20 日）','99.9%（20 日）','缺漏不補零','累計至 10:30（台北）','落後 2 分鐘','富果']) expect(text).toContain(s);
+  });
+  it('distinguishes an actual close, rolled comparison, early noise, and optional information', () => {
+    expect(chip({ status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true })).toContain('收盤較 09/17 +21.6%');
+    expect(panel({status:'post_close', refDate:'2026-09-17', isRefDateRolledBack:true,
+      refRollbackReason:'TW_FTSE_REBALANCE'})).toContain('基準日已回溯');
+    expect(panel({ status:'post_close' })).not.toContain('預估全日量');
+    expect(chip({ status:'early_noise', timeKey:'09:05' })).toContain('早盤 15 分波動大');
+    expect(panel({ status:'early_noise', infoBadge:'FOMC 利率決議' })).toContain('早盤波動大，僅供參考');
+    expect(panel({ date:'2026-12-10', source:'yahoo-us-rth', infoBadge:'FOMC 利率決議' }, 'AAPL')).toContain('非回測 SIP');
+  });
+  it('shows only actual quantity and reason on a special session, regardless of any supplied stale ratio', () => {
+    const f = { status:'special_day_skipped' as const, statusReason:'US_HALF_DAY' };
+    expect(chip(f)).toContain('特殊日略過估量');
+    expect(chip(f)).not.toContain('+21.6%');
+    expect(panel(f)).toContain('486,000 股');
+    expect(panel(f)).not.toMatch(/預估全日量|估量較基準日|20 日同期量比|1,313,442/);
+  });
+  it.each(['trading_halted_or_locked', 'insufficient_liquidity'] as const)('suppresses model output for %s but retains supported readings', status => {
+    const fields = {status, statusReason:'原因已核對', estimatedFullDayVolume:null, vsRefChangePct:null, vsRefRatio:null};
+    expect(chip(fields)).toContain('20日同期 1.35×（有效 19 日）');
+    expect(chip({...fields, validHistoryDays:1})).toContain('20日同期 1.35×（有效 1 日）');
+    expect(chip({...fields, validHistoryDays:20})).not.toContain('（有效');
+    expect(chip({...fields, rvol20SameTime:null})).toContain('累計 486 張');
+    expect(panel(fields)).toContain('原因已核對');
+    expect(panel(fields)).not.toContain('+21.6%');
+  });
+  it('never falls back to daily totals when the stock source is pending or has zero observations', () => {
+    const legacy = { status:'ok', ratio:22, currentVolume:22_000, previousVolume:1_000, date:sample.date,
+      previousDate:'2026-10-07', cutoff:'', source:'daily', stale:false, comparison:'full-session' } as const;
+    expect(renderToStaticMarkup(<SameTimeVolumeChip symbol="2330.TW" forecast={null} ratio={legacy} indexVolume={null} indexVolumeMissing={false} />)).toBe('');
+    expect(chip({status:'unavailable', rvol20SameTime:null, currentCumVolume:null})).toContain('收盤量暫不估算');
+  });
+});

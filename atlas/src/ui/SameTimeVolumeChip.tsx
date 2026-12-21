@@ -1,20 +1,24 @@
+import type { VolumeForecast } from '../market-data/VolumeEstimator';
+import { StockVolumeForecastChip } from './StockVolumeForecast';
 import type { SameTimeVolume } from '../market-data/SameTimeVolume';
 import { TWII_SOURCE_VOLUME_NOTE, type IntradayIndexVolume } from '../market-data/IntradayVolume';
 import { formatMarketVolumeDetail } from './format';
 
 /**
- * Compact readouts beside the volume legend: today's volume against the previous session's volume up
- * to the same exchange time, and why an index's live bar has no volume when its source publishes none.
- * Insufficient data renders nothing rather than a zero or a stale ratio.
+ * Stocks use the completed regular-session forecast. Keep the original source-unit readout for
+ * indices, which do not have comparable forecast training data. Never substitute the old daily
+ * ratio for a pending or unavailable stock forecast.
  */
-export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMissing, postClose = false }: {
+export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMissing, postClose = false, forecast }: {
   symbol: string;
+  forecast?: VolumeForecast | null;
   ratio: SameTimeVolume | null;
   /** Only for an index daily chart whose live bar has no source volume. */
   indexVolume: IntradayIndexVolume | null;
   indexVolumeMissing: boolean;
   postClose?: boolean;
 }) {
+  if (forecast !== undefined) return <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={forecast} />;
   const showRatio = ratio?.status === 'ok' && !ratio.stale;
   const showMissing = indexVolumeMissing && indexVolume?.status === 'unavailable';
   const quantity = (volume: number) => formatMarketVolumeDetail(volume, symbol);
