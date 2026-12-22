@@ -45,18 +45,24 @@ describe('inspection readout', () => {
     expect([...style.values()]).toEqual(['55px', '66px']);
     expect(priceScale).not.toHaveBeenCalled();
   });
-  it('reuses stable price/change rows and preserves full dates/notes without parsing markup', () => {
+  it('reuses stable price/change rows, wraps only between whole value tokens and never parses markup', () => {
     // Vitest is intentionally run in Node across Atlas. Keep a strict DOM adapter
     // for the small set of operations this renderer needs: accidentally using
     // innerHTML or allocating new rows each frame must fail this test.
     class TextElement {
-      className = ''; textContent = ''; title = '';
+      className = ''; title = ''; own = '';
       children: TextElement[] = [];
       constructor(readonly tagName: string) {}
+      get textContent(): string { return this.children.length ? this.children.map(n => n.textContent).join('') : this.own; }
+      set textContent(value: string) { this.children = []; this.own = value; }
       removeAttribute(name: string) { if (name === 'title') this.title = ''; }
       get firstElementChild(): TextElement | null { return this.children.find(n => n.tagName !== '#text') ?? null; }
-      querySelector(selector: string) {
-        return this.children.find(n => selector[0] === '.' ? n.className === selector.slice(1) : n.tagName === selector) ?? null;
+      querySelector(selector: string): TextElement | null {
+        for (const n of this.children) {
+          if (selector[0] === '.' ? n.className === selector.slice(1) : n.tagName === selector) return n;
+          const deep = n.querySelector(selector); if (deep) return deep;
+        }
+        return null;
       }
       replaceChildren(...nodes: TextElement[]) { this.children = nodes; }
       set innerHTML(_html: string) { throw Error('Provider strings must be assigned as text'); }
@@ -66,9 +72,14 @@ describe('inspection readout', () => {
       createTextNode: (text: string) => Object.assign(new TextElement('#text'), { textContent: text }),
     });
     const header = document.createElement('div');
-    renderInspectionHeader(header,'09/08','O 92.00   H 93.00   L 91.00   C 92.50','+0.50 (+0.54%)','','2026/09/08');
-    const row = header.firstElementChild;
-    renderInspectionHeader(header,'09/09','O <tag>','0.00 (0.00%)','來源異常','2026/09/09 · 來源異常');
+    renderInspectionHeader(header,'09/08',['O 92.00','H 93.00','L 91.00','C 92.50'],'+0.50 (+0.54%)','','2026/09/08');
+    const row = header.firstElementChild as unknown as TextElement;
+    expect(row.textContent).toBe('09/08 · O 92.00   H 93.00   L 91.00   C 92.50');
+    // Each "label value" pair is one no-wrap token; the browser may only break between them.
+    expect(row.children.filter(n => n.tagName !== '#text').map(n => [n.className, n.textContent])).toEqual([
+      ['inspection-token','09/08 ·'], ['inspection-token','O 92.00'], ['inspection-token','H 93.00'],
+      ['inspection-token','L 91.00'], ['inspection-token','C 92.50']]);
+    renderInspectionHeader(header,'09/09',['O <tag>'],'0.00 (0.00%)','來源異常','2026/09/09 · 來源異常');
     expect(header.firstElementChild).toBe(row);
     expect(row?.textContent).toBe('09/09 · O <tag>');
     expect(header.querySelector('tag')).toBeNull();

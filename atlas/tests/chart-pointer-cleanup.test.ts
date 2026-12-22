@@ -42,6 +42,7 @@ vi.mock('lightweight-charts', () => {
 });
 
 import { ChartEngine } from '../src/chart/ChartEngine';
+import { chartReadoutSession } from '../src/ui/foreignSessionSelection';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -49,6 +50,7 @@ function pointerEvent(type: string, pointerId: number, buttons: number): Event {
   const event = new Event(type);
   Object.defineProperties(event, {
     pointerId: { value: pointerId },
+    pointerType: { value: 'mouse' },
     buttons: { value: buttons },
   });
   return event;
@@ -106,14 +108,14 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   const move = vi.mocked(chart.chart.subscribeCrosshairMove).mock.calls.at(-1)![0];
   const detail = vi.spyOn((chart as unknown as { inspectionDetails: { clear(): void } }).inspectionDetails, 'clear');
   Object.assign(chart, { bars: [chosen, current], barIndices: new Map([[100, 0], [200, 1]]) });
-  // The library reports a real candle before release; pointerup alone is
-  // not a crosshair move. Retain its exact OHLC rather than the latest bar.
+  // A hovering mouse: pointerup alone is not a crosshair move (the library
+  // keeps a mouse cursor after a click). Retain its exact OHLC, not the latest bar.
   move({ time: 100, point: { x: 1, y: 2 }, seriesData: new Map([[chart.candles, chosen]]) } as unknown as Parameters<typeof move>[0]);
   expect(element.attrs.has('data-inspecting')).toBe(true);
   windowTarget.dispatchEvent(pointerEvent('pointerup', 7, 0));
   expect(element.attrs.has('data-inspecting')).toBe(true);
   expect((chart as unknown as { ohlcBar: typeof chosen }).ohlcBar).toEqual(chosen);
-  expect(detail).not.toHaveBeenCalled(); // pinning retains visible detail on finger release
+  expect(detail).not.toHaveBeenCalled(); // releasing a mouse button keeps the hovered detail
   expect(requestFrame).toHaveBeenCalledTimes(2);
   runFrame();
   host.dispatchEvent(pointerEvent('pointermove', 7, 0));
@@ -139,11 +141,9 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   expect(chart.candles.detachPrimitive).toHaveBeenCalledWith(attached[0]);
   for (const kind of ['touchstart', 'touchmove', 'touchend', 'touchcancel']) {
     const registrations = add.mock.calls.filter(([event]) => event === kind);
-    expect(registrations).toHaveLength(2); // native selection and compatibility mouse guard
+    expect(registrations).toHaveLength(1); // the press-to-inspect gate
     for (const [, listener] of registrations) expect(remove).toHaveBeenCalledWith(kind, listener, true);
   }
-  expect(chart.chart.unsubscribeClick).toHaveBeenCalledWith(vi.mocked(chart.chart.subscribeClick).mock.calls[0]![0]);
-  expect(chart.chart.unsubscribeDblClick).toHaveBeenCalledWith(vi.mocked(chart.chart.subscribeDblClick).mock.calls[0]![0]);
   host.dispatchEvent(pointerEvent('pointerdown', 9, 1));
   host.dispatchEvent(pointerEvent('pointermove', 9, 1));
   windowTarget.dispatchEvent(pointerEvent('pointerup', 9, 0));
@@ -151,14 +151,13 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
   expect(requestFrame).toHaveBeenCalledTimes(4);
 });
 
-it.each([['2330.TW', true], ['AMZN', false], ['BTC_USDT', false]] as const)(
-  '%s: only compact Taiwan ends a held inspection on release',
-  (symbol, clearsOnRelease) => {
-    let clock = 0;
-    const now = vi.spyOn(performance, 'now').mockImplementation(() => clock);
+it.each(['2330.TW', 'AMZN', 'BTC_USDT'])(
+  '%s: a held finger inspects, lifting it (or a later stray mouse event) restores the latest candle',
+  (symbol) => {
+    const frames: FrameRequestCallback[] = [];
     const win = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) });
     vi.stubGlobal('window', win);
-    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => frames.push(callback));
     vi.stubGlobal('cancelAnimationFrame', () => {});
     class Host extends EventTarget {
       attrs = new Set<string>();
@@ -173,17 +172,27 @@ it.each([['2330.TW', true], ['AMZN', false], ['BTC_USDT', false]] as const)(
       commit: vi.fn(), selection: vi.fn(), tool: vi.fn(), view: vi.fn(),
     });
     const chosen = { time: 100, open: 10, high: 12, low: 9, close: 11, volume: 5 };
-    Object.assign(engine, { symbol, bars: [chosen], barIndices: new Map([[100, 0]]) });
-    const listeners = vi.mocked(engine.chart.subscribeCrosshairMove).mock.calls.map(([fn]) => fn);
-    const contact = {clientX: 30, clientY: 40};
-    el.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [contact] }));
-    clock=300;
-    const e = { time: 100, point:{x:30,y:40}, sourceEvent:contact,
-      seriesData:new Map([[engine.candles,chosen]]) } as unknown as Parameters<typeof listeners[number]>[0];
-    listeners.forEach(fn=>fn(e));
+    const latest = { ...chosen, time: 200 };
+    Object.assign(engine, { symbol, bars: [chosen, latest], barIndices: new Map([[100, 0], [200, 1]]) });
+    (engine as unknown as { syncTouchTracking(): void }).syncTouchTracking();
+    expect(vi.mocked(engine.chart.applyOptions)).toHaveBeenLastCalledWith({ trackingMode: { exitMode: 0 } }); // OnTouchEnd
+    const [move] = vi.mocked(engine.chart.subscribeCrosshairMove).mock.calls.map(([fn]) => fn);
+    const at = { time: 100, point: { x: 30, y: 40 }, seriesData: new Map([[engine.candles, chosen]]) } as unknown as Parameters<typeof move>[0];
+    const session = chartReadoutSession(engine.chart);
+    el.dispatchEvent(Object.assign(new Event('touchstart'), { touches: [{}] }));
+    move(at); // v5 long-press tracking reports the held candle
     expect(el.hasAttribute('data-inspecting')).toBe(true);
-    el.dispatchEvent(Object.assign(new Event('touchend'), {touches:[]}));
-    expect(el.hasAttribute('data-inspecting')).toBe(!clearsOnRelease);
-    expect(vi.mocked(engine.chart.clearCrosshairPosition)).toHaveBeenCalledTimes(clearsOnRelease?1:0);
-    now.mockRestore();
+    expect(session.get()).toBe(100);
+    expect((engine as unknown as { ohlcBar: typeof chosen }).ohlcBar).toEqual(chosen);
+    frames.length = 0; // the pending legend paint is not under test here
+    el.dispatchEvent(Object.assign(new Event('touchcancel'), { touches: [] }));
+    frames.splice(0).forEach(frame => frame(0));
+    expect(el.hasAttribute('data-inspecting')).toBe(false);
+    expect(session.get()).toBeUndefined();
+    expect((engine as unknown as { ohlcBar: typeof latest }).ohlcBar).toEqual(latest);
+    const clears = vi.mocked(engine.chart.clearCrosshairPosition).mock.calls.length;
+    move(at); // a compatibility mouse event after the tap: no finger, no hovering mouse
+    expect(el.hasAttribute('data-inspecting')).toBe(false);
+    expect(session.get()).toBeUndefined();
+    expect(vi.mocked(engine.chart.clearCrosshairPosition).mock.calls.length).toBeGreaterThan(clears);
   });

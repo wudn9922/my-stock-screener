@@ -43,7 +43,7 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
   const overlay = header.closest<HTMLElement>('.chart-overlay');
   if (!overlay) return idle;
   let hold: ReturnType<typeof setTimeout> | undefined;
-  let start: { x: number; y: number; text: string; more: boolean; pointer: number } | null = null;
+  let start: { x: number; y: number; field: HTMLElement; more: boolean; pointer: number } | null = null;
   let detail: HTMLElement | null = null;
   let titled: HTMLElement | null = null;
   const clearTitle = () => { if (titled) titled.removeAttribute('title'); titled = null; };
@@ -54,14 +54,15 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
   const clear = () => { cancel(); clearTitle(); dismiss(); };
   const show = (text: string) => {
     dismiss();
-    if (!text || !host.hasAttribute('data-inspecting')) return;
+    if (!text || !host.hasAttribute('data-has-bars')) return;
     detail = document.createElement('output');
     detail.className = 'inspection-field-detail'; detail.setAttribute('role','status');
     detail.textContent = text;
     frame.append(detail);
   };
   const field = (event: PointerEvent) => {
-    if (!host.hasAttribute('data-inspecting')) return null;
+    // The legend is always shown over the price pane, not only while inspecting.
+    if (!host.hasAttribute('data-has-bars')) return null;
     const {clientX:x,clientY:y} = event;
     if (!hit(overlay.getBoundingClientRect(),x,y)) return null;
     // More-specific titles take priority over the full header's two-row box.
@@ -74,9 +75,10 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
   const down = (e: PointerEvent) => {
     cancel(); dismiss();
     const el = field(e); if (!el) return;
-    const text = el.title;
-    start = {x:e.clientX,y:e.clientY,text,more:el.classList.contains('inspection-more'),pointer:e.pointerId};
-    if (e.pointerType !== 'mouse') hold = setTimeout(() => { if (start) show(start.text); },500);
+    start = {x:e.clientX,y:e.clientY,field:el,more:el.classList.contains('inspection-more'),pointer:e.pointerId};
+    // Read the title when the hold completes: holding the chart also moves the
+    // legend to the held candle, and the detail must describe the same candle.
+    if (e.pointerType !== 'mouse') hold = setTimeout(() => { if (start) show(start.field.title); },500);
   };
   const move = (e: PointerEvent) => {
     if (start && (e.pointerId !== start.pointer || Math.hypot(e.clientX-start.x,e.clientY-start.y) > 7)) cancel();
@@ -89,7 +91,7 @@ export function bindInspectionDetails(host: HTMLElement, header: HTMLElement) {
     } else clearTitle();
   };
   const up = (e: PointerEvent) => {
-    if (start?.more && e.pointerId === start.pointer) show(start.text);
+    if (start?.more && e.pointerId === start.pointer) show(start.field.title);
     cancel();
   };
   const keyboard = (e: KeyboardEvent) => {

@@ -1,0 +1,187 @@
+import { expect, type Locator, type Page } from '@playwright/test';
+import { test } from '../e2e-support/test';
+import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { candlePaint } from '../e2e-support/candle-paint';
+import { touchSequence } from '../e2e-support/candle-touch';
+
+/** Batch 23 (TradingView feel):
+ * A. the legend is always on the price pane, latest candle when idle;
+ * B. the crosshair exists only while a finger is held (desktop: while hovering);
+ * C. the legend never covers the candle it describes;
+ * plus complete, separated, never-ellipsized values at 390px. */
+const scenarios = [
+  ['us', 'AMZN', '?page=chart&symbol=AMZN&tf=1D'],
+  ['tw', '2330.TW', '?page=chart&symbol=2330.TW&tf=1D'],
+  ['mexc', 'BTC_USDT', '?page=mexc&market=futures&pair=BTC_USDT'],
+] as const;
+const frames = (p: Page) => p.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+const centre = (bar: { x: number; top: number; bottom: number }) => ({ x: bar.x, y: Math.round((bar.top + bar.bottom) / 2) });
+
+/** Every legend glyph is inside the legend, at least 11px, never an ellipsis,
+ * and no element scrolls or clips a value out of view. */
+async function legendText(legend: Locator) {
+  return legend.evaluate(el => {
+    const box = el.getBoundingClientRect(), bad: string[] = [];
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const text = node.textContent?.trim(), owner = node.parentElement;
+      if (!owner || !text || getComputedStyle(owner).visibility !== 'visible') continue;
+      const range = document.createRange(); range.selectNodeContents(node);
+      for (const ink of range.getClientRects()) {
+        if (ink.width <= 0 || ink.height <= 0) continue;
+        if (parseFloat(getComputedStyle(owner).fontSize) < 11) bad.push('small: ' + text);
+        if (text.includes('…')) bad.push('ellipsis: ' + text);
+        if (ink.left < box.left - 1 || ink.right > box.right + 1 || ink.top < box.top - 1 || ink.bottom > box.bottom + 1) bad.push('outside: ' + text);
+      }
+    }
+    for (const node of [el as HTMLElement, ...el.querySelectorAll<HTMLElement>('*')]) {
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.display === 'contents' || style.visibility !== 'visible') continue;
+      if (node.clientWidth > 0 && node.scrollWidth > node.clientWidth + 1) bad.push('scrolls: ' + (node.className || node.tagName));
+      if (style.textOverflow === 'ellipsis' && style.overflowX !== 'visible') bad.push('ellipsis style: ' + node.className);
+    }
+    // A label and its number are separate words ("MA20 4,551萬股", not "MA204,551萬股").
+    const words = (el as HTMLElement).innerText.replace(/\s+/g, ' ');
+    if (/MA20\d/.test(words)) bad.push('label glued to value: ' + words);
+    if (/(?:EMA|SMA) ?\d+\d{3}/.test(words.replace(/(?:EMA|SMA) \d+ /g, ''))) bad.push('study glued: ' + words);
+    return { bad, words, box: { x: box.x, y: box.y, width: box.width, height: box.height } };
+  });
+}
+
+for (const [market, name, url] of scenarios) {
+  test('B23 ' + market + ': legend always shown, crosshair only while held, released back to latest', async ({ page, isMobile, browserName }, info) => {
+    await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
+    await chartExamples(page);
+    await page.goto('./' + url);
+    const legend = page.locator('.chart-stage .chart-plot-frame > .chart-overlay');
+    const header = legend.locator('.ohlc-header').first();
+    const host = page.locator('.chart-host').first();
+    await expect(header).toContainText('C ');
+    await expect.poll(async () => (await candlePaint(page)).bars.length).toBeGreaterThan(8);
+    const shot = async (state: string) => {
+      await frames(page);
+      const file = info.outputPath('pwa-batch23-' + name + '-' + state + '.png');
+      await page.screenshot({ path: file });
+      await info.attach(state, { path: file, contentType: 'image/png' });
+    };
+    const idle = async () => {
+      await expect(host).not.toHaveAttribute('data-inspecting', '');
+      await expect(legend).toBeVisible();
+      await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+    };
+    const holding = async (x: number) => {
+      await expect(host).toHaveAttribute('data-inspecting', '');
+      await expect(legend).toBeVisible();
+      await expect.poll(async () => { const c = (await candlePaint(page)).crossX; return c === null ? 1e4 : Math.abs(c - x); }).toBeLessThan(5);
+    };
+    // A. Idle: the latest candle's complete values are on the plot.
+    await idle();
+    const latest = (await header.textContent())!;
+    expect(latest).toMatch(/O \S+ +H \S+ +L \S+ +C \S+/);
+    await expect(legend).toContainText(market === 'mexc' ? /成交量 \S+ · MA20 量 \S+/ : /成交量/);
+    if (market !== 'mexc') await expect(legend.locator('[data-volume-average]')).toHaveText(/\d/);
+    await expect(legend).toContainText(/EMA ?20/);
+    const base = await candlePaint(page);
+    const quiet = await legendText(legend);
+    expect(quiet.bad).toEqual([]);
+    // The legend overlays the plot; it never takes layout height or covers the price axis.
+    expect(await legend.evaluate(e => getComputedStyle(e).position)).toBe('absolute');
+    expect(quiet.box.x + quiet.box.width).toBeLessThanOrEqual(base.plot.x + base.plot.width + 1);
+    await shot('idle');
+    await info.attach('idle-legend', { body: JSON.stringify(quiet), contentType: 'application/json' });
+
+    const bar = base.bars[Math.floor(base.bars.length * .46)]!, p = centre(bar);
+    if (!isMobile) {
+      // Desktop: hover inspects, leaving restores; a click keeps the hovered candle in sync.
+      await page.mouse.move(p.x, p.y); await holding(p.x);
+      await expect(header).not.toHaveText(latest);
+      const hovered = await header.textContent();
+      await page.mouse.click(p.x, p.y); await holding(p.x);
+      await expect(header).toHaveText(hovered!);
+      const high = (await candlePaint(page)).bars.reduce((a, b) => b.top < a.top ? b : a), h = centre(high);
+      await page.mouse.move(h.x, h.y); await holding(h.x);
+      const box = (await legend.boundingBox())!;
+      expect(box.x + box.width < h.x - 1 || box.x > h.x + 1 || box.y + box.height < high.top || box.y > high.bottom,
+        'the legend moves off the inspected highest candle, including both wicks').toBe(true);
+      await shot('holding-highest');
+      await page.mouse.move(1, 1); await idle();
+      await expect(header).toHaveText(latest);
+      return;
+    }
+
+    const gesture = await touchSequence(page, browserName === 'chromium'), { point, send } = gesture;
+    // Count every data-inspecting flip, even within one frame.
+    await host.evaluate(node => {
+      (node as HTMLElement).dataset.cursorFlashes = '0';
+      new MutationObserver(items => {
+        if (items.some(i => i.oldValue === null)) (node as HTMLElement).dataset.cursorFlashes = String(+((node as HTMLElement).dataset.cursorFlashes || '0') + 1);
+      }).observe(node, { attributes: true, attributeFilter: ['data-inspecting'], attributeOldValue: true });
+    });
+
+    // B. A quick tap leaves no crosshair and keeps the latest values.
+    await page.touchscreen.tap(p.x, p.y);
+    await frames(page); await page.waitForTimeout(400);
+    await idle();
+    await expect(header).toHaveText(latest);
+    await expect(host).toHaveAttribute('data-cursor-flashes', '0');
+    await shot('tap-released');
+
+    // B. A swipe pans without any crosshair flash.
+    const plot = base.plot, mid = plot.y + plot.height * .43, start = { x: plot.x + plot.width * .45, y: mid };
+    await send('touchStart', [point(start, 1)]);
+    for (const dx of [32, 43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    await send('touchEnd', [], [point({ ...start, x: start.x + 60 }, 1)]);
+    await idle();
+    await expect(host).toHaveAttribute('data-cursor-flashes', '0');
+    await expect(header).toHaveText(latest);
+    expect((await candlePaint(page)).bars.map(b => Math.round(b.top))).not.toEqual(base.bars.map(b => Math.round(b.top)));
+
+    // B. Pinch zooms without a crosshair.
+    const left = point({ ...start, x: start.x - 20 }, 1), right = point({ ...start, x: start.x + 20 }, 2);
+    await send('touchStart', [left]); await send('touchStart', [left, right], [right]);
+    for (const d of [10, 16, 20]) await send('touchMove', [{ ...left, x: left.x - d }, { ...right, x: right.x + d }]);
+    await send('touchEnd', [], [left, right]);
+    await idle();
+    await expect(host).toHaveAttribute('data-cursor-flashes', '0');
+
+    // B. Press and hold: the crosshair appears at the finger, the legend reads that candle.
+    const bars = (await candlePaint(page)).bars, press = centre(bars[Math.floor(bars.length * .4)]!);
+    await send('touchStart', [point(press, 1)]);
+    await holding(press.x);
+    const held = await header.textContent();
+    expect(held).not.toBe(latest);
+    expect((await legendText(legend)).bad).toEqual([]);
+    await shot('holding');
+    // Dragging while held moves the crosshair and the values.
+    await send('touchMove', [point({ ...press, x: press.x + 28 }, 1)]); await frames(page);
+    await holding(press.x + 28);
+    await expect(header).not.toHaveText(held!);
+    // Lifting the finger hides the crosshair; the legend returns to the latest candle.
+    await send('touchEnd', [], [point({ ...press, x: press.x + 28 }, 1)]);
+    await idle();
+    await expect(header).toHaveText(latest);
+    await shot('released');
+
+    // C. Holding the highest visible candle moves the legend off its wicks.
+    const now = await candlePaint(page), high = now.bars.reduce((a, b) => b.top < a.top ? b : a), h = centre(high);
+    await send('touchStart', [point(h, 1)]);
+    await holding(h.x);
+    await frames(page);
+    const box = (await legend.boundingBox())!;
+    expect(box.x + box.width < h.x - 1 || box.x > h.x + 1 || box.y + box.height < high.top || box.y > high.bottom,
+      'the legend moves off the inspected highest candle, including both wicks').toBe(true);
+    expect((await legendText(legend)).bad).toEqual([]);
+    await shot('holding-highest');
+    await send('touchEnd', [], [point(h, 1)]);
+    await idle();
+
+    // The very next swipe still pans: release did not leave the chart in tracking mode.
+    const atRest = (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)]);
+    await send('touchStart', [point(start, 1)]);
+    for (const dx of [-34, -49, -67, -85]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    await send('touchEnd', [], [point({ ...start, x: start.x - 85 }, 1)]);
+    await idle();
+    await expect.poll(async () => (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)])).not.toEqual(atRest);
+    await gesture.close();
+  });
+}

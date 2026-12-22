@@ -326,10 +326,12 @@ for (const symbol of symbols) {
     await expect(latest).toHaveText(home!);
     await expect(flow).toHaveText(flowHome!);
     await expect(pe).toHaveText(peHome!);
-    // A short tap remains an intentional selection; a tap in future whitespace clears it.
+    // Batch 23 (TradingView): only a held finger inspects. A quick tap selects
+    // nothing and leaves no cursor; every pane keeps the latest session.
     await page.touchscreen.tap(x, y);
-    await expect(flow).not.toHaveText(flowHome!);
-    await page.touchscreen.tap(Math.round(area.x + area.width - 3), y);
+    await page.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    await expect(page.getByTestId('chart')).not.toHaveAttribute('data-inspecting', '');
+    await expect(flow).toHaveText(flowHome!);
     await expect(latest).toHaveText(home!);
     await expect(flow).toHaveText(flowHome!);
     await expect(pe).toHaveText(peHome!);
