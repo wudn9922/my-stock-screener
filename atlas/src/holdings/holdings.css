@@ -248,3 +248,18 @@
 .holdings-principal-settings { display: grid; gap: 8px; margin-bottom: 12px; }
 
 .watchlist-page .holdings-toolbar { margin-block-start: 12px; }
+
+.swing-check > p { margin: 4px 0; }
+.swing-check ul { list-style: none; margin: 0; padding: 0; }
+.swing-check li { padding: 10px 0; border-top: 1px solid var(--border); }
+.swing-head { display: flex; gap: 8px; align-items: baseline; justify-content: space-between; }
+.swing-head > span:first-child { overflow-wrap: anywhere; }
+.swing-head small, .swing-check li > small { color: var(--text-3); font-size: 11px; }
+.swing-check li > small { display: block; overflow-wrap: anywhere; }
+.swing-check .swing-warn { color: var(--warn); }
+.swing-state { flex-shrink: 0; padding: 1px 8px; border: 1px solid var(--border); border-radius: 999px; color: var(--text-2); font-size: 12px; }
+.swing-state.swing-warn { border-color: currentcolor; background: var(--warn-soft); }
+.holdings-panel .swing-check dl { display: grid; grid-template-columns: 1fr 1fr 1.3fr; gap: 8px; margin: 6px 0; }
+.swing-check dt { color: var(--text-3); font-size: 11px; }
+.swing-check dd { margin: 0; font-size: 14px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.swing-check dd small { display: block; font-size: 12px; }

@@ -30,6 +30,7 @@ import { HoldingPosition } from './HoldingPosition';
 import { holdingChartTarget, mexcChartTarget, type HoldingChartTarget } from './chartTarget';
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
+import { SwingCheckCard } from './SwingCheckCard';
 import { PositionHistory } from './PositionHistory';
 import { MexcPrincipal } from './MexcPrincipal';
 import { exchangeMetrics } from './mexcMetrics';
@@ -283,6 +284,10 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   };
   const shownAccounts = selected ? [selected] : document.accounts;
   const rowsOf = (accountKey: string) => all.filter((row) => row.holding.accountId === accountKey).sort(byValue);
+  const swingRows = shownAccounts.filter(({ account }) => account.kind !== 'crypto-exchange').flatMap(({ account }) =>
+    rowsOf(account.id).filter(({ holding }) => holding.market !== 'CRYPTO').map(({ holding, quote }) => ({
+      holding, quote, name: directory?.find(item => item.symbol === holding.symbol)?.name, account: selected ? '' : account.name,
+    })));
   const selectedHidden = hiddenRows
     .filter((row) => row.holding.accountId === selected?.account.id)
     .sort((a, b) => a.holding.symbol.localeCompare(b.holding.symbol));
@@ -528,6 +533,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           </details>
         </HoldingsTotals>
       )}
+      {swingRows.length > 0 && !snapshot.loading && !snapshot.error && <SwingCheckCard key={'swing:' + context} rows={swingRows} />}
       {!snapshot.loading && !snapshot.error && document.accounts.some(entry => entry.holdings.some(h => h.market === 'TW')) && (
         <DividendCashflowCard holdings={document.accounts.flatMap(entry => entry.holdings)} />
       )}

@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { mockSite, yahooChart } from './mocks';
 import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { overlayMis, parseMisRow } from '../../supabase/functions/market-chart/twse-mis';
@@ -1096,4 +1096,53 @@ test('B21 broker review suggests the recent broker week even when MEXC history i
   const contracts=panel(page).getByRole('region',{name:'本週合約平倉'});
   await expect(contracts.getByRole('alert')).toContainText('未能讀取本週合約');
   await expect(contracts).not.toContainText('本週沒有可核對平倉日期的合約');
+});
+
+test('波段持股檢查：打開才計算，跌破排最前，同一檔多帳戶分列，手機不溢出', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-09T06:00:00Z'));
+  await mockDeviceAccount(page);
+  await mockMarketLogin(page);
+  await open(page, () => page.route('https://edge.test/functions/v1/market-chart**', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('symbol') !== 'AAPL' || params.get('interval') !== '1d') return route.fallback();
+    // Quiet at 100, then the last completed close falls under the previous session's stop.
+    const packet = yahooChart('AAPL', '1d');
+    const raw = packet.chart.result[0]!, q = raw.indicators.quote[0]!, last = raw.timestamp.length - 1;
+    q.open = q.open.map(() => 100);
+    q.high = q.high.map(() => 101);
+    q.low = q.low.map((_, i) => (i === last ? 94 : 99));
+    q.close = q.close.map((_, i) => (i === last ? 95 : 100));
+    raw.meta.regularMarketPrice = 95;
+    return route.fulfill({ json: packet });
+  }));
+  const add = async (market: string, name: string, table: string) => {
+    await panel(page).getByRole('button', { name: '新增帳戶', exact: true }).click();
+    await panel(page).getByRole('combobox', { name: '帳戶市場' }).selectOption(market);
+    await panel(page).getByRole('textbox', { name: '帳戶名稱' }).fill(name);
+    await panel(page).getByRole('button', { name: '繼續匯入', exact: true }).click();
+    await paste(page, table);
+    await save(page);
+  };
+  await add('tw', '台股帳戶', '代號\t股數\t平均成本\n2330\t1000\t500');
+  await add('us', '美股甲', 'Symbol,Quantity,Avg Cost\nAAPL,10,90\nMSFT,2,100');
+  await add('us', '美股乙', 'Symbol,Quantity,Avg Cost\nAAPL,5,120');
+  await panel(page).getByRole('combobox', { name: '持股帳戶' }).selectOption('all');
+  const card = panel(page).locator('.swing-check'), rows = card.getByRole('listitem');
+  await expect(rows).toHaveCount(0);
+  await card.locator('summary').click();
+  await expect(rows).toHaveCount(4);
+  await expect(card.getByText('讀取日 K 中…')).toHaveCount(0);
+  for (const index of [0, 1]) await expect(rows.nth(index)).toContainText(/AAPL.*已跌破/);
+  const first = rows.filter({ hasText: '美股甲' }).filter({ hasText: 'AAPL' });
+  await expect(first).toContainText('98.5');
+  await expect(first).toContainText('+85.00');
+  await expect(first).toContainText('10/08 收盤已低於前一日的停損價');
+  await expect(rows.filter({ hasText: '美股乙' })).toContainText('-107.50');
+  await expect(rows.filter({ hasText: '2330.TW' })).toContainText(/接近停損|鎖住獲利|正常/);
+  await expect(card).toContainText('不是投資建議');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await layout(page);
+  if (process.env.SWING_SHOT) await card.screenshot({ path: process.env.SWING_SHOT });
+  await panel(page).getByRole('combobox', { name: '持股帳戶' }).selectOption({ label: '美股乙 · USD' });
+  await expect(rows).toHaveCount(1);
 });

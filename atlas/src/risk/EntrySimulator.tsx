@@ -3,9 +3,8 @@ import { defaultMovingAverage } from '../app/defaultMovingAverage';
 import { formatAmount } from '../holdings/model';
 import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
-import { getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
+import { getMarketProfile } from '../market-data/MarketProfile';
 import { marketCalendar } from '../market-data/MarketCalendar';
-import { closedMarketDates } from '../market-data/MarketClosures';
 import { LIVE_INTERVAL_MS } from '../market-data/LiveQuotes';
 import type { BarResult, MarketDataProvider, Quote } from '../market-data/MarketDataProvider';
 import { fetchMaRecommendation, recommendedPeriods } from '../report/maRecommendation';
@@ -14,7 +13,7 @@ import type { IndicatorInstance } from '../indicators/IndicatorRegistry';
 import { autoStop, stopLevels, type AutoStop } from './autoStop';
 import { EntryPlanCard, priceText } from './EntryPlanCard';
 import { defaultPolicy, planEntry, positive, resolveEntryStop, strategyLabels, twoRPrice, type Strategy, type TickRule } from './entrySizing';
-import { completedDailyBars, drawingLevels, entryMaChoices, entryQuoteState, entryReference, lastMovingAverage, nearestLevelBelow, observedStopTouch, type CompletedEntrySession } from './entrySources';
+import { completedDailyBars, drawingLevels, entryMaChoices, entryQuoteState, entryReference, lastMovingAverage, latestCompletedSession, nearestLevelBelow, observedStopTouch, type CompletedEntrySession } from './entrySources';
 import { MANUAL_CAPITAL, pickCapital, usable } from './riskCapital';
 import { saveCapitalSource, saveManualCapital, savePolicy, savedCapitalSource, savedManualCapital, savedPolicy, type RiskPolicy } from './riskPreferences';
 import { useRiskCapital } from './useRiskCapital';
@@ -47,15 +46,11 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
     let active = true;
     void marketCalendar.ensure(nowMs).then(() => {
       if (!active) return;
-      const dates = marketCalendar.recentSessions(market.market, sessionDate(nowMs / 1000, market), 4, closedMarketDates(symbol));
-      const latest = dates.flatMap(day => {
-        const session = marketCalendar.session(market, marketDateTime(day, 720, market) * 1000);
-        return session && session.close <= nowMs / 1000 ? [{ day, closesAt: session.close }] : [];
-      }).at(-1);
-      setCompleted(previous => previous?.day === latest?.day && previous?.closesAt === latest?.closesAt ? previous : latest ?? null);
+      const latest = latestCompletedSession(symbol, nowMs);
+      setCompleted(previous => previous?.day === latest?.day && previous?.closesAt === latest?.closesAt ? previous : latest);
     });
     return () => { active = false; };
-  }, [nowMs, market, symbol]);
+  }, [nowMs, symbol]);
   // A quote can arrive between clock ticks; without this it would look like a future print.
   useLayoutEffect(() => setNowMs(Date.now()), [quote]);
 
