@@ -112,6 +112,22 @@ test('guest lists public warrant terms in symbol order without querying or claim
   expect(requests).toEqual([]);
 });
 
+for (const delayed of [false, true]) {
+  test(`batch 26 warrant master ${delayed ? 'warns if one exchange is behind' : 'accepts both expected editions'}`, async ({ page }) => {
+    await page.clock.install({ time: Date.parse('2026-12-23T01:20:00+08:00') });
+    await mockSite(page); await mockWarrantCalendar(page);
+    await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: {
+      ...file('2330.TW', [warrant('066186', 'call', '2027-04-12')]), asOf: { TWSE: '2026-12-21', TPEx: delayed ? '2026-12-20' : '2026-12-21' } } }));
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    const source = page.locator('.warrant-source');
+    await expect(source).toContainText('交易所主檔出表日 上市 2026-12-21');
+    // The common calendar is loaded asynchronously. Wait for a verified session count first.
+    await expect(list(page).first()).toContainText(/可交易 \d+ 天/);
+    if (delayed) await expect(source).toContainText('最新掛牌可能尚未納入');
+    else await expect(source).not.toContainText('最新掛牌可能尚未納入');
+  });
+}
+
 const BATCH24_DAY = '2026-12-22', BATCH24_CLOSE_DAY = '2026-12-21';
 const BATCH24_TIME = Date.parse(BATCH24_DAY + 'T13:00:00+08:00');
 const closeReport = (symbol = '2330.TW', asOf = BATCH24_CLOSE_DAY) => ({
@@ -940,7 +956,7 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
     lastTradingDate: '2026-12-17', issuer: '統一綜合證券股份有限公司',
   }));
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
-    json: { ...file('2330.TW', rows), asOf: { TWSE: '2026-12-13', TPEx: '2026-12-13' } },
+    json: { ...file('2330.TW', rows), asOf: { TWSE: '2026-12-12', TPEx: '2026-12-12' } },
   }));
   await page.route('https://edge.test/functions/v1/market-chart**', route =>
     new URL(route.request().url()).searchParams.has('warrantQuotes')
@@ -955,7 +971,7 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('台積電 2330');
   await anyRemaining(page); // Deliberately inspect near-expiry books below the new 30-session default.
   await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();
-  await expect(page.getByText(/主檔出表日 上市 2026-12-13 · 上櫃 2026-12-13.*最新掛牌可能尚未納入/)).toBeVisible();
+  await expect(page.getByText(/主檔出表日 上市 2026-12-12 · 上櫃 2026-12-12.*最新掛牌可能尚未納入/)).toBeVisible();
   await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00 · 更新時間（台北）.*14:00:00/)).toBeVisible();
   await expect(list(page).first()).toContainText('可交易 2 天');
   await expect(list(page).first()).not.toContainText('含今日交易日');
