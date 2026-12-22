@@ -16,6 +16,7 @@ Prices are plain `{symbol: [(YYYY-MM-DD, close), ...]}` lists in ascending date 
 """
 import argparse
 import importlib
+import json
 import os
 import statistics
 import sys
@@ -588,6 +589,20 @@ def all_symbols(config):
     return sorted(symbols)
 
 
+def unlisted_constituents(config, market, report_dir):
+    """Constituents absent from the published full-market list: delisted, renamed, or the ticker was reused."""
+    try:
+        with open(os.path.join(report_dir, "universe.json"), encoding="utf-8") as handle:
+            entry = json.load(handle)["markets"][market.upper()]
+        listed = {row[0] for row in entry["rows"]} if entry.get("scope") == "full" else set()
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return []
+    if not listed:
+        return []  # no full-market list to compare with
+    return [(theme["key"], symbol, name) for theme in config["themes"]
+            for symbol, name, _note in theme["tickers"] if symbol not in listed]
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Build the theme rotation file for one market.")
     parser.add_argument("--market", choices=MARKETS, help="us (default) or tw; env THEMES_MARKET is the fallback")
@@ -605,6 +620,9 @@ def main(argv=None):
     out_name = OUT_FILES[market]
     out_path = os.environ.get("THEMES_OUT_PATH") or os.path.join(os.path.dirname(DEFAULT_OUT), out_name)
     symbols = all_symbols(config)
+    for key, symbol, name in unlisted_constituents(config, market, os.path.dirname(out_path)):
+        print(f"::warning::{out_name} {key}: {symbol} ({name}) is not in the full-market list; "
+              "check for a delisting or a new ticker")
     print(f"[{market}] downloading {len(symbols)} symbols")
     turnover = {}
     prices = download_prices(symbols, turnover=turnover)
