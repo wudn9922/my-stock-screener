@@ -13,6 +13,7 @@ import {
   type SaveResult,
   type SyncMeta,
 } from '../src/cloud/DrawingSync';
+import { drawingDigests } from '../src/cloud/drawingMerge';
 import { createDrawingCloudApi } from '../src/cloud/drawingCloudApi';
 import { claimLoginAttempt, isLineInAppBrowser } from '../src/cloud/lineIdentity';
 import type { Drawing } from '../src/drawing/DrawingModel';
@@ -88,12 +89,15 @@ describe('DrawingSync', () => {
     const { store, sync, statuses, meta } = await setup({
       local: [line('old')],
       remote: [{ symbol: 'AAPL', drawings: [line('cloud', 120)], updatedAt: 2_000_000 }],
-      meta: { AAPL: { editedAt: 1_500_000 } },
+      meta: { AAPL: { editedAt: 1_500_000, version: 1_500_000, base: drawingDigests([line('old')]) } },
     });
     await sync.start();
     expect(store.symbol('AAPL').drawings.map((d) => d.id)).toEqual(['cloud']);
     expect(store.history('AAPL', '1D').canUndo).toBe(false);
-    expect(meta.data.AAPL).toEqual({ editedAt: 2_000_000, synced: digest(JSON.stringify([line('cloud', 120)])) });
+    expect(meta.data.AAPL).toEqual({
+      editedAt: 2_000_000, synced: digest(JSON.stringify([line('cloud', 120)])),
+      version: 2_000_000, base: drawingDigests([line('cloud', 120)]),
+    });
     expect(statuses.at(-1)).toBe('synced');
     sync.stop();
   });
@@ -102,7 +106,7 @@ describe('DrawingSync', () => {
     const { store, api, sync } = await setup({
       local: [line('mine')],
       remote: [{ symbol: 'AAPL', drawings: [line('cloud')], updatedAt: 2_000_000 }],
-      meta: { AAPL: { editedAt: 3_000_000, synced: 'something-else' } },
+      meta: { AAPL: { editedAt: 3_000_000, version: 2_000_000, base: drawingDigests([line('cloud')]) } },
     });
     await sync.start();
     await vi.runAllTimersAsync();
@@ -139,14 +143,16 @@ describe('DrawingSync', () => {
     sync.stop();
   });
 
-  it('applies the cloud copy when the server reports a newer edit', async () => {
+  it('merges the cloud copy into the local edit when the server reports a newer edit', async () => {
     const { store, api, sync } = await setup();
     await sync.start();
     api.records.set('AAPL', { symbol: 'AAPL', drawings: [line('other-device')], updatedAt: 9_000_000 });
     store.updateSymbol('AAPL', (s) => ({ ...s, drawings: [line('stale')] }));
     await vi.runAllTimersAsync();
-    expect(store.symbol('AAPL').drawings.map((d) => d.id)).toEqual(['other-device']);
-    expect(api.saves).toHaveLength(0);
+    expect(store.symbol('AAPL').drawings.map((d) => d.id)).toEqual(['other-device', 'stale']);
+    expect(api.saves).toHaveLength(1);
+    expect(api.saves[0].drawings.map((d) => (d as Drawing).id)).toEqual(['other-device', 'stale']);
+    expect(api.saves[0].updatedAt).toBeGreaterThan(9_000_000);
     sync.stop();
   });
 

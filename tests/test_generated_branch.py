@@ -112,6 +112,34 @@ class GeneratedStorageTests(unittest.TestCase):
         for path in (events, receipt, status):
             self.assertEqual((dest / path.removeprefix("docs/")).read_bytes(), self.body(latest, path))
 
+    def test_older_run_publishes_after_main_adds_a_generated_file_but_never_beside_unknown_paths(self):
+        new, status, older = "docs/report/just-added.json", "docs/report/data-status.json", self.config.read_bytes()
+        config = json.loads(older)
+        config["owners"]["status"].append(new)
+        self.config.write_text(json.dumps(config))
+        self.git("add", ".github/generated-paths.json")
+        self.git("commit", "-m", "add a generated file")
+        self.git("push", "origin", "HEAD:main")
+        self.write(new, b'{"added":1}')
+        gb.Storage(self.config).publish("status")
+
+        # This run checked out main before that merge.
+        self.config.write_bytes(older)
+        store = gb.Storage(self.config)
+        self.assertFalse(store.moved(new))
+        self.write(status, b'{"inventory":"from the older run"}')
+        store.publish("status")
+        head = self.remote("generated")
+        self.assertEqual(self.body(head, status), b'{"inventory":"from the older run"}')
+        self.assertEqual(self.body(head, new), b'{"added":1}')
+
+        entries = store.entries(head)
+        with self.assertRaisesRegex(ValueError, r"Records/code.*\['code.py'\]"):
+            store.validate({**entries, "code.py": entries[new]})
+        with patch.object(store, "fetch", side_effect=subprocess.CalledProcessError(128, "git")):
+            with self.assertRaisesRegex(ValueError, "just-added"):  # main unreadable: stay strict
+                store.validate(entries)
+
     def test_status_publication_leaves_both_excluded_digest_files_at_their_existing_blobs(self):
         status = "docs/report/data-status.json"
         digest = "docs/report/stock-digest.json"

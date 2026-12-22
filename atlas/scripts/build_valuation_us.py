@@ -8,6 +8,7 @@ curl_cffi (Chrome TLS impersonation, the same library yfinance uses for the dail
   python scripts/build_valuation_us.py
   Env: ATLAS_DIRECTORY_PATH (default public/symbols/directory.json),
        ATLAS_VALUATION_OUT_DIR (default public/valuation),
+       ATLAS_FINANCIALS_DIR (default ../docs/report/financials): the reported EPS of ttm_supported,
        YAHOO_ANNUAL_BUDGET_SECONDS (default 900): time allowed for annual-EPS requests per run.
 
 - EPS TTM: v7/finance/quote epsTrailingTwelveMonths, 250 symbols per request, refreshed every run.
@@ -20,6 +21,8 @@ curl_cffi (Chrome TLS impersonation, the same library yfinance uses for the dail
   rate) / ADR count. EPS TTM keeps Yahoo's quote value only when it agrees with that (same sign,
   within 35%); otherwise the symbol gets no record rather than a wrong one. Annual EPS per ADR =
   latest fiscal-year net income in USD / ADR count. Re-computed every run (a few hundred symbols).
+- An EPS TTM above the share price is kept only when reported EPS supports it (ttm_supported); otherwise
+  epsTtm is null, on a share count from before a reverse split it says nothing about the P/E.
 
 A failure keeps the previous us.json and exits 1 so the workflow shows a warning.
 """
@@ -51,6 +54,11 @@ SOURCE = "Yahoo Finance"
 # ADR EPS TTM from the quote must agree with net income / ADR count within this ratio
 ADR_TTM_TOLERANCE = 0.35
 ADR_BUDGET_SECONDS = 300
+# EPS TTM above the price: reported EPS of the same sign within this factor supports it
+EPS_EVIDENCE_FACTOR = 10
+# ... and above this multiple of the price only the reported quarters do (P/E below 0.05)
+ABSURD_EPS_TO_PRICE = 20
+TRAILING_YEAR_DAYS = 300        # from the oldest to the newest quarter end of one trailing year
 
 
 def round4(value):
@@ -203,6 +211,59 @@ def needs_annual(previous, today):
             return True
         return (today - last).days >= ANNUAL_RETRY_DAYS
     return True
+
+
+def trailing_quarters(document):
+    """(sum of the reported quarterly EPS of the newest trailing year, all four known) of a USD financials file, or None."""
+    if not isinstance(document, dict) or document.get("currency") != "USD" or document.get("foreignReporter"):
+        return None
+    section = document.get("quarterly") or {}
+    ends, values = section.get("end") or [], section.get("values") or {}
+    if not ends:
+        return None
+    columns = [values.get(name) or [None] * len(ends) for name in ("epsDiluted", "epsBasic")]
+    newest = datetime.strptime(ends[-1], "%Y-%m-%d")
+    known = [finite_number(diluted if diluted is not None else basic)
+             for end, diluted, basic in zip(ends, *columns, strict=False)
+             if (newest - datetime.strptime(end, "%Y-%m-%d")).days <= TRAILING_YEAR_DAYS]
+    present = [value for value in known if value is not None]
+    return (sum(present), len(present) == 4) if present else None
+
+
+def ttm_supported(eps, price, annual, quarters):
+    """
+    Whether a quoted EPS TTM can be a per-share figure of this price. Nothing is asked of one up to the price; above
+    it Yahoo often divides by a share count from before a reverse split (CDT: 1,816,250 at 1.35 after annual losses),
+    while a genuine one-off gain (LE: 10.75 at 7.21, one quarter of 10.56) or a cheap shipper shows in the reports.
+    annual: latest fiscal-year EPS or None; quarters: trailing_quarters().
+    """
+    if price is None or price <= 0 or eps <= price:
+        return True
+
+    def agrees(value):
+        return value is not None and value > 0 and eps / EPS_EVIDENCE_FACTOR <= value <= eps * EPS_EVIDENCE_FACTOR
+
+    if quarters is not None and (agrees(quarters[0]) or quarters[1]):
+        return agrees(quarters[0])
+    return agrees(annual) and eps <= ABSURD_EPS_TO_PRICE * price
+
+
+def drop_unsupported_ttm(items, quotes, financials_dir):
+    """Blank the EPS TTM values nothing supports, in place; the records stay. → symbols. The screener falls back to
+    the annual P/E, so an annual EPS on the same impossible scale (SPRC: 98.07 at 0.33) goes too and is asked again."""
+    dropped = []
+    for symbol, record in items.items():
+        price = (quotes.get(symbol) or {}).get("price")
+        if record["epsTtm"] is None or price is None or record["epsTtm"] <= price:
+            continue
+        document = read_json(os.path.join(financials_dir, symbol.replace(".", "-") + ".json"))
+        if not ttm_supported(record["epsTtm"], price, record.get("epsAnnual"), trailing_quarters(document)):
+            record["epsTtm"] = None
+            if (record.get("epsAnnual") or 0) > ABSURD_EPS_TO_PRICE * price:
+                record.update(epsAnnual=None, fiscalYear=None)
+                record.pop("annualPeriodEnd", None)
+            dropped.append(symbol)
+    return dropped
 
 
 def build_record(eps_ttm, annual, previous, today_iso, annual_checked, adr=False):
@@ -406,6 +467,8 @@ def main():
     for symbol, (eps, adr_annual) in adr.items():
         items[symbol] = build_record(eps, adr_annual, None, today_iso, True, adr=True)
     items = dict(sorted(items.items()))
+    unsupported = drop_unsupported_ttm(
+        items, quotes, os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials")
 
     check_shrink(items, previous_items)
 
@@ -418,7 +481,8 @@ def main():
             "epsTtm refreshed every run; epsAnnual = latest fiscal year, re-checked after the period "
             "is over ~13 months old. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
-            "quote agrees within 35%. asOf = data date."
+            "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
+            "asOf = data date."
         ),
         "items": items,
     }
@@ -427,6 +491,7 @@ def main():
         "market": "US",
         "records": len(items),
         "withAnnual": sum(1 for item in items.values() if item.get("epsAnnual") is not None),
+        "ttmUnsupported": unsupported,
         "adr": len(adr),
         "adrSkipped": adr_skipped,
         "adrNotChecked": len(foreign) - len(adr) - adr_skipped,

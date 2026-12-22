@@ -42,8 +42,8 @@ export function createDrawingCloudApi(
       const records = Array.isArray(body.records) ? (body.records as ApiRecord[]) : [];
       return records.map(toRemote).filter((record): record is RemoteDrawings => record !== null);
     },
-    async save(symbol, drawings, updatedAt): Promise<SaveResult> {
-      const body = await call('atlas.save', { symbol, drawings, updatedAt });
+    async save(symbol, drawings, updatedAt, baseUpdatedAt): Promise<SaveResult> {
+      const body = await call('atlas.save', { symbol, drawings, updatedAt, baseUpdatedAt });
       if (body.ok === true) return { ok: true, updatedAt: Number(body.updatedAt) || updatedAt };
       const conflict = toRemote(body.conflict as ApiRecord);
       if (!conflict) throw new Error('Invalid conflict response');

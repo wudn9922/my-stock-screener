@@ -20,8 +20,12 @@ HTTP_HEADERS = {
 DATA_DIR = "data"
 REPORT_NON_TRADING_DATES = {"TW": frozenset(), "US": frozenset()}
 DOCS_DIR = "docs"
-# 252 根可算 52 週高點；新 CSV 初始化下載 250d，既有 CSV 每天累積一根
+# 252 根可算 52 週高點；新 CSV 初始化寫入最近 MAX_DAYS 根，既有 CSV 每天累積一根
 MAX_DAYS = 260
+# RS 綜合分數的 252 日報酬需要 253 根。每日掃描一次下載 300 個交易日（請求數不變），
+# CSV 只更新最近 UPDATE_BARS 根，其餘只供當次計算（report_metrics.with_history）
+SCAN_HISTORY_PERIOD = "300d"
+UPDATE_BARS = 15
 
 # 少於此根數的 CSV 由 backfill_short_csvs 下載 1 年日 K 補齊（預設不啟用）
 BACKFILL_ENABLED = False

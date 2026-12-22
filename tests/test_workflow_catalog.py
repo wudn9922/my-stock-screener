@@ -108,7 +108,7 @@ class WorkflowCatalogTest(unittest.TestCase):
             with self.subTest(filename=filename):
                 producer = yaml.load((WORKFLOWS / filename).read_text(), Loader=yaml.BaseLoader)
                 self.assertEqual(trigger["workflows"].count(producer["name"]), 1)
-        gate = pages["jobs"]["deploy"]["if"]
+        gate = pages["jobs"]["settle"]["if"]
         self.assertIn("vars.GENERATED_BRANCH_MODE == '1'", gate)
         self.assertIn("github.event.workflow_run.head_branch == 'main'", gate)
         self.assertIn("github.event.workflow_run.event != 'pull_request'", gate)

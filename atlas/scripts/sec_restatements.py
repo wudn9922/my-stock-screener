@@ -8,6 +8,8 @@ import copy
 import math
 from datetime import date, timedelta
 
+from revenue_consistency import SAME_TOTAL, close, narrow, nearer, statement_total
+
 EPS = ("epsBasic", "epsDiluted")
 PER_SHARE = frozenset((*EPS, "dilutedShares"))
 BASIS = "secFilingBasis"
@@ -125,6 +127,19 @@ def complete_quarters(basis, rows, references):
                 or any(f in marker.get("retainedFields", []) for f in fields)):
             return False
     return True
+
+
+def without_line_item(filed, current, focus):
+    """The filed row without a revenue that is only one line item of the current revenue (PFSI 2024: 26,868,000 of
+    1,593,731,000). A real recast keeps it (AD 2023: the towers left after the carrier was sold): its own cost and
+    gross profit add up to it, or the restating filing's own year (focus) is on that smaller basis too."""
+    values = filed["values"]
+    old, new = current.get("revenue"), values.get("revenue")
+    if None in (old, new) or not narrow(new, old) or focus is None or focus == new or nearer(focus, new, old):
+        return filed
+    if close(new, statement_total({"cost": values.get("costOfRevenue"), "gross": values.get("grossProfit")}), SAME_TOTAL):
+        return filed
+    return {**filed, "values": {field: value for field, value in values.items() if field != "revenue"}}
 
 
 def _merge_filed_row(old, filed, basis, revisions, frequency, original=None):
@@ -245,6 +260,11 @@ def select_rows(payload, annual, quarterly, extract, candidates, quarter_candida
         filed = next((p for p in rows(latest)[0] if _near(p["end"], latest["end"])), None)
         original = old if compare_current else next((p for p in rows(first)[0]
                                                      if _near(p["end"], first["end"])), old)
+        if filed:
+            newest = max(p["end"] for p in rows(latest)[0])
+            focus = next((p["values"].get("revenue") for p in annual
+                          if _near(p["end"], newest) and not _near(p["end"], old["end"])), None)
+            filed = without_line_item(filed, original["values"], focus)
         trigger = material_fields(original["values"], filed["values"]) if filed else []
         prior = old.get("extra", {}).get(BASIS) or {}
         later = (latest["filed"], latest["accn"]) > (first["filed"], first["accn"])

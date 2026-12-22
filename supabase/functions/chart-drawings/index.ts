@@ -10,8 +10,11 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  * Atlas 網站（atlas/src/cloud/）：
  *   atlas.list                              → { ok, records: [{ symbol, drawings, updatedAt }] }
  *   atlas.save { symbol, drawings, updatedAt } → { ok: true, updatedAt }
- *                                             或 { ok: false, conflict: {...} }（雲端已有較新的編輯）
- *   每檔股票一列（timeframe = "atlas"），drawings 是 Atlas 所有週期的畫線；以編輯時間較新者為準。
+ *                                             或 { ok: false, conflict: {...} }（雲端版本不符）
+ *     可另帶 baseUpdatedAt：用戶端上次同步到的雲端 updatedAt，null 表示沒看過雲端紀錄。
+ *     有帶時，雲端版本與它不同就回 conflict，由用戶端合併後重存，不比較時鐘。
+ *     沒帶時（舊版網站）維持原規則：以編輯時間較新者為準。
+ *   每檔股票一列（timeframe = "atlas"），drawings 是 Atlas 所有週期的畫線；每次儲存 updatedAt 必定往前。
  * 舊版報告（已停用）：load / save，timeframe 1d / 1w 的水平線段。
  */
 
@@ -20,6 +23,7 @@ const ATLAS_SYMBOL_PATTERN = /^[A-Z0-9.^=_-]{1,30}$/;
 const ATLAS_MAX_DRAWINGS = 300;
 const ATLAS_MAX_BYTES = 300000;
 const ATLAS_MAX_RECORDS = 2000;
+const ATLAS_SAVE_ATTEMPTS = 3;
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -207,53 +211,76 @@ Deno.serve(async (request: Request) => {
         return jsonResponse({ ok: false, error: "Invalid updatedAt" }, 400);
       }
 
+      const base = body.baseUpdatedAt;
+      if (base !== undefined && base !== null && (typeof base !== "number" || !Number.isFinite(base))) {
+        return jsonResponse({ ok: false, error: "Invalid baseUpdatedAt" }, 400);
+      }
+
       // 用戶端時鐘超前時不能讓未來時間永遠勝出
       const updatedAt = Math.min(requested, Date.now());
 
-      const { data: existing, error: readError } = await supabase
-        .from("chart_drawings")
-        .select("drawings, updated_at")
-        .eq("line_user_id", accountKey)
-        .eq("ticker", symbol)
-        .eq("timeframe", ATLAS_TIMEFRAME)
-        .maybeSingle();
+      // 讀到的版本若在寫入前被別的請求改掉，條件寫入會落空，重讀後再判斷一次
+      for (let attempt = 0; attempt < ATLAS_SAVE_ATTEMPTS; attempt++) {
+        const { data: existing, error: readError } = await supabase
+          .from("chart_drawings")
+          .select("drawings, updated_at")
+          .eq("line_user_id", accountKey)
+          .eq("ticker", symbol)
+          .eq("timeframe", ATLAS_TIMEFRAME)
+          .maybeSingle();
 
-      if (readError) {
-        throw readError;
+        if (readError) {
+          throw readError;
+        }
+
+        // 版本以毫秒比較，與 atlas.list 回傳的值相同
+        const stored = existing ? Date.parse(existing.updated_at) : null;
+
+        if (stored !== null && (base === undefined ? stored > updatedAt : stored !== base)) {
+          return jsonResponse({
+            ok: false,
+            conflict: {
+              symbol,
+              drawings: existing?.drawings ?? [],
+              updatedAt: stored,
+            },
+          });
+        }
+
+        const values = {
+          market_key: null,
+          drawings,
+          updated_at: new Date(stored === null ? updatedAt : Math.max(updatedAt, stored + 1)).toISOString(),
+        };
+
+        const { data: written, error } = existing
+          ? await supabase
+            .from("chart_drawings")
+            .update(values)
+            .eq("line_user_id", accountKey)
+            .eq("ticker", symbol)
+            .eq("timeframe", ATLAS_TIMEFRAME)
+            // 用資料庫回傳的原字串，保留微秒精度
+            .eq("updated_at", existing.updated_at)
+            .select("updated_at")
+          : await supabase
+            .from("chart_drawings")
+            .upsert(
+              { line_user_id: accountKey, ticker: symbol, timeframe: ATLAS_TIMEFRAME, ...values },
+              { onConflict: "line_user_id,ticker,timeframe", ignoreDuplicates: true },
+            )
+            .select("updated_at");
+
+        if (error) {
+          throw error;
+        }
+
+        if (written?.length) {
+          return jsonResponse({ ok: true, updatedAt: Date.parse(written[0].updated_at) });
+        }
       }
 
-      if (existing && Date.parse(existing.updated_at) > updatedAt) {
-        return jsonResponse({
-          ok: false,
-          conflict: {
-            symbol,
-            drawings: existing.drawings ?? [],
-            updatedAt: Date.parse(existing.updated_at),
-          },
-        });
-      }
-
-      const { error } = await supabase
-        .from("chart_drawings")
-        .upsert(
-          {
-            line_user_id: accountKey,
-            ticker: symbol,
-            timeframe: ATLAS_TIMEFRAME,
-            market_key: null,
-            drawings,
-            updated_at: new Date(updatedAt).toISOString(),
-          },
-          {
-            onConflict: "line_user_id,ticker,timeframe",
-          },
-        );
-
-      if (error) {
-        throw error;
-      }
-
-      return jsonResponse({ ok: true, updatedAt });
+      throw new Error("chart_drawings row kept changing during save");
     }
 
     if (action === "load") {
