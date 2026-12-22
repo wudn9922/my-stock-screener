@@ -85,6 +85,7 @@ interface PinnedCursor { time: number; pane: number; price: number | null }
 interface LogicalSpan { from: number; to: number }
 const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
 const HOVER_EVENTS = ['pointerdown', 'pointermove', 'mousemove'] as const;
+const MOUSE_CURSOR_EVENTS = ['mouseenter', 'mousemove'] as const;
 /** v5 forgets to release the finger of a cancelled touch (system gesture, alert)
  * and then ignores the next one. Finish that touch for it. */
 function resetNativeTouch(event: TouchEvent) {
@@ -271,6 +272,7 @@ export class ChartEngine {
     this.indicators = new IndicatorEngine(this.chart);
     this.chart.subscribeCrosshairMove(this.crosshair);
     for (const type of TOUCH_EVENTS) host.addEventListener(type, this.touchInput, { capture: true, passive: false });
+    for (const type of MOUSE_CURSOR_EVENTS) host.addEventListener(type, this.strayMouse, true);
     for (const type of HOVER_EVENTS) host.addEventListener(type, this.hoverInput, { capture: true, passive: true });
     host.addEventListener('mouseleave', this.hoverLeave);
     window.addEventListener('blur', this.blurInspection);
@@ -1127,6 +1129,11 @@ export class ChartEngine {
       this.applyPin();
     });
   }
+  /** WebKit replays a mouse move at the last tap when the page redraws. The library ignores it only
+   * for half a second after a touch, so a finger holding still would lose the crosshair to that spot. */
+  private strayMouse = (event: Event) => {
+    if (this.gate.pressed) event.stopImmediatePropagation();
+  };
   private hoverInput = (event: Event) => this.gate.pointer(event as PointerEvent);
   private hoverLeave = () => this.gate.leave();
   private applyInspection(bar: Bar | null, visible: boolean) {
@@ -1518,6 +1525,7 @@ export class ChartEngine {
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);
     for (const type of TOUCH_EVENTS) this.host.removeEventListener(type, this.touchInput, true);
+    for (const type of MOUSE_CURSOR_EVENTS) this.host.removeEventListener(type, this.strayMouse, true);
     for (const type of HOVER_EVENTS) this.host.removeEventListener(type, this.hoverInput, true);
     this.host.removeEventListener('mouseleave', this.hoverLeave);
     this.chart.unsubscribeCrosshairMove(this.crosshair);

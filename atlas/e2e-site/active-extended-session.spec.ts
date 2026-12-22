@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
 import { openListActions } from './archive-fixture';
@@ -296,20 +296,30 @@ test('visible LINE watchlist rows pace one shared protected extended request at 
     row.indicators.quote = [{ open: [132.75], high: [132.75], low: [132.75], close: [132.75], volume: [20] }];
     return route.fulfill({ json: value });
   });
+  const open = new Set<Request>();
+  page.on('request', request => { open.add(request); });
+  page.on('requestfinished', request => { open.delete(request); });
+  page.on('requestfailed', request => { open.delete(request); });
+  // Jumping over an unanswered request times it out: a login check cut short that way cancels the list request.
+  const forward = async (ms: number) => {
+    await expect.poll(() => open.size).toBe(0);
+    await page.evaluate(() => new Promise(done => setTimeout(done)));
+    await page.clock.fastForward(ms);
+  };
   await page.goto('./?page=watchlist');
   const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
   await expect(rows).toHaveCount(5);
   await expect.poll(() => polls).toEqual(['ANT']);
   await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
   // One shared list request roughly every three minutes in the postmarket, whatever the row count.
-  await page.clock.fastForward(61_000);
+  await forward(61_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(90_000);
+  await forward(90_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(30_000);
+  await forward(30_000);
   await expect.poll(() => polls.length).toBe(2);
   expect(polls[1]).not.toBe('ANT');
-  await page.clock.fastForward(181_000);
+  await forward(181_000);
   await expect.poll(() => polls.length).toBe(3);
   expect(new Set(polls).size).toBe(3);
 });
