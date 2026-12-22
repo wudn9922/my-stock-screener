@@ -12,7 +12,9 @@ stock and every monitored watchlist, drawing alerts for every drawing.
 In `custom` mode a symbol notifies for an alert type when ANY list containing
 it enables that type. Index (大盤) alerts are not list-based and always run.
 Settings filter what is alerted only; alert baselines are never pruned because
-of them, so re-enabling a list does not lose state.
+of them. A baseline that stopped updating while its list was off is rebuilt
+silently by the breakout engine, so an old crossing is not sent as today's.
+A failed read (not a missing table) enables no list for that round.
 """
 
 import re
@@ -35,6 +37,8 @@ NON_MEMBER_GROUPS = {"", "ungrouped", "admin_index"}
 class ListNotificationSettings:
     mode: str = ALL
     lists: dict = field(default_factory=dict)
+    # The stored choices could not be read this round; nothing is known about them.
+    unavailable: bool = False
 
     @property
     def all_lists(self):
@@ -57,6 +61,7 @@ class ListNotificationSettings:
 
 
 DEFAULT_SETTINGS = ListNotificationSettings()
+UNAVAILABLE_SETTINGS = ListNotificationSettings(mode=CUSTOM, unavailable=True)
 
 
 def parse_settings(raw):

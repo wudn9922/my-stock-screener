@@ -2,6 +2,7 @@
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 
+from breakout_alert.market_clock import is_state_stale
 from breakout_alert.web_push import Delivery, DiscordDeliveryUnknown, PushingNotifier
 
 
@@ -410,10 +411,20 @@ class BreakoutEngine:
                 "metadata": metadata
             }
 
-            # 第一次遇到此股票與均線：
+            # 清單關閉期間狀態不會更新；重新開啟時，舊基準上的
+            # 跨越可能是幾週前發生的，不能當成今天的突破。
+            stale = is_state_stale(
+                market,
+                decision.session_date,
+                state,
+                analysis.previous_session_date
+            )
+
+            # 第一次遇到此股票與均線，或基準過舊：
             # 只建立基準，不發送提醒。
             if (
                 state is None
+                or stale
                 or previous_side in {
                     "unknown",
                     "equal"
@@ -439,7 +450,11 @@ class BreakoutEngine:
                         previous_side=previous_side,
                         current_side=current_side,
                         action="initialized",
-                        message="已建立基準狀態"
+                        message=(
+                            "基準過舊，已重新建立"
+                            if stale
+                            else "已建立基準狀態"
+                        )
                     )
                 )
 
