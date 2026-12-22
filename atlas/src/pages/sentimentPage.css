@@ -106,6 +106,7 @@
   .sentiment-table tbody tr:last-child { padding-bottom:0; border-bottom:0; }
   .sentiment-table tbody :is(th, td) { display:block; width:auto; padding:0; border:0; }
   .sentiment-table tbody th { font-size:15px; }
+  .sentiment-table tr > :is(:first-child, :last-child) { width:auto; }
   .sentiment-table .sentiment-count { grid-area:1 / 2; color:var(--text-2); }
   .sentiment-table .sentiment-distribution { grid-area:2 / 1 / auto / -1; min-width:0; }
   .sentiment-bar { height:14px; }

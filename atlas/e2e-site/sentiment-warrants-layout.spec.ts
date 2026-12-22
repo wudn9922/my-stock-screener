@@ -51,6 +51,7 @@ for (const [device, width, height] of sizes) test(`sentiment page on ${device}`,
     const [line, noteBox, bar] = await Promise.all([row.boundingBox(), note.boundingBox(), row.locator('.sentiment-bar').boundingBox()]);
     expect(noteBox!.width).toBeGreaterThanOrEqual(line!.width - 1);
     expect(bar!.width).toBeGreaterThanOrEqual(line!.width - 1);
+    for (const name of await boxes(page, '.sentiment-table tbody th')) expect(name.height).toBeLessThanOrEqual(30);
   } else await expect(note).toBeHidden();
   if (width >= 1100) await expectTabStrip(page);
   await picture(page, info.outputPath(`sentiment-layout-${device}.png`));
