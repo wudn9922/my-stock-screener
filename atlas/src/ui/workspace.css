@@ -2782,6 +2782,8 @@
   .chart-plot-frame > .chart-overlay { --legend-line: 14px; display: block; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px; }
   .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden]) { display: inline; margin-right: 6px; }
   .chart-plot-frame > .chart-overlay .inspection-token { margin-right: 4px; }
+  /* Without a break here Chromium moves the change down together with the first average. */
+  .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden])::after { content: '\200B'; }
   .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { display: inline; }
   .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume, .mexc-inspect-ma > span) {
     margin-right: 6px; gap: 3px; vertical-align: top;
