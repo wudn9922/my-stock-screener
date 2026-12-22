@@ -652,6 +652,27 @@ def cumulative_income(rows, year, quarter, stored):
     return fin.clean_value(value) if off(now) > 4 * off(value) + fmo.Q4_EPS_ROUNDING else None
 
 
+def cumulative_in_year(rows, year, quarter, stored):
+    """
+    The same for a Q2 or Q3 whose own year-to-date income MOPS lacks, or None: the four stored quarters exceed the MOPS
+    full year by exactly what came before this quarter (1240 2019: 210,998 - 136,277 = Q1 + Q2, so Q3 holds nine months),
+    by that of no other quarter, and the quarter's EPS fits the difference and not the stored amount.
+    """
+    entry, values = rows.get(tw.season_key(year, 4)), [stored.get(q, {}) for q in (1, 2, 3, 4)]
+    income, eps = [item.get("netIncome") for item in values], values[quarter - 1].get("epsBasic")
+    if quarter not in (2, 3) or None in income or eps is None or entry is None or not entry[1] or not entry[2] or entry[3] & tw.FLAG_OPENAPI:
+        return None
+    own, revenue = rows.get(tw.season_key(year, quarter)), values[quarter - 1].get("revenue")
+    if own and own[0] is not None and revenue is not None and abs(revenue - own[0] * 1000) <= 1000:
+        return None             # the revenue is cumulative too: cumulative_fields' full proof
+    excess, total = sum(income) - entry[2] * 1000, entry[2] * 1000
+    if abs(excess) <= max(1_000_000, 0.02 * abs(total)) or [k for k in (2, 3, 4) if abs(sum(income[:k - 1]) - excess) <= 4000] != [quarter]:
+        return None
+    value = income[quarter - 1] - excess
+    before, after = (abs(amount * entry[1] / total - eps) for amount in (income[quarter - 1], value))
+    return fin.clean_value(value) if before > 2 * after else None
+
+
 def cumulative_fields(rows, year, quarter, stored):
     """
     {field: the real single quarter} for the revenue / net income of `stored` ({quarter: values}) that is provably
@@ -668,8 +689,10 @@ def cumulative_fields(rows, year, quarter, stored):
         if (abs(singles[-1] - now) <= 1000 and abs(sum(singles[:-1]) - before) <= 1000 * quarter
                 and not fin.annual_basis_matches(now, now - before) and (field != "revenue" or now >= before)):
             result[field] = fin.clean_value(now - before)
-    if "netIncome" not in result and (value := cumulative_income(rows, year, quarter, stored)) is not None:
-        result["netIncome"] = value
+    for proof in (cumulative_income, cumulative_in_year) if "netIncome" not in result else ():
+        if (value := proof(rows, year, quarter, stored)) is not None:
+            result["netIncome"] = value
+            break
     return result
 
 
@@ -858,7 +881,7 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
             if (section.get("src") or ["yahoo"] * len(ends))[i] != SRC or not season:
                 continue
             year, quarter = season
-            of_year = {q: stored.get(tw.quarter_end(year, q).isoformat(), {}) for q in range(1, quarter + 1)}
+            of_year = {q: stored.get(tw.quarter_end(year, q).isoformat(), {}) for q in (1, 2, 3, 4)}
             singles = cumulative_fields(rows, year, quarter, of_year)
             if not singles:
                 continue
