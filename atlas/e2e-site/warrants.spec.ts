@@ -37,6 +37,20 @@ async function site(page: Page, instant: number) {
 
 const list = (page: Page) => page.getByLabel('權證清單').getByRole('article');
 const row = (page: Page, symbol: string) => list(page).and(page.getByRole('article', { name: symbol, exact: true }));
+/** Wide table: the remaining-session note stays on one line and no cell spills into the next column. */
+async function expectCompactTable(page: Page) {
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator('.warrant-columns')).toBeVisible();
+    expect(await page.locator('.warrant-session-count').evaluateAll(notes => notes.map(note => {
+      const range = document.createRange();
+      range.selectNodeContents(note);
+      return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+    }).filter(lines => lines !== 1))).toEqual([]);
+    expect(await list(page).locator('dd').evaluateAll(cells => cells.filter(cell => cell.scrollWidth > cell.clientWidth + 1).map(cell => cell.textContent))).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  }
+}
 const section = (page: Page, name: string) => page.getByRole('navigation', { name: '市場分頁' }).getByRole('link', { name, exact: true });
 
 function deferred() {
@@ -85,7 +99,7 @@ test('the warrant underlying search resolves the official bare Taiwan ETF code',
   await expect(controls).toContainText('元大台灣50 0050');
 });
 
-test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }) => {
+test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }, info) => {
   await page.clock.install({ time: REGULAR });
   await mockSite(page);
   await mockWarrantCalendar(page);
@@ -110,6 +124,7 @@ test('guest lists public warrant terms in symbol order without querying or claim
   await expect(list(page).locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toHaveCount(2);
   await expect(list(page).getByText('履約價')).toHaveCount(2);
   expect(requests).toEqual([]);
+  if (info.project.name === 'desktop-chromium') await expectCompactTable(page);
 });
 
 const BATCH24_DAY = '2026-12-22', BATCH24_CLOSE_DAY = '2026-12-21';
@@ -1028,6 +1043,9 @@ test('sorts and filters by actual warrant spreads while keeping good books from 
   await expect(list(page)).toHaveCount(1);
   await expect(row(page, '066190.TW').locator('.warrant-session-count')).toHaveText(/可交易 \d+\+ 天（含今日交易日）/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  await anyRemaining(page);
+  await expect(list(page)).toHaveCount(5);
+  if (info.project.name === 'desktop-chromium') await expectCompactTable(page);
 });
 
 test('warrants include a proved long-expiry lower bound and stop counting the Taipei session at close', async ({ page }) => {

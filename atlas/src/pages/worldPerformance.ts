@@ -19,6 +19,21 @@ export type PerformanceWindow = (typeof WINDOWS)[number];
 export type ReturnPeriod = '1D' | '1W' | '1M' | 'YTD';
 
 const DAY = 86400;
+/** Half of a "2026/09" axis label plus a small margin, in CSS pixels. */
+const FIRST_LABEL_ROOM = 40;
+
+/**
+ * Bar range of the comparison chart. The lines start just far enough from the left edge to keep the
+ * first month label whole: a fixed width, so a wide screen does not turn it into an empty strip.
+ */
+export function overlayRange(bars: number, plotWidth: number): { from: number; to: number } {
+  const right = Math.ceil(bars * 0.06);
+  const most = Math.ceil(bars * 0.16);
+  const left = plotWidth > FIRST_LABEL_ROOM
+    ? Math.ceil((FIRST_LABEL_ROOM * (bars - 1 + right)) / (plotWidth - FIRST_LABEL_ROOM))
+    : most;
+  return { from: -Math.max(1, Math.min(most, left)), to: bars - 1 + right };
+}
 
 function utcDate(time: number) {
   return new Date(time * 1000);
