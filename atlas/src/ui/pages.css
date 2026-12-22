@@ -5,6 +5,12 @@
   padding: 20px 24px 28px;
   animation: page-in 0.2s var(--ease);
 }
+/* These data-heavy routes replace a visible Suspense card. Their own data
+   loaders and content must be opaque on the very first paint, even while
+   a large report is being parsed or laid out. */
+.page:is(.screener-page, .world-page, .warrants-page) {
+  animation: none;
+}
 @keyframes page-in {
   from {
     opacity: 0;

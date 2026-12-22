@@ -28,6 +28,7 @@
     "pr-a-legacy-location.spec.ts",
     "pr-a-price-alert.spec.ts",
     "startup-watchlist.spec.ts",
+    "page-loading-continuity.spec.ts",
     "market-details.spec.ts",
     "mms-daily-gap.spec.ts",
     "live-quotes.spec.ts",
