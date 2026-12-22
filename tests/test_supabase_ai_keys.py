@@ -41,7 +41,7 @@ class SupabaseAiKeysTest(unittest.TestCase):
         self.assertLess(self.names.index(self.step["name"]), self.names.index("Deploy user-settings"))
         # The script itself turns a failed or hanging copy into a warning, so no partial-failure report is needed.
         self.assertNotIn("continue-on-error", self.step)
-        self.assertIn("if timeout 120 supabase secrets set", self.step["run"])
+        self.assertIn("timeout 120 supabase secrets set", self.step["run"])
         self.assertIn("steps.token.outputs.available == 'true'", self.step["if"])
         self.assertEqual(set(self.step["env"]), {"GEMINI_API_KEY", "GROQ_API_KEY"})
 
@@ -50,6 +50,8 @@ class SupabaseAiKeysTest(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(record["env"], "GEMINI_API_KEY=gem-Value_1\nGROQ_API_KEY=gsk_Value2\n")
         self.assertEqual(record["mode"].strip(), "600")
+        # Without --yes the CLI refuses to change a hosted project and copies nothing.
+        self.assertIn("--yes", record["args"].split())
         for text in (record["args"], result.stdout, result.stderr):
             self.assertNotIn("Value", text)
 
@@ -63,6 +65,8 @@ class SupabaseAiKeysTest(unittest.TestCase):
         result, _ = self.run_step(GROQ_API_KEY="gsk_Value", STUB_EXIT="1")
         self.assertEqual(result.returncode, 0)
         self.assertIn("::warning::", result.stdout)
+        # The reason is shown, with the key itself blanked out.
+        self.assertIn("stub output with GROQ_API_KEY=***", result.stdout)
         self.assertNotIn("Value", result.stdout + result.stderr)
 
 

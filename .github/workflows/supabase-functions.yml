@@ -99,9 +99,14 @@ jobs:
             fi
           done
           if [ -s "${keys}" ]; then
-            if timeout 120 supabase secrets set --env-file "${keys}" --project-ref "${SUPABASE_PROJECT_REF}" > /dev/null 2>&1; then
+            # The CLI refuses hosted changes without --yes.
+            if result="$(timeout 120 supabase secrets set --env-file "${keys}" --project-ref "${SUPABASE_PROJECT_REF}" --yes 2>&1)"; then
               echo "AI keys copied to Supabase Edge secrets"
             else
+              for value in "${GEMINI_API_KEY}" "${GROQ_API_KEY}"; do
+                [ -z "${value}" ] || result="${result//"${value}"/***}"
+              done
+              printf '%s\n' "${result}" | tail -n 5
               echo "::warning::AI keys could not be copied; the trade review keeps its previous setting"
             fi
           fi
