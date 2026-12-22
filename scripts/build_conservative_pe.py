@@ -1812,7 +1812,7 @@ def build_prompt(public, news, segments, row=None):
     if any(fact["kind"] == "earnings-history" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An earnings-history quantitativeSource is computed by the program from the company's own "
-                  "quarterly statements: how far yearly net earnings fall in its bad years. It is a size, not evidence "
+                  "statements: how far yearly net earnings fall in its bad years. It is a size, not evidence "
                   "that your risk has happened. When another quantitativeSource measures your risk itself, cite only that "
                   "one; otherwise cite this one alone, use its number as the ratio, and say it is 公司過去壞年份的幅度. "
                   "Never add two sources. Input:\n" + delimiter)
@@ -2995,6 +2995,11 @@ def rss_reason(error):
     return code if re.fullmatch(r"rss-(?:http-\d{3}|timeout)", code) else "rss-unavailable"
 
 
+def measured(facts):
+    """Facts about today's business; the size of past bad years alone names no risk to write about."""
+    return [fact for fact in facts if fact["kind"] != "earnings-history"]
+
+
 def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     from scripts import conservative_pe_quantitative as quantitative
 
@@ -3038,7 +3043,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         try:
             news = read_news()
         except (RssUnavailable, requests.Timeout) as first:
-            if not facts and not filing_context:
+            if not measured(facts) and not filing_context:
                 raise
             # A filed stock would otherwise go on with no news at all after one slow or refused feed.
             print(f"news_retry symbol={public['symbol']} reason={rss_reason(first)}", flush=True)
@@ -3049,12 +3054,12 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
             raise MissingCompanyName("Public company name unavailable") from None
         raise
     except requests.Timeout:
-        if not facts and not filing_context:
+        if not measured(facts) and not filing_context:
             raise RssUnavailable("rss-timeout") from None
         print(f"news_unavailable symbol={public['symbol']} reason=rss-timeout", flush=True)
         news, unavailable = [], "rss-timeout"
     except RssUnavailable as error:
-        if not facts and not filing_context:
+        if not measured(facts) and not filing_context:
             raise
         print(f"news_unavailable symbol={public['symbol']} reason={rss_reason(error)}", flush=True)
         news, unavailable = [], rss_reason(error)
@@ -3087,7 +3092,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         news = news[:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
-    if not news and not facts and not filing_context:
+    if not news and not measured(facts) and not filing_context:
         raise NoEvidence("No recent public evidence")
     print(f"evidence symbol={public['symbol']} window={window} headlines={sum(row.get('publisher') != 'SEC EDGAR' for row in news)} "
           f"sec_releases={len(releases)} legal_note={int(bool(legal))} facts={len(facts)} "

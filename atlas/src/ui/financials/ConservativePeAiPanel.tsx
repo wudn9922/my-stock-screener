@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
 import { fetchScenario, naturalizeScenarioNarrative, ScenarioCitationUnavailable, sameScenarioBaseline, scenarioIsCurrent, scenarioPe, type Scenario, type ScenarioBaseline } from '../../fundamentals/conservativePeAi';
 
-function citationDayLabel(source: string): string {
+function citationDayLabel(source: string, period: string): string {
   if (source === 'official-monthly') return '查詢日（台北）';
   if (source === 'official-quarterly') return '查詢日（來源僅 UTC 日期）';
-  if (source === 'official-quarterly-trend' || source === 'official-quarterly-history') return '季底';
+  if (source === 'official-quarterly-trend' || source === 'official-quarterly-history') return period.endsWith('FY') ? '年度結束日' : '季底';
   return '公布日';
 }
 
@@ -70,7 +70,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
           'official-mops-annual': '公開資訊觀測站年報', 'official-issuer-annual': '公司公開年報', 'official-monthly': '官方月營收',
           'official-quarterly': '官方季報累計營收', 'official-quarterly-trend': '季報獲利趨勢（程式計算）',
           'official-quarterly-history': '公司歷史壞年份（程式計算）', article: '新聞正文',
-        })[item.source]}</a>{item.period && ` · ${citationDayLabel(item.source)} ${item.date}`}：{item.excerpt}
+        })[item.source]}</a>{item.period && ` · ${citationDayLabel(item.source, item.period)} ${item.date}`}：{item.excerpt}
       </li>)}
     </ul></details>}
     {data.news.length > 0 && <details><summary>新聞來源（標題，近 {data.evidenceWindowDays ?? 30} 天）</summary><ul>{data.news.map(item => <li key={item.url}><a href={item.url} target="_blank" rel="noreferrer">{item.date} {item.title}</a></li>)}</ul></details>}
