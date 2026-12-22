@@ -21,6 +21,7 @@ import sec_merge
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
+import split_follow
 
 STEP = {"quarterly": sec_parse.QUARTER_DAYS, "annual": sec_parse.ANNUAL_DAYS}
 FORMS = {"quarterly": sec_parse.QUARTERLY_FORMS | sec_parse.ANNUAL_FORMS, "annual": sec_parse.ANNUAL_FORMS}
@@ -141,7 +142,12 @@ class View:
         self.events = fin.read_sections(document)["events"]
         sections = {kind: deepcopy(getattr(parsed, kind)) for kind in SHORT}
         implied = sec_merge._implied_shares(sections["annual"], sections["quarterly"])
-        sec_merge._adjust_splits(sections["annual"], sections["quarterly"], self.events)
+        # A file moved over a split no report carries yet (split_follow.carry): its own count is what SEC's rows follow.
+        carried = (document.get("split") or {}).get("carried")
+        count = next((shares for shares in reversed((document.get("quarterly") or {}).get("values", {}).get("dilutedShares") or [])
+                      if shares), None)
+        today = [{"end": carried, "src": "stored", "values": {"dilutedShares": count}}] if carried and count else []
+        sec_merge._adjust_splits(sections["annual"], sections["quarterly"] + today, self.events)
         for item in implied:
             del item["values"]["dilutedShares"]
         self.sec = {kind: {p["end"]: p for p in rows} for kind, rows in sections.items()}
@@ -316,26 +322,9 @@ def rebased(document, view, events):
         if set(factors[-RECENT_COUNTS:]) != {round(math.prod(unknown), 4)} or any(
                 day <= anchor for day, ratio in events if [day, ratio] not in view.events):
             return None
-    result, factor = deepcopy(document), factors[-1]
-    result["split"] = {**(document.get("split") or {}), "events": events}
-    if factor == 1:
-        return result
-    result["split"]["adjusted"] = True
-    for kind in SHORT:
-        values = (result.get(kind) or {}).get("values") or {}
-        if values.get("dilutedShares"):
-            values["dilutedShares"] = [v and fin.clean_value(v * factor) for v in values["dilutedShares"]]
-        for name in EPS:
-            if values.get(name):
-                values[name] = [v and round(v / factor, 4) + 0.0 for v in values[name]]
-    for fields in (result.get("secQ4EpsFacts") or {}).values():
-        for fact in fields.values():
-            fact.update(value=round(fact["value"] / factor, 4) + 0.0,
-                        splitFactor=fin.clean_ratio((fact.get("splitFactor") or 1) * factor))
-    codes = {*(result["quality"].get("issues") or []), "split-adjusted"}
-    result["quality"]["issues"] = [code for code in fin.ISSUES if code in codes] + [
-        code for code in document["quality"].get("issues") or [] if code not in fin.ISSUES]
-    return result
+    if factors[-1] == 1:
+        return {**deepcopy(document), "split": {**(document.get("split") or {}), "events": events}}
+    return split_follow.scaled(document, events, factors[-1])
 
 
 def on_one_basis(document, view, key, splits):
