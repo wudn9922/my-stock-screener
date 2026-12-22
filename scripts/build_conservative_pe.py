@@ -1849,6 +1849,7 @@ def build_prompt(public, news, segments, row=None):
                   "statements: how far yearly net earnings fall in its bad years. It is a size, not evidence "
                   "that your risk has happened. When another quantitativeSource measures your risk itself, cite only that "
                   "one; otherwise cite this one alone, use its number as the ratio, and say it is 公司過去壞年份的幅度. "
+                  "If its excerpt first takes off 業外收益, say that too; the excerpt does not say what the income was. "
                   "Never add two sources. Input:\n" + delimiter)
     risks = list(getattr(news, "risks", []))
     announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}

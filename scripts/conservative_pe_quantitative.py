@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import math
 import re
+import statistics
 import unicodedata
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -330,6 +331,14 @@ HISTORY_SOURCE = "official-quarterly-history"
 HISTORY_YEARS = 10
 HISTORY_MIN_YEARS = 5
 HISTORY_MARGIN_YEARS = 5
+# Non-operating income (pre-tax minus operating) well above the company's own five-year norm: land or stake sales,
+# currency gains, settlements. Taken off before the bad year when it is 10%+ of net income. Backtest: at 10%+ the
+# plain size was too mild (26-50% worse), and taking it off lowered the pinball loss in both markets and eras;
+# below 10% it changed nothing. Companies without an operating income line (most banks) get no such step.
+UNUSUAL_MIN = 0.10
+UNUSUAL_MAX = 0.9
+UNUSUAL_NORM = (20, 4)  # quarter ends 20 to 4 back: five years, leaving out the four quarters being judged
+UNUSUAL_MIN_NORM = 8
 HISTORY_YEAR_MAX_AGE_DAYS = 460  # the next annual statement is filed up to three months after its year ends
 
 
@@ -376,6 +385,29 @@ def history_downside(days, net, revenue):
     return share, own, margin_change, now, low, len(changes)
 
 
+def unusual_gain(days, net, pretax, operating):
+    """After-tax share of the last four quarters' net income from unusually high non-operating income, or 0."""
+    i = len(days) - 1
+    if pretax is None or operating is None:
+        return 0.0
+    outside = trailing_sums(days, [a - b if a is not None and b is not None else None
+                                   for a, b in zip(pretax, operating, strict=True)])
+    profit, before_tax = trailing_sums(days, net), trailing_sums(days, pretax)
+    if i < 0 or outside[i] is None or not profit[i] or not before_tax[i] or profit[i] <= 0 or before_tax[i] <= 0:
+        return 0.0
+    first, last = UNUSUAL_NORM
+    norm = [value for value in outside[max(0, i - first):max(0, i - last + 1)] if value is not None]
+    if len(norm) < UNUSUAL_MIN_NORM:
+        return 0.0
+    share = (outside[i] - statistics.median(norm)) * min(1.0, profit[i] / before_tax[i]) / profit[i]
+    return min(UNUSUAL_MAX, share) if share >= UNUSUAL_MIN else 0.0
+
+
+def without_unusual(share, unusual):
+    """The bad year applied to what is left once the unusual gain is gone."""
+    return 1 - (1 - share) * (1 - unusual)
+
+
 def annual_downside(days, net, revenue):
     """history_downside() on fiscal years, for a company whose quarters can't be added up."""
     i = len(days) - 1
@@ -412,33 +444,35 @@ def earnings_history_receipts(public, today, *, financials=None):
         return []
 
     def table(name):
-        """(days, net income, revenue) with unusable numbers as None, or None."""
+        """(days, net income, revenue, pre-tax, operating) with unusable numbers as None, or None."""
         part = data.get(name) if isinstance(data, dict) else None
         ends, values = (part.get("end"), part.get("values")) if isinstance(part, dict) else (None, None)
         if not isinstance(ends, list) or not ends or not isinstance(values, dict):
             return None
         columns = [[v if type(v) in (int, float) and math.isfinite(v) else None for v in raw]
                    if isinstance(raw := values.get(key), list) and len(raw) == len(ends) else None
-                   for key in ("netIncome", "revenue")]
+                   for key in ("netIncome", "revenue", "pretaxIncome", "operatingIncome")]
         days = [iso_day(v) if isinstance(v, str) else None for v in ends]
         return (days, *columns) if columns[0] is not None and days[-1] is not None else None
 
-    found, yearly = None, False
+    found, yearly, unusual = None, False, 0.0
     if quarters := table("quarterly"):
-        days, net, revenue = quarters
+        days, net, revenue, pretax, operating = quarters
         latest = trailing_sums(days, net)[-1]
         if latest is not None and latest <= 0:
             return []  # already losing money: last year's profit says nothing about today
         if (baseline.get("basis") == "ttm" and days[-1].isoformat() == baseline["end"]
                 and 0 <= (today - days[-1]).days <= HISTORY_MAX_AGE_DAYS):
             found = history_downside(days, net, revenue)
+            unusual = unusual_gain(days, net, pretax, operating) if found else 0.0
     if found is None and (years := table("annual")):
-        days, net, revenue = years
+        days, net, revenue = years[:3]
         if days[-1].isoformat() <= baseline["end"] and 0 <= (today - days[-1]).days <= HISTORY_YEAR_MAX_AGE_DAYS:
             found, yearly = annual_downside(days, net, revenue), True
     if found is None:
         return []
     raw, own, margin_change, now, low, count = found
+    ordinary, raw = raw, without_unusual(raw, unusual)
     share = round(min(HISTORY_CAP, raw), 3)
     number = f"{share * 100:.1f}%"
     text = [f"依公司截至 {days[-1]} 的{'年報' if yearly else '季報'}計算（程式計算）：{count} 次"
@@ -448,7 +482,10 @@ def earnings_history_receipts(public, today, *, financials=None):
         text.append(f"目前淨利率 {now * 100:.1f}%"
                     + (f"，若回到近五年偏低的 {low * 100:.1f}%，淨利約少 {-margin_change * 100:.1f}%" if margin_change < -0.0005
                        else "已在近五年偏低的水準"))
-    text.append(f"合併後以全市場經驗微調，壞年份假設淨利減少 {number}"
+    if unusual:
+        text.append(f"近四季業外收益比過去五年的常態高，多出的部分稅後約占淨利 {unusual * 100:.1f}%，未必會再發生，先扣掉，"
+                    f"其餘淨利再以壞年份減少 {ordinary * 100:.1f}% 估算")
+    text.append(("兩步合計，" if unusual else "合併後以全市場經驗微調，壞年份") + f"假設淨利減少 {number}"
                 + ("（以五成為上限，實際可能更差）" if raw > HISTORY_CAP else "（回測中約四次有一次實際更差）"))
     return [source_row("earnings-history", HISTORY_SOURCE, url, days[-1].isoformat(),
                        "；".join(text) + "。這是歷史幅度，不代表風險已經發生。", number, share,
