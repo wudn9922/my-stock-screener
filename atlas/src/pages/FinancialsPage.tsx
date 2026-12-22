@@ -443,8 +443,10 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
             <button type="button" className="ghost-button" onClick={retry}>重試載入財報</button>
           </div>
         )}
-        {symbol && key && <CompanyOverview key={`overview-${symbol}`} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />}
-        {symbol && key && <StockDigestBanner symbol={symbol} />}
+        {symbol && key && <div className="fin-intro">
+          <CompanyOverview key={`overview-${symbol}`} symbol={symbol} market={isTaiwanSymbol ? 'TW' : 'US'} />
+          <StockDigestBanner symbol={symbol} />
+        </div>}
         {body}
         {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
         {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
