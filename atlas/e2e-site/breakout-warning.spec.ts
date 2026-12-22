@@ -236,3 +236,28 @@ test('Taiwan snapshot date and low percentile do not imply a live warning', asyn
   await expect(card).not.toContainText('今天');
   await expect(card).not.toContainText('≤ P10 提醒');
 });
+
+test('[P10-READER] retained warning explains the actual data day; a fresh warning has no retention notice', async ({ page }) => {
+  await mockSite(page);
+  let retained = true;
+  await page.route('**/my-stock-screener/report/breakout-warning.json', route => route.fulfill({ json: {
+    ...payload, generatedAt: '2026-12-22T10:04:09Z', markets: { us: {
+      ...payload.markets.us,
+      asOf: retained ? '2026-12-18' : '2026-12-21',
+      ...(retained ? { update: { status: 'retained', reason: '美股覆蓋不足，沿用 2026-12-18（US current stocks 4880/5452 below 90%）',
+        checkedAt: '2026-12-22T10:04:09Z' } } : {}),
+    } },
+  } }));
+  await page.goto('./?page=markets&market=us');
+  const card = page.getByTestId('breakout-warning-card');
+  const message = card.locator('.bw-retained');
+  await expect(message).toBeVisible();
+  await expect(message).toHaveText('沿用 12/18 的資料：這次美股資料不夠完整');
+  await expect(message.locator('time')).toHaveAttribute('datetime', '2026-12-18');
+  await expect(card).not.toContainText('4880/5452');
+
+  retained = false;
+  await page.reload();
+  await expect(card.locator('time[datetime="2026-12-21"]').filter({ visible: true })).toBeVisible();
+  await expect(message).toHaveCount(0);
+});
