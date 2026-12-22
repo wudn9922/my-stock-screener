@@ -120,6 +120,7 @@
   .sentiment-highlights-list > li { break-inside:avoid; }
   .sentiment-method { columns:2; column-gap:24px; }
   .sentiment-method h2 { column-span:all; }
+  .sentiment-method h2 + p { margin-top:0; }
   .sentiment-method h3 { break-after:avoid; }
   .sentiment-method li { break-inside:avoid; }
 }

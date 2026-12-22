@@ -62,13 +62,14 @@ for (const access of ['guest', 'signed-in'] as const) for (const [device, width,
     await page.setViewportSize({ width, height });
     await page.clock.install({ time: now });
     if (access === 'signed-in') await mockMarketLogin(page);
-    await mockSite(page);
+    await mockSite(page, { failingSymbols: ['2330.TW'], report: { generatedAt: '2026-11-27T05:50:00Z', reportDate: '2026-11-27',
+      groups: [{ key: 'tw_demo', market: 'TW', items: [{ symbol: '2330.TW', asOf: '2026-11-27', close: 1285 }] }] } });
     await page.route('**/report/market-calendar.json', route => route.fulfill({
       contentType: 'application/json', body: text('../tests/fixtures/market-calendar.json') }));
     const warrants = Array.from({ length: 24 }, (_, i) => {
       const code = String(66186 + i).padStart(6, '0');
-      return { code, symbol: `${code}.TW`, name: `台積電元大${code.slice(-2)}購01`, type: i % 4 ? 'call' : 'put', strikePrice: 900 + i * 35.5,
-        exerciseRatio: .01, expiryDate: '2027-01-12', lastTradingDate: '2027-01-08', issuer: '元大證券股份有限公司', market: 'TWSE' };
+      return { code, symbol: `${code}.TW`, name: `台積電元大${code.slice(-2)}購01`, type: i % 4 ? 'call' : 'put', strikePrice: 1050 + i * 20.5,
+        exerciseRatio: .01, expiryDate: '2027-01-22', lastTradingDate: '2027-01-20', issuer: '元大證券股份有限公司', market: 'TWSE' };
     });
     await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: {
       version: 1, underlying: '2330.TW', asOf: { TWSE: '2026-11-26', TPEx: '2026-11-26' }, warrants } }));
