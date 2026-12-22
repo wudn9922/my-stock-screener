@@ -6,6 +6,8 @@ import type { IndicatorInstance } from '../indicators/IndicatorRegistry';
 import { LIVE_MAX_INTERVAL_MS, inRegularSession } from '../market-data/LiveQuotes';
 import type { Bar, Quote, BarResult } from '../market-data/MarketDataProvider';
 import { calendarDate, getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
+import { marketCalendar } from '../market-data/MarketCalendar';
+import { closedMarketDates } from '../market-data/MarketClosures';
 import type { Strategy } from './entrySizing';
 
 export function entryMaChoices(symbol: string, indicators: readonly IndicatorInstance[], defaultVisible: boolean, recommended: readonly number[]) {
@@ -71,6 +73,14 @@ export function nearestLevelBelow(levels: readonly { price: number }[], entry: n
 }
 
 export interface CompletedEntrySession { day: string; closesAt: number }
+/** Latest finished session. Call after `marketCalendar.ensure`; null when the calendar does not cover the date. */
+export function latestCompletedSession(symbol: string, nowMs: number): CompletedEntrySession | null {
+  const market = getMarketProfile(symbol);
+  return marketCalendar.recentSessions(market.market, sessionDate(nowMs / 1000, market), 4, closedMarketDates(symbol)).flatMap(day => {
+    const session = marketCalendar.session(market, marketDateTime(day, 720, market) * 1000);
+    return session && session.close <= nowMs / 1000 ? [{ day, closesAt: session.close }] : [];
+  }).at(-1) ?? null;
+}
 
 /** Only a same-session close observation can drive the confirmed-close message. */
 export function entryCloseReference(symbol: string, quote: Quote | null, nowMs: number, session: CompletedEntrySession | null, daily?: BarResult | null) {
