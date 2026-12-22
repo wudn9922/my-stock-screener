@@ -52,6 +52,18 @@ class ConfigTest(unittest.TestCase):
         names = {symbol: name for theme in themes_us.THEMES for symbol, name, _ in theme['tickers']}
         self.assertEqual(names['P'], 'Everpure')
         self.assertTrue({'PSTG', 'ROKU'}.isdisjoint(names))
+        # SATS now belongs to Strive; IRDM last traded on 2026-12-16.
+        self.assertEqual(names['ECHO'], 'EchoStar')
+        self.assertTrue({'SATS', 'IRDM'}.isdisjoint(names))
+
+    def test_constituents_missing_from_the_full_market_list_are_reported(self):
+        config = {"themes": [{"key": "space", "tickers": [("RKLB", "Rocket Lab", ""), ("SATS", "EchoStar", "")]}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            self.assertEqual(build_themes.unlisted_constituents(config, "us", tmp), [])
+            for scope, expected in (("full", [("space", "SATS", "EchoStar")]), ("liquid", [])):
+                with open(os.path.join(tmp, "universe.json"), "w", encoding="utf-8") as handle:
+                    json.dump({"markets": {"US": {"scope": scope, "rows": [["RKLB", "Rocket Lab"], ["ECHO", "EchoStar"]]}}}, handle)
+                self.assertEqual(build_themes.unlisted_constituents(config, "us", tmp), expected)
 
     def test_theme_list_is_well_formed(self):
         themes = themes_us.THEMES

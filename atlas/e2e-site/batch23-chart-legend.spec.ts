@@ -186,7 +186,10 @@ for (const [market, name, url] of scenarios) {
     await send('touchEnd', [], [point({ ...grip, x: grip.x - 28 }, 1)]);
     await frames(page);
     await holding(press.x);
-    expect((await candlePaint(page)).bars.map(b => b.x)).toEqual(still);
+    // The series drawn on top can hide or reveal a single column; the smallest pan moves dozens.
+    const after = (await candlePaint(page)).bars.map(b => b.x);
+    const moved = [...still.filter(x => !after.includes(x)), ...after.filter(x => !still.includes(x))];
+    expect(moved.length, 'columns moved: ' + moved.join(', ')).toBeLessThanOrEqual(2);
     // A tap elsewhere puts it away; the legend returns to the latest candle.
     const tapAway = async () => {
       await send('touchStart', [point(grip, 1)]);

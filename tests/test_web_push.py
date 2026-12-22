@@ -15,6 +15,7 @@ from breakout_alert.web_push import (
     Delivery,
     event_identity,
     PushingNotifier,
+    UNRESOLVED_ATTEMPTS,
     WebPushClient,
     breakout_message,
     drawing_message,
@@ -45,7 +46,8 @@ class FakeResponse:
 
 
 class FakeSession:
-    def __init__(self, response=None, error=None, *, claims=None, missing_ledger=False, claim_reply_lost=None):
+    def __init__(self, response=None, error=None, *, claims=None, missing_ledger=False, claim_reply_lost=None,
+                 idempotent=False, lost_replies=None, lost_operation=None):
         self.calls = []
         self.claim_calls = []
         self.ledger, self.ledger_lock = ({}, Lock()) if claims is None else claims
@@ -53,6 +55,11 @@ class FakeSession:
         # None: normal reply. "before": the claim never reached the ledger.
         # "after": the ledger recorded the claim but the reply was lost.
         self.claim_reply_lost = claim_reply_lost
+        # None: every reply of this kind is lost; a number: only the first few.
+        self.lost_replies = lost_replies
+        self.lost_operation = lost_operation
+        # True: the ledger function after the idempotent-claim migration.
+        self.idempotent = idempotent
         self.response = response or FakeResponse()
         self.error = error
         self.closed = False
@@ -62,20 +69,26 @@ class FakeSession:
             self.claim_calls.append((url, kwargs))
             if self.missing_ledger:
                 return FakeResponse(404, {"code": "PGRST202"})
-            if self.claim_reply_lost == "before":
-                raise requests.ConnectionError("private ledger fixture")
             body = kwargs["json"]
+            lost = self.claim_reply_lost if self.lost_operation in (None, body["operation"]) else None
+            if lost and self.lost_replies is not None:
+                lost = lost if self.lost_replies > 0 else None
+                self.lost_replies -= 1
+            if lost == "before":
+                raise requests.ConnectionError("private ledger fixture")
             key = (body["account"], body["event"], body["scope"])
             with self.ledger_lock:
                 if body["operation"] == "claim":
                     won = key not in self.ledger
                     if won:
                         self.ledger[key] = body["attempt"]
+                    elif self.idempotent:
+                        won = self.ledger[key] == body["attempt"]
                 else:
                     won = self.ledger.get(key) == body["attempt"]
                     if won:
                         del self.ledger[key]
-            if self.claim_reply_lost == "after":
+            if lost == "after":
                 raise requests.ReadTimeout("private ledger fixture")
             return FakeResponse(data=won)
         self.calls.append((url, kwargs))
@@ -110,6 +123,10 @@ class FakeDiscord:
 
 
 class WebPushTests(unittest.TestCase):
+    def setUp(self):
+        UNRESOLVED_ATTEMPTS.clear()
+        self.addCleanup(UNRESOLVED_ATTEMPTS.clear)
+
     def quiet(self, function, *args, **kwargs):
         output = io.StringIO()
         with redirect_stdout(output):
@@ -421,28 +438,72 @@ class WebPushTests(unittest.TestCase):
         self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
         self.assertEqual((discord.calls, len(session.calls)), (1, 1))
 
-    def test_unanswered_claim_sends_nothing_and_the_ledger_decides_the_retry(self):
+    def claim_round(self, session, discord=None, state=None):
         from breakout_alert.breakout_engine import BreakoutEngine
 
-        for lost, retried in (("before", "alert_sent"), ("after", "alert_unconfirmed")):
-            with self.subTest(lost=lost):
-                session = FakeSession(claim_reply_lost=lost)
-                discord = FakeDiscord()
-                state = self.State()
-                engine = BreakoutEngine(state, PushingNotifier(discord,
-                    WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER))
-                result, output = self.quiet(engine.process_config, **self.breakout_inputs())
-                self.assertEqual(result[0].action, "alert_failed")
-                self.assertNotIn("private ledger fixture", output)
+        discord, state = discord or FakeDiscord(), state or self.State()
+        # Every run builds a new notifier, as Cloud Run does.
+        def run():
+            engine = BreakoutEngine(state, PushingNotifier(discord,
+                WebPushClient(ENV["WEB_PUSH_NOTIFY_URL"], SECRET, session=session), USER))
+            result, output = self.quiet(engine.process_config, **self.breakout_inputs())
+            self.assertNotIn("private ledger fixture", output)
+            return result[0].action
+        return run, discord, state
+
+    def test_unanswered_claim_sends_nothing_and_the_next_run_sends_exactly_once(self):
+        for lost in ("before", "after"):
+            for idempotent in (False, True):
+                with self.subTest(lost=lost, idempotent=idempotent):
+                    session = FakeSession(claim_reply_lost=lost, idempotent=idempotent)
+                    run, discord, state = self.claim_round(session)
+                    for _ in range(2):  # a longer outage keeps asking with one attempt
+                        self.assertEqual(run(), "alert_failed")
+                        self.assertEqual((discord.calls, len(session.calls)), (0, 0))
+                        self.assertEqual(state.row["previous_side"], "below")
+                        self.assertNotIn("mobileDeliverySessions", state.row["metadata"])
+                    session.claim_reply_lost = None
+                    self.assertEqual(run(), "alert_sent")
+                    self.assertEqual(len({call[1]["json"]["attempt"] for call in session.claim_calls}), 1)
+                    self.assertEqual(run(), "unchanged")
+                    self.assertEqual((discord.calls, len(session.calls)), (1, 1))
+                    self.assertEqual(UNRESOLVED_ATTEMPTS, {})
+
+    def test_one_lost_claim_reply_is_resolved_in_the_same_run_before_and_after_the_migration(self):
+        for idempotent, operations in ((True, ["claim", "claim"]), (False, ["claim", "claim", "release", "claim"])):
+            with self.subTest(idempotent=idempotent):
+                session = FakeSession(claim_reply_lost="after", lost_replies=1, idempotent=idempotent)
+                run, discord, _ = self.claim_round(session)
+                self.assertEqual(run(), "alert_sent")
+                self.assertEqual([call[1]["json"]["operation"] for call in session.claim_calls], operations)
+                self.assertEqual(run(), "unchanged")
+                self.assertEqual((discord.calls, len(session.calls)), (1, 1))
+
+    def test_a_lost_reply_never_takes_over_another_senders_claim(self):
+        event = event_identity(USER, "2330.TW", "ma", "sma:1D:20", "breakout_up", "2026-12-17")
+        for idempotent in (False, True):
+            with self.subTest(idempotent=idempotent):
+                ledger = ({(USER, event, "monitor"): "another-sender"}, Lock())
+                session = FakeSession(claims=ledger, claim_reply_lost="after", lost_replies=1, idempotent=idempotent)
+                run, discord, _ = self.claim_round(session)
+                self.assertEqual(run(), "alert_unconfirmed")
+                self.assertEqual(list(ledger[0].values()), ["another-sender"])
+                self.assertEqual(run(), "unchanged")
                 self.assertEqual((discord.calls, len(session.calls)), (0, 0))
+
+    def test_lost_release_reply_after_certain_non_delivery_is_retried_once_delivered(self):
+        failed = FakeResponse(data={"ok": True, "data": {"devices": 0, "sent": 0, "line": "no-target",
+                                                        "deliveryUnknown": False}})
+        for lost, replies in (("after", 1), ("after", None), ("before", None)):
+            with self.subTest(lost=lost, replies=replies):
+                session = FakeSession(failed, claim_reply_lost=lost, lost_replies=replies, lost_operation="release")
+                run, discord, state = self.claim_round(session, FakeDiscord(sent=False))
+                self.assertEqual(run(), "alert_failed")
                 self.assertEqual(state.row["previous_side"], "below")
-                session.claim_reply_lost = None
-                self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, retried)
-                sent = 1 if retried == "alert_sent" else 0
-                self.assertEqual((discord.calls, len(session.calls)), (sent, sent))
-                # No third attempt either way.
-                self.assertEqual(self.quiet(engine.process_config, **self.breakout_inputs())[0][0].action, "unchanged")
-                self.assertEqual((discord.calls, len(session.calls)), (sent, sent))
+                session.claim_reply_lost, session.response, discord.sent = None, FakeResponse(), True
+                self.assertEqual(run(), "alert_sent")
+                self.assertEqual(run(), "unchanged")
+                self.assertEqual((discord.calls, len(session.calls)), (2, 2))
 
     def test_close_closes_both(self):
         session, discord = FakeSession(), FakeDiscord()
