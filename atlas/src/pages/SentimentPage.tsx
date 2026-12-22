@@ -21,12 +21,15 @@ function DateLabel({ value, withTime = false }: { value: string; withTime?: bool
   return <time dateTime={value}>{formatDateTime(value, withTime)}</time>;
 }
 
-/** Summarize an observed cohort, never average incompatible sample counts into a market-wide result. */
+/** A report marks an unreliable layer in the note's leading 【…】 tag, e.g. 【信度不足，暫不採計】. */
+const isExcluded = (layer: LayerData) => /^\s*【[^】]*不採計[^】]*】/u.test(layer.basis_note ?? '');
+
+/** Summarize an observed cohort the report itself counts, never average incompatible sample counts into a market-wide result. */
 export function cohortLead(cohorts: SentimentReport['markets'][SentimentMarket]) {
   let largest: { key: SentimentLayer; layer: LayerData } | null = null;
   for (const key of LAYER_KEYS) {
     const layer = cohorts[key];
-    if (layer && layer.sample_size > (largest?.layer.sample_size ?? 0)) largest = { key, layer };
+    if (layer && !isExcluded(layer) && layer.sample_size > (largest?.layer.sample_size ?? 0)) largest = { key, layer };
   }
   if (!largest) return null;
   const { key, layer } = largest;
