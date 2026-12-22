@@ -1443,7 +1443,9 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
                 for season in sorted(gaps.quarters_of(document)[0])[-gaps.QUARTERS:]
                 for text in mops_disagreements(document, season, rows.get(code, {}))}
 
-    replaced, waiting = gaps.replace_disagreements(documents, evidence, financial, disagreements(), now, log)
+    monthly = read_json(os.path.join(report_dir, "tw-monthly-revenue.json"))
+    changed |= gaps.restore_revenue(documents, monthly, now, log)
+    replaced, waiting = gaps.replace_disagreements(documents, evidence, financial, disagreements(), now, log, monthly)
     eps_changed, eps_held = gaps.correct_eps(documents, evidence, mops_quarter_eps, MOPS_EPS_TOLERANCE, now, log)
     changed |= replaced | eps_changed | gaps.annual_updates(documents, evidence, financial, now, log)
     scan = gaps.Scan(documents, evidence, state["mopsPages"])

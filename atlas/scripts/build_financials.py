@@ -1335,6 +1335,7 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
             anchors.append(anchor)
             if item.get("src") == "sec" or end != item["end"]:
                 confirmed.append(anchor)
+    unconfirmed = {anchor[0] for anchor in anchors if anchor not in confirmed}
     anchors = sorted(confirmed if prefer_sec and confirmed else anchors)
 
     transition_end = parse_day(transition["end"]) if prefer_sec and transition else None
@@ -1379,6 +1380,10 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
             months_before = month_index(effective_annual) - month_index(effective_quarter)
             quarter_steps = 0 if months_before <= 0 else max(1, round(months_before / 3))
             fq = max(1, 4 - quarter_steps)
+            if quarter_steps >= 4 and quarter_day in unconfirmed:
+                # The year this quarter closes is on file, only not from SEC. It is that year's Q4,
+                # not a second Q1 of the year that follows.
+                fy, fq = fy - 1, 4
         elif quarter_day > anchors[0][0]:
             # No annual end owns this quarter within 371 days, but an earlier annual does.
             # Continue the nearest prior fiscal calendar forward rather than rounding a short
