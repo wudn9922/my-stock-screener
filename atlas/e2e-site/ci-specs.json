@@ -85,7 +85,6 @@
     "pe-river.spec.ts",
     "screener-pe-river.spec.ts",
     "themes.spec.ts",
-    "sentiment.spec.ts",
     "themes-map.spec.ts",
     "breakouts.spec.ts",
     "breakout-warning.spec.ts",
@@ -115,9 +114,9 @@
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
     },
-    "sentiment-warrants-layout.spec.ts": {
+    "warrants-layout.spec.ts": {
       "projects": ["desktop-chromium"],
-      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the sentiment and warrants pages per width."
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the warrants page per width."
     },
     "stock-tabs-layout.spec.ts": {
       "projects": ["desktop-chromium"],
