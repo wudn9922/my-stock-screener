@@ -78,7 +78,7 @@ export function LineTextCard({ title, text, reportDate }: { title: string; text:
         </div>
       </header>
       {text.trim() && reportDate && reportDate !== '—' && <p className="muted-text">
-        此摘要為 {reportDate} 報告，指數卡片會隨報價更新。
+        此摘要為 {reportDate} 報告。未登入時，指數卡片顯示已發布的日 K 封存或日報收盤；有行情權限時可顯示較新的報價。資料日見各卡片。
       </p>}
       {!text.trim() ? (
         <p className="muted-text">此市場今日沒有 LINE 摘要。</p>

@@ -1,3 +1,4 @@
+import { mockIndexDataDays } from './batch24-index-fixture';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
@@ -91,3 +92,31 @@ test('C3: market card and stock chart use the same newer verified index close wh
   await expect(page.getByTestId('source-label')).toContainText('顯示至 2026-12-16 收盤');
   await expect(page.getByTestId('ohlc-header')).toContainText('C 36,866.52');
 });
+
+for (const [signedIn, hasPrint, name] of [
+  [false, false, 'guest sees dated Friday archives, never a fabricated Monday close'],
+  [true, true, 'all five latest verified Monday prints'],
+  [true, false, 'all five completed Monday daily rows without an invented print time'],
+] as const) {
+  test(`B24 US market: ${name}`, async ({ page }) => {
+    const { closes, batchRequests } = await mockIndexDataDays(page, signedIn, hasPrint);
+    await page.goto('./?page=markets&market=us');
+    const cards = page.locator('.index-card');
+    await expect(cards).toHaveCount(5);
+    for (const [symbol, friday] of closes) {
+      const card = cards.filter({ hasText: symbol });
+      await card.scrollIntoViewIfNeeded();
+      const marker = card.getByTestId('index-observation');
+      const expected = !signedIn ? '收盤 12/18（來源：日 K 封存）' :
+        hasPrint ? '收盤 12/21 16:00（當地）' : '收盤 12/21（來源：延遲日 K）';
+      await expect(marker).toHaveText(expected);
+      await expect(marker).toHaveAttribute('title', signedIn ? '資料日 2026-12-21' : '資料日 2026-12-18');
+      await expect(card.locator('.index-card-quote b')).toHaveText((signedIn ? friday * 1.02 : friday)
+        .toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+      if (signedIn) await expect(card.locator('.index-card-change')).toContainText('2.00%');
+    }
+    await expect(page.locator('.line-card')).toContainText('此摘要為 2026/12/18 報告');
+    await expect(page.locator('.line-card')).toContainText('未登入時，指數卡片顯示已發布的日 K 封存或日報收盤');
+    expect(signedIn ? batchRequests() > 0 : batchRequests() === 0).toBe(true);
+  });
+}

@@ -1,3 +1,4 @@
+import { indexQuoteDay } from './overseasIndexObservation';
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile, marketDateTime, TAIWAN_INDEX_EXCHANGES } from '../market-data/MarketProfile';
 
@@ -36,14 +37,9 @@ export function taiwanIndexObservation(symbol: string, reportedDay: string | nul
 
 /** A last print older than the published report must not replace the report's close. */
 export function usableTaiwanIndexQuote(symbol: string, reportedDay: string | null | undefined, live?: LiveDaily): LiveDaily | undefined {
-  const quote = live?.quote;
-  if (!live || !quote || !Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol) || quote.symbol !== symbol ||
-      quote.dataState === 'simulated' || !(quote.price > 0) || !Number.isFinite(quote.price) ||
-      !Number.isFinite(quote.changePercent) || !Number.isFinite(quote.asOf) || quote.asOf <= 0 ||
-      !Number.isFinite(live.retrievedAt) || quote.asOf > live.retrievedAt ||
-      !Number.isFinite(new Date(quote.asOf * 1000).getTime())) return undefined;
-  const day = calendarDate(quote.asOf, getMarketProfile(symbol));
-  return reportedDay && day < reportedDay ? undefined : live;
+  if (!live || !Object.hasOwn(TAIWAN_INDEX_EXCHANGES, symbol)) return undefined;
+  const day = indexQuoteDay(symbol, live, live.retrievedAt);
+  return day && (!reportedDay || day >= reportedDay) ? live : undefined;
 }
 
 export function reportIndicatorDate(symbol: string, day?: string | null): string | null {

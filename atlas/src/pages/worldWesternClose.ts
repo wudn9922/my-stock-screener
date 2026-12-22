@@ -1,6 +1,6 @@
 import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone, previousSydneySession, provenSydneyDailyBars } from '../market-data/foreignIndex';
 import type { LiveDaily } from '../market-data/LiveQuotes';
-import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
+import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 import { marketCalendar, type MarketCalendarStore } from '../market-data/MarketCalendar';
 import { hasWorldDailyReference, TINY_WORLD_MOVE, watchRoundedIndex } from './worldDailyReference';
 
@@ -16,7 +16,7 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number, 
   const profile = getMarketProfile(symbol);
   const domestic = US.has(symbol);
   const date = (time: number) => domestic
-    ? calendarDate(time, profile)
+    ? sessionDate(time, profile)
     : foreignIndexPrintDate(symbol, { asOf: time });
   // Archived UTC-midnight rows are not the source inputs here. Use the
   // provider's native session date, whose representation is validated.
@@ -51,6 +51,9 @@ export function worldWesternClose(symbol: string, live: LiveDaily, now: number, 
         Math.abs(bar.close - quote.price) >= 0.005) return false;
     if (domestic) {
       if (quote.regularSessionPrint?.asOf !== time) return false;
+      const session = calendar.sessionForDate('US', day);
+      if (session === null) return false;
+      if (session) return time >= session.close && time <= session.close + 900;
       const hhmm = new Intl.DateTimeFormat('en-GB', { timeZone: profile.timezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(time * 1000);
       // Unknown special-day schedules conservatively wait for the next date.
       return hhmm >= '16:00' && hhmm < '16:15';

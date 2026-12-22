@@ -1,7 +1,20 @@
 import type { LiveDaily } from '../market-data/LiveQuotes';
 import { marketCalendar } from '../market-data/MarketCalendar';
-import { calendarDate, getMarketProfile } from '../market-data/MarketProfile';
-import { foreignIndexDailyDate, indexZone } from '../market-data/foreignIndex';
+import { calendarDate, getMarketProfile, sessionDate } from '../market-data/MarketProfile';
+import { foreignIndexDailyDate, foreignIndexPrintDate, indexZone } from '../market-data/foreignIndex';
+
+/** Use the observation's venue date, not the HTTP receipt or a NY date for an overseas index. */
+export function indexQuoteDay(symbol: string, live: LiveDaily | undefined, now: number) {
+  const q = live?.quote;
+  if (!live || live.symbol !== symbol || !q || q.symbol !== symbol || q.dataState === 'simulated' ||
+      !Number.isFinite(q.price) || q.price <= 0 || !Number.isFinite(q.changePercent) ||
+      !Number.isFinite(q.asOf) || q.asOf <= 0 || !Number.isFinite(live.retrievedAt) ||
+      q.asOf > live.retrievedAt || live.retrievedAt > now || !Number.isFinite(new Date(q.asOf * 1000).getTime())) return null;
+  const profile = getMarketProfile(symbol);
+  const dailyBucket = q.asOf === live.bars.at(-1)?.time && !q.regularSessionPrint;
+  return (q.indexObservation?.asOf === q.asOf && foreignIndexPrintDate(symbol, q.indexObservation)) ||
+    foreignIndexDailyDate(symbol, q.asOf) || (dailyBucket ? calendarDate(q.asOf, profile) : sessionDate(q.asOf, profile));
+}
 
 /** Label the price's exchange-local time, never the request's receipt time. */
 export function overseasIndexObservation(symbol: string, reportedDay?: string | null, live?: LiveDaily, now = Date.now() / 1000) {
