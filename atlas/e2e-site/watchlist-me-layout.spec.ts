@@ -41,6 +41,12 @@ for (const [device, width, height] of sizes) {
       expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(1);
       expect(Math.abs(left.height - right.height)).toBeLessThanOrEqual(1);
       expect(right.x).toBeGreaterThanOrEqual(left.x + left.width + 8);
+      // The cards at the page bottom keep the same edges as the cards above them.
+      for (const card of [page.getByRole('complementary', { name: '目前儲存權限' }), page.locator('.data-health')]) {
+        const box = (await card.boundingBox())!;
+        expect(Math.abs(box.x - left.x)).toBeLessThanOrEqual(1);
+        expect(Math.abs(box.x + box.width - (right.x + right.width))).toBeLessThanOrEqual(1);
+      }
       await picturePage(page, info.outputPath(`me-layout-${device}.png`));
       await page.setViewportSize({ width, height });
       // The opened events take the full width and push the link down.

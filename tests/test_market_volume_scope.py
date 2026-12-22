@@ -59,7 +59,7 @@ class MarketVolumeScopeTest(unittest.TestCase):
                  patch('sys.stdout', new_callable=io.StringIO):
                 matches = market_scan.scan_market(tw_symbols, report_min_volume=screener_config.TW_MIN_VOLUME)
                 matches += market_scan.scan_market(us_symbols)
-            self.assertEqual(download.call_args_list, [call(tw_symbols, '15d'), call(us_symbols, '15d')])
+            self.assertEqual(download.call_args_list, [call(tw_symbols, '300d'), call(us_symbols, '300d')])
             self.assertEqual({item['ticker'] for item in matches}, {'2330.TW', '8069.TWO', 'LOW', 'ZERO'})
             for symbol in frames:
                 saved = pd.read_csv(Path(directory) / f'{symbol}.csv', index_col=0)
@@ -79,7 +79,7 @@ class MarketVolumeScopeTest(unittest.TestCase):
                  patch.object(market_scan, 'extract_yfinance_data', return_value=frame), \
                  patch('sys.stdout', new_callable=io.StringIO):
                 self.assertEqual(market_scan.scan_market(symbols, report_min_volume=screener_config.TW_MIN_VOLUME), [])
-            download.assert_called_once_with(symbols, '250d')
+            download.assert_called_once_with(symbols, '300d')
             for symbol in symbols:
                 saved = pd.read_csv(Path(directory) / f'{symbol}.csv', index_col=0)
                 self.assertEqual(len(saved), 30)

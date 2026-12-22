@@ -186,11 +186,24 @@ class Storage:
     def validate(self, entries):
         bad = [p for p in entries if p != RELAY and not self.moved(p)]
         if bad:
+            # A run can outlive a merge that adds a generated file. Its own checkout then
+            # does not know the path yet, but current main does.
+            latest = self.latest_patterns()
+            bad = [p for p in bad if not matches(p, latest)]
+        if bad:
             raise ValueError("Records/code are forbidden on generated: " + repr(bad))
         # Accept only the exact legacy relay until it is removed on generated.
         # New seeds and ordinary publications must not recreate that workflow.
         if RELAY in entries and git("cat-file", "blob", entries[RELAY][1]) != RELAY_BODY:
             raise ValueError("Changed legacy Pages relay")
+
+    def latest_patterns(self):
+        """Paths current main allows on generated; empty when main cannot be read."""
+        try:
+            document = json.loads(git("show", self.fetch("main") + ":.github/generated-paths.json"))
+            return [p for owned in document["owners"].values() for p in owned if not p.startswith("data/")]
+        except (subprocess.CalledProcessError, ValueError, KeyError, TypeError, AttributeError):
+            return []
 
     def fetch(self, branch="generated"):
         git("fetch", "--no-tags", "origin", f"+refs/heads/{branch}:refs/remotes/origin/{branch}")
