@@ -206,3 +206,6 @@ export default function SentimentPage() {
     </div>
   );
 }
+
+// Archived presentation checks import these directly, without mounting a site route.
+export { ReportHeader, ReportSummary, MarketTable };

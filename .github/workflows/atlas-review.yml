@@ -481,11 +481,9 @@ jobs:
             atlas/test-results/site/**/watchlist-layout-*.png
             atlas/test-results/site/**/me-layout-*.png
             atlas/test-results/site/**/batch21-chart-*.png
-            atlas/test-results/site/**/batch20-sentiment-*.png
             atlas/test-results/site/**/a2-closed-header.png
             atlas/test-results/site/**/themes-layout-*.png
             atlas/test-results/site/**/markets-layout-*.png
-            atlas/test-results/site/**/sentiment-layout-*.png
             atlas/test-results/site/**/warrants-layout-*.png
             atlas/test-results/site/**/stock-volume-layout-*.png
             atlas/test-results/site/**/stock-financials-layout-*.png

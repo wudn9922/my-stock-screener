@@ -1,16 +1,46 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
-import { cohortLead } from '../src/pages/SentimentPage';
-import { INITIAL_ROUTE_MEMORY, navDestination, navPageOf, rememberRoute } from '../src/app/routeMemory';
-import type { SentimentReport } from '../src/report/sentiment';
+import { cohortLead, MarketTable, ReportHeader, ReportSummary } from '../src/pages/SentimentPage';
+import { KEPT_PAGES, INITIAL_ROUTE_MEMORY, navDestination, navPageOf, rememberRoute } from '../src/app/routeMemory';
+import { parseRoute } from '../src/app/routes';
+import { parseSentiment, type SentimentReport } from '../src/report/sentiment';
+import archivedSample from '../src/report/fixtures/sentiment.sample.json';
 
-it('remembers sentiment inside the market section without changing other market routes', () => {
-  const report = { page: 'sentiment' } as const;
+it('remembers the safe market route for an old bookmark, without caching the removed page or changing other sections', () => {
+  const { route } = parseRoute('?page=sentiment');
   const world = { page: 'world', view: 'indices' } as const;
-  const memory = rememberRoute(rememberRoute(INITIAL_ROUTE_MEMORY, world), report);
-  expect(navPageOf(report.page)).toBe('markets');
-  expect(navDestination(memory, 'markets')).toEqual(report);
+  const memory = rememberRoute(rememberRoute(INITIAL_ROUTE_MEMORY, world), route);
+  expect(navPageOf(route.page)).toBe('markets');
+  expect(navDestination(memory, 'markets')).toEqual({ page: 'markets', market: 'tw' });
   expect(memory.sections.world).toEqual(world);
-  expect(memory.sections.sentiment).toEqual(report);
+  expect(memory.sections).not.toHaveProperty('sentiment');
+  expect(memory.pages).not.toHaveProperty('sentiment');
+  expect(KEPT_PAGES).not.toContain('sentiment');
+});
+
+it('keeps the archived sample dates, provenance and separate layers in the original presentation', () => {
+  const result = parseSentiment(archivedSample);
+  if (result.status !== 'ok') throw new Error(result.message);
+  const { report } = result;
+  const header = renderToStaticMarkup(createElement(ReportHeader, { report, onReload: () => undefined }));
+  expect(header).toContain('試跑範例 · 非正式報告');
+  expect(header).toMatch(/<time datetime="2026-12-14">2026\/12\/14<\/time>/i);
+  expect(header).toContain('採樣期間 未提供');
+  const summary = renderToStaticMarkup(createElement(ReportSummary, { report }));
+  expect(summary).toContain('這是線上聲量占比，不代表實際部位或全體投資人，也不是投資建議。');
+  expect(summary).toContain('散戶網路評論（6,765 則）：看空占比最高 42.5%');
+  expect(summary).toContain('分析師評論（19 則）：看空占比最高 68.4%');
+  const tw = renderToStaticMarkup(createElement(MarketTable, { market: 'tw', cohorts: report.markets.tw }));
+  const us = renderToStaticMarkup(createElement(MarketTable, { market: 'us', cohorts: report.markets.us }));
+  expect(tw).toContain('彙整口徑，含離題');
+  expect(tw).toContain('樣本說明');
+  expect(tw).toContain('6,765 則');
+  expect(us).toContain('13 支');
+  expect(us).toContain('未提供');
+  expect(us).not.toContain('0 則');
+  expect(tw).toContain('未提供與上週比較。');
+  expect(us).toContain('未提供與上週比較。');
 });
 
 it('summarizes only a reported nonzero cohort and keeps tied stances', () => {
