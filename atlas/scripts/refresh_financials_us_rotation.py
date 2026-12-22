@@ -20,6 +20,7 @@ from sec_client import resolve_user_agent
 import sec_history_heal as history
 from sec_merge import read_index
 from sec_quarter_append import append_quarters
+import split_follow
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
 MARKET_SEC_GAP = 0.4            # at most 2.5 requests/s (SEC allows 10)
@@ -34,6 +35,8 @@ FALLBACK_FACTS = 60
 SMALL_SHARE = 0.25              # slots by waiting time instead of market cap, so small companies also move
 RETRY_SHARE = 0.2               # slots for files a previous check could not prove
 SAVE_EVERY = 50
+SPLIT_QUESTIONS = 25            # Yahoo charts per run for files whose share count jumps by a split ratio
+SPLIT_RECHECK_DAYS = 30
 MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
@@ -41,6 +44,35 @@ HELD = fin.SEC_MARKET_HELD_KEY
 STATUS = fin.SEC_MARKET_STATUS_KEY
 GAPS = fin.SEC_GAPS_KEY
 PAYLOAD_ERRORS = (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError)
+
+
+def follow_splits(docs, out, index, splits, caps, today, stop, clock):
+    """Ask Yahoo about files on two share bases, largest companies first, and restate them. → symbols restated"""
+    asked = index.setdefault(fin.SPLIT_CHECKS_KEY, {})
+    restated = []
+    if splits is None:
+        return restated
+    waiting = [key for key, doc in docs.items() if split_follow.unexplained(doc)]
+    asked = index[fin.SPLIT_CHECKS_KEY] = {key: asked[key] for key in waiting if key in asked}
+    due = [key for key in waiting if not (last := fin.parse_day(asked.get(key))) or (today - last).days >= SPLIT_RECHECK_DAYS]
+    for key in sorted(due, key=lambda key: (key in asked, -caps.get(key, 0)))[:SPLIT_QUESTIONS]:
+        if clock() >= stop:
+            break
+        try:
+            moved = split_follow.follow(docs[key], fin.parse_splits(splits.fetch_chart(key)))
+        except Exception as error:  # noqa: BLE001 - without Yahoo's events the file waits for the next run
+            print(f"{key}: split events not available ({type(error).__name__})")
+            if splits.failed:
+                break
+            continue
+        asked[key] = today.isoformat()
+        if moved:
+            history.coverage().regrade(moved, set())
+            write_atomic(str(out / f"{key}.json"), moved)
+            docs[key] = moved
+            restated.append(key)
+            print(f"{key}: periods before the split of {moved['split']['events'][-1][0]} restated")
+    return restated
 
 
 def cohort(report, today):
@@ -207,6 +239,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
                 and (last is None or waited >= (CURRENT_RECHECK_DAYS if filed and not pending_annual_date
                                                 else RECHECK_DAYS))):
             fallback.append((bool(filed), last or datetime.min.date(), not stale, key))
+    if restated := follow_splits(docs, out, index, splits, caps, today, stop, clock):
+        stats["splitRestated"] = len(restated)
     first = scenario_keys(report) | {entry[-1] for entry in (*behind, *retry) if scenario_candidate(docs[entry[-1]])}
     queue, rest = order_behind(behind, retry, first), [entry[-1] for entry in sorted(fallback)]
     gapped = [entry[-1] for entry in sorted(incomplete)]
