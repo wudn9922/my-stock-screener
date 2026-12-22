@@ -104,6 +104,41 @@ describe('private routes and external trading states',()=>{
     fetcher.mockResolvedValueOnce(Response.json({}, {status:403}));
     await expect(provider.verifyTwVolumeAccess('2330.TW',signal)).rejects.toBeInstanceOf(VolumeAccessUnavailable);
   });
+  it('only marks a matching denial as confirmed; a 503, bad success receipt or switched account is not a refusal',async()=>{
+    const stock = '2330.TW', signal = new AbortController().signal;
+    const access = new MarketProxyAccess(staticTokenSource('account-a'));
+    const fetcher = vi.fn<typeof fetch>();
+    const provider = new EdgeYahooProvider('https://example.test/market-chart',{fetcher,access});
+    fetcher.mockResolvedValueOnce(Response.json({status:'unavailable'}, {status:403}));
+    await expect(provider.getTwVolumeEvidence(stock,signal)).rejects.toMatchObject({confirmed:true});
+    fetcher.mockResolvedValueOnce(Response.json({version:1,symbol:stock,authorized:false}));
+    await expect(provider.verifyTwVolumeAccess(stock,signal)).rejects.toMatchObject({confirmed:true});
+    fetcher.mockResolvedValueOnce(Response.json({version:1,symbol:'2454.TW',authorized:true}));
+    await expect(provider.verifyTwVolumeAccess(stock,signal)).rejects.toMatchObject({confirmed:false});
+    fetcher.mockResolvedValueOnce(Response.json({error:{code:'origin_not_allowed'}}, {status:403}));
+    await expect(provider.getTwVolumeEvidence(stock,signal)).rejects.toMatchObject({confirmed:false});
+    fetcher.mockResolvedValueOnce(Response.json({status:'unavailable'}, {status:503}));
+    await expect(provider.getTwVolumeEvidence(stock,signal)).rejects.not.toBeInstanceOf(VolumeAccessUnavailable);
+    fetcher.mockRejectedValueOnce(new DOMException('timed out','TimeoutError'));
+    await expect(provider.getTwVolumeEvidence(stock,signal)).rejects.not.toBeInstanceOf(VolumeAccessUnavailable);
+    fetcher.mockImplementationOnce(async () => {
+      access.useTokenSource(staticTokenSource('account-b'));
+      return Response.json({status:'unavailable'}, {status:403});
+    });
+    await expect(provider.getTwVolumeEvidence(stock,signal)).rejects.toMatchObject({name:'AbortError'});
+  });
+  it('retains an exact prior-date quarantine without accepting a contradictory or future receipt',()=>{
+    const stock='2330.TW', start=marketDateTime(day,540,getMarketProfile(stock));
+    const packet={version:1,source:'fugle-tw-regular-lot-5m',symbol:stock,date:day,asOf:start+500,
+      completedThrough:start+300,unit:'shares',bars:[{time:start,volume:2000}]};
+    const quarantine=['2026-12-04','2026-12-07'];
+    expect(fugleVolumeEvidence({...packet,untrustedDates:quarantine},stock,start+501)?.evidence)
+      .toMatchObject({untrustedDates:quarantine,bars:packet.bars});
+    for(const bad of [[day],['2026-11-31'],['2025-12-07'],[quarantine[0],quarantine[0]],[...quarantine].reverse(),'2026-12-07'])
+      expect(fugleVolumeEvidence({...packet,untrustedDates:bad},stock,start+501)).toBeNull();
+    const conflictingBar={time:marketDateTime(quarantine[0],540,getMarketProfile(stock)),volume:10_000};
+    expect(fugleVolumeEvidence({...packet,untrustedDates:quarantine,bars:[conflictingBar,...packet.bars]},stock,start+501)).toBeNull();
+  });
   it('does not trust a stale or differently scoped private packet or a mismatched/stale halt',()=>{
     const s='2330.TW',start=marketDateTime(day,540,getMarketProfile(s));
     const packet={version:1,source:'fugle-tw-regular-lot-5m',symbol:s,date:day,asOf:start+500,completedThrough:start+300,unit:'shares',bars:[{time:start,volume:2000}]};

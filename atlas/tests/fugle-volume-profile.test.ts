@@ -99,19 +99,82 @@ describe('Fugle native Taiwan whole-lot closing-volume profile (offline)', () =>
       expect(h.fetcher.mock.calls.some(([url]) => String(url).includes('/historical/'))).toBe(false);
     },
   );
-  it.each(['cross-exchange', 'wrong-symbol', 'today-leak', 'outside-window', 'duplicate', 'wrong-units', 'daily'] as const)(
-    'quarantines invalid history without losing qualified observed volume or substituting Yahoo/day K: %s', async why => {
+  it.each([3, 5])('still rejects a live 13:%s late close instead of treating it as a historical exception', async minutes => {
+    const h = harness(); h.at(close + 400);
+    h.current.data = [candle(open), candle(close), candle(close + minutes * 60, 500)];
+    const r = await h.read();
+    expect(r.status).toBe(503);
+    expect(await r.json()).toEqual({ status: 'unavailable' });
+    expect(h.hits('/historical/')).toBe(0);
+  });
+  it.each([['00:00', -810 * 60], ['08:55', -275 * 60], ['10:00:00.123', -210 * 60 + .123],
+    ['10:02', -208 * 60], ['13:25', -300], ['13:33', 180], ['13:35', 300], ['15:00', 90 * 60]] as const)(
+    'quarantines the entire historical date with %s off its native grid, without discarding good dates',
+    async (_clock, offset) => {
+      const h = harness(), first = prev - 4 * 86400, bad = prev - 3 * 86400, last = prev;
+      const day = (start: number, lots: number) => [
+        ...Array.from({ length: 53 }, (_, i) => candle(start + i * 300, lots)),
+        candle(start + 54 * 300, 10 + lots),
+      ];
+      h.history.data = [...day(first, 2), ...day(bad, 99), candle(bad + 54 * 300 + offset, 100),
+        ...day(last, 4)].sort((a, b) => a.date.localeCompare(b.date));
+      const expected = [
+        ...[first, last].flatMap((start, d) => Array.from({ length: 54 }, (_, i) => ({
+          time: start + i * 300, volume: 2000 + d * 2000 + (i === 53 ? 10_000 : 0),
+        }))),
+        ...[0, 1, 2].map(i => ({ time: open + i * 300, volume: 2000 })),
+      ];
+      const r = await h.read(), result = await r.json();
+      expect(r.status).toBe(200);
+      expect(result.untrustedDates).toEqual(['2026-12-04']);
+      expect(result).not.toHaveProperty('historyUnavailable');
+      expect(result.bars).toEqual(expected);
+    },
+  );
+  it('isolates multiple affected dates, deduplicates the flags, and keeps the same projection on cached reads', async () => {
+    const h = harness();
+    const firstBad = prev - 5 * 86400, good = prev - 4 * 86400, secondBad = prev - 3 * 86400;
+    h.history.data = [
+      candle(firstBad), candle(firstBad + 53 * 300), candle(firstBad + 54 * 300), candle(firstBad + 54 * 300 + 180),
+      candle(good, 17), candle(good + 54 * 300, 23),
+      candle(secondBad + 54 * 300 + 300),
+      candle(prev, 19), candle(prev + 54 * 300, 29),
+    ];
+    const expected = {
+      untrustedDates: ['2026-12-02', '2026-12-04'],
+      bars: [{ time: good, volume: 17000 }, { time: good + 53 * 300, volume: 23000 },
+        { time: prev, volume: 19000 }, { time: prev + 53 * 300, volume: 29000 },
+        ...[0, 1, 2].map(i => ({ time: open + i * 300, volume: 2000 }))],
+    };
+    expect(await (await h.read()).json()).toMatchObject(expected);
+    h.at(open+979);
+    expect(await (await h.read()).json()).toMatchObject(expected);
+    expect(h.hits('/historical/')).toBe(1);
+  });
+  it.each(['cross-exchange', 'wrong-symbol', 'today-leak', 'outside-window', 'duplicate', 'duplicate-on-conflict',
+    'duplicate-fractional', 'out-of-order', 'wrong-units', 'wrong-units-on-conflict', 'invalid-timestamp',
+    'impossible-date', 'wrong-sort', 'daily'] as const)(
+    'rejects an invalid history batch without losing qualified observed volume or substituting Yahoo/day K: %s', async why => {
       const h = harness();
       if (why === 'cross-exchange') h.history.exchange = 'TPEx';
       if (why === 'wrong-symbol') h.history.symbol = '6666';
       if (why === 'today-leak') h.history.data.push(candle(open));
       if (why === 'outside-window') h.history.data.unshift(candle(prev - 60 * 86400));
       if (why === 'duplicate') h.history.data.push(candle(prev + 54 * 300));
+      if (why === 'duplicate-on-conflict') h.history.data.push(candle(prev + 54 * 300 + 180), candle(prev + 54 * 300 + 180));
+      if (why === 'duplicate-fractional') h.history.data.push(
+        { ...candle(prev), date:'2026-12-07T13:33:00.12+08:00' }, { ...candle(prev), date:'2026-12-07T05:33:00.120Z' });
+      if (why === 'out-of-order') h.history.data.push(candle(prev + 54 * 300 + 300), candle(prev + 54 * 300 + 180));
       if (why === 'wrong-units') h.history.data[0]!.volume = .123;
+      if (why === 'wrong-units-on-conflict') h.history.data.push(candle(prev + 54 * 300 + 300, Number.MAX_SAFE_INTEGER));
+      if (why === 'invalid-timestamp') h.history.data.push({ ...candle(prev), date:'2026-12-07T13:31:00+0800' });
+      if (why === 'impossible-date') h.history.data.unshift({ ...candle(prev), date:'2026-11-31T13:30:00+08:00' });
+      if (why === 'wrong-sort') h.history.sort = 'desc';
       if (why === 'daily') h.history.timeframe = 'D';
       const r = await h.read();
       expect(r.status).toBe(200); const value = await r.json();
       expect(value).toHaveProperty('historyUnavailable', true);
+      expect(value).not.toHaveProperty('untrustedDates');
       expect(value.bars).toEqual([0, 1, 2].map(i => ({ time: open + i * 300, volume: 2000 })));
       expect(JSON.stringify(value)).not.toContain('offline-volume-test');
     },

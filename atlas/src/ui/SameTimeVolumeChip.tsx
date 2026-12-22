@@ -6,8 +6,8 @@ import { formatMarketVolumeDetail } from './format';
 
 /**
  * Stocks use the completed regular-session forecast. Keep the original source-unit readout for
- * indices, which do not have comparable forecast training data. Never substitute the old daily
- * ratio for a pending or unavailable stock forecast.
+ * indices and for the workspace's explicitly unentitled Taiwan accounts. A pending or temporarily
+ * unavailable stock forecast must still be passed as such, not replaced with the old ratio.
  */
 export function SameTimeVolumeChip({ symbol, ratio, indexVolume, indexVolumeMissing, postClose = false, forecast }: {
   symbol: string;

@@ -30,7 +30,8 @@ import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type Mark
 export { EDGE_YAHOO_SOURCE } from './YahooSource';
 
 export class VolumeAccessUnavailable extends Error {
-  constructor() { super('未取得此帳號的富果整股 5 分 K，不以 Yahoo 或日 K 代算。'); }
+  /** An invalid grant receipt still fails closed, but is not proof that the account lacks the grant. */
+  constructor(readonly confirmed = false) { super('未取得此帳號的富果整股 5 分 K，不以 Yahoo 或日 K 代算。'); }
 }
 
 export const EDGE_PROXY_NOT_CONFIGURED =
@@ -232,17 +233,30 @@ export class EdgeYahooProvider implements MarketDataProvider {
   }
 
   /** Authenticated, per-view reads, isolated from HTTP/shared chart/IndexedDB caches. */
-  private async volumePayload(url: string, signal: AbortSignal) {
+  private async volumePayload(url: string, signal: AbortSignal, profileSymbol?: string) {
     this.assertConfigured();
     const token = await this.access.authorize();
-    signal.throwIfAborted();
+    const assertScope = () => {
+      signal.throwIfAborted();
+      if (token !== this.access.token()) throw new DOMException('Account changed','AbortError');
+    };
+    assertScope();
     const response = await this.access.fetch(this.fetcher, url, { headers: { Accept:'application/json' }, cache:'no-store',
       signal:AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) });
-    if (response.status === 403) throw new VolumeAccessUnavailable();
+    assertScope();
+    if (response.status === 403) {
+      // Only the private profile handler's refusal is evidence of a missing grant. A generic
+      // gateway/origin denial or a stale account response must not activate the legacy ratio.
+      const body: unknown = profileSymbol && await response.json().catch(() => null);
+      assertScope();
+      throw new VolumeAccessUnavailable(!!body && typeof body === 'object' && 'status' in body && body.status === 'unavailable');
+    }
     if (!response.ok) throw new Error('量能來源暫不可用。');
     const payload: unknown = await response.json();
-    signal.throwIfAborted();
-    if (token !== this.access.token()) throw new DOMException('Account changed','AbortError');
+    assertScope();
+    if (profileSymbol && payload && typeof payload === 'object' && 'version' in payload && payload.version === 1
+      && 'symbol' in payload && payload.symbol === profileSymbol && 'authorized' in payload && payload.authorized === false)
+      throw new VolumeAccessUnavailable(true);
     return payload;
   }
 
@@ -251,7 +265,7 @@ export class EdgeYahooProvider implements MarketDataProvider {
     const url = new URL(this.proxyUrl);
     url.searchParams.set('volumeProfile','fugle-5m-v1');
     url.searchParams.set('symbol',symbol);
-    const raw = await this.volumePayload(url.href,signal);
+    const raw = await this.volumePayload(url.href,signal,symbol);
     const packet = fugleVolumeEvidence(raw,symbol,Math.floor(this.now()/1000));
     if (!packet) throw new Error('未取得可驗證的富果整股 5 分 K，未混用 Yahoo 或日 K。');
     return packet;
@@ -264,7 +278,7 @@ export class EdgeYahooProvider implements MarketDataProvider {
     url.searchParams.set('volumeProfile', 'fugle-5m-v1');
     url.searchParams.set('symbol', symbol);
     url.searchParams.set('accessOnly', '1');
-    const raw = await this.volumePayload(url.href, signal);
+    const raw = await this.volumePayload(url.href, signal, symbol);
     if (!raw || typeof raw !== 'object' || !('authorized' in raw) || raw.authorized !== true ||
       !('version' in raw) || raw.version !== 1 || !('symbol' in raw) || raw.symbol !== symbol)
       throw new VolumeAccessUnavailable();

@@ -3,7 +3,8 @@ import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, DEVICE_USER_ID, mockDeviceAccount, mockMarketLogin, SECOND_USER_ID } from './account-fixture';
+import { searchSymbol } from '../e2e/site-helpers';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { normalHistory, mockTwForecast, usForecastBars } from './volume-forecast-fixture';
 import { calendarDateOffset, marketCalendarWindow } from '../tests/fixtures/marketCalendarWindow';
@@ -62,7 +63,8 @@ async function chart(page: Page, symbol: string, sessions: Session[], todayDaily
     // Different volume scope on purpose: do not let a Yahoo chart provide a Fugle estimate.
     profileReads = await mockTwForecast(page, symbol, day.date, now.getTime() / 1000, day.buckets, 27_000);
   } else if (conflict) {
-    await page.route('**/market-chart?*volumeProfile=*', route => route.fulfill({ status:403, json:{status:'unavailable'} }));
+    // An upstream outage cannot opt this conflicted bar into the legacy ratio.
+    await page.route('**/market-chart?*volumeProfile=*', route => route.fulfill({ status:503, json:{status:'unavailable'} }));
   }
   await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=${conflict ? '5m' : '1D'}`);
   await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
@@ -616,4 +618,210 @@ test('US 5m chart to volume tab keeps advancing from the last completed candle, 
   await expect(panel).toContainText('累計至 10:35（紐約）');
   await expect(panel).toContainText('今日實際累計量390,000 股');
   await expect(panel).not.toContainText('99,000,000');
+});
+
+const legacyTwSymbol = '2330.TW';
+const secondLegacyTwSymbol = '2454.TW';
+const legacyTwDay = '2026-10-08';
+const legacyChip = (page: Page) => page.getByTestId('same-time-volume');
+const profileRequest = (url: string) => new URL(url).searchParams.get('volumeProfile') === 'fugle-5m-v1';
+
+async function mockLegacyTwReads(page: Page, profileStatus: (symbol: string, token: string) => number | null | Promise<number | null>) {
+  const profileReads: { symbol: string; token: string }[] = [];
+  const legacyReads: { symbol: string; token: string; realtime: string | null }[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', async route => {
+    const params = new URL(route.request().url()).searchParams, symbol = params.get('symbol') ?? '';
+    if (symbol !== legacyTwSymbol && symbol !== secondLegacyTwSymbol) return route.fallback();
+    const token = route.request().headers()['x-atlas-token'] ?? '';
+    if (params.get('volumeProfile') === 'fugle-5m-v1') {
+      profileReads.push({ symbol, token });
+      const status = await profileStatus(symbol, token);
+      return status === null ? route.fallback() : route.fulfill({ status, json:{ status:'unavailable' } });
+    }
+    if (params.get('interval') !== '5m') return route.fallback();
+    legacyReads.push({ symbol, token, realtime: params.get('twRealtime') });
+    return route.fulfill({ json: fiveMinute(symbol, [
+      { date:'2026-10-07', buckets:54, volume:() => 1_000 },
+      { date:legacyTwDay, buckets:19, volume:i => i === 18 ? 9_000_000 : 1_350 },
+    ]) });
+  });
+  return { profileReads, legacyReads };
+}
+
+test('TW verified entitlement denial shares one legacy 1.35× read and backs off across tabs and symbols', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockSite(page);
+  await mockCalendar(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const { profileReads, legacyReads } = await mockLegacyTwReads(page, async () => { await pending; return 403; });
+  try {
+    const access = page.waitForRequest(req => profileRequest(req.url()));
+    await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+    await access;
+    expect(legacyReads).toEqual([]);
+    await expect(legacyChip(page)).toHaveCount(0);
+    release();
+    await expect(legacyChip(page).locator('.indicator-value')).toHaveText('1.35×');
+    await expect(legacyChip(page)).toContainText('量比(同時間)');
+    await expect(legacyChip(page)).toHaveAttribute('title', /2026-10-08.*10:30.*2026-10-07/);
+    await expect(estimateChip(page)).toHaveCount(0);
+    expect(legacyReads.map(r => [r.symbol, r.realtime])).toEqual([[legacyTwSymbol, null]]);
+
+    await page.getByTestId('stock-tab-volume').click();
+    const panel = page.getByRole('region', { name:'前一交易日同時間量比', exact:true });
+    await expect(panel).toContainText('1.35 倍');
+    await expect(panel).toContainText('累計至 10:30');
+    await expect(estimatePanel(page)).toHaveCount(0);
+    await page.getByTestId('stock-tab-chart').click();
+    await expect(legacyChip(page)).toContainText('1.35×');
+    expect(legacyReads.map(r => r.symbol)).toEqual([legacyTwSymbol]);
+    expect(profileReads.map(r => r.symbol)).toEqual([legacyTwSymbol]);
+
+    // The same signed-in account should not need a fresh private grant/vendor probe for another stock.
+    await searchSymbol(page, '2454');
+    await expect(page.getByTestId('active-symbol')).toHaveText(secondLegacyTwSymbol);
+    await page.mouse.move(0, 0);
+    await expect(legacyChip(page).locator('.indicator-value')).toHaveText('1.35×');
+    expect(legacyReads.map(r => [r.symbol, r.realtime])).toEqual([[legacyTwSymbol, null], [secondLegacyTwSymbol, null]]);
+    expect(profileReads.map(r => r.symbol)).toEqual([legacyTwSymbol]);
+    const visibility = (hidden: boolean) => page.evaluate(value => {
+      Object.defineProperty(document,'hidden',{ configurable:true, value });
+      Object.defineProperty(document,'visibilityState',{ configurable:true, value:value ? 'hidden' : 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    const beforeHidden = legacyReads.length;
+    await visibility(true);
+    await page.clock.fastForward('02:00');
+    expect(profileReads).toHaveLength(1);
+    expect(legacyReads).toHaveLength(beforeHidden);
+    await visibility(false);
+    await expect(legacyChip(page)).toContainText('1.35×');
+    // Allow the normal quote poll, but only the private grant's 15-minute expiry may recheck it.
+    await page.clock.fastForward('12:00');
+    expect(profileReads).toHaveLength(1);
+    const retry = page.waitForResponse(res => profileRequest(res.url()) && res.status() === 403);
+    await page.clock.fastForward('02:00');
+    await retry;
+    expect(profileReads.map(r => r.symbol)).toEqual([legacyTwSymbol, secondLegacyTwSymbol]);
+  } finally {
+    release();
+  }
+});
+
+test('TW temporary profile 503 never reads or renders the legacy ratio even when public 5m data is available', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockSite(page);
+  await mockCalendar(page);
+  const { profileReads, legacyReads } = await mockLegacyTwReads(page, () => 503);
+  const unavailable = page.waitForResponse(res => profileRequest(res.url()) && res.status() === 503);
+  await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+  await unavailable;
+  await expect(estimateChip(page)).toHaveAttribute('data-status','unavailable');
+  await expect(estimateChip(page)).toContainText('收盤量暫不估算');
+  await expect(legacyChip(page)).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(estimatePanel(page)).toContainText('無法驗證富果');
+  await expect(page.getByRole('region', { name:'前一交易日同時間量比', exact:true })).toHaveCount(0);
+  await page.clock.fastForward('02:00');
+  expect(profileReads.length).toBeGreaterThanOrEqual(1);
+  expect(legacyReads).toEqual([]);
+});
+
+test('TW verified entitlement denial after close preserves the original daily 2.40× and its auction disclosure', async ({ page }) => {
+  const close = Date.parse(legacyTwDay + 'T05:30:00Z');
+  await page.clock.install({ time: new Date(close + 20 * 60_000) });
+  await mockSite(page);
+  await mockCalendar(page);
+  const { legacyReads } = await mockLegacyTwReads(page, () => 403);
+  const daily = yahooChart(legacyTwSymbol, '1d');
+  const snapshot = daily.chart.result[0]!;
+  snapshot.meta.regularMarketTime = close / 1000;
+  snapshot.indicators.quote[0]!.volume.splice(-2,2,5_000,12_000);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('quotes')?.split(',').includes(legacyTwSymbol))
+      return route.fulfill({ json:{ results:{ [legacyTwSymbol]:daily }, errors:{} } });
+    if (params.get('symbol') === legacyTwSymbol && params.get('interval') === '1d') return route.fulfill({ json:daily });
+    return route.fallback();
+  });
+  await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+  await expect(legacyChip(page)).toContainText('量比（全日）');
+  await expect(legacyChip(page).locator('.indicator-value')).toHaveText('2.40×');
+  await expect(legacyChip(page)).toHaveAttribute('title', /包含收盤集合競價，不使用 5 分 K 加總/);
+  await expect(estimateChip(page)).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  const panel = page.getByRole('region', { name:'全日量比', exact:true });
+  await expect(panel).toContainText('2.40 倍');
+  await expect(panel).toContainText('含收盤集合競價');
+  await expect(panel).not.toContainText('累計至');
+  await expect(estimatePanel(page)).toHaveCount(0);
+  expect(legacyReads).toEqual([]);
+});
+
+test('TW same-tab account switch cannot reuse the previous account’s denial or legacy bars', async ({ page }) => {
+  const secondToken = 'test-volume-account-b';
+  await page.clock.install({ time: NOW });
+  await mockSite(page);
+  await mockCalendar(page);
+  let releaseSettingsB!: () => void;
+  const settingsPending = new Promise<void>(resolve => { releaseSettingsB = resolve; });
+  await page.route('**/functions/v1/user-settings', async route => {
+    const body = route.request().postDataJSON() as { action?: string; idToken?: string };
+    if (body.action !== 'access.get') return route.fallback();
+    if (body.idToken === secondToken) await settingsPending;
+    return route.fulfill({ json:accessEnvelope(body.idToken === secondToken ? SECOND_USER_ID : DEVICE_USER_ID, 'none') });
+  });
+  await mockTwForecast(page, legacyTwSymbol, legacyTwDay, NOW.getTime() / 1000, 18, 27_000);
+  let releaseB!: () => void;
+  const pendingB = new Promise<void>(resolve => { releaseB = resolve; });
+  const { profileReads, legacyReads } = await mockLegacyTwReads(page, async (_symbol, token) => {
+    if (token !== secondToken) return 403;
+    await pendingB;
+    return null;
+  });
+  const accepted: string[] = [];
+  page.on('response', res => {
+    if (res.ok() && profileRequest(res.url())) accepted.push(res.request().headers()['x-atlas-token'] ?? '');
+  });
+  try {
+    await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+    await expect(legacyChip(page)).toContainText('1.35×');
+    const settingsB = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/user-settings') &&
+      req.method() === 'POST' && req.postDataJSON()?.action === 'access.get' && req.postDataJSON()?.idToken === secondToken);
+    await page.evaluate(({ userId, token }) => {
+      const state = globalThis as unknown as { __lineAccount: string; __lineToken: string };
+      state.__lineAccount = userId;
+      state.__lineToken = token;
+      window.dispatchEvent(new Event('focus'));
+    }, { userId:SECOND_USER_ID, token:secondToken });
+    await settingsB;
+    await expect(legacyChip(page)).toHaveCount(0);
+    await page.clock.fastForward('01:00');
+    // The unresolved account epoch may render placeholders but must send no private read.
+    expect(profileReads.map(r => r.token)).toEqual(['test-token']);
+    expect(legacyReads.map(r => r.token)).toEqual(['test-token']);
+    const requestB = page.waitForRequest(req => profileRequest(req.url()) && req.headers()['x-atlas-token'] === secondToken);
+    releaseSettingsB();
+    await requestB;
+    await expect(legacyChip(page)).toHaveCount(0);
+    await expect(estimateChip(page)).not.toContainText('估量較昨');
+    expect(legacyReads.map(r => r.token)).toEqual(['test-token']);
+    const acceptedB = page.waitForResponse(res => res.ok() && profileRequest(res.url())
+      && res.request().headers()['x-atlas-token'] === secondToken);
+    releaseB();
+    await acceptedB;
+    await expect(estimateChip(page)).toContainText('估量較昨 +21.6%');
+    // One new private read for B, not one per view, and no reuse of the old public A quantity.
+    expect(profileReads.map(r => r.token)).toEqual(['test-token', secondToken]);
+    await page.getByTestId('stock-tab-volume').click();
+    await expect(estimatePanel(page)).toContainText('486,000 股');
+    await expect(estimatePanel(page)).not.toContainText('24,300 股');
+    expect(accepted).toEqual([secondToken]);
+    expect(profileReads.map(r => r.token)).toEqual(['test-token', secondToken]);
+    expect(legacyReads.map(r => r.token)).toEqual(['test-token']);
+  } finally {
+    releaseSettingsB();
+    releaseB();
+  }
 });

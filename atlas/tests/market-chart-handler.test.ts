@@ -1,4 +1,4 @@
-import { mayUseFugleAsSecondary } from '../../supabase/functions/_shared/fugleSelfGrant';
+import { mayUseFugleAsSecondary, proveFugleSecondaryGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -63,7 +63,7 @@ function fakeQuotaDatabase() {
   return { rpc, rpcCalls, counts, fail: (value: boolean) => { failing = value; } };
 }
 
-function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; tpexResponse?: () => Response; secondary?: { key: string | null; missingTable?: boolean } } = {}) {
+function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => Response; now?: number; fail?: string; fill?: boolean; chartResponse?: (symbol:string, url:URL) => Response; yahooStatus?: Record<string, number>; limits?: QuotaLimits; env?: Record<string, string>; warrants?: unknown[]; mexcResponse?: () => Response; fugleResponse?: (url: URL) => Response; fugleAdmission?: boolean; linkedLine?: string | null; tpexResponse?: () => Response; secondary?: { key: string | null; missingTable?: boolean; lookup?: () => unknown } } = {}) {
   let now = options.now ?? MIS_NOW;
   let fail = options.fail;
   let serve!: (request: Request) => Promise<Response>;
@@ -121,7 +121,8 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
     .replace(/^import[\s\S]*?from "[^"]+";\r?\n/gm, '');
   const warn = vi.fn();
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-    ...validation, ...fugle, mayUseFugleAsSecondary, ...verifiedVolume, ...listed, ...mexc, ...mis, TwseMisClient: BoundMis, tpexIndexDaily: (at: number) => tpexIndexDaily(at, fetcher),
+    ...validation, ...fugle, mayUseFugleAsSecondary, proveFugleSecondaryGrant, ...verifiedVolume, ...listed, ...mexc, ...mis,
+    TwseMisClient: BoundMis, tpexIndexDaily: (at: number) => tpexIndexDaily(at, fetcher),
     ...accountIdentity, ...deviceSession, ...storageAccess,
     ...access, createMarketChartGate: (deps: access.GateDependencies) => access.createMarketChartGate({ ...deps, limits: options.limits ?? deps.limits }),
     verifyLineIdTokenWith: (token: string, verify: lineIdToken.LineVerifyOptions) => lineIdToken.verifyLineIdTokenWith(token, { ...verify, fetcher }),
@@ -134,6 +135,7 @@ function harness(options: { listedResponse?: (url: URL, init?: RequestInit) => R
           const filters = new Map<string, string>();
           const q = { eq: (column: string, value: string) => { filters.set(column, value); return q; },
             abortSignal: () => q, maybeSingle: async () => {
+              if (options.secondary?.lookup) return options.secondary.lookup();
               if (options.secondary?.missingTable) return { data: null, error: { code: '42P01' } };
               const key = options.secondary?.key;
               return { data: key && filters.get('owner_key') === ADMIN && filters.get('secondary_key') === key ? { secondary_key: key } : null, error: null };
@@ -298,6 +300,34 @@ describe('dedicated private Taiwan estimator route', () => {
     expect(h.calls.some(u => u.hostname === 'api.fugle.tw')).toBe(false);
     expect(h.yahooSymbols()).toEqual([]);
   });
+  it.each(['database error', 'aborted lookup', 'malformed response'] as const)(
+    'reports %s as retryable for estimate and access-only, not as a revoked grant', async why => {
+      const lookup = vi.fn(() => {
+        if (why === 'aborted lookup') throw new DOMException('offline grant detail', 'AbortError');
+        if (why === 'database error') return { data:null, error:{ code:'42P01', detail:'offline grant detail' } };
+        return { data:[{ secondary_key:USER }], error:null };
+      });
+      const secondary = { key: USER, lookup };
+      const h = harness({ env:{ FUGLE_API_KEY:'test-only', FUGLE_SELF_ACCOUNT_GRANTS:'true' }, fugleAdmission:true, secondary });
+      const probe = q + '&accessOnly=1';
+      for (const query of [q, probe]) {
+        const r = await h.request(query,'line-token-user-0001');
+        expect(r.status).toBe(503);
+        expect(r.headers.get('Retry-After')).toBe('60');
+        expect(r.headers.get('Cache-Control')).toBe('private, no-store');
+        expect(r.headers.get('Vary')).toBe('X-Atlas-Token, Authorization, Origin');
+        expect(await r.json()).toEqual({ status:'unavailable' });
+      }
+      const owner = await h.request(probe,'line-token-admin-001');
+      expect(owner.status).toBe(200);
+      expect(await owner.json()).toEqual({ version:1, symbol:'2330.TW', authorized:true });
+      const disabled = harness({ secondary });
+      expect((await disabled.request(probe,'line-token-user-0001')).status).toBe(403);
+      expect(lookup).toHaveBeenCalledTimes(2);
+      expect(h.calls.some(u => u.hostname === 'api.fugle.tw')).toBe(false);
+      expect(h.yahooSymbols()).toEqual([]);
+    },
+  );
   it('freshly verifies the owner/grant even on a warmed read; no ordinary Yahoo, daily data, or other personal allowlists', async () => {
     const secondary = { key: USER as string | null };
     const open = Date.parse('2026-12-08T01:00:00Z') / 1000;

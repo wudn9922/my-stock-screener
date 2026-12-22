@@ -1,6 +1,7 @@
 // A separate, owner-authorized stock-volume dataset. Nothing in this path reads Yahoo,
 // MIS, daily candles, odd lots or chart display rows. All times are Unix seconds.
 interface VolumeRow { time: number; volume: number }
+interface HistoricalRows { rows: VolumeRow[]; untrustedDates: string[] }
 interface DayWindow { date: string; open: number; close: number }
 interface Snapshot { observed: number; bars: Array<VolumeRow & {open: number; high: number; low: number; close: number}> }
 interface ProfileDeps {
@@ -27,38 +28,54 @@ function invalid(): never { throw new Error("unavailable"); }
 
 /** Fugle does not publish a 13:25 regular bucket: its 13:30 single closing match
  * occupies the estimator's last slot. Never create that slot from a clock or daily total. */
+function onNativeGrid(time: number, w: DayWindow) {
+  return Number.isSafeInteger(time) && time >= w.open && time <= w.close &&
+    (time - w.open) % 300 === 0 && time !== w.close - 300;
+}
 function canonicalStart(time: number, w: DayWindow, volume: number) {
-  if (time < w.open || time > w.close || (time - w.open) % 300 !== 0 || time === w.close - 300 ||
-      !Number.isSafeInteger(volume) || volume < 0) invalid();
+  if (!onNativeGrid(time, w) || !Number.isSafeInteger(volume) || volume < 0) invalid();
   if (time === w.close && volume === 0) return null;
   return time === w.close ? time - 300 : time;
 }
 
 /** Historical candle identity: type/market can be omitted by the historical endpoint,
  * but exchange, symbol and native 5m timeframe must match; supplied fields must agree. */
-function priorRows(raw: unknown, symbol: string, from: string, to: string, shares: number): VolumeRow[] {
+function priorRows(raw: unknown, symbol: string, from: string, to: string, shares: number): HistoricalRows {
   const r = dict(raw), otc = symbol.endsWith(".TWO");
   if (!r || r.symbol !== symbol.split(".")[0] || r.exchange !== (otc ? "TPEx" : "TWSE") ||
       r.type !== undefined && r.type !== "EQUITY" || r.market !== undefined &&
       !(otc ? r.market === "OTC" : r.market === "TSE" || r.market === "TIB") ||
       r.timeframe !== "5" || r.sort !== "asc" || !Array.isArray(r.data) || r.data.length > 55 * lookbackDays) invalid();
-  const rows: VolumeRow[] = [];
-  let previous = -Infinity, w: DayWindow | undefined;
+  const rows: VolumeRow[] = [], untrusted = new Set<string>();
+  let previousMs = -Infinity, firstDayRow = 0, w: DayWindow | undefined;
   for (const item of r.data) {
     const b = dict(item);
     if (!b || typeof b.date !== "string" || !timestamp.test(b.date) || typeof b.volume !== "number" ||
         !Number.isSafeInteger(b.volume) || b.volume < 0) invalid();
-    const time = Date.parse(b.date) / 1000;
-    if (!Number.isSafeInteger(time) || time <= previous) invalid();
-    previous = time;
-    const day = taipeiDate.format(time * 1000);
-    if (day < from || day > to) invalid();
-    if (w?.date !== day) w = dayWindow(day);
+    const timeMs = Date.parse(b.date);
+    if (!Number.isSafeInteger(timeMs) || timeMs <= previousMs) invalid();
+    previousMs = timeMs;
+    const day = taipeiDate.format(timeMs);
+    const dateInStamp = b.date.endsWith("Z") ? new Date(timeMs).toISOString().slice(0, 10) : day;
+    // Date.parse normalizes impossible dates; never misattribute them to another session.
+    if (dateInStamp !== b.date.slice(0, 10) || day < from || day > to) invalid();
+    if (w?.date !== day) { w = dayWindow(day); firstDayRow = rows.length; }
     const volume = b.volume * shares;
+    if (!Number.isSafeInteger(volume)) invalid();
+    // A valid sub-second or midnight observation is still off the native grid.
+    const time = timeMs / 1000;
+    if (!onNativeGrid(time, w)) {
+      // A grid conflict makes this whole session unsafe, even with a valid 13:30 row.
+      // The date's rows are the contiguous tail (strictly ordered above). Keep
+      // validating all input, including subsequent rows on this quarantined date.
+      rows.length = firstDayRow;
+      untrusted.add(day);
+      continue;
+    }
     const start = canonicalStart(time, w, volume);
-    if (start !== null) rows.push({ time: start, volume });
+    if (start !== null && !untrusted.has(day)) rows.push({ time: start, volume });
   }
-  return rows;
+  return { rows, untrustedDates: [...untrusted] };
 }
 
 function currentRows(snapshot: Snapshot, w: DayWindow) {
@@ -92,7 +109,7 @@ function bounded<T>(map: Map<string, Entry<T>>, key: string, now: number, ttl: n
 }
 
 export function createFugleVolumeProfile(deps: ProfileDeps) {
-  const history = new Map<string, Entry<VolumeRow[]>>();
+  const history = new Map<string, Entry<HistoricalRows>>();
   const present = new Map<string, Entry<{
     observed: number; rows: VolumeRow[]; suspended: boolean; shares: number; tickerExpires: number;
   }>>();
@@ -125,7 +142,7 @@ export function createFugleVolumeProfile(deps: ProfileDeps) {
       }, value => value.tickerExpires);
       const midnight = taipeiMidnight(date), from = taipeiDate.format(midnight - lookbackDays * dayMs);
       const to = taipeiDate.format(midnight - dayMs);
-      let prior: VolumeRow[] = [], historyUnavailable = false;
+      let prior: HistoricalRows = { rows: [], untrustedDates: [] }, historyUnavailable = false;
       try {
         prior = await bounded(history, cacheKey, now, midnight + dayMs - now, async () => priorRows(
           await deps.prior(symbol.split(".")[0], key, from, to, deadline), symbol, from, to, current.shares,
@@ -135,7 +152,8 @@ export function createFugleVolumeProfile(deps: ProfileDeps) {
       if (respondedAt >= current.tickerExpires || taipeiDate.format(respondedAt) !== date) invalid();
       const last = current.rows.at(-1);
       return json({ version: 1, source: "fugle-tw-regular-lot-5m", symbol, date, unit: "shares",
-        asOf: current.observed, completedThrough: last ? last.time + 300 : null, bars: [...prior, ...current.rows],
+        asOf: current.observed, completedThrough: last ? last.time + 300 : null, bars: [...prior.rows, ...current.rows],
+        ...(prior.untrustedDates.length ? { untrustedDates: prior.untrustedDates } : {}),
         ...(current.suspended ? { tradingHalted: true } : {}), ...(historyUnavailable ? { historyUnavailable: true } : {}),
       });
     } catch { return json({ status: "unavailable" }, 503); }

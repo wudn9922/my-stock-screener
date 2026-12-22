@@ -213,6 +213,7 @@ function getHistory(input: ForecastInput, market: EstimatorMarket, rules: Market
     .filter(d => d < input.day).reverse();
   const days: NormalDay[] = [], skipped: string[] = [];
   let ref: NormalDay | null = null, refOpen = true;
+  const priorWasQuarantined = market === 'TW' && input.evidence?.untrustedDates?.includes(dates[0]);
   const slots = STANDARD_SLOTS[market];
   let densityDays = 0, positive = 0;
   for (let i = 0; i < dates.length && days.length < WINDOW; i++) {
@@ -229,6 +230,9 @@ function getHistory(input: ForecastInput, market: EstimatorMarket, rules: Market
     }
     const valid = completeNormalDay(date, data, slots, state);
     if (valid) days.push(valid);
+    // A quarantined previous TW trading date is an input integrity failure, not evidence
+    // authorizing a substitute. Still use earlier valid dates for the independent history profile.
+    if (priorWasQuarantined) continue;
     if (ref || i >= MAX_REF_DISTANCE || !refOpen) continue;
     if (state.kind === 'special') {
       skipped.push(date + ' ' + specialDayLabel(state.reason));

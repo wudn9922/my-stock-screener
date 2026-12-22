@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { getStorageContextKey } from '../auth/storage';
 import type { BarResult, MarketDataProvider, Timeframe } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
@@ -6,6 +6,11 @@ import { inRegularSession, LIVE_INTERVAL_MS } from '../market-data/LiveQuotes';
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
+import { yahooOrigin } from '../market-data/YahooSource';
+
+const isYahoo = (result: BarResult | null): result is BarResult => !!result && !result.archive
+  && result.dataState !== 'simulated' && (result.realtime
+    ? result.realtime.kind === 'yahoo' : !!yahooOrigin(result.source));
 
 /**
  * Regular-session 5-minute bars for the open chart's volume readouts. A 5m chart reuses its own bars;
@@ -20,15 +25,22 @@ export function useIntradayVolumeBars(
   chartResult: BarResult | null,
   enabled: boolean,
   visibleIntradayChart = false,
-  stockForecast = false,
+  mode: 'legacy' | 'forecast' | 'tw-yahoo-fallback' = 'legacy',
 ): BarResult | null {
   const [loaded, setLoaded] = useState<{ key: string; result: BarResult | null }>();
-  const privateRead = visibleIntradayChart && !!chartResult?.realtime;
-  const key = `${provider.id}:${symbol}:${privateRead ? 'twRealtime=fugle-v1' : 'public'}:${stockForecast ? getStorageContextKey() : ''}`;
+  const stockForecast = mode === 'forecast', twFallback = mode === 'tw-yahoo-fallback';
+  const context = mode === 'legacy' ? '' : getStorageContextKey();
+  const privateRead = !twFallback && visibleIntradayChart && !!chartResult?.realtime;
+  const key = `${provider.id}:${symbol}:${privateRead ? 'twRealtime=fugle-v1' : 'public'}:${mode}:${context}`;
+  const seenChart = useRef<{ result: BarResult | null; context: string } | undefined>(undefined);
+  if (!seenChart.current || seenChart.current.result !== chartResult) seenChart.current = { result: chartResult, context };
+  const yahooSeed = twFallback && timeframe === '5m' && seenChart.current.context === context && isYahoo(chartResult) ? chartResult : null;
+  const yahooSeedAt = (yahooSeed?.asOf ?? 0) * 1000;
+  const fallbackClock = useRef<{ key: string; lastAttempt: number } | undefined>(undefined);
   // Wait for the chart's own load: its timeframe is settled and it never competes with this request.
   // On the volume tab a kept 5m chart no longer refreshes. Reuse the chart only while it is
   // actually visible; own a single bounded regular-session reader on the separate volume tab.
-  const reuseChart = timeframe === '5m' && (!stockForecast || visibleIntradayChart);
+  const reuseChart = timeframe === '5m' && (twFallback ? visibleIntradayChart && !!yahooSeed : !stockForecast || visibleIntradayChart);
   const fetchOwn = enabled && !reuseChart && chartResult !== null;
   useEffect(() => {
     if (!fetchOwn) return;
@@ -52,6 +64,7 @@ export function useIntradayVolumeBars(
         const result = await readWorkspaceBars(provider, symbol, '5m', abort.signal, privateRead, stockForecast && readOnce);
         readOnce = true;
         if (!abort.signal.aborted) {
+          if (twFallback && (getStorageContextKey() !== context || !isYahoo(result))) return;
           setLoaded({ key, result });
           const close = marketCalendar.session(getMarketProfile(symbol), Date.now())?.close;
           stillMissingFinal = !!close && (result.nativeVolumeReceipt?.completedThrough ?? 0) < close;
@@ -62,6 +75,20 @@ export function useIntradayVolumeBars(
         pending = false;
       }
     };
+    if (twFallback) {
+      const profile = getMarketProfile(symbol);
+      if (fallbackClock.current?.key !== key) fallbackClock.current = { key, lastAttempt: -Infinity };
+      const clock = fallbackClock.current;
+      // Moving from a 5m chart to its kept volume tab uses its existing Yahoo snapshot first.
+      // The one workspace reader then takes over at the normal cadence, without another fetch on mount.
+      if (yahooSeedAt > 0) clock.lastAttempt = Math.max(clock.lastAttempt, yahooSeedAt);
+      const stop = watchIntradayRefresh(clock, LIVE_INTERVAL_MS, async () => {
+        const now = Date.now();
+        await marketCalendar.ensure(now);
+        if (!abort.signal.aborted && !document.hidden && inRegularSession(profile, now, 0)) await load();
+      });
+      return () => { abort.abort(); stop(); };
+    }
     if (stockForecast) {
       const profile = getMarketProfile(symbol);
       const stop = watchIntradayRefresh({ lastAttempt: -Infinity }, LIVE_INTERVAL_MS, async () => {
@@ -104,8 +131,9 @@ export function useIntradayVolumeBars(
       abort.abort();
       clearInterval(timer);
     };
-  }, [fetchOwn, key, provider, symbol, privateRead, stockForecast]);
+  }, [fetchOwn, key, provider, symbol, privateRead, stockForecast, twFallback, yahooSeedAt, context]);
   if (!enabled) return null;
   if (reuseChart) return chartResult;
-  return loaded?.key === key ? loaded.result : null;
+  const result = loaded?.key === key ? loaded.result : null;
+  return yahooSeed && (yahooSeed.asOf ?? 0) > (result?.asOf ?? -1) ? yahooSeed : result;
 }

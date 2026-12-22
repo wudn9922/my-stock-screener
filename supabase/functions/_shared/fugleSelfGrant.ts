@@ -17,11 +17,39 @@ const unavailable = () => new StorageAccessError(
   503, '富果副帳號授權尚未就緒，請確認功能開關及資料表。', 'FUGLE_SELF_GRANT_UNAVAILABLE',
 );
 
+const isSecondaryIdentity = (owner: string, account: string) =>
+  LINE_USER_ID_PATTERN.test(owner) && ACCOUNT_KEY_PATTERN.test(account) && owner !== account;
+
+const secondaryRow = (database: GrantDatabase, owner: string, account: string, signal: AbortSignal) =>
+  table(database).select('secondary_key').eq('owner_key', owner).eq('secondary_key', account).abortSignal(signal).maybeSingle();
+
 export async function mayUseFugleAsSecondary(database: GrantDatabase, owner: string, account: string, signal: AbortSignal) {
-  if (!LINE_USER_ID_PATTERN.test(owner) || !ACCOUNT_KEY_PATTERN.test(account) || owner === account || signal.aborted) return false;
-  const { data, error } = await table(database).select('secondary_key')
-    .eq('owner_key', owner).eq('secondary_key', account).abortSignal(signal).maybeSingle();
+  if (!isSecondaryIdentity(owner, account) || signal.aborted) return false;
+  const { data, error } = await secondaryRow(database, owner, account, signal);
   return !signal.aborted && !error && data?.secondary_key === account;
+}
+
+type SecondaryGrantProof = 'allowed' | 'denied' | 'unavailable';
+
+/** The volume feed can distinguish a successful empty lookup from loss of evidence.
+ * Legacy chart and listed-flow callers still use the boolean helper above. */
+export async function proveFugleSecondaryGrant(database: GrantDatabase, owner: string, account: string,
+  signal: AbortSignal): Promise<SecondaryGrantProof> {
+  if (!isSecondaryIdentity(owner, account)) return 'denied';
+  if (signal.aborted) return 'unavailable';
+  try {
+    const result = await secondaryRow(database, owner, account, signal);
+    if (signal.aborted || !result || typeof result !== 'object' || Array.isArray(result) ||
+        !Object.hasOwn(result, 'error') || result.error !== null || !Object.hasOwn(result, 'data')) return 'unavailable';
+    const { data } = result;
+    if (data === null) return 'denied';
+    // The query filtered on both keys. A nonempty result for another account isn't
+    // normal absence, and neither that result nor its errors leave this boundary.
+    return data && typeof data === 'object' && !Array.isArray(data) && Object.hasOwn(data, 'secondary_key') &&
+      data.secondary_key === account ? 'allowed' : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
 }
 
 export async function manageFugleSelfGrant(database: GrantDatabase, actor: string, owner: string,

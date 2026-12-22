@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { manageFugleSelfGrant, mayUseFugleAsSecondary } from '../../supabase/functions/_shared/fugleSelfGrant';
+import { manageFugleSelfGrant, mayUseFugleAsSecondary, proveFugleSecondaryGrant } from '../../supabase/functions/_shared/fugleSelfGrant';
 
 const owner = 'U' + '1'.repeat(32);
 const secondary = 'E' + '2'.repeat(32);
 const other = 'U' + '3'.repeat(32);
 
-function database() {
+function database(lookup?: () => unknown) {
   const rows = new Map<string, string>();
   let missing = false;
   const from = vi.fn((name: string) => {
@@ -13,6 +13,7 @@ function database() {
     const filter = new Map<string, string>();
     let remove = false;
     const result = () => {
+      if (lookup) return lookup();
       if (missing) return { data: null, error: { code: '42P01' } };
       const actor = filter.get('owner_key') ?? '';
       if (remove) rows.delete(actor);
@@ -44,6 +45,40 @@ describe('Fugle self-only secondary grant', () => {
     await expect(manageFugleSelfGrant(db, owner, owner, false)).resolves.toEqual({ enabled: false, secondaryKey: null });
     await expect(manageFugleSelfGrant(db, owner, owner, false, { secondaryKey: null })).rejects.toMatchObject({ status: 503 });
     expect(db.from).not.toHaveBeenCalled();
+  });
+  it('only proves the exact secondary and distinguishes clean absence from a failed lookup', async () => {
+    const db = database(), signal = new AbortController().signal;
+    await expect(proveFugleSecondaryGrant(db, owner, owner, signal)).resolves.toBe('denied');
+    await expect(proveFugleSecondaryGrant(db, owner, 'bad-key', signal)).resolves.toBe('denied');
+    expect(db.from).not.toHaveBeenCalled();
+    await expect(proveFugleSecondaryGrant(db, owner, secondary, signal)).resolves.toBe('denied');
+    db.rows.set(owner, secondary);
+    await expect(proveFugleSecondaryGrant(db, owner, secondary, signal)).resolves.toBe('allowed');
+    await expect(proveFugleSecondaryGrant(db, owner, other, signal)).resolves.toBe('denied');
+    db.missing();
+    await expect(proveFugleSecondaryGrant(db, owner, secondary, signal)).resolves.toBe('unavailable');
+  });
+  it.each([
+    ['missing fields', {}],
+    ['no proof object', null],
+    ['missing error field even with a key', { data:{ secondary_key:secondary } }],
+    ['an array instead of the selected row', { data:[{ secondary_key:secondary }], error:null }],
+    ['a row with no selected key', { data:{}, error:null }],
+    ['an unrelated row despite the exact filter', { data:{ secondary_key:other }, error:null }],
+    ['a successful-looking key beside an error', { data:{ secondary_key:secondary }, error:{ code:'offline' } }],
+  ] as const)('does not grant or definitively deny %s', async (_why, output) => {
+    const db = database(() => output);
+    await expect(proveFugleSecondaryGrant(db, owner, secondary, new AbortController().signal)).resolves.toBe('unavailable');
+  });
+  it('does not authorize a row after abort or start an already-aborted lookup', async () => {
+    const controller = new AbortController();
+    const db = database(() => {
+      controller.abort();
+      return { data:{ secondary_key:secondary }, error:null };
+    });
+    await expect(proveFugleSecondaryGrant(db, owner, secondary, controller.signal)).resolves.toBe('unavailable');
+    await expect(proveFugleSecondaryGrant(db, owner, secondary, controller.signal)).resolves.toBe('unavailable');
+    expect(db.from).toHaveBeenCalledTimes(1);
   });
   it('checks the exact Atlas identity and replaces or revokes one grant without changing any storage grant', async () => {
     const db = database(), signal = new AbortController().signal;

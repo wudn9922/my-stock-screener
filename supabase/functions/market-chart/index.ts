@@ -13,7 +13,7 @@ import { tpexIndexDaily } from "./tpex-index-daily.ts";
 import { createClient } from "@supabase/supabase-js";
 import { readAccountCredential, requireAccountKey, resolveAccount } from "../_shared/accountIdentity.ts";
 import { verifyLineIdTokenWith } from "../_shared/lineIdToken.ts";
-import { mayUseFugleAsSecondary } from "../_shared/fugleSelfGrant.ts";
+import { mayUseFugleAsSecondary, proveFugleSecondaryGrant } from "../_shared/fugleSelfGrant.ts";
 import { adminLineId, getStorageAccess } from "../_shared/storageAccess.ts";
 import {
   ATLAS_TOKEN_HEADER,
@@ -120,8 +120,13 @@ function createGate() {
       return false;
     }
   };
+  const volumeGrant = async (account: string) => {
+    if (account === adminId) return "allowed";
+    if (Deno.env.get("FUGLE_SELF_ACCOUNT_GRANTS") !== "true") return "denied";
+    return proveFugleSecondaryGrant(database, adminId, account, AbortSignal.timeout(DATABASE_TIMEOUT_MS));
+  };
   // Private flow re-verifies the credential on each request, never using the ordinary chart identity cache.
-  return { check: auth().check, freshGate: auth, realtime, listedOwner };
+  return { check: auth().check, freshGate: auth, realtime, listedOwner, volumeGrant };
 }
 const gate = createGate();
 async function mayReadListedFlow(accounts: string[], account: string): Promise<boolean> {
@@ -365,8 +370,12 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   if (volumeProfile && gate) {
     // Do not let unrelated listed-flow grants, chart flags or a cached identity open this feed.
-    const allowed = await gate.listedOwner(access.userId);
-    return gate.realtime.volumeProfile(params, allowed, corsHeaders(origin, allowedOrigins));
+    const proof = await gate.volumeGrant(access.userId);
+    const cors = corsHeaders(origin, allowedOrigins);
+    if (proof === "unavailable") return Response.json({ status: "unavailable" }, { status: 503, headers: {
+      ...cors, "Cache-Control": "private, no-store", Vary: "X-Atlas-Token, Authorization, Origin", "Retry-After": "60",
+    } });
+    return gate.realtime.volumeProfile(params, proof === "allowed", cors);
   }
   if (grant) {
     const allowed = await mayReadListedFlow(grant.accounts, access.userId);

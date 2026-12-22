@@ -189,6 +189,19 @@ describe('normal history, actual denominators and geometric persistence', () => 
     for(const input of corrupt) expect(evaluate(input)).toMatchObject({refDate:null,vsRefRatio:null,status:'unavailable'});
   });
 
+  it('retains 20 earlier TW history days but never substitutes for a quarantined previous trading day', () => {
+    const f = fixture('TW', '2025-02-12', 54), start = open('TW', '2025-02-11');
+    const bars = f.evidence.bars.filter(b => b.time < start || b.time >= start + 54 * 300);
+    const now = f.now - 30 * 300;
+    const evidence = { ...f.evidence, bars, untrustedDates: ['2025-02-11'] };
+    const input = { ...f, evidence, now };
+    expect(evaluate(input)).toMatchObject({status:'unavailable',validHistoryDays:20,currentCumVolume:288_000,
+      refDate:null,isRefDateRolledBack:false,estimatedFullDayVolume:null,vsRefSameTimeRatio:null,vsRefChangePct:null});
+    expect(evaluate({...input, options:{customSpecialDays:{TW:{'2025-02-11':'另有特殊日標記'}}}})).toMatchObject({refDate:null,validHistoryDays:20});
+    expect(evaluate({...input,now:f.now})).toMatchObject({status:'post_close',validHistoryDays:20,currentCumVolume:648_000,
+      estimatedFullDayVolume:648_000,refDate:null,vsRefChangePct:null});
+  });
+
   it('backfills 20 normal dates; uses medians of per-day progress, volumes and same-time amounts separately', () => {
     const m = 'US', d='2025-02-12', f=fixture(m,d,8), n=78;
     const prior=f.calendar.recentSessions(m,d,60,new Set()).filter(x=>x<d).slice(-31);

@@ -112,13 +112,30 @@ export function fugleVolumeEvidence(raw: unknown, symbol: string, now: number): 
     || !Array.isArray(v.bars) || v.bars.length > 60*54 || (v.tradingHalted !== undefined && typeof v.tradingHalted !== 'boolean')) return null;
   let prior = 0;
   const bars: {time:number;volume:number}[] = [];
-  const open = marketDateTime(v.date as string,540,getMarketProfile(symbol));
+  const today = v.date as string;
+  const open = marketDateTime(today,540,getMarketProfile(symbol));
+  const quarantined = new Set<string>();
+  if (v.untrustedDates !== undefined) {
+    if (!Array.isArray(v.untrustedDates) || v.untrustedDates.length > 45) return null;
+    const first = new Date((open - 45 * 86400) * 1000).toISOString().slice(0, 10);
+    let previous = '';
+    for (const day of v.untrustedDates) {
+      if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < first || day >= today || day <= previous
+        || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) return null;
+      quarantined.add(day);
+      previous = day;
+    }
+  }
   for (const b of v.bars) {
     if (!b || typeof b !== 'object' || !Number.isSafeInteger(b.time) || b.time <= prior || b.time % 300 !== 0
       || b.time + 300 > asOf || b.time < open - 61*86400 || !Number.isSafeInteger(b.volume) || b.volume < 0
-      || (b.time >= open && (completed === null || b.time+300>completed))) return null;
+      || (b.time >= open && (completed === null || b.time+300>completed))
+      // Regular Taiwan sessions fall on the same UTC date as their Taipei label. A quarantined
+      // date must have no rows; reject a contradictory receipt instead of treating them as zero.
+      || (quarantined.size > 0 && quarantined.has(new Date(b.time * 1000).toISOString().slice(0,10)))) return null;
     bars.push({time:b.time,volume:b.volume}); prior=b.time;
   }
   return {tradingHalted:v.tradingHalted === true, evidence:{symbol,market:'TW',source:'fugle-regular-lots',asOf,
-    completedThrough:completed ?? Math.min(asOf,open-1), bars, ...(v.historyUnavailable ? {historyUnavailable:true} : {})}};
+    completedThrough:completed ?? Math.min(asOf,open-1), bars,
+    ...(quarantined.size ? {untrustedDates:[...quarantined]} : {}), ...(v.historyUnavailable ? {historyUnavailable:true} : {})}};
 }
