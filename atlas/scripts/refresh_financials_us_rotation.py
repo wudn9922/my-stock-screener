@@ -19,6 +19,7 @@ from sec_client import FetchError, SecClient, SecForbidden, SplitChecker, TooMan
 from sec_client import resolve_user_agent
 import sec_history_heal as history
 from sec_merge import read_index
+from sec_parent_income import mixed, with_parent_income
 from sec_quarter_append import append_quarters
 import split_follow
 from us_history_freshness import domestic_quarter_stale, quarter_observation
@@ -228,7 +229,10 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
     behind, retry, fallback, incomplete = [], [], [], []
     docs, open_gaps, known_gaps = {}, {}, gap_items(index)
     items = index["items"]
-    unreadable = 0
+    unreadable, listed = 0, set(keys)
+    stored = index.get(fin.PARENT_INCOME_KEY)
+    income_checked = index[fin.PARENT_INCOME_KEY] = {key: day for key, day in (stored if isinstance(stored, dict) else {}).items()
+                                                    if key in listed}
     for key in keys:
         status, doc = fin.load_document(out / f"{key}.json", key)
         if status != "ok":
@@ -261,7 +265,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
             if open_gaps.get(key):
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
-        if history.due(doc, known_gaps.get(key), today):
+        if history.due(doc, known_gaps.get(key), today) or mixed(doc) and key not in income_checked:
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None
@@ -320,6 +324,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
                 updated, reason = append_quarters(docs[key], key, cik, facts, now)
             except PAYLOAD_ERRORS:
                 updated, reason = None, "invalid-facts"
+        income_checked[key] = today.isoformat()
         known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
         open_gaps[key] = history.gaps(updated or docs[key])
         item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
@@ -362,7 +367,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
             cik = ciks[key]
             done.update(siblings[cik])
             try:
-                facts = client.company_facts(cik)
+                facts = with_parent_income(client.company_facts(cik))
             except FetchError as exc:
                 unreached += 1
                 if exc.status in (403, 429) or unreached > MAX_UNREACHED:

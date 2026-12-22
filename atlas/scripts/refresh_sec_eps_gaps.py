@@ -12,6 +12,7 @@ from build_valuation_us import read_json, write_atomic
 import sec_client
 import sec_merge
 import sec_parse
+from sec_parent_income import with_parent_income
 
 # Separate from both Yahoo's time budget and the manually reviewed 8-K writer.
 MAX_FACTS = 32
@@ -273,7 +274,7 @@ def run(report, out, now, client, clock=time.monotonic):
             if tickers.get(key) != cik:
                 continue
             path = out / (key + ".json")
-            facts = client.company_facts(cik)
+            facts = with_parent_income(client.company_facts(cik))
             checked += 1
             item = index["items"][key]
             try:
@@ -586,7 +587,7 @@ def run_fill(report, out, now, client, clock=time.monotonic, max_facts=MAX_FILL_
             if not cik:
                 continue
             path = out / (key + ".json")
-            facts = client.company_facts(cik)
+            facts = with_parent_income(client.company_facts(cik))
             checked += 1
             try:
                 updated, filled = fill(read_json(path), key, cik, facts, now)
