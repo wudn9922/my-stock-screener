@@ -1,11 +1,10 @@
 import datetime as dt
-
-import pytest
+import unittest
 
 from scripts import build_conservative_pe as pe
 
 
-@pytest.mark.parametrize(("listed", "shown", "searched"), [
+NAMES = [
     ("Garmin Ltd. Common Stock (Switzerland)", "Garmin Ltd.", "Garmin"),
     ("Accenture plc Class A Ordinary Shares (Ireland)", "Accenture plc", "Accenture"),
     ("UnitedHealth Group Incorporated Common Stock (DE)", "UnitedHealth Group Incorporated", "UnitedHealth Group"),
@@ -18,13 +17,8 @@ from scripts import build_conservative_pe as pe
     ("Eaton Corporation, PLC", "Eaton Corporation, PLC", "Eaton"),
     ("Vista Energy S.A.B. de C.V.", "Vista Energy S.A.B. de C.V.", "Vista Energy"),
     ("UVSP Class Common", "UVSP Class Common", "UVSP Class Common"),
-])
-def test_share_type_and_legal_form_leave_the_news_name(listed, shown, searched):
-    assert pe.issuer_name(listed) == shown
-    assert pe.news_term(listed) == searched
-
-
-@pytest.mark.parametrize(("alias", "ticker", "title", "named"), [
+]
+HEADLINES = [
     ("JP Morgan Chase", "JPM", "JPMorgan Chase profit falls", True),
     ("Caseys General Stores", "CASY", "Casey's General Stores cuts outlook", True),
     ("Costco Wholesale", "COST", "Costco (NASDAQ:COST) sales slow", True),
@@ -33,13 +27,27 @@ def test_share_type_and_legal_form_leave_the_news_name(listed, shown, searched):
     ("Gartner", "IT", "Rival information technology (IT) spending slows", False),
     ("Gartner", "IT", "Consultant (NYSE: IT) cuts outlook", True),
     ("Eaton", "ETN", "Eatonville sales rise", False),
-])
-def test_headline_must_name_the_company_or_its_listed_ticker(alias, ticker, title, named):
-    assert pe.names_company(alias, ticker, title) is named
+]
 
 
-def test_garmin_headline_is_kept():
-    row = pe.headline_row("https://news.google.com/rss/articles/a", "Garmin cuts guidance as fitness sales slow", "Example",
-                          "Mon, 21 Dec 2026 12:00:00 GMT", False,
-                          pe.news_term("Garmin Ltd. Common Stock (Switzerland)"), "GRMN", dt.date(2026, 12, 22), 30)
-    assert row["title"] == "Garmin cuts guidance as fitness sales slow"
+class NewsNames(unittest.TestCase):
+    def test_share_type_and_legal_form_leave_the_news_name(self):
+        for listed, shown, searched in NAMES:
+            with self.subTest(listed):
+                self.assertEqual(pe.issuer_name(listed), shown)
+                self.assertEqual(pe.news_term(listed), searched)
+
+    def test_headline_must_name_the_company_or_its_listed_ticker(self):
+        for alias, ticker, title, named in HEADLINES:
+            with self.subTest(title):
+                self.assertIs(pe.names_company(alias, ticker, title), named)
+
+    def test_garmin_headline_is_kept(self):
+        row = pe.headline_row("https://news.google.com/rss/articles/a", "Garmin cuts guidance as fitness sales slow",
+                              "Example", "Mon, 21 Dec 2026 12:00:00 GMT", False,
+                              pe.news_term("Garmin Ltd. Common Stock (Switzerland)"), "GRMN", dt.date(2026, 12, 22), 30)
+        self.assertEqual(row["title"], "Garmin cuts guidance as fitness sales slow")
+
+
+if __name__ == "__main__":
+    unittest.main()
