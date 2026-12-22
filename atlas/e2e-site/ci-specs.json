@@ -129,6 +129,10 @@
       ],
       "reason": "Real shareholding and unavailable-source cases on the phone layout."
     },
+    "world-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the world bonds and commodities pages per width."
+    },
     "financials-finmind.spec.ts": {
       "projects": [
         "desktop-chromium"

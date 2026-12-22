@@ -757,3 +757,14 @@ a.rates-static {
 .yield-band-current-value small { color: var(--text-3); font-size: 12px; }
 
 .rates-direction { color:var(--text-2); }
+
+/* Tablet and desktop: equal headline cards and no blank lines inside the band card. */
+@media (min-width: 768px) {
+  .rates-keys { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .yield-band-card .rates-card-body > p { margin: 0; }
+}
+/* Desktop: the reference band and the spread chart share a row. */
+@media (min-width: 1100px) {
+  .rates-grid > .yield-band-card,
+  .rates-grid > .yield-band-card + .rates-card { grid-column: auto; align-self: stretch; }
+}
