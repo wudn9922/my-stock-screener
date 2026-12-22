@@ -39,7 +39,9 @@ class SupabaseAiKeysTest(unittest.TestCase):
 
     def test_runs_before_the_deployment_and_cannot_block_it(self):
         self.assertLess(self.names.index(self.step["name"]), self.names.index("Deploy user-settings"))
-        self.assertEqual(self.step["continue-on-error"], "true")
+        # The script itself turns a failed or hanging copy into a warning, so no partial-failure report is needed.
+        self.assertNotIn("continue-on-error", self.step)
+        self.assertIn("if timeout 120 supabase secrets set", self.step["run"])
         self.assertIn("steps.token.outputs.available == 'true'", self.step["if"])
         self.assertEqual(set(self.step["env"]), {"GEMINI_API_KEY", "GROQ_API_KEY"})
 

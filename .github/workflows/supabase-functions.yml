@@ -76,10 +76,9 @@ jobs:
           echo "atlas_statement_sync.sql applied"
 
       - name: Copy AI keys for the trade review
-        # Optional: without these secrets 交易檢討 still shows its statistics. Never blocks the deployment below.
+        # Optional: without these secrets 交易檢討 still shows its statistics. A failed or slow copy only warns,
+        # so it never blocks the deployment below.
         if: steps.token.outputs.available == 'true' && github.ref == 'refs/heads/main'
-        continue-on-error: true
-        timeout-minutes: 3
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
@@ -100,7 +99,7 @@ jobs:
             fi
           done
           if [ -s "${keys}" ]; then
-            if supabase secrets set --env-file "${keys}" --project-ref "${SUPABASE_PROJECT_REF}" > /dev/null 2>&1; then
+            if timeout 120 supabase secrets set --env-file "${keys}" --project-ref "${SUPABASE_PROJECT_REF}" > /dev/null 2>&1; then
               echo "AI keys copied to Supabase Edge secrets"
             else
               echo "::warning::AI keys could not be copied; the trade review keeps its previous setting"
