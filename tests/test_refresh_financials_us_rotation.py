@@ -5,12 +5,12 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import _test_paths  # noqa: F401
 import build_growth
 import refresh_financials_us_rotation as rotation
-from sec_client import SecForbidden
+from sec_client import FetchError, SecForbidden
 from sec_merge import update_index
 from test_refresh_sec_eps_gaps import CIK, END, NOW, company, history
 from us_history_freshness import domestic_quarter_stale
@@ -93,7 +93,7 @@ class MarketRotationTests(unittest.TestCase):
                     "scope": "full", "asOf": "2026-12-11", "rows": universe_rows}},
             }))
 
-            first = rotation.run(report, out, NOW, sec)
+            first = rotation.run(report, out, NOW, sec, max_facts=32)
             self.assertEqual(first["listed"], 70)
             self.assertEqual(first["requested"], 32)
             first_calls = [entry.args[0] for entry in sec.company_facts.call_args_list]
@@ -113,7 +113,7 @@ class MarketRotationTests(unittest.TestCase):
             rebuilt = rebuild(NOW + timedelta(hours=2))
             self.assertEqual(rebuilt[fin.SEC_MARKET_ROTATION_KEY], saved[fin.SEC_MARKET_ROTATION_KEY])
             for key in names[:32]:
-                for field in (rotation.ATTEMPT, rotation.OUTCOME, rotation.STATUS):
+                for field in (rotation.ATTEMPT, rotation.OUTCOME, rotation.HELD, rotation.STATUS):
                     self.assertEqual(rebuilt["items"][key][field], saved["items"][key][field], (key, field))
             self.assertTrue(all(rebuilt["items"]["BRK-B"][key] == value for key, value in old_checks.items()))
             self.assertTrue(all(field not in rebuilt["items"]["BRK.B"] for field in (
@@ -128,7 +128,7 @@ class MarketRotationTests(unittest.TestCase):
                 self.assertEqual(post_seed[field], rebuilt["items"]["BRK-B"][field])
 
             sec.company_facts.reset_mock()
-            second = rotation.run(report, out, NOW + timedelta(hours=3), sec)
+            second = rotation.run(report, out, NOW + timedelta(hours=3), sec, max_facts=32)
             self.assertEqual(second["requested"], 32)
             second_calls = [entry.args[0] for entry in sec.company_facts.call_args_list]
             self.assertEqual(second_calls, [ciks[key] for key in names[32:64]])
@@ -136,7 +136,7 @@ class MarketRotationTests(unittest.TestCase):
 
             rebuild(NOW + timedelta(days=1))
             sec.company_facts.reset_mock()
-            third = rotation.run(report, out, NOW + timedelta(days=1, hours=1), sec)
+            third = rotation.run(report, out, NOW + timedelta(days=1, hours=1), sec, max_facts=32)
             self.assertEqual(third["requested"], 6)
             self.assertEqual([entry.args[0] for entry in sec.company_facts.call_args_list],
                              [ciks[key] for key in names[64:]])
@@ -148,17 +148,17 @@ class MarketRotationTests(unittest.TestCase):
             universe = report / "universe.json"
             universe.write_text(universe.read_text().replace("2026-12-11", "2026-12-18"))
             sec.company_facts.reset_mock()
-            sixth = rotation.run(report, out, NOW + timedelta(days=6), sec)
+            sixth = rotation.run(report, out, NOW + timedelta(days=6), sec, max_facts=32)
             self.assertEqual(sixth["requested"], 0)
             sec.company_facts.assert_not_called()
-            seventh = rotation.run(report, out, NOW + timedelta(days=7), sec)
+            seventh = rotation.run(report, out, NOW + timedelta(days=7), sec, max_facts=32)
             self.assertEqual(seventh["requested"], 32)
             self.assertEqual([entry.args[0] for entry in sec.company_facts.call_args_list], first_calls)
 
     def test_bad_checkpoint_cannot_suppress_a_due_canonical_us_issuer(self):
         fin = rotation.fin
         bogus = {rotation.ATTEMPT: "2099-01-01", rotation.OUTCOME: "advanced",
-                 rotation.STATUS: "unknown"}
+                 rotation.HELD: "share-basis", rotation.STATUS: "unknown"}
         for key, doc in (("MISSING", history("OTHER")), ("BRK.B", history("BRK.B")),
                          ("2330.TW", history("2330.TW")), ("BRK-B", history("BRK-B"))):
             with self.subTest(key=key):
@@ -179,6 +179,134 @@ class MarketRotationTests(unittest.TestCase):
             self.assertEqual(rotation.run(report, out, NOW, sec)["status"], "source-hold")
             self.assertEqual((out / "DELL.json").read_bytes(), old)
             sec.company_facts.assert_not_called()
+
+    def market(self, root, companies, *, as_of="2026-12-11"):
+        """companies: {key: (cik, market cap, SEC frames quarter end or None)}, each stored through 2026-07-31."""
+        report = Path(root)
+        out = report / "financials"
+        (report / "fundamentals").mkdir(parents=True)
+        out.mkdir()
+        for key in companies:
+            (out / f"{key}.json").write_text(json.dumps(history(key)))
+        (out / "index.json").write_text(json.dumps({"version": 1, "items": {}}))
+        (report / "universe.json").write_text(json.dumps({"fields": ["symbol", "marketCap"], "markets": {"US": {
+            "scope": "full", "asOf": "2026-12-11", "rows": [[key, row[1]] for key, row in companies.items()]}}}))
+        (report / "fundamentals/us-sec.json").write_text(json.dumps({
+            "version": 1, "asOf": as_of, "fields": ["symbol", "cik", "qEnd"],
+            "rows": [[key, int(row[0]), row[2]] for key, row in companies.items()]}))
+        sec = Mock()
+        sec.ticker_map.return_value = {key: row[0] for key, row in companies.items()}
+
+        def facts(cik):
+            return {**company(), "cik": int(cik)}
+        sec.company_facts.side_effect = facts
+        return report, out, sec
+
+    @staticmethod
+    def calls(sec):
+        return [int(entry.args[0]) for entry in sec.company_facts.call_args_list]
+
+    def test_companies_with_a_newer_sec_quarter_come_first_large_ones_without_starving_small(self):
+        companies = {f"BIG{i}": (f"{i + 10:010d}", 1000 - i, END) for i in range(6)}
+        companies |= {"AWAIT": ("0000000001", 1, END), "SAME": ("0000000002", 5000, "2026-07-31"),
+                      "NOROW": ("0000000003", 5000, None)}
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, companies)
+            first = rotation.run(report, out, NOW, sec, max_facts=4)
+            self.assertEqual(self.calls(sec), [10, 11, 12, 1])
+            self.assertEqual((first["behind"], first["due"], first["updated"]), (7, 9, 4))
+            sec.company_facts.reset_mock()
+            second = rotation.run(report, out, NOW + timedelta(days=1), sec)
+            # Without evidence of a newer quarter a file waits for the rest; one SEC shows as current waits longest.
+            self.assertEqual(self.calls(sec), [13, 14, 15, 3, 2])
+            self.assertEqual(second["heldReasons"], {})
+            sec.company_facts.reset_mock()
+            self.assertEqual(rotation.run(report, out, NOW + timedelta(days=2), sec)["requested"], 0)
+
+    def test_fallback_is_capped_only_while_sec_frames_can_tell(self):
+        companies = {f"CASE{i}": (f"{i + 1:010d}", 1, "2026-07-31") for i in range(5)}
+        for as_of, requested in (("2026-12-11", 2), ("2026-11-01", 5)):
+            with self.subTest(as_of=as_of), TemporaryDirectory() as tmp, patch.object(rotation, "FALLBACK_FACTS", 2):
+                report, out, sec = self.market(tmp, companies, as_of=as_of)
+                self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], requested)
+
+    def test_share_classes_of_one_issuer_use_one_request(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"HEI": ("0000000005", 9, END), "OTHER": ("0000000006", 8, END),
+                                                 "HEI-A": ("0000000005", 1, END)})
+            stats = rotation.run(report, out, NOW, sec)
+            self.assertEqual((self.calls(sec), stats["requested"], stats["updated"]), ([5, 6], 2, 3))
+            for key in ("HEI", "HEI-A"):
+                self.assertEqual(json.loads((out / f"{key}.json").read_text())["quarterly"]["end"][-1], END)
+
+    def test_held_file_records_its_reason_and_retries_behind_new_work(self):
+        companies = {"STUCK": ("0000000001", 900, END), "NEXT": ("0000000002", 5, END),
+                     "LAST": ("0000000003", 4, END), "NOCIK": ("0000000004", 3, END)}
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, companies)
+            stuck = history("STUCK")
+            stuck["split"] = {"events": [["2026-09-30", 2]]}
+            (out / "STUCK.json").write_text(json.dumps(stuck))
+            sec.ticker_map.return_value.pop("NOCIK")
+            stats = rotation.run(report, out, NOW, sec, max_facts=1)
+            self.assertEqual(self.calls(sec), [1])
+            self.assertEqual(json.loads((out / "STUCK.json").read_text()), stuck)
+            self.assertEqual(stats["heldReasons"], {"no-sec-ticker": 1, "share-basis": 1})
+            index = json.loads((out / "index.json").read_text())
+            self.assertEqual(index["items"]["STUCK"][rotation.HELD], "share-basis")
+            self.assertEqual(index["items"]["STUCK"][rotation.OUTCOME], "no-verified-new-quarter")
+            self.assertEqual(index[rotation.fin.SEC_MARKET_ROTATION_KEY]["heldReasons"],
+                             {"no-sec-ticker": 1, "share-basis": 1})
+            sec.company_facts.reset_mock()
+            later = NOW + timedelta(days=7)
+            for name in ("universe.json", "fundamentals/us-sec.json"):
+                path = report / name
+                path.write_text(path.read_text().replace("2026-12-11", "2026-12-18"))
+            stats = rotation.run(report, out, later, sec)
+            self.assertEqual(self.calls(sec), [2, 3, 1])
+            self.assertEqual(stats["heldReasons"], {"no-sec-ticker": 1, "share-basis": 1})
+            # Once another writer brought the file up to date its old reason goes.
+            (out / "STUCK.json").write_text((out / "NEXT.json").read_text().replace("NEXT", "STUCK"))
+            self.assertEqual(rotation.run(report, out, later, sec)["heldReasons"], {"no-sec-ticker": 1})
+
+    def test_refusal_stops_at_once_and_a_single_lost_answer_does_not(self):
+        companies = {f"CASE{i}": (f"{i + 1:010d}", 9 - i, END) for i in range(7)}
+        timeout = FetchError("TimeoutError", None)
+        for failures, requested, status in (({2: SecForbidden("url")}, 1, "source-hold"),
+                                            ({2: FetchError("HTTP 429", 429)}, 1, "source-hold"),
+                                            ({2: timeout}, 6, "checked"),
+                                            ({2: timeout, 3: timeout, 4: timeout, 5: timeout}, 1, "source-hold")):
+            with self.subTest(failures=failures), TemporaryDirectory() as tmp, \
+                    patch.object(rotation, "SMALL_SHARE", 0):
+                report, out, sec = self.market(tmp, companies)
+
+                def facts(cik, failures=failures):
+                    if int(cik) in failures:
+                        raise failures[int(cik)]
+                    return {**company(), "cik": int(cik)}
+                sec.company_facts.side_effect = facts
+                stats = rotation.run(report, out, NOW, sec)
+                self.assertEqual((stats["requested"], stats["updated"], stats["status"]),
+                                 (requested, requested, status))
+                items = json.loads((out / "index.json").read_text())["items"]
+                self.assertEqual(items["CASE0"][rotation.OUTCOME], "advanced")
+                self.assertNotIn(rotation.ATTEMPT, items["CASE1"])      # still due next time
+
+    def test_a_run_killed_midway_keeps_finished_files_and_checkpoints(self):
+        companies = {f"CASE{i}": (f"{i + 1:010d}", 9 - i, END) for i in range(5)}
+        with TemporaryDirectory() as tmp, patch.object(rotation, "SAVE_EVERY", 2):
+            report, out, sec = self.market(tmp, companies)
+            answers = iter([company()] * 3)
+            sec.company_facts.side_effect = lambda cik: {**next(answers), "cik": int(cik)}
+            with self.assertRaises(StopIteration):          # anything that ends the process, e.g. the job timeout
+                rotation.run(report, out, NOW, sec)
+            index = json.loads((out / "index.json").read_text())
+            done = [key for key, item in index["items"].items() if item.get(rotation.OUTCOME) == "advanced"]
+            self.assertEqual(len(done), 2)
+            self.assertEqual(index[rotation.fin.SEC_MARKET_ROTATION_KEY]["requested"], 2)
+            sec.company_facts.side_effect = lambda cik: {**company(), "cik": int(cik)}
+            resumed = rotation.run(report, out, NOW, sec)
+            self.assertEqual((resumed["requested"], resumed["updated"]), (2, 2))
 
     def test_verified_fresher_frames_can_compete_but_stale_quarter_cannot(self):
         doc = deepcopy(history())

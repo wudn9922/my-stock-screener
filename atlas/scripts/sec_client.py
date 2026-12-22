@@ -29,7 +29,11 @@ class UserAgentError(ValueError):
 
 
 class FetchError(Exception):
-    """One URL could not be fetched (attempts exhausted, or a non-retryable status)."""
+    """One URL could not be fetched (attempts exhausted, or a non-retryable status); status: the HTTP code, if any."""
+
+    def __init__(self, message="", status=None):
+        super().__init__(message)
+        self.status = status
 
 
 class TooManyFailures(Exception):
@@ -151,7 +155,7 @@ class SecClient:
     def get_json(self, url, allow_404=False):
         """Decoded JSON of `url`; None for a 404 when allow_404. FetchError / TooManyFailures otherwise."""
         for attempt in range(len(self.backoff) + 1):
-            retry, problem = True, None
+            retry, problem, status = True, None, None
             try:
                 status, body = self._request(url)
             except (OSError, http.client.HTTPException) as error:
@@ -176,7 +180,7 @@ class SecClient:
                     retry = status in (403, 429) or status >= 500
             self._failed(url, problem)
             if not retry or attempt == len(self.backoff):
-                raise FetchError(f"{problem} for {url}")
+                raise FetchError(f"{problem} for {url}", status)
             self.sleeper(self.backoff[attempt])
         raise FetchError(f"no attempt for {url}")       # unreachable: the loop returns or raises
 
