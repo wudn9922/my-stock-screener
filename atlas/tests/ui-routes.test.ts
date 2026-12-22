@@ -73,6 +73,13 @@ describe('site routes', () => {
     expect(sameRoute({ page: 'console' }, { page: 'console', view: 'app' })).toBe(false);
   });
 
+  it('spells US share classes with a hyphen and leaves other symbols alone', () => {
+    expect(route('?page=chart&symbol=BRK.B')).toEqual({ page: 'chart', symbol: 'BRK-B' });
+    expect(route('?page=financials&symbol=bf.b')).toEqual({ page: 'financials', symbol: 'BF-B' });
+    for (const symbol of ['2330.TW', '6488.TWO', '00679B.TWO', '^GSPC', 'BTC-USD', 'BRK-B'])
+      expect(route(`?page=chart&symbol=${symbol}`)).toEqual({ page: 'chart', symbol });
+  });
+
   it('keeps legacy report links (?symbol=&tf=) working as chart links', () => {
     expect(route('?symbol=2330.TW&tf=1D')).toEqual({ page: 'chart', symbol: '2330.TW', tf: '1D' });
     expect(route('?symbol=%5ETWII&timeframe=1W')).toEqual({ page: 'chart', symbol: '^TWII', tf: '1W' });

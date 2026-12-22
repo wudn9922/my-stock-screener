@@ -111,3 +111,35 @@ test('401: treated as signed out; the login prompt shows and live polling stops'
   await page.waitForTimeout(500);
   expect(requests.length).toBe(sent);
 });
+
+test('signed out: a symbol the directory rules out is reported as unknown, not as a login problem', async ({ page }) => {
+  await mockSite(page);
+  const overlay = page.locator('.chart-loading.error');
+  for (const symbol of ['ZZZZZZ', '9999.TW']) {
+    await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+    await expect(overlay).toContainText('查無此代號');
+    await expect(loginPrompt(page)).toHaveCount(0);
+  }
+  // An ETF or OTC ticker is not in the directory either, so its absence proves nothing.
+  await page.goto('./?page=chart&symbol=SPY&tf=1D');
+  await expect(page.locator('.market-login-overlay')).toContainText('登入 LINE 後可查看');
+});
+
+test('signed out: without the full directory an unknown symbol still asks for login', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/symbols/directory.json', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=chart&symbol=9999.TW&tf=1D');
+  await expect(page.locator('.market-login-overlay')).toContainText('登入 LINE 後可查看');
+  await expect(page.getByText('查無此代號')).toHaveCount(0);
+});
+
+test('a link with a Chinese name or a dotted share class opens that stock without an error', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.goto(`./?page=chart&symbol=${encodeURIComponent('鴻海')}&tf=1D`);
+  await expect.poll(() => new URL(page.url()).searchParams.get('symbol')).toBe('2317.TW');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(page.getByText(/請輸入有效的股票/)).toHaveCount(0);
+  await page.goto('./?page=chart&symbol=BRK.B&tf=1D');
+  await expect.poll(() => new URL(page.url()).searchParams.get('symbol')).toBe('BRK-B');
+});

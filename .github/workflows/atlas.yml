@@ -91,6 +91,10 @@ jobs:
             cp docs/atlas/symbols/directory.json atlas/public/symbols/directory.json
             echo "已帶入上次部署的股票目錄"
           fi
+          # 台股目錄（含 ETF）雖受版本控制，建置時會更新；以上次部署的版本為底，來源失敗時不退回舊名單。
+          if [ -f docs/atlas/symbols/taiwan.json ]; then
+            cp docs/atlas/symbols/taiwan.json atlas/public/symbols/taiwan.json
+          fi
           if [ -d docs/atlas/valuation ]; then
             mkdir -p atlas/public/valuation
             cp -a docs/atlas/valuation/. atlas/public/valuation/
