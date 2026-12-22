@@ -24,19 +24,22 @@ for (const [device, width, height] of sizes) test(`research tab on ${device}`, a
   if (width >= 768) {
     // One scrollbar: the view grows with its content and the page scrolls.
     expect(await view.evaluate(node => [getComputedStyle(node).overflowY, node.scrollHeight - node.clientHeight])).toEqual(['visible', 0]);
-    // The rank and the pickers share a row; on desktop the result joins them.
-    expect(picker.x).toBeGreaterThanOrEqual(rank.x + rank.width);
-    expect(text.x).toBeGreaterThanOrEqual(width >= 1100 ? picker.x + picker.width : rank.x + rank.width);
-    expect(text.y).toBeLessThan(rank.y + rank.height);
-    expect(chart.y).toBeGreaterThanOrEqual(rank.y + rank.height);
+    // The rank leads on its own line; the pickers and the result share the next one, above the chart.
+    expect(rank.height).toBeLessThanOrEqual(90);
+    expect(picker.y).toBeGreaterThanOrEqual(rank.y + rank.height);
+    expect(text.x).toBeGreaterThanOrEqual(picker.x + picker.width);
+    expect(text.y).toBeLessThan(picker.y + picker.height);
+    expect(chart.y).toBeGreaterThanOrEqual(picker.y + picker.height);
   } else expect(picker.y).toBeGreaterThanOrEqual(rank.y + rank.height);
 
   await view.getByText('進場模擬計算器', { exact: true }).click();
-  await view.getByText('調整條件', { exact: true }).click();
-  const [plan, entry] = [await box(view.getByRole('region', { name: '進場計畫' })), await box(view.getByLabel('進場價'))];
+  const adjust = view.getByText('調整條件', { exact: true });
+  await adjust.click();
+  const [plan, entry, heading] = [await box(view.getByRole('region', { name: '進場計畫' })), await box(view.getByLabel('進場價')), await box(adjust)];
   if (width >= 768) {
     expect(entry.x).toBeGreaterThanOrEqual(plan.x + plan.width);
-    expect(entry.y).toBeLessThan(plan.y + plan.height);
+    // The inputs start beside the plan, however short it is.
+    expect(heading.y).toBeLessThan(plan.y + plan.height);
     await picturePage(page, info.outputPath(`research-layout-${device}.png`));
   } else {
     expect(entry.y).toBeGreaterThanOrEqual(plan.y + plan.height);
