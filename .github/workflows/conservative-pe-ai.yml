@@ -288,6 +288,16 @@ jobs:
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         if: steps.budget.outputs.analyze != 'false'
         working-directory: atlas
+      - name: Read new 10-Ks for stocks whose segment evidence is missing or a year old
+        id: segments
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
+        # Optional context: what is not read within the limit, or during an EDGAR cooldown, waits for the next run.
+        env:
+          SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: |
+          python -u scripts/build_us_segments.py --due --budget 240 --selector /tmp/conservative-pe-selector.mjs \
+            || echo "Some 10-K segment evidence was not read this run."
       - name: Restore public evidence cooldown
         if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -328,6 +338,9 @@ jobs:
         with:
           path: .cache/conservative-pe-input-holds.json
           key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish new 10-K segment evidence
+        if: always() && !cancelled() && steps.segments.outputs.changed == 'true'
+        run: python scripts/generated_branch.py publish usSegments
       - name: Publish completed reports even after a partial failure
         id: reports
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_reports == 'true'
