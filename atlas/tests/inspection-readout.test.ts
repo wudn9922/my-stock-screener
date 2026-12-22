@@ -24,6 +24,35 @@ describe('inspection readout', () => {
     expect(inspectionCorner(317,305,285,30,{...wick,top:80,bottom:84})).toEqual({x:3,y:3});
     expect(inspectionCorner(317,305,150,30,{...wick,top:8,bottom:303})).toEqual({x:164,y:3});
   });
+  it('stays in its corner while a press moves along candles and only leaves one it would cover',()=>{
+    const wick={x:55,halfBar:3,top:18,bottom:55}, low={...wick,top:120,bottom:180}, atBottom={x:3,y:272};
+    expect(inspectionCorner(317,305,285,30,low)).toEqual({x:3,y:3});
+    expect(inspectionCorner(317,305,285,30,low,atBottom)).toEqual(atBottom);
+    // A taller box (one more wrapped row) is still the same corner.
+    expect(inspectionCorner(317,305,285,45,low,atBottom)).toEqual({x:3,y:257});
+    expect(inspectionCorner(317,305,285,30,{...wick,top:270,bottom:300},atBottom)).toEqual({x:3,y:3});
+  });
+  it('keeps the resting legend at the top left even over the latest candle, and moves it only for an inspected one', () => {
+    const style = new Map<string, string>();
+    let inspecting = false;
+    const frame = { classList: { contains: () => false }, style: { getPropertyValue: (k: string) => style.get(k) ?? '', setProperty: style.set.bind(style) } };
+    const overlay = { parentElement: frame, offsetWidth: 285, offsetHeight: 45 };
+    const engine = Object.assign(Object.create(ChartEngine.prototype), {
+      host: { parentElement: frame, hasAttribute: () => inspecting }, header: { closest: () => overlay }, dailyVolumePane: {},
+      candles: { priceToCoordinate: (v: number) => v },
+      chart: { panes: () => [{ getHeight: () => 305 }], timeScale: () => ({ timeToCoordinate: () => 250, width: () => 317, options: () => ({ barSpacing: 6 }) }) },
+      inspectionSpot: null,
+    });
+    const top = { time: 1, open: 20, high: 18, low: 40, close: 30, volume: 1 }; // identity scale: smaller is higher
+    engine.placeInspection(top);
+    expect([...style]).toEqual([['--inspect-x', '3px'], ['--inspect-y', '3px']]);
+    inspecting = true; engine.placeInspection(top);
+    expect(style.get('--inspect-y')).toBe('257px');
+    engine.placeInspection({ ...top, high: 120, low: 180 }); // dragged on to a clear candle: no bounce
+    expect(style.get('--inspect-y')).toBe('257px');
+    inspecting = false; engine.placeInspection(top);
+    expect(style.get('--inspect-y')).toBe('3px');
+  });
   it('measures mounted pane gutters while native axis widgets change asynchronously', () => {
     const style = new Map([['--chart-inspect-left', '0px'], ['--chart-inspect-right', '62px']]);
     const priceScale = vi.fn(() => ({ width: () => { throw new Error('Value is null'); } }));

@@ -145,6 +145,8 @@ export class ChartEngine {
   private suppressCrosshairReadout = false;
   private readonly gate = new PressInspectionGate();
   private releaseFrame = 0;
+  /** Where the legend sits during the current press or hover; null at rest. */
+  private inspectionSpot: { x: number; y: number } | null = null;
   private readonly compactPhone = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 480px)') : undefined;
   private ohlcBar: Bar | null = null;
   private legacyVolumeValues = new Map<number, number>();
@@ -332,7 +334,8 @@ export class ChartEngine {
       this.latestCandleLine.applyOptions({ price: bar.close, axisLabelVisible: !this.compactTaiwan() });
     } else {
       this.latestCandleLine = this.candles.createPriceLine({
-        price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dashed,
+        // Always on the chart, so dotted: dashes are reserved for the held crosshair.
+        price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted,
         axisLabelVisible: !this.compactTaiwan(), axisLabelTextColor: palette.bg, title: '',
       });
     }
@@ -1085,8 +1088,10 @@ export class ChartEngine {
   }
   private logicalRangeChanged = (range: { from: number; to: number } | null) => {
     this.updateLatestVisibility(range);
-    // Panning moves the described candle under or away from the legend.
-    this.scheduleVisualFrame();
+    // The idle legend is fixed and still describes the latest candle, so a plain
+    // pan or pinch needs no text or layout work. Only a cursor's candle moves.
+    if (this.host.hasAttribute('data-inspecting')) this.scheduleVisualFrame();
+    else this.scheduleStrokeRefresh();
   };
   private syncInspectionBounds() {
     const frame = this.host.parentElement;
@@ -1105,19 +1110,23 @@ export class ChartEngine {
       if (frame.style.getPropertyValue(property) !== inset) frame.style.setProperty(property, inset);
     }
   }
-  /** The legend is always on the price pane (TradingView style). It starts at
-   * the top left and only moves while it would cover the candle it describes. */
+  /** The legend is always on the price pane (TradingView style). At rest it is
+   * fixed at the top left, so panning, zooming and live prices never move it.
+   * While inspecting it steps aside only if it would cover the read candle. */
   private placeInspection(bar: Bar | null) {
     const frame = this.host.parentElement, overlay = this.header.closest<HTMLElement>('.chart-overlay');
     if (!frame || !overlay || overlay.parentElement !== frame) return;
     this.syncInspectionBounds();
     const scale = this.chart.timeScale(), firstPane = this.chart.panes()[0];
-    const x = bar ? scale.timeToCoordinate(bar.time as UTCTimestamp) : null;
-    const high = bar ? this.candles.priceToCoordinate(bar.high) : null, low = bar ? this.candles.priceToCoordinate(bar.low) : null;
+    const read = this.host.hasAttribute('data-inspecting') ? bar : null;
+    const x = read ? scale.timeToCoordinate(read.time as UTCTimestamp) : null;
+    const high = read ? this.candles.priceToCoordinate(read.high) : null, low = read ? this.candles.priceToCoordinate(read.low) : null;
     const safeHeight = (firstPane?.getHeight() ?? 0) * (this.dailyVolumePane ? 1 : .78);
-    const point = !firstPane || x === null || high === null || low === null ? { x: 3, y: 3 }
+    this.inspectionSpot = !firstPane || x === null || high === null || low === null ? null
       : inspectionCorner(scale.width(), safeHeight, overlay.offsetWidth, overlay.offsetHeight,
-        { x, top: Math.min(high, low), bottom: Math.max(high, low), halfBar: Math.max(1, scale.options().barSpacing / 2) });
+        { x, top: Math.min(high, low), bottom: Math.max(high, low), halfBar: Math.max(1, scale.options().barSpacing / 2) },
+        this.inspectionSpot);
+    const point = this.inspectionSpot ?? { x: 3, y: 3 };
     for (const [key, value] of [['--inspect-x', point.x], ['--inspect-y', point.y]] as const) {
       const px = Math.round(value) + 'px';
       if (frame.style.getPropertyValue(key) !== px) frame.style.setProperty(key, px);

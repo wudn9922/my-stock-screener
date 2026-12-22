@@ -12,6 +12,8 @@ import { touchSequence } from '../e2e-support/candle-touch';
 const scenarios = [
   ['us', 'AMZN', '?page=chart&symbol=AMZN&tf=1D'],
   ['tw', '2330.TW', '?page=chart&symbol=2330.TW&tf=1D'],
+  ['index', 'TWII', '?page=chart&symbol=%5ETWII&tf=1D'],
+  ['index', 'GSPC', '?page=chart&symbol=%5EGSPC&tf=1D'],
   ['mexc', 'BTC_USDT', '?page=mexc&market=futures&pair=BTC_USDT'],
 ] as const;
 const frames = (p: Page) => p.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
@@ -49,7 +51,7 @@ async function legendText(legend: Locator) {
 }
 
 for (const [market, name, url] of scenarios) {
-  test('B23 ' + market + ': legend always shown, crosshair only while held, released back to latest', async ({ page, isMobile, browserName }, info) => {
+  test('B23 ' + market + ' ' + name + ': legend always shown, crosshair only while held, released back to latest', async ({ page, isMobile, browserName }, info) => {
     await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
     await chartExamples(page);
     await page.goto('./' + url);
@@ -64,29 +66,36 @@ for (const [market, name, url] of scenarios) {
       await page.screenshot({ path: file });
       await info.attach(state, { path: file, contentType: 'image/png' });
     };
+    // The resting legend has one fixed place: panning, zooming and releasing never move it.
+    let rest: { x: number; y: number } | null = null, plotHeight = 0;
     const idle = async () => {
       await expect(host).not.toHaveAttribute('data-inspecting', '');
       await expect(legend).toBeVisible();
       await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
+      if (rest) await expect.poll(async () => { const b = (await legend.boundingBox())!; return Math.abs(b.x - rest!.x) + Math.abs(b.y - rest!.y); }).toBeLessThan(1);
     };
     const holding = async (x: number) => {
       await expect(host).toHaveAttribute('data-inspecting', '');
       await expect(legend).toBeVisible();
       await expect.poll(async () => { const c = (await candlePaint(page)).crossX; return c === null ? 1e4 : Math.abs(c - x); }).toBeLessThan(5);
+      expect((await candlePaint(page)).plot.height).toBe(plotHeight);
     };
     // A. Idle: the latest candle's complete values are on the plot.
     await idle();
     const latest = (await header.textContent())!;
     expect(latest).toMatch(/O \S+ +H \S+ +L \S+ +C \S+/);
-    await expect(legend).toContainText(market === 'mexc' ? /成交量 \S+ · MA20 量 \S+/ : /成交量/);
+    await expect(legend).toContainText(market === 'mexc' ? /成交量 \S+ · MA20 量 \S+/ : /成交量|來源量/);
     if (market !== 'mexc') await expect(legend.locator('[data-volume-average]')).toHaveText(/\d/);
-    await expect(legend).toContainText(/EMA ?20/);
+    await expect(legend).toContainText(market === 'index' ? /[ES]MA ?\d+/ : /EMA ?20/);
     const base = await candlePaint(page);
     const quiet = await legendText(legend);
     expect(quiet.bad).toEqual([]);
     // The legend overlays the plot; it never takes layout height or covers the price axis.
     expect(await legend.evaluate(e => getComputedStyle(e).position)).toBe('absolute');
     expect(quiet.box.x + quiet.box.width).toBeLessThanOrEqual(base.plot.x + base.plot.width + 1);
+    expect(Math.abs(quiet.box.x - base.plot.x) + Math.abs(quiet.box.y - base.plot.y)).toBeLessThan(12);
+    expect(quiet.box.height / base.plot.height, 'the legend leaves the candles most of the plot').toBeLessThan(1 / 3);
+    rest = quiet.box; plotHeight = base.plot.height;
     await shot('idle');
     await info.attach('idle-legend', { body: JSON.stringify(quiet), contentType: 'application/json' });
 
@@ -183,5 +192,15 @@ for (const [market, name, url] of scenarios) {
     await idle();
     await expect.poll(async () => (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)])).not.toEqual(atRest);
     await gesture.close();
+
+    // The narrowest supported phones still show every value whole.
+    rest = null;
+    for (const width of [375, 320]) {
+      await page.setViewportSize({ width, height: 700 });
+      await idle();
+      await expect.poll(async () => (await legendText(legend)).bad).toEqual([]);
+      await expect(header).toHaveText(latest);
+      await shot('idle-' + width);
+    }
   });
 }

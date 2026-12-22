@@ -23,15 +23,19 @@ export function inspectionVolume(raw: number, symbol: string, average: boolean):
 
 export interface InspectionWick { x: number; top: number; bottom: number; halfBar: number }
 /** All inputs are CSS pixels relative to pane 0's price plot (excluding its axes
- * and any overlaid volume band). Prefer the top left unless it covers the wick. */
-export function inspectionCorner(width: number, safeHeight: number, boxWidth: number, boxHeight: number, wick: InspectionWick) {
+ * and any overlaid volume band). Prefer the top left unless it covers the wick.
+ * `previous` is where the box already sits during the same press: stay in that
+ * corner while it is clear, so dragging along candles doesn't bounce the text. */
+export function inspectionCorner(width: number, safeHeight: number, boxWidth: number, boxHeight: number, wick: InspectionWick,
+  previous?: { x: number; y: number } | null) {
   const pad = 3, left = pad, right = Math.max(left, width - boxWidth - pad);
   const top = pad, bottom = Math.max(top, safeHeight - boxHeight - pad);
   const choices = [{ x: left, y: top }, { x: left, y: bottom }, { x: right, y: top }, { x: right, y: bottom }];
   const area = ({ x,y }: typeof choices[number]) =>
     Math.max(0, Math.min(x + boxWidth, wick.x + wick.halfBar + pad) - Math.max(x, wick.x - wick.halfBar - pad)) *
     Math.max(0, Math.min(y + boxHeight, wick.bottom + pad) - Math.max(y, wick.top - pad));
-  return choices.reduce((best, pos) => area(pos) < area(best) ? pos : best);
+  const kept = previous && choices.find(pos => (pos.x > pad) === (previous.x > pad) && (pos.y > pad) === (previous.y > pad));
+  return choices.reduce((best, pos) => area(pos) < area(best) ? pos : best, kept || choices[0]!);
 }
 
 /** Reuse the stable price/change rows; all provider text stays textContent.

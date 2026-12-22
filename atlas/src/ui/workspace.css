@@ -2765,7 +2765,6 @@
     font-variant-numeric: tabular-nums;
   }
   .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { gap: 0 8px; }
-  
 }
 
 .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) > [data-inspection-folded], .chart-overlay .inspection-more[hidden] { display: none; }
