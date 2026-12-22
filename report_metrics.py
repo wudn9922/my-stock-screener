@@ -19,7 +19,7 @@ from datetime import date, datetime, timezone
 
 import numpy as np
 import pandas as pd
-from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis
+from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis, TW_OUTLIER_DATES
 from scripts import jsonio
 from scripts.market_sessions import analysis_prices, market_prices
 from scripts import indicator_liquidity as liquidity
@@ -676,6 +676,8 @@ def build_universe(tickers, market, data_dir, bench, name_fn=None, *, rank_liste
                 continue
 
             frames[symbol] = df
+            if df.attrs.get(TW_OUTLIER_DATES):
+                print(f"⚠️ {symbol} 價格基準異常（單日跳動超過漲跌幅限制後又回復），不計入指標：{'、'.join(df.attrs[TW_OUTLIER_DATES])}")
 
         except Exception as exc:
             print(f"⚠️ {symbol} universe 指標失敗：{type(exc).__name__}: {exc}")
