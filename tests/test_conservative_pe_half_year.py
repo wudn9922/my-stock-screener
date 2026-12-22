@@ -48,7 +48,7 @@ class NewsWindowTests(unittest.TestCase):
         session = rss(self.ROWS)
         result = m.news_items(session, "TS", "US", "Test Inc.", TODAY, days=m.FIRST_LOOKBACK_DAYS)
         queries = [call.kwargs["params"]["q"] for call in session.get.call_args_list]
-        self.assertEqual(len(queries), 2)  # the general search and the risk-topic search
+        self.assertEqual(len(queries), 3)  # the general search, the legal search and the rival search
         self.assertTrue(all("when:183d" in q for q in queries), queries)
         self.assertEqual(len(result), m.FIRST_NEWS_LIMIT)
         ages = [(TODAY - dt.date.fromisoformat(r["date"])).days for r in result]
@@ -84,6 +84,27 @@ class RiskNewsTests(unittest.TestCase):
         self.assertEqual(titles[:2], ["Test Inc. settles patient lawsuit for $26 million", "Rival closes the gap on Test Inc."])
         self.assertNotIn("Test Inc. hosts an investor day", titles)
         self.assertEqual(len(result), 8)
+
+    def test_many_lawsuit_headlines_leave_room_for_rivals(self):
+        legal = [(f"Test Inc. {what} lawsuit", TODAY - dt.timedelta(days=5 + 20 * i)) for i, what in enumerate((
+            "loses a patent", "settles a pension", "faces a privacy", "wins dismissal of a fraud",
+            "is hit with an antitrust", "appeals a jury verdict in a product", "answers a shareholder", "settles a wage"))]
+        rivals = [("Rival wins market share from Test Inc.", TODAY - dt.timedelta(days=12)),
+                  ("Competitor undercuts Test Inc. prices", TODAY - dt.timedelta(days=70))]
+
+        def answer(url, params, **kwargs):
+            if "lawsuit" in params["q"]:
+                return rss(legal, first=100).get.return_value
+            if "competitor" in params["q"]:
+                return rss(rivals, first=200).get.return_value
+            return rss(self.GENERAL).get.return_value
+        session = Mock()
+        session.get.side_effect = answer
+        result = m.news_items(session, "TS", "US", "Test Inc.", TODAY, days=m.FIRST_LOOKBACK_DAYS)
+        titles = [row["title"] for row in result][:m.RISK_LIMIT[m.FIRST_LOOKBACK_DAYS]]
+        self.assertIn("Rival wins market share from Test Inc.", titles)
+        self.assertIn("Competitor undercuts Test Inc. prices", titles)
+        self.assertEqual(sum("lawsuit" in title for title in titles), 6)
 
     def test_chinese_rival_headline_without_a_finance_word_is_kept(self):
         session = feeds([("台積電11月營收創新高", TODAY - dt.timedelta(days=3))],

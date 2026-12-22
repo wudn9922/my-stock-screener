@@ -122,7 +122,8 @@ export function trustedCitationNumber(row: Receipt, text: string): boolean {
   if (!target) return false;
   return fold(text).split(clause).some(piece => {
     const markers = piece.match(marker);
-    if (markers?.length !== 1 || markers[0] !== `[${row.id}]` || !rightPeriod(row, piece)) return false;
+    // The same id may repeat in one clause; another id may not.
+    if (!markers || new Set(markers).size !== 1 || markers[0] !== `[${row.id}]` || !rightPeriod(row, piece)) return false;
     const value = piece.replace(marker, '').replace(quarters(), '').replace(periods(), '').replace(fy(), '');
     return [...value.matchAll(tokens())].some(token => same(tokenMeasure(token, value, target.currency === 'TWD'), target));
   });

@@ -480,6 +480,30 @@
    },
    "text": "假設 [Q1] 40。",
    "expected": false
+  },
+  {
+   "receipt": {
+    "id": "Q2",
+    "number": "53%",
+    "excerpt": "2026-11 電源及零組件占當月合併營收 53%（公司公布，未查核）。",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設電源及零組件（2026-11 占當月合併營收 53% [Q2]）中最多一半受影響，上限為 26.5%（由 53% [Q2] 之半數推得）。",
+   "expected": true
+  },
+  {
+   "receipt": {
+    "id": "Q2",
+    "number": "53%",
+    "excerpt": "2026-11 電源及零組件占當月合併營收 53%（公司公布，未查核）。",
+    "source": "official-issuer-release",
+    "date": "2026-12-09",
+    "period": "2026-11"
+   },
+   "text": "假設電源及零組件（2026-11 占當月合併營收 53% [Q2]）與 [Q1] 合計受影響。",
+   "expected": false
   }
  ]
 }
