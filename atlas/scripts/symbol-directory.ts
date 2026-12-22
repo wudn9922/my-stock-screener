@@ -10,6 +10,8 @@
  * receipts (TDR, 存託憑證: few, thinly traded, their EPS/P/E is not comparable to common shares).
  */
 
+import type { SymbolCatalogDocument, SymbolCatalogEntry, SymbolCatalogSource } from '../src/market-data/SymbolCatalog';
+
 export type DirectoryExchange = 'TWSE' | 'TPEx' | 'NASDAQ' | 'NYSE' | 'NYSE American' | 'NYSE Arca' | 'Cboe BZX' | 'IEX';
 export type DirectoryItem = [symbol: string, name: string, exchange: DirectoryExchange];
 
@@ -35,14 +37,17 @@ export interface IsinRow {
   note: string;
 }
 
-function decodeEntities(value: string): string {
+/** Official pages and open data publish names such as `元大S&amp;P500`. `&amp;` is decoded last, so nothing decodes twice. */
+export function decodeEntities(value: string): string {
   return value
     .replace(/&nbsp;/gi, ' ')
-    .replace(/&amp;/gi, '&')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&quot;/gi, '"')
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)));
+    .replace(/&apos;/gi, "'")
+    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&amp;/gi, '&');
 }
 
 function cellText(html: string): string {
@@ -122,7 +127,7 @@ export function taiwanItemsFromIssuerList(rows: readonly unknown[], exchange: 'T
     if (typeof row !== 'object' || row === null) continue;
     const record = row as Record<string, unknown>;
     const code = recordValue(record, '公司代號', 'SecuritiesCompanyCode', 'Code');
-    const name = recordValue(record, '公司簡稱', 'CompanyAbbreviation', 'CompanyName', 'Name');
+    const name = decodeEntities(recordValue(record, '公司簡稱', 'CompanyAbbreviation', 'CompanyName', 'Name')).trim();
     if (!/^[0-9]{4}$/.test(code) || !name) continue;
     const symbol = `${code}.${suffix}`;
     if (seen.has(symbol)) continue;
@@ -140,8 +145,72 @@ export function taiwanItemsFromCatalog(document: unknown, exchange: 'TWSE' | 'TP
     const value = entry as { symbol?: unknown; ticker?: unknown; name?: unknown; market?: unknown; kind?: unknown };
     if (value.kind !== 'stock' || value.market !== exchange) return [];
     if (typeof value.ticker !== 'string' || !/^[0-9]{4}$/.test(value.ticker) || typeof value.name !== 'string') return [];
-    return [[`${value.ticker}.${exchange === 'TWSE' ? 'TW' : 'TWO'}`, value.name.trim(), exchange]];
+    return [[`${value.ticker}.${exchange === 'TWSE' ? 'TW' : 'TWO'}`, decodeEntities(value.name).trim(), exchange]];
   });
+}
+
+// ------------------------------------------------- Taiwan ETFs (public/symbols/taiwan.json) ----
+
+/** ETF codes start with 00 (0050, 006201, 00679B, 00635U); ETNs use 02, REITs 01, and warrants 03-08 / 7. */
+const TW_ETF_CODE = /^00[0-9]{2,4}[A-Z]?$/;
+
+function fundEntry(ticker: string, name: string, market: 'TWSE' | 'TPEx'): SymbolCatalogEntry {
+  return { symbol: `${ticker}.${market === 'TWSE' ? 'TW' : 'TWO'}`, ticker, name, market, kind: 'etf' };
+}
+
+/** ETF section of one market's ISIN page, bond, futures (U) and leveraged/inverse (L/R) ETFs included. */
+export function taiwanFundsFromIsin(rows: readonly IsinRow[], market: 'TWSE' | 'TPEx'): SymbolCatalogEntry[] {
+  const expectedMarket = market === 'TWSE' ? '上市' : '上櫃';
+  return rows
+    .filter((row) => TW_ETF_CODE.test(row.code) && /ETF|指數股票型/i.test(row.section) && row.market.startsWith(expectedMarket))
+    .map((row) => fundEntry(row.code, row.name, market));
+}
+
+/**
+ * Fallback: TWSE `t187ap47_L` funds / TPEx `tpex_mainboard_daily_close_quotes`. Selected by code only:
+ * the published 基金類型 wording drops the futures-trust ETFs (00635U, 00642U).
+ */
+export function taiwanFundsFromList(rows: readonly unknown[], market: 'TWSE' | 'TPEx'): SymbolCatalogEntry[] {
+  return rows.flatMap((row) => {
+    if (typeof row !== 'object' || row === null) return [];
+    const record = row as Record<string, unknown>;
+    const code = recordValue(record, '基金代號', 'SecuritiesCompanyCode').toUpperCase();
+    const name = decodeEntities(recordValue(record, '基金簡稱', 'CompanyName')).trim();
+    return TW_ETF_CODE.test(code) && name ? [fundEntry(code, name, market)] : [];
+  });
+}
+
+/**
+ * Next taiwan.json: fresh stocks and ETFs replace the previous rows by code. A market whose ETF list is null
+ * keeps its previous ETFs and their source date. Earlier stock rows (TDRs, delisted) stay for name lookups.
+ */
+export function refreshCatalog(
+  previous: SymbolCatalogDocument,
+  stocks: readonly DirectoryItem[],
+  funds: Record<'TWSE' | 'TPEx', { items: readonly SymbolCatalogEntry[]; url: string } | null>,
+  fetchedAt: string,
+): SymbolCatalogDocument {
+  const fresh = [funds.TWSE, funds.TPEx].flatMap((part) => part?.items ?? []);
+  const rows: SymbolCatalogEntry[] = [
+    ...stocks.map(([symbol, name, exchange]): SymbolCatalogEntry =>
+      ({ symbol, ticker: symbol.split('.')[0]!, name, market: exchange as 'TWSE' | 'TPEx', kind: 'stock' })),
+    ...fresh,
+    ...previous.entries.filter((entry) => entry.kind === 'stock' || !funds[entry.market])
+      .map((entry) => ({ ...entry, name: decodeEntities(entry.name).trim() })),
+  ];
+  const entries = new Map<string, SymbolCatalogEntry>();
+  for (const row of rows) if (!entries.has(row.ticker)) entries.set(row.ticker, row);
+  const sources: SymbolCatalogSource[] = previous.sources.filter((source) => source.kind !== 'fund-directory' || !funds[source.market]);
+  for (const market of ['TWSE', 'TPEx'] as const) {
+    const part = funds[market];
+    if (part) sources.push({ market, kind: 'fund-directory', url: part.url, fetchedAt });
+  }
+  return {
+    version: 1,
+    fetchedAt,
+    sources,
+    entries: [...entries.values()].sort((a, b) => a.symbol.localeCompare(b.symbol)),
+  };
 }
 
 // ------------------------------------------------------------------------- US (NasdaqTrader) ----

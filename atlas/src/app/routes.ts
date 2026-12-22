@@ -142,7 +142,8 @@ function pageFromPath(path: string): { page: Page; view?: 'indices' | 'commoditi
 
 /** Raw symbol text; the chart validates and resolves it (and explains invalid input). */
 function cleanSymbol(value: string | null): string | undefined {
-  const symbol = value?.trim().toUpperCase();
+  // US share classes: BRK.B is spelled BRK-B by the data sources (.TW/.TWO codes start with a digit).
+  const symbol = value?.trim().toUpperCase().replace(/^([A-Z]{1,5})\.([A-Z])$/, '$1-$2');
   return symbol ? symbol.slice(0, MAX_SYMBOL * 2) : undefined;
 }
 
