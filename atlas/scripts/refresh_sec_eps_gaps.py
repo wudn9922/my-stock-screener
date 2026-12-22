@@ -95,14 +95,14 @@ def eligible(doc, key):
             and "split-check-pending" not in (doc.get("quality", {}).get("issues") or []))
 
 
-def evidence(facts, parsed, kind, row, fy, fq, today):
-    """Require one original filing, one duration, and directly reported whole-company EPS."""
+def evidence(facts, parsed, kind, row, fy, fq, today, fields=FIELDS, quarter_days=(80, 100)):
+    """Require one original filing and one duration for every named field (default: with whole-company EPS)."""
     end = row["end"]
     annual = kind == "annual"
     form, fp = ("10-K", "FY") if annual else ("10-Q", f"Q{fq}")
     concepts = parsed.period_concepts[kind, end]
     matches = None
-    for name in FIELDS:
+    for name in fields:
         tags = concepts.get(name, [])
         value = row["values"].get(name)
         if (len(tags) != 1 or tags[0] in sec_parse.CONTINUING_CONCEPTS or value is None
@@ -117,7 +117,7 @@ def evidence(facts, parsed, kind, row, fy, fq, today):
                     or not end <= r["filed"] <= today or not re.fullmatch(r"\d{10}-\d{2}-\d{6}", r.get("accn") or "")):
                 continue
             days = fin.days_between(r["start"], end) + 1
-            if not (350 <= days <= 380 if annual else 80 <= days <= 100):
+            if not (350 <= days <= 380 if annual else quarter_days[0] <= days <= quarter_days[1]):
                 continue
             if r.get("val") != value:  # conflicting original facts are not a basis for automatic edits
                 return None
@@ -154,7 +154,28 @@ def receipt_annual_end(doc, annual, parsed, facts, now):
     return True
 
 
-def repair(doc, key, cik, end, facts, now, *, append_only=False):
+def append_row(document, kind, row, columns, issues):
+    """Add one period after the stored ones; every column gets a cell and no stored cell changes."""
+    series = document[kind]
+    n = len(series["end"])
+    values = series["values"]
+    for name in set(values) | set(row["values"]):
+        values.setdefault(name, [None] * n).append(row["values"].get(name))
+    columns = {**row["extra"], "end": row["end"], "src": "sec", **columns}
+    for name in columns:
+        series.setdefault(name, [None] * n)
+    for name, column in series.items():
+        if isinstance(column, list) and len(column) == n:
+            column.append(columns.get(name))
+    grade = document["quality"]
+    grade["quarters" if kind == "quarterly" else "annualYears"] = n + 1
+    added = sorted(issues)
+    if row["values"].get("equity", 1) <= 0:
+        added.append("negative-equity")
+    grade["issues"] = list(dict.fromkeys(grade["issues"] + added))
+
+
+def repair(doc, key, cik, end, facts, now):
     """Preserve stored rows/overlays verbatim except proven empty SEC EPS cells."""
     if not eligible(doc, key) or not facts:
         return None
@@ -163,13 +184,11 @@ def repair(doc, key, cik, end, facts, now, *, append_only=False):
     if parsed.skip or parsed.cik != cik or "foreign-filer" in parsed.issues:
         return None
     current = {kind: {p["end"]: p for p in getattr(parsed, kind)} for kind in ("annual", "quarterly")}
-    if append_only:
-        end = max(current["quarterly"], default=None)
     result = deepcopy(doc)
     today = now.date().isoformat()
     last_split = max((day for day, _ in stored["events"]), default="")
     changed = set()
-    for kind, i in () if append_only else holes(doc):
+    for kind, i in holes(doc):
         series = result[kind]
         prior = stored[kind][i]
         extra = prior["extra"]
@@ -201,7 +220,7 @@ def repair(doc, key, cik, end, facts, now, *, append_only=False):
     if (new and prior and max(current["quarterly"]) == end and anchor >= last_split
             and previous["src"] == "sec" and q["fq"][-1] in (1, 2, 4)
             and 80 <= fin.days_between(anchor, end) <= 100
-            and (append_only or near_month_end(end))
+            and near_month_end(end)
             and all(previous["values"].get(k) is not None and previous["values"][k] == prior["values"].get(k)
                     for k in ("revenue", "netIncome", "epsDiluted", "dilutedShares"))
             and not fin.share_jump([[previous, new]])):
@@ -220,25 +239,10 @@ def repair(doc, key, cik, end, facts, now, *, append_only=False):
             for i, existing in enumerate(q["end"])
         ) if receipt else False
         if receipt and not already_stored and fin.days_between(anchor, receipt["start"]) == 1:
-            n = len(q["end"])
-            values = q["values"]
-            for name in set(values) | set(new["values"]):
-                values.setdefault(name, [None] * n).append(new["values"].get(name))
-            columns = {**new["extra"], "end": end, "fy": fy, "fq": fq, "src": "sec", "epsFiling": receipt}
-            for name in columns:
-                q.setdefault(name, [None] * n)
-            for name, column in q.items():
-                if isinstance(column, list) and len(column) == n:
-                    column.append(columns.get(name))
-            grade = result["quality"]
-            grade["quarters"] = n + 1
-            added = sorted(parsed.period_issues["quarterly", end])
-            if new["values"].get("equity", 1) <= 0:
-                added.append("negative-equity")
-            grade["issues"] = list(dict.fromkeys(grade["issues"] + added))
+            append_row(result, "quarterly", new, {"fy": fy, "fq": fq, "epsFiling": receipt},
+                       parsed.period_issues["quarterly", end])
             changed.add(("quarterly", end))
-    annual_receipted = append_only and receipt_annual_end(result, current["annual"], parsed, facts, now)
-    if not changed and not annual_receipted:
+    if not changed:
         return None
     concepts = result.setdefault("secConcepts", {})
     for identity in sorted(changed):

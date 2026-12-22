@@ -52,7 +52,8 @@ jobs:
           ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
            (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && 60 || 30 }}
+    # 各步驟時間上限合計約 22 分（Yahoo 600 秒、SEC EPS 90＋150 秒、全市場輪替 480 秒），另加連線重試、還原與發布約 8 分。
+    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && 60 || 40 }}
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -98,6 +99,7 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u atlas/scripts/fill_financial_q4.py --target "$Q4_TARGET"
 
+      # 只補缺的季度：SEC 已有新季的公司優先（市值大者先，保留名額給小公司與重試），每次最多 400 家，約一週多補完落後。
       - name: Rotate through full-market US SEC statements
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas

@@ -90,9 +90,16 @@ SOURCE_VALUES = (*OFFICIAL_SOURCES, "yahoo")
 SEC_CHECKED_KEY = "secCheckedAt"
 SEC_MARKET_ATTEMPT_KEY = "secMarketAttemptedAt"
 SEC_MARKET_OUTCOME_KEY = "secMarketOutcome"
+SEC_MARKET_HELD_KEY = "secMarketHeldReason"
 SEC_MARKET_STATUS_KEY = "secMarketQuarterStatus"
 SEC_MARKET_ROTATION_KEY = "usSecMarketRotation"
 SEC_MARKET_OUTCOMES = ("advanced", "no-verified-new-quarter")
+# Why the last SEC check could not bring the file up to date (sec_quarter_append.py)
+SEC_MARKET_HELD_REASONS = (
+    "no-sec-ticker", "no-company-facts", "no-newer-quarter", "unsupported-basis", "short-history",
+    "identity-mismatch", "anchor-not-sec", "anchor-unverified", "anchor-conflict", "quarter-gap", "period-label",
+    "filing-unverified", "concept-changed", "share-basis", "restated", "q4-unreconciled", "invalid-facts",
+)
 SEC_MARKET_QUARTER_STATUSES = ("independent-basis", "stale", "usable", "unavailable")
 SEC_MARKET_RUN_STATUSES = ("checked", "no-request", "source-hold", "no-contact")
 REQUEST_DELAY = 0.15
@@ -1985,6 +1992,9 @@ def carry_sec_market_checkpoint(item, previous, key, document, today):
         outcome = previous.get(SEC_MARKET_OUTCOME_KEY)
         if outcome in SEC_MARKET_OUTCOMES:
             item[SEC_MARKET_OUTCOME_KEY] = outcome
+        reason = previous.get(SEC_MARKET_HELD_KEY)
+        if reason in SEC_MARKET_HELD_REASONS:
+            item[SEC_MARKET_HELD_KEY] = reason
     status = previous.get(SEC_MARKET_STATUS_KEY)
     if status in SEC_MARKET_QUARTER_STATUSES:
         item[SEC_MARKET_STATUS_KEY] = status
