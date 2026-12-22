@@ -2903,6 +2903,9 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
                 and not sec_releases.history_read(company["symbol"])):
             # Half a year of SEC earnings releases is read before analysis; wait for it within the cohort.
             priority += 0.5
+        if 1 <= priority < 2 and old.get("affectedEarningsRatio") is not None:
+            # Reports without any estimate are the weakest ones on the site, so they are redone first.
+            priority += 0.25
         # Keep existing ordering within cohorts; no evidence tier blocks either market.
         tier = 2
         if company["market"] == "US":
@@ -2933,14 +2936,18 @@ class NewsPacer:
 
 # Reports written on this day before this time were stamped as reviewed while the news feed answered 503.
 UNREAD_STAMP = ("2026-12-22", dt.datetime(2026, 12, 22, 5, tzinfo=dt.timezone.utc))
+# Half-year reports without a ratio written before this had no company figure to cite; they are redone once.
+NUMBERS_SINCE = dt.datetime(2026, 12, 22, 12, tzinfo=dt.timezone.utc)
 
 
 def half_year_reviewed(report):
     """The day a report's analysis last read about half a year of evidence, carried by later refreshes."""
     value = report.get("halfYearReviewedOn") if isinstance(report, dict) else None
-    if value == UNREAD_STAMP[0]:
+    blank = isinstance(value, str) and report.get("affectedEarningsRatio", 0) is None
+    if value == UNREAD_STAMP[0] or blank:
         try:
-            if dt.datetime.fromisoformat(report["generatedAt"]) < UNREAD_STAMP[1]:
+            written = dt.datetime.fromisoformat(report["generatedAt"])
+            if value == UNREAD_STAMP[0] and written < UNREAD_STAMP[1] or blank and written < NUMBERS_SINCE:
                 return None
         except (KeyError, TypeError, ValueError):
             return None
