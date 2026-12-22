@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 import _test_paths  # noqa: F401
 import build_financials as fin
 import sec_history_heal as history
+import split_follow
 from test_sec_quarter_aliases import make_doc
 from test_sec_quarter_append import CIK, NOW, QUARTER_ENDS, TAGS, company, quarter, stored, year
 
@@ -302,6 +303,18 @@ class HealTests(unittest.TestCase):
         self.assertIsNone(reason)
         self.assertEqual(result["quarterly"]["values"]["epsDiluted"], [.5] * 11)
         splits.fetch_chart.assert_not_called()
+
+    def test_a_file_moved_over_a_split_no_report_carries_yet_still_matches_sec(self):
+        """split_follow.carry before the third quarter is filed: its gaps heal, and the next report joins without a jump."""
+        full = split_follow.carry(stored(WITH_Q4[:-1], YEARS), [["2026-08-01", 2]], 2)
+        cut = without(full, "quarterly", "2025-06-30")
+        before = company(FILED[:-1], YEARS)
+        self.same(self.heal(cut, before)[0], full)
+        cut["split"].pop("carried")
+        self.assertNotIn("2025-06-30", self.heal(cut, before)[0]["quarterly"]["end"])
+        result, reason, _ = self.heal(full, self.split_company(), splits=chart())
+        self.assertIsNone(reason)
+        self.assertEqual(result["quarterly"]["values"]["epsDiluted"], [.5] * 11)
 
     def test_a_share_jump_without_a_matching_split_is_held(self):
         doc = stored(WITH_Q4[:-1], YEARS)
