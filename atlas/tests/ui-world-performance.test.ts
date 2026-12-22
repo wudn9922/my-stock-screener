@@ -8,6 +8,7 @@ import {
   closeAtOrBefore,
   mapWithConcurrency,
   minusMonths,
+  overlayRange,
   performanceRow,
   periodReturn,
   rebase,
@@ -413,4 +414,24 @@ describe('Sydney XASX source-confirmed close', () => {
       expect(check(raw, [bars[0]!, row(previousOpen + 300, 98), current])).toMatchObject({ day, last: 104, r1d: null });
     });
   }
+});
+
+describe('overlayRange', () => {
+  const leftPixels = (bars: number, width: number) => {
+    const { from, to } = overlayRange(bars, width);
+    return (-from / (to - from)) * width;
+  };
+  it.each([23, 65, 130, 250])('keeps %i bars close to the left edge on a wide screen without cutting the first label', bars => {
+    for (const width of [700, 1000, 1220]) {
+      expect(leftPixels(bars, width)).toBeGreaterThanOrEqual(38);
+      expect(leftPixels(bars, width)).toBeLessThanOrEqual(90);
+    }
+  });
+  it('leaves the phone range as it was', () => {
+    expect(overlayRange(65, 280)).toEqual({ from: -11, to: 68 });
+    expect(overlayRange(250, 280)).toEqual({ from: -40, to: 264 });
+  });
+  it('still leaves room before the chart has a width', () => {
+    expect(overlayRange(65, 0)).toEqual({ from: -11, to: 68 });
+  });
 });
