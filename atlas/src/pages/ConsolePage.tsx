@@ -653,11 +653,14 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       )}
       {/* 清單 tab: below the list (in 持股 the panel renders later and must stay first on phones).
           Desktop 我的 is the settings section; the compact 我的 overview renders its own card above. */}
-      {(section === 'lists' ? listsView === 'lists' : section === 'settings' && !compact) && <UpcomingEventsCard lists={document.lists} />}
-      {section === 'settings' && <a className="console-card console-watchlist-link" href="?page=watchlist" onClick={event => {
-        if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-        event.preventDefault(); navigate({ page: 'watchlist' });
-      }}>自選清單 →</a>}
+      {section === 'lists' && listsView === 'lists' && <UpcomingEventsCard lists={document.lists} />}
+      {section === 'settings' && <div className="console-overview">
+        {!compact && <UpcomingEventsCard lists={document.lists} />}
+        <a className="console-card console-watchlist-link" href="?page=watchlist" onClick={event => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault(); navigate({ page: 'watchlist' });
+        }}>自選清單 →</a>
+      </div>}
       {section === 'settings' && <div className="segmented console-tabs" role="group" aria-label="控制台分頁">
         <button
           type="button"
