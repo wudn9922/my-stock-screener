@@ -7,6 +7,8 @@ import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import type { TimeBand } from './rates/TimeBands';
 import { ResearchNote } from './research/Common';
 import { useCompactLayout } from './useCompactLayout';
+import { SignalTile } from './SignalOverview';
+import { signalCardId } from './signalOverviewSlot';
 import './marketWarnings.css';
 
 const ratio = (value: number | null | undefined) => value == null ? '資料不足' : `${(value * 100).toFixed(1)}%`;
@@ -72,6 +74,8 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
     currentMarketDrawdown(report.indices[cfg.indices[0]!]?.series ?? [], report.asOf);
   const correction = drawdown != null && drawdown >= params.correctionDrop;
   return <>
+    <SignalTile signal="warning" value={correction ? '修正中' : `${latest.warning_level} 項亮燈`} alert={correction || latest.warning_level > 0}
+      note={correction ? '本警示暫不適用' : `${observed} 項觀察 · ${unknown} 項資料不足`} />
     <button type="button" className="mw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(value => !value)}>
       <span className="mw-summary-text"><b>多頭末期警示</b><small>{observed} 項觀察 · {unknown} 項資料不足</small></span>
       <span className="mw-summary-count">{correction ? <b>修正中</b> : <><b>{latest.warning_level}</b><small> 項亮燈</small></>}</span>
@@ -86,7 +90,7 @@ function WarningBody({ data, market, report }: { data: MarketWarnings; market: '
     <ul className="mw-lights">{lights.map(light => <li key={light.label} data-state={light.na || light.value === null ? 'na' : light.value ? 'warning' : 'off'}>
       <i aria-hidden="true" /><span>{light.label}</span><b>{light.na ? '不適用（無歷史驗證）' : light.value === null ? (light.reason ?? '資料不足') : light.value ? '警示' : '未亮燈'}</b>
     </li>)}</ul>
-    <div className="mw-chart-block">
+    <div className="mw-chart-block mw-chart-main">
       <div className="mw-tools"><label>指數<select aria-label="警示指數" value={selected} onChange={event => setSelected(event.target.value)}>{cfg.indices.map(symbol => <option key={symbol}>{symbol}</option>)}</select></label>
         <label>窗口<select aria-label="警示價量窗口" value={window} onChange={event => setWindow(Number(event.target.value) as typeof window)}>{params.windows.map(value => <option key={value} value={value}>{value} 日</option>)}</select></label></div>
       <p className="source-note">{index.validated ? '僅台股有歷史參考價值' : '此指數無歷史驗證'}{index.proxy ? ` · 成交量代理 ${index.proxy}` : ''} · {sourceLabel(index.meta?.price.source)}{index.proxy && index.meta?.volume ? ` · 量來源：${sourceLabel(index.meta.volume.source)}` : ''}</p>
@@ -134,7 +138,7 @@ export function MarketWarningCard({ market }: { market: 'tw' | 'us' }) {
   const result = loaded?.retry === retry ? loaded.result : undefined;
   const report = result?.data?.markets[market];
   const ready = !!result?.data && !!report && 'asOf' in report;
-  return <section className="card market-warning-card" aria-label="多頭末期警示" data-ready={ready ? '' : undefined}><h2>多頭末期警示 <small>{market === 'tw' ? '台股' : '美股'}</small></h2>
+  return <section className="card market-warning-card" id={signalCardId('warning')} aria-label="多頭末期警示" data-ready={ready ? '' : undefined}><h2>多頭末期警示 <small>{market === 'tw' ? '台股' : '美股'}</small></h2>
     {result?.data && report ? 'asOf' in report ? <WarningBody key={market} data={result.data} market={market} report={report} /> : <div role="status">
       <p className="mw-update-note">本市場未更新：{report.update.reason}。尚無可保留的已發布資料。</p>
       <button type="button" onClick={() => setRetry(value => value + 1)}>重試警示資料</button>

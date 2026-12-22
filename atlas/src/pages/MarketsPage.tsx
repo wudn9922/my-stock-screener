@@ -13,6 +13,9 @@ import { BreakoutCard } from '../ui/BreakoutCard';
 import { BreakoutWarningCard } from '../ui/BreakoutWarningCard';
 import { MarketWarningCard } from '../ui/MarketWarningCard';
 import { MarginTemperatureCard } from '../ui/MarginTemperatureCard';
+import { SignalOverview } from '../ui/SignalOverview';
+import { SignalOverviewSlot } from '../ui/signalOverviewSlot';
+import { useCompactLayout } from '../ui/useCompactLayout';
 import { marketIndexTick } from '../chart/MarketTimeLabels';
 import { MiniChart } from '../ui/MiniChart';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
@@ -138,6 +141,9 @@ function sourceSummary(indices: readonly IndexStatus[]) {
 function MarketView({ report, market, openChart }: { report: Report; market: MarketKey } & Pick<PageProps, 'openChart'>) {
   const data = report.markets.find((entry) => entry.key === market);
   const meta = MARKET_META[market];
+  const compact = useCompactLayout();
+  const [overview, setOverview] = useState<HTMLElement | null>(null);
+  const hasSignals = market === 'tw' || market === 'us';
   const { sources, asOf } = sourceSummary(data?.indices ?? []);
   const summaryDates = [...new Set(data?.indices.map(index => index.asOf).filter(Boolean).map(date => formatDateTime(date, false)))];
   const counts = useMemo(() => {
@@ -156,7 +162,10 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
       </div>
     );
   return (
-    <div className="markets-layout">
+    <SignalOverviewSlot value={overview}>
+    {/* data-index-remainder: how many index cards the last desktop row holds, so the LINE summary fills the rest. */}
+    <div className="markets-layout" data-index-remainder={data.indices.length % 3}>
+      {hasSignals && !compact && <SignalOverview key={market} market={market} ref={setOverview} />}
       <section className="markets-main" aria-label={`${data.name || meta.name}指數`}>
         <div className="section-bar">
           <h2>
@@ -191,7 +200,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
         {market === 'tw' && <MarginTemperatureCard />}
       </section>
       <aside className="markets-side">
-        {(market === 'tw' || market === 'us') && (
+        {hasSignals && (
           <>
             <MarketWarningCard key={market} market={market} />
             <BreakoutWarningCard key={`bw-${market}`} market={market} />
@@ -209,6 +218,7 @@ function MarketView({ report, market, openChart }: { report: Report; market: Mar
         </HelpDisclosure>
       </aside>
     </div>
+    </SignalOverviewSlot>
   );
 }
 

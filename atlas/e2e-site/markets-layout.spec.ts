@@ -54,6 +54,32 @@ for (const market of ['tw', 'us'] as const) for (const [device, width, height] o
   await page.setViewportSize({ width, height });
   await open(page, market);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  const boxes = (selector: string) => page.locator(selector).evaluateAll(nodes => nodes.map(node => {
+    const { left, top, width, height } = node.getBoundingClientRect(); return { left, top, width, height }; }));
+  const overview = page.getByRole('navigation', { name: '訊號總覽' });
+  if (width >= 1100) {
+    await expect(overview.getByRole('button')).toHaveCount(market === 'tw' ? 5 : 4);
+    const [grid] = await boxes('.markets-layout');
+    // The LINE summary shares the last index row, so no blank area is left under the index cards.
+    const [line] = await boxes('.line-card'), last = (await boxes('.index-card')).at(-1)!;
+    expect(Math.abs(line!.top - last.top)).toBeLessThanOrEqual(1);
+    expect(Math.abs(line!.top + line!.height - last.top - last.height)).toBeLessThanOrEqual(1);
+    expect(Math.abs(line!.left + line!.width - grid!.left - grid!.width)).toBeLessThanOrEqual(1);
+    for (const card of ['.market-warning-card', '.breakout-warning-card', '.breakout-card', '.breadth-card'])
+      expect((await boxes(card))[0]!.width).toBeGreaterThanOrEqual(grid!.width - 1);
+    for (const chart of [...await boxes('.mw-plot'), ...await boxes('.bw-combined'), ...await boxes('.breadth-chart-canvas')]) {
+      expect(chart.width).toBeGreaterThanOrEqual(480);
+      expect(chart.height).toBeGreaterThanOrEqual(260);
+    }
+    await overview.getByRole('button', { name: /站上 MA20/ }).click();
+    await expect(page.locator('.breadth-card')).toBeInViewport();
+    await expect(page.locator('.breadth-card')).toBeFocused();
+    await page.locator('#main').evaluate(main => { main.scrollTop = 0; });
+  } else {
+    await expect(overview).toHaveCount(0);
+    const tops = (await boxes('.index-card, .market-warning-card, .breakout-card, .breadth-card, .line-card')).map(box => box.top);
+    expect(tops).toEqual([...tops].sort((a, b) => a - b));
+  }
   await picture(page, info.outputPath(`markets-layout-${market}-${device}.png`));
   expect(errors).toEqual([]);
 });

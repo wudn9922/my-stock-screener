@@ -9,6 +9,8 @@ import {
 import { useCompactLayout } from './useCompactLayout';
 import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
 import { expiredWarningSummary } from './marketPresentation';
+import { SignalTile } from './SignalOverview';
+import { signalCardId } from './signalOverviewSlot';
 import './breakoutWarning.css';
 
 const ORDER = ['swing', 'ema20'] as const;
@@ -207,7 +209,7 @@ function MethodBlock({ methodKey, method, data, market, marketKey, v2, activeDay
       <div><dt>近期達成率</dt><dd>{pct(latest.rate)}<small>（{latest.n.toLocaleString('zh-TW')} 筆）</small></dd></div>
       <div><dt>近兩年分位</dt><dd>{rank(latest.pct)}<small>（偏低門檻：≤ P{p.lowPercentile}）</small></dd></div>
     </dl>
-    <CombinedChart market={market} method={method} limit={p.lowPercentile} />
+    <div className="bw-figure"><CombinedChart market={market} method={method} limit={p.lowPercentile} /></div>
     <p className="bw-history">
       {done ? <>過去 {done} 次提醒，{p.horizonDays} 個交易日內大盤跌 {Math.round(p.drawdown * 100)}% 以上 <b>{stats.hits} 次</b>
         （任一天約 {pct(stats.baseHitRate, 0)}）；期間最低價相對起點的平均變動 {signedMove(stats.avgDrawdown, 1)}（任一天 {signedMove(stats.baseAvgDrawdown, 1)}）。</>
@@ -236,6 +238,8 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
   const detailId = useId();
   const p = data.params;
   return <>
+    <SignalTile signal="breakout-warning" value={activeCount ? `${activeCount} ${countLabel}` : expiredLow ? '仍偏低' : v2 ? '未提醒' : '未偏低'}
+      alert={activeCount > 0 || expiredLow} note={methods.map(([, m]) => `${m.label} ${rank(m.latest.pct)}`).join(' · ')} />
     <button type="button" className="bw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(v => !v)}>
       <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <MarketDate value={market.asOf} /></small>{market.update && <small>{market.update.reason}</small>}</span>
       {activeCount > 0 && <span className="bw-summary-count"><b>{activeCount}</b><small>／{methods.length} {countLabel}</small></span>}
@@ -268,7 +272,7 @@ export function BreakoutWarningCard({ market }: { market: 'tw' | 'us' }) {
   }, []);
   const report = result?.data?.markets[market];
   const ready = !!result?.data && !!report && Object.keys(report.methods).length > 0;
-  return <section className="card breakout-warning-card" aria-label="突破達成率警示" data-testid="breakout-warning-card" data-ready={ready ? '' : undefined}>
+  return <section className="card breakout-warning-card" id={signalCardId('breakout-warning')} aria-label="突破達成率警示" data-testid="breakout-warning-card" data-ready={ready ? '' : undefined}>
     <h2>突破達成率警示 <small>{market === 'tw' ? '台股' : '美股'}</small></h2>
     {ready ? <WarningBody key={market} data={result.data!} market={report} marketKey={market} />
       : <p className="muted-text" role="status">{result?.error ?? (result ? '此市場的突破達成率警示尚未產生。' : '正在載入突破達成率警示…')}</p>}

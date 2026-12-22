@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useState } from 'react';
 import { loadMarginTemperature, type MarginTemperature, type TemperatureReading, type TemperatureResult } from '../report/marginTemperature';
 import { MARGIN_COLD_RANGE } from './marketPresentation';
+import { SignalTile } from './SignalOverview';
+import { signalCardId } from './signalOverviewSlot';
 import './marginTemperature.css';
 
 type RangeKey = '3y' | '10y' | 'all';
@@ -147,6 +149,8 @@ export function TemperatureBody({ data }: { data: MarginTemperature }) {
   };
   const current = data.latest;
   return <>
+    <SignalTile signal="margin" value={labelFor(current)} alert={current.hot || current.cold}
+      note={`熱度 ${percent(current.pct)} · 冷度 ${percent(current.mdd)}`} />
     <div className="mt-status-line"><div className="mt-status-tags" aria-label={`目前狀態：${labelFor(current)}`}>
       {current.hot && <span className="mt-label mt-hot">▲ 過熱提醒</span>}
       {current.cold && <span className="mt-label mt-cold">▼ 過冷提醒</span>}
@@ -182,7 +186,7 @@ export function MarginTemperatureCard() {
     void loadMarginTemperature(controller.signal).then(value => { if (!controller.signal.aborted) setResult(value); });
     return () => controller.abort();
   }, []);
-  return <section className="card margin-temperature-card" aria-label="融資餘額溫度" data-testid="margin-temperature-card">
+  return <section className="card margin-temperature-card" id={signalCardId('margin')} aria-label="融資餘額溫度" data-testid="margin-temperature-card">
     <h2>融資餘額溫度 <small>台股上市 · 週資料</small></h2>
     {!result && <p className="muted-text" role="status">正在載入融資溫度…</p>}
     {result?.error && <p className="muted-text" role="status">{result.error}</p>}

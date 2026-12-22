@@ -1,0 +1,143 @@
+/* -- Markets (desktop, 1100px and up): headline numbers, index cards, then full-width signal cards.
+   Selectors start at .markets-layout because the cards' own styles load after this file.
+   The main / side wrappers add no box, so every card sits in one three-column flow. */
+@media (min-width: 1100px) {
+  .markets-layout {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 14px;
+    align-items: start;
+  }
+  .markets-layout > .markets-main,
+  .markets-layout > .markets-side,
+  .markets-layout .index-grid {
+    display: contents;
+  }
+  .markets-layout > *,
+  .markets-layout > .markets-main > *,
+  .markets-layout > .markets-side > * {
+    grid-column: 1 / -1;
+    margin: 0;
+  }
+  .markets-layout .index-card {
+    grid-column: auto;
+    align-self: stretch;
+  }
+  .markets-main > .section-bar { order: 0; }
+  .markets-layout > .signal-overview { order: 1; }
+  .markets-layout .index-card,
+  .markets-main > .muted-text { order: 2; }
+  .markets-side > .line-card { order: 3; }
+  .markets-main > .margin-temperature-card { order: 4; }
+  .markets-side > .market-warning-card { order: 5; }
+  .markets-side > .breakout-warning-card { order: 6; }
+  .markets-side > .breakout-card { order: 7; }
+  .markets-side > .breadth-card { order: 8; }
+  .markets-side > .news-digest-card { order: 9; }
+  .markets-side > .help-disclosure { order: 10; }
+
+  /* The LINE summary takes the cells left in the last index row and scrolls inside that row's height. */
+  .markets-layout:is([data-index-remainder='1'], [data-index-remainder='2']) .line-card {
+    display: flex;
+    flex-direction: column;
+    align-self: stretch;
+    contain: size;
+  }
+  .markets-layout[data-index-remainder='1'] .line-card { grid-column: span 2; }
+  .markets-layout[data-index-remainder='2'] .line-card { grid-column: span 1; }
+  .markets-layout .line-card > .card-head { flex: none; }
+  .markets-layout .line-card > :is(.line-blocks, .line-raw) {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+  }
+
+  .signal-overview {
+    display: grid;
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .signal-overview > div {
+    display: grid;
+    min-height: 88px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+  }
+  .signal-overview > div:empty::before {
+    content: attr(data-label);
+    padding: 12px 14px;
+    color: var(--text-3);
+    font-size: 12px;
+  }
+  .signal-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    min-width: 0;
+    padding: 12px 14px;
+    border: 0;
+    border-radius: 12px;
+    background: none;
+    color: var(--text-2);
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+  }
+  .signal-tile:hover { background: var(--surface-2); }
+  .signal-tile:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+  .signal-tile span { font-size: 12px; }
+  .signal-tile b { color: var(--text); font-size: 20px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; }
+  .signal-tile[data-alert] b { color: var(--warn); }
+  .signal-tile small { color: var(--text-3); font-size: 11px; line-height: 1.5; }
+  .markets-layout [id^='signal-'] { scroll-margin-top: 80px; }
+  .markets-layout [id^='signal-']:focus { outline: none; }
+
+  /* 多頭末期警示: status beside its lights, the index chart across, the other two charts side by side. */
+  .markets-layout .market-warning-card .mw-detail {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 24px;
+  }
+  .markets-layout .mw-detail > * { grid-column: 1 / -1; }
+  .markets-layout .mw-detail > :is(.mw-score, .mw-purpose) { grid-column: 1; }
+  .markets-layout .mw-detail > .mw-lights { grid-column: 2; grid-row: 1 / span 2; margin: 0; }
+  .markets-layout .mw-detail > .mw-chart-block:not(.mw-chart-main) { grid-column: auto; }
+  .markets-layout .mw-detail > .mw-chart-block:not(.mw-chart-main) > :is(.mw-values, .mw-latest) { min-height: 42px; margin: 8px 0; }
+  .markets-layout .market-warning-card .mw-plot { height: 260px; }
+  .markets-layout .market-warning-card .mw-chart-main .mw-plot { height: 300px; }
+
+  /* 突破達成率警示: numbers on the left, their chart on the right, tables across. */
+  .markets-layout .breakout-warning-card .bw-method {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-rows: auto auto auto 1fr;
+    gap: 0 24px;
+  }
+  .markets-layout .bw-method > * { grid-column: 1 / -1; }
+  .markets-layout .bw-method > :is(.bw-method-head, .bw-context, .bw-values, .bw-history) { grid-column: 1; }
+  .markets-layout .bw-method > .bw-figure { grid-column: 2; grid-row: 1 / span 4; min-width: 0; }
+  .markets-layout .breakout-warning-card .bw-chart.bw-combined { height: 300px; }
+  .markets-layout .bw-notes { columns: 2; column-gap: 24px; }
+  .markets-layout .bw-notes > * { break-inside: avoid; }
+
+  /* 突破條件達成率: the three entry methods next to each other. */
+  .markets-layout .bo-history { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
+  .markets-layout .bo-rule-picker { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .markets-layout .bo-list { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .markets-layout .bo-row { align-content: start; }
+  .markets-layout .bo-history-chart { height: 200px; }
+
+  /* 市場寬度: readings on the left, history chart on the right. */
+  .markets-layout .breadth-layout {
+    display: grid;
+    grid-template-columns: 340px minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    gap: 14px 24px;
+  }
+  .markets-layout .breadth-readings { display: grid; gap: 14px; align-content: start; }
+  .markets-layout .breadth-layout > .breadth-chart { grid-column: 2; grid-row: 1 / span 2; min-width: 0; }
+  .markets-layout .breadth-layout > .breadth-foot { grid-column: 1; }
+  .markets-layout .breadth-chart-canvas { height: 300px; }
+}
