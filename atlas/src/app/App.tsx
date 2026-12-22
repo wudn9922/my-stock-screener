@@ -230,6 +230,8 @@ export interface ChartWorkspaceProps {
   onManageLists?: () => void;
 }
 
+/** SMA 20 prints as MA20 on phones, the name the index cards already use. */
+const phoneAverageName = (type: string, period: number) => (type === 'SMA' ? 'MA' : type) + period;
 export function App({
   active = true,
   request = null,
@@ -394,8 +396,10 @@ export function App({
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
   const chartVolumeLabel = symbol === '^TWII' ? '來源量（口徑待確認）' : '成交量';
-  // Phones print a plain 成交量 as 量; a label that carries a caveat stays whole.
+  // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
+  // full text (and the note in each value's title) and prints 來源量.
   const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
+  const volumeLabelShort = symbol === '^TWII' ? '來源量' : undefined;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -1241,7 +1245,7 @@ export function App({
   const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
   const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const narrowFlow = useNarrowForeignFlow();
-  const compactFlow = useCompactForeignFlow() && /\.TWO?$/.test(symbol);
+  const compactFlow = useCompactForeignFlow() && (isIndex || /\.TWO?$/.test(symbol));
   // The native axes align across all panes. Use stable plot columns on
   // narrow OTC charts so showing or hiding foreign flow does not zoom candles.
   const [listedPane, setListedPane] = useState<string>();
@@ -2048,7 +2052,8 @@ export function App({
                         key={i.id}
                         data-indicator-id={i.id}
                       >
-                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined} style={{ color: i.color }}>
+                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined}
+                          data-short={i.type === 'Volume' ? volumeLabelShort : repeatedPeriod ? undefined : phoneAverageName(i.type, i.period)} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
@@ -2066,14 +2071,14 @@ export function App({
                   {showsDefaultMovingAverage(s, tf) && (
                     <div className="default-ma-chip" data-default-indicator-id={defaultMovingAverage(symbol, tf).id} data-testid="default-ma-chip"
                       title="尚未設定均線時預設顯示，不會儲存為個股均線">
-                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
+                      <span className="indicator-name" data-short={phoneAverageName(defaultMovingAverage(symbol, tf).type, defaultMovingAverage(symbol, tf).period)} style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
 
                       <span className="indicator-value" data-indicator-value />
                     </div>
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark}>{chartVolumeLabel}</span>
+                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort}>{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span data-average-label>MA20</span>

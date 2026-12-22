@@ -190,6 +190,9 @@
   .markets-page .index-card .mini-chart-interactive .mini-chart-canvas {
     top: 0;
   }
+  .markets-page .index-card .mini-chart-readout {
+    top: 0;
+  }
   /* The page footer carries the TradingView attribution (ChartAttribution); the logo would cover candles here. */
   .markets-page .index-card #tv-attr-logo {
     display: none;

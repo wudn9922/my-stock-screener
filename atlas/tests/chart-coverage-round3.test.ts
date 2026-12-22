@@ -1,0 +1,54 @@
+import { afterEach, expect, it, vi } from 'vitest';
+import { ChartEngine } from '../src/chart/ChartEngine';
+import { indexVolumeShort } from '../src/chart/InspectionReadout';
+import { miniChartReadout } from '../src/ui/miniChartReadout';
+
+afterEach(() => vi.unstubAllGlobals());
+const colors = { up: 'red', down: 'green' };
+const at = Date.parse('2026-12-21T01:00:00Z') / 1000;
+const engineFor = (symbol: string, latestPrice: number, phone = true) => Object.assign(Object.create(ChartEngine.prototype), {
+  symbol, latestPrice, compactPhone: { matches: phone }, pricePrecision: 2 });
+
+it('gives index charts the narrow phone axis in whole points, with exact prices everywhere else', () => {
+  for (const [symbol, price, phone, compact, text] of [
+    ['^TWII', 38_667.49, true, true, '38,667'],
+    ['^GSPC', 6_900.55, true, true, '6,901'],
+    ['^VIX', 16.42, true, true, '16.42'],
+    ['^TWII', 38_667.49, false, false, '38,667.49'],
+    ['2330.TW', 1_465, true, true, '1,465.00'],
+    ['NVDA', 1_195.32, true, false, '1,195.32'],
+  ] as const) {
+    const engine = engineFor(symbol, price, phone);
+    expect([symbol, engine.compactScale(), engine.axisPrice(price)]).toEqual([symbol, compact, text]);
+  }
+});
+
+it('gives an index its volume pane only when it has volume', () => {
+  for (const [volume, separate] of [[4_723_000, true], [0, false]] as const) {
+    const engine = Object.assign(engineFor(volume ? '^TWII' : '^VIX', 100), { legacyVolumeVisible: true, timeframe: '1D',
+      indicators: { candlesOnlyScale: false }, bars: [{ volume }], placeDailyVolume: vi.fn() });
+    engine.syncVolumePane([]);
+    expect(engine.placeDailyVolume).toHaveBeenCalledExactlyOnceWith(separate);
+  }
+});
+
+it('shortens index volume for phones and never invents a unit for the Taiwan source quantity', () => {
+  expect(indexVolumeShort(4_723_000, '^TWII')).toBe('472.3萬');
+  expect(indexVolumeShort(991_841_000, '^TWOII')).toBe('99.18萬張');
+  expect(indexVolumeShort(4_512_345_678, '^GSPC')).toBe('45.12億股');
+  expect(indexVolumeShort(4_723_000, '2330.TW')).toBeNull();
+});
+
+it('reads the held candle of a small index chart: date, prices, change, averages and volume', () => {
+  const items = miniChartReadout('^TWII', { time: at, open: 38_500.4, high: 38_700.6, low: 38_400.1, close: 38_667.49 }, 38_544.06,
+    [{ name: 'MA20', value: 38_000.7, color: 'gold' }], 4_723_000, 38_667.49, colors, '2026-12-22');
+  expect(items.map(item => item.text)).toEqual(['12/21', 'O 38,500', 'H 38,701', 'L 38,400', 'C 38,667', '+123 (+0.32%)', 'MA20 38,001', '來源量 472.3萬']);
+  expect(items[0]!.color).toBe('red');
+  expect(items[6]!.color).toBe('gold');
+});
+
+it('keeps cents for a small stock chart and falls back to the open without an earlier candle', () => {
+  const items = miniChartReadout('NVDA', { time: at, open: 196, high: 197.5, low: 194.1, close: 195.32 }, null, [], null, 195.32, colors, '2027-01-04');
+  expect(items.map(item => item.text)).toEqual(['2026/12/21', 'O 196.00', 'H 197.50', 'L 194.10', 'C 195.32', '-0.68 (-0.35%)']);
+  expect(items[0]!.color).toBe('green');
+});

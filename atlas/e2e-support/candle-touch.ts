@@ -1,14 +1,14 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Locator, type Page } from '@playwright/test';
 type XY = { x: number; y: number; };
 type Contact = XY & { id: number; };
 /** Chromium sends trusted multi-point hardware input through CDP. WebKit's
  * public Playwright API only exposes trusted tap(); use its TouchEvent factory
  * for held contact/multi-touch sequence, still exercising its actual canvas and
  * the native v5 handlers/timers rather than calling a chart method. */
-export async function touchSequence(page: Page, chromium: boolean) {
+export async function touchSequence(page: Page, chromium: boolean,
+  target: Locator = page.locator('.chart-host tr:first-child td:nth-child(2) canvas').last()) {
   const cdp = chromium ? await page.context().newCDPSession(page) : null;
   const point = (v: XY, id: number): Contact => ({...v,id});
-  const target = page.locator('.chart-host tr:first-child td:nth-child(2) canvas').last();
   async function send(type:'touchStart'|'touchMove'|'touchEnd', pts:Contact[], changed:Contact[]=pts) {
     if (cdp) {
       await cdp.send('Input.dispatchTouchEvent',{ type, touchPoints:pts.map(p=>({x:p.x,y:p.y,id:p.id,radiusX:3,radiusY:3})) });
