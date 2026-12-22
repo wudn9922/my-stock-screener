@@ -29,7 +29,7 @@ describe('突破達成率警示資料契約', () => {
     const report = (liquidity: object) => ({
       ...payload, markets: { tw, us: {
         ...tw, index: { symbol: '^GSPC', name: 'S&P 500' },
-        update: { status: 'retained', reason: '美股覆蓋不足，沿用 2026-11-19' }, liquidity,
+        update: { status: 'retained', reason: '美股覆蓋不足，沿用 2026-11-20（US current stocks 4880/5452 below 90%）' }, liquidity,
       } },
     });
     const dated = { rule: 'prior-completed-sessions-v1', market: 'us', asOf: tw.asOf,
@@ -41,7 +41,9 @@ describe('突破達成率警示資料契約', () => {
       { ...dated, listed: 1989, coverageUniverse: 1981, unknown: 11 },
     ]) {
       const html = renderWarning(report(invalid), 'us');
-      expect(html).toContain('美股覆蓋不足，沿用 2026-11-19');
+      expect(html).toContain('<p class="bw-retained">沿用 <time dateTime="2026-11-19" title="2026-11-19">11/19</time> 的資料：這次美股資料不夠完整</p>');
+      expect(html).not.toContain('4880/5452');
+      expect(html).not.toContain('11/20');
       expect(html).toContain('38.5%');
       expect(html).not.toContain('日均量須達');
     }
@@ -51,6 +53,7 @@ describe('突破達成率警示資料契約', () => {
     expect(result.error).toBeUndefined();
     expect(result.data?.markets.us).toBeUndefined();
     expect(result.data?.markets.tw?.methods.ema20?.latest.lowDays).toBe(2);
+    expect(renderWarning(payload, 'tw')).not.toContain('bw-retained');
   });
   it('拒絕狀態與門檻不一致、日期錯亂', () => {
     const bad = (method: object) => ({ ...payload, markets: { tw: { ...tw, methods: { ema20: { ...tw.methods.ema20, ...method } } } } });

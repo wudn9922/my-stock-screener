@@ -237,15 +237,19 @@ export function WarningBody({ data, market, marketKey = market === data.markets.
   const [open, setOpen] = useState(false);
   const detailId = useId();
   const p = data.params;
+  const retainedNotice = market.update?.status === 'retained' && <>
+    沿用 <time dateTime={market.asOf} title={market.asOf}>{market.asOf.slice(5).replace('-', '/')}</time> 的資料：這次{marketKey === 'tw' ? '台股' : '美股'}資料不夠完整
+  </>;
   return <>
     <SignalTile signal="breakout-warning" value={activeCount ? `${activeCount} ${countLabel}` : expiredLow ? '仍偏低' : v2 ? '未提醒' : '未偏低'}
       alert={activeCount > 0 || expiredLow} note={methods.map(([, m]) => `${m.label} ${rank(m.latest.pct)}`).join(' · ')} />
     <button type="button" className="bw-summary" aria-expanded={open} aria-controls={!compact || open ? detailId : undefined} onClick={() => setOpen(v => !v)}>
-      <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <MarketDate value={market.asOf} /></small>{market.update && <small>{market.update.reason}</small>}</span>
+      <span className="bw-summary-text"><b>突破達成率警示</b>{expiredLow && <small>{status}</small>}<small>{methods.map(([, m]) => m.label).join('、')} · 日頻資料日 <MarketDate value={market.asOf} /></small>{compact && retainedNotice && <small className="bw-retained">{retainedNotice}</small>}</span>
       {activeCount > 0 && <span className="bw-summary-count"><b>{activeCount}</b><small>／{methods.length} {countLabel}</small></span>}
     </button>
     {(!compact || open) && <div className="bw-detail" id={detailId}>
       <div className="bw-score"><b>{status}</b>{activeCount > 0 && <span>{activeCount}／{methods.length} {countLabel}</span>}<span>日頻資料日 <MarketDate value={market.asOf} /></span></div>
+      {!compact && retainedNotice && <p className="bw-retained">{retainedNotice}</p>}
       <p className="bw-purpose"><b>不是賣出訊號。</b>{v2
         ? `全市場突破的成功率跌到自己近兩年最低一成時，之後大約 ${activeDays} 個交易日內，大盤較深回檔和轉成空頭走勢的比例較高；過了這段時間，就大致回到一般水準。融資與大盤跌幅只是背景資訊，不改變提醒等級。`
         : '全市場突破的成功率跌到自己近兩年最低一成時，之後一段時間大盤出現較深回檔的比例較高；但回測中提醒之後的報酬並沒有比較差。'}</p>
