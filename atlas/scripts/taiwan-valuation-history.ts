@@ -171,24 +171,66 @@ function marketBasis(market: number | null, figure: RestatedEpsFigure, symbol: s
   return 'unknown';
 }
 
-export function applyTaiwanFinancials(record: ValuationRecord, history: FinancialHistory, today: string,
-  onMismatch?: MismatchReporter, mops?: ReadonlyMap<number, number>): ValuationRecord {
-  const available = availableHistory(history, today);
-  const financialAnnual = latestFinancialAnnual(available, record.fiscalYear ?? 0, mops);
+/** A Q4 EPS in the existing MOPS store is independent year-to-date evidence, even
+ * without a per-symbol file. Don't use an archive-only fallback to hide conflicting
+ * per-symbol EPS (the verification rules above still decide those years). */
+function newerArchivedAnnual(afterYear: number, today: string, mops?: ReadonlyMap<number, number>,
+  available?: FinancialHistory | null) {
+  if (!mops?.size) return;
+  const due = latestDueQuarter(today);
+  for (const [year, eps] of [...mops].sort(([a], [b]) => b - a)) {
+    if (year <= afterYear) break;
+    const end = `${year}-12-31`;
+    if (end > due) continue; // This store has no filing timestamp.
+    const a = available?.annual, i = a?.end.indexOf(end) ?? -1;
+    if (a && i >= 0 && (a.values.epsBasic[i] != null || a.values.epsDiluted[i] != null)) continue;
+    return { eps, fiscalYear: year, annualSource: '公開資訊觀測站（財報）' as const };
+  }
+}
+
+/** Older published rows store both TTM and annual explanations in a single string.
+ * Preserve the TTM clauses verbatim when replacing the previous year's disclosures. */
+function retainedNotes(record: ValuationRecord): string[] {
+  return (record.epsNote ?? '').split('；').filter(note => note &&
+    !note.includes(`${record.fiscalYear} 年 EPS 公告 `) && !note.includes(`${record.fiscalYear} 年度 EPS 由四季 EPS 加總`));
+}
+
+export function applyTaiwanFinancials(record: ValuationRecord, history: FinancialHistory | null, today: string,
+  onMismatch?: MismatchReporter, mops?: ReadonlyMap<number, number>, mode: 'fresh' | 'retained' = 'fresh'): ValuationRecord {
+  const available = history && history.market === 'TW' && history.currency === 'TWD' ? availableHistory(history, today) : null;
+  const afterYear = record.fiscalYear ?? 0;
+  const financialAnnual = available ? latestFinancialAnnual(available, afterYear, mops) : undefined;
+  const upgrade = newerArchivedAnnual(financialAnnual?.fiscalYear ?? afterYear, today, mops, available) ?? financialAnnual;
+  const annualOnly = mode === 'retained' || !available;
+  if (annualOnly && !upgrade) {
+    const note = summedAnnualNote(record);
+    return mode === 'fresh' && note && !record.epsNote ? { ...record, epsNote: note } : record;
+  }
   const next = { ...record };
-  if (financialAnnual) {
-    const { eps, fiscalYear, annualSource } = financialAnnual;
-    Object.assign(next, { epsAnnual: eps, fiscalYear, annualSource });
+  if (upgrade) {
+    Object.assign(next, { epsAnnual: upgrade.eps, fiscalYear: upgrade.fiscalYear, annualSource: upgrade.annualSource });
     delete next.epsAnnualRestated;
     delete next.epsNote;
   }
-  const ttm = restatedTtmEps(available, today);
-  const annual = next.fiscalYear === null ? null : restatedAnnualEps(annualShareBasis(available, next), next.fiscalYear);
+  const annual = !available || next.fiscalYear === null ? null : restatedAnnualEps(annualShareBasis(available, next), next.fiscalYear);
+  const annualBasis = annual && available ? marketBasis(next.epsAnnual, annual, available.symbol, 'annual', onMismatch) : null;
+  let annualAdjustment: string | undefined;
+  if (annual && annualBasis === 'reported' && Math.abs(annual.restated - annual.reported) >= 0.005) {
+    next.epsAnnualRestated = annual.restated;
+    annualAdjustment = `${next.fiscalYear} 年 EPS 公告 ${annual.reported.toFixed(2)} → 還原 ${annual.restated.toFixed(2)}`;
+  }
+  const notes = annualOnly ? retainedNotes(record) : [];
   const note = summedAnnualNote(next);
-  const notes: string[] = note ? [note] : [];
+  if (note) notes.push(note);
+  if (annualOnly || !available) {
+    if (annualAdjustment && available) notes.push(`本益比以目前股數的${restatedEpsLabel(available)}計算：${annualAdjustment}`);
+    if (notes.length) next.epsNote = notes.join('；');
+    return next;
+  }
+  const ttm = restatedTtmEps(available, today);
   const adjustedNotes: string[] = [];
   const exchangeMissing = record.exchangePeTtm == null || record.exchangePeTtm <= 0;
-  const ttmBasis = ttm && !exchangeMissing ? marketBasis(record.epsTtm, ttm, history.symbol, 'ttm', onMismatch) : null;
+  const ttmBasis = ttm && !exchangeMissing ? marketBasis(record.epsTtm, ttm, available.symbol, 'ttm', onMismatch) : null;
   if (ttm && (exchangeMissing || (ttmBasis === 'reported' && Math.abs(ttm.restated - ttm.reported) >= 0.005))) {
     next.epsTtmCalculated = ttm.restated;
     next.epsTtmCalculation = 'restated';
@@ -204,30 +246,28 @@ export function applyTaiwanFinancials(record: ValuationRecord, history: Financia
       notes.push('近四季 EPS 由財報公告值計算（配股資料不足，未還原）');
     }
   }
-  const annualBasis = annual ? marketBasis(next.epsAnnual, annual, history.symbol, 'annual', onMismatch) : null;
-  if (annual && annualBasis === 'reported' && Math.abs(annual.restated - annual.reported) >= 0.005) {
-    next.epsAnnualRestated = annual.restated;
-    adjustedNotes.push(`${next.fiscalYear} 年 EPS 公告 ${annual.reported.toFixed(2)} → 還原 ${annual.restated.toFixed(2)}`);
-  }
+  if (annualAdjustment) adjustedNotes.push(annualAdjustment);
   if (adjustedNotes.length) notes.push(`本益比以目前股數的${restatedEpsLabel(available)}計算：${adjustedNotes.join('；')}`);
   if (notes.length) next.epsNote = notes.join('；');
   return next;
 }
 
 export async function enrichTaiwanValuation(items: Record<string, ValuationRecord>, directory: string, today: string,
-  onMismatch?: MismatchReporter, mops?: MopsAnnualEps): Promise<Record<string, ValuationRecord>> {
+  onMismatch?: MismatchReporter, mops?: MopsAnnualEps, mode: 'fresh' | 'retained' = 'fresh'): Promise<Record<string, ValuationRecord>> {
   const output: Record<string, ValuationRecord> = {};
   for (const [symbol, record] of Object.entries(items)) {
-    const note = summedAnnualNote(record);
-    output[symbol] = note && !record.epsNote ? { ...record, epsNote: note } : record;
+    const archived = mops?.get(symbol.split('.')[0]!);
     try {
       const raw: unknown = JSON.parse(await readFile(join(directory, `${symbol}.json`), 'utf8'));
       const parsed = parseFinancials(raw);
-      if (parsed.status === 'ok' && parsed.data.market === 'TW' && parsed.data.symbol === symbol)
-        output[symbol] = applyTaiwanFinancials(record, parsed.data, today, onMismatch, mops?.get(symbol.split('.')[0]!));
+      if (parsed.status === 'ok' && parsed.data.market === 'TW' && parsed.data.symbol === symbol) {
+        output[symbol] = applyTaiwanFinancials(record, parsed.data, today, onMismatch, archived, mode);
+        continue;
+      }
     } catch {
-      // Missing or malformed one-symbol input must not prevent publishing other stocks.
+      // A missing or malformed per-symbol file cannot invalidate independent MOPS Q4 evidence.
     }
+    output[symbol] = applyTaiwanFinancials(record, null, today, onMismatch, archived, mode);
   }
   return output;
 }
