@@ -1,0 +1,98 @@
+# Temporary, on this branch only and never merged: phone pictures of the chart before and after the round 3 change.
+name: Chart pictures (temporary)
+on:
+  push:
+    branches: [claude/chart-r3-pictures-run]
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [mobile-chromium, desktop-chromium, iphone-webkit]
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh ${{ matrix.project == 'iphone-webkit' && 'webkit' || 'chromium' }}
+      - working-directory: atlas
+        run: npx playwright test --config=e2e-site/playwright.ci.config.ts index-and-small-charts approved batch23-chart-legend batch22-price-axis batch22-readout iphone-chart-panes archive-first archive-mini-charts archive-intraday-fill same-time-volume rut-volume index-ma-parameter-sync monitor-signals market-coverage-charts market-chart-controls markets-layout live-quotes batch16-index-close pr-a-quote-status market-details chart-resume batch21-chart-inspection --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
+  pictures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [before, after]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Put the live chart back for the before pictures
+        if: matrix.version == 'before'
+        run: |
+          rm -rf atlas/src
+          git checkout origin/main -- atlas/src
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh webkit
+      - working-directory: atlas
+        run: npx playwright test --config=e2e-site/playwright.config.ts chart-r3-pictures.spec.ts --project=iphone-webkit
+      - name: Collect the pictures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          find atlas/test-results/site -name '*.png' -exec cp {} "$RUNNER_TEMP/out/" \;
+          ls -l "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: pictures-${{ matrix.version }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+  store:
+    needs: pictures
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: pictures
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: claude/chart-r3-pictures
+          path: branch
+      - name: Replace the pictures on the picture branch
+        run: |
+          rm -rf branch/pictures-*
+          cp -r pictures/. branch/
+          cd branch
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary chart pictures for chart round 3 (test data)'
+          git push origin HEAD:claude/chart-r3-pictures
