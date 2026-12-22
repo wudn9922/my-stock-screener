@@ -129,9 +129,9 @@ class DailyHolds(unittest.TestCase):
 
     def test_only_named_small_defects_with_actual_success_are_warnable(self):
         counts = {"attempted": 20, "written": 17, "failed": 3, "capacity_failed": 1,
-                  "bounded_followup": {"A": "rss-http-503", "B": "validation:citation-not-in-input"}}
+                  "bounded_followup": {"A": "validation:risk-not-in-input", "B": "validation:citation-not-in-input"}}
         self.assertEqual(m.analysis_outcome(counts), "bounded-followup")
-        self.assertIn("A: rss-http-503", m.validation_skip_summary(counts))
+        self.assertIn("A: validation:risk-not-in-input", m.validation_skip_summary(counts))
         for extra in ({"attempted": 19}, {"written": 0}, {"failed": 4},
                       {"bounded_followup": {"A": "a", "B": "b", "C": "c"}, "failed": 4},
                       {"validation_skips": dict.fromkeys("CDE")}):

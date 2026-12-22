@@ -2447,7 +2447,7 @@ def report_change_summary(changes):
     return "\n".join(lines) + "\n\n"
 
 
-def write_report(path, public, answer, current, *, window=REFRESH_DAYS):
+def write_report(path, public, answer, current, *, window=REFRESH_DAYS, news_read=True):
     baseline = public["baseline"]
     ratio = answer["affectedEarningsRatio"]
     scenario = None if ratio is None else baseline["eps"] * (1 - ratio)
@@ -2461,7 +2461,8 @@ def write_report(path, public, answer, current, *, window=REFRESH_DAYS):
             old = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         old = None
-    reviewed = current.date() if window > REFRESH_DAYS else half_year_reviewed(old)
+    # Without the news nothing was reviewed: no stamp, so the next sweep reads half a year again.
+    reviewed = None if not news_read else current.date() if window > REFRESH_DAYS else half_year_reviewed(old)
     result["evidenceWindowDays"] = window
     if reviewed:
         result["halfYearReviewedOn"] = reviewed.isoformat()
@@ -2799,9 +2800,19 @@ class NewsPacer:
         return self.session.get(*args, **kwargs)
 
 
+# Reports written on this day before this time were stamped as reviewed while the news feed answered 503.
+UNREAD_STAMP = ("2026-12-22", dt.datetime(2026, 12, 22, 5, tzinfo=dt.timezone.utc))
+
+
 def half_year_reviewed(report):
     """The day a report's analysis last read about half a year of evidence, carried by later refreshes."""
     value = report.get("halfYearReviewedOn") if isinstance(report, dict) else None
+    if value == UNREAD_STAMP[0]:
+        try:
+            if dt.datetime.fromisoformat(report["generatedAt"]) < UNREAD_STAMP[1]:
+                return None
+        except (KeyError, TypeError, ValueError):
+            return None
     try:
         return dt.date.fromisoformat(value) if isinstance(value, str) and len(value) == 10 else None
     except ValueError:
@@ -2818,6 +2829,34 @@ def evidence_window(path):
 
 
 RSS_RETRY_WAIT = 15
+NEWS_OUTAGE_STOP = 3  # consecutive stocks without a news answer end the sweep
+NEWS_OUTAGE_DAYS = 3  # an outage is temporary while a report this recent still read the news
+
+
+def keep_published(path, public, news):
+    """During a news outage a published report on the same earnings stays; one without news would be worse."""
+    if not getattr(news, "unavailable", None):
+        return
+    try:
+        old = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(old, dict) and old.get("promptVersion") == PROMPT_VERSION and old.get("baseline") == public["baseline"]:
+        raise RssUnavailable(news.unavailable)
+
+
+def news_read_recently(output, current):
+    """Whether any published report of the last days cites a searched headline."""
+    for path in Path(output).glob("*.json"):
+        try:
+            report = json.loads(path.read_text(encoding="utf-8"))
+            age = current - dt.datetime.fromisoformat(report["generatedAt"])
+            if age < dt.timedelta(days=NEWS_OUTAGE_DAYS) and any(
+                    urlparse(row["url"]).hostname != "www.sec.gov" for row in report["news"]):
+                return True
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return False
 
 
 def rss_reason(error):
@@ -2856,6 +2895,8 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
              + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices or releases or legal)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
+    unavailable = None
+
     def read_news():
         return news_items(session, public["symbol"], public["market"], name, current.date(), days=window)
 
@@ -2877,12 +2918,12 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         if not facts and not filing_context:
             raise RssUnavailable("rss-timeout") from None
         print(f"news_unavailable symbol={public['symbol']} reason=rss-timeout", flush=True)
-        news = []
+        news, unavailable = [], "rss-timeout"
     except RssUnavailable as error:
         if not facts and not filing_context:
             raise
         print(f"news_unavailable symbol={public['symbol']} reason={rss_reason(error)}", flush=True)
-        news = []
+        news, unavailable = [], rss_reason(error)
     except (requests.RequestException, ET.ParseError):
         raise Invalid("RSS unavailable") from None
     from scripts.conservative_pe_research import research_for_repository
@@ -2919,7 +2960,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
           f"segments={'yes' if isinstance(segments, dict) else 'no'}", flush=True)
     return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
                                             announcement_coverage=tw.coverage_days if public["market"] == "TW" else None,
-                                            window=window), segments
+                                            window=window, unavailable=unavailable), segments
 
 
 def load_input_holds(current):
@@ -3016,6 +3057,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
     counts = dict(attempted=0, written=0, skipped=0, failed=0, upstream_failed=0, capacity_failed=0)
     aa_thresholds = aa_thresholds or {}
     no_evidence = set()
+    news_down = 0
 
     def batches():
         for company in chosen:
@@ -3052,16 +3094,19 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
             chosen.append(company)  # Include upgrades in coverage diagnostics.
         if providers.extra_only is not True:
             state["used"] += 1
+        last_attempt = state["attempted"].get(symbol)
         state["attempted"][symbol] = state["day"]
         publish(state)  # Fail closed if the reservation cannot be published.
         counts["attempted"] += 1
-        stop = False
+        stop = unread = False
         try:
             # A stock named for a manual run is a full recheck, so it reads half a year again.
             window = (FIRST_LOOKBACK_DAYS if symbol in focus
                       else evidence_window(output / (company["symbol"] + ".json")))
             public, news, segments = public_evidence_with_hold(company, session, sec, stamp, input_holds, window=window)
             path = output / (public["symbol"] + ".json")
+            unread = bool(getattr(news, "unavailable", None))
+            keep_published(path, public, news)
             if old is not None:
                 reserve_upgrade(public, news, segments, providers, state, publish)
             answer = providers.analyze(public, news, segments)
@@ -3079,7 +3124,8 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                         or answer.get("modelEffort") != best.effort
                         or json.loads(path.read_text(encoding="utf-8")) != old):
                     raise Skipped("Prior analysis retained")
-            write_report(path, public, answer, completed, window=window)
+            write_report(path, public, answer, completed, window=window,
+                         news_read=not getattr(news, "unavailable", None))
             if answer.get("affectedEarningsRatio") is None:
                 counts["unquantified"] = counts.get("unquantified", 0) + 1
             if old is not None:
@@ -3098,8 +3144,14 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
         except (Invalid, Transient, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError) as error:
             status, reason = "failed", stock_failure_reason(error)
             if isinstance(error, RssUnavailable):
-                reason = str(error)
-                counts.setdefault("bounded_followup", {})[symbol] = reason
+                reason, unread = str(error), True
+                counts.setdefault("news_unavailable", {})[symbol] = reason
+                # No model was asked, so a later sweep of the same day may try this stock again.
+                if last_attempt is None:
+                    state["attempted"].pop(symbol, None)
+                else:
+                    state["attempted"][symbol] = last_attempt
+                publish(state)
             elif isinstance(error, BoundedEvidenceFailure) and str(error) in EVIDENCE_REPAIR:
                 # Finite known rejection only. Schema, receipts, unauthorized
                 # routes, no provider and file/publication failures remain hard.
@@ -3116,11 +3168,23 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
               + (" kind=aa-upgrade" if need is not None else ""), flush=True)
         if stop:
             break
+        news_down = news_down + 1 if unread else 0
+        if news_down >= NEWS_OUTAGE_STOP:
+            print(f"news_outage stopped_after={news_down}", flush=True)
+            break
     return counts
 
 
-def analysis_outcome(counts):
-    """At most 20% of attempted stocks may defer invalid evidence; never mask hard failures."""
+def analysis_outcome(counts, *, news_recent=True):
+    """At most 20% of attempted stocks may defer invalid evidence; never mask hard failures.
+
+    A temporary news outage is judged apart: it defers stocks, and fails the run only when no
+    published report has read the news for NEWS_OUTAGE_DAYS."""
+    outage = len(counts.get("news_unavailable", {}))
+    if outage:
+        rest = analysis_outcome({key: value for key, value in counts.items() if key != "news_unavailable"}
+                                | {"attempted": counts["attempted"] - outage, "failed": counts["failed"] - outage})
+        return rest if rest == "failed" else "news-outage" if news_recent else "failed"
     reviewable = len(counts.get("bounded_followup", {}))
     deferred = len(counts.get("validation_skips", {}))
     if (deferred + reviewable) * 100 > VALIDATION_SKIP_PERCENT * counts.get("attempted", 0):
@@ -3138,7 +3202,7 @@ def analysis_outcome(counts):
 
 def validation_skip_summary(counts):
     deferred = counts.get("validation_skips", {})
-    followup = counts.get("bounded_followup", {})
+    followup = {**counts.get("bounded_followup", {}), **counts.get("news_unavailable", {})}
     followup_section = ("## Known failures requiring follow-up\n\n"
                         + "\n".join(f"- {normalize(symbol)}: {reason}" for symbol, reason in sorted(followup.items()))
                         + "\n\n") if followup else ""
@@ -3396,7 +3460,8 @@ def main():
                f'Published narratives without a verified quantitative downside: {counts.get("unquantified", 0)}\n\n'
                f'Proven ineligible legacy reports retired: {len(retired)} ({", ".join(retired) or "-"})\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
-               f'actionable {counts["failed"] - counts["capacity_failed"]}\n\n'
+               f'news source unavailable {len(counts.get("news_unavailable", {}))}; '
+               f'actionable {counts["failed"] - counts["capacity_failed"] - len(counts.get("news_unavailable", {}))}\n\n'
                f'Free route: {pool.status} | project: {"verified" if pool.project else "not admitted"} | upgraded: {counts.get("upgraded", 0)} | '
                f'Reviewed-pool unrated: {", ".join(k for k in providers.rows if not pool.score(k, int(now().timestamp()))) or "-"}\n\n'
                f'UTC slots reserved: {state["used"]}/{cap} | reviewed route requests: {state["providers"].get("openrouter-free", 0)}/50\n\n'
@@ -3416,7 +3481,8 @@ def main():
     if output := env.get("GITHUB_OUTPUT"):
         with open(output, "a", encoding="utf-8") as stream:
             stream.write(f'failed={counts["failed"]}\n')
-            stream.write(f'analysis_outcome={analysis_outcome(counts)}\n')
+            outcome = analysis_outcome(counts, news_recent=not counts.get("news_unavailable") or news_read_recently(OUTPUT, now()))
+            stream.write(f'analysis_outcome={outcome}\n')
 
 
 if __name__ == "__main__":
