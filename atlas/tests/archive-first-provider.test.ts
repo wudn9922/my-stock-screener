@@ -5,7 +5,8 @@ import { KlineArchive, parseArchiveCsv } from '../src/market-data/KlineArchive';
 import { EdgeYahooProvider } from '../src/market-data/EdgeYahooProvider';
 import { aggregateBars } from '../src/market-data/StaticSeriesProvider';
 import { getMarketProfile, type BarResult, type MarketDataProvider } from '../src/market-data/MarketDataProvider';
-import { marketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
+import { chartQuoteStatus } from '../src/market-data/quoteStatus';
+import { MarketLoginRequiredError, marketProxyAccess, staticTokenSource } from '../src/market-data/marketProxyAccess';
 
 // These suites exercise a signed-in session; tests/market-proxy-access.test.ts covers the signed-out gate.
 marketProxyAccess.useTokenSource(staticTokenSource('test-token'));
@@ -178,5 +179,47 @@ describe('archive-first chart C2', () => {
     expect(new Date(archiveQuote('AAPL',sample('2026-01-05')).asOf*1000).toISOString()).toBe('2026-01-05T21:00:00.000Z');
     expect(new Date(archiveQuote('AAPL',sample('2026-07-06')).asOf*1000).toISOString()).toBe('2026-07-06T20:00:00.000Z');
     expect(new Date(archiveQuote('2330.TW',sample('2026-07-06')).asOf*1000).toISOString()).toBe('2026-07-06T05:30:00.000Z');
+  });
+});
+
+describe('overseas index for a visitor without market access', () => {
+  // 11/26 is a New York holiday, not a Tokyo one.
+  const rows = 'Date,Open,High,Low,Close,Volume\n2026-11-25,100,102,99,101,\n2026-11-26,101,104,100,103,\n2026-11-27,103,106,102,105,\n';
+  const setup = (refusal: Error, status = 200) => {
+    const paths: string[] = [];
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input); paths.push(url);
+      if (status !== 200) return new Response('', { status });
+      return new Response(url.endsWith('.json') ? JSON.stringify(archiveIndexFixture('^N225', { 2026: rows }, 'global')) : rows);
+    }) as typeof fetch;
+    const refuse = async () => { throw refusal; };
+    const live = { id: 'test', supportedTimeframes: ['1D', '1W', '1M', '5m'], getBars: vi.fn(refuse), getQuote: vi.fn(refuse) } satisfies MarketDataProvider;
+    return { provider: new ArchiveFirstProvider(live, new KlineArchive({ fetcher, cache: false })), live, paths };
+  };
+  it('reads the public world archive for daily, weekly bars and the quote, on Tokyo dates', async () => {
+    const { provider } = setup(new MarketLoginRequiredError());
+    const daily = await provider.getBars('^N225', '1D');
+    expect(daily.bars.map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10))).toEqual(['2026-11-25', '2026-11-26', '2026-11-27']);
+    expect(daily.archive).toMatchObject({ status: 'archive', lastDate: '2026-11-27' });
+    expect((await provider.getBars('^N225', '1W')).bars).toMatchObject([{ open: 100, high: 106, low: 99, close: 105 }]);
+    const quote = await provider.getQuote('^N225');
+    expect(quote).toMatchObject({ price: 105, change: 2 });
+    expect(chartQuoteStatus('^N225', quote)).toBe('封存收盤 2026/11/27');
+  });
+  it('leaves signed-in results, other failures and intraday intervals to the live provider', async () => {
+    const down = setup(new Error('Yahoo 502'));
+    await expect(down.provider.getBars('^N225', '1D')).rejects.toThrow('Yahoo 502');
+    const signedIn = setup(new Error('unused'));
+    const native = { bars: [], source: 'Yahoo', session: 'regular', delayed: true, adjusted: true } as unknown as BarResult;
+    signedIn.live.getBars.mockResolvedValue(native as never);
+    await expect(signedIn.provider.getBars('^N225', '1D')).resolves.toBe(native);
+    const intraday = setup(new MarketLoginRequiredError());
+    await expect(intraday.provider.getBars('^N225', '5m')).rejects.toBeInstanceOf(MarketLoginRequiredError);
+    expect([...down.paths, ...signedIn.paths, ...intraday.paths]).toEqual([]);
+  });
+  it.each([404, 500])('still asks for a login when the archive answers %s', async status => {
+    const { provider } = setup(new MarketLoginRequiredError(), status);
+    await expect(provider.getBars('^N225', '1D')).rejects.toBeInstanceOf(MarketLoginRequiredError);
+    await expect(provider.getQuote('^N225')).rejects.toBeInstanceOf(MarketLoginRequiredError);
   });
 });

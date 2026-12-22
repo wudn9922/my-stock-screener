@@ -10,6 +10,7 @@ import { useReport } from '../report/useReport';
 import type { Report } from '../report/schema';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../ui/SymbolSearch';
 import { applyColorConvention, sitePreferences } from './sitePreferences';
+import { marketHeadDate } from '../report/marketDate';
 import { formatDateTime } from '../ui/format';
 import { MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { PageState } from '../ui/PageState';
@@ -421,7 +422,7 @@ export function Site() {
         <div className="site-account-flow">{SCREENER_HOSTING && <StorageNotice variant={route.page === 'console' && !(mobile && route.view) ? 'full' : 'alerts'} />}<MarketQuotaNotice /></div>
         {marketSection &&
           <div className="market-head">
-            {route.page === 'markets' && reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
+            {route.page === 'markets' && report && reportDate && <span className="market-head-date">{marketHeadDate(report, route.market)}</span>}
             <MarketSectionNav active={marketSection} routes={routeMemory.current.sections} navigate={navigate} />
           </div>}
         {KEPT_PAGES.filter((page) => visited.current.has(page)).map((page) => {
