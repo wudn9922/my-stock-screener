@@ -1,6 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
 
@@ -109,6 +110,117 @@ test('guest lists public warrant terms in symbol order without querying or claim
   await expect(list(page).locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toHaveCount(2);
   await expect(list(page).getByText('履約價')).toHaveCount(2);
   expect(requests).toEqual([]);
+});
+
+const BATCH24_DAY = '2026-12-22', BATCH24_CLOSE_DAY = '2026-12-21';
+const BATCH24_TIME = Date.parse(BATCH24_DAY + 'T13:00:00+08:00');
+const closeReport = (symbol = '2330.TW', asOf = BATCH24_CLOSE_DAY) => ({
+  generatedAt: '2026-12-22T03:00:00Z', reportDate: BATCH24_DAY,
+  groups: [{ key: 'tw_demo', market: 'TW', items: [{ symbol, asOf, close: 1100 }] }],
+});
+async function batch24Warrants(page: Page, report: ReturnType<typeof closeReport>, loggedIn = false) {
+  await page.clock.install({ time: BATCH24_TIME });
+  if (loggedIn) await mockMarketLogin(page);
+  await mockSite(page, { report, failingSymbols: ['2330.TW'] });
+  await mockWarrantCalendar(page);
+  const w = (code: string, strikePrice: number, type: string) => ({ ...warrant(code, type, '2027-04-12'), strikePrice });
+  await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: {
+    ...file('2330.TW', [w('066186', 1000, 'call'), w('066187', 1150, 'put'), w('066188', 1400, 'call')]),
+    asOf: { TWSE: '2026-12-20', TPEx: '2026-12-20' },
+  } }));
+}
+
+test('batch 24 guest filters by the dated public close without requesting or revealing warrant books', async ({ page }, info) => {
+  await batch24Warrants(page, closeReport());
+  const privateBooks: string[] = [];
+  page.on('request', request => {
+    if (new URL(request.url()).searchParams.has('warrantQuotes')) privateBooks.push(request.url());
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText('標的價 1,100.00 · 依 12/21 收盤價（日報） · 資料日 2026-12-21')).toBeVisible();
+  await expect(page.getByText(/交易所主檔出表日 上市 2026-12-20 · 上櫃 2026-12-20.*週一至週五 20:24/)).toBeVisible();
+  await expect(page.getByLabel('價內外程度')).toBeEnabled();
+  await expect(page.getByLabel('買賣價差率上限')).toBeDisabled();
+  await expect(list(page)).toHaveCount(2);
+  await expect(row(page, '066186.TW')).toContainText('+10.0%');
+  await expect(row(page, '066187.TW')).toContainText('+4.3%');
+  await expect(list(page).getByText('最佳買價')).toHaveCount(0);
+  if (process.env.ATLAS_BATCH24_SCREENSHOTS === '1' && ['desktop-chromium', 'iphone-webkit'].includes(info.project.name)) {
+    await page.screenshot({ path: info.outputPath('warrants-' + info.project.name + '.png'), fullPage: true, scale: 'css' });
+    if (info.project.name === 'iphone-webkit') {
+      await row(page, '066186.TW').scrollIntoViewIfNeeded();
+      await page.screenshot({ path: info.outputPath('warrants-mobile-detail.png'), scale: 'css' });
+    }
+  }
+  await page.getByLabel('價內外程度').selectOption('5');
+  await expect(list(page)).toHaveCount(1);
+  await expect(row(page, '066187.TW')).toBeVisible();
+  expect(privateBooks).toEqual([]);
+});
+
+test('batch 24 an authenticated current-session underlying print wins over a different dated report close', async ({ page }) => {
+  await batch24Warrants(page, closeReport(), true);
+  const data = yahooChart('2330.TW', '1d');
+  const feed = data.chart.result[0]!;
+  Object.assign(feed.meta, { regularMarketPrice: 1200, regularMarketTime: BATCH24_TIME / 1000 - 30, chartPreviousClose: 1100 });
+  const open = Date.parse(BATCH24_DAY + 'T09:00:00+08:00') / 1000;
+  feed.timestamp = [open - 86_400, open];
+  feed.indicators.quote = [{ open: [1100,1150], high: [1110,1200], low: [1090,1140], close: [1100,1200], volume: [1000,1000] }];
+  await page.route('**/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has('warrantQuotes')) {
+      const symbols = params.get('warrantQuotes')!.split(',');
+      return route.fulfill({ json: reply(BATCH24_TIME / 1000, 'regular', Object.fromEntries(
+        symbols.map(symbol => [symbol, book(null, null, null, 'no_book')]),
+      )) });
+    }
+    return params.get('symbol') === '2330.TW' ? route.fulfill({ json: data }) : route.fallback();
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText('標的價 1,200.00 · 盤中報價 · 資料日 2026-12-22')).toBeVisible();
+  await expect(row(page, '066186.TW')).toContainText('+20.0%');
+  await expect(page.getByText(/依 12\/21 收盤價/)).toHaveCount(0);
+});
+
+test('batch 24 when a symbol is absent from the report only its exact settled archive row is usable', async ({ page }) => {
+  await batch24Warrants(page, closeReport('2317.TW'));
+  // An independently slow daily report cannot block the verified public archive.
+  const pendingReport = deferred();
+  await page.route('**/report/latest.json', async route => {
+    await pendingReport.promise; await route.fulfill({ json: closeReport('2317.TW') });
+  });
+  const path = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  const csv = 'Date,Open,High,Low,Close,Volume\n2026-12-21,1080,1190,1020,1120,2000\n2026-12-22,1120,1360,1110,1300,2100\n';
+  // A same-day row is deliberately present: at 13:00 it must not be used as today's close.
+  const year = { sha256: createHash('sha256').update(csv).digest('hex'), firstDate: BATCH24_CLOSE_DAY,
+    lastDate: BATCH24_DAY, rows: 2, csvBytes: Buffer.byteLength(csv) };
+  const reads: string[] = [];
+  await page.route(path + 'index/tw/2330.TW.json', route => {
+    reads.push('index');
+    return route.fulfill({ json: { version: 1, symbol: '2330.TW', market: 'tw', path: 'tw/2330.TW',
+      firstDate: year.firstDate, lastDate: year.lastDate, years: { '2026': year } } });
+  });
+  await page.route(path + 'tw/2330.TW/2026.csv', route => {
+    reads.push('2026'); return route.fulfill({ contentType: 'text/csv', body: csv });
+  });
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText('標的價 1,120.00 · 依 12/21 收盤價（日 K 封存） · 資料日 2026-12-21')).toBeVisible();
+  pendingReport.resolve();
+  await expect(row(page, '066186.TW')).toContainText('+12.0%');
+  await page.getByLabel('價內外程度').selectOption('5');
+  await expect(list(page)).toHaveCount(1);
+  expect(reads).toEqual(['index', '2026']);
+});
+
+test('batch 24 missing, mismatched or forming underlying data keeps moneyness unavailable', async ({ page }) => {
+  const report = closeReport('2330.TWO');
+  report.groups[0]!.items.push({ symbol: '2330.TW', asOf: BATCH24_DAY, close: 1200 });
+  await batch24Warrants(page, report);
+  await page.goto('./?page=warrants&symbol=2330.TW');
+  await expect(page.getByText('暫無可核實的標的最新價，已停用價內外程度篩選。')).toBeVisible();
+  await expect(page.getByLabel('價內外程度')).toBeDisabled();
+  await expect(row(page, '066186.TW').locator('dt').filter({ hasText: '價內外程度' }).locator('..').locator('dd')).toHaveText('—');
+  await expect(list(page)).toHaveCount(3);
 });
 
 test('ranks every matching warrant across sequential quote batches before paging', async ({ page }, info) => {
