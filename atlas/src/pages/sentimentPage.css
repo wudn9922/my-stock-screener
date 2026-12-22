@@ -1,4 +1,4 @@
-.sentiment-page { display:grid; gap:14px; min-width:0; color:var(--text); }
+.sentiment-workspace, .sentiment-page { display:grid; gap:14px; min-width:0; color:var(--text); }
 .sentiment-header { display:flex; flex-wrap:wrap; align-items:flex-start; justify-content:space-between; gap:8px 18px; }
 .sentiment-header p { margin:0; }
 .sentiment-badge {
@@ -20,14 +20,14 @@
   overflow-wrap:anywhere;
 }
 .sentiment-page h2 { margin:0 0 12px; font-size:19px; }
-.sentiment-summary-markets, .sentiment-highlights-list { display:grid; gap:8px 14px; margin:0; padding:0; list-style:none; }
-.sentiment-summary-markets li { display:grid; gap:4px; padding:10px 12px; border-radius:8px; background:var(--surface-2); }
+.sentiment-highlights-list { display:grid; gap:8px 14px; margin:0; padding:0; list-style:none; }
 .sentiment-editorial { white-space:pre-wrap; margin-block:0 12px; }
 .sentiment-disclaimer, .sentiment-card-note, .sentiment-week, .sentiment-missing, .sentiment-basis, .sentiment-highlight-context {
   color:var(--text-2);
   font-size:13px;
 }
 .sentiment-disclaimer, .sentiment-card-note { margin:12px 0 0; }
+.sentiment-unverified { display:block; color:var(--text-2); font-size:13px; font-weight:600; }
 .sentiment-markets { display:grid; gap:14px; min-width:0; }
 .sentiment-table { width:100%; border-collapse:collapse; }
 .sentiment-table th, .sentiment-table td { padding:10px 6px; vertical-align:middle; text-align:start; border-bottom:1px solid var(--border); }
@@ -72,7 +72,7 @@
 .sentiment-method ul { padding-inline-start:20px; }
 .sentiment-page :is(a, button):focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
 @media (min-width: 980px) {
-  .sentiment-markets, .sentiment-summary-markets { grid-template-columns:repeat(2, minmax(0, 1fr)); }
+  .sentiment-markets { grid-template-columns:repeat(2, minmax(0, 1fr)); }
 }
 
 .sentiment-sample-notes { display:none; }
@@ -113,10 +113,6 @@
   .sentiment-proportions { gap:3px 14px; font-size:13px; }
 }
 @media (min-width:1100px) {
-  .sentiment-summary { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:0 24px; align-items:start; }
-  .sentiment-summary > * { grid-column:1 / -1; }
-  .sentiment-summary > .sentiment-editorial { grid-column:1; margin:0; }
-  .sentiment-editorial + .sentiment-summary-markets { grid-column:2; grid-template-columns:minmax(0, 1fr); }
   .sentiment-highlights-list { display:block; columns:2; column-gap:24px; }
   .sentiment-highlights-list > li { break-inside:avoid; }
   .sentiment-method { columns:2; column-gap:24px; }

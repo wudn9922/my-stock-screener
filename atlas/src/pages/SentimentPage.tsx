@@ -3,10 +3,12 @@ import { usePageActive } from '../app/pageActivity';
 import { loadSentiment, type SentimentReport, type SentimentMarket, type SentimentLayer } from '../report/sentiment';
 import { formatDateTime } from '../ui/format';
 import { PageState } from '../ui/PageState';
+import TaifexRetailPositioning from './TaifexRetailPositioning';
 import './sentimentPage.css';
 
 const MARKETS = { tw: '台股', us: '美股' } as const;
 const LAYERS = { retail: '散戶網路評論', youtube: 'YouTube 財經影片', analysts: '分析師評論' } as const;
+const YOUTUBE_NOT_COUNTED = '未經人工驗證，暫不採計';
 const STANCES = { bullish: '看多', bearish: '看空', neutral: '中立' } as const;
 const MARKET_KEYS = ['tw', 'us'] as const;
 const LAYER_KEYS = ['retail', 'youtube', 'analysts'] as const;
@@ -19,20 +21,6 @@ type LayerData = NonNullable<SentimentReport['markets'][SentimentMarket][Sentime
 
 function DateLabel({ value, withTime = false }: { value: string; withTime?: boolean }) {
   return <time dateTime={value}>{formatDateTime(value, withTime)}</time>;
-}
-
-/** Summarize an observed cohort, never average incompatible sample counts into a market-wide result. */
-export function cohortLead(cohorts: SentimentReport['markets'][SentimentMarket]) {
-  let largest: { key: SentimentLayer; layer: LayerData } | null = null;
-  for (const key of LAYER_KEYS) {
-    const layer = cohorts[key];
-    if (layer && layer.sample_size > (largest?.layer.sample_size ?? 0)) largest = { key, layer };
-  }
-  if (!largest) return null;
-  const { key, layer } = largest;
-  const maximum = Math.max(...STANCE_KEYS.map(stance => layer[`${stance}_pct`]));
-  const leaders = STANCE_KEYS.filter(stance => layer[`${stance}_pct`] === maximum);
-  return { key, leaders, percent: maximum, sampleSize: layer.sample_size };
 }
 
 function ReportHeader({ report, onReload }: { report: SentimentReport; onReload: () => void }) {
@@ -59,17 +47,6 @@ function ReportSummary({ report }: { report: SentimentReport }) {
     <section className="card sentiment-summary" aria-labelledby="sentiment-summary-heading">
       <h2 id="sentiment-summary-heading">{report.kind === 'sample' ? '試跑重點' : '本週觀察'}</h2>
       {report.summary && <p className="sentiment-editorial">{report.summary}</p>}
-      <ul className="sentiment-summary-markets">
-        {MARKET_KEYS.map(market => {
-          const lead = cohortLead(report.markets[market]);
-          return <li key={market}>
-            <b>{MARKETS[market]}</b>
-            {lead
-              ? <span>{LAYERS[lead.key]}（{number.format(lead.sampleSize)} {lead.key === 'youtube' ? '支' : '則'}）：{lead.leaders.map(stance => STANCES[stance]).join('、')}{lead.leaders.length > 1 ? '並列最高 ' : '占比最高 '}{pct(lead.percent)}</span>
-              : <span>尚無可比較樣本</span>}
-          </li>;
-        })}
-      </ul>
       <p className="sentiment-disclaimer">這是線上聲量占比，不代表實際部位或全體投資人，也不是投資建議。</p>
     </section>
   );
@@ -111,10 +88,15 @@ function MarketTable({ market, cohorts }: { market: SentimentMarket; cohorts: Se
           {LAYER_KEYS.map(layer => {
             const data = cohorts[layer];
             const unit = layer === 'youtube' ? '支' : '則';
+            const unverified = layer === 'youtube';
             return <tr key={layer} role="row">
               <th role="rowheader" scope="row">{LAYERS[layer]}</th>
-              <td role="cell" className="sentiment-distribution">{data ? <Distribution data={data} /> : <span className="sentiment-missing">未提供</span>}
-                {data?.basis_note && <small className="sentiment-basis">{data.basis_note}</small>}</td>
+              <td role="cell" className="sentiment-distribution">
+                {unverified && <span className="sentiment-unverified">{YOUTUBE_NOT_COUNTED}</span>}
+                {!data && <span className="sentiment-missing">未提供</span>}
+                {!unverified && data && <Distribution data={data} />}
+                {data?.basis_note && <small className="sentiment-basis">{data.basis_note}</small>}
+              </td>
               <td role="cell" className="sentiment-count">{data ? `${number.format(data.sample_size)} ${unit}` : '—'}</td>
             </tr>;
           })}
@@ -125,7 +107,7 @@ function MarketTable({ market, cohorts }: { market: SentimentMarket; cohorts: Se
           {LAYER_KEYS.map(layer => cohorts[layer]?.basis_note &&
             <div key={layer}><dt>{LAYERS[layer]}</dt><dd>{cohorts[layer]?.basis_note}</dd></div>)}
         </dl></details>}
-      {!LAYER_KEYS.some(layer => cohorts[layer]?.wow_change_pp) &&
+      {!LAYER_KEYS.some(layer => layer !== 'youtube' && cohorts[layer]?.wow_change_pp) &&
         <p className="sentiment-card-note">未提供與上週比較。</p>}
     </section>
   );
@@ -160,7 +142,7 @@ function MethodNotes({ report }: { report: SentimentReport }) {
   return (
     <section className="card sentiment-method" aria-labelledby="sentiment-method-heading">
       <h2 id="sentiment-method-heading">怎麼讀這份報告</h2>
-      <p>散戶網路評論、YouTube 財經影片與分析師評論分開統計。不同來源的樣本數和採樣方式可能不同，不加總成單一市場比例。</p>
+      <p>散戶網路評論與分析師評論分開統計，不加總成單一市場比例。YouTube 財經影片僅列樣本資訊，不計入情緒分布與週比較。</p>
       {report.notes.length > 0 && <ul>{report.notes.map((note, index) => <li key={index}>{note}</li>)}</ul>}
       <h3>剔除樣本</h3>
       {excluded.length > 0
@@ -172,7 +154,7 @@ function MethodNotes({ report }: { report: SentimentReport }) {
 
 type State = Awaited<ReturnType<typeof loadSentiment>> | { status: 'loading' };
 
-export default function SentimentPage() {
+function WeeklySentimentReport() {
   const active = usePageActive();
   const [state, setState] = useState<State>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
@@ -195,7 +177,7 @@ export default function SentimentPage() {
   if (state.status !== 'ok') return <PageState kind="error" title="無法顯示股市情緒報告" message={state.message} onRetry={refresh} />;
   const { report } = state;
   return (
-    <div className="page sentiment-page">
+    <div className="sentiment-page">
       <ReportHeader report={report} onReload={refresh} />
       <ReportSummary report={report} />
       <div className="sentiment-markets">
@@ -203,6 +185,15 @@ export default function SentimentPage() {
       </div>
       <Highlights report={report} />
       <MethodNotes report={report} />
+    </div>
+  );
+}
+
+export default function SentimentPage() {
+  return (
+    <div className="page sentiment-workspace">
+      <TaifexRetailPositioning />
+      <WeeklySentimentReport />
     </div>
   );
 }

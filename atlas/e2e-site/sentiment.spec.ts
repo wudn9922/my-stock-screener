@@ -23,9 +23,9 @@ test('the weekly sentiment entry renders the real labelled seed without mixing d
   await expect(body.locator('time').first()).toHaveAttribute('datetime', '2026-12-14');
   await expect(body.getByText(/線上聲量占比，不代表實際部位.*不是投資建議/)).toBeVisible();
   const summary = body.getByRole('region', { name: '試跑重點' });
-  await expect(summary).toContainText('散戶網路評論（6,765 則）：看空占比最高 42.5%');
-  await expect(summary).not.toContainText('分析師評論（24 則）');
-  await expect(summary).toContainText('分析師評論（19 則）：看空占比最高 68.4%');
+  await expect(summary).not.toContainText('占比最高');
+  await expect(summary).not.toContainText('並列最高');
+  await expect(summary.getByRole('listitem')).toHaveCount(0);
   const tw = body.getByRole('table', { name: '台股看多看空比例' });
   const us = body.getByRole('table', { name: '美股看多看空比例' });
   expect(await summary.evaluate(node => !!(node.compareDocumentPosition(document.querySelector('.sentiment-table')!) & Node.DOCUMENT_POSITION_FOLLOWING))).toBe(true);
@@ -36,7 +36,15 @@ test('the weekly sentiment entry renders the real labelled seed without mixing d
   await expect(taiwanRetail.getByText('看空 42.5%', { exact: true })).toBeVisible();
   await expect(us.getByRole('row', { name: /散戶網路評論/ })).toContainText('未提供');
   await expect(us.getByRole('row', { name: /散戶網路評論/ })).not.toContainText('0 則');
-  await expect(us.getByRole('row', { name: /YouTube/ })).toContainText('13 支');
+  const usYouTube = us.getByRole('row', { name: /YouTube/ });
+  await expect(usYouTube).toContainText('13 支');
+  await expect(usYouTube).not.toContainText(/看[多空]|中立|%|與上週比/);
+  for (const table of [tw, us]) {
+    await expect(table.getByRole('row', { name: /YouTube/ }).getByText('未經人工驗證，暫不採計', { exact: true })).toBeVisible();
+  }
+  const usAnalysts = us.getByRole('row', { name: /分析師評論/ });
+  await expect(usAnalysts).toContainText('19 則');
+  await expect(usAnalysts.getByText('看空 68.4%', { exact: true })).toBeVisible();
   await expect(body.locator('.sentiment-highlights').getByRole('link')).toHaveCount(0);
   await expect(body.getByText('未提供與上週比較。')).toHaveCount(2);
   await settleLayout(page);
@@ -45,17 +53,6 @@ test('the weekly sentiment entry renders the real labelled seed without mixing d
   if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
     await page.screenshot({ path: info.outputPath('pwa-atlas-sentiment-390.png'), scale: 'css' });
   }
-});
-
-test('the direct sentiment summary prefers the largest available sample in each market', async ({ page }) => {
-  await mockSite(page);
-  await page.route(weeklyAsset, route => route.fulfill({ status: 404 }));
-  await page.goto('./?page=sentiment');
-  const summary = page.getByRole('region', { name: '試跑重點' });
-  await expect(summary.getByRole('listitem').first()).toContainText(
-    '散戶網路評論（6,765 則）：看空占比最高 42.5%',
-  );
-  await expect(summary.getByRole('listitem').last()).toContainText('分析師評論（19 則）：看空占比最高 68.4%');
 });
 
 const sampleCohort = (bullish_pct: number, bearish_pct: number, neutral_pct: number, sample_size: number) => ({
@@ -77,6 +74,33 @@ const syntheticReport = (week: '20' | '27') => ({
   }],
   excluded: { tw: { retail: null, youtube: null, analysts: 0 }, us: { retail: null, youtube: null, analysts: null } },
   notes: ['僅測試使用的合成資料。'],
+});
+
+test('the weekly report never infers a leading opinion and does not count unverified YouTube in either market', async ({ page }) => {
+  await mockSite(page);
+  const base = syntheticReport('20');
+  const report = {
+    ...base,
+    markets: {
+      tw: { ...base.markets.tw, youtube: sampleCohort(90, 0, 10, 200) },
+      us: { ...base.markets.us, analysts: null, youtube: sampleCohort(45, 45, 10, 300) },
+    },
+  };
+  await page.route(weeklyAsset, route => route.fulfill({ json: report }));
+  await page.goto('./?page=sentiment');
+  const summary = page.getByRole('region', { name: '本週觀察' });
+  await expect(summary).toContainText('自動化驗收用報告 20');
+  await expect(summary).not.toContainText(/最高|55\.0%|90\.0%|45\.0%|200 支|300 支/);
+  const tw = page.getByRole('table', { name: '台股看多看空比例' });
+  const us = page.getByRole('table', { name: '美股看多看空比例' });
+  for (const [table, count] of [[tw, '200 支'], [us, '300 支']] as const) {
+    const youtube = table.getByRole('row', { name: /YouTube/ });
+    await expect(youtube.getByText('未經人工驗證，暫不採計', { exact: true })).toBeVisible();
+    await expect(youtube).toContainText(count);
+    await expect(youtube).not.toContainText(/看[多空]|中立|%|與上週比/);
+  }
+  await expect(tw.getByRole('row', { name: /分析師評論/ })).toContainText('看多 55.0%');
+  await expect(page.getByRole('region', { name: '美股' })).toContainText('未提供與上週比較。');
 });
 
 test('one data path replaces the weekly report and recovers from invalid and unavailable data without a route change', async ({ page }) => {
@@ -103,6 +127,7 @@ test('one data path replaces the weekly report and recovers from invalid and una
   await expect(report.getByText(/產生時間 2026\/12\/20 22:00（台北）/)).toBeVisible();
   await expect(report.getByText('台股 · 分析師評論：0 則')).toBeVisible();
   const tw = report.getByRole('table', { name: '台股看多看空比例' });
+  await expect(tw.getByRole('row', { name: /YouTube/ })).toContainText('未經人工驗證，暫不採計');
   await expect(tw.getByRole('row', { name: /YouTube/ })).toContainText('未提供');
   await expect(tw.getByRole('row', { name: /YouTube/ })).not.toContainText('0 支');
   await expect(tw).toContainText('看多 +5');
@@ -143,4 +168,58 @@ test('500px and 390px sample descriptions open outside the narrow table column',
     await page.screenshot({ path: info.outputPath('batch20-sentiment-' + width + '.png') });
     await details.locator('summary').click();
   }
+});
+
+const taifexAsset = '**/my-stock-screener/report/taifex-retail-positioning.json';
+
+test('futures positioning has its own dated report, accessible trend and no dependency on weekly sentiment', async ({ page }) => {
+  await mockSite(page);
+  await page.route(weeklyAsset, route => route.fulfill({ status: 503 }));
+  const micro = { totalOi: 94606, institutionalLong: 9784, institutionalShort: 57571, retailLong: 84822, retailShort: 37035, ratioPct: 50.511595, weekChangePp: 5.75, percentile1y: 88.2 };
+  const mini = { totalOi: 34289, institutionalLong: 11232, institutionalShort: 7825, retailLong: 23057, retailShort: 26464, ratioPct: -9.936131, weekChangePp: null, percentile1y: null };
+  await page.route(taifexAsset, route => route.fulfill({ json: {
+    schemaVersion: 1, asOf: '2026-12-11', inception: '2024-07-29',
+    history: ['2026-12-07', '2026-12-08', '2026-12-11'].map(date => ({ date, TMF: micro, MTX: mini })),
+  } }));
+  await page.goto('./?page=sentiment');
+  await expect(page.getByRole('alert').filter({ hasText: '無法顯示股市情緒報告' })).toBeVisible();
+  const futures = page.getByRole('region', { name: '期貨散戶多空比' });
+  await expect(futures.getByText('資料日期 2026/12/11')).toBeVisible();
+  const microCard = futures.getByRole('region', { name: '微台（TMF）' });
+  await expect(microCard.getByText('+50.51%', { exact: true })).toBeVisible();
+  await expect(microCard.getByText('+5.75 百分點', { exact: true })).toBeVisible();
+  await expect(microCard.getByText('偏高', { exact: true })).toBeVisible();
+  const miniCard = futures.getByRole('region', { name: '小台（MTX）' });
+  await expect(miniCard.getByText('−9.94%', { exact: true })).toBeVisible();
+  await expect(miniCard.getByText('資料不足', { exact: true })).toHaveCount(2);
+  await expect(futures.getByText('散戶＝非三大法人，含大戶', { exact: true })).toBeVisible();
+  await expect(futures.getByText(/加總各月份與小台週契約。結算日不含當日已到期契約，與法人資料口徑一致。/)).toBeVisible();
+  await expect(futures.getByRole('img', { name: /微台多空比走勢/ })).toBeVisible();
+  await expect(futures.locator('svg polyline')).toHaveCount(1);
+  await expect(futures.locator('svg circle')).toHaveCount(1);
+  const switchToMini = futures.getByRole('button', { name: '小台 MTX' });
+  await switchToMini.click();
+  await expect(switchToMini).toHaveAttribute('aria-pressed', 'true');
+  await expect(futures.getByRole('img', { name: /小台多空比走勢.*−9\.94%/ })).toBeVisible();
+  await expect(futures.getByRole('link', { name: '每日行情（另開分頁）' })).toHaveAttribute('href', 'https://www.taifex.com.tw/cht/3/futDailyMarketReport');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await settleLayout(page);
+  expect(await futures.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  expect((await switchToMini.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+});
+
+test('bad futures data is not replaced by sample values and does not hide the weekly report', async ({ page }) => {
+  await mockSite(page);
+  await page.route(weeklyAsset, route => route.fulfill({ status: 404 }));
+  let status = 404;
+  await page.route(taifexAsset, route => route.fulfill({ status, body: '<!doctype html><title>Atlas</title>' }));
+  await page.goto('./?page=sentiment');
+  const futures = page.getByRole('region', { name: '期貨散戶多空比' });
+  await expect(futures.getByRole('status')).toHaveText('期貨散戶資料尚未發布。');
+  status = 200;
+  await futures.getByRole('button', { name: '重試期貨資料' }).click();
+  await expect(futures.getByRole('status')).toHaveText('未能核對期貨散戶資料的格式或數值。');
+  await expect(futures.getByText('資料日期')).toHaveCount(0);
+  await expect(futures.getByRole('img')).toHaveCount(0);
+  await expect(page.getByText('試跑範例 · 非正式報告', { exact: true })).toBeVisible();
 });
