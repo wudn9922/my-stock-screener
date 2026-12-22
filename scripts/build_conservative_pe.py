@@ -61,6 +61,7 @@ FIRST_LOOKBACK_DAYS = 183
 FIRST_NEWS_LIMIT = 16
 FIRST_PROMPT_BYTES = 9000
 PROMPT_ONLY_ANNOUNCEMENT = {"excerpt", "receiptOrigin"}
+RISK_TRIM_NEWS, RISK_TRIM_KEEP = 8, 6
 ANNOUNCEMENT_EXCERPT_FLOOR = 80
 CHAT_OVERHEAD_TOKENS = 128
 GROQ_DAILY_TOKENS = 200_000
@@ -945,9 +946,13 @@ class SecSegments:
             return row["name"]
         raise Invalid("Public company name unavailable")
 
-    def segments(self, public, today):
+    def segments(self, public, today, *, risks=False):
+        """The newest 10-K's segment facts; with risks=True its risk-factor headings alone are enough."""
         row = self.row(public)
-        if not row or not (facts := usable_segment_facts(row)):
+        if not row:
+            return None
+        facts = usable_segment_facts(row)
+        if not facts and not (risks and row.get("riskFactors")):
             return None
         annual = dt.date.fromisoformat(public["baseline"]["annualEnd"])
         end = dt.date.fromisoformat(row["periodEnd"])
@@ -1843,6 +1848,8 @@ def build_prompt(public, news, segments, row=None):
         extracts = [row for row in evidence["news"] if "snippet" in row]
         if extracts and (len(extracts) > 3 or len(evidence["news"]) <= 4):
             del extracts[-1]["snippet"]
+        elif len(evidence["news"]) <= RISK_TRIM_NEWS and included and len(included["riskFactors"]) > RISK_TRIM_KEEP:
+            included["riskFactors"].pop()  # fifteen general headings must not push out the last few news items
         elif len(evidence["news"]) > 1:
             evidence["news"].pop()
         elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
@@ -2974,7 +2981,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     except (Invalid, KeyError):
         raise MissingCompanyName("Public company name unavailable") from None
     public = dict(public, companyName=name)
-    segments = sec.segments(public, current.date())
+    segments = sec.segments(public, current.date(), risks=True)
     from scripts import conservative_pe_tw_mops as tw_mops
 
     tw = tw_mops.load_evidence(public, current, days=max(window, tw_mops.REFRESH_TENORS))
