@@ -46,6 +46,7 @@
   .markets-layout[data-index-remainder='1'] .line-card { grid-column: span 2; }
   .markets-layout[data-index-remainder='2'] .line-card { grid-column: span 1; }
   .markets-layout .line-card > .card-head { flex: none; }
+  .markets-layout .line-card > .muted-text { flex: none; margin: 0; padding: 12px 14px 0; }
   .markets-layout .line-card > :is(.line-blocks, .line-raw) {
     flex: 1;
     min-height: 0;
@@ -119,8 +120,8 @@
   .markets-layout .bw-method > :is(.bw-method-head, .bw-context, .bw-values, .bw-history) { grid-column: 1; }
   .markets-layout .bw-method > .bw-figure { grid-column: 2; grid-row: 1 / span 4; min-width: 0; }
   .markets-layout .breakout-warning-card .bw-chart.bw-combined { height: 300px; }
-  .markets-layout .bw-notes { columns: 2; column-gap: 24px; }
-  .markets-layout .bw-notes > * { break-inside: avoid; }
+  .markets-layout .bw-notes { columns: 2; column-gap: 24px; padding-top: 12px; }
+  .markets-layout .bw-notes > * { break-inside: avoid; margin: 0 0 12px; }
 
   /* 突破條件達成率: the three entry methods next to each other. */
   .markets-layout .bo-history { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 18px; }
