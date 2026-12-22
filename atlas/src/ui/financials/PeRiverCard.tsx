@@ -10,7 +10,7 @@ import { FoldCard } from './FoldCard';
 import { FinancialNote } from './FinancialNote';
 import { Skeleton } from '../PageState';
 import { BAND_COLORS, buildRiverChartData } from './peRiverChartData';
-import { currentBasisLabel, coverageText, delayText, epsBasisText, excludedText, percentileText, premiumText, shortWarning, unavailableDetail } from './peRiverText';
+import { currentBasisLabel, coverageText, delayText, epsBasisText, excludedText, pendingText, percentileText, premiumText, shortWarning, unavailableDetail } from './peRiverText';
 import { weeklyPriceEvidence, type WeeklyPriceEvidence } from './weeklyPeBasis';
 import './peRiver.css';
 
@@ -152,6 +152,7 @@ export function PeRiverPanel({
         ) : (
           <p className="fin-card-note pe-river-nocurrent">{model.currentReason}</p>
         )}
+        {model.pendingQuarter && <p className="fin-warn pe-river-warn" data-testid="pe-river-pending">{pendingText(model.pendingQuarter)}</p>}
         <PeRiverChartBoundary>
           <PeRiverChart data={chartData} ariaLabel={`${history.symbol} 股價與本益比河流圖，五條線為歷史本益比 P10 到 P90 對應的股價`} />
         </PeRiverChartBoundary>

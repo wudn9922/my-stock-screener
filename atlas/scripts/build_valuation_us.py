@@ -8,7 +8,8 @@ curl_cffi (Chrome TLS impersonation, the same library yfinance uses for the dail
   python scripts/build_valuation_us.py
   Env: ATLAS_DIRECTORY_PATH (default public/symbols/directory.json),
        ATLAS_VALUATION_OUT_DIR (default public/valuation),
-       ATLAS_FINANCIALS_DIR (default ../docs/report/financials): the reported EPS of ttm_supported,
+       ATLAS_FINANCIALS_DIR (default ../docs/report/financials): the reported EPS of ttm_supported and
+       newer_annual,
        YAHOO_ANNUAL_BUDGET_SECONDS (default 900): time allowed for annual-EPS requests per run.
 
 - EPS TTM: v7/finance/quote epsTrailingTwelveMonths, 250 symbols per request, refreshed every run.
@@ -21,6 +22,8 @@ curl_cffi (Chrome TLS impersonation, the same library yfinance uses for the dail
   rate) / ADR count. EPS TTM keeps Yahoo's quote value only when it agrees with that (same sign,
   within 35%); otherwise the symbol gets no record rather than a wrong one. Annual EPS per ADR =
   latest fiscal-year net income in USD / ADR count. Re-computed every run (a few hundred symbols).
+  Yahoo can lag a 10-K by weeks, so a newer complete fiscal year in the site's own financials replaces it
+  (newer_annual; annualSource names the origin).
 - An EPS TTM above the share price is kept only when reported EPS supports it (ttm_supported); otherwise
   epsTtm is null, on a share count from before a reverse split it says nothing about the P/E.
 
@@ -59,6 +62,12 @@ EPS_EVIDENCE_FACTOR = 10
 # ... and above this multiple of the price only the reported quarters do (P/E below 0.05)
 ABSURD_EPS_TO_PRICE = 20
 TRAILING_YEAR_DAYS = 300        # from the oldest to the newest quarter end of one trailing year
+SEC_ANNUAL_SOURCE = "SEC（財報）"
+# A fiscal year ending at least this long after the stored one is a newer year, not another date for the same one
+NEXT_FISCAL_YEAR_DAYS = 300
+# Shares now (market cap / price) over the shares behind the reported EPS. Outside this the EPS may be on a count from
+# before a split (3-for-2 = 1.5, less a year of buybacks: RUSHA 1.44; 1-for-2 = 0.5) or of another share class.
+SHARE_BASIS_RANGE = (0.55, 1.35)
 
 
 def round4(value):
@@ -248,6 +257,69 @@ def ttm_supported(eps, price, annual, quarters):
     return agrees(annual) and eps <= ABSURD_EPS_TO_PRICE * price
 
 
+def newer_annual(record, quote, document):
+    """
+    (eps, 'YYYY-MM-DD', fiscal year) of the newest complete fiscal year in a financials file (SEC, 350-380 days) when
+    it is newer than the record's, or updates a value that came from here; None whenever anything is unsure: another
+    currency or a foreign issuer (EPS per ordinary share, not per ADR), a rejected EPS grade, a share count that does
+    not match today's (ITP: -1.68 on 14.5M shares, 0.5M after a reverse split), or no older year to replace
+    (preferred shares carry the common stock's EPS in these files).
+    """
+    known = record.get("annualPeriodEnd")
+    if not known or record.get("method") or not isinstance(document, dict) or document.get("currency") != "USD" \
+            or document.get("foreignReporter"):
+        return None
+    if {"foreign-filer", "foreign-currency", "currency-changed", "eps-annual-summed"} & set(
+            (document.get("quality") or {}).get("issues") or []):
+        return None
+    section = document.get("annual") or {}
+    ends, values = section.get("end") or [], section.get("values") or {}
+    if not ends:
+        return None
+
+    def last(name):
+        column = section.get(name) or []
+        return column[len(ends) - 1] if len(column) >= len(ends) else None
+
+    def value(name):
+        return finite_number((values.get(name) or [None] * len(ends))[-1])
+
+    grades, sources = last("epsQuality") or {}, last("fieldSrc") or {}
+    # Annual EPS grades as in build_growth.eps_usable: B, C and D never count
+    field = next((name for name in ("epsDiluted", "epsBasic")
+                  if value(name) is not None and grades.get(name) not in ("B", "C", "D")), None)
+    end, fiscal_year = last("secEnd") or ends[-1], last("fy")
+    if field is None or not isinstance(fiscal_year, int) or sources.get(field, last("src")) != "sec":
+        return None
+    gap = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(known, "%Y-%m-%d")).days
+    if gap < NEXT_FISCAL_YEAR_DAYS and not (gap == 0 and record.get("annualSource") == SEC_ANNUAL_SOURCE):
+        return None
+    split = document.get("split") or {}
+    if not split.get("adjusted") and any(event[0] > end for event in split.get("events") or []):
+        return None
+    eps, income = value(field), value("netIncome")
+    shares = income / eps if income and eps else value("dilutedShares")
+    market_cap, price = quote.get("marketCap"), quote.get("price")
+    if not shares or shares < 0 or not market_cap or not price or price <= 0 \
+            or not SHARE_BASIS_RANGE[0] <= market_cap / price / shares <= SHARE_BASIS_RANGE[1]:
+        return None
+    return round4(eps), end, fiscal_year
+
+
+def apply_newer_annuals(items, quotes, financials_dir):
+    """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols on a newer year."""
+    replaced = []
+    for symbol, record in items.items():
+        document = read_json(os.path.join(financials_dir, symbol.replace(".", "-") + ".json"))
+        annual = newer_annual(record, quotes.get(symbol) or {}, document)
+        if annual is None:
+            continue
+        if annual[1] != record["annualPeriodEnd"]:
+            replaced.append(symbol)
+        record.update(epsAnnual=annual[0], annualPeriodEnd=annual[1], fiscalYear=annual[2], annualSource=SEC_ANNUAL_SOURCE)
+    return replaced
+
+
 def drop_unsupported_ttm(items, quotes, financials_dir):
     """Blank the EPS TTM values nothing supports, in place; the records stay. → symbols. The screener falls back to
     the annual P/E, so an annual EPS on the same impossible scale (SPRC: 98.07 at 0.33) goes too and is asked again."""
@@ -262,6 +334,7 @@ def drop_unsupported_ttm(items, quotes, financials_dir):
             if (record.get("epsAnnual") or 0) > ABSURD_EPS_TO_PRICE * price:
                 record.update(epsAnnual=None, fiscalYear=None)
                 record.pop("annualPeriodEnd", None)
+                record.pop("annualSource", None)
             dropped.append(symbol)
     return dropped
 
@@ -282,6 +355,8 @@ def build_record(eps_ttm, annual, previous, today_iso, annual_checked, adr=False
         record["method"] = "net income / ADR count"
     if previous.get("annualPeriodEnd"):
         record["annualPeriodEnd"] = previous["annualPeriodEnd"]
+    if annual is None and previous.get("annualSource"):
+        record["annualSource"] = previous["annualSource"]
     if annual is not None:
         eps, period_end = annual
         record["epsAnnual"] = eps
@@ -467,8 +542,9 @@ def main():
     for symbol, (eps, adr_annual) in adr.items():
         items[symbol] = build_record(eps, adr_annual, None, today_iso, True, adr=True)
     items = dict(sorted(items.items()))
-    unsupported = drop_unsupported_ttm(
-        items, quotes, os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials")
+    financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
+    newer = apply_newer_annuals(items, quotes, financials_dir)
+    unsupported = drop_unsupported_ttm(items, quotes, financials_dir)
 
     check_shrink(items, previous_items)
 
@@ -479,7 +555,8 @@ def main():
         "source": f"{SOURCE} (v7 quote epsTrailingTwelveMonths; fundamentals-timeseries annualDilutedEPS)",
         "notes": (
             "epsTtm refreshed every run; epsAnnual = latest fiscal year, re-checked after the period "
-            "is over ~13 months old. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
+            "is over ~13 months old; a newer complete year from the site's SEC financials replaces it "
+            "(annualSource). Foreign-currency reporters (ADRs, method field): EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
             "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
             "asOf = data date."
@@ -491,6 +568,7 @@ def main():
         "market": "US",
         "records": len(items),
         "withAnnual": sum(1 for item in items.values() if item.get("epsAnnual") is not None),
+        "annualFromFinancials": newer,
         "ttmUnsupported": unsupported,
         "adr": len(adr),
         "adrSkipped": adr_skipped,
