@@ -141,3 +141,13 @@
 }
 
 .data-status-summary-label { font-size: 1.15rem; font-weight: 650; margin-block: 0 0.5rem; }
+
+.financials-audit-title { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 6px; }
+.data-status-panel .financials-audit-warning.is-late { color: var(--warn); }
+.data-status-panel .financials-audit-warning.is-stale { color: var(--negative); }
+.financials-audit-counts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin: 0 0 8px; }
+.financials-audit-counts dt { color: var(--text-3); font-size: 12px; }
+.financials-audit-counts dd { margin: 0; font-size: 18px; font-variant-numeric: tabular-nums; }
+@media (max-width: 480px) { .financials-audit-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.financials-audit-stuck { list-style: none; margin: 0; padding: 0; font-size: 12px; line-height: 1.7; }
+.financials-audit-stuck li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }

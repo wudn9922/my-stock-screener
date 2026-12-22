@@ -19,6 +19,7 @@ Record (state file): "gaps": {code: [[periods, fields, class, reason], ...]}
 A wrong FinMind value is also replaced by the MOPS quarter without a person when the evidence settles it
 (replace_disagreements); until FinMind has repeated it after the final MOPS page the row is "pending".
 "gapsSince": first day the record was kept (older FinMind answers were read without the annual cash flow rule).
+"gapsCheckedOn": last day the record covered the whole listing.
 "mopsPages": {"bs:2026Q3:sii": {"at", "final", "status": "ok" | reason, "values": {code: [amounts] | null}}}, only the
 codes that needed the page; null = the company is not in it, [] = its row could not be read.
 """
