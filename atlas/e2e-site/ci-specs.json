@@ -163,6 +163,10 @@
         "iphone-webkit"
       ],
       "reason": "Independent statement-linking fixture; dedicated email-account-regressions step."
+    },
+    "markets-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
     }
   },
   "excluded": {
