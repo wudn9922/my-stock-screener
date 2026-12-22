@@ -6,6 +6,7 @@ import type { LiveDaily } from '../market-data/LiveQuotes';
 import { calendarDate, getMarketProfile, marketDateTime } from '../market-data/MarketProfile';
 import { foreignIndexDailyDate, indexZone } from '../market-data/foreignIndex';
 import { worldClosedIndexQuote } from './worldPerformance';
+import { marketCalendar } from '../market-data/MarketCalendar';
 
 /** Archive rows have passed the completed-session checks upstream. Neither a
  * same-day forming row nor the HTTP receipt can become the card's close. */
@@ -20,7 +21,11 @@ export function archivedIndexCardPrice(symbol: string, reportedDay: string | nul
       !Number.isFinite(last.close) || !Number.isFinite(previous.close)) return null;
   const day = barDay(last.time);
   if (day !== archive.lastDate || day <= barDay(previous.time) || (reportedDay && day < reportedDay)) return null;
-  const cutoff = indexZone(symbol) ? Date.parse(day + 'T23:59:59Z') / 1000 : marketDateTime(day, profile.sessionCloseMinutes, profile);
+  const foreign = indexZone(symbol);
+  const session = foreign ? undefined : marketCalendar.sessionForDate(profile.market, day);
+  if (session === null) return null;
+  const cutoff = session?.close ?? (foreign ? Date.parse(day + 'T23:59:59Z') / 1000 :
+    marketDateTime(day, profile.sessionCloseMinutes, profile));
   if (now < cutoff) return null;
   const printDay = indexQuoteDay(symbol, live, now);
   if (printDay && (printDay > day || (printDay === day && finalQuote?.day === day &&

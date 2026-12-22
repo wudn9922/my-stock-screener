@@ -55,6 +55,10 @@ describe('market card data day, independent of the summary and the request date'
     });
     try {
       const halfDayBars = bars.map((bar, i) => ({ ...bar, time: time((i ? day : '2026-11-25') + 'T14:30:00Z') }));
+      const archive: BarResult = { bars: halfDayBars, archive: { lastDate: day, status: 'archive' },
+        source: 'fixture', session: 'regular', delayed: true, adjusted: true };
+      expect(indexCardPrice({ ...report, asOf: '2026-11-25' }, archive, undefined, received))
+        .toMatchObject({ close: 110, day, observation: '收盤 11/27（來源：日 K 封存）' });
       const q = { symbol: report.symbol, asOf: end, price: 110, change: 10, changePercent: 10,
         regularSessionPrint: { price: 110, asOf: end } };
       const observed = { symbol: report.symbol, bars: halfDayBars, retrievedAt: received, quote: q };

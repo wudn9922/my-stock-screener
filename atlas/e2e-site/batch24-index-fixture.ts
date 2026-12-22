@@ -40,7 +40,10 @@ export async function mockIndexDataDays(page: Page, signedIn: boolean, hasPrint 
   const session = (open: string, end: string) => ({ open: stamp(open), close: stamp(end), earlyClose: false });
   await page.route('**/report/market-calendar.json', route => route.fulfill({ json: {
     version: 1, generatedAt: '2026-12-21T22:00:00Z', validFrom: '2026-12-18', validTo: '2026-12-22',
-    markets: { US: { timezone: 'America/New_York', sessions: { '2026-12-21': session('2026-12-21T14:30:00Z', '2026-12-21T21:00:00Z') } },
+    markets: { US: { timezone: 'America/New_York', sessions: {
+      '2026-12-18': session('2026-12-18T14:30:00Z', '2026-12-18T21:00:00Z'),
+      '2026-12-21': session('2026-12-21T14:30:00Z', '2026-12-21T21:00:00Z'),
+    } },
       TW: { timezone: 'Asia/Taipei', sessions: { '2026-12-21': session('2026-12-21T01:00:00Z', '2026-12-21T05:30:00Z') } } },
   } }));
   let requests = 0;
