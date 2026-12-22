@@ -32,6 +32,17 @@ async function paintedSeries(chart: Locator) {
   }, directional);
 }
 
+/** Opaque pixels in the top row of the price axis: any there belong to a label cut off by the edge. */
+async function clippedAxisPixels(chart: Locator) {
+  return chart.locator('.mini-chart-canvas tr:first-child td:last-child canvas').evaluateAll(canvases => canvases.reduce((sum, element) => {
+    const canvas = element as HTMLCanvasElement;
+    const context = canvas.getContext('2d');
+    if (!context || !canvas.width || !canvas.height) return sum;
+    const { data } = context.getImageData(0, 0, canvas.width, 1);
+    return sum + data.filter((value, index) => index % 4 === 3 && value > 0).length;
+  }, 0));
+}
+
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
@@ -56,10 +67,14 @@ test('market chart paints configured long MAs and volume, zooms independently an
   await expect.poll(async () => (await paintedSeries(chart)).volume).toBeGreaterThan(20);
   await chart.getByRole('button', { name: '放大圖表', exact: true }).click();
   await expect(count).toHaveText('87');
+  await expect.poll(() => clippedAxisPixels(chart)).toBe(0);
   await chart.getByRole('button', { name: '縮小圖表', exact: true }).click();
   await expect(count).toHaveText('131');
+  await expect.poll(() => clippedAxisPixels(chart)).toBe(0);
   await chart.getByRole('button', { name: '重設', exact: true }).click();
   await expect(count).toHaveText('130');
+  await expect(chart.locator('.mini-chart-canvas tr:first-child td:last-child canvas').first()).toBeVisible();
+  await expect.poll(() => clippedAxisPixels(chart)).toBe(0);
   await expect(page).toHaveURL(/page=markets&market=tw/);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await card.screenshot({ path: info.outputPath('market-configured-ma-volume.png') });
