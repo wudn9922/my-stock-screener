@@ -875,7 +875,7 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
   const requests: string[] = [];
   const leaks: string[] = [];
   page.on('request', req => {
-    if (/finmindtrade\.com|research\/institutions|tw-chips\.json/.test(req.url())) leaks.push(new URL(req.url()).pathname);
+    if (/finmindtrade\.com|research\/institutions|tw-chips[./]/.test(req.url())) leaks.push(new URL(req.url()).pathname);
   });
   await page.route('**/market-chart?listedFlow=*', route => {
     const query = new URL(route.request().url()).searchParams;

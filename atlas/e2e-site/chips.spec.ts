@@ -137,6 +137,40 @@ test('Taiwan stock missing from the file shows an empty state', async ({ page })
   await expect(page.locator('.fin-chips-section .chip-empty')).toContainText('沒有籌碼資料');
 });
 
+test('each stock page reads only its own slice of the full-market files', async ({ page }) => {
+  const full = await mockChips(page);
+  const slices: string[] = [];
+  const release: Record<string, () => void> = {};
+  const month = '2026-10';
+  await page.route(/\/my-stock-screener\/report\/tw-(chips|monthly-revenue)(\/\d\d)?\.json$/, async (route) => {
+    const file = new URL(route.request().url()).pathname.split('/report/')[1]!;
+    if (!/\/\d\d\.json$/.test(file)) return route.fallback();
+    slices.push(file);
+    if (file.endsWith('/88.json')) await new Promise<void>((done) => { release[file] = done; });
+    const symbol = file.endsWith('/30.json') ? '2330.TW' : '6488.TWO';
+    const chips = chipsFile();
+    return route.fulfill({ json: file.startsWith('tw-chips/') ? { ...chips, stocks: { [symbol]: chips.stocks[symbol] } } : {
+      version: 1, unit: 'TWD', asOf: month, generatedAt: '2026-11-10', items: { [symbol]: { yoy3: null, rows: [
+        { month, revenue: symbol === '2330.TW' ? 200_000_000 : 300_000_000, reported: true, priorMonthRevenue: null, priorYearRevenue: null, mom: null, yoy: null }] } },
+    } });
+  });
+  await page.goto('./?page=financials&symbol=2330.TW');
+  const monthly = page.getByRole('region', { name: '台股月營收' });
+  const chips = page.locator('.fin-chips-section');
+  await expect(monthly).toContainText(`${month}：2 億元`);
+  await expect(chips.locator('[data-chip="foreign"] .fin-big')).toHaveText('73.20');
+  // Switching stocks in the page must not describe the next stock with the previous slice.
+  await page.evaluate(() => { history.pushState(null, '', '?page=financials&symbol=6488.TWO'); dispatchEvent(new PopStateEvent('popstate')); });
+  await expect.poll(() => Object.keys(release).length).toBe(2);
+  await expect(chips).toHaveAttribute('aria-busy', 'true');
+  await expect(chips).not.toContainText('沒有籌碼資料');
+  for (const done of Object.values(release)) done();
+  await expect(chips.locator('[data-chip="holders"] .fin-big')).toHaveText('21,000');
+  await expect(monthly).toContainText(`${month}：3 億元`);
+  expect(slices.sort()).toEqual(['tw-chips/30.json', 'tw-chips/88.json', 'tw-monthly-revenue/30.json', 'tw-monthly-revenue/88.json']);
+  expect(full).toEqual([]);
+});
+
 test('US stock never shows chips and never requests the file', async ({ page }) => {
   const requests = await mockChips(page);
   await page.goto('./?page=financials&symbol=AAPL');
