@@ -19,6 +19,8 @@ does not load it). Runs in the daily schedule workflow; the files are committed 
 - Listings of the full US list without a file that fill_us_sec_coverage.py identified at SEC (index.json
   usSecCoverage.files[KEY].receipt) are fetched too, but their first file is only written when Yahoo's history
   agrees with the SEC figures of the receipt (receipt_conflict); the others are misses.
+- index.json foreignCoverage (refresh_financials_foreign.py: reporting frequency and gaps of the foreign files) is
+  kept as it is; a foreign file whose gap may still be reported ("pending") is asked for weekly.
 - Yahoo values in another currency than the file's statement currency (e.g. a USD conversion of a TWD
   statement) are never mixed into the file: left out, counted, and noted in the log.
 - Foreign reporters (foreignReporter true): Yahoo's EPS and share count are per ADR (1 ADR = k ordinary
@@ -98,6 +100,8 @@ SEC_MARKET_STATUS_KEY = "secMarketQuarterStatus"
 SEC_MARKET_ROTATION_KEY = "usSecMarketRotation"
 # State of fill_us_sec_coverage.py: {"cells": {KEY: check}, "files": {KEY: check + optional "receipt"}}
 SEC_NEW_FILES_KEY = "usSecCoverage"
+# State of refresh_financials_foreign.py: reporting frequency and settled gaps of every foreign file
+FOREIGN_COVERAGE_KEY = "foreignCoverage"
 RECEIPT_FIELDS = ("revenue", "netIncome", "totalAssets")
 RECEIPT_MATCH_DAYS = 10
 RECEIPT_GAP_DAYS = 400               # a longer hole in a first history: another issuer held the ticker before
@@ -164,6 +168,7 @@ ADR_RATIO_SNAP = 0.02
 # share counts (net income ÷ EPS) of the nearest stored and Yahoo periods, with the same snap
 ADR_RATIO_LOOSE = 0.06
 SHARE_GAP_DAYS = 800                     # implied share counts are compared at most ~2 years apart
+OFF_CYCLE_DAYS = 25                      # see drop_off_cycle
 TW_SUFFIXES = (".TW", ".TWO")
 HOME_CURRENCY = {"US": "USD", "TW": "TWD"}
 PERIOD_TYPES = {"annual": "12M", "quarterly": "3M"}
@@ -818,6 +823,21 @@ def scale_eps(periods, factor):
                 item["values"][field] = clean_value(item["values"][field] * factor)
         if item["values"].get("dilutedShares") is not None:
             item["values"]["dilutedShares"] = clean_value(item["values"]["dilutedShares"] / factor)
+
+
+def drop_off_cycle(new, stored):
+    """
+    Annual points of a foreign reporter with per-share figures only, more than OFF_CYCLE_DAYS away from every
+    fiscal year end known from annual amounts, are dropped: Yahoo sends trailing-year EPS at interim ends (TM).
+    """
+    years = [parse_day(item["end"]) for item in [*stored, *new] if set(item["values"]).difference(PER_SHARE_FIELDS)]
+
+    def on_cycle(item):
+        if not years or set(item["values"]).difference(PER_SHARE_FIELDS):
+            return True
+        offsets = [(parse_day(item["end"]) - year).days % 365 for year in years]
+        return min(min(offset, 365 - offset) for offset in offsets) <= OFF_CYCLE_DAYS
+    return [item for item in new if on_cycle(item)]
 
 
 def without_per_share(periods):
@@ -1585,6 +1605,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     # A foreign reporter stays one: an IFRS 20-F filer may report in USD, which the currency alone does not show
     foreign = currency != HOME_CURRENCY[market] or (isinstance(previous, dict) and previous.get("foreignReporter") is True)
     adr_ratio = None
+    if foreign and market == "US":
+        new_annual = drop_off_cycle(new_annual, stored["annual"])
     if migration:
         foreign = True
         # New EPS is Yahoo's quoted-share EPS. A previously proven ADR conversion is
@@ -2010,6 +2032,16 @@ def partial_quarter_due(document, today, checked, failed=None):
                and series[k][-2] is not None for k in ("revenue", "netIncome"))
 
 
+def foreign_gap_due(index, key, item, today):
+    """A foreign file with a gap that may still be reported is asked for weekly, not after 45 days."""
+    coverage = index.get(FOREIGN_COVERAGE_KEY)
+    files = coverage.get("files") if isinstance(coverage, dict) else None
+    entry = files.get(key) if isinstance(files, dict) else None
+    checked = parse_day((item or {}).get("checkedAt"))
+    return (isinstance(entry, dict) and entry.get("state") == "pending" and checked is not None
+            and (today - checked).days >= PARTIAL_QUARTER_RECHECK_DAYS)
+
+
 def index_item(document, checked=None, last_listed=None):
     annual = (document.get("annual") or {}).get("end") or []
     quarterly = (document.get("quarterly") or {}).get("end") or []
@@ -2155,7 +2187,8 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
 
     pending = [
         key for key in listed if key not in corrupt
-        and (needs_refresh(items.get(key), today, misses.get(key)) or confirmation_due(key))
+        and (needs_refresh(items.get(key), today, misses.get(key)) or confirmation_due(key)
+             or foreign_gap_due(index, key, items.get(key), today))
     ]
     # Never fetched first (priority order), then the oldest check; earlier failures after everything else
     pending.sort(key=lambda key: (
@@ -2359,6 +2392,8 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "failures": dict(sorted(failed.items())),
         **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
         **({SEC_NEW_FILES_KEY: coverage} if isinstance(coverage, dict) else {}),
+        **({FOREIGN_COVERAGE_KEY: index[FOREIGN_COVERAGE_KEY]}
+           if isinstance(index.get(FOREIGN_COVERAGE_KEY), dict) else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}
            if observations else {}),
     })

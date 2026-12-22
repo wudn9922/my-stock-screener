@@ -1,0 +1,259 @@
+"""Bounded, resumable SEC refresh of the stored foreign files (20-F / 40-F / 6-K issuers) and their gap ledger.
+
+Runs in financials.yml after the domestic SEC steps. Every run classifies all listed foreign files
+(foreign_statements.find_gaps) and asks SEC companyfacts, one request per company, about those with a gap that is due.
+A file whose reporting currency changed is only marked "currency-ready" when SEC's newest annual report and Yahoo
+agree: the rebuild replaces stored values, so it is written only with REBUILD_CURRENCY.
+
+Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERAGE_KEY, kept by its index rebuild):
+  {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry}}
+  entry = {"freq": "quarterly" | "semiannual" | "annual" | null, "state", "gaps"?: {code: count}, "reason"?,
+           "secAt"?: last SEC answer, "failedAt"?: last unanswered request}
+  state: "ok" no gap; "pending" not asked yet, or the period may still be reported (weekly);
+         "none" the sources were asked and have nothing (every SETTLED_DAYS); "person" the evidence conflicts,
+         no automatic fill (same slow recheck). An annual report newer than the file makes any of them due again.
+"""
+from collections import Counter
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import time
+
+import build_financials as fin
+from build_valuation_us import read_json, write_atomic
+import foreign_statements as foreign
+from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
+from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures, resolve_user_agent
+from sec_merge import read_index
+
+STATE = fin.FOREIGN_COVERAGE_KEY
+BUDGET_SECONDS = 150
+MAX_FACTS = 180                      # about 0.85 s per company
+PENDING_DAYS = 7
+SETTLED_DAYS = 45
+EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
+NEW_REPORT_DAYS = 45
+FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
+MAX_UNREACHED = 3
+REBUILD_CURRENCY = False             # replacing a stored series needs the owner's approval
+SAVE_EVERY = 50
+FREQUENCIES = ("quarterly", "semiannual", "annual")
+# Reasons that no source will settle by itself; every other reason only explains why SEC added nothing
+CONFLICTS = ("issuer-differs", "anchor-conflict", "fiscal-year-changed", "currency-unconfirmed",
+             "currency-ready", "currency-short-history", "quarters-exceed-year", "quarter-annual-mismatch", "annual-off-cycle")
+
+
+class SecondSourceUnavailable(Exception):
+    """Yahoo could not confirm a currency change now: not an answer about the company."""
+
+
+PAYLOAD_ERRORS = (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError)
+
+
+def newest_reports(report, today):
+    """{key: newest annual period end in SEC frames} from fundamentals/us-sec.json; {} when it is old."""
+    doc = read_json(report / "fundamentals/us-sec.json")
+    stamp = fin.parse_day((doc.get("foreignAt") or doc.get("asOf"))) if isinstance(doc, dict) else None
+    if not stamp or not 0 <= (today - stamp).days <= FRAMES_DAYS:
+        return {}
+    fields = doc.get("fields") or []
+    if "symbol" not in fields or "yEnd" not in fields:
+        return {}
+    name, end = fields.index("symbol"), fields.index("yEnd")
+    return {fin.financials_key(row[name]): row[end] for row in doc.get("rows") or []
+            if isinstance(row, list) and len(row) == len(fields) and fin.parse_day(row[end])}
+
+
+def assess(document, entry, today):
+    """The ledger entry of a file as it is stored now; keeps the dates and the last SEC reason."""
+    sections = fin.read_sections(document)
+    reported = foreign.frequency(sections, today)
+    if reported in (None, "annual") and entry.get("freq") in FREQUENCIES:
+        reported = entry["freq"]            # what the 6-K facts showed; the file itself has no interim period
+    gaps, fresh = foreign.find_gaps(sections, reported, today)
+    conflict = foreign.data_conflict(document, sections)
+    asked, reason = fin.parse_day(entry.get("secAt")), entry.get("reason")
+    result = {"freq": reported}
+    if conflict:
+        result.update(state="person", reason=conflict)
+    elif not gaps:
+        result["state"] = "ok"
+    elif asked is None:
+        result["state"] = "pending"
+    elif reason in CONFLICTS:
+        result.update(state="person", reason=reason)
+    else:
+        result.update(state="pending" if fresh else "none", **({"reason": reason} if reason else {}))
+    if gaps:
+        result["gaps"] = gaps
+    for name in ("secAt", "failedAt"):
+        if fin.parse_day(entry.get(name)):
+            result[name] = entry[name]
+    return result
+
+
+def due(entry, document, newer, switched, today):
+    """Queue rank of a file (lower first), or None. newer: SEC's newest annual end; switched: Yahoo's currency differs."""
+    def waited(name):
+        day = fin.parse_day(entry.get(name))
+        return (today - day).days if day else None
+
+    if waited("failedAt") == 0:
+        return None
+    asked = waited("secAt")
+    stored = (document["annual"].get("end") or [None])[-1]
+    evidence = switched or (newer and (not stored or fin.days_between(stored, newer) > NEW_REPORT_DAYS))
+    if evidence and (asked is None or asked >= (PENDING_DAYS if entry.get("reason") else EVIDENCE_DAYS)):
+        return 0
+    if not entry.get("gaps"):
+        return None
+    if asked is None:
+        return 1
+    return 2 if asked >= (PENDING_DAYS if entry["state"] == "pending" else SETTLED_DAYS) else None
+
+
+def check(key, document, cik, facts, target, fetch, now):
+    """One company's facts → (document or None, log text or None, reason). fetch: Yahoo's timeseries, on demand."""
+    if facts is None:
+        return None, None, "no-facts"
+    if target:
+        rebuilt, reason = foreign.rebuild_currency(document, key, cik, facts, None, target, now)
+        if reason is None:
+            try:
+                payload = fetch(key)
+            except Exception as error:  # noqa: BLE001 - any transport failure; the stored series stays
+                raise SecondSourceUnavailable(str(error)) from error
+            rebuilt, reason = foreign.rebuild_currency(document, key, cik, facts, payload, target, now)
+        return rebuilt, rebuilt and f"rebuilt {document['currency']} -> {target}", reason
+    updated, done, reason = foreign.refresh(document, key, cik, facts, now)
+    text = ", ".join(f"{'+' if new else ''}{kind} {end} {'/'.join(names)}" for kind, end, names, new in done)
+    return updated, text, reason
+
+
+def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FACTS, budget=BUDGET_SECONDS,
+        rebuild=REBUILD_CURRENCY):
+    """client: SecClient or None (ledger only); fetch(key): Yahoo's timeseries payload; rebuild: see REBUILD_CURRENCY."""
+    today, stop = now.date(), clock() + budget
+    keys = cohort(report, today)
+    status, index = read_index(out)
+    if not keys or status != "ok":
+        return {"status": "no-index" if keys else "no-list"}
+    previous = index.get(STATE)
+    known = previous.get("files") if isinstance(previous, dict) and isinstance(previous.get("files"), dict) else {}
+    observations = index.get("currencyObservations") if isinstance(index.get("currencyObservations"), dict) else {}
+    caps, newest = market_caps(report), newest_reports(report, today)
+    documents, files, queue = {}, {}, []
+
+    def target_of(key):
+        seen = observations.get(key)
+        currency = seen.get("to") if isinstance(seen, dict) else None
+        return currency if currency != documents[key]["currency"] else None
+
+    for key in keys:
+        state, document = fin.load_document(out / f"{key}.json", key)
+        if state != "ok" or not fin.foreign_filer(document) or not document.get("currency"):
+            continue
+        documents[key] = document
+        entry = files[key] = assess(document, known.get(key) if isinstance(known.get(key), dict) else {}, today)
+        rank = due(entry, document, newest.get(key), bool(target_of(key)), today)
+        if rank is not None:
+            queue.append((rank, entry.get("secAt") or "", -caps.get(key, 0), key))
+    stats = {"listed": len(files), "due": len(queue), "requested": 0, "updated": 0, "rebuilt": 0, "cells": 0,
+             "periods": 0}
+
+    def save(text):
+        index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text,
+                        "states": dict(sorted(Counter(entry["state"] for entry in files.values()).items())),
+                        "run": stats, "files": dict(sorted(files.items()))}
+        write_atomic(str(out / "index.json"), index)
+
+    text, unreached = "checked" if client else "no-contact", 0
+    try:
+        tickers = client.ticker_map() if client and queue else {}
+        for _, _, _, key in sorted(queue) if tickers else ():
+            if clock() >= stop or stats["requested"] >= max_facts:
+                break
+            document, target, cik = documents[key], target_of(key), tickers.get(key)
+            updated, reason = None, "no-cik"
+            if cik:
+                try:
+                    facts = client.company_facts(cik)
+                except FetchError as error:
+                    files[key]["failedAt"] = today.isoformat()
+                    unreached += 1
+                    if error.status in (403, 429) or unreached > MAX_UNREACHED:
+                        raise
+                    continue
+                stats["requested"] += 1
+                try:
+                    updated, log, reason = check(key, document, cik, facts, target, fetch, now)
+                    basis = foreign.basis_of(document)
+                    if facts and basis and files[key]["freq"] in (None, "annual"):
+                        files[key]["freq"] = foreign.filed_frequency(
+                            facts, basis, document["currency"], today) or files[key]["freq"]
+                except SecondSourceUnavailable:
+                    files[key]["failedAt"] = today.isoformat()
+                    print(f"{key}: the currency change waits for Yahoo")
+                    continue
+                except PAYLOAD_ERRORS as error:
+                    updated, reason = None, "invalid-facts"
+                    print(f"::warning::{key}: unusable SEC facts ({type(error).__name__}); file kept")
+            if updated and target and not rebuild:
+                updated, reason = None, "currency-ready"
+                print(f"::notice::{key}: {log} confirmed by SEC and Yahoo; the stored series waits for approval")
+            if updated:
+                write_atomic(str(out / f"{key}.json"), updated)
+                print(f"{key}: SEC {log}")
+                stats["updated"] += 1
+                if target:
+                    stats["rebuilt"] += 1
+                    observations.pop(key, None)
+                else:
+                    before, after = fin.read_sections(document), fin.read_sections(updated)
+                    for kind in fin.PERIOD_TYPES:
+                        stats["periods"] += len(after[kind]) - len(before[kind])
+                        ends = {item["end"]: item["values"] for item in after[kind]}
+                        stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"]) for item in before[kind])
+                documents[key] = document = updated
+                item = index["items"].get(key) or {}
+                item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
+                index["items"][key] = item
+            entry = {"freq": files[key]["freq"], "secAt": today.isoformat(), **({"reason": reason} if reason else {})}
+            files[key] = assess(document, entry, today)
+            if stats["requested"] and stats["requested"] % SAVE_EVERY == 0:
+                save("running")
+    except (FetchError, SecForbidden, TooManyFailures) as error:
+        text = "source-hold"
+        print(f"::warning::Foreign SEC refresh held ({type(error).__name__}); files already written kept")
+    save(text)
+    return {"status": text, **stats, "states": index[STATE]["states"]}
+
+
+def yahoo_timeseries(now):
+    """fetch(key) with build_financials' own request; the session opens on the first use."""
+    session = []
+
+    def fetch(key):
+        if not session:
+            session.append(None)            # one connection attempt per run
+            session[0] = fin.connect_yahoo(sleep=lambda period: time.sleep(min(period, 5)))
+        if session[0] is None:
+            raise RuntimeError("no Yahoo session")
+        time.sleep(fin.REQUEST_DELAY)
+        start = now - timedelta(days=fin.HISTORY_YEARS * 366)
+        return session[0].get_json(fin.TIMESERIES_URL.format(symbol=key), {
+            "symbol": key, "type": fin.REQUEST_TYPES, "period1": int(start.timestamp()),
+            "period2": int(now.timestamp())})
+    return fetch
+
+
+if __name__ == "__main__":
+    report_dir = Path(os.environ.get("ATLAS_REPORT_DIR", "../docs/report"))
+    out_dir = Path(os.environ.get("ATLAS_FINANCIALS_DIR", report_dir / "financials"))
+    agent = os.environ.get("SEC_USER_AGENT", "").strip()
+    # An HTTP refusal stops the run rather than retrying the same service.
+    sec = SecClient(resolve_user_agent({"SEC_USER_AGENT": agent}), backoff=(), stop_on_forbidden=True,
+                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
+    moment = datetime.now(timezone.utc).replace(microsecond=0)
+    print("Foreign statements:", json.dumps(run(report_dir, out_dir, moment, sec, yahoo_timeseries(moment))))
