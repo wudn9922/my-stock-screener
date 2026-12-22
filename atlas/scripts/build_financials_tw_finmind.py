@@ -46,7 +46,7 @@ Completeness: a stock is done for its newest quarter only when FinMind supplied 
 its previous two quarters had (missing_cells, read from the stored file, so older "ok" records heal themselves).
 Otherwise it is asked again every RECHECK_DAYS until SLOW_RECHECK_DAYS after the due date, then every
 SLOW_RECHECK_DAYS, until a newer quarter replaces it.
-MOPS fills: after fetching, null revenue / net income / basic EPS of the newest FinMind quarters are filled from the
+MOPS fills: after fetching, null revenue / net income / basic EPS of the last 20 FinMind quarters are filled from the
 official year-to-date figures of tw.json, YTD(Q) - YTD(Q-1) (mops_quarter_values lists the conditions), with
 fieldSrc "mops" and a sourceCorrections entry; stored values are never replaced, with one exception: a stored
 "single quarter" that is exactly the MOPS year-to-date amount (cumulative_fields) becomes YTD(Q) - YTD(Q-1), and the
@@ -54,9 +54,14 @@ other income lines shown to be cumulative with it are emptied (cumulative_lines)
 FinMind answer before it is used (drop_cumulative). A newest quarter that disagrees with MOPS otherwise is only
 fetched again (mops_disagreements).
 
+Gaps: every null or absent cell of the last 20 quarters and 10 years is classified after each run
+(tw_statement_gaps.py: settled / pending / needs a person, with the reason). A gap only FinMind can close makes the
+stock due again; settled ones are asked again every SETTLED_DAYS. With --mops-statements, null balance sheet and
+operating cash flow cells are filled from the official MOPS summary reports, requested only while such a cell is open.
+
 State: <report-dir>/fundamentals/tw-financials-finmind.json: the verdicts (with evidence), per stock
-[checked day, newest quarter, "ok" | "empty"], historyStart for completed history windows, and the type / origin_name
-pairs seen per dataset.
+[checked day, newest quarter, "ok" | "empty"], historyStart for completed history windows, the type / origin_name
+pairs seen per dataset, and "gaps" / "gapsSince" / "mopsPages" (format in tw_statement_gaps.py).
 Status lines: "FinMind statements DONE" (every listed stock fetched once), "PAUSED" (time budget, --limit, or
 FinMind's request limit: run the same command again), "STOPPED" (token refused, or failures in a row).
 """
@@ -76,6 +81,7 @@ import build_fundamentals_tw_finmind as fmo
 import build_growth as growth
 from build_valuation_us import read_json, write_atomic
 import apply_tw_historical_eps as audited_eps
+import tw_statement_gaps as gaps
 from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
                             RateLimited, fetch_rows, request_interval)
 
@@ -108,6 +114,7 @@ BS_LINES = ("totalAssets", "equity", "cash")
 # Lines that tell whether FinMind has published each of the three statements of a quarter
 EXPECTED_CELLS = ("revenue", "pretaxIncome", "netIncome", "epsBasic", "totalAssets", "equity", "operatingCashFlow")
 MOPS_FIELDS = {"revenue": 0, "netIncome": 2, "epsBasic": 1}       # field → index in a tw.json entry
+OLDER_GAP = ("history",)         # incomplete_stocks' value for a gap before the newest quarter
 MOPS_EPS_TOLERANCE = 0.021      # rounded quarters may add up 1-2 cents apart (fmo.cross_check)
 DEBT_LINES = ("debt.short", "debt.long", "debt.longCurrent", "debt.bonds", "debt.bondsCurrent", "debt.cp")
 
@@ -420,10 +427,12 @@ def derive(stock, modes, official_annual=None):
             for line in PL_LINES:
                 singles[line], _ = views({q: row.get(line) for q, row in pl.items()}, modes["pl"],
                                          quarters_of_year=pl)
+        full_year = {}
         if modes["cf"] and cf:
             for line in CF_LINES:
-                singles[line], _ = views({q: row.get(line) for q, row in cf.items()}, modes["cf"],
-                                         quarters_of_year=cf)
+                singles[line], cumulative = views({q: row.get(line) for q, row in cf.items()}, modes["cf"],
+                                                  quarters_of_year=cf)
+                full_year[line] = cumulative.get(4)
         for field, per_quarter in singles.items():
             for q, value in per_quarter.items():
                 quarterly.setdefault((year, q), {})[field] = value
@@ -439,7 +448,8 @@ def derive(stock, modes, official_annual=None):
                 flags.add("debt-missing")
             if values:
                 quarterly.setdefault((year, q), {}).update(values)
-        totals = {}
+        # Published full year first: half-year reporters have no four singles to add up.
+        totals = {field: value for field, value in full_year.items() if value is not None}
         for field, per_quarter in singles.items():
             if field == "epsBasic":
                 continue
@@ -792,7 +802,7 @@ def mops_quarter_values(year, quarter, rows, stored, financial=False, splits=())
 
 
 def cumulative_updates(out_dir, listing, official_rows, financial, now, log=print):
-    """Plan the repair of stored cumulative "quarters" (newest fmo.RECENT_QUARTERS) → {path: document}."""
+    """Plan the repair of stored cumulative "quarters" (newest gaps.QUARTERS) → {path: document}."""
     updates, cells = {}, Counter()
     for code, symbol in sorted(listing.items()):
         rows = official_rows.get(code)
@@ -805,7 +815,7 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
         section = document.get("quarterly") or {}
         ends, columns = section.get("end", []), section.get("values") or {}
         stored = {end: {field: column[i] for field, column in columns.items()} for i, end in enumerate(ends)}
-        for i in range(max(0, len(ends) - fmo.RECENT_QUARTERS), len(ends)):
+        for i in range(max(0, len(ends) - gaps.QUARTERS), len(ends)):
             season = tw.parse_season(fmo.season_of(ends[i]) or "")
             if (section.get("src") or ["yahoo"] * len(ends))[i] != SRC or not season:
                 continue
@@ -831,7 +841,7 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
 
 
 def mops_quarter_updates(out_dir, listing, official_rows, financial, now, log=print):
-    """Plan the MOPS fills of the newest fmo.RECENT_QUARTERS FinMind quarters → ({path: document}, held rows)."""
+    """Plan the MOPS fills of the newest gaps.QUARTERS FinMind quarters → ({path: document}, held rows)."""
     updates, held_rows, reasons, filled = {}, [], Counter(), Counter()
     for code, symbol in sorted(listing.items()):
         rows = official_rows.get(code)
@@ -848,7 +858,7 @@ def mops_quarter_updates(out_dir, listing, official_rows, financial, now, log=pr
         stored = {end: {field: columns[field][i] for field in MOPS_FIELDS if field in columns} for i, end in enumerate(ends)}
         corrected = {(row.get("period"), row.get("end"), row.get("field"))
                      for row in document.get("sourceCorrections") or () if isinstance(row, dict)}
-        for i in range(max(0, len(ends) - fmo.RECENT_QUARTERS), len(ends)):
+        for i in range(max(0, len(ends) - gaps.QUARTERS), len(ends)):
             season = tw.parse_season(fmo.season_of(ends[i]) or "")
             if sources[i] != SRC or not season or tw.quarter_end(*season).isoformat() != ends[i]:
                 continue
@@ -1185,7 +1195,8 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
 # ---------------------------------------------------------------------------------------------
 def empty_state():
     return {"modes": {"pl": None, "cf": None, "evidence": {}}, "fetch": {}, "types": {},
-            "interestRules": {}, "historyStart": {}}
+            "interestRules": {}, "historyStart": {},
+            "gaps": {}, "gapsSince": None, "mopsPages": {}}
 
 
 def load_state(document):
@@ -1211,6 +1222,9 @@ def load_state(document):
                           if code in checked and type(version) is int and version > 0}
                          if isinstance(interest_rules, dict) else {},
         "historyStart": fmo.history_starts(document, checked),
+        "gaps": document.get("gaps") if isinstance(document.get("gaps"), dict) else {},
+        "gapsSince": document.get("gapsSince") if growth.parse_day(document.get("gapsSince")) else None,
+        "mopsPages": document.get("mopsPages") if isinstance(document.get("mopsPages"), dict) else {},
     }
 
 
@@ -1224,17 +1238,18 @@ def dump_state(state, now):
         "types": {dataset: state["types"][dataset] for dataset in sorted(state["types"])},
         "interestRules": dict(sorted(state.get("interestRules", {}).items())),
         "historyStart": dict(sorted(state.get("historyStart", {}).items())),
+        **{name: state[name] for name in ("gapsSince", "gaps", "mopsPages") if state.get(name)},
     }
 
 
-def plan(state, codes, today, forced=(), incomplete=()):
+def plan(state, codes, today, forced=(), incomplete=(), settled=()):
     """[(code, reason)] for this run, most needed first: never fetched, behind the due quarter, filing window,
-    newest quarter incomplete (incomplete_stocks), empty."""
+    a quarter incomplete (incomplete_stocks, gaps.open_codes), empty, settled gaps."""
     if forced:
         # --tickers: exactly those stocks (full history again), nothing else
         return [(code, "forced" if code in state["fetch"] else "new") for code in codes if code in forced]
     target, window = fmo.due_season(today), fmo.open_season(today)
-    missing, behind, waiting, partial, empty = [], [], [], [], []
+    missing, behind, waiting, partial, older, empty, slow = [], [], [], [], [], [], []
     for code in codes:
         info = state["fetch"].get(code)
         if code in forced or info is None:
@@ -1256,8 +1271,13 @@ def plan(state, codes, today, forced=(), incomplete=()):
         elif code in incomplete:
             recent = today < fmo.due_date(last) + timedelta(days=fmo.SLOW_RECHECK_DAYS)
             if age >= (fmo.RECHECK_DAYS if recent else fmo.SLOW_RECHECK_DAYS):
-                partial.append((checked_day, code, f"incomplete {last}"))
-    ordered = [(code, reason) for group in (behind, waiting, partial, empty) for _, code, reason in sorted(group)]
+                if incomplete[code] == OLDER_GAP:
+                    older.append((checked_day, code, "incomplete history"))
+                else:
+                    partial.append((checked_day, code, f"incomplete {last}"))
+        elif code in settled and age >= gaps.SETTLED_DAYS:
+            slow.append((checked_day, code, "settled gap"))
+    ordered = [(code, reason) for group in (behind, waiting, partial, older, empty, slow) for _, code, reason in sorted(group)]
     return missing + ordered
 
 
@@ -1375,8 +1395,8 @@ def probe(codes, http, token, sleep, clock, log):
     return 0
 
 
-def dry_run(state, listing, codes, today, token, log, forced=(), incomplete=()):
-    chosen = plan(state, codes, today, forced, incomplete)
+def dry_run(state, listing, codes, today, token, log, forced=(), incomplete=(), settled=()):
+    chosen = plan(state, codes, today, forced, incomplete, settled)
     requests = 3 * len(chosen)
     rate = HOURLY_LIMIT[bool(token)]
     log(f"dry run (offline): {len(listing)} listed stocks, {len(chosen)} to fetch now "
@@ -1395,7 +1415,47 @@ def dry_run(state, listing, codes, today, token, log, forced=(), incomplete=()):
 # ---------------------------------------------------------------------------------------------
 # Run
 # ---------------------------------------------------------------------------------------------
-def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=print, token=None):
+def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, *, write=True, mops_http=None, deadline=None,
+                sleep=time.sleep, clock=time.monotonic):
+    """The offline MOPS fills, the MOPS balance sheet / cash flow reports (--mops-statements) and the gap record."""
+    today = now.date()
+    official = read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE))
+    rows = mops_rows(official)
+    updates, held_rows = mops_quarter_updates(out_dir, listing, rows, financial, now, log)
+    documents = gaps.load_documents(listing, out_dir)
+    documents.update({code: (symbol, updates[path]) for code, symbol in listing.items()
+                      if (path := os.path.join(out_dir, symbol + ".json")) in updates})
+    changed = {code for code, symbol in listing.items() if os.path.join(out_dir, symbol + ".json") in updates}
+    state["gapsSince"] = state["gapsSince"] or today.isoformat()
+    evidence = gaps.Evidence(official, read_json(os.path.join(report_dir, "fundamentals", "tw-mops-backfill.json")),
+                             state, today)
+    changed |= gaps.annual_updates(documents, evidence, financial, now, log)
+    scan = gaps.Scan(documents, evidence, state["mopsPages"])
+    if write and getattr(args, "mops_statements", False) and scan():
+        try:
+            store = tw.load_store(official)
+        except tw.StoreError:
+            store = None
+        gaps.read_pages(state["mopsPages"], scan, mops_http or tw.Http(), hits_of, store, today, deadline, sleep, clock, log)
+    filled, refused = gaps.official_updates(documents, scan, state["mopsPages"], now, log)
+    for code in sorted(changed | filled) if write else ():
+        write_atomic(os.path.join(out_dir, listing[code] + ".json"), documents[code][1])
+    codes = {symbol: code for code, symbol in listing.items()}
+    held = {(codes[symbol], season, field): gaps.HELD[reason] for symbol, season, field, reason in held_rows
+            if reason in gaps.HELD}
+    doubtful = {(code, season, text.split(" ")[0]) for code, (_, document) in documents.items()
+                for season in sorted(gaps.quarters_of(document)[0])[-gaps.QUARTERS:]
+                for text in mops_disagreements(document, season, rows.get(code, {}))}
+    state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
+    found = gaps.classify(documents, evidence, {**held, **refused}, doubtful)
+    # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
+    state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
+                     **found}
+    log(f"Statement gaps: {json.dumps(gaps.summary(found))} in {len(found)} stocks; MOPS report pages needed: "
+        f"{json.dumps(sorted({key for keys in scan().values() for key in keys}))}")
+
+
+def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=print, token=None, mops_http=None):
     now = now or datetime.now(timezone.utc).replace(microsecond=0)
     today = now.date()
     report_dir = args.report_dir
@@ -1440,8 +1500,11 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         unknown = sorted(forced - set(listing))
         if unknown:
             log(f"::warning::not in universe.json, skipped: {unknown}")
+        exclusions = financial_sector_exclusions(universe, report_dir, out_dir, listing)
+        repair_gaps(args, state, listing, out_dir, report_dir, exclusions, now, log, write=False)
         return dry_run(state, listing, sorted(listing), today, token, log, forced & set(listing),
-                       incomplete_stocks(state, listing, out_dir, official_rows))
+                       {**dict.fromkeys(gaps.open_codes(state["gaps"]), OLDER_GAP),
+                        **incomplete_stocks(state, listing, out_dir, official_rows)}, state["gaps"])
     if args.probe:
         codes = [code for code in args.probe if code]
         try:
@@ -1484,8 +1547,9 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     chosen_listing = {code: symbol for code, symbol in listing.items() if not forced or code in forced}
     for path, document in cumulative_updates(out_dir, chosen_listing, official_rows, exclusions, now, log).items():
         write_atomic(path, document)
-    incomplete = {} if args.tickers else incomplete_stocks(state, listing, out_dir, official_rows)
-    daily = plan(state, codes, today, forced & set(listing), incomplete)
+    incomplete = {} if args.tickers else {**dict.fromkeys(gaps.open_codes(state["gaps"]), OLDER_GAP),
+                                          **incomplete_stocks(state, listing, out_dir, official_rows)}
+    daily = plan(state, codes, today, forced & set(listing), incomplete, state["gaps"])
     backlog = interest_plan(state, listing, out_dir, exclusions, daily) if not args.tickers else []
     history = []
     if (not args.tickers and state["modes"]["pl"] and state["modes"]["cf"]
@@ -1498,7 +1562,10 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         f"{'with' if token else 'without'} token, one request every {interval:.1f}s, "
         f"budget {args.budget:.0f}s; verdicts: income statement {state['modes']['pl']}, cash flow {state['modes']['cf']}")
     counter = {"requests": 0, "limit": args.limit}
-    deadline = clock() + args.budget
+    official_deadline = clock() + args.budget
+    # The gaps of the last run show whether the MOPS reports are needed: FinMind leaves them their time.
+    official_due = getattr(args, "mops_statements", False) and gaps.open_codes(state["gaps"], ("mops-unread",))
+    deadline = official_deadline - (min(gaps.MOPS_BUDGET, args.budget / 4) if official_due else 0)
     http = http or BudgetHttp(deadline, clock)
     next_at = clock()
     outcomes, held, unmatched = Counter(), [], Counter()
@@ -1663,9 +1730,9 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         save()
 
     # After fetching, so that a cell FinMind has published by now keeps FinMind's own figure.
-    updates, _ = mops_quarter_updates(out_dir, chosen_listing, official_rows, exclusions, now, log)
-    for path, document in updates.items():
-        write_atomic(path, document)
+    repair_gaps(args, state, chosen_listing, out_dir, report_dir, exclusions, now, log, mops_http=mops_http,
+                deadline=official_deadline, sleep=sleep, clock=clock)
+    save()
 
     for name in DATASETS:
         if types_seen[name]:
@@ -1701,6 +1768,8 @@ def parse_args(argv=None):
     parser.add_argument("--dry-run", action="store_true", help="offline: stocks and requests the next run would make")
     parser.add_argument("--official-eps-dry-run", action="store_true",
                         help="offline: report annual EPS edits from saved MOPS Q4 data without writing files")
+    parser.add_argument("--mops-statements", action="store_true",
+                        help="request the MOPS balance sheet / cash flow summary reports that open gaps need")
     parser.add_argument("--only-after-backfill", action="store_true",
                         help="do not fetch until BACKFILL_SHARE of the listed stocks are fetched (the daily workflow: "
                              "the first full backfill is a manual run and must not race it for the quota or files)")

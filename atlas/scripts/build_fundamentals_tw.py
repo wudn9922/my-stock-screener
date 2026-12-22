@@ -20,6 +20,8 @@ Sources (both official; numbers are year-to-date (累計), revenue / net income 
 - 證交所 / 櫃買中心 OpenAPI t187ap06_L_* / mopsfin_t187ap06_O_* (latest season only, per format): fills
   the companies MOPS has no row for in that season (flagged). When both sources have a season the
   revenues of the overlapping companies must agree (median within 2%), else OpenAPI is not used.
+- Final pages with rows without net income, read before NET_INCOME_RULE_DAY, are read once more, last in the plan, at most
+  REREAD_PER_RUN a run.
 Columns (header names normalised: no spaces, half-width brackets): code 公司代號; EPS 基本每股盈餘(元);
 revenue by format: 營業收入 > 淨收益 > 收益 > 收入 > 利息淨收益 + 利息以外淨損益 (the kind is stored;
 quarters and YoY pairs only combine one kind); net income 淨利(淨損)歸屬於母公司業主 (or another
@@ -61,6 +63,7 @@ VERSION = 1
 SOURCE = "公開資訊觀測站 綜合損益表彙總報表 (t163sb04) + 證交所/櫃買中心 OpenAPI t187ap06"
 UNITS = "rev, ni: NT$ thousand; eps: NT$; year-to-date"
 STORE_FIELDS = ["rev", "eps", "ni"]
+MOPS_REPORT = "t163sb04"
 MOPS_URLS = (
     "https://mopsov.twse.com.tw/mops/web/ajax_t163sb04",
     "https://mops.twse.com.tw/mops/web/ajax_t163sb04",
@@ -96,6 +99,9 @@ FIRST_ROTC_YEAR = 2015
 # Final once fetched on / after this date (statutory deadline, financial companies included, + margin)
 FINAL_DATES = {1: (6, 30), 2: (9, 30), 3: (12, 31), 4: (4, 30)}
 QUARTER_END = {1: (3, 31), 2: (6, 30), 3: (9, 30), 4: (12, 31)}
+# Pages read before this day lack the net income of companies that report only 本期淨利(淨損) (income_column)
+NET_INCOME_RULE_DAY = "2026-12-05"
+REREAD_PER_RUN = 10
 IMPLIED_MIN_EPS = 0.1
 CROSS_CHECK_MIN = 20
 CROSS_CHECK_TOLERANCE = 0.02
@@ -547,7 +553,8 @@ def merge_mops(store, key, typek, page, today):
     stored = 0
     for code, (rev, eps, ni, kind) in page["entries"].items():
         row = store["data"].setdefault(code, {})
-        if typek == HISTORY_TYPEK and key in row and not row[key][3] & FLAG_OPENAPI:
+        if (typek == HISTORY_TYPEK and key in row and not row[key][3] & FLAG_OPENAPI
+                and not (row[key][2] is None and row[key][:2] == [rev, eps])):
             continue
         row[key] = [rev, eps, ni, flags_of(kind, False)]
         stored += 1
@@ -597,7 +604,8 @@ def merge_openapi(store, by_season, today, log=print):
 
 def mops_plan(store, today, force=()):
     """[(season, typek)] to fetch this run, most needed first (see the module notes)."""
-    missing, refresh, history = [], [], []
+    missing, refresh, history, reread = [], [], [], []
+    without_income = {key for row in store["data"].values() for key, entry in row.items() if entry[2] is None}
     for key in target_seasons(today):
         year, quarter = parse_season(key)
         if year < FIRST_IFRS_YEAR or today <= quarter_end(year, quarter):
@@ -609,9 +617,13 @@ def mops_plan(store, today, force=()):
                 missing.append((key, typek))
             elif key in force or (not info.get("final") and info.get("at") != today.isoformat()):
                 refresh.append((key, typek))
+            elif key in without_income and str(info.get("at")) < NET_INCOME_RULE_DAY:
+                reread.append((key, typek))
         if year >= FIRST_ROTC_YEAR and today >= final_date(year, quarter) and (HISTORY_TYPEK not in fetched or key in force):
             history.append((key, HISTORY_TYPEK))
-    return missing + refresh + history
+        elif HISTORY_TYPEK in fetched and key in without_income and str(fetched[HISTORY_TYPEK].get("at")) < NET_INCOME_RULE_DAY:
+            reread.append((key, HISTORY_TYPEK))
+    return missing + refresh + history + reread[:REREAD_PER_RUN]
 
 
 # ---------------------------------------------------------------------------------------------
@@ -759,13 +771,14 @@ def minimum_mops_companies(store, typek):
     return MOPS_MIN_COMPANIES[typek]
 
 
-def fetch_mops(http, key, typek, store=None, *, parse=parse_mops, today=None, deadline=None, clock=time.monotonic, on_post=None):
-    """One season / market from MOPS → parsed page; MopsTransportError or MopsFormatError."""
+def fetch_mops(http, key, typek, store=None, *, report=MOPS_REPORT, parse=parse_mops, today=None, deadline=None, clock=time.monotonic, on_post=None):
+    """One season / market from MOPS → parsed page; MopsTransportError or MopsFormatError. report: a summary report of
+    the same family and form as t163sb04, with its own parser."""
     year, quarter = parse_season(key)
     today = today or datetime.now(timezone.utc).date()
     minimum = minimum_mops_companies(store, typek) if today >= final_date(year, quarter) else 0
     problems, unreadable = [], False
-    for url in MOPS_URLS:
+    for url in (address.replace(MOPS_REPORT, report) for address in MOPS_URLS):
         timeout = MOPS_POST_TIMEOUT if deadline is None else min(MOPS_POST_TIMEOUT, deadline - clock())
         if timeout <= 0:
             if not problems:
@@ -775,7 +788,7 @@ def fetch_mops(http, key, typek, store=None, *, parse=parse_mops, today=None, de
             if on_post is not None:
                 on_post()
             status, body, content_type = http.post(url, mops_form(year, quarter, typek), {
-                "Referer": MOPS_REFERER, "Origin": "https://mopsov.twse.com.tw",
+                "Referer": MOPS_REFERER.replace(MOPS_REPORT, report), "Origin": "https://mopsov.twse.com.tw",
                 "Content-Type": "application/x-www-form-urlencoded",
             }, timeout=timeout)
         except (MopsBlocked, MopsBudgetExceeded):
