@@ -68,7 +68,7 @@ for (const access of ['guest', 'signed-in'] as const) for (const [device, width,
       contentType: 'application/json', body: text('../tests/fixtures/market-calendar.json') }));
     const warrants = Array.from({ length: 24 }, (_, i) => {
       const code = String(66186 + i).padStart(6, '0');
-      return { code, symbol: `${code}.TW`, name: `台積電元大${code.slice(-2)}購01`, type: i % 4 ? 'call' : 'put', strikePrice: 1050 + i * 20.5,
+      return { code, symbol: `${code}.TW`, name: `台積電元大${code.slice(-2)}購01`, type: i % 4 ? 'call' : 'put', strikePrice: 1110 + i * 15.5,
         exerciseRatio: .01, expiryDate: '2027-01-22', lastTradingDate: '2027-01-20', issuer: '元大證券股份有限公司', market: 'TWSE' };
     });
     await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: {

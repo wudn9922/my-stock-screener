@@ -39,6 +39,7 @@
   .warrants-controls > * { grid-column: 1 / -1; order: 1; margin: 0; }
   .warrants-controls > :is(p:first-child, .muted, .symbol-search-box) { grid-column: auto; order: 0; }
   .warrants-controls > button { justify-self: start; }
+  .warrant-filters { grid-template-columns: .8fr 1.2fr .8fr 1.5fr .9fr 1fr 1fr; margin: 0; }
   .warrant-summary {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
