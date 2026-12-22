@@ -83,7 +83,7 @@ class EvidenceRepairTests(unittest.TestCase):
                 self.assertEqual(self.session.post.call_count, 2)
                 first, second = [call.kwargs["json"]["messages"][0]["content"] for call in self.session.post.call_args_list]
                 self.assertEqual(first.split("Input:\n", 1)[1], second.split("Input:\n", 1)[1])
-                self.assertIn("Retry: cite a supplied news link", second)
+                self.assertIn("Retry: cite a supplied news id", second)
                 self.assertLessEqual(len(second.encode()), len(first.encode()))
 
     def test_invalid_twice_provider_error_and_quota_preserve_prior_report_and_actionable_original_reason(self):
