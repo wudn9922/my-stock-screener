@@ -7,6 +7,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest import mock
 
 import _test_paths  # noqa: F401
 import check_data_freshness as health
@@ -30,7 +31,10 @@ class CompareTests(unittest.TestCase):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.report = Path(folder.name, "docs/report")
-        self.stocks, self.valuation, self.official = {}, {}, {}
+        self.stocks, self.valuation, self.official = {}, {"NONE": {}}, {"0000": {}}
+        patched = mock.patch.object(cross.statements, "mops_rows", lambda _: self.official)
+        patched.start()
+        self.addCleanup(patched.stop)
 
     def write(self, path, value):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -50,12 +54,7 @@ class CompareTests(unittest.TestCase):
             self.write(self.report / "financials" / f"{symbol}.json", doc)
         self.write(self.report.parent / "atlas/valuation/us.json", {"items": self.valuation})
         self.write(self.report / "fundamentals/tw.json", {"source": {"official": True}})
-        original = cross.statements.mops_rows
-        cross.statements.mops_rows = lambda _: self.official
-        try:
-            return cross.compare(self.report)
-        finally:
-            cross.statements.mops_rows = original
+        return cross.compare(self.report)
 
     def symbols(self, name):
         return [row[1] for row in sorted(self.found()[name][1])]
@@ -94,6 +93,12 @@ class CompareTests(unittest.TestCase):
         self.add("GAP", gap)
         found = self.found()
         self.assertEqual((found["us-year"][1], found["us-annual-eps"][1]), ([], []))
+
+    def test_a_check_without_data_is_not_remembered_as_zero(self):
+        self.add("ABNB", document(eps=4.03), eps=1.03)
+        self.found()
+        row = cross.check(self.report, NOW)["history"][-1]
+        self.assertEqual((row.get("tw-official"), row["us-annual-eps"]), (None, 1))
 
     def test_a_damaged_input_is_reported_as_not_checked(self):
         with redirect_stdout(io.StringIO()) as log:

@@ -130,6 +130,8 @@ def compare(report):
     at = {name: fields.index(name) for name in ("symbol", "close", "marketCap")}
     official = statements.mops_rows(read_json(str(report / "fundamentals/tw.json")))
     valuation = (read_json(str(report.parent / "atlas/valuation/us.json")) or {}).get("items") or {}
+    if not official or not valuation:
+        raise ValueError("no official or valuation figures")
     result = {name: [0, []] for name in CHECKS}
     for market in ("TW", "US"):
         part = universe["markets"][market]
@@ -198,5 +200,6 @@ def check(report, now, previous=None):
         checks.append({"id": name, "label": label, "compared": compared, "off": len(listed),
                        "alert": alert(name, len(listed), rows, before.get(name), today),
                        "largest": [[symbol, text] for _, symbol, text in sorted(listed)[:MAX_LISTED]]})
-    row = {"date": today.isoformat(), **{item["id"]: item["off"] for item in checks}}
+    # A check without data is no count of zero: the figures' return would look like a rise.
+    row = {"date": today.isoformat(), **{item["id"]: item["off"] for item in checks if item["compared"]}}
     return {"version": 1, "checkedAt": now.isoformat(), "checks": checks, "history": [*rows, row]}
