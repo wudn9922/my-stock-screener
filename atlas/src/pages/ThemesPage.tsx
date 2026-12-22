@@ -15,6 +15,7 @@ import { ThemeDetail } from '../ui/ThemeDetail';
 import {
   PERIODS,
   PERIOD_LABELS,
+  PERIOD_LONG_LABELS,
   THEMES_MARKETS,
   THEMES_MARKET_META,
   useThemes,
@@ -146,15 +147,15 @@ function Tile({
 
 function columnsFor(label: string, period: PeriodKey): { key: ListSortKey; label: string; hint?: string }[] {
   return [
-    { key: 'd1', label: PERIOD_LABELS.d1 },
-    { key: 'w1', label: PERIOD_LABELS.w1 },
-    { key: 'm1', label: PERIOD_LABELS.m1 },
-    { key: 'm3', label: PERIOD_LABELS.m3 },
-    { key: 'm6', label: PERIOD_LABELS.m6 },
-    { key: 'ytd', label: PERIOD_LABELS.ytd },
-    { key: 'relative', label: `${PERIOD_LABELS[period]}相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
+    { key: 'd1', label: PERIOD_LONG_LABELS.d1 },
+    { key: 'w1', label: PERIOD_LONG_LABELS.w1 },
+    { key: 'm1', label: PERIOD_LONG_LABELS.m1 },
+    { key: 'm3', label: PERIOD_LONG_LABELS.m3 },
+    { key: 'm6', label: PERIOD_LONG_LABELS.m6 },
+    { key: 'ytd', label: PERIOD_LONG_LABELS.ytd },
+    { key: 'relative', label: `${PERIOD_LONG_LABELS[period]}相對${label}`, hint: `同期間相對報酬：（1＋題材報酬）÷（1＋${label} 報酬）−1。` },
     { key: 'breadth', label: '站上 50 日線', hint: '題材內有幾成的股票股價在 50 日均線之上，越高代表漲勢越普遍' },
-    { key: 'momentum', label: '動能', hint: `綜合 1 週、1 月、3 月報酬與相對${label}的分數，用來排名` },
+    { key: 'momentum', label: '動能', hint: `綜合 5、21、63 個交易日報酬與相對${label}的分數，用來排名` },
   ];
 }
 
@@ -350,6 +351,7 @@ function ThemesView({
                 type="button"
                 className={key === shownPeriod ? 'active' : ''}
                 aria-pressed={key === shownPeriod}
+                title={PERIOD_LONG_LABELS[key]}
                 onClick={() => update({ period: key })}
               >
                 {PERIOD_LABELS[key]}
@@ -394,7 +396,7 @@ function ThemesView({
         <>
         <div className="themes-legend" aria-hidden="true">
           <span>
-            大盤 {label} {PERIOD_LABELS[period]} <Value value={benchValue} />
+            大盤 {label} {period === 'ytd' ? '' : '近 '}{PERIOD_LONG_LABELS[period]} <Value value={benchValue} />
           </span>
           <span className="legend-scale">
             <i className="swatch-down" />
@@ -590,7 +592,7 @@ export default function ThemesPage({
         <details className="themes-help">
           <summary>這頁怎麼看？</summary>
           {HELP[market]}
-          <p>3 月相對強弱用同期間資產比值計算：（1＋題材報酬）÷（1＋基準報酬）−1。題材與全球指數使用不同快照，請先比對資料日。「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 1 週、1 月、3 月報酬與相對基準的分數，用於題材排名。</p>
+          <p>63 個交易日相對強弱用同期間資產比值計算：（1＋題材報酬）÷（1＋基準報酬）−1。題材與全球指數使用不同快照，請先比對資料日。「站上 50 日線」表示成分股中股價高於 50 日均線的比例。動能綜合 5、21、63 個交易日報酬與相對基準的分數，用於題材排名。期間以交易日計算，不是日曆週月，因此 21 個交易日與全球指數頁的「1月」（日曆月）不能直接比較。</p>
           {MAP_HELP}
         </details>
         {state.status === 'loading' ? (

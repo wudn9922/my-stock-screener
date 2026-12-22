@@ -168,3 +168,22 @@ test('C13: a TPEx stock with explicit no-trade history keeps its last traded ref
   await expect(page.getByText('曾公告停止買賣', { exact: false }).first()).toContainText('2026/04/13');
   await info.attach('suspension-chart.png', { body: await page.screenshot(), contentType: 'image/png' });
 });
+
+test('a visitor\'s financials header shows the dated archived close, and says so when there is none', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-09T02:00:00Z'));
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  const market: string[] = [];
+  page.on('request', request => { if (request.url().includes('/functions/v1/market-chart')) market.push(request.url()); });
+  await page.goto('./?page=financials&symbol=2330.TW');
+  const quote = page.getByTestId('financials-header-quote');
+  const [previous, last] = dailyBars('2330.TW').slice(-2);
+  await expect(quote.locator('strong')).toHaveText(last!.close.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  await expect(quote).toContainText(`${Math.abs((last!.close / previous!.close - 1) * 100).toFixed(2)}%`);
+  await expect(quote.locator('small')).toHaveText('收盤 10/08');
+  await expect(quote.locator('small')).toHaveAttribute('title', '日 K 封存收盤 2026-10-08，非即時報價');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  await page.goto('./?page=financials&symbol=2317.TW');
+  await expect(quote).toHaveText('報價暫未取得');
+  expect(market).toEqual([]);
+});
