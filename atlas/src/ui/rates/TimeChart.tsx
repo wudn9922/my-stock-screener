@@ -61,6 +61,17 @@ export function timeKey(time: Time | undefined): string | null {
 
 const RIGHT_OFFSET = 2;
 
+/** Cards build their lines while rendering; equal lines must not redraw the chart and drop the reader's zoom. */
+export function sameLines(a: readonly ChartLine[], b: readonly ChartLine[]) {
+  return a === b || a.length === b.length && a.every((line, i) => {
+    const next = b[i]!;
+    return line.id === next.id && line.color === next.color && line.kind === next.kind && line.width === next.width
+      && line.dashed === next.dashed && line.scale === next.scale && line.markers === next.markers
+      && (line.points === next.points || line.points.length === next.points.length
+        && line.points.every((point, j) => point.time === next.points[j]!.time && point.value === next.points[j]!.value));
+  });
+}
+
 function fitTimeRange(chart: IChartApi, leftPaddingBars: number, points: number) {
   const time = chart.timeScale();
   if (leftPaddingBars && points) time.setVisibleLogicalRange({ from: -leftPaddingBars, to: points - 1 + RIGHT_OFFSET });
@@ -69,7 +80,7 @@ function fitTimeRange(chart: IChartApi, leftPaddingBars: number, points: number)
 
 /** A small lightweight-charts time-series chart in the site's dark style. */
 export function TimeChart({
-  lines,
+  lines: givenLines,
   format,
   ariaLabel,
   zeroLine = false,
@@ -104,6 +115,9 @@ export function TimeChart({
   fullYearTicks?: boolean;
   countUnit?: string;
 }) {
+  const linesRef = useRef(givenLines);
+  if (!sameLines(linesRef.current, givenLines)) linesRef.current = givenLines;
+  const lines = linesRef.current;
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const viewRef = useRef<RangeKeeper | null>(null);
