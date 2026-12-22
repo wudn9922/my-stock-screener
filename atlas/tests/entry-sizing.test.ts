@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { boardLotShortfall, resolveEntryStop, sizeEntry, defaultPolicy, type StopInput, type SizingInput } from '../src/risk/entrySizing';
-import { drawingLevels, entryMaChoices, previousMA, entryQuoteState, observedStopTouch } from '../src/risk/entrySources';
+import { planEntry, resolveEntryStop, sizeEntry, defaultPolicy, twoRPrice, type StopInput, type SizingInput } from '../src/risk/entrySizing';
+import { completedDailyBars, drawingLevels, entryMaChoices, entryReference, lastMovingAverage, nearestLevelBelow, entryQuoteState, observedStopTouch, type CompletedEntrySession } from '../src/risk/entrySources';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
 import type { IndicatorInstance } from '../src/indicators/IndicatorRegistry';
 import type { Drawing } from '../src/drawing/DrawingModel';
@@ -44,20 +44,35 @@ describe('initial sizing', () => {
     expect(sizeEntry({...tw, capital:'1000', lot:1000})?.shares).toBe('0');
     expect(defaultPolicy('TW')).toMatchObject({riskPct:'1', distancePct:'6',shockPct:'10'});
   });
-  it('explains the Taiwanese minimum board lot including both fees and sizes an affordable alternative', () => {
+  it('uses odd lots when one Taiwanese lot does not fit, and explains what a whole lot would lose', () => {
     const stop = resolveEntryStop({ ...base, entry:'3510', ma:'3400', tickRule:'tw-stock' });
     if (!stop.ok) throw new Error('test strategy must have a valid stop');
-    const board = { ...size, entry:'3510', stop:stop.price, capital:'1000000', buyPct:'0.3', sellPct:'0.3', lot:1000 as const };
-    expect(sizeEntry(board)?.shares).toBe('0');
-    expect(boardLotShortfall(board, sizeEntry(board)!)).toEqual({
-      shares:'53', minimumLoss:'185565', minimumPct:'18.5565',
-    });
-    const lowCash = { ...board, capital:'8000', risk:{kind:'amount', value:'10000'} as const };
-    expect(boardLotShortfall(lowCash, sizeEntry(lowCash)!)?.shares).toBe('2');
-    expect(boardLotShortfall(board, sizeEntry(board)!, '8000')?.shares).toBe('2');
-    expect(boardLotShortfall(board, sizeEntry(board)!, '0')?.shares).toBe('0');
-    const odds = { ...board, lot:1 as const };
-    expect(boardLotShortfall(odds, sizeEntry(odds)!)).toBeNull();
+    const tw = { ...size, entry:'3510', stop:stop.price, capital:'1000000', buyPct:'0.3', sellPct:'0.3', cash:null, preferLots:true };
+    expect(sizeEntry({ ...tw, lot:1000 })?.shares).toBe('0');
+    expect(planEntry(tw)).toMatchObject({ shares:'53', unit:'odd', cappedBy:null, oneLot:{ loss:'185565', pct:'18.5565' } });
+    const lowCash = { ...tw, capital:'8000', risk:{kind:'amount', value:'10000'} as const };
+    expect(planEntry(lowCash)).toMatchObject({ shares:'2', cappedBy:'capital' });
+    expect(planEntry({ ...tw, cash:'8000' })).toMatchObject({ shares:'2', cappedBy:'cash', riskShares:'53', stopLoss:'371.13' });
+    for (const cash of ['0','-500']) expect(planEntry({ ...tw, cash })).toMatchObject({ shares:'0', cappedBy:'cash', riskShares:'53' });
+    expect(planEntry({ ...tw, preferLots:false })).toMatchObject({ shares:'53', unit:'share', oneLot:null });
+  });
+  it('prefers whole lots when at least one fits, and falls back to odd lots when only cash forbids it', () => {
+    const tw = { ...size, capital:'1000000', buyPct:'0.3', sellPct:'0.3', cash:null, preferLots:true };
+    expect(planEntry(tw)).toMatchObject({ shares:'1000', unit:'lot', cappedBy:null, stopLoss:'5585', investedPct:'10.03' });
+    expect(planEntry({ ...tw, cash:'150000' })).toMatchObject({ shares:'1000', unit:'lot', cappedBy:null });
+    expect(planEntry({ ...tw, cash:'50000' })).toMatchObject({ shares:'498', unit:'odd', cappedBy:'cash', riskShares:'1000' });
+  });
+  it('caps by cash when known, otherwise by capital, and recomputes the loss for the smaller size', () => {
+    const us = { ...size, stop:'99.9', cash:null, preferLots:false };
+    expect(planEntry(us)).toMatchObject({ shares:'999', cappedBy:'capital', riskShares:'3334' });
+    expect(planEntry({ ...us, cash:'1001' })).toMatchObject({ shares:'10', cappedBy:'cash', invested:'1001', stopLoss:'2.999' });
+    expect(planEntry({ ...us, stop:'95', cash:'50000' })).toMatchObject({ shares:'192', cappedBy:null, stopLoss:'997.44' });
+    expect(planEntry({ ...us, stop:'100' })).toBeNull();
+  });
+  it('2R reference is twice the price distance, on a Taiwan tick', () => {
+    expect(twoRPrice('100','95','unverified')).toBe('110');
+    expect(twoRPrice('3510','3345','tw-stock')).toBe('3840');
+    expect(twoRPrice('100','100','unverified')).toBeNull();
   });
   it('no capital cap; stress has no influence on size; fixed risk also needs a valid denominator', () => {
     const input = { ...size, stop:'99.9', risk:{kind:'amount',value:'1000'} as const };
@@ -76,20 +91,35 @@ describe('technical sources', () => {
   const now = Date.parse('2026-12-03T16:00:00Z');
   const bars: BarResult = {bars: [2,4,100].map((close,i) => ({time:Date.UTC(2026,11,1+i,14,30)/1000,open:close,high:close,low:close,close,volume:9})),source:'test',session:'regular',delayed:false,adjusted:true,priceBasis:'split-adjusted',archive:{status:'live',lastDate:session.day}};
   const indicator: IndicatorInstance = {id:'i',symbol:'EX',type:'SMA',period:2,source:'close',visible:true,locked:false,lineWidth:1,color:'#fff',scope:{timeframe:'1D'}};
-  it('requires verified expected day on the same basis; ignores forming bar and rejects stale, wrong stock, or wrong scope', () => {
-    expect(previousMA('EX',bars,session,indicator,now)).toBe(3);
-    expect(previousMA('EX',bars,{...session,day:'2026-12-04'},indicator,now)).toBeNull();
-    expect(previousMA('EX',bars,null,indicator,now)).toBeNull();
-    expect(previousMA('EX',{...bars,priceBasis:'unknown'},session,indicator,now)).toBeNull();
-    expect(previousMA('EX',{...bars,sourceStale:true},session,indicator,now)).toBeNull();
-    expect(previousMA('OTHER',bars,session,indicator,now)).toBeNull();
-    expect(previousMA('EX',bars,session,{...indicator,scope:{timeframe:'5m'}},now)).toBeNull();
+  const ma = (result: BarResult | null, day: CompletedEntrySession | null = session, using = indicator, at = now) => {
+    const history = completedDailyBars('EX', result, day, at);
+    return history && [history.day, lastMovingAverage(history.bars, using)];
+  };
+  it('uses completed bars only, reports their date, and rejects another basis, simulated data or a wrong scope', () => {
+    expect(ma(bars)).toEqual([session.day, 3]);
+    // The date shown is the data's own date when the source lags behind the calendar.
+    expect(ma(bars,{...session,day:'2026-12-04'})).toEqual(['2026-12-03', 52]);
+    expect(ma({...bars,sourceStale:true})).toEqual([session.day, 3]);
+    // No calendar: only days before today can be complete.
+    expect(ma(bars,null)).toEqual([session.day, 3]);
+    expect(ma({...bars,priceBasis:'unknown'})).toBeNull();
+    expect(ma({...bars,dataState:'simulated'})).toBeNull();
+    expect(ma(null)).toBeNull();
+    expect(ma(bars,session,{...indicator,scope:{timeframe:'5m'}})).toEqual([session.day, null]);
+    // Months-old bars must not produce a stop for today's price.
+    const inJanuary = (day: string) => completedDailyBars('EX', bars, {...session,day}, Date.parse('2027-01-01T16:00:00Z'))?.tooOld;
+    expect([inJanuary('2026-12-17'), inJanuary('2026-12-18')]).toEqual([false, true]);
   });
-  it('rejects a forming or conflicting same-day live MA even when its date matches', () => {
+  it('drops a forming or conflicting same-day bar and falls back to the day before', () => {
     const quote: Quote = {symbol:'EX', price:4, asOf:session.closesAt - 60, change:2, changePercent:100, dataState:'live'};
-    expect(previousMA('EX',{...bars,archive:undefined,quote},session,indicator,now)).toBeNull();
-    expect(previousMA('EX',{...bars,archive:undefined,quote:{...quote,asOf:session.closesAt,price:5}},session,indicator,now)).toBeNull();
-    expect(previousMA('EX',{...bars,archive:undefined,quote:{...quote,asOf:session.closesAt}},session,indicator,now)).toBe(3);
+    const live = {...bars,archive:undefined,quote};
+    const before = ['2026-12-01', null];
+    expect(ma(live)).toEqual(before);
+    expect(ma({...live,asOf:session.closesAt - 60})).toEqual(before);
+    expect(ma({...live,quote:{...quote,asOf:session.closesAt,price:5},asOf:session.closesAt + 7200})).toEqual(before);
+    expect(ma({...live,quote:{...quote,asOf:session.closesAt}})).toEqual([session.day, 3]);
+    // Without a closing print, bars fetched well after the close are complete.
+    expect(ma({...live,asOf:session.closesAt + 7200})).toEqual([session.day, 3]);
   });
   it('uses chart defaults and suggested periods without silently saving indicators', () => {
     expect(entryMaChoices('EX', [], true, [2, 2]).map(({ indicator: i, source }) => [i.type, i.period, source]))
@@ -97,7 +127,7 @@ describe('technical sources', () => {
     expect(entryMaChoices('EX', [indicator], false, [2]).map(({ indicator: i }) => i.id)).toEqual(['i']);
     expect(entryMaChoices('EX', [], false, [])).toEqual([]);
     const selected = entryMaChoices('EX', [], true, [2])[1]!.indicator;
-    expect(previousMA('EX', bars, session, selected, now)).toBe(3);
+    expect(ma(bars, session, selected)).toEqual([session.day, 3]);
   });
   it('selects prices only from visible same-stock daily rectangles or separately assigned horizontal references', () => {
     const rect = {id:'a', type:'rectangle',visible:true,symbol:'EX',scope:{timeframes:'all'},points:[{price:10},{price:20}]} as Drawing;
@@ -105,6 +135,8 @@ describe('technical sources', () => {
     expect(drawingLevels(levels,'EX','boxBottom').map(d=>d.price)).toEqual([10]);
     expect(drawingLevels(levels,'EX','boxBreak').map(d=>d.price)).toEqual([20]);
     expect(drawingLevels(levels,'EX','priorLow').map(d=>d.id)).toEqual(['b']);
+    expect(nearestLevelBelow([{price:10},{price:20},{price:30}], 25)).toBe(20);
+    expect(nearestLevelBelow([{price:30}], 25)).toBeNull();
   });
 });
 
@@ -148,6 +180,21 @@ describe('observed quote time, not retrieval time or guessed halt', () => {
     expect(observedStopTouch('live', us,'101')).toContain('最近盤中報價');
     expect(observedStopTouch('stale',us,'101')).toBeNull();
     expect(observedStopTouch('unknown',us,'101')).toBeNull();
+  });
+  it('starts a plan from the session quote, then the confirmed close, then the last completed daily close', () => {
+    const bar = {time:Date.UTC(2026,11,4,1)/1000,open:98,high:99,low:97,close:98.5,volume:1};
+    const history = { bars:[bar], day:'2026-12-04' };
+    const at = (q: Quote | null, when = now, completed: CompletedEntrySession | null = null) => entryReference(quote.symbol, q, when, completed, null, history);
+    expect(at(quote)).toMatchObject({ price:'100', label:'即時報價', day:null });
+    expect(at({...quote,dataState:'delayed'})).toMatchObject({ price:'100', label:'延遲報價' });
+    // Six minutes old in the running session: still closer than the previous close, and labelled.
+    expect(at({...quote,asOf:now/1000-360})).toMatchObject({ price:'100', label:'較早的報價', asOf:now/1000-360 });
+    expect(at({...quote,asOf:now/1000-3*86400})).toMatchObject({ price:'98.5', day:'2026-12-04' });
+    expect(at({...quote,dataState:'simulated'})).toMatchObject({ price:'98.5' });
+    expect(at(null)).toMatchObject({ price:'98.5', label:'收盤價', day:'2026-12-04' });
+    const close = Date.parse('2026-12-07T05:30:00Z') / 1000;
+    expect(at({...quote,asOf:close,price:101},now+8*3600000,{day:'2026-12-07',closesAt:close})).toEqual({ price:'101', label:'收盤價', asOf:null, day:'2026-12-07' });
+    expect(entryReference(quote.symbol, null, now, null, null, null)).toBeNull();
   });
   it('unavailable / future / wrong-symbol prints cannot establish a current quote or halt', () => {
     expect(entryQuoteState(quote.symbol,null,now)).toBe('unknown');

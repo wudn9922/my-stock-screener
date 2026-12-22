@@ -762,10 +762,11 @@ def verdict_exclusions(data, mode, official, check):
     return rejected, confirmed
 
 
-def growth_candidates(document, symbols, today, official=None, log=print, dividends=None):
+def growth_candidates(document, symbols, today, official=None, log=print, dividends=None, corrected=None):
     """
     tw-finmind.json + {code: symbol} → ({symbol: (None, quarterly block, annual block)}, info). Nothing when
-    the revenue verdict is not decisive or the cross-check with the official file fails.
+    the revenue verdict is not decisive or the cross-check with the official file fails. corrected: {symbol: {season:
+    {field: value}}}, the single quarters the statement files replaced by MOPS figures; they win over FinMind's.
     """
     store = load_store(document)
     # Keep the pre-extension sample behind the existing mode and source checks.
@@ -797,6 +798,11 @@ def growth_candidates(document, symbols, today, official=None, log=print, divide
         symbol = symbols.get(code)
         if symbol is None or code in bad:
             continue
+        for key, values in (corrected or {}).get(symbol, {}).items():
+            for at, (field, mode) in enumerate((("revenue", "rev"), ("epsBasic", "eps"), ("netIncome", "ni"))):
+                if (key in row and row[key][at] is not None and field in values
+                        and (modes[mode] == "quarter" or (modes[mode] == "q4annual" and not key.endswith("Q4")))):
+                    row[key][at] = values[field]
         quarters, annual = company_periods(row, modes, official_annual.get(code))
         growth.restate_periods(quarters + annual, (dividends or {}).get(symbol))
         q = growth.yoy_series(quarters, True, growth.QUARTER_SLOTS, [], today, growth.STALE_QUARTER_DAYS, tw.tw_pair)

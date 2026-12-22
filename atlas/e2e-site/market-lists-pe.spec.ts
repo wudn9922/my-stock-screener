@@ -1,4 +1,5 @@
 import { settleLayout } from './layout';
+import { holdChart } from '../e2e-support/candle-touch';
 import { readFileSync } from 'node:fs';
 import { peHistory } from './series-colors';
 import { test } from '../e2e-support/test';
@@ -324,7 +325,7 @@ test('historical P/E lives only in the native K-line pane; unavailable data has 
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
 });
 
-test('historical P/E crosshair uses the selected candle and restores latest when it leaves', async ({ page, isMobile }) => {
+test('historical P/E crosshair uses the selected candle and restores latest when it leaves', async ({ page, isMobile, browserName }) => {
   await mockMarketLogin(page); await setup(page);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');
   await enablePePane(page);
@@ -333,14 +334,15 @@ test('historical P/E crosshair uses the selected candle and restores latest when
   const latest = await pe.textContent();
   const pane = page.getByTestId('chart').locator('tr').first().locator('td').nth(1);
   const box = (await pane.boundingBox())!;
-  if (isMobile) await page.touchscreen.tap(box.x + box.width * .46, box.y + box.height * .48);
-  else await page.mouse.move(box.x + box.width * .46, box.y + box.height * .48);
+  // Batch 23: a phone inspects while a finger is held, like TradingView.
+  const held = isMobile ? await holdChart(page, browserName === 'chromium', { x: box.x + box.width * .46, y: box.y + box.height * .48 }) : undefined;
+  if (!isMobile) await page.mouse.move(box.x + box.width * .46, box.y + box.height * .48);
   await expect(pe).not.toHaveText(latest!);
   const selected = (await pe.textContent())!.match(/\d{4}\/\d{2}\/\d{2}/)![0]!;
   expect(selected < latest!.match(/\d{4}\/\d{2}\/\d{2}/)![0]!).toBe(true);
-  if (!isMobile) await expect(page.getByTestId('ohlc-header')).toContainText(selected);
+  await expect(page.getByTestId('ohlc-header')).toHaveAttribute('title', new RegExp('^' + selected.replaceAll('/', '[/-]')));
   await expect(page.getByTestId('weekly-pe-basis')).toHaveCount(0);
-  if (isMobile) await page.touchscreen.tap(box.x + box.width - 3,box.y + box.height / 2);
+  if (held) await held.release();
   else await page.mouse.move(1,1);
   await expect(pe).toHaveText(latest!);
 });

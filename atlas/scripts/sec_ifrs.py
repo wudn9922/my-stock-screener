@@ -355,8 +355,9 @@ def _periods(index, cache, currency, frequency, basis=IFRS_BASIS):
     return items
 
 
-def extract(companyfacts, basis=IFRS_BASIS, prefer_latest_filing=False, current=None):
-    result = _extract(companyfacts, basis)
+def extract(companyfacts, basis=IFRS_BASIS, prefer_latest_filing=False, current=None, currency=None):
+    """currency: read only this money unit (skip "currency-absent" without it) instead of choosing one."""
+    result = _extract(companyfacts, basis, currency)
     if prefer_latest_filing and result.currency:
         from sec_restatements import filings, select_rows
         def coherent_rows(payload):
@@ -395,7 +396,7 @@ def extract(companyfacts, basis=IFRS_BASIS, prefer_latest_filing=False, current=
     return result
 
 
-def _extract(companyfacts, basis=IFRS_BASIS):
+def _extract(companyfacts, basis=IFRS_BASIS, currency=None):
     """companyfacts payload → IfrsResult (pure and deterministic; see the module docstring)."""
     result = IfrsResult()
     index = _index(companyfacts, basis)
@@ -407,7 +408,10 @@ def _extract(companyfacts, basis=IFRS_BASIS):
         result.skip = basis.unusable              # the taxonomy is there, none of the mapped money concepts is
         return result
     result.currencies = dict(sorted(counts.items()))
-    result.currency = choose_currency(counts, latest)
+    if currency is not None and currency not in counts:
+        result.skip = "currency-absent"
+        return result
+    result.currency = currency or choose_currency(counts, latest)
     cache = {}
     result.annual = _periods(index, cache, result.currency, "annual", basis)
     if len(result.annual) < MIN_ANNUAL_PERIODS:
