@@ -152,7 +152,8 @@ def cited_number(row, ref, text):
     if target is None or not normalized_reference(row, ref, target):
         return False
     for clause in CLAUSE.split(fold(text)):
-        if MARKER.findall(clause) != [f"[{row['id']}]"] or not correct_period(row, clause):
+        # The same id may repeat in one clause ("53% [Q2] … half of 53% [Q2]"); another id may not.
+        if set(MARKER.findall(clause)) != {f"[{row['id']}]"} or not correct_period(row, clause):
             continue
         measurement = YEAR.sub("", FULL_PERIOD.sub("", QUARTER.sub("", MARKER.sub("", clause))))
         if any(measure_at(m, measurement, allow_twd=target[1] == "TWD") == target

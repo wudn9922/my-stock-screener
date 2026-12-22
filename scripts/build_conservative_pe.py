@@ -254,11 +254,13 @@ def news_noise_reason(title):
 
 
 # Risks a conservative view needs and a stock/earnings search rarely surfaces: courts, regulators, rivals.
-RISK_QUERY_EN = ("lawsuit OR litigation OR settlement OR verdict OR investigation OR probe OR fine OR penalty OR "
-                 "recall OR antitrust OR regulation OR tariff OR competition OR competitor OR rival OR \"market share\" "
-                 "OR downgrade OR \"guidance cut\" OR \"cuts guidance\"")
-RISK_QUERY_ZH = ("訴訟 OR 官司 OR 和解 OR 判決 OR 調查 OR 罰款 OR 裁罰 OR 召回 OR 反壟斷 OR 法規 OR 關稅 OR 禁令 OR "
-                 "競爭 OR 對手 OR 追趕 OR 挑戰 OR 搶單 OR 市占 OR 降評 OR 下修")
+# Courts and regulators, and rivals, are searched apart: one mixed search let either kind crowd the other out.
+LEGAL_QUERY_EN = ("lawsuit OR litigation OR settlement OR verdict OR investigation OR probe OR fine OR penalty OR "
+                  "recall OR antitrust OR regulation OR tariff")
+RIVAL_QUERY_EN = ("competition OR competitor OR rival OR \"market share\" OR downgrade OR \"guidance cut\" "
+                  "OR \"cuts guidance\"")
+LEGAL_QUERY_ZH = "訴訟 OR 官司 OR 和解 OR 判決 OR 調查 OR 罰款 OR 裁罰 OR 召回 OR 反壟斷 OR 法規 OR 關稅 OR 禁令"
+RIVAL_QUERY_ZH = "競爭 OR 對手 OR 追趕 OR 搶單 OR 威脅 OR 市占 OR 降評 OR 下修"
 RISK_NEWS = re.compile(
     r"\b(?:lawsuits?|litigation|sued|sues|settle(?:s|d|ment)?|verdicts?|jury|court|investigations?|probes?|"
     r"subpoena|fined?|fines|penalt(?:y|ies)|recalls?|antitrust|regulat\w*|tariffs?|sanctions?|"
@@ -278,13 +280,14 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     query = f'"{alias}" (股票 OR 財報 OR {ticker})' if language else f'"{alias}" (stock OR earnings OR {ticker})'
     # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
     found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
-    risky = {}
-    try:
-        risk_query = f'"{alias}" ({RISK_QUERY_ZH if language else RISK_QUERY_EN}) when:{days}d'
-        risky = {url: row for url, row in news_feed(session, risk_query, language, alias, ticker, today, days).items()
-                 if RISK_NEWS.search(row["title"])}
-    except (RssUnavailable, Invalid, requests.RequestException, ET.ParseError):
-        pass  # the general search still stands; risk headlines are an addition, never a requirement
+    feeds = []
+    for terms in ((LEGAL_QUERY_ZH, RIVAL_QUERY_ZH) if language else (LEGAL_QUERY_EN, RIVAL_QUERY_EN)):
+        try:
+            rows = news_feed(session, f'"{alias}" ({terms}) when:{days}d', language, alias, ticker, today, days)
+        except (RssUnavailable, Invalid, requests.RequestException, ET.ParseError):
+            rows = {}  # the general search still stands; risk headlines are an addition, never a requirement
+        feeds.append({url: row for url, row in rows.items() if RISK_NEWS.search(row["title"])})
+    risky = {url: row for feed in feeds for url, row in feed.items()}
     risky.update((url, row) for url, row in found.items() if RISK_NEWS.search(row["title"]))
 
     def distinct(rows, kept):
@@ -296,8 +299,17 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
 
     # Lawsuits, regulators and rivals first, so trimming never drops them for another earnings headline.
     first = days > REFRESH_DAYS
-    risk = distinct(risky.values(), [])
-    risk = (spread_by_month(risk, today) if first else risk)[:RISK_LIMIT[FIRST_LOOKBACK_DAYS if first else REFRESH_DAYS]]
+    limit = RISK_LIMIT[FIRST_LOOKBACK_DAYS if first else REFRESH_DAYS]
+    legal, rival = feeds
+    general = [row for url, row in risky.items() if url not in legal and url not in rival]
+    groups, seen = [], []
+    for rows in (legal.values(), rival.values(), general):
+        kept = distinct(rows, seen)
+        seen += kept
+        groups.append(spread_by_month(kept, today) if first else kept)
+    # Alternate legal and rival headlines so each kind keeps about half the slots.
+    risk = [group[i] for i in range(max(map(len, groups), default=0)) for group in groups if i < len(group)]
+    risk = risk[:limit]
     rest = distinct([row for url, row in found.items() if url not in risky], risk)
     if not first:
         return (risk + rest)[:8]
