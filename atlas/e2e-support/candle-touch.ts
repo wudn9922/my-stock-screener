@@ -37,14 +37,15 @@ export async function holdChart(page: Page, chromium: boolean, at: XY, id = 11) 
   return {
     move: async (to: XY) => { last = gesture.point(to, id); await gesture.send('touchMove', [last]); },
     release: async () => { await gesture.send('touchEnd', [], [last]); await gesture.close(); },
-    /** Lift, see the cursor stay, then tap it away. */
-    finish: async () => {
+    /** Lift, see the cursor stay, then tap it away (elsewhere when a card covers the finger's spot). */
+    finish: async (away?: XY) => {
+      const tap = away ? gesture.point(away, id) : last;
       const host = page.locator('.chart-host').first();
       await gesture.send('touchEnd', [], [last]);
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await expect(host).toHaveAttribute('data-inspecting', '');
-      await gesture.send('touchStart', [last]);
-      await gesture.send('touchEnd', [], [last]);
+      await gesture.send('touchStart', [tap]);
+      await gesture.send('touchEnd', [], [tap]);
       await gesture.close();
       await expect(host).not.toHaveAttribute('data-inspecting', '');
     },
