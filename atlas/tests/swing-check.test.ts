@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as automatic from '../src/risk/autoStop';
 import { sortSwing, swingCheck, swingLevels, type SwingCheck, type SwingLevels } from '../src/holdings/swingCheck';
 import type { Holding, HoldingQuote } from '../src/holdings/model';
 import type { Bar, BarResult } from '../src/market-data/MarketDataProvider';
@@ -17,24 +18,70 @@ const levelsOf = (rows: Bar[], extra: Partial<BarResult> = {}, session: typeof c
 const holding = (averageCost: string, quantity = '10'): Holding => ({ id: 'h', accountId: 'a', symbol: 'AAPL', market: 'US', quantity, averageCost,
   costCurrency: 'USD', source: 'import', updatedAt: '2026-10-01T00:00:00.000Z' });
 const quote = (price: string, asOf = '2026-10-08'): HoldingQuote => ({ price, previous: null, asOf, source: 'test' });
-const LEVELS: SwingLevels = { ok: true, stop: '95', reason: 'r', atr: 2, close: 100, day: '2026-10-08', broken: false, behind: false };
+const LEVELS: SwingLevels = { ok: true, stop: '95', reason: 'r', atr: 2, close: 100, day: '2026-10-08', since: '2026-10-08', brokenOn: null, behind: false };
 const stateAt = (price: string, cost: string, levels = LEVELS) => { const c = swingCheck(holding(cost), quote(price), levels); return c.ok && c.state; };
 
 describe('swing levels', () => {
   it('suggests a stop from completed bars', () => {
-    expect(levelsOf(bars())).toMatchObject({ ok: true, stop: '98.5', broken: false, behind: false, day: '2026-10-08', reason: expect.stringContaining('EMA 20') });
+    expect(levelsOf(bars())).toMatchObject({ ok: true, stop: '98.5', since: '2026-10-08', brokenOn: null, behind: false, day: '2026-10-08', reason: expect.stringContaining('EMA 20') });
   });
   it('compares the latest close with the stop of the previous session, not with its own', () => {
     const fall = (close: number) => levelsOf(bars({ 0: { low: close - 1, close } }));
-    expect(fall(98)).toMatchObject({ ok: true, broken: true, stop: '98.5' });
-    // Exactly at the stop is not below it; the suggestion is then recomputed from the new close.
-    expect(fall(98.5)).toMatchObject({ ok: true, broken: false });
+    expect(fall(98)).toMatchObject({ ok: true, brokenOn: '2026-10-08', stop: '98.5' });
+    // Exactly at the stop is not below it, and the stop stays where it was.
+    const equal = fall(98.5);
+    expect(equal).toMatchObject({ ok: true, brokenOn: null, stop: '98.5', since: '2026-10-07' });
+    expect(swingCheck(holding('90'), quote('98.5'), equal)).toMatchObject({ state: 'near', distancePct: '0',
+      notes: ['10/07 起的停損價，只上移不下移', '現價已到停損價'] });
     // An intraday dip under the stop that closes back above it is not a break.
-    expect(levelsOf(bars({ 0: { low: 90, close: 100 } }))).toMatchObject({ broken: false });
+    expect(levelsOf(bars({ 0: { low: 90, close: 100 } }))).toMatchObject({ brokenOn: null });
+  });
+  /** Closes for the last sessions, oldest first, after quiet days at 100. */
+  const closing = (...closes: number[]) => bars(Object.fromEntries(closes.map((close, i) =>
+    [closes.length - 1 - i, { open: close, high: close + 1, low: close - 1, close }])));
+  it('keeps the stop on a slow decline', () => {
+    // 10/04 closes under the MA, so the 20-day low (98.8) takes over; later sessions alone would give lower stops.
+    const rows = closing(99.8, 99.6, 99.4, 99.2, 99), levels = levelsOf(rows);
+    const alone = automatic.autoStop(rows, { entry: '99', tickRule: 'unverified' });
+    expect(alone.ok && Number(alone.price)).toBeLessThan(98.8);
+    expect(levels).toMatchObject({ ok: true, stop: '98.8', brokenOn: null, since: '2026-10-04' });
+    expect(swingCheck(holding('90'), quote('99'), levels)).toMatchObject({ state: 'near', notes: ['10/04 起的停損價，只上移不下移'] });
+  });
+  it('keeps a break, with its first day and stop, until a close is back', () => {
+    const levels = levelsOf(closing(97, 96, 95, 96));
+    expect(levels).toMatchObject({ ok: true, brokenOn: '2026-10-05', stop: '98.5', reason: expect.stringContaining('EMA 20') });
+    expect(swingCheck(holding('90'), quote('96'), levels)).toMatchObject({ state: 'broken', notes: ['10/05 收盤跌破停損價，之後還沒站回'] });
+    expect(swingCheck(holding('90'), quote('99', '2026-10-09T15:00:00.000Z'), levels))
+      .toMatchObject({ state: 'broken', notes: ['10/05 收盤跌破停損價，現價已站回，收盤還沒確認'] });
+  });
+  it('a close back at the stop ends the break and restarts from that session', () => {
+    const levels = levelsOf(closing(97, 96, 98.5));
+    expect(levels).toMatchObject({ ok: true, brokenOn: null, since: '2026-10-08' });
+    expect(levels.ok && Number(levels.stop)).toBeLessThan(98.5);
+  });
+  it('rises with a new high and does not give it back', () => {
+    const up = levelsOf(closing(103, 106, 109)), pulledBack = levelsOf(closing(103, 106, 109, 108));
+    expect(up.ok && Number(up.stop)).toBeGreaterThan(98.5);
+    expect(up).toMatchObject({ since: '2026-10-08' });
+    expect(pulledBack.ok && up.ok && Number(pulledBack.stop) >= Number(up.stop)).toBe(true);
+  });
+  it('forgets a break older than 20 sessions', () => {
+    const fall = (days: number) => levelsOf(closing(...Array.from({ length: days }, () => 90)));
+    expect(fall(19)).toMatchObject({ brokenOn: '2026-09-20', stop: '98.5' });
+    expect(fall(20)).toMatchObject({ brokenOn: null });
+  });
+  it('replays once while the bars and the completed session are unchanged', () => {
+    const spy = vi.spyOn(automatic, 'stopLevels'), data = result(bars());
+    const run = (nowMs: number) => swingLevels('AAPL', data, completed, nowMs, 'unverified');
+    const first = run(now), calls = spy.mock.calls.length;
+    expect(calls).toBeGreaterThan(0);
+    expect(run(now + 60_000)).toEqual(first);
+    expect(spy.mock.calls.length).toBe(calls);
+    spy.mockRestore();
   });
   it('ignores an unfinished bar', () => {
     const today: Bar = { time: LAST + DAY, open: 100, high: 100, low: 80, close: 80, volume: 1 };
-    expect(levelsOf([...bars(), today])).toMatchObject({ day: '2026-10-08', broken: false });
+    expect(levelsOf([...bars(), today])).toMatchObject({ day: '2026-10-08', brokenOn: null });
   });
   it('explains missing, short, old and incompatible bars', () => {
     expect(swingLevels('AAPL', null, completed, now, 'unverified')).toMatchObject({ ok: false, reason: expect.stringContaining('讀取失敗') });
@@ -59,7 +106,7 @@ describe('swing check', () => {
     expect(stateAt('96.9', '90')).toBe('near'); // 1.96%
     expect(stateAt('97', '90')).toBe('locked');
     expect(stateAt('98', '90', { ...LEVELS, atr: 6 })).toBe('near'); // half an ATR
-    expect(stateAt('100', '90', { ...LEVELS, broken: true })).toBe('broken');
+    expect(stateAt('100', '90', { ...LEVELS, brokenOn: '2026-10-08' })).toBe('broken');
   });
   it('a live price under the stop is near until the close confirms it', () => {
     expect(swingCheck(holding('90'), quote('85', '2026-10-09T15:00:00.000Z'), LEVELS))

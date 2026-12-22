@@ -65,7 +65,7 @@ export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {
   })) : [];
   return <details className="console-card swing-check" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>波段持股檢查</summary>
-    <p className="holdings-muted">依固定規則用日 K 收盤算出的參考價位，不是投資建議。損益未扣手續費與稅。</p>
+    <p className="holdings-muted">依固定規則回看 20 個交易日的收盤，參考停損只上移不下移；跌破可能早於你買進。不是投資建議，損益未扣費稅。</p>
     <ul aria-label="波段持股檢查結果">{checked.map(({ holding, name, account, check }) => {
       const warn = check?.ok && (check.state === 'broken' || check.state === 'near') ? ' swing-warn' : '';
       return <li key={holding.id}>
@@ -80,7 +80,7 @@ export function SwingCheckCard({ rows }: { rows: readonly SwingRow[] }) {
             <div><dt>停損時損益（{holding.costCurrency}）</dt><dd><Signed value={check.profit} /><small><Signed value={check.profitPct} percent /></small></dd></div>
           </dl>
           <small>{check.reason}</small>
-          {check.notes.map(note => <small key={note} className="swing-warn">{note}</small>)}
+          {check.notes.map(note => <small key={note} className={warn.trim() || undefined}>{note}</small>)}
         </>}
       </li>;
     })}</ul>

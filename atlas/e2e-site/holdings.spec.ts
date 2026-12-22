@@ -1136,7 +1136,7 @@ test('波段持股檢查：打開才計算，跌破排最前，同一檔多帳�
   const first = rows.filter({ hasText: '美股甲' }).filter({ hasText: 'AAPL' });
   await expect(first).toContainText('98.5');
   await expect(first).toContainText('+85.00');
-  await expect(first).toContainText('10/08 收盤已低於前一日的停損價');
+  await expect(first).toContainText('10/08 收盤跌破停損價');
   await expect(rows.filter({ hasText: '美股乙' })).toContainText('-107.50');
   await expect(rows.filter({ hasText: '2330.TW' })).toContainText(/接近停損|鎖住獲利|正常/);
   await expect(card).toContainText('不是投資建議');
