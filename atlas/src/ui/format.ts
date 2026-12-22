@@ -1,3 +1,4 @@
+import { isPublishedIndex } from '../market-data/MarketProfile';
 import { worldAssetFor } from '../market-data/worldAssets';
 /** Display formatting shared by the site pages (zh-TW conventions, tabular numbers). */
 const priceFormats = new Map<number, Intl.NumberFormat>();
@@ -133,10 +134,15 @@ export function compactAxisCount(value: number): string {
   return Number(scaled.toFixed(whole >= 1000 ? 0 : whole >= 100 ? 1 : 2)) + (yi ? '億' : '萬');
 }
 
+/** Three digits (435萬, 45.1億): an index's volume pane must not be wider than its price labels. */
+export function indexAxisCount(value: number): string {
+  return compactAxisCount(Math.abs(value) < 10_000 ? value : Number(value.toPrecision(3)));
+}
+
 /** Volume axis ticks. Phones drop the unit and use 萬/億 so volume never widens the shared price axis. */
 export function formatVolumeAxis(shares: number, symbolOrMarket: string, compact: boolean): string {
   const value = compact ? marketVolumeValue(shares, symbolOrMarket) : null;
-  return value === null ? formatMarketVolume(shares, symbolOrMarket) : compactAxisCount(value);
+  return value === null ? formatMarketVolume(shares, symbolOrMarket) : isPublishedIndex(symbolOrMarket) ? indexAxisCount(value) : compactAxisCount(value);
 }
 
 /** Preserve the original share count in detailed readouts when the overview rounds lots. */

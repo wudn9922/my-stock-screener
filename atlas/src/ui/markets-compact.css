@@ -218,6 +218,16 @@
     color: var(--text-2);
     font-size: 14px;
   }
+  /* The label gives way; the buttons and the count never overlap. */
+  .markets-page .index-card .mini-chart-controls > * {
+    flex: none;
+  }
+  .markets-page .index-card .mini-chart-controls > span:first-child {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
   .markets-page .index-card .mini-chart-controls output {
     min-width: 0;
     color: var(--text-2);

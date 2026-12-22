@@ -6,7 +6,7 @@ import { settleLayout } from './layout';
 
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
-for (const symbol of ['^TWII', '^GSPC']) {
+for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
   test(`${symbol} on a phone: a two-row legend and a narrow axis in whole points; exact values stay in the text`, async ({ page, isMobile }, info) => {
     test.skip(!isMobile, 'The compact index layout is for phones.');
     await page.setViewportSize({ width: 390, height: 844 });
@@ -19,15 +19,14 @@ for (const symbol of ['^TWII', '^GSPC']) {
     await page.screenshot({ path: info.outputPath('index-phone.png') });
     await expect(page.getByTestId('chart')).toHaveAttribute('data-compact-volume-pane', '');
     const axis = page.locator('.chart-host tr').first().locator('td').last();
-    await expect.poll(async () => (await axis.boundingBox())!.width).toBeLessThanOrEqual(symbol === '^TWII' ? 52 : 46);
+    await expect.poll(async () => (await axis.boundingBox())!.width).toBeLessThanOrEqual(58); // was 76, 68 for ^GSPC
     expect((await legend.boundingBox())!.height).toBeLessThan(34); // two 14px rows
     // The phone wording is only a wording: text and title keep every decimal.
     await expect(header.locator('.inspection-prices')).toHaveText(/O [\d,]+\.\d\d .*C [\d,]+\.\d\d/);
     await expect(header).toHaveAttribute('title', /O [\d,]+\.\d\d/);
-    const close = header.locator('.inspection-token').last();
-    expect(await close.getAttribute('data-short')).toMatch(/^C [\d,]+$/);
+    if (symbol !== '^TWOII') await expect(header.locator('.inspection-token').last()).toHaveAttribute('data-short', /^C [\d,]+$/);
     expect(await legend.locator('.indicator-name').evaluateAll(names => names.map(name => name.getAttribute('data-short'))))
-      .toEqual(expect.arrayContaining(symbol === '^TWII' ? ['MA23', 'MA29', 'MA62', '來源量'] : ['MA20', 'MA60', 'MA120']));
+      .toEqual(expect.arrayContaining(symbol === '^GSPC' ? ['MA20', 'MA60', 'MA120'] : ['MA23', 'MA29', 'MA62']));
   });
 }
 

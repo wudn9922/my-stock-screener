@@ -1,6 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { ChartEngine } from '../src/chart/ChartEngine';
 import { indexVolumeShort } from '../src/chart/InspectionReadout';
+import { researchDrawingSymbol } from '../src/market-data/researchIdentity';
+import { formatVolumeAxis } from '../src/ui/format';
 import { miniChartReadout } from '../src/ui/miniChartReadout';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -17,6 +19,8 @@ it('gives index charts the narrow phone axis in whole points, with exact prices 
     ['^TWII', 38_667.49, false, false, '38,667.49'],
     ['2330.TW', 1_465, true, true, '1,465.00'],
     ['NVDA', 1_195.32, true, false, '1,195.32'],
+    // Inline research charts save drawings under a synthetic ^R… symbol: not an index.
+    [researchDrawingSymbol('mexc:futures:BTC_USDT'), 65_000.5, true, false, '65,000.50'],
   ] as const) {
     const engine = engineFor(symbol, price, phone);
     expect([symbol, engine.compactScale(), engine.axisPrice(price)]).toEqual([symbol, compact, text]);
@@ -33,16 +37,18 @@ it('gives an index its volume pane only when it has volume', () => {
 });
 
 it('shortens index volume for phones and never invents a unit for the Taiwan source quantity', () => {
-  expect(indexVolumeShort(4_723_000, '^TWII')).toBe('472.3萬');
-  expect(indexVolumeShort(991_841_000, '^TWOII')).toBe('99.18萬張');
-  expect(indexVolumeShort(4_512_345_678, '^GSPC')).toBe('45.12億股');
+  expect(indexVolumeShort(4_723_000, '^TWII')).toBe('472萬');
+  expect(indexVolumeShort(991_841_000, '^TWOII')).toBe('99.2萬張');
+  expect(indexVolumeShort(4_512_345_678, '^GSPC')).toBe('45.1億股');
+  expect(indexVolumeShort(4_512_345_678, '^GSPC', true), 'the average repeats no unit').toBe('45.1億');
   expect(indexVolumeShort(4_723_000, '2330.TW')).toBeNull();
+  expect([formatVolumeAxis(4_351_111, '^TWII', true), formatVolumeAxis(4_512_345_678, '^GSPC', true)]).toEqual(['435萬', '45.1億']);
 });
 
 it('reads the held candle of a small index chart: date, prices, change, averages and volume', () => {
   const items = miniChartReadout('^TWII', { time: at, open: 38_500.4, high: 38_700.6, low: 38_400.1, close: 38_667.49 }, 38_544.06,
     [{ name: 'MA20', value: 38_000.7, color: 'gold' }], 4_723_000, 38_667.49, colors, '2026-12-22');
-  expect(items.map(item => item.text)).toEqual(['12/21', 'O 38,500', 'H 38,701', 'L 38,400', 'C 38,667', '+123 (+0.32%)', 'MA20 38,001', '來源量 472.3萬']);
+  expect(items.map(item => item.text)).toEqual(['12/21', 'O 38,500', 'H 38,701', 'L 38,400', 'C 38,667', '+123 (+0.32%)', 'MA20 38,001', '來源量 472萬']);
   expect(items[0]!.color).toBe('red');
   expect(items[6]!.color).toBe('gold');
 });

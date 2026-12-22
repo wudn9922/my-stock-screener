@@ -8,7 +8,7 @@ const LEVEL: Record<string, number> = { '^TWII': 38_667.49, '^TWOII': 290.92, '^
 export async function indexCharts(page: Page) {
   await mockMarketLogin(page);
   const row = (ticker: string, ma1: number, ma2: number, ma3: number) => ({ ticker, ma1, ma2, ma3, ma4: 0, timeframe_mas: null });
-  await mockSite(page, { report: buildReport(3), indexMas: [row('^TWII', 23, 29, 62), row('^GSPC', 20, 60, 120)] });
+  await mockSite(page, { report: buildReport(3), indexMas: [row('^TWII', 23, 29, 62), row('^TWOII', 23, 29, 62), row('^GSPC', 20, 60, 120)] });
   await page.route('**/functions/v1/market-chart**', route => {
     const query = new URL(route.request().url()).searchParams, symbol = query.get('symbol') ?? '';
     if (query.has('quotes') || !LEVEL[symbol]) return route.fallback();

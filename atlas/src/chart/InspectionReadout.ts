@@ -1,4 +1,5 @@
-import { compactAxisCount, formatMarketVolume, marketVolumeUnit, marketVolumeValue } from '../ui/format';
+import { isPublishedIndex } from '../market-data/MarketProfile';
+import { formatMarketVolume, indexAxisCount, marketVolumeUnit, marketVolumeValue } from '../ui/format';
 
 /** Use the original candle's calendar day. Never run a date-only string through Date. */
 export function inspectionDate(label: string, currentYear: string): string {
@@ -21,14 +22,15 @@ export function inspectionVolume(raw: number, symbol: string, average: boolean):
   return counts.format(scaled) + (yi ? '億' : '萬') + unit;
 }
 
-/** An index's volume as a phone prints it: 472.3萬, 99.18萬張, 45.12億股. The Taiwan
- * Weighted source quantity has no known unit, so its 來源量 label stands alone. */
-export function indexVolumeShort(raw: number, symbol: string): string | null {
-  if (!symbol.startsWith('^')) return null;
+/** An index's volume as a phone prints it: 472萬, 99.2萬張, 45.1億股. The Taiwan
+ * Weighted source quantity has no known unit, so none is printed;
+ * an average drops the unit its volume just stated. */
+export function indexVolumeShort(raw: number, symbol: string, average = false): string | null {
+  if (!isPublishedIndex(symbol)) return null;
   const amount = marketVolumeValue(raw, symbol);
   if (amount === null) return null;
   const unit = marketVolumeUnit(symbol);
-  return compactAxisCount(amount) + (unit === '單位' ? '' : unit);
+  return indexAxisCount(amount) + (average || unit === '單位' ? '' : unit);
 }
 
 /** Phones print `short` (CSS) while the element's own text and title stay exact. */

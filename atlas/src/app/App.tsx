@@ -397,9 +397,9 @@ export function App({
   const chartVolumeUnit = marketVolumeUnit(symbol);
   const chartVolumeLabel = symbol === '^TWII' ? '來源量（口徑待確認）' : '成交量';
   // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
-  // full text (and the note in each value's title) and prints 來源量.
+  // full text (and the note in each value's title) and also prints 量.
   const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
-  const volumeLabelShort = symbol === '^TWII' ? '來源量' : undefined;
+  const volumeLabelShort = symbol === '^TWII' ? '量' : undefined;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
