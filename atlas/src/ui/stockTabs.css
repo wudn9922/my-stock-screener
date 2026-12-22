@@ -83,6 +83,28 @@
   background: var(--surface);
 }
 .stock-view-card .volume-analysis-results { max-height: none; overflow: visible; }
+/* Tablet and desktop: today's volume on the left, the ratios and the abnormal-volume check on the right. */
+@media (min-width: 768px) {
+  .stock-view-card > div:has(> .volume-analysis-results) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr);
+    gap: 0 48px;
+    align-items: start;
+  }
+  .stock-view-card > div > .research-warning { grid-column: 1 / -1; }
+  .stock-view-card .same-time-volume { max-width: none; padding: 0; border-bottom: 0; }
+  .stock-view-card .same-time-volume > h3 { margin-top: 0; }
+  .stock-view-card .forecast-facts { gap: 0; }
+  .stock-view-card .forecast-facts > div { padding: 7px 0; border-bottom: 1px solid var(--border); }
+  /* The dividing line stands in the gap, so the content of both columns stays centred. */
+  .stock-view-card .volume-analysis-results { position: relative; }
+  .stock-view-card .volume-analysis-results::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: -24px; border-inline-start: 1px solid var(--border); }
+  /* The window picker sits beside its heading instead of taking a row of its own. */
+  .stock-view-card .volume-analysis-ratios { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 16px; align-items: center; }
+  .stock-view-card .volume-analysis-ratios > * { grid-column: 1 / -1; }
+  .stock-view-card .volume-analysis-ratios > h3 { grid-column: 1; margin: 0; }
+  .stock-view-card .volume-analysis-ratios > .research-controls { grid-area: 1 / 2; margin: 0; }
+}
 .stock-view-card > h2 {
   margin-bottom: 10px;
   font-size: 17px;
