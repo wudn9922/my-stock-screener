@@ -29,11 +29,12 @@ NOW_TS = 1791504000
 
 def setUpModule():
     global runner, drawing_alerts
-    for name in STUBBED + ("breakout_alert.runner",):
+    for name in STUBBED + ("breakout_alert.runner", "breakout_alert.breakout_engine"):
         _saved_modules[name] = sys.modules.pop(name, None)
     clock = types.ModuleType("breakout_alert.market_clock")
     clock.get_market_decisions = lambda now=None: {}
     clock.completed_market_sessions = lambda now=None, **_options: {"TW": "2026-10-08", "US": "2026-10-08"}
+    clock.is_state_stale = lambda *_args: False
     price = types.ModuleType("breakout_alert.price_provider")
     price.PriceProvider = object
     market_data = types.ModuleType("breakout_alert.market_data_provider")
@@ -48,7 +49,7 @@ def setUpModule():
 
 
 def tearDownModule():
-    for name in STUBBED + ("breakout_alert.runner",):
+    for name in STUBBED + ("breakout_alert.runner", "breakout_alert.breakout_engine"):
         sys.modules.pop(name, None)
         if _saved_modules.get(name) is not None:
             sys.modules[name] = _saved_modules[name]
@@ -212,6 +213,37 @@ class RunnerTest(unittest.TestCase):
         self.assertEqual(world.state_rows, {})
         self.assertEqual(world.messages, [])
         self.assertEqual(sorted(world.closed), ["notifier", "prices", "store"])
+
+    def test_unverifiable_storage_grant_fails_the_run_instead_of_a_successful_skip(self):
+        from breakout_alert.account_permissions import CloudStorageUnavailable
+
+        world = World([self.ma_config()], [])
+        def outage(_store, notification_settings=None):
+            raise CloudStorageUnavailable("offline fixture")
+        world.patches["SupabaseStore"].get_monitor_configs = outage
+        self.patch(world)
+        with self.assertRaises(CloudStorageUnavailable):
+            runner.main()
+        self.assertEqual((world.quote_calls, world.engine_calls, world.state_rows, world.messages), ([], [], {}, []))
+        self.assertEqual(sorted(world.closed), ["notifier", "prices", "store"])
+
+    def test_unreadable_list_settings_keep_index_alerts_and_touch_no_list_state(self):
+        from breakout_alert.list_notifications import UNAVAILABLE_SETTINGS
+
+        for index in (True, False):
+            with self.subTest(index=index):
+                stock = dict(self.ma_config(), raw_group_id="tw_g1")
+                configs = [stock, dict(self.ma_config("^TWII"), group_id="admin_index")] if index else [stock]
+                world = World(configs, [{"ticker": "2330.TW", "drawings": [horizontal("2330.TW", "a", 100)]}])
+                world.notification_settings = UNAVAILABLE_SETTINGS
+                store = world.patches["SupabaseStore"]
+                # Lists enabled only by the settings are absent this round; they are not orphans.
+                store.prune_orphan_states = lambda *_: self.fail("must not prune without settings")
+                store.user_stocks = [{"ticker": "2330", "group_id": "tw_g1"}]
+                self.patch(world)
+                self.assertTrue(runner.main()["partial"])
+                self.assertEqual(world.engine_calls, [["^TWII"]] if index else [])
+                self.assertEqual((world.state_rows, world.messages), ({}, []))
 
     def test_drawing_engine_crash_does_not_break_ma_flow(self):
         world = World([self.ma_config()], [{"ticker": "2317.TW", "drawings": [horizontal("2317.TW", "a", 100)]}])

@@ -3,7 +3,7 @@ import * as accountIdentity from '../../supabase/functions/_shared/accountIdenti
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as policy from '../../supabase/functions/_shared/storageAccess';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
@@ -614,6 +614,101 @@ describe('push.notify server-to-server authentication', () => {
       expect(offline.sent).toHaveLength(mode === 'missing' ? 0 : mode === 'release lost' ? 1 : 2);
       expect((await offline.request(notify({ ...event, sessionStartAt: '2026-12-11T16:00:00.000Z' }), bearer())).status).toBe(400);
     }
+  });
+
+  describe('when the database answers a stable claim late or not at all', () => {
+    type Loss = 'none' | 'slow' | 'before' | 'after' | 'error';
+    /** An in-memory ledger; `losses` decides, per request, what happens to the reply. */
+    const ledgerFixture = (losses: Loss[], idempotent: boolean, claims = new Map<string, unknown>()) => {
+      const operations: string[] = [];
+      const attempts = new Set<unknown>();
+      const line: string[] = [];
+      const db = { rpc: async (name: string, p: Row) => {
+        if (name === 'atlas_notification_inbox') return { data: null, error: null }; // disabled
+        if (name === 'atlas_web_push') return { data: p.operation === 'targets' ? [] : {}, error: null };
+        expect(name).toBe('atlas_stable_alert_claim');
+        operations.push(String(p.operation));
+        attempts.add(p.attempt);
+        const loss = losses.shift() ?? 'none';
+        if (loss === 'before') return new Promise<never>(() => {});
+        if (loss === 'error') return { data: null, error: { code: '' } };
+        const key = `${p.account}|${p.event}|${p.scope}`;
+        let data: boolean;
+        if (p.operation === 'claim') {
+          data = !claims.has(key) || (idempotent && claims.get(key) === p.attempt);
+          if (!claims.has(key)) claims.set(key, p.attempt);
+        } else {
+          data = claims.get(key) === p.attempt;
+          if (data) claims.delete(key);
+        }
+        if (loss === 'after') return new Promise<never>(() => {});
+        if (loss === 'slow') await new Promise(resolve => setTimeout(resolve, 900));
+        return { data, error: null };
+      } } as unknown as webPush.PushRpc;
+      const env: Record<string, string> = { SUPABASE_URL: 'https://offline.invalid', SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY };
+      const deps: webPush.PushDeps = { db, env: name => env[name], fetch: async () => new Response(null, { status: 201 }), now: () => STABLE_NOW };
+      const send = async (outcome: webPush.LineOutcome = 'accepted') => {
+        const result = webPush.handlePushNotify(new Request('https://offline.invalid', { headers: bearer() }),
+          notify({ stableDelivery: true, eventId: STABLE_EVENT, sessionStartAt: STABLE_START }), deps, async () => {},
+          async () => { line.push(outcome); return outcome; });
+        // Key digests settle outside the fake clock, so advance in small steps until the handler answers.
+        let settled = false;
+        const done = () => { settled = true; };
+        result.then(done, done);
+        while (!settled) {
+          await vi.advanceTimersByTimeAsync(50);
+          await new Promise<void>(resolve => setImmediate(resolve));
+        }
+        return result;
+      };
+      return { send, operations, attempts, claims, line };
+    };
+    beforeEach(() => { vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] }); });
+    afterEach(() => { vi.useRealTimers(); });
+
+    for (const idempotent of [true, false]) {
+      const schema = idempotent ? 'after' : 'before';
+      it(`sends once when a claim is slow or its reply is lost, ${schema} the idempotent-claim migration`, async () => {
+        for (const loss of ['slow', 'before', 'after', 'error'] as const) {
+          const offline = ledgerFixture([loss], idempotent);
+          expect(await offline.send(), loss).toMatchObject({ line: 'accepted', deliveryUnknown: false });
+          expect(offline.operations, loss).toEqual(loss === 'slow' ? ['claim']
+            : loss === 'after' && !idempotent ? ['claim', 'claim', 'release', 'claim'] : ['claim', 'claim']);
+          expect(offline.attempts.size, loss).toBe(1);
+          expect(await offline.send(), loss).toMatchObject({ line: 'ambiguous', deliveryUnknown: true });
+          expect(offline.line, loss).toHaveLength(1);
+        }
+      });
+
+      it(`reports an unanswered claim as not sent and lets one later run send, ${schema} the migration`, async () => {
+        for (const loss of ['before', 'after'] as const) {
+          const offline = ledgerFixture([loss, loss, loss], idempotent);
+          expect(await offline.send(), loss).toMatchObject({ sent: 0, line: 'retryable', deliveryUnknown: false });
+          expect(offline.line, loss).toHaveLength(0);
+          expect(await offline.send(), loss).toMatchObject({ line: 'accepted', deliveryUnknown: false });
+          expect((await offline.send()).deliveryUnknown, loss).toBe(true);
+          expect(offline.line, loss).toHaveLength(1);
+        }
+      });
+
+      it(`never takes over the claim of another sender, ${schema} the migration`, async () => {
+        const claims = new Map<string, unknown>([[`${A}|${STABLE_EVENT}|edge`, 'another-sender']]);
+        for (const losses of [[], ['after'], ['after', 'after', 'after']] as Loss[][]) {
+          const offline = ledgerFixture([...losses], idempotent, claims);
+          await offline.send();
+          expect(offline.line).toHaveLength(0);
+          expect([...claims.values()]).toEqual(['another-sender']);
+        }
+      });
+    }
+
+    it('accepts a lost release reply only when the second answer shows the claim is gone', async () => {
+      const offline = ledgerFixture(['none', 'after'], true);
+      expect(await offline.send('no-target')).toMatchObject({ line: 'no-target', deliveryUnknown: false });
+      expect(offline.operations).toEqual(['claim', 'release', 'release']);
+      const unanswered = ledgerFixture(['none', 'before', 'before'], true);
+      expect(await unanswered.send('no-target')).toMatchObject({ deliveryUnknown: true });
+    });
   });
 
   it('labels a post-send provider error as unconfirmed rather than a proven rejection', async () => {
