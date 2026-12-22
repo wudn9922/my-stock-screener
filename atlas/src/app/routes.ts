@@ -8,12 +8,12 @@ import type { Timeframe } from '../market-data/MarketDataProvider';
 /**
  * Site routes live in the query string so the static GitHub Pages deployment needs no rewrites:
  * `?page=markets&market=tw`, `?page=world` (US Treasuries and rates, the default; aliases `?page=rates`, `?page=bonds`,
- * old `&view=rates`), `?page=world&view=indices` (world indices), `?page=sentiment` (latest weekly sentiment report),
+ * old `&view=rates`), `?page=world&view=indices` (world indices),
  * `?page=themes&theme=ai-chips` (`&market=tw` for the Taiwan themes; the US ones are the default; `&v=map` for the heatmap view), `?page=screener&market=us` or `?page=screener&group=tw_g1`, `?page=chart&symbol=2330.TW&tf=1D`, `?page=console&view=status` (a 我的 sub-view),
  * `?page=financials&symbol=AAPL&p=q` (not in the bottom bar; opened from the chart header). Legacy report links (`?symbol=…&tf=…`) open the chart.
  * LINE LIFF wraps the original path and query in `liff.state`, which is unwrapped first.
  */
-export const PAGES = ['markets', 'world', 'themes', 'sentiment', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
+export const PAGES = ['markets', 'world', 'themes', 'screener', 'chart', 'financials', 'watchlist', 'console', 'warrants', 'mexc'] as const;
 export type Page = (typeof PAGES)[number];
 
 /** 我的 sub-views (`?page=console&view=status`); desktop presents the corresponding settings as tabs. */
@@ -30,7 +30,6 @@ export type Route =
   | { page: 'world'; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' }
   /** `market` is only present for Taiwan (`'tw'`); omitted means the US themes. `v: 'map'` shows the heatmap; omitted means the list. */
   | { page: 'themes'; theme?: string; market?: 'tw'; v?: 'map' }
-  | { page: 'sentiment' }
   | { page: 'screener'; market?: 'tw' | 'us'; group?: string; f?: string }
   | { page: 'console'; view?: ConsoleView }
   | { page: 'watchlist'; list?: string }
@@ -59,7 +58,6 @@ const pageAliases: Record<string, Page> = {
   world: 'world',
   themes: 'themes',
   theme: 'themes',
-  sentiment: 'sentiment',
   screener: 'screener',
   groups: 'screener',
   console: 'console',
@@ -78,8 +76,16 @@ const viewAliases: Record<string, { page: Page; view?: 'indices' | 'commodities'
   bonds: { page: 'world' },
 };
 
-function resolveAlias(name: string | undefined): { page: Page; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' } | undefined {
+type ResolvedAlias = {
+  page: Page;
+  view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds';
+  retired?: true;
+};
+
+function resolveAlias(name: string | undefined): ResolvedAlias | undefined {
   if (!name) return undefined;
+  // Retired bookmark and LIFF path only. Never restore the old page or carry its URL arguments into 大盤.
+  if (name === 'sentiment') return { page: 'markets', retired: true };
   const withView = viewAliases[name];
   if (withView) return withView;
   const page = pageAliases[name];
@@ -93,7 +99,6 @@ export function defaultRoute(page: Page): Route {
     case 'world':
       return { page };
     case 'themes':
-    case 'sentiment':
       return { page };
     case 'screener':
       return { page };
@@ -134,7 +139,7 @@ export function unwrapLiffState(params: URLSearchParams): { params: URLSearchPar
   return { params: merged, path };
 }
 
-function pageFromPath(path: string): { page: Page; view?: 'indices' | 'commodities' | 'fx' | 'jp-bonds' } | undefined {
+function pageFromPath(path: string): ResolvedAlias | undefined {
   const segments = path.split('/').filter(Boolean).map((segment) => segment.toLowerCase());
   for (let i = segments.length - 1; i >= 0; i--) {
     const found = resolveAlias(segments[i]!.replace(/\.html?$/, ''));
@@ -165,8 +170,9 @@ export function parseRoute(search: string, fallback: Page = 'markets'): ParsedRo
   const hadLiff = raw.has('liff.state');
   const { params, path } = unwrapLiffState(raw);
   const pageParam = params.get('page')?.trim().toLowerCase();
-  const symbol = cleanSymbol(params.get('symbol'));
   const resolved = resolveAlias(pageParam) ?? pageFromPath(path);
+  if (resolved?.retired) return { route: defaultRoute('markets'), rewrite: true };
+  const symbol = cleanSymbol(params.get('symbol'));
   const page: Page = resolved?.page ?? (symbol ? 'chart' : fallback);
   let route: Route;
   if (page === 'markets') {

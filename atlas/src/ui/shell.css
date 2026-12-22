@@ -58,8 +58,7 @@
 }
 /* These pages rely on the shell as their only level-one heading. */
 .site[data-page="world"] .site-page-title,
-.site[data-page="warrants"] .site-page-title,
-.site[data-page="sentiment"] .site-page-title {
+.site[data-page="warrants"] .site-page-title {
   display: block;
 }
 .site-search {
