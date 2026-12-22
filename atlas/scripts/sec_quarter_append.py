@@ -1,0 +1,300 @@
+"""
+Append the filed SEC quarters a stored domestic statement is missing, oldest first; stored cells never change.
+
+Each quarter needs its own original filing: a 10-Q (Q1-Q3), or the 10-K of the year (Q4, by subtraction as in
+sec_parse: year minus the three stored quarters, checked field by field). The walk stops at the first quarter that
+cannot be proven and says why (build_financials.SEC_MARKET_HELD_REASONS); quarters proven before it are kept.
+"""
+from copy import deepcopy
+
+import build_financials as fin
+import sec_merge
+import sec_parse
+from refresh_sec_eps_gaps import EPS, append_row, eligible, evidence, receipt_annual_end
+
+CORE = ("revenue", "netIncome")
+# Facts that identify the stored quarter in SEC's data without any per-share figure
+SUPPORT = ("revenue", "equity", "totalAssets", "operatingCashFlow", "dilutedShares")
+# start..end inclusive, as evidence() counts: 12- to 17-week quarters, far below a six-month total
+QUARTER_DAYS = tuple(days + 1 for days in sec_parse.QUARTER_DAYS)
+SCOPE_ROWS = {"quarterly": 8, "annual": 4}
+SCOPE_RATIO = 2
+
+
+class Held(Exception):
+    """The next quarter is not proven; args[0] is one of SEC_MARKET_HELD_REASONS."""
+
+
+def actual_end(row):
+    return row["extra"].get("secEnd") or row["end"]
+
+
+def rows_of(document, kind):
+    """Stored periods with their fiscal labels, in stored order."""
+    series = document.get(kind) or {}
+    ends = series.get("end") or []
+    if ends != sorted(ends):
+        raise ValueError("stored periods are not in order")
+    rows = fin.read_section(series)[0] if ends else []
+    for i, row in enumerate(rows):
+        row["fy"] = (series.get("fy") or [None] * len(rows))[i]
+        row["fq"] = (series.get("fq") or [None] * len(rows))[i]
+    return rows
+
+
+def check_anchor(row, filed):
+    """The last stored quarter is the same quarter, version and scope as SEC's; fields null on a side prove nothing."""
+    if filed is None:
+        raise Held("anchor-unverified")
+    sources = row["extra"].get("fieldSrc") or {}
+    names = [*CORE, "dilutedShares", "equity", "totalAssets", "operatingCashFlow"]
+    if row["fq"] != 4:          # a Q4 EPS is derived or reviewed separately, not filed for the quarter
+        names.append("epsDiluted")
+    agreed = set()
+    for name in names:
+        stored, sec = row["values"].get(name), filed["values"].get(name)
+        if stored is None or sec is None or sources.get(name, "sec") != "sec":
+            continue
+        # Two subtractions of one year may round differently; a filed figure has to be identical
+        if stored == sec or (row["fq"] == 4 and name in sec_parse.ADDITIVE_FIELDS
+                             and fin.relative_change(stored, sec) <= sec_parse.RESTATED_MIN_CHANGE):
+            agreed.add(name)
+        elif name in (*CORE, "dilutedShares", "epsDiluted") or fin.relative_change(stored, sec) > fin.RESTATE_TOLERANCE:
+            raise Held("anchor-conflict")
+    if "netIncome" not in agreed or not agreed.intersection(SUPPORT):
+        raise Held("anchor-unverified")
+
+
+def filer_year_offset(facts, parsed, row):
+    """0 or -1: how the filer's own fiscal-year name (WMT 2027, TGT 2026) differs from the stored end-year label."""
+    end = actual_end(row)
+    form, fp = ("10-K", "FY") if row["fq"] == 4 else ("10-Q", f"Q{row['fq']}")
+    kind = "annual" if row["fq"] == 4 else "quarterly"
+    offsets = []
+    for tag in parsed.period_concepts.get((kind, end), {}).get("netIncome", []):
+        offsets += [(r.get("filed") or "", r["fy"] - row["fy"])
+                    for r in facts["facts"]["us-gaap"][tag]["units"]["USD"]
+                    if r.get("end") == end and r.get("form") == form and r.get("fp") == fp and type(r.get("fy")) is int]
+    return -1 if offsets and min(offsets)[1] == -1 else 0
+
+
+def check_scope(rows, kind, new, parsed):
+    """A line item tagged differently from the stored history must not continue it as if it were the same total."""
+    concepts = parsed.period_concepts[kind, new["end"]]
+    recent = rows[-SCOPE_ROWS[kind]:]
+    for name in CORE:
+        if new["values"].get(name) is None:
+            continue
+        stored = [row for row in recent if row["values"].get(name) is not None]
+        known = {tag for row in stored
+                 for tag in parsed.period_concepts.get((kind, actual_end(row)), {}).get(name, [])}
+        if set(concepts.get(name, [])) <= known:
+            continue
+        if name == "netIncome":
+            if known:
+                raise Held("concept-changed")       # e.g. ProfitLoss, which includes minority interests
+        elif not (stored and stored[-1]["values"][name] > 0
+                  and 1 / SCOPE_RATIO <= new["values"][name] / stored[-1]["values"][name] <= SCOPE_RATIO):
+            del new["values"][name]
+
+
+def share_level(row):
+    values = row["values"]
+    shares = values.get("dilutedShares")
+    eps = values.get("epsBasic") if values.get("epsDiluted") is None else values["epsDiluted"]
+    if not shares and (eps is None or abs(eps) < sec_parse.IMPLIED_MIN_EPS):
+        return None             # cent rounding hides the basis
+    return fin.share_basis(shares, values.get("netIncome"), eps)
+
+
+def check_shares(rows, new):
+    """New per-share figures are on the stored share basis, else hold (a split or issue the file does not know)."""
+    if all(new["values"].get(name) is None for name in fin.PER_SHARE_FIELDS):
+        return
+    level = share_level(new)
+    if level is None:
+        for name in EPS:
+            new["values"].pop(name, None)
+        return
+    end = actual_end(new)
+    stored = next((value for row in reversed(rows) if fin.days_between(actual_end(row), end) <= fin.SHARE_GAP_DAYS
+                   and (value := share_level(row))), None)
+    if stored and not fin.SHARE_JUMP_DOWN < level / stored < fin.SHARE_JUMP_UP:
+        raise Held("share-basis")
+
+
+def filed_receipt(facts, parsed, kind, new, fy, fq, today):
+    """The one original filing of revenue and net income; per-share figures it does not directly report are left out."""
+    if new["values"].get("netIncome") is None or not any(new["values"].get(name) is not None for name in SUPPORT):
+        raise Held("filing-unverified")
+    core = tuple(name for name in CORE if new["values"].get(name) is not None)
+
+    def proof(*names):
+        return evidence(facts, parsed, kind, new, fy, fq, today, fields=(*core, *names), quarter_days=QUARTER_DAYS)
+
+    receipt = proof()
+    if not receipt:
+        raise Held("filing-unverified")
+    for name in fin.PER_SHARE_FIELDS:
+        if new["values"].get(name) is not None and proof(name) != receipt:
+            del new["values"][name]
+    return receipt
+
+
+def recast(facts, parsed, end, name, receipt):
+    """The year's own 10-K shows another prior-year figure than was filed before: its year has another scope."""
+    for tag in parsed.period_concepts["annual", end].get(name, []):
+        years = {}
+        for r in facts["facts"]["us-gaap"][tag]["units"][sec_parse.FIELD_UNITS[name]]:
+            if (r.get("form") in sec_parse.ANNUAL_FORMS and fin.parse_day(r.get("start")) and fin.parse_day(r.get("end"))
+                    and 0 < fin.days_between(r["end"], receipt["start"]) <= fin.SAME_PERIOD_DAYS
+                    and 350 <= fin.days_between(r["start"], r["end"]) + 1 <= 380):
+                years.setdefault(r.get("accn") == receipt["accession"], []).append(r["val"])
+        if True in years and False in years and any(
+                fin.relative_change(old, new) > fin.RESTATE_TOLERANCE for old in years[False] for new in years[True]):
+            return True
+    return False
+
+
+def fourth_quarter(facts, parsed, rows, new, year, fy, filer_fy, today):
+    """Keep the Q4 values that, with the three stored quarters, make up the year this one 10-K reports."""
+    receipt = filed_receipt(facts, parsed, "annual", year, filer_fy, None, today)
+    quarters = rows[-3:]
+    if [(row["fy"], row["fq"]) for row in quarters] != [(fy, 1), (fy, 2), (fy, 3)] or any(
+            row["src"] != "sec" for row in quarters):
+        raise Held("q4-unreconciled")
+    first = fin.days_between(receipt["start"], actual_end(quarters[0]))
+    if not sec_parse.QUARTER_DAYS[0] <= first <= sec_parse.QUARTER_DAYS[1] or (
+            len(rows) > 3 and rows[-4]["fq"] == 4 and fin.days_between(actual_end(rows[-4]), receipt["start"]) != 1):
+        raise Held("quarter-gap")
+    for name in sec_parse.ADDITIVE_FIELDS:
+        value, total = new["values"].get(name), year["values"].get(name)
+        parts = [row["values"].get(name) if (row["extra"].get("fieldSrc") or {}).get(name, "sec") == "sec" else None
+                 for row in quarters]
+        known = total is not None and None not in parts
+        fits = known and value is not None and abs(sum(parts) + value - total) <= sec_parse.Q4_TOLERANCE * max(
+            abs(total), sum(abs(part) for part in parts))
+        changed = known and recast(facts, parsed, year["end"], name, receipt)
+        if name in CORE and known and changed:
+            raise Held("restated")
+        if name in CORE and known and not fits:
+            raise Held("q4-unreconciled")
+        if not fits or changed:
+            new["values"].pop(name, None)
+    if new["values"].get("netIncome") is None:
+        raise Held("q4-unreconciled")
+    for name in EPS:            # only fill_q4_eps may derive it, from the stored basis
+        new["values"].pop(name, None)
+    return receipt
+
+
+def next_year(years, year, receipt, fy):
+    """The 10-K's year continues the stored annual rows (a year already stored, or a gap, is left alone)."""
+    last = years[-1] if years else None
+    return bool(last and last["fy"] == fy - 1 and last["src"] == "sec"
+                and fin.days_between(actual_end(last), receipt["start"]) == 1)
+
+
+def only_appended(before, after):
+    """Every stored cell is still there: columns only grew, except the annual end receipt that fills a null."""
+    for kind in ("annual", "quarterly"):
+        old, new = before.get(kind) or {}, after.get(kind) or {}
+        columns = [(old.get("values") or {}, new.get("values") or {}, name) for name in old.get("values") or {}]
+        columns += [(old, new, name) for name in old if name != "values"]
+        for source, target, name in columns:
+            if isinstance(source[name], list):
+                kept = (target.get(name) or [])[:len(source[name])]
+                nullable = kind == "annual" and name in ("secEnd", "epsFiling")
+                if len(kept) != len(source[name]) or any(
+                        a != b and not (nullable and a is None) for a, b in zip(source[name], kept, strict=True)):
+                    return False
+            elif target.get(name) != source[name]:
+                return False
+    return True
+
+
+def append_quarters(doc, key, cik, facts, now):
+    """→ (updated document or None, why the file is still not at SEC's newest quarter or None)."""
+    if not eligible(doc, key):
+        return None, "unsupported-basis"
+    if not facts:
+        return None, "no-company-facts"
+    parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
+    if parsed.cik != cik:
+        return None, "identity-mismatch"
+    if parsed.skip or "foreign-filer" in parsed.issues:
+        return None, "short-history" if parsed.skip == "short-history" else "unsupported-basis"
+    today = now.date().isoformat()
+    result = deepcopy(doc)
+    current = {kind: {p["end"]: p for p in getattr(parsed, kind)} for kind in ("annual", "quarterly")}
+    rows, years = rows_of(doc, "quarterly"), rows_of(doc, "annual")
+    added, reason = [], None
+    try:
+        anchor = actual_end(rows[-1])
+        newer = sorted(end for end in {*current["quarterly"], *current["annual"]}
+                       if fin.days_between(anchor, end) > fin.SAME_PERIOD_DAYS)
+        if not newer:
+            raise Held("no-newer-quarter")
+        if rows[-1]["src"] != "sec":
+            raise Held("anchor-not-sec")
+        if anchor < max((day for day, _ in fin.read_sections(doc)["events"]), default=""):
+            raise Held("share-basis")
+        if type(rows[-1]["fy"]) is not int or rows[-1]["fq"] not in (1, 2, 3, 4):
+            raise Held("period-label")
+        check_anchor(rows[-1], current["quarterly"].get(anchor))
+        offset = filer_year_offset(facts, parsed, rows[-1])
+        for end in newer:
+            last = rows[-1]
+            fy, fq = last["fy"] + int(last["fq"] == 4), last["fq"] % 4 + 1
+            if not sec_parse.QUARTER_DAYS[0] <= fin.days_between(actual_end(last), end) <= sec_parse.QUARTER_DAYS[1]:
+                raise Held("quarter-gap")
+            if (fq == 4) != (end in current["annual"]) or any((row["fy"], row["fq"]) == (fy, fq) for row in rows):
+                raise Held("period-label")
+            if end not in current["quarterly"]:
+                raise Held("q4-unreconciled")       # sec_parse saw the year and the interim totals disagree
+            new = deepcopy(current["quarterly"][end])
+            new.update(fy=fy, fq=fq)
+            year, columns = None, {"fy": fy, "fq": fq}
+            if fq == 4:
+                year = deepcopy(current["annual"][end])
+                year.update(fy=fy, fq=None)
+                check_scope(years, "annual", year, parsed)
+                receipt = fourth_quarter(facts, parsed, rows, new, year, fy, fy + offset, today)
+                check_shares(rows, year)
+            else:
+                check_scope(rows, "quarterly", new, parsed)
+                receipt = filed_receipt(facts, parsed, "quarterly", new, fy + offset, fq, today)
+                if fin.days_between(actual_end(last), receipt["start"]) != 1:
+                    raise Held("quarter-gap")
+            check_shares(rows, new)
+            if year:
+                if next_year(years, year, receipt, fy):
+                    check_shares(years, year)
+                    filing = receipt if any(year["values"].get(name) is not None for name in EPS) else None
+                    append_row(result, "annual", year, {"fy": fy, "epsFiling": filing},
+                               parsed.period_issues["annual", end])
+                    years.append(year)
+                    added.append(("annual", end, year["values"]))
+                stored_year = [row for row in years if row["fy"] == fy]
+                if fin.fill_q4_eps(stored_year, [*rows[-3:], new]):
+                    parsed.period_issues["quarterly", end].add(fin.Q4_ISSUE)
+            elif any(new["values"].get(name) is not None for name in EPS):
+                columns["epsFiling"] = receipt
+            append_row(result, "quarterly", new, columns, parsed.period_issues["quarterly", end])
+            rows.append(new)
+            added.append(("quarterly", end, new["values"]))
+    except Held as held:
+        reason = held.args[0]
+    receipted = receipt_annual_end(result, current["annual"], parsed, facts, now) if result.get("annual") else False
+    if not added and not receipted:
+        return None, reason
+    concepts = result.setdefault("secConcepts", {})
+    for kind, end, values in added:
+        for name, tags in parsed.period_concepts[kind, end].items():
+            if values.get(name) is not None:
+                concepts[name] = sorted(set(concepts.get(name, [])) | set(tags))
+    result["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+    fin.read_sections(result)
+    if not only_appended(doc, result):
+        raise ValueError(f"{key}: the append would change a stored value")
+    return result, reason

@@ -1,4 +1,4 @@
-"""Bounded SEC check for existing domestic US files outside the Yahoo core."""
+"""Bounded, resumable SEC catch-up of existing domestic US files: missing quarters are appended, nothing rewritten."""
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -9,19 +9,29 @@ import time
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
-from refresh_sec_eps_gaps import eligible, repair
+from refresh_sec_eps_gaps import eligible
 from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures
 from sec_client import resolve_user_agent
 from sec_merge import read_index
+from sec_quarter_append import append_quarters
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
-MARKET_SEC_GAP = 0.7
-MAX_FACTS = 32
-BUDGET_SECONDS = 150
+MARKET_SEC_GAP = 0.4            # at most 2.5 requests/s (SEC allows 10)
+MAX_FACTS = 400                 # about 6 minutes at 0.85 s per company
+BUDGET_SECONDS = 480
 RECHECK_DAYS = 7
 FRESH_INVENTORY_DAYS = 7
+FRAMES_DAYS = 7                 # us-sec.json older than this proves nothing about newer quarters
+NEW_QUARTER_DAYS = 45           # a SEC quarter end this much later is another quarter, not a relabelled one
+CURRENT_RECHECK_DAYS = 30       # files SEC frames show as current, or unknown: a slow, capped second look
+FALLBACK_FACTS = 60
+SMALL_SHARE = 0.25              # slots by waiting time instead of market cap, so small companies also move
+RETRY_SHARE = 0.2               # slots for files a previous check could not prove
+SAVE_EVERY = 50
+MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
+HELD = fin.SEC_MARKET_HELD_KEY
 STATUS = fin.SEC_MARKET_STATUS_KEY
 
 
@@ -34,6 +44,43 @@ def cohort(report, today):
     return fin.universe_us_keys(report)
 
 
+def frame_quarters(report, today):
+    """{key: newest quarter end SEC frames show, or None} from fundamentals/us-sec.json; None without a fresh file."""
+    doc = read_json(report / "fundamentals/us-sec.json")
+    observed = fin.parse_day(doc.get("asOf")) if isinstance(doc, dict) and doc.get("version") == 1 else None
+    if not observed or not 0 <= (today - observed).days <= FRAMES_DAYS:
+        return None
+    fields = doc.get("fields") or []
+    rows = [dict(zip(fields, row, strict=True)) for row in doc.get("rows") or []
+            if isinstance(row, list) and len(row) == len(fields)]
+    return {row["symbol"]: row.get("qEnd") if fin.parse_day(row.get("qEnd")) else None
+            for row in rows if isinstance(row.get("symbol"), str)}
+
+
+def market_caps(report):
+    doc = read_json(report / "universe.json") or {}
+    fields = doc.get("fields") or []
+    if "marketCap" not in fields or "symbol" not in fields:
+        return {}
+    at, name = fields.index("marketCap"), fields.index("symbol")
+    return {fin.financials_key(row[name]): fin.finite_number(row[at]) or 0
+            for row in ((doc.get("markets") or {}).get("US") or {}).get("rows") or []
+            if isinstance(row, list) and len(row) > max(at, name)}
+
+
+def order_behind(behind, retry):
+    """
+    Files behind SEC, mostly the largest companies first with a share by waiting time, and a share of retries.
+    behind / retry: [(market cap, last attempt, stored quarter end, key)] → keys.
+    """
+    def mixed(entries):
+        large = [entry[-1] for entry in sorted(entries, key=lambda entry: (-entry[0], entry[-1]))]
+        waiting = [entry[-1] for entry in sorted(entries, key=lambda entry: entry[1:])]
+        return list(dict.fromkeys(fin.interleave(large, waiting, SMALL_SHARE)))
+
+    return fin.interleave(mixed(behind), mixed(retry), RETRY_SHARE)
+
+
 def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
     stop = clock() + BUDGET_SECONDS
     today = now.date()
@@ -42,13 +89,15 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
     state, index = read_index(out)
     if not keys or state != "ok":
         return stats
-    queue = []
+    frames, caps = frame_quarters(report, today), market_caps(report)
+    behind, retry, fallback = [], [], []
     docs = {}
     items = index["items"]
+    unreadable = 0
     for key in keys:
         status, doc = fin.load_document(out / f"{key}.json", key)
         if status != "ok":
-            stats["held"] += 1
+            unreadable += 1
             continue
         docs[key] = doc
         item = items.setdefault(key, fin.index_item(doc))
@@ -59,60 +108,97 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
         if not eligible(doc, key) or not end:
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
         last = fin.parse_day(item.get(ATTEMPT))
+        waited = (today - last).days if last else None
         timely = fin.parse_day(end)
+        filed = (frames or {}).get(key)
+        if filed and timely and fin.days_between(end, filed) > NEW_QUARTER_DAYS:
+            held = HELD in item or item.get(OUTCOME) == "no-verified-new-quarter"
+            if waited is None or waited >= (RECHECK_DAYS if held else 1):
+                (retry if held and last else behind).append((caps.get(key, 0), last or datetime.min.date(), end, key))
+            continue
         annual = doc.get("annual") or {}
         annual_end = fin.parse_day((annual.get("end") or [None])[-1])
         pending_annual_date = (annual_end and (annual.get("src") or [None])[-1] == "yahoo"
                                and not (annual.get("secEnd") or [None])[-1]
                                and 0 <= (today - annual_end).days <= 150)
+        if filed:
+            item.pop(HELD, None)        # another writer brought the file to SEC's newest quarter
         if (timely and ((today - timely).days >= fin.REPORT_DUE_DAYS or pending_annual_date)
-                and (last is None or (today - last).days >= RECHECK_DAYS)):
-            queue.append((last or datetime.min.date(), not stale, key))
-    queue.sort()
-    stats["annualReceipts"] = 0
-    stats["due"] = len(queue)
-    facts_cache = {}
+                and (last is None or waited >= (CURRENT_RECHECK_DAYS if filed and not pending_annual_date
+                                                else RECHECK_DAYS))):
+            fallback.append((bool(filed), last or datetime.min.date(), not stale, key))
+    queue, rest = order_behind(behind, retry), [entry[-1] for entry in sorted(fallback)]
+    stats.update(due=len(behind) + len(retry) + len(fallback), behind=len(behind) + len(retry), annualReceipts=0)
+    if frames is None:
+        del stats["behind"]
+
+    def save(status):
+        summary = Counter(items[k][STATUS] for k in docs)
+        stats["available"] = summary["usable"]
+        stats["independentBasis"] = summary["independent-basis"]
+        stats["held"] = unreadable + summary["stale"] + summary["unavailable"]
+        stats["heldReasons"] = dict(sorted(Counter(items[k][HELD] for k in docs if items[k].get(HELD)).items()))
+        stats["status"] = status or ("checked" if stats["requested"] else "no-request" if client else "no-contact")
+        index[fin.SEC_MARKET_ROTATION_KEY] = {"checkedOn": today.isoformat(), **stats}
+        write_atomic(str(out / "index.json"), index)
+
+    def check(key, cik, facts):
+        item = items[key]
+        item[ATTEMPT] = today.isoformat()
+        try:
+            updated, reason = append_quarters(docs[key], key, cik, facts, now)
+        except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError):
+            updated, reason = None, "invalid-facts"
+        item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
+        item.pop(HELD, None)
+        if reason:
+            item[HELD] = reason
+        if not updated:
+            return
+        write_atomic(str(out / f"{key}.json"), updated)
+        prior = docs[key]
+        docs[key] = updated
+        item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed")))
+        item[STATUS] = "stale" if domestic_quarter_stale(updated, today) else "usable"
+        stats["updated"] += updated["quarterly"]["end"] != prior["quarterly"]["end"]
+        stats["annualReceipts"] += updated["annual"].get("secEnd") != prior["annual"].get("secEnd")
+
+    status = None
+    unreached = 0
     try:
-        ciks = client.ticker_map() if client and queue and clock() < stop else {}
-        for _, _, key in queue:
+        ciks = client.ticker_map() if client and (queue or rest) and clock() < stop else {}
+        for key in (*queue, *rest) if ciks else ():
+            if not ciks.get(key):
+                items[key].update({ATTEMPT: today.isoformat(), OUTCOME: "no-verified-new-quarter", HELD: "no-sec-ticker"})
+        rest = [key for key in rest if ciks.get(key)]
+        queue = [key for key in queue if ciks.get(key)] + (rest if frames is None else rest[:FALLBACK_FACTS])
+        siblings = {}
+        for key in queue:
+            siblings.setdefault(ciks[key], []).append(key)
+        done = set()
+        for key in queue:
             if clock() >= stop or stats["requested"] >= max_facts:
                 break
-            cik = ciks.get(key)
-            if not cik:
+            if key in done:
                 continue
-            if cik not in facts_cache:
-                facts_cache[cik] = client.company_facts(cik)
-                stats["requested"] += 1
-            facts = facts_cache[cik]
-            item = items[key]
-            item[ATTEMPT] = today.isoformat()
+            cik = ciks[key]
+            done.update(siblings[cik])
             try:
-                updated = repair(docs[key], key, cik, None, facts, now, append_only=True)
-            except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError):
-                updated = None
-            item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
-            if updated:
-                write_atomic(str(out / f"{key}.json"), updated)
-                doc_ends = docs[key]["quarterly"]["end"]
-                prior_annual_receipt = (docs[key]["annual"].get("secEnd") or [None])[-1]
-                docs[key] = updated
-                item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed")))
-                item[STATUS] = "stale" if domestic_quarter_stale(updated, today) else "usable"
-                if updated["quarterly"]["end"] != doc_ends:
-                    stats["updated"] += 1
-                if (updated["annual"].get("secEnd") or [None])[-1] != prior_annual_receipt:
-                    stats["annualReceipts"] += 1
+                facts = client.company_facts(cik)
+            except FetchError as exc:
+                unreached += 1
+                if exc.status in (403, 429) or unreached > MAX_UNREACHED:
+                    raise
+                continue        # not an answer about this company: it stays due
+            stats["requested"] += 1
+            for share_class in siblings[cik]:       # classes of one issuer share its facts (BRK-A / BRK-B)
+                check(share_class, cik, facts)
+            if stats["requested"] % SAVE_EVERY == 0:
+                save(None)
     except (FetchError, SecForbidden, TooManyFailures) as exc:
-        stats["status"] = "source-hold"
+        status = "source-hold"
         print(f"::warning::SEC full-market financial history held ({type(exc).__name__}); existing statements retained")
-    summary = Counter(items[k][STATUS] for k in docs)
-    stats["available"] = summary["usable"]
-    stats["independentBasis"] = summary["independent-basis"]
-    stats["held"] += summary["stale"] + summary["unavailable"]
-    if stats["status"] != "source-hold":
-        stats["status"] = ("checked" if stats["requested"] else "no-request" if client else "no-contact")
-    index[fin.SEC_MARKET_ROTATION_KEY] = {"checkedOn": today.isoformat(), **stats}
-    write_atomic(str(out / "index.json"), index)
+    save(status)
     return stats
 
 

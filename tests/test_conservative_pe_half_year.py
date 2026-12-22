@@ -40,14 +40,15 @@ class NewsWindowTests(unittest.TestCase):
     def test_refresh_reads_thirty_days(self):
         session = rss(self.ROWS)
         result = m.news_items(session, "TS", "US", "Test Inc.", TODAY)
-        self.assertTrue(all("when:30d" in call.kwargs["params"]["q"] for call in session.get.call_args_list))
+        self.assertTrue(all("when:30d" in call.kwargs["params"]["q"] for call in session.get.call_args_list
+                            if "google" in call.args[0]))
         self.assertEqual(len(result), 8)
         self.assertTrue(all((TODAY - dt.date.fromisoformat(r["date"])).days <= 30 for r in result))
 
     def test_first_analysis_reads_half_a_year_with_every_month_before_the_second_item_of_any(self):
         session = rss(self.ROWS)
         result = m.news_items(session, "TS", "US", "Test Inc.", TODAY, days=m.FIRST_LOOKBACK_DAYS)
-        queries = [call.kwargs["params"]["q"] for call in session.get.call_args_list]
+        queries = [call.kwargs["params"]["q"] for call in session.get.call_args_list if "google" in call.args[0]]
         self.assertEqual(len(queries), 3)  # the general search, the legal search and the rival search
         self.assertTrue(all("when:183d" in q for q in queries), queries)
         self.assertEqual(len(result), m.FIRST_NEWS_LIMIT)

@@ -5,6 +5,7 @@ import { breakoutLinePreference, configuredBreakoutMonitor, notifyBreakoutLine, 
 import { AccountIdentityError, readAccountCredential, requireAccountKey, resolveAccount, handleAccountAction, resolveLineRecipient } from "../_shared/accountIdentity.ts";
 import { handleSinopac } from './sinopac.ts';
 import { handleStatement } from './statement.ts';
+import { handleTradeReview } from './tradeReview.ts';
 import { createClient } from "@supabase/supabase-js";
 import { HoldingsError, handleHoldings } from "./holdings.ts";
 import { MexcError, handleMexc } from "./mexc.ts";
@@ -45,6 +46,7 @@ import { LineIdTokenError, verifyLineIdTokenWith } from "../_shared/lineIdToken.
  *   push.subscribe / push.unsubscribe / push.status / push.test   手機通知（見 webPush.ts）
  *   push.notify / push.notifyStable                       僅限 Cloud Run 提醒服務（service-role key，不用 idToken）
  *   holdings.statement.status / link / apply / skip / unlink     僅擁有者：Email 對帳單同步（見 statement.ts）
+ *   holdings.review                                       僅擁有者：匿名交易統計的 AI 檢討（見 tradeReview.ts）
  *
  * 信箱登入以 Authorization: Bearer 傳送。LINE 登入仍用 idToken 或 atlasdev. 裝置 token。
  */
@@ -468,6 +470,19 @@ Deno.serve(async (request: Request) => {
         // Trades and positions never reach the generic logger.
         const known = error instanceof HoldingsError;
         return new Response(JSON.stringify({ ok: false, error: known ? error.message : '對帳單同步暫時無法使用。' }), {
+          status: known ? error.status : 503, headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
+        });
+      }
+    }
+
+    if (action === 'holdings.review') {
+      try {
+        const data = await handleTradeReview(accountKey, adminId, body, (name) => Deno.env.get(name));
+        return new Response(JSON.stringify({ ok: true, data }), { headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' } });
+      } catch (error) {
+        // Statistics, prompts and provider replies never reach the generic logger.
+        const known = error instanceof HoldingsError;
+        return new Response(JSON.stringify({ ok: false, error: known ? error.message : 'AI 檢討暫時無法使用。' }), {
           status: known ? error.status : 503, headers: { ...corsHeaders, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' },
         });
       }
