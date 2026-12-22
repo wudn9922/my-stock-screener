@@ -6,6 +6,30 @@ on:
 permissions:
   contents: read
 jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        project: [mobile-chromium, desktop-chromium, iphone-webkit]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh ${{ matrix.project == 'iphone-webkit' && 'webkit' || 'chromium' }}
+      - working-directory: atlas
+        run: npx playwright test --config=e2e-site/playwright.config.ts batch22-readout batch23-chart-legend chart-mobile-recovery chart-resume market-chart-controls foreign-flow touch-targets --project=${{ matrix.project }} -g "two rows|legend always shown|full screen is one tap|entire price change|lot-sized MA20|delayed OTC range|official total shares|390px chart|every value stays whole"
   pictures:
     runs-on: ubuntu-24.04
     timeout-minutes: 20

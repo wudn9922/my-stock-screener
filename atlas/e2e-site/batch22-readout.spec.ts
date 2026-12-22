@@ -115,6 +115,7 @@ test('375px: a usual stock with two averages prints everything in two rows', asy
   const legend=await typography(overlay);
   await info.attach('375px-two-rows',{body:JSON.stringify(legend),contentType:'application/json'});
   await page.screenshot({path:info.outputPath('pwa-two-row-legend-375.png')});
+  console.log('LEGEND', JSON.stringify(legend), JSON.stringify(await overlay.evaluate(el => [...el.querySelectorAll<HTMLElement>('*')].filter(n => n.getBoundingClientRect().width).map(n => { const b = n.getBoundingClientRect(); return [n.className, n.children.length ? '' : n.textContent, +b.x.toFixed(1), +b.y.toFixed(1), +b.width.toFixed(1), +b.height.toFixed(1)]; }))));
   expect(legend.bad).toEqual([]);
   expect(legend.lines).toBeLessThanOrEqual(2);
 });
