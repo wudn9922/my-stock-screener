@@ -1969,6 +1969,16 @@ if __name__ == "__main__":
 
 
 class FiledFiscalTransitionTests(unittest.TestCase):
+    def test_the_quarter_closing_a_year_known_only_from_yahoo_is_its_fourth(self):
+        # DOX: fiscal 2025 comes from Yahoo, 2024 and 2026 from SEC. 2025-09-30 is not a second Q1 of 2026.
+        from build_financials import assign_fiscal_labels, period
+        annual = [period("2024-09-30", {}, "sec"), period("2025-09-30", {}, "yahoo"), period("2026-09-30", {}, "sec")]
+        ends = ("2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30")
+        quarters = [period(end, {}) for end in ends]
+        assign_fiscal_labels(annual, quarters, prefer_sec=True)
+        self.assertEqual([(item["fy"], item["fq"]) for item in quarters],
+                         [(2025, 3), (2025, 4), (2026, 1), (2026, 2), (2026, 3), (2026, 4)])
+
     def test_ferg_10kt_anchors_next_full_year_not_yahoo_or_stub_duration(self):
         from build_financials import assign_fiscal_labels, period
         from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition

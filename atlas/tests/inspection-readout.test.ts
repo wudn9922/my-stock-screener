@@ -108,6 +108,11 @@ describe('inspection readout', () => {
     expect(row.children.filter(n => n.tagName !== '#text').map(n => [n.className, n.textContent])).toEqual([
       ['inspection-token','09/08 ·'], ['inspection-token','O 92.00'], ['inspection-token','H 93.00'],
       ['inspection-token','L 91.00'], ['inspection-token','C 92.50']]);
+    expect(header.querySelector('.inspection-cents')).toBeNull();
+    // Four whole prices keep their full text; only the zeros are marked for phones to hide.
+    renderInspectionHeader(header,'09/08',['O 1,465.00','H 1,480.00','L 1,460.00','C 1,475.00'],'+10.00 (+0.68%)','','2026/09/08');
+    expect(row.textContent).toBe('09/08 · O 1,465.00   H 1,480.00   L 1,460.00   C 1,475.00');
+    expect(header.querySelector('.inspection-cents')?.textContent).toBe('.00');
     renderInspectionHeader(header,'09/09',['O <tag>'],'0.00 (0.00%)','來源異常','2026/09/09 · 來源異常');
     expect(header.firstElementChild).toBe(row);
     expect(row?.textContent).toBe('09/09 · O <tag>');

@@ -1073,6 +1073,44 @@ class SegmentBuilderTests(unittest.TestCase):
                 self.assertEqual(session.get.call_count, 4)
                 self.assertTrue(any(f"SEC HTTP {status}" in str(call) for call in log.call_args_list))
 
+    def test_scheduled_refresh_reads_only_missing_or_other_year_filings(self):
+        builder = self.builder()
+        from build_sec_radar import Cooldown, SourceError
+        company = lambda end: dict(PUBLIC, baseline=dict(PUBLIC["baseline"], annualEnd=end))  # noqa: E731
+        same_year = cached_row(parser=m.SEGMENT_PARSER_VERSION, metric="operating-income", riskFactors=[],
+                               riskReason="risk-section-not-found")
+        selected = {"SAME": company("2025-12-31"), "NEWYEAR": company("2026-12-31"), "NONE": company("2025-12-31"),
+                    "2330.TW": dict(company("2026-12-31"), market="TW")}
+        with TemporaryDirectory() as directory, patch.dict(os.environ, {"CI": "true"}):
+            path, output, ciks = (Path(directory) / name for name in ("segments.json", "output", "ciks.json"))
+            write_cache(path, {"SAME": same_year, "NEWYEAR": same_year})
+            ciks.write_text(json.dumps({"fields": ["symbol", "cik"],
+                                        "rows": [[symbol, 320193] for symbol in ("SAME", "NEWYEAR", "NONE")]}))
+            http = Mock()
+
+            def run(*replies):
+                http.get.reset_mock()
+                http.get.side_effect = replies
+                output.write_text("")
+                with (patch.object(builder.pe, "select_public", return_value=selected), patch.object(builder, "US_SEC", ciks),
+                      patch("build_sec_radar.SecHttp", return_value=http),
+                      patch.dict(os.environ, {"GITHUB_OUTPUT": str(output)})):
+                    code = builder.main(["--due", "--selector", "offline", "--out", str(path)])
+                return code, output.read_text(), json.loads(path.read_text())["rows"]
+
+            # A failed request skips one stock; a cooldown stops the run. Nothing changed, nothing to publish.
+            code, changed, rows = run(SourceError("SEC HTTP 500"), Cooldown("SEC HTTP 429"))
+            self.assertEqual((code, changed, rows), (2, "", {"SAME": same_year, "NEWYEAR": same_year}))
+            # The stock whose filing arrived before the cooldown is kept and published.
+            code, changed, rows = run(self.submissions(), IXBRL_TOTAL, Cooldown("SEC HTTP 403"))
+            self.assertEqual((code, changed), (2, "changed=true\n"))
+            self.assertEqual(rows["NONE"]["periodEnd"], "2025-12-31")
+            self.assertEqual((rows["SAME"], rows["NEWYEAR"]), (same_year, same_year))
+            # Only the stock on a newer fiscal year is still due; its new 10-K is not filed yet.
+            code, changed, rows = run(self.submissions(same_year["accession"]))
+            self.assertEqual((code, changed, rows["NEWYEAR"]), (0, "", same_year))
+            self.assertEqual(http.get.call_count, 1)
+
     def test_budget_stops_before_request(self):
         builder = self.builder()
         session = Mock()

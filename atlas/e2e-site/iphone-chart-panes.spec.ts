@@ -190,7 +190,7 @@ async function expectClearOverlay(page: Page, foreignOn: boolean) {
     });
     const rows = '.tv-lightweight-charts tr:not(:last-child)';
     const units = glyphs(`${rows} td:first-child canvas, ${rows} td:last-child canvas`)
-      .filter(g => /^-?[\d,.]+x?$/.test(g.text));
+      .filter(g => /^-?[\d,.]+[x萬億]?$/.test(g.text));
     const intersect = (a: Bounds, b: Bounds) => a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
     const credit = host.querySelector('#tv-attr-logo')!;
     const attributionOverlaps = units.filter(g => intersect(g, rect(credit))).map(g => g.text);
@@ -269,7 +269,7 @@ for (const symbol of symbols) {
       if (foreignOn) {
         await expect(flow).toContainText('2026/12/11 外資');
         await expect.poll(() => paint('foreign', 'plot')).toContain('2026/12/11 外資');
-        await expect.poll(() => paint('foreign', 'right')).toMatch(/(?:^|\|)[\d,]+(?:\||$)/);
+        await expect.poll(() => paint('foreign', 'right')).toMatch(/(?:^|\|)[\d,.]+萬?(?:\||$)/);
       }
       if (peOn) {
         await expect.poll(() => paint('pe', 'plot')).toMatch(/本益比 \d\.\d · 2026\/12\/11/);
@@ -316,17 +316,23 @@ for (const symbol of symbols) {
     await expect.poll(() => paint('pe', 'plot')).toContain(chosen[0]);
     await expect.poll(() => board.locator('tr:last-child td:nth-child(2) canvas').last().getAttribute('data-chart-text'))
       .toContain(chosen[0]);
-    // The cursor layer cannot obscure the current-price badge.
-    await expect.poll(async () => (await right.last().getAttribute('data-chart-text')) ?? '').toBe('');
+    // At the latest price's height the cursor still prints its own price.
+    await expect.poll(async () => (await right.last().getAttribute('data-chart-text')) ?? '').toMatch(/^\d+\.\d\d$/);
     await expect.poll(async () => (await ticks()).some(p => p.label === last)).toBe(true);
     const credit = (await board.locator('#tv-attr-logo').boundingBox())!;
     expect(credit.x).toBeGreaterThanOrEqual(area.x + area.width - 1);
     await page.screenshot({ path: info.outputPath('pwa-iphone-native-crosshair-' + symbol + '.png'), scale: 'device' });
+    // Lifting the finger keeps the chosen day in every pane; a tap returns them all to the latest.
     await touch(canvas, x, y, true);
+    await page.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+    await expect(board).toHaveAttribute('data-inspecting', '');
+    await expectInspectionDate(page, latest, chosen[0]);
+    await expect(flow).toContainText(chosen[0] + ' 外資');
+    await page.touchscreen.tap(x, y);
     await expect(latest).toHaveText(home!);
     await expect(flow).toHaveText(flowHome!);
     await expect(pe).toHaveText(peHome!);
-    // Batch 23 (TradingView): only a held finger inspects. A quick tap selects
+    // Only a long press inspects. A quick tap selects
     // nothing and leaves no cursor; every pane keeps the latest session.
     await page.touchscreen.tap(x, y);
     await page.evaluate(() => new Promise<void>(r => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
@@ -440,7 +446,7 @@ for (const symbol of symbols) {
     await expect.poll(() => page.locator('[data-atlas-pane="foreign"] td:nth-child(2) canvas').evaluateAll(nodes =>
       nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toContain('資料日 2026/12/10 外資');
     await expect.poll(() => page.locator('[data-atlas-pane="foreign"] td:last-child canvas').evaluateAll(nodes =>
-      nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toMatch(/(?:^|\|)\d{2},\d{3}(?:\||$)/);
+      nodes.map(el => (el as HTMLCanvasElement).dataset.chartText ?? '').join('|'))).toMatch(/(?:^|\|)\d\.\d{1,2}萬(?:\||$)/);
     await expect(page.getByRole('button', { name: /外資明細/ })).toHaveAttribute('title', symbol.endsWith('.TW') ? attribution : /櫃買中心/);
     await settleLayout(page);
     await expectClearOverlay(page, true);

@@ -152,7 +152,7 @@ it('ends tracked pointers outside the chart and clears them on blur, then remove
 });
 
 it.each(['2330.TW', 'AMZN', 'BTC_USDT'])(
-  '%s: a held finger inspects, lifting it (or a later stray mouse event) restores the latest candle',
+  '%s: a held finger inspects; a cancelled touch or a later stray mouse event restores the latest candle',
   (symbol) => {
     const frames: FrameRequestCallback[] = [];
     const win = Object.assign(new EventTarget(), { matchMedia: () => ({ matches: true }) });

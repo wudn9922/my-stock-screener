@@ -124,6 +124,21 @@ export function formatMarketVolume(shares: number | null | undefined, symbolOrMa
   return `${volumeNumber(shares, symbolOrMarket.toUpperCase() === '^TWII' ? 0 : digits)} ${unit}`;
 }
 
+/** A count short enough for a phone's price axis: 1.25萬, 1749萬, 3.4億. The unit is in the legend. */
+export function compactAxisCount(value: number): string {
+  if (!Number.isFinite(value)) return '';
+  const size = Math.abs(value), yi = size >= 99_995_000;
+  if (size < 10_000) return volumeNumber(value, size < 10 ? 2 : 0);
+  const scaled = value / (yi ? 100_000_000 : 10_000), whole = Math.abs(scaled);
+  return Number(scaled.toFixed(whole >= 1000 ? 0 : whole >= 100 ? 1 : 2)) + (yi ? '億' : '萬');
+}
+
+/** Volume axis ticks. Phones drop the unit and use 萬/億 so volume never widens the shared price axis. */
+export function formatVolumeAxis(shares: number, symbolOrMarket: string, compact: boolean): string {
+  const value = compact ? marketVolumeValue(shares, symbolOrMarket) : null;
+  return value === null ? formatMarketVolume(shares, symbolOrMarket) : compactAxisCount(value);
+}
+
 /** Preserve the original share count in detailed readouts when the overview rounds lots. */
 export function formatMarketVolumeDetail(shares: number | null | undefined, symbolOrMarket: string): string {
   return shares != null && Number.isFinite(shares) && marketVolumeUnit(symbolOrMarket) === '張'
