@@ -124,7 +124,7 @@ def read(path=CACHE):
 def newest_20f(submissions):
     recent = submissions.get("filings", {}).get("recent", {})
     rows = zip(recent.get("form", []), recent.get("accessionNumber", []), recent.get("filingDate", []),
-               recent.get("primaryDocument", []))
+               recent.get("primaryDocument", []), strict=False)
     for form, accession, day, document in rows:  # EDGAR lists the newest first
         if form == "20-F" and ACCESSION.fullmatch(str(accession)) and DOCUMENT.fullmatch(str(document)):
             return dict(accession=accession, date=day, document=document)
