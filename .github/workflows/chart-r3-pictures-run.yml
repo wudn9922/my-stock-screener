@@ -1,4 +1,4 @@
-# Temporary, on this branch only and never merged: phone pictures of the chart before and after the round 3 change.
+# Temporary, on this branch only and never merged: phone pictures of the chart before and after the round 4 (resize) change.
 name: Chart pictures (temporary)
 on:
   push:
@@ -30,7 +30,7 @@ jobs:
           PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
         run: bash ../.github/scripts/install-playwright.sh ${{ matrix.project == 'iphone-webkit' && 'webkit' || 'chromium' }}
       - working-directory: atlas
-        run: npx playwright test --config=e2e-site/playwright.ci.config.ts index-and-small-charts approved batch23-chart-legend batch22-price-axis batch22-readout iphone-chart-panes archive-first archive-mini-charts archive-intraday-fill same-time-volume rut-volume index-ma-parameter-sync monitor-signals market-coverage-charts market-chart-controls markets-layout live-quotes batch16-index-close pr-a-quote-status market-details chart-resume batch21-chart-inspection --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
+        run: npx playwright test --config=e2e-site/playwright.ci.config.ts chart-resize world-layout markets-layout market-coverage-charts index-and-small-charts approved index-volume breakouts breakout-warning breadth-signals rates pe-river batch17-warning-year archive-mini-charts monitor-signals layout-followups b13-a-data live-quotes chart-resume drawable-research market-bond-drawing batch16-index-close --project=${{ matrix.project }} --shard=${{ matrix.shard }}/3
   pictures:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -58,9 +58,13 @@ jobs:
       - working-directory: atlas
         env:
           PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
-        run: bash ../.github/scripts/install-playwright.sh webkit
+        run: bash ../.github/scripts/install-playwright.sh chromium
       - working-directory: atlas
-        run: npx playwright test --config=e2e-site/playwright.config.ts chart-r3-pictures.spec.ts --project=iphone-webkit
+        run: npx playwright test --config=e2e-site/playwright.config.ts chart-r4-pictures.spec.ts --project=desktop-chromium
+      - name: The resize test must fail on the live version
+        if: matrix.version == 'before'
+        working-directory: atlas
+        run: npx playwright test --config=e2e-site/playwright.config.ts chart-resize.spec.ts --project=desktop-chromium --output=/tmp/before-results || true
       - name: Collect the pictures
         if: always()
         run: |
@@ -94,5 +98,5 @@ jobs:
           cp -r pictures/. branch/
           cd branch
           git add -A
-          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary chart pictures for chart round 3 (test data)'
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary chart pictures for chart round 4 (test data)'
           git push origin HEAD:claude/chart-r3-pictures

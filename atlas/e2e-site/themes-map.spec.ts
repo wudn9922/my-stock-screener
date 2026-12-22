@@ -99,16 +99,16 @@ test('period, weighting and size controls change the map; the industry map offer
   // Taiwan is one level: no sector headers.
   await expect(page.locator('.map-group-head')).toHaveCount(0);
   const periods = page.getByRole('group', { name: '期間' });
-  await expect(periods.getByRole('button')).toHaveText(['1日', '1週', '1月', '3月', '6月', 'YTD']);
-  await expect(page.locator('.map-legend')).toContainText('1月報酬');
+  await expect(periods.getByRole('button')).toHaveText(['1日', '5日', '21日', '63日', '126日', 'YTD']);
+  await expect(page.locator('.map-legend')).toContainText('21日報酬');
   // The theme parent filter belongs to themes, not industries.
   await expect(page.getByRole('group', { name: '產業大類' })).toHaveCount(0);
   const labelAt = async () => (await cells(page).first().getAttribute('aria-label')) ?? '';
   const before = await labelAt();
-  await periods.getByRole('button', { name: '1日' }).click();
-  await expect(page.locator('.map-legend')).toContainText('1日報酬');
+  await periods.getByRole('button', { name: '1日', exact: true }).click();
+  await expect(page.locator('.map-legend')).toContainText(/(?<!\d)1日報酬/);
   expect(await labelAt()).not.toBe(before);
-  await expect(cells(page).first()).toHaveAttribute('aria-label', /1日報酬/);
+  await expect(cells(page).first()).toHaveAttribute('aria-label', /(?<!\d)1日報酬/);
 
   const agg = page.getByRole('group', { name: '報酬統計方式' });
   await expect(agg.getByRole('button', { name: '市值加權' })).toHaveAttribute('aria-pressed', 'true');
@@ -170,7 +170,7 @@ test('an industry cell opens the constituent panel, and a row opens the stock ch
   expect(await rows.count()).toBeGreaterThanOrEqual(3);
   expect(await rows.count()).toBeLessThanOrEqual(100);
   // Sorted by market cap, largest first (the sub-line carries the cap).
-  await expect(dialog.getByRole('group', { name: '成分股期間' }).getByRole('button')).toHaveText(['1日', '1週', '1月', '3月', '6月', 'YTD']);
+  await expect(dialog.getByRole('group', { name: '成分股期間' }).getByRole('button')).toHaveText(['1日', '5日', '21日', '63日', '126日', 'YTD']);
   // Escape closes the panel and the heatmap stays.
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);
@@ -280,7 +280,7 @@ test('without profile data the map falls back to theme cells, says so, and never
   await expect(cells(page)).toHaveCount(themeCount(themesBody));
   await expect(page.locator('.map-group-head')).not.toHaveCount(0);
   // Theme periods (the full six) and the parent filter return.
-  await expect(page.getByRole('group', { name: '期間' }).getByRole('button')).toHaveText(['1日', '1週', '1月', '3月', '6月', 'YTD']);
+  await expect(page.getByRole('group', { name: '期間' }).getByRole('button')).toHaveText(['1日', '5日', '21日', '63日', '126日', 'YTD']);
   await expect(page.getByRole('group', { name: '產業大類' })).toBeVisible();
   await expect(page.getByRole('group', { name: '報酬統計方式' })).toHaveCount(0);
   // The universe list still sizes the cells by turnover.

@@ -230,14 +230,14 @@ async function main() {
           const count = Object.values(result.items).filter(record => record.epsTtm !== null || record.epsAnnual !== null || record.exchangePeTtm != null).length;
           if (count < (offline ? 1 : 500)) throw new Error(`only ${count} records`);
           const mismatches = { ttm: 0, annual: 0 };
-          // Retained records were enriched when built; enriching again only stacks stale fields.
-          Object.assign(items, 'retained' in result ? result.items : await enrichTaiwanValuation(result.items, financialsDir, todayIso, mismatch => {
+          // A retained price/TTM snapshot may predate the latest verified annual statement.
+          Object.assign(items, await enrichTaiwanValuation(result.items, financialsDir, todayIso, mismatch => {
             mismatches[mismatch.period]++;
             if (loggedMismatches < 20) {
               console.log(`[${exchange} ${mismatch.period}] ${mismatch.symbol} ${mismatch.market} ${mismatch.reported} ${mismatch.restated}`);
               loggedMismatches++;
             }
-          }, mopsAnnual));
+          }, mopsAnnual, 'retained' in result ? 'retained' : 'fresh'));
           stats[exchange] = { records: count, ...result.stats, ttmMismatches: mismatches.ttm, annualMismatches: mismatches.annual };
         } catch (error) {
           failed = true;

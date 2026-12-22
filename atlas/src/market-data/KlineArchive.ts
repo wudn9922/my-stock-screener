@@ -180,8 +180,8 @@ export class KlineArchive {
     return globalIndices.has(symbol) ? null : this.readDaily(symbol, range, signal);
   }
 
-  /** World comparison only: the caller supplies a bounded local trading-date window. */
-  async getGlobalIndexDaily(symbolInput: string, range: { from: number; to?: number }, signal?: AbortSignal): Promise<BarResult | null> {
+  /** World comparison, and charts of visitors who may not read the live provider. */
+  async getGlobalIndexDaily(symbolInput: string, range?: MarketRange, signal?: AbortSignal): Promise<BarResult | null> {
     const symbol = normalizeSymbol(symbolInput);
     signal?.throwIfAborted();
     return globalIndices.has(symbol) ? this.readDaily(symbol, range, signal) : null;

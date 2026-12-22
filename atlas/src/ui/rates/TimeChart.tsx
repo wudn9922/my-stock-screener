@@ -2,6 +2,7 @@ import { chartDayLabel } from '../marketPresentation';
 import { palette } from '../../app/palette';
 import { useEffect, useRef } from 'react';
 import './timeChart.css';
+import { keepRangeOnResize, type RangeKeeper } from '../keepRangeOnResize';
 import { TimeBands, type TimeBand } from './TimeBands';
 import {
   BaselineSeries,
@@ -58,12 +59,12 @@ export function timeKey(time: Time | undefined): string | null {
   return `${time.year}-${pad(time.month)}-${pad(time.day)}`;
 }
 
-function fitTimeRange(chart: IChartApi, leftPaddingBars: number) {
+const RIGHT_OFFSET = 2;
+
+function fitTimeRange(chart: IChartApi, leftPaddingBars: number, points: number) {
   const time = chart.timeScale();
-  time.fitContent();
-  if (!leftPaddingBars) return;
-  const range = time.getVisibleLogicalRange();
-  if (range) time.setVisibleLogicalRange({ ...range, from: range.from - leftPaddingBars });
+  if (leftPaddingBars && points) time.setVisibleLogicalRange({ from: -leftPaddingBars, to: points - 1 + RIGHT_OFFSET });
+  else time.fitContent();
 }
 
 /** A small lightweight-charts time-series chart in the site's dark style. */
@@ -105,6 +106,7 @@ export function TimeChart({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const viewRef = useRef<RangeKeeper | null>(null);
   const seriesRef = useRef(new Map<string, ISeriesApi<SeriesType>>());
   const countRef = useRef<HTMLSpanElement>(null);
   const hoverOutput = useRef<HTMLSpanElement>(null);
@@ -142,7 +144,7 @@ export function TimeChart({
       leftPriceScale: { visible: false, borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: 0.08 } },
       // A low minimum spacing lets fitContent show 20+ years of weekly points on a phone.
-      timeScale: { borderVisible: false, rightOffset: 2, minBarSpacing: 0.05,
+      timeScale: { borderVisible: false, rightOffset: RIGHT_OFFSET, minBarSpacing: 0.05,
         // Native edge alignment gives the full year space without adding fake bars.
         ...(fullYearTicks ? { fixLeftEdge: true, tickMarkFormatter: (time: Time, type: TickMarkType) => {
           const day = timeKey(time);
@@ -155,6 +157,7 @@ export function TimeChart({
       localization: { locale: 'zh-TW', timeFormatter: chartDayLabel, ...(!scaleRef.current.leftScale && !scaleRef.current.rightScale ? { priceFormatter: (value: number) => formatRef.current(value) } : {}) },
     });
     chartRef.current = chart;
+    const view = viewRef.current = keepRangeOnResize(chart);
     const series = seriesRef.current;
     const move = (param: MouseEventParams) => {
       if (!param.time || !param.point) {
@@ -186,6 +189,8 @@ export function TimeChart({
     };
     chart.timeScale().subscribeVisibleLogicalRangeChange(updateRange);
     return () => {
+      view.stop();
+      viewRef.current = null;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(updateRange);
       chart.unsubscribeClick(pick);
       chart.unsubscribeCrosshairMove(move);
@@ -241,7 +246,7 @@ export function TimeChart({
       const first = series.values().next().value;
       first?.createPriceLine({ price: 0, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted, axisLabelVisible: false, title: '' });
     }
-    fitTimeRange(chart, leftPaddingBars);
+    viewRef.current?.show(() => fitTimeRange(chart, leftPaddingBars, pointsRef.current));
     if (countRef.current) countRef.current.textContent = String(pointsRef.current);
   }, [lines, zeroLine, leftScale, rightScale, zoom, showLastValues, hideLatestLabel, leftPaddingBars, fullYearTicks, firstTickDay]);
   useEffect(() => {
@@ -260,7 +265,7 @@ export function TimeChart({
     if (!scale || !range || !n) return;
     const count = Math.min(n, Math.max(Math.min(5, n), Math.round((range.to - range.from + 1) * factor)));
     const from = Math.max(0, Math.min(n - count, (range.from + range.to + 1 - count) / 2));
-    scale.setVisibleLogicalRange({ from, to: from + count - 1 });
+    viewRef.current?.move({ from, to: from + count - 1 });
   };
   const plot = <div ref={hostRef} className={className} role="img" aria-label={ariaLabel}
     data-chart-series={lines.map(line => line.id + ':' + (line.scale ?? 'right')).join('|')}
@@ -269,7 +274,7 @@ export function TimeChart({
   const controls = <div className="time-chart-controls" role="group" aria-label={ariaLabel + ' 縮放'}>
       <button type="button" aria-label="縮小圖表" onClick={() => changeZoom(1.5)}>−</button>
       <button type="button" aria-label="放大圖表" onClick={() => changeZoom(2 / 3)}>＋</button>
-      <button type="button" onClick={() => { if (chartRef.current) fitTimeRange(chartRef.current, leftPaddingBars); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
+      <button type="button" onClick={() => { const chart = chartRef.current; if (chart) viewRef.current?.show(() => fitTimeRange(chart, leftPaddingBars, pointsRef.current)); if (countRef.current) countRef.current.textContent = String(pointsRef.current); }}>重設</button>
       <span ref={countRef} aria-label="顯示資料點數">—</span><span>{countUnit}</span>
     </div>;
   return <div className="time-chart-interactive">

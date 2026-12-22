@@ -125,6 +125,25 @@ class StoreSettingsTest(unittest.TestCase):
                          SupabaseRequestError("missing table", status_code=404)):
             self.assertTrue(self.store(response)[0].get_list_notification_settings().all_lists)
 
+    def test_a_failed_read_enables_no_list_and_never_falls_back_to_v1(self):
+        import requests
+        from unittest.mock import patch
+        from breakout_alert.supabase_store import SupabaseRequestError
+
+        v2_on = {"ATLAS_LIST_NOTIFICATIONS_V2_ENABLED": "1", "ATLAS_WATCHLIST_SYNC_ENABLED": "1"}
+        for environment in ({}, v2_on):
+            for failure in (SupabaseRequestError("down", status_code=503), SupabaseRequestError("limit", status_code=429),
+                            requests.Timeout(), requests.ConnectionError(), RuntimeError("not JSON"), None):
+                with self.subTest(v2=bool(environment), failure=failure), patch.dict(os.environ, environment, clear=True):
+                    store, calls = self.store(failure)
+                    settings = store.get_list_notification_settings()
+                    self.assertTrue(settings.unavailable)
+                    self.assertFalse(settings.all_lists or settings.enabled("group:us_g4", "ma"))
+                    self.assertIsNone(store.unified_notification_lists)
+                    self.assertEqual(len(calls), 1)
+                    index = config("^TWII", "admin_index")
+                    self.assertEqual(filter_ma_configs([config("AAPL", "us_g4"), index], settings), [index])
+
     def test_custom_ma_enables_a_watchlist_whose_own_switch_is_off(self):
         definition = {"id": LIST_ID, "name": "觀察", "market": "US", "kind": "manual", "symbols": ["NVDA"],
                       "maList": [20], "monitorBreakouts": False}

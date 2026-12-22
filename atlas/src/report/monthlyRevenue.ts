@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
+import { stockSliceUrl } from './stockSlice';
 
 const month = z.string().regex(/^\d{4}-(0[1-9]|1[0-2])$/);
 const amount = z.number().refine(Number.isSafeInteger);
@@ -52,10 +53,27 @@ export function monthlyYoYs(file: MonthlyRevenueFile | null | undefined, symbol:
     return row.yoy;
   });
 }
+const fetchMonthlyRevenue = (url: string | URL): Promise<MonthlyRevenueFile | null> => fetch(url)
+  .then(async response => response.ok ? parseMonthlyRevenue(await response.json()) : null)
+  .catch(() => null);
 let cached: Promise<MonthlyRevenueFile | null> | undefined;
 export function loadMonthlyRevenue(): Promise<MonthlyRevenueFile | null> {
-  return cached ??= fetch(new URL('tw-monthly-revenue.json', reportUrl()))
-    .then(async response => response.ok ? parseMonthlyRevenue(await response.json()) : null)
-    .catch(() => null)
+  return cached ??= fetchMonthlyRevenue(new URL('tw-monthly-revenue.json', reportUrl()))
     .then(result => { if (!result) cached = undefined; return result; });
+}
+const slices = new Map<string, Promise<MonthlyRevenueFile | null>>();
+/** Enough of the file for one stock's page. Uses the full file when it is already loaded or no usable slice exists. */
+export function loadStockMonthlyRevenue(symbol: string): Promise<MonthlyRevenueFile | null> {
+  const url = stockSliceUrl('tw-monthly-revenue', symbol);
+  if (cached || !url) return loadMonthlyRevenue();
+  let slice = slices.get(url);
+  if (!slice) {
+    slice = fetchMonthlyRevenue(url).then(file => {
+      if (file && Object.keys(file.items).length) return file;
+      slices.delete(url);
+      return loadMonthlyRevenue();
+    });
+    slices.set(url, slice);
+  }
+  return slice;
 }

@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import threading
+import traceback
 from zoneinfo import ZoneInfo
 import requests
 
@@ -668,7 +669,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 try:
                     fresh, withdrawn, sec_through = ipo_backup(sec_through, now)
                 except Exception as fault:  # noqa: BLE001 - any SEC fault keeps the existing outage handling
-                    print(f'::warning::SEC IPO filings unavailable: {type(fault).__name__}', flush=True)
+                    # The place, not the message: this log is public and the request carries a contact.
+                    frame = traceback.extract_tb(fault.__traceback__)[-1]
+                    print(f'::warning::SEC IPO filings unavailable: {type(fault).__name__} in {frame.name}:{frame.lineno}', flush=True)
                     raise exc from None
                 previous = {**previous, 'companies': [
                     row for row in previous.get('companies', [])

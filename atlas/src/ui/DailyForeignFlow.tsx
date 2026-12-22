@@ -12,7 +12,7 @@ import ForeignOwnershipTrend, { OwnershipPlot } from './ForeignOwnershipTrend';
 import { ForeignPaneLegend, FOREIGN_INFO_SPACE, datedFlow, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
 import { loadListedFlow, type ListedHistory } from '../market-data/listedForeignFlow';
 import { ListedFlowLoading, ListedFlowNotice } from './ForeignFlowRegion';
-import { chipsForSymbol, isForeignStale, loadTwChips, type TwChipsLoadResult } from '../report/twChips';
+import { chipsForSymbol, isForeignStale, loadStockChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention; onListedPane?: (symbol?: string) => void };
 const source = 'https://data.gov.tw/dataset/11856';
@@ -43,9 +43,9 @@ function useForeignOwnership(symbol: string) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    void loadTwChips(attempt > 0).then(result => { if (active) setReport(result); });
+    void loadStockChips(symbol, attempt > 0).then(result => { if (active) setReport(result); });
     return () => { active = false; };
-  }, [attempt]);
+  }, [symbol, attempt]);
   const stock = report?.status === 'ok' ? chipsForSymbol(report.data, symbol) : null;
   const position = stock?.foreign;
   const old = position && (stock?.foreignSource?.status !== 'ok' || isForeignStale(position.asOf));

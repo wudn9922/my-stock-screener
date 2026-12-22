@@ -455,6 +455,10 @@ def load_configs_from_supabase(
         # groups.id = 22
         # stocks.group_id = custom_22
         # -----------------------------------------------------------------
+        # Actions logs are public: report counts only, never names, tickers,
+        # group ids or moving-average settings from the owner's lists.
+        custom_group_count = 0
+        unknown_market_count = 0
         for group_item in groups_data:
             # Enforce identity again even if an unexpected backend ignores the filter.
             if group_item.get("line_user_id") != target_user_id:
@@ -523,11 +527,7 @@ def load_configs_from_supabase(
                 "tw",
                 "us"
             }:
-                print(
-                    "⚠️ 無法判斷自訂群組市場："
-                    f"id={raw_group_id}, "
-                    f"name={group_name}"
-                )
+                unknown_market_count += 1
                 continue
 
             group_key = (
@@ -566,15 +566,16 @@ def load_configs_from_supabase(
                 group_key
             ] = group_key
 
-            print(
-                "✅ 載入動態群組："
-                f"{group_key} / "
-                f"{group_name} / "
-                f"market={market} / "
-                f"MA={group_ma_list}"
-            )
+            custom_group_count += 1
+
+        print(f"✅ 載入動態群組數：{custom_group_count}")
+        if unknown_market_count:
+            print(f"⚠️ 無法判斷市場的自訂群組數：{unknown_market_count}")
 
         matched_user_count = 0
+        empty_ticker_count = 0
+        skipped_count = 0
+        unmapped_count = 0
         loaded_count = 0
         fixed_parameters = fixed_parameter_map(stocks_data, target_user_id)
 
@@ -615,16 +616,11 @@ def load_configs_from_supabase(
             ).strip()
 
             if not ticker:
-                print(
-                    "⚠️ 發現 ticker 為空的資料"
-                )
+                empty_ticker_count += 1
                 continue
 
             if group_id in {"admin_index", FIXED_STOCK_GROUP_ID}:
-                print(
-                    f"ℹ️ 略過 {group_id}："
-                    f"{ticker}"
-                )
+                skipped_count += 1
                 continue
 
             mapped_key = (
@@ -651,11 +647,7 @@ def load_configs_from_supabase(
                 mapped_key = group_id
 
             if not mapped_key:
-                print(
-                    "⚠️ 股票找不到對應群組："
-                    f"ticker={ticker}, "
-                    f"group_id={group_id}"
-                )
+                unmapped_count += 1
                 continue
 
             metadata = group_metadata.get(
@@ -691,13 +683,11 @@ def load_configs_from_supabase(
 
             if stock_ma_list:
                 final_ma_list = stock_ma_list
-                ma_source = "stock"
             else:
                 final_ma_list = (
                     metadata.get("ma_list")
                     or [20]
                 )
-                ma_source = "group"
 
             configs.setdefault(
                 mapped_key,
@@ -710,14 +700,6 @@ def load_configs_from_supabase(
 
             loaded_count += 1
 
-            print(
-                "✅ 載入 Supabase 股票："
-                f"{mapped_key} / "
-                f"{ticker} / "
-                f"MA={final_ma_list} / "
-                f"source={ma_source}"
-            )
-
         print(
             "👤 符合 Supabase User ID "
             f"的資料數：{matched_user_count}"
@@ -727,6 +709,12 @@ def load_configs_from_supabase(
             "📊 成功載入群組股票數："
             f"{loaded_count}"
         )
+        if skipped_count:
+            print(f"ℹ️ 略過非掃描群組的股票數：{skipped_count}")
+        if empty_ticker_count:
+            print(f"⚠️ ticker 為空的資料數：{empty_ticker_count}")
+        if unmapped_count:
+            print(f"⚠️ 找不到對應群組的股票數：{unmapped_count}")
 
         # The API can cap a successful page. Only attest roster size after *both*
         # owner-scoped lists are complete; missing/partial reads are not zero.
@@ -749,10 +737,8 @@ def load_configs_from_supabase(
             )
 
     except Exception as exc:
-        print(
-            "❌ 讀取雲端個股失敗："
-            f"{type(exc).__name__}: {exc}"
-        )
+        # Request errors can carry the URL, which holds the account id.
+        print(f"❌ 讀取雲端個股失敗：{type(exc).__name__}")
 
     try:
         index_response = requests.get(
@@ -794,45 +780,9 @@ def load_configs_from_supabase(
         )
 
     print(
-        "\n===== Supabase 群組讀取結果 ====="
-    )
-
-    sorted_group_keys = sorted(
-        configs.keys(),
-        key=lambda key: (
-            1 if key.startswith(
-                "custom_"
-            ) else 0,
-            (
-                get_custom_group_number(key)
-                if key.startswith("custom_")
-                else 0
-            ),
-            key
-        )
-    )
-
-    for group_key in sorted_group_keys:
-        stocks = configs[group_key]
-
-        metadata = group_metadata.get(
-            group_key,
-            {}
-        )
-
-        print(
-            f"{group_key}: "
-            f"{len(stocks)} 檔 / "
-            f"{metadata.get('name', group_key)}"
-        )
-
-        for ticker, ma_list in stocks.items():
-            print(
-                f"  └─ {ticker}: {ma_list}"
-            )
-
-    print(
-        "================================\n"
+        "📊 Supabase 群組讀取結果："
+        f"{len(configs)} 個群組，共 "
+        f"{sum(len(stocks) for stocks in configs.values())} 檔"
     )
 
     return (

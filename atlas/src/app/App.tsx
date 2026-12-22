@@ -123,9 +123,11 @@ import { taiwanCandleCoverage, taiwanClosingReadKey } from '../market-data/taiwa
 import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   getLoadedSymbolDirectory,
+  isAbsentFromDirectory,
   loadSymbolCatalog,
   loadSymbolDirectory,
   resolveSymbolInput,
+  symbolForName,
   type SymbolCatalogEntry,
 } from '../market-data/SymbolCatalog';
 import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
@@ -300,7 +302,10 @@ export function App({
     [drawingPickerOpen, setDrawingPickerOpen] = useState(false),
     [reloadToken, setReloadToken] = useState(0);
   const [drawingMenuPoint, setDrawingMenuPoint] = useState<Point | null>(null);
-  const symbolNotFound = absentSymbol?.symbol === symbol && absentSymbol.provider === providerId;
+  // Signed out, the live source cannot say that a symbol is missing; the loaded directory sometimes can.
+  const directoryAbsent = loginRequired && !dataError && !worldAssetFor(symbol) && isAbsentFromDirectory(symbol, getLoadedSymbolDirectory());
+  const symbolNotFound = directoryAbsent || (absentSymbol?.symbol === symbol && absentSymbol.provider === providerId);
+  const chartError = directoryAbsent ? `股票目錄中沒有 ${symbol}，請確認代號。` : dataError;
   const currentSeries = loadedSeries?.context === chartContext ? loadedSeries.result : null;
   const [drawingMenuBounds, setDrawingMenuBounds] = useState<{ top: number; bottom: number } | null>(null);
   const [quickEditing, setQuickEditing] = useState(false);
@@ -973,9 +978,9 @@ export function App({
       live = false;
     };
   }, [symbolReady, fund, market.market, catalogSettled, symbol, headerPrice, priceDay, providerId]);
-  // A market valuation snapshot can contain an exchange P/E even without a
-  // price. Don't display that placeholder while the actual candle/quote loads.
-  const stockTtmReady = !!currentSeries?.bars.length && headerPrice !== null && priceDay !== null && !pendingStockClose;
+  // A market valuation snapshot can contain an exchange P/E even without a price. Wait for the header's own dated
+  // price, not for this timeframe's candles: a visitor has none on 5m/1H while the price above stays the same.
+  const stockTtmReady = headerPrice !== null && priceDay !== null && !pendingStockClose;
   const peFigures = providerId !== 'demo' && pe?.symbol === symbol && pe.price === headerPrice && pe.day === priceDay ? pe.figures : null;
   useEffect(() => {
     engine.current?.sync(
@@ -1092,13 +1097,20 @@ export function App({
     appliedRequest.current = request.id;
     // The symbol catalog or timeframe check can finish after the user opens another stock.
     const stillPending = () => pendingRequest.current === request.id;
-    const launch = parseLaunchParams(
-      `?symbol=${encodeURIComponent(request.symbol)}${request.timeframe ? `&tf=${request.timeframe}` : ''}`,
+    const parse = (requested: string) => parseLaunchParams(
+      `?symbol=${encodeURIComponent(requested)}${request.timeframe ? `&tf=${request.timeframe}` : ''}`,
     );
     void (async () => {
       try {
+        let launch = parse(request.symbol);
+        if (launch?.error) {
+          // A link may carry the stock's Chinese name (?symbol=台積電).
+          const named = await symbolForName(request.symbol).catch(() => null);
+          if (!stillPending()) return;
+          if (named) launch = parse(named);
+        }
         if (!launch || launch.error || !launch.symbol) {
-          setNotice(String(new Error(launch?.error ?? '網址中的股票代號無效。')));
+          setNotice(launch?.error ?? '網址中的股票代號無效。');
           return;
         }
         let target: string;
@@ -1451,7 +1463,7 @@ export function App({
         watchPanel
       ) : panel === 'indicators' ? (
         <>
-          {active && currentSeries && result && !dataError && !showMarketLogin && (
+          {active && currentSeries && result && !chartError && !showMarketLogin && (
             <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
               market={result.market ?? market} precision={asset?.precision} />
           )}
@@ -1544,7 +1556,7 @@ export function App({
   const clockNow = Date.now();
   const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
     ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
-  const showMarketLogin = loginRequired && !dataError;
+  const showMarketLogin = loginRequired && !chartError;
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
     ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
   const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
@@ -2116,10 +2128,10 @@ export function App({
                   </button>}
                 </div>
               )}
-              {dataError && (
+              {chartError && (
                 <div className="chart-loading error">
                   <b>{symbolNotFound ? '查無此代號' : '行情資料暫時無法取得'}</b>
-                  <p>{dataError}</p>
+                  <p>{chartError}</p>
                   <div className="error-actions">
                     {symbolNotFound && onOpenSearch ? <button className="primary-button" type="button" onClick={onOpenSearch}>回到搜尋</button> : <button className="primary-button" type="button" onClick={() => setReloadToken((n) => n + 1)}>
                       <RefreshCw size={15} />

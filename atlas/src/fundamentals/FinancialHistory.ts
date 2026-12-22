@@ -111,6 +111,8 @@ export interface FinancialSeries {
   /** Actual SEC period end; `end` keeps the existing alignment and fiscal labels. */
   secEnd?: (string | null)[];
   secIncomeFiling?: (SecIncomeFiling | null)[];
+  /** Filing date of the SEC 10-K/10-Q that reported the period's EPS (`epsFiling` receipt of this exact period end). */
+  epsFiled?: (string | null)[];
   /** Field overrides to the row source (e.g. an annual Yahoo null fill in an SEC row). */
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
@@ -328,6 +330,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const secEnds = Array.isArray(block.secEnd) ? block.secEnd : null;
   const incomeReceipts = Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
     ? block.secIncomeFiling : null;
+  const epsFilings = Array.isArray(block.epsFiling) && block.epsFiling.length === ends.length ? block.epsFiling : null;
   const fieldSources = Array.isArray(block.fieldSrc) ? block.fieldSrc : null;
   const incomeFilings = kind === 'quarterly' && Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
     ? block.secIncomeFiling : null;
@@ -369,6 +372,15 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     }
     out.src.push(source === 'sec' || source === 'finmind' || source === 'mops' ? source : 'yahoo');
     (out.epsQuality ??= []).push(parseQuality(qualities[index]));
+    if (epsFilings) {
+      const receipt = recordOf(epsFilings[index]);
+      const filed = validDateOnly(receipt.filed), actual = actualFiscalEnd(out, out.end.length - 1);
+      (out.epsFiled ??= []).push(filed && filed >= actual && receipt.end === actual &&
+        // A year later it is the comparative column of the next report, not this period's own filing.
+        Date.parse(filed) - Date.parse(actual) < 300 * 86_400_000 &&
+        typeof receipt.form === 'string' && /^10-[KQ]/.test(receipt.form) &&
+        typeof receipt.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(receipt.accession) ? filed : null);
+    }
     if (incomeReceipts) {
       const raw = recordOf(incomeReceipts[index]);
       const actual = out.secEnd?.at(-1);

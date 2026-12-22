@@ -13,7 +13,7 @@ import math
 import os
 import re
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timezone
 from enum import Enum, IntEnum
 from urllib.parse import urlparse
@@ -22,8 +22,9 @@ from zoneinfo import ZoneInfo
 import requests
 from breakout_alert.atlas_links import atlas_chart_url
 
-# Edge offers to the inbox for three seconds before its eight-second device deadline.
-PUSH_TIMEOUT_SECONDS = 15
+# Edge confirms its claim (normally well under a second, at most eight), offers to
+# the inbox for three seconds and then has an eight-second device deadline.
+PUSH_TIMEOUT_SECONDS = 25
 TAG_UNSAFE = re.compile(r"[^A-Za-z0-9._:^=-]")
 
 
@@ -48,9 +49,23 @@ class ClaimResult(Enum):
     # The ledger answered "no": another attempt holds (or held) this event.
     TAKEN = "taken"
     # No answer: this attempt may or may not have been recorded. Nothing has
-    # been sent yet, so a later run may ask again and the ledger decides.
+    # been sent yet, so the same attempt may ask again.
     UNKNOWN = "unknown"
     NOT_INSTALLED = "not-installed"
+
+
+# Attempts whose claim may be recorded although nothing was sent for them, by
+# event. The next run asks with the same attempt instead of a new one, which the
+# ledger would refuse as somebody else's. In this process only: an attempt read
+# from shared storage could be used by two monitors at once and send twice.
+UNRESOLVED_ATTEMPTS = {}
+MAX_UNRESOLVED_ATTEMPTS = 1000
+
+
+def remember_attempt(claim):
+    if len(UNRESOLVED_ATTEMPTS) >= MAX_UNRESOLVED_ATTEMPTS:
+        UNRESOLVED_ATTEMPTS.clear()
+    UNRESOLVED_ATTEMPTS[claim.event_id] = claim.attempt
 
 
 class DiscordDeliveryUnknown(RuntimeError):
@@ -219,6 +234,34 @@ class WebPushClient:
             print(f"⚠️ 通知保留未確認：{type(exc).__name__}")
         return ClaimResult.UNKNOWN
 
+    def hold_claim(self, line_user_id, claim, *, resumed=False):
+        """Claim for this attempt, asking once more when the answer was lost.
+
+        `resumed`: an earlier run already asked with this attempt without an answer.
+        """
+        outcome = self.monitor_claim(line_user_id, claim, "claim")
+        if outcome is ClaimResult.UNKNOWN:
+            resumed = True
+            outcome = self.monitor_claim(line_user_id, claim, "claim")
+        if outcome is not ClaimResult.TAKEN or not resumed:
+            return outcome
+        # A ledger without the idempotent-claim migration also refuses the attempt
+        # that owns the row. Only the owner can release it, so a successful release
+        # proves it was ours; then take it again. Another holder is never touched.
+        released = self.monitor_claim(line_user_id, claim, "release")
+        if released is ClaimResult.HELD:
+            return self.monitor_claim(line_user_id, claim, "claim")
+        return released
+
+    def release_claim(self, line_user_id, claim):
+        """HELD: this attempt gave the event back. UNKNOWN: it may still hold it."""
+        outcome = self.monitor_claim(line_user_id, claim, "release")
+        if outcome is ClaimResult.UNKNOWN:
+            outcome = self.monitor_claim(line_user_id, claim, "release")
+            if outcome is ClaimResult.TAKEN:
+                return ClaimResult.HELD  # The unanswered request had already released it.
+        return outcome
+
     def notify(self, line_user_id, message):
         """Distinguish a definite rejection from a possible delivery."""
         # Old Edge releases reject this distinct action. They used to silently
@@ -299,7 +342,10 @@ class PushingNotifier:
         except (ValueError, KeyError) as exc:
             print(f"⚠️ 通知識別建立失敗：{type(exc).__name__}")
             return Delivery.UNCONFIRMED
-        outcome = self._push.monitor_claim(self._line_user_id, claim, "claim")
+        previous = UNRESOLVED_ATTEMPTS.pop(claim.event_id, None)
+        if previous:
+            claim = replace(claim, attempt=previous)
+        outcome = self._push.hold_claim(self._line_user_id, claim, resumed=previous is not None)
         if outcome is ClaimResult.HELD:
             return claim
         if outcome is ClaimResult.NOT_INSTALLED:
@@ -307,8 +353,9 @@ class PushingNotifier:
             # back to the pre-ledger rule (a failed Discord send sends nothing).
             return AlertClaim(claim.event_id, claim.session_start, claim.attempt, legacy=True)
         if outcome is ClaimResult.UNKNOWN:
-            # Nothing was sent; the next run asks the ledger again, which either
-            # admits it or reports this lost claim as TAKEN. Never a resend.
+            # Not "already claimed": nothing was sent, so the caller keeps its old
+            # state and the next run asks again with this same attempt.
+            remember_attempt(claim)
             return Delivery.FAILED
         return Delivery.UNCONFIRMED
 
@@ -319,8 +366,12 @@ class PushingNotifier:
         if outcome is not Delivery.FAILED:
             return outcome
         # Only the successful reservation token may be released, and only for definite non-delivery.
-        return (Delivery.FAILED if self._push.monitor_claim(self._line_user_id, claim, "release") is ClaimResult.HELD
-                else Delivery.UNCONFIRMED)
+        released = self._push.release_claim(self._line_user_id, claim)
+        if released is ClaimResult.UNKNOWN:
+            # Both channels certainly sent nothing, so the next run may reuse this attempt.
+            remember_attempt(claim)
+            return Delivery.FAILED
+        return Delivery.FAILED if released is ClaimResult.HELD else Delivery.UNCONFIRMED
 
     def send_breakout(self, *, session_date, session_market, **kwargs):
         claim = self.reserve(kwargs["ticker"], "ma", f"sma:1D:{kwargs['ma_period']}",

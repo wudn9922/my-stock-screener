@@ -453,17 +453,45 @@ export async function requirePushServerKey(request: Request, deps: PushDeps) {
     throw new WebPushError(401, 'Unauthorized', 'unauthorized');
 }
 
-async function stableClaim(deps: PushDeps, parameters: Record<string, unknown>) {
+/** One slow answer must not lose an alert; breakout_alert/web_push.py waits long enough for four of these. */
+const CLAIM_TIMEOUT_MS = 2000;
+/** `unknown`: no answer. The database may or may not have recorded this attempt, and nothing was sent for it. */
+type ClaimAnswer = 'yes' | 'no' | 'unknown' | 'not-installed';
+
+async function stableClaim(deps: PushDeps, parameters: Record<string, unknown>, operation: 'claim' | 'release'): Promise<ClaimAnswer> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const result = await Promise.race([
-      deps.db.rpc('atlas_stable_alert_claim', parameters),
-      new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), 750); }),
+      deps.db.rpc('atlas_stable_alert_claim', { ...parameters, operation }),
+      new Promise<null>(resolve => { timeout = setTimeout(() => resolve(null), CLAIM_TIMEOUT_MS); }),
     ]);
-    return result?.error === null && result.data === true;
+    if (result?.error?.code === 'PGRST202' || result?.error?.code === '42883') return 'not-installed';
+    if (!result || result.error || typeof result.data !== 'boolean') return 'unknown';
+    return result.data ? 'yes' : 'no';
   } catch {
-    return false;
+    return 'unknown';
   } finally { clearTimeout(timeout); }
+}
+
+/** Ask once more with the same attempt when the answer was lost. */
+async function holdStableClaim(deps: PushDeps, parameters: Record<string, unknown>): Promise<ClaimAnswer> {
+  const first = await stableClaim(deps, parameters, 'claim');
+  if (first !== 'unknown') return first;
+  const second = await stableClaim(deps, parameters, 'claim');
+  if (second === 'yes' || second === 'not-installed') return second;
+  // Without the idempotent-claim migration the owner itself is refused. Only the attempt that owns the row can
+  // release it, so a successful release proves it was ours; another sender's claim is never touched.
+  const released = await stableClaim(deps, parameters, 'release');
+  if (second === 'no' && released === 'yes') return stableClaim(deps, parameters, 'claim');
+  // After two lost answers the release only clears a claim that nobody will use, so that a later run can send.
+  return second === 'no' && released === 'no' ? 'no' : 'unknown';
+}
+
+async function releaseStableClaim(deps: PushDeps, parameters: Record<string, unknown>) {
+  const first = await stableClaim(deps, parameters, 'release');
+  if (first !== 'unknown') return first === 'yes';
+  // The lost request may already have released it: then the owner is told "no" now.
+  return ['yes', 'no'].includes(await stableClaim(deps, parameters, 'release'));
 }
 
 /** Cloud Run alert sender. Authorization is a Supabase server key: constant-time match, else verified by PostgREST. */
@@ -493,10 +521,11 @@ export async function handlePushNotify(
       || clock > now || now - clock > 72 * 60 * 60_000))
     throw new WebPushError(400, 'Valid stable sessionStartAt required');
   const claim = stable ? { account: lineUserId, event: stableEventId, scope: 'edge', session_start: start, attempt: crypto.randomUUID() } : null;
-  if (claim && !await stableClaim(deps, { ...claim, operation: 'claim' })) {
-    // A concurrent attempt (or a lost claim receipt) is not a proven provider delivery.
-    return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'ambiguous', deliveryUnknown: true };
-  }
+  const held = claim ? await holdStableClaim(deps, claim) : 'yes';
+  // This request certainly sent nothing, so the monitor may try again later: the ledger still admits only one sender.
+  if (held === 'unknown') return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'retryable', deliveryUnknown: false };
+  // A concurrent attempt is not a proven provider delivery.
+  if (held !== 'yes') return { devices: 0, sent: 0, removed: 0, failed: 0, line: 'ambiguous', deliveryUnknown: true };
   const [web, line] = await Promise.allSettled([
     sendToUser(deps, lineUserId, message, stable),
     sendLine ? sendLine(lineUserId, message, stableEventId, stable ? start : undefined) : Promise.resolve('not-configured' as const),
@@ -512,7 +541,7 @@ export async function handlePushNotify(
   let unknown = result.deliveryUnknown === true || outcome === 'ambiguous';
   if (claim && !unknown && !result.inboxStored && !result.sent && outcome !== 'accepted') {
     // Only the request that owns the claim can release it; no expiry-based resend of a possibly accepted event.
-    unknown = !await stableClaim(deps, { ...claim, operation: 'release' });
+    unknown = !await releaseStableClaim(deps, claim);
   }
   return { ...result, line: outcome, deliveryUnknown: unknown };
 }

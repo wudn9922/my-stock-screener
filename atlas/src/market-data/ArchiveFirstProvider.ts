@@ -11,6 +11,8 @@ import { worldAssetFor } from './worldAssets';
 import { calendarDate, isIndexSymbol, marketDateTime, sessionDate } from './MarketProfile';
 import { applyLiveQuoteMetadata, TWSE_MIS_SOURCE } from './YahooNormalizer';
 import { closedMarketDates, withoutClosedDates } from './MarketClosures';
+import { indexZone } from './foreignIndex';
+import { isMarketLoginRequired } from './marketProxyAccess';
 
 // Shared archive lookups may outlive a component, but must not start another
 // provider request once this document has left. A restored BFCache page gets
@@ -27,8 +29,9 @@ if (pageLifetime) {
 export function archiveQuote(symbol: string, result: BarResult): Quote {
   const last = result.bars.at(-1)!, previous = result.bars.at(-2);
   const profile = getMarketProfile(symbol);
-  // Daily rows identify the session. Quote time is that venue's closing time.
-  const asOf = marketDateTime(new Date(last.time * 1000).toISOString().slice(0, 10), profile.sessionCloseMinutes, profile);
+  // Daily rows identify the session. Quote time is that venue's closing time. An overseas index keeps
+  // its trading-date key: the shared US profile would stamp it with a New York close.
+  const asOf = indexZone(symbol) ? last.time : marketDateTime(new Date(last.time * 1000).toISOString().slice(0, 10), profile.sessionCloseMinutes, profile);
   return { symbol, price: last.close, change: previous ? last.close - previous.close : 0,
     changePercent: previous ? (last.close / previous.close - 1) * 100 : 0, asOf,
     market: profile, source: result.source, dataState: 'delayed', retrievedAt: result.asOf };
@@ -85,10 +88,25 @@ export class ArchiveFirstProvider implements MarketDataProvider {
       return null;
     }
   }
+  /** Overseas indices stay on the live provider (its bar times anchor saved drawings). A visitor it
+   * refuses for want of a login gets the same public archive as the world index page instead. */
+  private async guestIndexDaily(symbol: string, error: unknown, signal?: AbortSignal): Promise<BarResult> {
+    if (!isMarketLoginRequired(error)) throw error;
+    const daily = await this.archive.getGlobalIndexDaily(symbol, undefined, signal).catch((reason: unknown) => {
+      if (reason instanceof Error && reason.name === 'AbortError') throw reason;
+      return null;
+    });
+    this.checkActive(signal);
+    if (!daily) throw error;
+    return daily;
+  }
   async getBars(symbol: string, timeframe: Timeframe, range?: MarketRange, signal?: AbortSignal): Promise<BarResult> {
     if (timeframe === '1D' || timeframe === '1W' || timeframe === '1M') {
       const daily = await this.daily(symbol, undefined, signal);
       if (daily) return archivePeriod(daily, symbol, timeframe, range);
+      this.checkActive(signal);
+      try { return await this.fallback.getBars(symbol, timeframe, range, signal); }
+      catch (error) { return archivePeriod(await this.guestIndexDaily(symbol, error, signal), symbol, timeframe, range); }
     }
     this.checkActive(signal);
     return this.fallback.getBars(symbol, timeframe, range, signal);
@@ -96,7 +114,9 @@ export class ArchiveFirstProvider implements MarketDataProvider {
   async getQuote(symbol: string, signal?: AbortSignal): Promise<Quote> {
     const daily = await this.daily(symbol, undefined, signal);
     this.checkActive(signal);
-    return daily ? archiveQuote(symbol, daily) : this.fallback.getQuote(symbol, signal);
+    if (daily) return archiveQuote(symbol, daily);
+    try { return await this.fallback.getQuote(symbol, signal); }
+    catch (error) { return archiveQuote(symbol, await this.guestIndexDaily(symbol, error, signal)); }
   }
   async refreshBars(symbol: string, timeframe: Timeframe, signal?: AbortSignal): Promise<BarResult> {
     // Intraday intervals have no archive: refresh them directly (one request, not a stale read first).

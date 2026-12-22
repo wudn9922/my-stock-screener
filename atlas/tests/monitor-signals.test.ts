@@ -71,6 +71,11 @@ describe('monitor signal list', () => {
     });
     expect((await fetchMonitorSignals(undefined, fetcher)).status).toBe('error');
   });
+  it('asks for a retry, not a new sign-in, when LINE cannot verify right now', async () => {
+    const reply = Response.json({ ok: false, error: '登入驗證服務暫時無法使用，請稍後再試。' }, { status: 503 });
+    const result = await fetchMonitorSignals(undefined, vi.fn<typeof fetch>().mockResolvedValue(reply));
+    expect(result).toEqual({ status: 'error', message: '暫時無法取得突破／跌破訊號，請稍後重試。' });
+  });
   it.each([404, 500])('handles missing/unavailable service (%s) without exposing server errors', async status => {
     const result = await fetchMonitorSignals(undefined, vi.fn<typeof fetch>().mockResolvedValue(new Response('private service details', { status })));
     expect(result.status).toBe('error'); expect(JSON.stringify(result)).not.toContain('private service details');
