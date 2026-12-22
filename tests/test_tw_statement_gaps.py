@@ -7,6 +7,7 @@ import random
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "atlas" / "scripts"))
@@ -440,6 +441,55 @@ class ReplaceDisagreementsTest(unittest.TestCase):
         yahoo = [ftw.fin.period("2026-09-30", {"netIncome": 250000})]
         merged, _ = ftw.fin.merge_section(ftw.fin.read_section(after["quarterly"])[0], yahoo, "quarterly", TODAY.isoformat())
         self.assertEqual(merged[2]["values"]["netIncome"], 300000)
+
+    def eps(self, eps, ytd_eps):
+        """Net income corrected first, then the EPS → (epsBasic column, held, document)."""
+        stored = self.stored([100, 150, 300, 400])
+        stored["quarterly"]["values"]["epsBasic"] = list(eps)
+        rows = {q: [sum(self.MOPS[:q]), value, sum(self.MOPS[:q]), 0] for q, value in enumerate(ytd_eps, 1)}
+        self.assertTrue(self.replace(stored, "2025Q2", rows=rows)[0])
+        store = official(seasons=[f"2025Q{q}" for q in (1, 2, 3, 4)])
+        store["data"]["1101"] = list(rows.values())
+        evidence = gaps.Evidence(store, None, state_of(), TODAY)
+        documents = {"1101": ("1101.TW", stored)}
+
+        def run():
+            return gaps.correct_eps(documents, evidence, ftw.mops_quarter_eps, ftw.MOPS_EPS_TOLERANCE, NOW, lambda *_: None)
+
+        changed, held = run()
+        self.assertEqual(bool(changed), stored["quarterly"]["values"]["epsBasic"] != list(eps))
+        self.assertEqual(run(), (set(), held))                                    # settled, or reported again
+        return stored["quarterly"]["values"]["epsBasic"], held, stored
+
+    def test_the_eps_follows_a_corrected_net_income(self):
+        column, held, stored = self.eps([1.0, 1.5, 3.0, 4.0], [1.0, 3.0, 6.0, 10.0])
+        self.assertEqual((column, held), ([1.0, 2.0, 3.0, 4.0], {}))
+        self.assertEqual(stored["quarterly"]["fieldSrc"][1], {"netIncome": "mops", "epsBasic": "mops"})
+        self.assertEqual({key: stored["sourceCorrections"][-1][key] for key in ("period", "field", "old", "new", "reason")},
+                         {"period": "quarterly", "field": "epsBasic", "old": 1.5, "new": 2.0, "reason": gaps.WRONG_QUARTER})
+        self.assertNotIn("epsBasic", stored["annual"]["values"])
+        # FinMind's next answer does not bring it back
+        raw = {f"2025Q{q}": {"rev": 1000, "eps": eps, "ni": ni * 1000, "kind": 0}
+               for q, eps, ni in ((1, 1.0, 100), (2, 1.5, 150), (3, 3.0, 300), (4, 4.0, 400))}
+        annual, quarterly, flags = ftw.answer_periods({"pl": raw, "bs": {}, "cf": {}}, {"pl": "quarter", "cf": "ytd"},
+                                                      None, {}, stored)
+        path = Path(self.out, "1101.TW.json")
+        ftw.write_atomic(str(path), stored)
+        ftw.write_stock(self.out, "1101.TW", annual, quarterly, flags, NOW, TODAY)
+        values = json.loads(path.read_text(encoding="utf-8"))["quarterly"]["values"]
+        self.assertEqual((values["epsBasic"], values["netIncome"]), ([1, 2, 3, 4], [100000, 200000, 300000, 400000]))
+
+    def test_an_eps_one_share_count_does_not_explain_stays_and_is_reported(self):
+        cell = ("1101", "2025Q2", "epsBasic")
+        column, held, stored = self.eps([1.0, 1.5, 3.0, 4.0], [1.0, 2.5, 6.0, 10.0])
+        self.assertEqual((column, held), ([1.0, 1.5, 3.0, 4.0], {}))              # already the MOPS difference
+        column, held, stored = self.eps([1.0, 0.9, 3.0, 4.0], [1.0, 2.5, 6.0, 10.0])
+        self.assertEqual((column, held), ([1.0, 0.9, 3.0, 4.0], {cell: "share-count"}))
+        evidence = gaps.Evidence(official(), None, state_of(), TODAY)
+        rows = gaps.classify({"1101": ("1101.TW", stored)}, evidence, held, set(held))["1101"]
+        self.assertIn(["2025Q2", "epsBasic", "person", "share-count"], rows)
+        with mock.patch.object(tw.growth, "split_events", return_value=[(date(2025, 5, 2), 2.0)]):
+            self.assertEqual(self.eps([1.0, 1.5, 3.0, 4.0], [1.0, 3.0, 6.0, 10.0])[1], {cell: "split-in-year"})
 
     def test_a_case_waiting_for_evidence_is_pending_not_for_a_person(self):
         stored = document("1101")

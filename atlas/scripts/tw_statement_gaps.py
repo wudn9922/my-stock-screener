@@ -23,6 +23,7 @@ A wrong FinMind value is also replaced by the MOPS quarter without a person when
 codes that needed the page; null = the company is not in it, [] = its row could not be read.
 """
 from collections import Counter
+from datetime import date
 import os
 import random
 
@@ -60,6 +61,7 @@ HELD = {
     "share count changed in the year": "share-count", "EPS disagrees with net income": "eps-disagrees",
     "negative revenue": "negative-revenue", "cell already corrected": "corrected-cell",
 }
+CUMULATIVE_QUARTER = "cumulative value stored as a quarter"     # cumulative_updates' reason
 WRONG_QUARTER = "FinMind quarter contradicts MOPS"      # sourceCorrections reason; the cell is not given back to FinMind
 INCOME = ("revenue", "pretaxIncome", "netIncome", "epsBasic")
 BALANCE = ("totalAssets", "equity", "cash")
@@ -556,6 +558,41 @@ def replace_disagreements(documents, evidence, financial, doubtful, now, log):
     return changed, waiting
 
 
+def correct_eps(documents, evidence, quarter_eps, tolerance, now, log):
+    """
+    The basic EPS of every quarter whose net income replace_disagreements corrected → ({code}, {(code, season,
+    "epsBasic"): reason}). quarter_eps: build_financials_tw_finmind.mops_quarter_eps, whose refusals (a share count that
+    moved in the year, ...) leave the stored EPS and are reported while it is off the MOPS year-to-date difference.
+    """
+    changed, held = set(), {}
+    for code, (symbol, document) in documents.items():
+        for season in [season for season, values in replaced_quarters(document).items() if "netIncome" in values]:
+            year, quarter = tw.parse_season(season)
+            end = tw.quarter_end(year, quarter).isoformat()
+            section = document["quarterly"]
+            i = section["end"].index(end)
+            old = (section["values"].get("epsBasic") or [None] * len(section["end"]))[i]
+            origin = (section["fieldSrc"][i] or {}).get("epsBasic", (section.get("src") or {i: "yahoo"})[i])
+            entries = {q: evidence.rows.get(code, {}).get(tw.season_key(year, q)) for q in range(1, quarter + 1)}
+            if old is None or origin != "finmind" or any(
+                    entry is None or None in entry[1:3] or entry[3] & tw.FLAG_OPENAPI for entry in entries.values()):
+                continue
+            eps = {q: entry[1] for q, entry in entries.items()}
+            if abs(eps[quarter] - eps.get(quarter - 1, 0) - old) <= tolerance:
+                continue
+            if any(date(year, 1, 1) <= day <= date.fromisoformat(end) for day, _ in tw.growth.split_events(document)):
+                value, reason = None, "split in the year"
+            else:
+                value, reason = quarter_eps(eps, {q: entry[2] * 1000 for q, entry in entries.items()}, quarter)
+            if reason:
+                held[code, season, "epsBasic"] = HELD[reason]
+                continue
+            replace(document, "quarterly", end, "epsBasic", value, now)
+            changed.add(code)
+            log(f"{symbol} {season} epsBasic: {old} → {value} ({WRONG_QUARTER})")
+    return changed, held
+
+
 def replace(document, period, end, field, value, now):
     """One stored cell → the MOPS value, with provenance."""
     section = document[period]
@@ -569,12 +606,12 @@ def replace(document, period, end, field, value, now):
     section["fieldSrc"][i] = {**(section["fieldSrc"][i] or {}), field: "mops"}
 
 
-def replaced_quarters(document):
-    """{season: {field: value}} of the quarters replace_disagreements settled, still in the file."""
+def replaced_quarters(document, reasons=(WRONG_QUARTER,)):
+    """{season: {field: value}} of the quarters replace_disagreements / correct_eps settled, still in the file."""
     result = {}
     section = (document or {}).get("quarterly") or {}
     for row in (document or {}).get("sourceCorrections") or ():
-        if (isinstance(row, dict) and row.get("reason") == WRONG_QUARTER and row.get("period") == "quarterly"
+        if (isinstance(row, dict) and row.get("reason") in reasons and row.get("period") == "quarterly"
                 and row.get("end") in section.get("end", [])):
             i = section["end"].index(row["end"])
             if ((section.get("fieldSrc") or {i: None})[i] or {}).get(row["field"]) == "mops":

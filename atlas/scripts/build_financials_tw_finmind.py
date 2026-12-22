@@ -53,7 +53,8 @@ fieldSrc "mops" and a sourceCorrections entry; stored values are never replaced,
 other income lines shown to be cumulative with it are emptied (cumulative_lines). The same proof is applied to every
 FinMind answer before it is used (drop_cumulative). A newest quarter that disagrees with MOPS otherwise is only
 fetched again (mops_disagreements); revenue / net income that the other quarters prove wrong, or that FinMind repeats
-after the final MOPS page, becomes the MOPS quarter (gaps.replace_disagreements).
+after the final MOPS page, becomes the MOPS quarter (gaps.replace_disagreements), and
+the EPS with a corrected net income when one share count explains the year (gaps.correct_eps).
 
 Gaps: every null or absent cell of the last 20 quarters and 10 years is classified after each run
 (tw_statement_gaps.py: settled / pending / needs a person, with the reason). A gap only FinMind can close makes the
@@ -492,7 +493,7 @@ def answer_periods(stock, modes, official_annual, rows, document=None):
     for season, values in gaps.replaced_quarters(document).items() if modes["pl"] in ("quarter", "q4annual") else ():
         if season in stock["pl"] and not (modes["pl"] == "q4annual" and season.endswith("Q4")):
             for field, value in values.items():
-                stock["pl"][season]["rev" if field == "revenue" else "ni"] = value
+                stock["pl"][season][{"revenue": "rev", "netIncome": "ni", "epsBasic": "eps"}[field]] = value
             repaired[season] = tuple({*repaired.get(season, ()), *values})
     annual, quarterly, flags = derive(stock, modes, official_annual)
     annual, quarterly = periods_of(annual, quarterly)
@@ -839,7 +840,7 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
             for field, value in changes.items():
                 document.setdefault("sourceCorrections", []).append(
                     {"period": "quarterly", "end": ends[i], "field": field, "old": stored[ends[i]][field], "new": value,
-                     "seenAt": now.isoformat(), "source": "MOPS", "reason": "cumulative value stored as a quarter"})
+                     "seenAt": now.isoformat(), "source": "MOPS", "reason": gaps.CUMULATIVE_QUARTER})
                 columns[field][i] = stored[ends[i]][field] = value
                 cells[field] += 1
             updates[path] = document
@@ -1442,7 +1443,8 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
                 for text in mops_disagreements(document, season, rows.get(code, {}))}
 
     replaced, waiting = gaps.replace_disagreements(documents, evidence, financial, disagreements(), now, log)
-    changed |= replaced | gaps.annual_updates(documents, evidence, financial, now, log)
+    eps_changed, eps_held = gaps.correct_eps(documents, evidence, mops_quarter_eps, MOPS_EPS_TOLERANCE, now, log)
+    changed |= replaced | eps_changed | gaps.annual_updates(documents, evidence, financial, now, log)
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:
@@ -1457,7 +1459,8 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     held = {(codes[symbol], season, field): gaps.HELD[reason] for symbol, season, field, reason in held_rows
             if reason in gaps.HELD}
     state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
-    found = gaps.classify(documents, evidence, {**held, **refused, **waiting}, disagreements())
+    found = gaps.classify(documents, evidence, {**held, **refused, **waiting, **eps_held},
+                          disagreements() | set(eps_held))
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
                      **found}

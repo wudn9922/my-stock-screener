@@ -12,6 +12,7 @@ import os
 import tempfile
 from pathlib import Path
 import unittest
+from unittest import mock
 from datetime import date, datetime, timedelta, timezone
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
@@ -1255,6 +1256,35 @@ class GrowthTieTest(unittest.TestCase):
         self.assertEqual(row["epsQ"], [9.0])                                     # not the statement file's YoY
         without = growth.build_document([("2330.TW", document)], NOW, {})
         self.assertNotEqual(dict(zip(growth.FIELDS, without["rows"][0], strict=False))["epsQ"], [9.0])
+
+    def test_the_growth_history_uses_the_quarters_the_statement_file_corrected(self):
+        fmo = ftw.fmo
+        document = self.finmind_document([1.0] * 5 + [1.25] + [1.0] * 4)
+        section = document["quarterly"]
+        section["fieldSrc"] = [None] * 10
+        section["values"]["revenue"][5] = 210
+        section["fieldSrc"][5] = {"epsBasic": "mops", "revenue": "mops"}
+        document["sourceCorrections"] = [
+            {"period": "quarterly", "end": "2025-06-30", "field": "epsBasic", "reason": ftw.gaps.WRONG_QUARTER},
+            {"period": "quarterly", "end": "2025-06-30", "field": "revenue", "reason": ftw.gaps.CUMULATIVE_QUARTER}]
+        corrected = growth.corrected_quarters([("2330.TW", document), ("AAPL", document)])
+        self.assertEqual(corrected, {"2330.TW": {"2025Q2": {"epsBasic": 1.25, "revenue": 210}}})
+        store = {**fmo.empty_store(), "data": {"2330": {
+            ftw.tw.season_key(year, quarter): [105, 1.0, 100, 0]
+            for year, quarter in zip(section["fy"], section["fq"], strict=True)}}}
+        modes = dict.fromkeys(fmo.FIELDS, "quarter")
+        with mock.patch.object(fmo, "detect_modes", return_value=(modes, {})), \
+                mock.patch.object(fmo, "describe_modes", return_value=[]), \
+                mock.patch.object(fmo, "verdict_exclusions", return_value=({}, [])):
+            def block(corrected):
+                rows, _ = fmo.growth_candidates(fmo.dump_store(store), {"2330": "2330.TW"}, date(2026, 10, 15),
+                                                log=lambda *_: None, corrected=corrected)
+                return rows["2330.TW"][1]
+
+            self.assertEqual((block(None)["eps"][0], block(None)["rev"][0]), (0.0, 0.0))
+            self.assertEqual((block(corrected)["eps"][0], block(corrected)["rev"][0]), (-20.0, -50.0))
+            modes["rev"] = modes["eps"] = "ytd"                                  # a single quarter fits no YTD cell
+            self.assertEqual(block(corrected)["rev"], block(None)["rev"])
 
 
 if __name__ == "__main__":
