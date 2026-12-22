@@ -1,0 +1,73 @@
+# Temporary, on this branch only and never merged: phone pictures of the chart before and after PR #1009.
+name: Chart pictures (temporary)
+on:
+  push:
+    branches: [claude/chart-r2-pictures-run]
+permissions:
+  contents: read
+jobs:
+  pictures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [before, after]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Put the live chart back for the before pictures
+        if: matrix.version == 'before'
+        run: |
+          rm -rf atlas/src
+          git checkout origin/main -- atlas/src
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh webkit
+      - working-directory: atlas
+        run: npx playwright test --config=e2e-site/playwright.config.ts chart-r2-pictures.spec.ts --project=iphone-webkit
+      - name: Collect the pictures
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          find atlas/test-results/site -name '*.png' -exec cp {} "$RUNNER_TEMP/out/" \;
+          ls -l "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        if: always()
+        with:
+          name: pictures-${{ matrix.version }}
+          path: ${{ runner.temp }}/out
+          retention-days: 1
+  store:
+    needs: pictures
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          path: pictures
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: claude/chart-r2-pictures
+          path: branch
+      - name: Replace the pictures on the picture branch
+        run: |
+          rm -rf branch/pictures-*
+          cp -r pictures/. branch/
+          cd branch
+          git add -A
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -qm 'Temporary chart pictures for #1009 (test data)'
+          git push origin HEAD:claude/chart-r2-pictures
