@@ -54,13 +54,23 @@ export function renderInspectionHeader(header: HTMLElement, date: string, prices
   const text = (el: HTMLElement, s: string) => { if (el.textContent !== s) el.textContent = s; };
   const tokens = date ? [date + ' ·', ...prices] : [...prices];
   const joined = tokens.map((token, i) => (i === 0 ? '' : i === 1 && date ? ' ' : '   ') + token).join('');
+  // Four whole prices: phones hide the ".00" that says nothing (CSS), so the
+  // readout stays in two rows for a four-digit stock. The text keeps it.
+  const whole = prices.length > 0 && prices.every(price => /\d\.0+$/.test(price));
   if (line.textContent !== joined) {
     const nodes: Node[] = [];
     tokens.forEach((token, i) => {
       if (i) nodes.push(document.createTextNode(i === 1 && date ? ' ' : '   '));
       const part = document.createElement('span');
       part.className = 'inspection-token';
-      part.textContent = token;
+      const cents = whole && !(date && i === 0) ? token.indexOf('.') : -1;
+      if (cents < 0) part.textContent = token;
+      else {
+        const zeros = document.createElement('span');
+        zeros.className = 'inspection-cents';
+        zeros.textContent = token.slice(cents);
+        part.replaceChildren(document.createTextNode(token.slice(0, cents)), zeros);
+      }
       nodes.push(part);
     });
     line.replaceChildren(...nodes);

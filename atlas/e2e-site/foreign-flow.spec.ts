@@ -196,8 +196,8 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
     await expect(paneLegend).toHaveText(`${day.replaceAll('-', '/')} 外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
     if (held) {
-      await held.release();
-      // Lifting the finger returns every readout to the latest session.
+      await held.finish();
+      // Tapping the cursor away returns every readout to the latest session.
       await expect(readout).toHaveText(/資料至 2026-10-07/);
       if (i === 8) {
         const startScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
@@ -323,7 +323,7 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   } else await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
   if (held) {
-    await held.release();
+    await held.finish();
     await expect(readout).not.toHaveText(`${day} · 無資料`);
   }
 
@@ -576,7 +576,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
         await checkCollapsed(width);
       }
     }
-    await held?.release();
+    await held?.finish();
     expect(found.size).toBe(signed.length);
     await disclosure.click();
     await expect(details.getByRole('link', { name: '櫃買中心 · 外資買賣超' })).toBeVisible();

@@ -90,7 +90,7 @@ for (const [market, url] of [
     });
     await screenshot('inspection');
     if (held) {
-      await held.release();
+      await held.finish();
     } else {
       await page.mouse.click(x,y);
       await expect(host).toHaveAttribute('data-inspecting', '');

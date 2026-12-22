@@ -126,9 +126,11 @@
   overflow-x: hidden;
   overflow-y: auto;
   position: relative;
-  -webkit-overflow-scrolling: touch;
   overscroll-behavior: contain;
 }
+/* A full-screen chart lives inside this scroller. iOS can make the scroller its own
+   layer below the tab bar, which then covers the chart's exit button: lift the layer. */
+.site:has(.app-shell.chart-focus) > .site-main { z-index: 1000; }
 .site.on-chart .site-main {
   display: flex;
   flex-direction: column;

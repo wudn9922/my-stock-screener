@@ -116,6 +116,19 @@
   .app-shell .chart-toolbar .timeframe-buttons:has(.timeframe-intraday-wrap) { min-width: 199px; }
 }
 
+/* From 375px the full-screen button joins the periods, date, indicators and drawing in one
+   row: day/week/month, one whole intraday interval with its scroll hint, then four 44px controls. */
+@media (min-width: 375px) and (max-width: 480px) {
+  .app-shell:not(.chart-focus) > .chart-toolbar,
+  .app-shell:not(.chart-focus):has(.chart-host[data-away-from-latest]) > .chart-toolbar { padding-inline: 2px; gap: 2px; }
+  .app-shell:not(.chart-focus) .chart-toolbar .timeframe-buttons:has(.timeframe-intraday-wrap) { min-width: 185px; padding: 0; }
+  .app-shell:not(.chart-focus) .chart-toolbar .timeframe-intraday-wrap { margin-left: 0; min-width: 53px; }
+  .app-shell:not(.chart-focus) .chart-toolbar .timeframe-scroll-hint { flex-basis: 8px; font-size: 10px; }
+  /* Away from the latest candle its return button takes the date picker's place, which moves to the end of the scroll. */
+  .app-shell:has(.chart-host[data-away-from-latest]):not(.chart-focus) > .chart-toolbar { overflow-x: auto; scrollbar-width: none; }
+  .app-shell:has(.chart-host[data-away-from-latest]):not(.chart-focus) > .chart-toolbar .chart-date-jump-trigger { order: 1; }
+}
+
 /* Wrapped quotes and the larger source links should not crowd out the
    chart on short phones. Keep the full 44px title controls and safe inset. */
 @media (max-width: 359px) and (max-height: 680px) {
