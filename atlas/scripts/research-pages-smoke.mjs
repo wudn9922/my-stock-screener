@@ -3,6 +3,7 @@
 import { chromium, webkit, devices } from "playwright";
 import { openSecCoverageForResearch, openVolumeForResearch } from "./research-disclosure-ready.mjs";
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
+import { retryWebKitInternalError } from '../e2e-support/webkit-navigation.ts';
 import { writeFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 const out = process.env.RESEARCH_PAGES_OUT
@@ -50,6 +51,7 @@ for (const [name, type, settings] of [
     (route) => route.fulfill({ status: 404 }),
   );
   const page = await context.newPage();
+  if (type === webkit) retryWebKitInternalError(page);
   const errors = [];
   const research = [];
   const monthly = [];

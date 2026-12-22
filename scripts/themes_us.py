@@ -371,9 +371,8 @@ THEMES = [
             ("LUNR", "Intuitive Machines", "月球登陸器，NASA 承包商"),
             ("PL", "Planet Labs", "地球觀測衛星影像"),
             ("RDW", "Redwire", "太空基礎設施與零組件"),
-            ("IRDM", "Iridium", "全球衛星通訊"),
             ("FLY", "Firefly Aerospace", "火箭與月球登陸器，2025 年上市"),
-            ("SATS", "EchoStar", "衛星通訊與頻譜資產"),
+            ("ECHO", "EchoStar", "衛星通訊與頻譜資產（原代號 SATS）"),
         ],
     },
     {

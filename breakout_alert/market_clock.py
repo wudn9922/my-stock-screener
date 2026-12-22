@@ -1,5 +1,5 @@
 ﻿from dataclasses import asdict, dataclass
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from zoneinfo import ZoneInfo
 
@@ -537,6 +537,40 @@ def completed_market_sessions(now_utc=None, markets=("TW", "US"), *, include_rul
             # No guess from browser date or weekday when the calendar is unavailable.
             print(f"⚠️ 規則清單略過未知的已收盤資料日：{market}／{type(exc).__name__}")
     return result
+
+
+def is_state_stale(market, session_date, state, stock_previous_session=None):
+    """True when a saved MA baseline predates the trading session before `session_date`.
+
+    One whole session is tolerated, so nights, weekends, holidays and an outage
+    of hours never reset a baseline. `stock_previous_session` is the last earlier
+    day the stock itself traded (from its minute bars): it also covers a typhoon
+    closure the exchange calendar does not know and a short trading halt.
+    Anything that cannot be dated is not stale and behaves as before.
+    """
+    calendars = {"TW": (TW_CALENDAR_NAME, TAIPEI_TIMEZONE), "US": (US_CALENDAR_NAME, NEW_YORK_TIMEZONE)}
+    if market not in calendars or not isinstance(state, dict):
+        return False
+    calendar_name, local_timezone = calendars[market]
+    metadata = state.get("metadata")
+    saved_session = metadata.get("session_date") if isinstance(metadata, dict) else None
+    checked_at = state.get("last_checked_at")
+    if not saved_session and not checked_at:
+        return False
+    try:
+        if saved_session:
+            saved = date.fromisoformat(saved_session)
+        else:
+            checked = datetime.fromisoformat(str(checked_at).replace("Z", "+00:00"))
+            saved = normalize_utc_datetime(checked).astimezone(local_timezone).date()
+        session = pd.Timestamp(date.fromisoformat(session_date))
+        previous = get_exchange_calendar(calendar_name).previous_session(session).date()
+        if stock_previous_session:
+            previous = min(previous, date.fromisoformat(stock_previous_session))
+    except (RuntimeError, ValueError, TypeError) as exc:
+        print(f"⚠️ 無法確認均線狀態日期，沿用既有基準：{market}／{type(exc).__name__}")
+        return False
+    return saved < previous
 
 
 def get_due_markets(
