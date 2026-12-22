@@ -329,6 +329,43 @@ class PublicReportingPrivacyTests(unittest.TestCase):
                 if case == "row limit":
                     self.assertIn("MSFT", configs["us_g1"])  # do not discard previously usable partial rows
 
+    def test_public_log_shows_counts_not_the_owners_lists(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import group_config
+
+        def ok(rows):
+            result = response(rows)
+            result.headers = {"Content-Range": f"0-{len(rows) - 1}/{len(rows)}"}
+            return result
+
+        def row(ticker, group):
+            return {"ticker": ticker, "group_id": group, "line_user_id": USER, "ma1": 37}
+
+        groups = [{"id": 7701, "name": "美股-私人清單", "line_user_id": USER, "ma1": 43},
+                  {"id": 7702, "name": "無市場私人清單", "line_user_id": USER}]
+        stocks = [row("NVDA", "custom_7701"), row("SECRETA", "custom_9999"), row("SECRETB", "admin_index"), row("", "us_g1")]
+
+        def load(request):
+            output = StringIO()
+            with patch.object(group_config.requests, "get", request), \
+                    patch.object(group_config, "storage_mode", return_value="cloud"), \
+                    patch.object(group_config, "get_supabase_settings", return_value=(REST, "offline-test-only")), \
+                    redirect_stdout(output):
+                configs, _, _ = group_config.load_configs_from_supabase(USER)
+            return configs, output.getvalue()
+
+        configs, log = load(Mock(side_effect=[ok(groups), ok(stocks), ok([{"ticker": "^GSPC"}])]))
+        self.assertEqual(configs["custom_7701"], {"NVDA": [37]})
+        for private in ("私人清單", "NVDA", "SECRET", "7701", "7702", "9999", "37", "43", USER):
+            self.assertNotIn(private, log)
+        for count in ("載入動態群組數：1", "無法判斷市場的自訂群組數：1", "成功載入群組股票數：1", "略過非掃描群組的股票數：1",
+                      "ticker 為空的資料數：1", "找不到對應群組的股票數：1", "7 個群組，共 1 檔"):
+            self.assertIn(count, log)
+        _, log = load(Mock(side_effect=OSError(f"https://offline.invalid/groups?line_user_id=eq.{USER}")))
+        self.assertIn("OSError", log)
+        self.assertNotIn(USER, log.split("讀取大盤設定失敗")[0])
+
     def test_foreign_fixed_group_cannot_change_owner_defaults(self):
         from breakout_alert.supabase_store import (
             fixed_parameter_map,

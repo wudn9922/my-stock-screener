@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       line_receipt_seed:
-        description: 'One-time migration only: last actually received LINE sessions (TW=YYYY-MM-DD,US=YYYY-MM-DD); no send'
+        description: 'First setup, or after LINE_ACCESS_TOKEN or the recipient changed: last actually received LINE sessions (TW=YYYY-MM-DD,US=YYYY-MM-DD); no send'
         type: string
         default: ''
       force:

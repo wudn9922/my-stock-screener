@@ -49,6 +49,8 @@ gcloud scheduler jobs create http daily-stock-screener \
 
 排程跑過後，到 Actions 頁面確認 `Daily Stock Screener` 的觸發事件是 `workflow_dispatch`，且開始時間約為 17:00。正式交付須見到 `Scheduled delivery receipt <slot>`；已有成功交付時則只有 guard 說明，不會再發布。
 
+更換 `LINE_ACCESS_TOKEN` 或收件人後，舊的 LINE 送達紀錄無法再驗證，每日 LINE 報告會先停止。請由 repository 擁有者手動執行一次 `Daily Stock Screener`，只填 `line_receipt_seed`（最後實際收到的 LINE 報告行情日，格式 `TW=YYYY-MM-DD,US=YYYY-MM-DD`）；這次不會發送，之後的排程就會恢復。
+
 ### 4. 讓其他排程加入外部觸發
 
 下列每個 workflow 都用自己的 `/actions/workflows/<檔名>/dispatches`，Body 一律是 `{"ref":"main","inputs":{"delivery":"true"}}`（HTTP 請求中的布林輸入請寫成字串 `"true"`）。
