@@ -542,8 +542,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(m.request_tokens(row, "a" * m.MAX_PROMPT_BYTES), 7728)
         self.assertEqual(row["daily_limit"], 25)
         # Force the TPM constraint to bind before the shared byte limit.
-        tight = dict(row, max_output_tokens=6500)
-        news = NEWS + [dict(NEWS[0], title="中" * 1000, url="https://example.com/extra")]
+        tight = dict(row, max_output_tokens=6100)
+        news = NEWS + [dict(NEWS[0], title="中" * 700, url="https://example.com/extra")]
         shared, _, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
         self.assertGreater(m.request_tokens(tight, shared), m.GROQ_MINUTE_TOKENS)
         prompt, sources, _ = m.build_prompt(PUBLIC, news, SEGMENTS, tight)

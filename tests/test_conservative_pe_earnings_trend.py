@@ -31,7 +31,8 @@ class EarningsTrendTest(unittest.TestCase):
         write(self.folder, "1234.TW", [100, 100, 100, 100, 100, 100, 80, 60, 50], [80] * 9)
         row, = self.receipts()
         # Next quarter keeps 75% of the latest -50% on last year's 80: 30 of a 320 TTM.
-        self.assertAlmostEqual(row["cap"], .75 * .5 * 80 / 320)
+        self.assertAlmostEqual(.75 * .5 * 80 / 320, .09375)
+        self.assertEqual(row["cap"], .094)  # the printed 9.4%, so a ratio copied from it is not over the cap
         self.assertEqual((row["kind"], row["source"], row["number"], row["period"], row["date"]),
                          ("earnings-trend", "official-quarterly-trend", "9.4%", "2026Q3", "2026-09-30"))
         self.assertIn("營業利益分別年減 50.0%、年減 40.0%", row["excerpt"])
