@@ -52,7 +52,8 @@ fieldSrc "mops" and a sourceCorrections entry; stored values are never replaced,
 "single quarter" that is exactly the MOPS year-to-date amount (cumulative_fields) becomes YTD(Q) - YTD(Q-1), and the
 other income lines shown to be cumulative with it are emptied (cumulative_lines). The same proof is applied to every
 FinMind answer before it is used (drop_cumulative). A newest quarter that disagrees with MOPS otherwise is only
-fetched again (mops_disagreements).
+fetched again (mops_disagreements); revenue / net income that the other quarters prove wrong, or that FinMind repeats
+after the final MOPS page, becomes the MOPS quarter (gaps.replace_disagreements).
 
 Gaps: every null or absent cell of the last 20 quarters and 10 years is classified after each run
 (tw_statement_gaps.py: settled / pending / needs a person, with the reason). A gap only FinMind can close makes the
@@ -484,9 +485,15 @@ def periods_of(annual, quarterly):
     return annual_periods, quarterly_periods
 
 
-def answer_periods(stock, modes, official_annual, rows):
-    """One FinMind answer → (annual, quarterly, flags), with cumulative quarters repaired first (drop_cumulative)."""
+def answer_periods(stock, modes, official_annual, rows, document=None):
+    """One FinMind answer → (annual, quarterly, flags), with cumulative quarters repaired first (drop_cumulative), and
+    the quarters of the stored `document` that MOPS proved wrong (gaps.replace_disagreements) kept out of the sums."""
     repaired = drop_cumulative(stock["pl"], modes["pl"], rows)
+    for season, values in gaps.replaced_quarters(document).items() if modes["pl"] in ("quarter", "q4annual") else ():
+        if season in stock["pl"] and not (modes["pl"] == "q4annual" and season.endswith("Q4")):
+            for field, value in values.items():
+                stock["pl"][season]["rev" if field == "revenue" else "ni"] = value
+            repaired[season] = tuple({*repaired.get(season, ()), *values})
     annual, quarterly, flags = derive(stock, modes, official_annual)
     annual, quarterly = periods_of(annual, quarterly)
     for item in quarterly:
@@ -1429,7 +1436,13 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     state["gapsSince"] = state["gapsSince"] or today.isoformat()
     evidence = gaps.Evidence(official, read_json(os.path.join(report_dir, "fundamentals", "tw-mops-backfill.json")),
                              state, today)
-    changed |= gaps.annual_updates(documents, evidence, financial, now, log)
+    def disagreements():
+        return {(code, season, text.split(" ")[0]) for code, (_, document) in documents.items()
+                for season in sorted(gaps.quarters_of(document)[0])[-gaps.QUARTERS:]
+                for text in mops_disagreements(document, season, rows.get(code, {}))}
+
+    replaced, waiting = gaps.replace_disagreements(documents, evidence, financial, disagreements(), now, log)
+    changed |= replaced | gaps.annual_updates(documents, evidence, financial, now, log)
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:
@@ -1443,11 +1456,8 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     codes = {symbol: code for code, symbol in listing.items()}
     held = {(codes[symbol], season, field): gaps.HELD[reason] for symbol, season, field, reason in held_rows
             if reason in gaps.HELD}
-    doubtful = {(code, season, text.split(" ")[0]) for code, (_, document) in documents.items()
-                for season in sorted(gaps.quarters_of(document)[0])[-gaps.QUARTERS:]
-                for text in mops_disagreements(document, season, rows.get(code, {}))}
     state["mopsPages"] = gaps.prune_pages(state["mopsPages"], scan)
-    found = gaps.classify(documents, evidence, {**held, **refused}, doubtful)
+    found = gaps.classify(documents, evidence, {**held, **refused, **waiting}, disagreements())
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
                      **found}
@@ -1603,8 +1613,9 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     def finish(code, symbol, parsed):
         """Writes one stock (verdicts known) and records it in the state."""
         is_new = code not in state["fetch"]
-        annual_p, quarterly_p, flags = answer_periods(parsed, state["modes"], official_annual.get(code),
-                                                      {} if symbol in exclusions else official_rows.get(code, {}))
+        annual_p, quarterly_p, flags = answer_periods(
+            parsed, state["modes"], official_annual.get(code), {} if symbol in exclusions else official_rows.get(code, {}),
+            fin.load_document(os.path.join(out_dir, symbol + ".json"), symbol)[1])
         if not annual_p and not quarterly_p:
             state["fetch"][code] = [today.isoformat(), None, "empty"]
             if is_new:

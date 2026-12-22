@@ -16,6 +16,8 @@ Record (state file): "gaps": {code: [[periods, fields, class, reason], ...]}
           "pending" a source that may have it has still to be asked (again): the job does that by itself
           "person"  the sources contradict each other or a rule refuses the figure: needs a decision
   reason  see REASONS
+A wrong FinMind value is also replaced by the MOPS quarter without a person when the evidence settles it
+(replace_disagreements); until FinMind has repeated it after the final MOPS page the row is "pending".
 "gapsSince": first day the record was kept (older FinMind answers were read without the annual cash flow rule).
 "mopsPages": {"bs:2026Q3:sii": {"at", "final", "status": "ok" | reason, "values": {code: [amounts] | null}}}, only the
 codes that needed the page; null = the company is not in it, [] = its row could not be read.
@@ -58,6 +60,7 @@ HELD = {
     "share count changed in the year": "share-count", "EPS disagrees with net income": "eps-disagrees",
     "negative revenue": "negative-revenue", "cell already corrected": "corrected-cell",
 }
+WRONG_QUARTER = "FinMind quarter contradicts MOPS"      # sourceCorrections reason; the cell is not given back to FinMind
 INCOME = ("revenue", "pretaxIncome", "netIncome", "epsBasic")
 BALANCE = ("totalAssets", "equity", "cash")
 CASH_FLOW = ("operatingCashFlow",)
@@ -160,6 +163,10 @@ class Evidence:
         self.reread = {key for key, markets in store["fetch"].items()
                        if any(str((markets.get(market) or {}).get("at") or "9") < tw.NET_INCOME_RULE_DAY
                               for market in MARKETS)}
+        # Day the final listed-market pages of a season were read: a FinMind answer after it is a second opinion.
+        self.page_day = {key: max(str(markets[market].get("at")) for market in tw.LISTED_TYPEKS)
+                         for key, markets in store["fetch"].items()
+                         if all((markets.get(market) or {}).get("final") for market in tw.LISTED_TYPEKS)}
         pages = backfill.get("pages") if isinstance(backfill, dict) else None
         self.read = {key for key in {label.split(":")[0] for label in pages or ()}
                      if all(f"{key}:{market}" in pages for market in MARKETS)}
@@ -169,6 +176,17 @@ class Evidence:
         if season in self.rows.get(code, {}):
             return True
         return False if season in self.covered else None
+
+    def single(self, code, season, field):
+        """The MOPS single quarter of revenue / net income in NT$, or None without real MOPS figures of one kind."""
+        at = {"revenue": 0, "netIncome": 2}[field]
+        first = season.endswith("Q1")
+        pair = [self.rows.get(code, {}).get(item) for item in ((season,) if first else (season, shift(season, -1)))]
+        if any(entry is None or entry[at] is None or entry[3] & tw.FLAG_OPENAPI for entry in pair):
+            return None
+        if field == "revenue" and any(tw.kind_of(entry[3]) for entry in pair):
+            return None
+        return (pair[0][at] - (0 if first else pair[1][at])) * 1000
 
     def final(self, season):
         return self.today >= tw.final_date(*tw.parse_season(season))
@@ -481,6 +499,89 @@ def annual_updates(documents, evidence, financial, now, log):
     return changed
 
 
+def replace_disagreements(documents, evidence, financial, doubtful, now, log):
+    """
+    Replaces the doubtful FinMind revenue / net income cells ({(code, season, field)}) that are proven wrong by the MOPS
+    quarter → ({code}, {(code, season, field): reason} of the ones waiting for evidence). Proof: every earlier quarter
+    of the year equals its MOPS quarter, and either the following quarter of the year does too, or FinMind has been
+    asked again after the final MOPS page was read and still differs. A year that was the sum of its quarters follows.
+    """
+    changed, waiting, filled = set(), {}, Counter()
+    for code, season, field in sorted(doubtful):
+        symbol, document = documents[code]
+        year, quarter = tw.parse_season(season)
+        section, end = document["quarterly"], tw.quarter_end(year, quarter).isoformat()
+        column, i = section["values"][field], section["end"].index(end)
+        origin = ((section.get("fieldSrc") or {i: None})[i] or {}).get(field, (section.get("src") or {i: "yahoo"})[i])
+        corrected = any(isinstance(row, dict) and row.get("end") == end and row.get("field") == field
+                        and row.get("period") == "quarterly" and row.get("source") != "FinMind"
+                        for row in document.get("sourceCorrections") or ())
+        value = evidence.single(code, season, field)
+        if (origin != "finmind" or corrected or value is None or document.get("currency") != "TWD"
+                or (field == "revenue" and (symbol in financial or value < 0))):
+            continue
+        stored = quarters_of(document)[0]
+
+        def exact(number, code=code, year=year, field=field, stored=stored):
+            item = tw.season_key(year, number)
+            mops, kept = evidence.single(code, item, field), stored.get(item, {}).get(field)
+            return mops is not None and kept is not None and abs(mops - kept) <= 1000      # NT$ thousand rounding
+
+        if not all(exact(number) for number in range(1, quarter)):
+            continue
+        if not (quarter < 4 and exact(quarter + 1)):
+            checked, read = evidence.state["fetch"].get(code, ("",))[0], evidence.page_day.get(season)
+            if not evidence.final(season) or read is None:
+                waiting[code, season, field] = "mops-unread" if evidence.final(season) else "filing-open"
+                continue
+            if checked <= read:
+                waiting[code, season, field] = "refetch"
+                continue
+        old, value = column[i], fin.clean_value(value)
+        singles = [stored.get(tw.season_key(year, number), {}).get(field) for number in range(1, 5)]
+        replace(document, "quarterly", end, field, value, now)
+        annual = document.get("annual") or {}
+        year_end = tw.quarter_end(year, 4).isoformat()
+        if None not in singles and year_end in annual.get("end", []):
+            at = annual["end"].index(year_end)
+            total = (annual["values"].get(field) or [None] * len(annual["end"]))[at]
+            source = ((annual.get("fieldSrc") or {at: None})[at] or {}).get(field, (annual.get("src") or {at: "yahoo"})[at])
+            if total is not None and source == "finmind" and abs(total - sum(singles)) <= 1000:
+                replace(document, "annual", year_end, field, fin.clean_value(total - old + value), now)
+        changed.add(code)
+        filled[field] += 1
+        log(f"{symbol} {season} {field}: {old} → {value} ({WRONG_QUARTER})")
+    log(f"FinMind quarters replaced by MOPS: {dict(filled)} in {len(changed)} files; "
+        f"waiting {dict(Counter(waiting.values()))}")
+    return changed, waiting
+
+
+def replace(document, period, end, field, value, now):
+    """One stored cell → the MOPS value, with provenance."""
+    section = document[period]
+    i, column = section["end"].index(end), section["values"][field]
+    document.setdefault("sourceCorrections", []).append(
+        {"period": period, "end": end, "field": field, "old": column[i], "new": value, "seenAt": now.isoformat(),
+         "source": "MOPS", "reason": WRONG_QUARTER})
+    column[i] = value
+    if not isinstance(section.get("fieldSrc"), list) or len(section["fieldSrc"]) != len(section["end"]):
+        section["fieldSrc"] = [None] * len(section["end"])
+    section["fieldSrc"][i] = {**(section["fieldSrc"][i] or {}), field: "mops"}
+
+
+def replaced_quarters(document):
+    """{season: {field: value}} of the quarters replace_disagreements settled, still in the file."""
+    result = {}
+    section = (document or {}).get("quarterly") or {}
+    for row in (document or {}).get("sourceCorrections") or ():
+        if (isinstance(row, dict) and row.get("reason") == WRONG_QUARTER and row.get("period") == "quarterly"
+                and row.get("end") in section.get("end", [])):
+            i = section["end"].index(row["end"])
+            if ((section.get("fieldSrc") or {i: None})[i] or {}).get(row["field"]) == "mops":
+                result.setdefault(fmo.season_of(row["end"]), {})[row["field"]] = section["values"][row["field"]][i]
+    return result
+
+
 # ---------------------------------------------------------------------------------------------
 # Classification
 # ---------------------------------------------------------------------------------------------
@@ -520,7 +621,8 @@ def quarter_rows(code, evidence, stored, sources, held, disagreements):
         for field in FIELDS if season in stored else ():
             if stored[season].get(field) is not None:
                 if (code, season, field) in disagreements:
-                    yield season, field, "differs-from-mops" if evidence.final(season) else "filing-open"
+                    yield season, field, held.get((code, season, field)) or (
+                        "differs-from-mops" if evidence.final(season) else "filing-open")
                 continue
             kind = "bs" if field in BALANCE else "cf" if field in CASH_FLOW else "pl"
             reason = unfiled(evidence, code, season, stored, kind)

@@ -348,6 +348,107 @@ class HealTest(unittest.TestCase):
         self.assertEqual(self.stored("1102")["annual"]["values"]["netIncome"], [None])       # another report's EPS
 
 
+class ReplaceDisagreementsTest(unittest.TestCase):
+    """A FinMind quarter MOPS proves wrong (8071 2024Q2 / 6776 2026Q2 pattern)."""
+    MOPS = (100, 200, 300, 400)                     # single quarters, NT$ thousand
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.out = tmp.name
+
+    def stored(self, quarters, year=2025, total=None, field="netIncome", **section):
+        result = document("1101", seasons=[f"{year}Q{q}" for q in range(1, len(quarters) + 1)])
+        result["quarterly"]["values"][field] = [value * 1000 for value in quarters]
+        result["quarterly"].update(section)
+        result["annual"] = {"end": [f"{year}-12-31"], "fy": [year], "src": ["finmind"],
+                            "values": {field: [(total or sum(quarters)) * 1000]}}
+        return result
+
+    def replace(self, stored, season, field="netIncome", rows=None, checked="2027-01-05", at="2027-01-01", final=True,
+                today=TODAY, financial=()):
+        year, _ = tw.parse_season(season)
+        store = official(seasons=[f"{year}Q{q}" for q in (1, 2, 3, 4)], at=at, final=final)
+        store["data"]["1101"] = [[sum(self.MOPS[:q]), 1.0, sum(self.MOPS[:q]), 0] for q in (1, 2, 3, 4)]
+        for q, entry in (rows or {}).items():
+            store["data"]["1101"][q - 1] = entry
+        evidence = gaps.Evidence(store, None, state_of(checked=checked), today)
+        changed, waiting = gaps.replace_disagreements({"1101": ("1101.TW", stored)}, evidence, set(financial),
+                                                      {("1101", season, field)}, NOW, lambda *_: None)
+        return bool(changed), waiting.get(("1101", season, field))
+
+    def test_the_following_quarter_proves_it_without_another_answer(self):
+        stored = self.stored([100, 150, 300, 400])
+        self.assertEqual(self.replace(stored, "2025Q2", checked="2025-08-01"), (True, None))
+        self.assertEqual(stored["quarterly"]["values"]["netIncome"], [100000, 200000, 300000, 400000])
+        self.assertEqual(stored["quarterly"]["fieldSrc"][1], {"netIncome": "mops"})
+        self.assertEqual((stored["annual"]["values"]["netIncome"], stored["annual"]["fieldSrc"]),
+                         ([1000000], [{"netIncome": "mops"}]))
+        self.assertEqual([(row["period"], row["old"], row["new"], row["source"], row["reason"])
+                          for row in stored["sourceCorrections"]],
+                         [("quarterly", 150000, 200000, "MOPS", gaps.WRONG_QUARTER),
+                          ("annual", 950000, 1000000, "MOPS", gaps.WRONG_QUARTER)])
+
+    def test_a_year_that_is_not_the_sum_of_its_quarters_stays(self):
+        stored = self.stored([100, 150, 300, 400], total=999)
+        self.assertTrue(self.replace(stored, "2025Q2")[0])
+        self.assertEqual(stored["annual"]["values"]["netIncome"], [999000])
+
+    def test_without_a_following_quarter_finmind_has_to_repeat_it_after_the_final_page(self):
+        def last(**kwargs):
+            return self.replace(self.stored([100, 200, 300, 350]), "2025Q4", **kwargs)
+
+        self.assertEqual(last(), (True, None))
+        self.assertEqual(last(checked="2027-01-01"), (False, "refetch"))                # not after the page
+        self.assertEqual(last(final=False), (False, "mops-unread"))
+        self.assertEqual(last(today=date(2026, 3, 1)), (False, "filing-open"))
+
+    def test_incomplete_proof_replaces_nothing(self):
+        openapi = [300, 1.0, 300, tw.FLAG_OPENAPI]
+        kind = [300, 1.0, 300, tw.flags_of(1, False)]
+        cases = (("an earlier quarter differs", [102, 150, 300, 400], {}, "netIncome", ()),
+                 ("provisional figure", [100, 150, 300, 400], {2: openapi}, "netIncome", ()),
+                 ("another revenue kind", [100, 150, 300, 400], {2: kind}, "revenue", ()),
+                 ("financial format revenue", [100, 150, 300, 400], {}, "revenue", ("1101.TW",)))
+        for name, quarters, rows, field, financial in cases:
+            with self.subTest(name):
+                stored = self.stored(quarters, field=field)
+                before = json.dumps(stored)
+                self.assertEqual(self.replace(stored, "2025Q2", field, rows, financial=financial), (False, None))
+                self.assertEqual(json.dumps(stored), before)
+        for section in ({"src": ["yahoo"] * 4}, {"fieldSrc": [None, {"netIncome": "mops"}, None, None]}):
+            self.assertFalse(self.replace(self.stored([100, 150, 300, 400], **section), "2025Q2")[0])
+        corrected = self.stored([100, 150, 300, 400])
+        corrected["sourceCorrections"] = [{"period": "quarterly", "end": "2025-06-30", "field": "netIncome", "source": "issuer"}]
+        self.assertFalse(self.replace(corrected, "2025Q2")[0])
+
+    def test_the_wrong_answer_or_yahoo_cannot_bring_it_back(self):
+        stored = self.stored([100, 200, 250], year=2026)
+        stored["annual"] = {"end": [], "fy": [], "values": {}}
+        self.assertTrue(self.replace(stored, "2026Q3")[0])
+        path = Path(self.out, "1101.TW.json")
+        ftw.write_atomic(str(path), stored)
+        raw = {f"2026Q{q}": {"rev": 1000 * q, "eps": 1.0, "ni": ni * 1000, "kind": 0}
+               for q, ni in ((1, 100), (2, 200), (3, 250), (4, 400))}
+        annual, quarterly, flags = ftw.answer_periods({"pl": raw, "bs": {}, "cf": {}}, {"pl": "quarter", "cf": "ytd"},
+                                                      None, {}, stored)
+        ftw.write_stock(self.out, "1101.TW", annual, quarterly, flags, NOW, TODAY)
+        after = json.loads(path.read_text(encoding="utf-8"))
+        self.assertEqual(after["quarterly"]["values"]["netIncome"], [100000, 200000, 300000, 400000])
+        self.assertEqual(after["annual"]["values"]["netIncome"], [1000000])      # the new year uses the real quarter
+        self.assertEqual(after["quarterly"]["fieldSrc"][2]["netIncome"], "mops")
+        yahoo = [ftw.fin.period("2026-09-30", {"netIncome": 250000})]
+        merged, _ = ftw.fin.merge_section(ftw.fin.read_section(after["quarterly"])[0], yahoo, "quarterly", TODAY.isoformat())
+        self.assertEqual(merged[2]["values"]["netIncome"], 300000)
+
+    def test_a_case_waiting_for_evidence_is_pending_not_for_a_person(self):
+        stored = document("1101")
+        evidence = gaps.Evidence(official(), None, state_of(), TODAY)
+        cell = ("1101", "2026Q3", "netIncome")
+        rows = gaps.classify({"1101": ("1101.TW", stored)}, evidence, {cell: "refetch"}, {cell})
+        self.assertEqual(rows, {"1101": [["2026Q3", "netIncome", "pending", "refetch"]]})
+
+
 class ClassifyTest(unittest.TestCase):
     """What each kind of gap is called; 1101 is the company with the gap."""
 
