@@ -85,3 +85,64 @@ describe('SEC publication cutoffs for historical US P/E', () => {
     expect(Number.isNaN(peObservationTime(dateToSec('2026-12-25'), '1D', profile, asOf, calendar))).toBe(true);
   });
 });
+
+describe('SEC filing receipts date the newest quarter', () => {
+  // AVGO on 2026-12-22: the 10-K of 2026-12-16 is on file, but Q4 has no filing date of its own.
+  const receipt = { cik: '0001730168', accession: '0001730168-26-000094', filed: '2026-12-16', start: '2025-11-03', end: '2026-11-01', form: '10-K' };
+  const ends = ['2025-02-02', '2025-05-04', '2025-08-03', '2025-11-02', '2026-02-01', '2026-05-03', '2026-08-02', '2026-11-01'];
+  const eps = [1.14, 1.03, 0.85, 1.75, 1.5, 1.91, 2.68, 3.22];
+  const avgo = (filing: object | null = receipt, last: object | null = null, value: number | null = 3.22) => {
+    const result = parseFinancials({
+      version: 1, symbol: 'AVGO', market: 'US', currency: 'USD', split: { adjusted: true, events: [] },
+      annual: { end: ['2025-11-02', '2026-11-01'], fy: [2025, 2026], src: ['sec', 'sec'], epsFiling: [null, filing], values: { epsDiluted: [4.77, 9.31] } },
+      quarterly: {
+        end: ends, fy: [2025, 2025, 2025, 2025, 2026, 2026, 2026, 2026], fq: [1, 2, 3, 4, 1, 2, 3, 4], src: ends.map(() => 'sec'),
+        epsQuality: [...Array<null>(7).fill(null), last], values: { epsDiluted: [...eps.slice(0, -1), value] },
+      },
+    });
+    if (result.status !== 'ok') throw new Error(result.status);
+    return result.data;
+  };
+  const river = (history: ReturnType<typeof avgo>, asOfSec = tick('2026-12-21T21:00:00Z')) => {
+    const first = dateToSec('2026-01-05');
+    const bars = Array.from({ length: 51 }, (_, i) => ({ time: first + i * 7 * 86400, close: 399.79 }))
+      .map(bar => ({ ...bar, observedAt: bar.time + 4 * 86400 + 21 * 3600 })).filter(bar => bar.time <= asOfSec);
+    const result = buildPeRiver(history, bars, { asOfSec, priceBasis: 'split-adjusted' });
+    if (result.status !== 'ok') throw new Error(result.message);
+    return result.model;
+  };
+
+  it('counts the Q4 from the day after its 10-K, not 90 days after the year end', () => {
+    const model = river(avgo());
+    expect(model.current).toMatchObject({ basis: 'ttm', epsPeriodEnd: '2026-11-01' });
+    expect(model.current!.eps).toBeCloseTo(9.31, 6);
+    expect(model.current!.pe).toBeCloseTo(42.9, 1);
+    expect(model.pendingQuarter).toBeNull();
+    const quarter = buildEpsPeriods(avgo()).quarters.at(-1)!;
+    expect(quarter.availSec).toBe(tick('2026-12-17T05:00:00Z'));
+    // The weeks before the filing keep the EPS known then.
+    expect(model.points.at(-3)?.eps).toBeCloseTo(7.84, 6);
+  });
+
+  it.each([
+    ['none', null], ['another year', { ...receipt, end: '2025-11-02' }], ['before the period end', { ...receipt, filed: '2026-10-30' }],
+    ['a comparative column a year later', { ...receipt, filed: '2027-12-15' }], ['no accession', { ...receipt, accession: '' }],
+    ['an 8-K', { ...receipt, form: '8-K' }],
+  ])('keeps the 90-day delay without a usable receipt (%s) and says so', (_name, filing) => {
+    const model = river(avgo(filing));
+    expect(model.current!.pe).toBeCloseTo(51, 1);
+    expect(model.pendingQuarter).toEqual({ end: '2026-11-01', reason: 'undated' });
+  });
+
+  it('still leaves out a quarter whose EPS grade is rejected, even with a receipt (AAPL: grade C)', () => {
+    const evidence = { epsDiluted: 'C', epsDilutedFiled: '2026-12-16', epsDilutedEnd: '2026-10-31' };
+    const model = river(avgo(receipt, evidence));
+    expect(model.current!.eps).toBeCloseTo(7.84, 6);
+    expect(model.pendingQuarter).toEqual({ end: '2026-10-31', reason: 'quality' });
+  });
+
+  it('names a missing EPS and a release after the last price', () => {
+    expect(river(avgo(receipt, null, null)).pendingQuarter?.reason).toBe('missing');
+    expect(river(avgo(), tick('2026-12-16T21:00:00Z')).pendingQuarter?.reason).toBe('after-close');
+  });
+});
