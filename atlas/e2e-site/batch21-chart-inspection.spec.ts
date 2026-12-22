@@ -2,6 +2,7 @@ import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { chartExamples } from '../e2e-support/chart-inspection-fixture';
 import { settleLayout } from './layout';
+import { holdChart } from '../e2e-support/candle-touch';
 
 async function height(price: Locator) { return Math.round((await price.boundingBox())!.height); }
 
@@ -45,7 +46,7 @@ for (const [market, url] of [
   ['tw', '?page=chart&symbol=2330.TW&tf=1D'], ['us', '?page=chart&symbol=AMZN&tf=1D'],
   ['mexc', '?page=mexc&market=futures&pair=BTC_USDT'],
 ] as const) {
-  test(`C5: ${market} candle readout occupies no idle space and inspecting leaves the price pane unchanged`, async ({ page, isMobile }, info) => {
+  test(`C5: ${market} candle legend occupies no layout space and inspecting leaves the price pane unchanged`, async ({ page, isMobile, browserName }, info) => {
     await page.setViewportSize(isMobile ? { width:390,height:844 } : { width:1440,height:900 });
     await chartExamples(page);
     await page.goto('./' + url);
@@ -57,7 +58,9 @@ for (const [market, url] of [
       const file = info.outputPath('batch21-chart-' + market + '-' + name + '.png');
       await page.screenshot({ path: file }); await info.attach(market + '-' + name,{path:file,contentType:'image/png'});
     };
-    await expect(overlay).toBeHidden();
+    // Batch 23: the legend is always on the plot (latest candle), as an overlay.
+    await expect(overlay).toBeVisible();
+    await expect(host).not.toHaveAttribute('data-inspecting', '');
     await settleLayout(page);
     await screenshot('idle');
     expect(await overlay.evaluate(e => getComputedStyle(e).position)).toBe('absolute');
@@ -76,8 +79,9 @@ for (const [market, url] of [
     console.log('price-pane',info.project.name,market,idle);
     await info.attach('price-pane-height',{body:String(idle)+' CSS px',contentType:'text/plain'});
     const box = (await price.boundingBox())!, x = box.x + box.width * .64, y = box.y + box.height * .45;
-    if (isMobile) await page.touchscreen.tap(x,y); else await page.mouse.move(x,y);
-    await expect(overlay).toBeVisible();
+    const held = isMobile ? await holdChart(page, browserName === 'chromium', { x, y }) : undefined;
+    if (!isMobile) await page.mouse.move(x,y);
+    await expect(host).toHaveAttribute('data-inspecting', '');
     await expect(overlay.locator('.ohlc-header,.candle-ohlc').first()).toContainText('C ');
     await expect.poll(() => height(price)).toBe(idle);
     if (market === 'mexc') await expect(overlay.locator('.mexc-inspect-volume')).toHaveText('成交量 25 · MA20 量 25');
@@ -85,14 +89,15 @@ for (const [market, url] of [
       inPricePlot: true, headlineFits: true, volumeFits: true, separateVolume: true,
     });
     await screenshot('inspection');
-    if (isMobile) {
-      await page.touchscreen.tap(box.x + box.width - 2,y); // future whitespace
+    if (held) {
+      await held.release();
     } else {
       await page.mouse.click(x,y);
-      await expect(overlay).toBeVisible();
+      await expect(host).toHaveAttribute('data-inspecting', '');
       await page.mouse.move(1,1);
     }
-    await expect(overlay).toBeHidden();
+    await expect(host).not.toHaveAttribute('data-inspecting', '');
+    await expect(overlay).toBeVisible();
     await expect.poll(() => height(price)).toBe(idle);
     const manage = page.locator('.chart-toolbar').getByRole('button', { name:'管理指標', exact:true });
     await expect(manage).toBeVisible();

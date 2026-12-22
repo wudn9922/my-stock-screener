@@ -70,6 +70,44 @@ class EarningsTrendTest(unittest.TestCase):
         row, = self.receipts("LULU", "US")
         self.assertEqual(row["url"], "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=LULU&type=10-Q")
 
+    LULU_ENDS = ["2024-10-27", "2025-02-02", "2025-05-04", "2025-08-03", "2025-11-02",
+                 "2026-02-01", "2026-05-03", "2026-08-02", "2026-11-01"]
+    LULU_BODY = """Net revenue decreased 9% to $2.3 billion.
+Gross margin decreased 170 basis points to 53.9%. This includes $85.5 million of tariff refunds (1) which increased gross margin by 360 basis points.
+Income from operations decreased 39% to $266.2 million and operating margin decreased 560 basis points to 11.4%. The tariff refunds (1) of $85.5 million increased operating margin by 360 basis points.
+For 2026, the Company now expects net revenue to be in the range of $10.260 billion to $10.360 billion. Diluted earnings per share are now expected to be in the range of $9.34 to $9.59 for the year, or $9.56 to $9.78 excluding the costs associated with the exit of the footwear category."""
+
+    def lulu(self, body=LULU_BODY, day="2026-12-08", eps=(4.97, 1.69, 2.92, 1.74)):
+        write(self.folder, "LULU", [490.661e6, 1042.168e6, 438.625e6, 523.814e6, 435.9e6, 812.29e6, 276.946e6, 453.653e6, 266.2e6],
+              [351.87e6, 748.403e6, 314.572e6, 370.905e6, 306.835e6, 586.871e6, 195.048e6, 329.223e6, 191.5e6], ends=self.LULU_ENDS)
+        path = Path(self.folder, "LULU.json")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["quarterly"]["values"]["epsDiluted"] = [2.87, 6.08, 2.6, 3.1, 2.59, *eps]
+        path.write_text(json.dumps(data), encoding="utf-8")
+        row, = q.earnings_trend_receipts(public("LULU", "US", "2026-11-01"), date(2026, 12, 23), financials=self.folder,
+                                         releases=[dict(date=day, body=body, url="https://www.sec.gov/x")])
+        return row
+
+    def test_a_tariff_refund_is_taken_out_of_the_latest_quarter_first(self):
+        row = self.lulu()
+        self.assertIn("營業利益分別年減 58.5%、年減 13.4%", row["excerpt"])
+        self.assertIn("已扣除公司新聞稿所列一次性收益 85.5 百萬美元", row["excerpt"])
+        self.assertEqual(row["number"], "19.8%")
+        self.assertIn("財測低標 9.34 美元低於近四季合計，但幅度較小，兩者不相加", row["excerpt"])
+
+    def test_lower_guidance_replaces_the_carry_and_is_not_added(self):
+        row = self.lulu(self.LULU_BODY.replace("$9.34", "$8.00"))
+        self.assertEqual(row["number"], f"{(1 - 8 / 11.32) * 100:.1f}%")
+        self.assertIn("因此採用財測，兩者不相加", row["excerpt"])
+
+    def test_a_release_for_another_quarter_or_another_period_changes_nothing(self):
+        plain = self.lulu("")
+        self.assertIn("年減 38.9%", plain["excerpt"])
+        self.assertEqual(self.lulu(day="2026-09-03"), plain)
+        self.assertEqual(self.lulu("In the first three quarters, tariff refunds of $250.0 million increased operating margin."), plain)
+        self.assertEqual(self.lulu("Operating income, excluding tariff refunds of $85.5 million, decreased."), plain)
+        self.assertEqual(self.lulu("Adjusted diluted earnings per share are expected to be $7.00 to $7.20 for the year."), plain)
+
 
 if __name__ == "__main__":
     unittest.main()

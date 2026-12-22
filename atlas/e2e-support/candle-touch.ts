@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 type XY = { x: number; y: number; };
 type Contact = XY & { id: number; };
 /** Chromium sends trusted multi-point hardware input through CDP. WebKit's
@@ -24,4 +24,18 @@ export async function touchSequence(page: Page, chromium: boolean) {
     },{type,pts,changed});
   }
   return {point, send, close: async () => { await cdp?.detach(); }};
+}
+
+/** Press and hold one finger like a TradingView user: wait for the chart's own
+ * long-press recognition (crosshair + data-inspecting), then move or lift it.
+ * Lifting must end the inspection; callers assert what remains afterwards. */
+export async function holdChart(page: Page, chromium: boolean, at: XY, id = 11) {
+  const gesture = await touchSequence(page, chromium);
+  let last = gesture.point(at, id);
+  await gesture.send('touchStart', [last]);
+  await expect(page.locator('.chart-host').first()).toHaveAttribute('data-inspecting', '');
+  return {
+    move: async (to: XY) => { last = gesture.point(to, id); await gesture.send('touchMove', [last]); },
+    release: async () => { await gesture.send('touchEnd', [], [last]); await gesture.close(); },
+  };
 }

@@ -5,7 +5,8 @@ earnings filings of US companies that already have a conservative PE report, and
 filing's Exhibit 99.1 text once per accession (two EDGAR requests per filing, shared cooldown,
 declared SEC contact only). It also reads the EDGAR submissions list of US stocks still waiting
 for their first, half-year analysis, once per stock, for the earnings releases of that half year, and keeps the litigation paragraphs of each US stock's
-newest 10-Q or 10-K (see conservative_pe_sec_legal), refreshed when a newer quarterly filing exists.
+newest 10-Q or 10-K (see conservative_pe_sec_legal), refreshed when a newer quarterly filing exists. A stock
+outside the segment file has the risk-factor headings of its newest 10-K read the same way.
 `load` and `load_legal` are offline and gives the analysis the newest releases within its window. SEC filings are
 public records; the text is kept only as model input, never published.
 """
@@ -38,6 +39,7 @@ LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
+RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
 LEGAL_READER = 2  # the whole note (was cut at 12,000 characters): notes kept by an older reader are read again
 READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
@@ -260,7 +262,52 @@ def read_legal(http, cache, symbol, submissions, cik, today):
     return True
 
 
-def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None):
+def annual_filing(submissions, cik, today):
+    """The newest original 10-K of the last 540 days with its fiscal year end, or None."""
+    if not isinstance(submissions, dict) or str(submissions.get("cik", "")).lstrip("0") != str(int(cik)):
+        return None
+    recent = (submissions.get("filings") or {}).get("recent") or {}
+    columns = [recent.get(key) for key in ("form", "accessionNumber", "filingDate", "reportDate", "primaryDocument")]
+    if not all(isinstance(column, list) for column in columns):
+        return None
+    rows = [dict(accession=accession, date=day, periodEnd=end,
+                 url="https://www.sec.gov" + folder(cik, accession) + document)
+            for form, accession, day, end, document in zip(*columns, strict=False)
+            if form == "10-K" and isinstance(accession, str) and ACCESSION.fullmatch(accession)
+            and isinstance(document, str) and DOCUMENT.fullmatch(document) and iso_day(day) and iso_day(end)
+            and end <= day and 0 <= (today - iso_day(day)).days <= 540]
+    return max(rows, key=lambda row: row["date"], default=None)
+
+
+def valid_risks(row):
+    from scripts.build_conservative_pe import valid_risk_factors
+    return (isinstance(row, dict) and isinstance(row.get("accession"), str) and ACCESSION.fullmatch(row["accession"])
+            and iso_day(row.get("date")) is not None and iso_day(row.get("periodEnd")) is not None
+            and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
+            and valid_risk_factors(row.get("headings")))
+
+
+def risks_due(cache, symbol, today):
+    checked = iso_day(read_document(cache, symbol).get("risksCheckedOn"))
+    return checked is None or (today - checked).days >= RISK_RECHECK_DAYS
+
+
+def read_risks(http, cache, symbol, submissions, cik, today):
+    """Keep the newest 10-K's own risk-factor headings; one document request only when the filing is new."""
+    from scripts.build_conservative_pe import risk_factors
+    filing, old = annual_filing(submissions, cik, today), read_document(cache, symbol).get("risks")
+    if filing is None or (valid_risks(old) and old["accession"] == filing["accession"]):
+        keep(cache, symbol, None, today, risks_checked_on=today.isoformat())
+        return False
+    headings, reason = risk_factors(http.get(filing["url"]))
+    print(f"sec_risk_headings symbol={symbol} count={len(headings)} reason={reason or '-'}", flush=True)
+    # A 10-K without readable headings is remembered too, so it is not read again.
+    keep(cache, symbol, None, today, risks=dict(filing, headings=headings), risks_checked_on=today.isoformat())
+    return True
+
+
+def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None,
+         risks=None, risks_checked_on=None):
     document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
             if (release is None or row["accession"] != release["accession"])
@@ -277,6 +324,10 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
         payload["legalReader"] = LEGAL_READER  # every legal lookup is made by this reader
     elif isinstance(document.get("legalReader"), int):
         payload["legalReader"] = document["legalReader"]
+    if risks is not None or valid_risks(document.get("risks")):
+        payload["risks"] = risks if risks is not None else document["risks"]
+    if risks_checked_on or iso_day(document.get("risksCheckedOn")):
+        payload["risksCheckedOn"] = risks_checked_on or document["risksCheckedOn"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -396,6 +447,14 @@ def unread_releases(cache, symbols, today):
     return sorted(rows, key=lambda row: (row["date"], row["symbol"]), reverse=True)
 
 
+def outside_segments(symbols):
+    """Stocks without a readable row in the segment file, in the given order."""
+    from scripts.build_conservative_pe import SecSegments, valid_segment_row
+    rows = SecSegments().rows
+    # No segment file restored: say nothing rather than read every stock's 10-K again.
+    return [symbol for symbol in dict.fromkeys(symbols) if rows and not valid_segment_row(rows.get(symbol))]
+
+
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
           financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
@@ -420,13 +479,16 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                and (Path(reports) / path.name).is_file() and path.stem in ciks]
     legal_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
                   if legal_due(cache, symbol, today)][:history]
+    risk_todo = [symbol for symbol in outside_segments([*order, *covered])
+                 if risks_due(cache, symbol, today)][:history]
     if focus_only:
         named = set(focus)
+        risk_todo = [symbol for symbol in risk_todo if symbol in named]
         waiting = [symbol for symbol in waiting if symbol in named]
         legal_todo = [symbol for symbol in legal_todo if symbol in named]
     adr = [symbol for symbol in ADR_CIKS
            if (Path(reports) / f"{symbol}.json").is_file() and (not focus_only or symbol in focus)]
-    if not todo and not waiting and not legal_todo and not adr:
+    if not todo and not waiting and not legal_todo and not risk_todo and not adr:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -443,11 +505,13 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             kept += 1
-        for symbol in dict.fromkeys([*waiting, *legal_todo]):
+        for symbol in dict.fromkeys([*waiting, *legal_todo, *risk_todo]):
             try:
                 cik = ciks[symbol]
                 submissions = json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json"))
                 if symbol in legal_todo and read_legal(http, cache, symbol, submissions, cik, today):
+                    kept += 1
+                if symbol in risk_todo and read_risks(http, cache, symbol, submissions, cik, today):
                     kept += 1
                 if symbol not in waiting:
                     continue
@@ -525,6 +589,20 @@ def load_legal(public, today, *, cache=CACHE):
             or not (text := legal_note.legal_excerpt(row["body"]))):
         return None
     return dict(url=row["url"], date=row["date"], form=row["form"], body=row["body"], excerpt=text)
+
+
+def load_risks(public, today, *, cache=CACHE):
+    """The newest 10-K's risk-factor headings, offline, when they belong to the baseline's fiscal year."""
+    if public.get("market") != "US":
+        return None
+    row = read_document(cache, public.get("symbol")).get("risks")
+    annual = iso_day((public.get("baseline") or {}).get("annualEnd"))
+    if (not valid_risks(row) or not row["headings"] or annual is None or iso_day(row["date"]) > today
+            or abs((iso_day(row["periodEnd"]) - annual).days) > 7 or (today - annual).days > 540
+            or (today - iso_day(row["periodEnd"])).days > 540):
+        return None
+    return dict(url=row["url"], date=row["date"], periodEnd=row["periodEnd"], facts={}, metric="operating-income",
+                riskFactors=list(row["headings"]))
 
 
 def main():
