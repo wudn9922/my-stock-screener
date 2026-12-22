@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 from typing import NamedTuple
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 from zoneinfo import ZoneInfo
 import xml.etree.ElementTree as ET
 
@@ -220,6 +220,7 @@ NEWS_NOISE = {
         r"gains?|declines?|climbs?|hits?|breaks? (?:above|below)|edge[sd]? (?:higher|lower)|"
         r"is nosediving|up \d|down \d)\b|\b(?:up|down) \d+(?:\.\d+)?% (?:since|today|this week)\b|"
         r"\b(?:unusual volume alert|seasonal returns chart|stock price, news, quote & history|precision trading)\b|"
+        r"\bstock (?:out|under)performs\b|盤中焦點股|三大法人|[買賣]超|"
         r"股價.{0,12}(?:上漲|下跌|大漲|大跌|漲停|跌停|轉強|轉弱|創新高|創新低)|"
         r"(?:盤中|收盤|開盤).{0,15}(?:漲|跌|平盤)|股價漲跌|"
         r"重挫|失守|跌破|站上|收復|血洗|噴出|慘跌|急殺|爆量|漲停|跌停|"
@@ -235,6 +236,11 @@ QUOTE_PAGE = re.compile(
     r"\bstock price,? news\b|\bstock price and data\b|\bstock price today\b|\blive (?:streaming )?share prices\b|"
     r"\(\$?[A-Z0-9.]{1,10}\) stock chart\s*$|\bstock quote\s*$|"
     r"【\s*\d{1,2}:\d{2}\s*即時新聞】|【[^】]{0,12}股價(?:漲幅|跌幅)】|即時股價變動|即時報價", re.I)
+# Law firms advertising for clients repeat one story for months and say nothing new about the company.
+CLIENT_AD = re.compile(
+    r"\b(?:lost|lose) money on\b|\b(?:shareholder|investor|stock market|class action|deadline|fraud) (?:alert|reminder|notice)\b|"
+    r"\blaw (?:offices?|firm)\b|\bLLP\b|\binvestors? (?:who|with|have until|are (?:encouraged|urged|notified|reminded)|notified)\b|"
+    r"\blegal news:|\blead plaintiff\b", re.I)
 # Two outlets repeating one release share its figures; years and plain integers are not enough.
 TITLE_FIGURE = re.compile(r"\d+(?:[.,]\d+)+%?|\d+%")
 
@@ -264,8 +270,10 @@ RIVAL_QUERY_ZH = "競爭 OR 對手 OR 追趕 OR 搶單 OR 威脅 OR 市占 OR �
 RISK_NEWS = re.compile(
     r"\b(?:lawsuits?|litigation|sued|sues|settle(?:s|d|ment)?|verdicts?|jury|court|investigations?|probes?|"
     r"subpoena|fined?|fines|penalt(?:y|ies)|recalls?|antitrust|regulat\w*|tariffs?|sanctions?|"
-    r"competition|competitors?|rivals?|market share|downgrad\w*|(?:cuts?|lowers?|slashes?) (?:its )?(?:guidance|outlook|forecast))\b|"
-    r"訴訟|官司|和解|判決|法院|調查|罰款|裁罰|召回|反壟斷|法規|關稅|禁令|制裁|競爭|對手|追趕|挑戰|搶單|威脅|市占|降評|下修",
+    r"competition|competitors?|rivals?|market share|downgrad\w*|(?:cuts?|lowers?|slashes?) (?:its )?(?:guidance|outlook|forecast)|"
+    r"impairments?|write-?downs?|slowdown|slowing|declines?|declining|weak(?:er|ness)?|misses|headwinds?|cautious(?:ly)?)\b|"
+    r"訴訟|官司|和解|判決|法院|調查|罰款|裁罰|召回|反壟斷|法規|關稅|禁令|制裁|競爭|對手|追趕|挑戰|搶單|威脅|市占|降評|下修|"
+    r"衰退|下滑|虧損|庫存|存貨|減損|隱憂|示警",
     re.I,
 )
 RISK_LIMIT = {REFRESH_DAYS: 4, FIRST_LOOKBACK_DAYS: 8}
@@ -279,23 +287,41 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
         raise Invalid("Public company name unavailable")
     query = f'"{alias}" (股票 OR 財報 OR {ticker})' if language else f'"{alias}" (stock OR earnings OR {ticker})'
     # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
-    found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
+    # Either feed is enough; both together also give some headlines the article's own extract.
+    second = [bing_rows(session, words, language, alias, ticker, today, days) for words in BING_QUERIES[language]]
+    try:
+        found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
+    except (RssUnavailable, requests.Timeout) as error:
+        if not any(second):
+            raise
+        print(f"news_second_feed symbol={symbol} reason={rss_reason(error)}", flush=True)
+        found = {}
+    found.update(second[0] | second[3])
     feeds = []
-    for terms in ((LEGAL_QUERY_ZH, RIVAL_QUERY_ZH) if language else (LEGAL_QUERY_EN, RIVAL_QUERY_EN)):
+    for terms, extra in zip((LEGAL_QUERY_ZH, RIVAL_QUERY_ZH) if language else (LEGAL_QUERY_EN, RIVAL_QUERY_EN), second[1:3], strict=True):
         try:
             rows = news_feed(session, f'"{alias}" ({terms}) when:{days}d', language, alias, ticker, today, days)
         except (RssUnavailable, Invalid, requests.RequestException, ET.ParseError):
             rows = {}  # the general search still stands; risk headlines are an addition, never a requirement
-        feeds.append({url: row for url, row in rows.items() if RISK_NEWS.search(row["title"])})
+        feeds.append({url: row for url, row in (rows | extra).items() if RISK_NEWS.search(row["title"])})
+        found.update((url, row) for url, row in extra.items() if not RISK_NEWS.search(row["title"]))
     risky = {url: row for feed in feeds for url, row in feed.items()}
     risky.update((url, row) for url, row in found.items() if RISK_NEWS.search(row["title"]))
 
     def distinct(rows, kept):
         out = []
         for row in sorted(rows, key=lambda row: row["date"], reverse=True):
-            if not any(same_story(row["title"], other["title"]) for other in kept + out):
+            same = next((other for other in kept + out if same_story(row["title"], other["title"])), None)
+            if same is None:
                 out.append(row)
+            elif "snippet" in row and "snippet" not in same and same in out:
+                out[out.index(same)] = row  # the same story, with something to read
         return out
+
+    def readable_first(rows):
+        """Headlines with an extract say what happened, so they go before bare titles."""
+        parts = [row for row in rows if "snippet" in row], [row for row in rows if "snippet" not in row]
+        return [row for part in parts for row in (spread_by_month(part, today) if first else part)]
 
     # Lawsuits, regulators and rivals first, so trimming never drops them for another earnings headline.
     first = days > REFRESH_DAYS
@@ -306,14 +332,12 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     for rows in (legal.values(), rival.values(), general):
         kept = distinct(rows, seen)
         seen += kept
-        groups.append(spread_by_month(kept, today) if first else kept)
+        groups.append(readable_first(kept))
     # Alternate legal and rival headlines so each kind keeps about half the slots.
     risk = [group[i] for i in range(max(map(len, groups), default=0)) for group in groups if i < len(group)]
     risk = risk[:limit]
     rest = distinct([row for url, row in found.items() if url not in risky], risk)
-    if not first:
-        return (risk + rest)[:8]
-    return (risk + spread_by_month(rest, today))[:FIRST_NEWS_LIMIT]
+    return (risk + readable_first(rest))[:FIRST_NEWS_LIMIT if first else 8]
 
 
 def spread_by_month(rows, today):
@@ -330,6 +354,65 @@ def news_feed(session, query, language, alias, ticker, today, days):
         "q": query, "hl": "zh-TW" if language else "en-US", "gl": "TW" if language else "US",
         "ceid": "TW:zh-Hant" if language else "US:en",
     }, timeout=25, allow_redirects=False)
+    found = {}
+    for item in rss_rows(response):
+        url, title = item.findtext("link", ""), item.findtext("title", "").strip()
+        source = item.findtext("source", "")
+        title = title.removesuffix(" - " + source) if source else title
+        if (https(url) and urlparse(url).hostname == "news.google.com" and urlparse(url).path.startswith("/rss/articles/")
+                and len(url) <= 4096):
+            row = headline_row(url, title, source, item.findtext("pubDate", ""), language, alias, ticker, today, days)
+            if row:
+                found.setdefault(url, row)
+    return found
+
+
+# A second free feed: it answers when Google refuses the runner, and its short extract says more than a title.
+# Plain words find more here than an OR query does. Results, courts, rivals, then what is going wrong or anything at all.
+BING_QUERIES = {True: ("{} 財報 營收", "{} 訴訟 調查", "{} 競爭 市占", "{} 毛利率 衰退"),
+                False: ("{} earnings guidance", "{} lawsuit investigation", "{} competition risk", '"{}"')}
+SNIPPET_CHARS = {True: 130, False: 260}
+
+
+def article_url(link):
+    """The publisher's own address inside Bing's redirect link."""
+    from scripts import conservative_pe_quantitative as quantitative
+
+    parsed = urlparse(link)
+    if parsed.hostname != "www.bing.com" or parsed.path != "/news/apiclick.aspx":
+        return None
+    target = parse_qs(parsed.query).get("url", [""])[0]
+    return target if quantitative.public_url(target) and len(target) <= 600 else None
+
+
+def bing_feed(session, query, language, alias, ticker, today, days):
+    response = session.get("https://www.bing.com/news/search", params={
+        "q": query.format(alias), "format": "rss", "mkt": "zh-TW" if language else "en-US",
+        "setlang": "zh-hant" if language else "en-us",
+    }, timeout=25, allow_redirects=False)
+    found = {}
+    for item in rss_rows(response):
+        url = article_url(item.findtext("link", ""))
+        source = next((node.text or "" for node in item if node.tag.rsplit("}", 1)[-1] == "Source"), "")
+        row = url and headline_row(url, " ".join(item.findtext("title", "").split()), source,
+                                   item.findtext("pubDate", ""), language, alias, ticker, today, days)
+        if not row:
+            continue
+        text = " ".join(re.sub(r"<[^>]+>", " ", item.findtext("description", "")).split())
+        if alias.casefold() in text.casefold():  # otherwise it is the site's own boilerplate
+            row["snippet"] = text[:SNIPPET_CHARS[language]]
+        found.setdefault(url, row)
+    return found
+
+
+def bing_rows(*args):
+    try:
+        return bing_feed(*args)
+    except (RssUnavailable, Invalid, requests.RequestException, ET.ParseError):
+        return {}
+
+
+def rss_rows(response):
     if response.status_code in {408, 429, 500, 502, 503, 504}:
         raise RssUnavailable(f"rss-http-{response.status_code}")
     if response.status_code != 200 or len(response.content) > 2_000_000:
@@ -337,29 +420,28 @@ def news_feed(session, query, language, alias, ticker, today, days):
     root = ET.fromstring(response.content)
     if root.tag != "rss" or root.find("channel") is None:
         raise Invalid("RSS unavailable")
-    found = {}
-    for item in root.findall("./channel/item"):
-        url, title = item.findtext("link", ""), item.findtext("title", "").strip()
-        source = item.findtext("source", "")
-        title = title.removesuffix(" - " + source) if source else title
-        try:
-            day = email.utils.parsedate_to_datetime(item.findtext("pubDate", "")).date()
-        except (ValueError, TypeError, AttributeError):
-            continue
-        if (re.search(r"排行榜|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
-                or news_noise_reason(title)):
-            continue
-        matches = alias in title if language else re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", title, re.I)
-        finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
-            r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
-        if (https(url) and urlparse(url).hostname == "news.google.com" and urlparse(url).path.startswith("/rss/articles/")
-                and len(url) <= 4096 and matches and (finance or SUBSTANTIVE_NEWS.search(title) or RISK_NEWS.search(title)) and 0 <= (today - day).days <= days):
-            row = {"url": url, "date": day.isoformat(), "title": title[:300]}
-            publisher = " ".join(source.split())[:80]
-            if publisher:
-                row["publisher"] = publisher  # lets the model weigh the outlet; the RSS link hides it
-            found.setdefault(url, row)
-    return found
+    return root.findall("./channel/item")
+
+
+def headline_row(url, title, source, published, language, alias, ticker, today, days):
+    """The row for a dated headline about this company's business, or None."""
+    try:
+        day = email.utils.parsedate_to_datetime(published).date()
+    except (ValueError, TypeError, AttributeError):
+        return None
+    if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
+            or CLIENT_AD.search(title) or news_noise_reason(title)):
+        return None
+    matches = alias in title if language else re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", title, re.I)
+    finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
+        r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
+    if not (matches and (finance or SUBSTANTIVE_NEWS.search(title) or RISK_NEWS.search(title)) and 0 <= (today - day).days <= days):
+        return None
+    row = {"url": url, "date": day.isoformat(), "title": title[:300]}
+    publisher = " ".join(source.split())[:80]
+    if publisher:
+        row["publisher"] = publisher  # lets the model weigh the outlet; the RSS link hides it
+    return row
 
 
 SEGMENT_PARSER_VERSION = 4
@@ -1006,7 +1088,7 @@ def validate_answer(raw, news, segments):
         pair = (ref["url"], ref["date"])
         if pair not in allowed:
             raise ProviderInvalid("validation:citation-not-in-input")
-        selected[pair] = {k: v for k, v in allowed[pair].items() if k != "excerpt"}
+        selected[pair] = {k: v for k, v in allowed[pair].items() if k not in {"excerpt", "snippet"}}
     if excerpt is not None and (not segments or excerpt not in segments["facts"]):
         raise ProviderInvalid("validation:segment-not-in-input")
     risks = {row["text"]: row for row in getattr(news, "risks", [])}
@@ -1729,6 +1811,10 @@ def build_prompt(public, news, segments, row=None):
         prompt = (prefix + " A news item with an excerpt is the company's own SEC filing: an earnings release, or the "
                   "lawsuits and contingencies note of its latest 10-Q or 10-K (amounts, settlements, rulings, reserves); "
                   "read it before the headlines and cite it by url and date like any news item. Input:\n" + delimiter)
+    if any(row.get("snippet") for row in news):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A news snippet is a short extract of that article: take the cause, dates and reported figures "
+                  "from it and say 新聞摘要; its figures are context, never a quantitativeSource. Input:\n" + delimiter)
     if window > REFRESH_DAYS:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + f" This is the stock's first analysis: the input spans about {window} days, so weigh "
@@ -1753,7 +1839,11 @@ def build_prompt(public, news, segments, row=None):
                      or request_tokens(row, candidate) <= GROQ_MINUTE_TOKENS)):
             break
         longest = max([*announcements, *evidence["news"]], key=lambda item: len(item.get("excerpt", "")), default=None)
-        if len(evidence["news"]) > 1:
+        # Three extracts are worth more than the last headlines; four headlines are worth more than an extract.
+        extracts = [row for row in evidence["news"] if "snippet" in row]
+        if extracts and (len(extracts) > 3 or len(evidence["news"]) <= 4):
+            del extracts[-1]["snippet"]
+        elif len(evidence["news"]) > 1:
             evidence["news"].pop()
         elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
             text = longest["excerpt"]
