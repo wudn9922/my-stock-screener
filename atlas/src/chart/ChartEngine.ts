@@ -62,7 +62,7 @@ import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
-import { calendarDate, getMarketProfile, isIndexSymbol, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession } from '../ui/foreignSessionSelection';
 import { PressInspectionGate } from './PressInspection';
 import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
@@ -324,11 +324,11 @@ export class ChartEngine {
   }
   /** Taiwan stocks and every index share the narrow phone axis with its own volume pane. */
   private compactScale() {
-    return !!this.compactPhone?.matches && (/\.TWO?$/.test(this.symbol) || isIndexSymbol(this.symbol));
+    return !!this.compactPhone?.matches && (/\.TWO?$/.test(this.symbol) || isPublishedIndex(this.symbol));
   }
   /** Index levels in the thousands read in whole points on a phone; cents only cost width. */
   private wholePoints() {
-    return !!this.compactPhone?.matches && isIndexSymbol(this.symbol) && Math.abs(this.latestPrice ?? 0) >= 1000;
+    return !!this.compactPhone?.matches && isPublishedIndex(this.symbol) && Math.abs(this.latestPrice ?? 0) >= 1000;
   }
   private axisPrice(price: number) {
     return this.wholePoints() ? formatPrice(price, 0) : this.priceFormatter?.(price) ?? formatPrice(price, this.pricePrecision);
@@ -735,7 +735,7 @@ export class ChartEngine {
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
       && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale
         // An index without any volume (such as ^VIX) gets no empty pane.
-        || (this.compactScale() && (!isIndexSymbol(this.symbol) || this.bars.some(bar => bar.volume > 0)))
+        || (this.compactScale() && (!isPublishedIndex(this.symbol) || this.bars.some(bar => bar.volume > 0)))
         || this.mapper?.calendar === 'continuous-utc'));
   }
   private placeDailyVolume(separate: boolean) {
@@ -1365,7 +1365,7 @@ export class ChartEngine {
             ? compactVolume ? inspectionVolume(value, volumeSymbol, average) : formatMarketVolume(value, volumeSymbol, average && marketVolumeUnit(volumeSymbol) === '股' ? 0 : 3)
             : formatPrice(value, 2);
       const short = hidden || value === null || !compactVolume ? null
-        : format === 'volume' ? indexVolumeShort(value, volumeSymbol)
+        : format === 'volume' ? indexVolumeShort(value, volumeSymbol, average)
         : this.wholePoints() ? formatPrice(value, 0) : null;
       const measured = format === 'volume' && !hidden && value !== null;
       const observation = measured && auctionWithoutSize && !target.hasAttribute('data-volume-average');
