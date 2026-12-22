@@ -13,6 +13,7 @@ import time
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
+from revenue_consistency import repair_document
 from sec_client import FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import resolve_user_agent
 import sec_history_heal as history
@@ -74,9 +75,30 @@ def market_caps(report):
             if isinstance(row, list) and len(row) > max(at, name)}
 
 
-def order_behind(behind, retry):
+def scenario_keys(report):
+    """US stocks with a published conservative P/E scenario."""
+    stress = read_json(report / "conservative-pe-stress.json")
+    rows = stress.get("rows") if isinstance(stress, dict) else None
+    return {path.stem for path in (report / "conservative-pe").glob("*.json")} | set(rows if isinstance(rows, dict) else ())
+
+
+def scenario_candidate(document):
+    """Ten years of positive EPS, or five rising ones: about the rule of conservativePe.ts assessEligibility. A missing
+    quarter withdraws the scenario (scripts/build_conservative_pe.py), so the published list alone would forget it."""
+    values = document["annual"]["values"]
+    pairs = list(zip(*(values.get(name) or [None] * len(document["annual"]["end"]) for name in ("epsDiluted", "epsBasic")),
+                     strict=False))[-10:]
+    eps = [diluted if diluted is not None else basic for diluted, basic in pairs]
+    if len(eps) < 5 or any(value is None or value <= 0 for value in eps[-5:]):
+        return False
+    return (all(old < new for old, new in zip(eps[-5:], eps[-4:], strict=False))
+            or len(eps) == 10 and all(value is not None and value > 0 for value in eps))
+
+
+def order_behind(behind, retry, first=frozenset()):
     """
-    Files behind SEC, mostly the largest companies first with a share by waiting time, and a share of retries.
+    Files behind SEC: the stocks in `first`, then mostly the largest companies with a share by waiting time, and a
+    share of retries.
     behind / retry: [(market cap, last attempt, stored quarter end, key)] → keys.
     """
     def mixed(entries):
@@ -84,7 +106,8 @@ def order_behind(behind, retry):
         waiting = [entry[-1] for entry in sorted(entries, key=lambda entry: entry[1:])]
         return list(dict.fromkeys(fin.interleave(large, waiting, SMALL_SHARE)))
 
-    return fin.interleave(mixed(behind), mixed(retry), RETRY_SHARE)
+    urgent = [entry[-1] for entry in sorted([*behind, *retry], key=lambda entry: (-entry[0], entry[-1])) if entry[-1] in first]
+    return list(dict.fromkeys([*urgent, *fin.interleave(mixed(behind), mixed(retry), RETRY_SHARE)]))
 
 
 def gap_items(index):
@@ -134,6 +157,15 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
         if status != "ok":
             unreadable += 1
             continue
+        if corrected := repair_document(doc, today.isoformat()):
+            # Before anything is compared with SEC: a revenue in the wrong scale would block the newest quarter.
+            history.coverage().regrade(corrected, set())
+            write_atomic(str(out / f"{key}.json"), corrected)
+            doc = corrected
+            if key in items:
+                items[key].update(fin.index_item(doc, items[key].get("checkedAt"), items[key].get("lastListed")))
+            stats["revenueCorrected"] = stats.get("revenueCorrected", 0) + 1
+            print(f"{key}: revenue corrected from the file's own statements")
         docs[key] = doc
         item = items.setdefault(key, fin.index_item(doc))
         end, _ = quarter_observation(doc)
@@ -168,7 +200,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
                 and (last is None or waited >= (CURRENT_RECHECK_DAYS if filed and not pending_annual_date
                                                 else RECHECK_DAYS))):
             fallback.append((bool(filed), last or datetime.min.date(), not stale, key))
-    queue, rest = order_behind(behind, retry), [entry[-1] for entry in sorted(fallback)]
+    first = scenario_keys(report) | {entry[-1] for entry in (*behind, *retry) if scenario_candidate(docs[entry[-1]])}
+    queue, rest = order_behind(behind, retry, first), [entry[-1] for entry in sorted(fallback)]
     gapped = [entry[-1] for entry in sorted(incomplete)]
     stats.update(due=len(behind) + len(retry) + len(fallback), behind=len(behind) + len(retry), annualReceipts=0,
                  gapsDue=len(gapped), healed=0)

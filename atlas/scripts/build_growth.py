@@ -83,6 +83,7 @@ import tw_capital_reductions as capital_reductions
 import tw_splits
 import tw_stock_dividends as stock_dividends
 from financial_basis_review import checks as basis_checks, comparison_section, financial_issuers
+from revenue_consistency import SAME_END_DAYS, assess, comparable_growth, repair_scale, versions_of
 from us_fiscal_basis import select_statement_periods
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
@@ -168,6 +169,7 @@ def read_periods(section, quarterly, market=None):
     eps_quality = section.get("epsQuality") if isinstance(section.get("epsQuality"), list) else []
     revenue, shares = column(values, "revenue", count), column(values, "dilutedShares", count)
     income = column(values, "netIncome", count)
+    cost, gross = column(values, "costOfRevenue", count), column(values, "grossProfit", count)
     periods = []
     for i, end in enumerate(ends):
         day = parse_day(end)
@@ -192,6 +194,7 @@ def read_periods(section, quarterly, market=None):
         periods.append({
             "end": end, "day": day, "fy": fy, "fq": fq,
             "epsD": eps_d[i], "epsB": eps_b[i], "rev": revenue[i], "shares": shares[i], "ni": income[i],
+            "cost": cost[i], "gross": gross[i],
             # a gated Q4 still anchors this filing block's recency (dropping it could switch to a shorter block)
             "gatedQ4Eps": bool(gated and q4),
             "gatedEps": gated,
@@ -638,8 +641,32 @@ def corrected_quarters(files):
             and (quarters := gaps.replaced_quarters(document, (gaps.WRONG_QUARTER, gaps.CUMULATIVE_QUARTER)))}
 
 
-def financials_blocks(document, today, *, financial_issuer=False, symbol=None):
-    """→ (quality level, quarterly block, annual block) of one financials document, or None."""
+def frames_revenue_yoy(block, day):
+    """The SEC frames' revenue YoY of the fiscal year that ends on `day`, or None."""
+    newest = parse_day(block.get("end")) if block else None
+    if newest is None:
+        return None
+    slot = round((newest - day).days / 365.25)
+    if not 0 <= slot < len(block["rev"]) or abs((newest - day).days - slot * 365.25) > SAME_END_DAYS:
+        return None
+    return block["rev"][slot]
+
+
+def us_annual_pair(document, quarterly, annual, events, frames=None):
+    """default_pair, except that revenue growth over a year whose revenue contradicts its own statement is the growth
+    of the proven revenue, or null (revenue_consistency.py)."""
+    facts = {year["end"]: assess(year, quarterly, versions_of(document, year["day"])) for year in annual}
+
+    def pair(current, base):
+        value, turn, revenue = default_pair(current, base, events)
+        return value, turn, comparable_growth(current, base, facts[current["end"]], facts[base["end"]], revenue, growth_pct,
+                                              frames_revenue_yoy(frames, current["day"]))
+    return pair
+
+
+def financials_blocks(document, today, *, financial_issuer=False, symbol=None, frames=None):
+    """→ (quality level, quarterly block, annual block) of one financials document, or None.
+    frames: the symbol's annual SEC frames block, only a witness for suspect annual revenue."""
     if not isinstance(document, dict):
         return None
     events = split_events(document)
@@ -660,6 +687,9 @@ def financials_blocks(document, today, *, financial_issuer=False, symbol=None):
         restate_splits(quarterly, splits, (), dated)
         restate_splits(annual, splits, anchors, dated)
         q_pair, y_pair = tw_pair(splits, True), tw_pair(splits, False)
+    else:
+        repair_scale(quarterly, annual)
+        y_pair = us_annual_pair(document, quarterly, annual, events, frames)
     recompute_derived_q4(document, quarterly, annual, splits)
     q = (None if domestic_quarter_stale(document, today)
          else yoy_series(quarterly, True, QUARTER_SLOTS, events, today, STALE_QUARTER_DAYS, q_pair))
@@ -861,7 +891,8 @@ def build_document(files, now, extra=None, *, universe=None):
 
             candidates[key] = [(level, screen_side(q, blocked["q"]), screen_side(y, blocked["y"]))
                                for level, q, y in candidates[key]]
-        blocks = financials_blocks(document, today, financial_issuer=finance, symbol=key)
+        frames = next((y for _, _, y in candidates.get(key, []) if y and y["src"] == "frames"), None)
+        blocks = financials_blocks(document, today, financial_issuer=finance, symbol=key, frames=frames)
         if blocks is not None:
             candidates.setdefault(key, []).append(blocks)
     rows = []

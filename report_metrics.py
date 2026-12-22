@@ -20,6 +20,7 @@ from datetime import date, datetime, timezone
 import numpy as np
 import pandas as pd
 from kline_integrity import usable_frame, read_csv as read_kline_csv, tw_adjusted_analysis
+from screener_config import MAX_DAYS, UPDATE_BARS
 from scripts import jsonio
 from scripts.market_sessions import analysis_prices, market_prices
 from scripts import indicator_liquidity as liquidity
@@ -201,13 +202,86 @@ def clean_prices(df):
     return result
 
 
+# 本次執行下載的完整日 K（{CSV 絕對路徑: 清理後的日 K}），只供計算，不寫入 data/ 永久紀錄。
+ANALYSIS_HISTORY = {}
+HISTORY_BASIS_REPLACED = "atlas_history_basis_replaced"
+# 連續這麼多根不一致才算還原基準不同；較短的是單日修正，保留 CSV
+BASIS_RUN_BARS = 3
+# 價格四捨五入誤差小於此值
+BASIS_TOLERANCE = 0.0002
+# 兩側一致、中間差距超過此值的區段是來源尺度錯誤的已修正紀錄，不是股利還原
+BASIS_REPAIR_RATIO = 0.2
+
+
+def register_history(path, frame):
+    """記住同一次下載、同一還原基準的日 K；空資料清除舊紀錄。"""
+    path = os.path.abspath(path)
+    history = clean_prices(frame)
+    if history.empty:
+        ANALYSIS_HISTORY.pop(path, None)
+        return
+    history.index = history.index.normalize()
+    history.attrs["symbol"] = os.path.basename(path).removesuffix(".csv")
+    ANALYSIS_HISTORY[path] = history
+
+
+def _basis_differs(retained, history):
+    """重疊收盤價是否有連續區段不一致（從最舊一根開始，或中間一段的股利還原差距）。"""
+    gap = (retained / history - 1).abs()
+    differs = gap > BASIS_TOLERANCE
+    small = differs & (gap < BASIS_REPAIR_RATIO)
+    return bool(
+        (len(differs) >= BASIS_RUN_BARS and differs.iloc[:BASIS_RUN_BARS].all())
+        or (small.astype(int).rolling(BASIS_RUN_BARS).sum() == BASIS_RUN_BARS).any()
+    )
+
+
+def with_history(frame, path, *, split_adjusted=False):
+    """
+    以本次下載的日 K 補足計算用歷史，永久 CSV 不變。
+    比對重疊的收盤價（_basis_differs）：一致時只補 CSV 之前的日期；不一致時整段改用下載資料（最近剛更新的缺日仍取 CSV）。
+    split_adjusted：已套用官方分割係數的台股，不一致時保留原本的序列。
+    """
+    history = ANALYSIS_HISTORY.get(os.path.abspath(path))
+    if history is None or frame.empty:
+        return frame
+
+    # CSV 最後一根之後的列未通過收盤檢查；隔離日期不得由下載資料帶回
+    history = usable_frame(history.loc[:frame.index[-1]])
+    shared = frame.index.intersection(history.index)
+    if shared.empty:
+        return frame
+
+    replaced = _basis_differs(frame.loc[shared, "Close"], history.loc[shared, "Close"])
+    if replaced:
+        if split_adjusted:
+            return frame
+        recent = frame.iloc[-UPDATE_BARS:]
+        parts = [history, recent.loc[~recent.index.isin(history.index)]]
+    else:
+        older = history.loc[history.index < frame.index[0]]
+        if older.empty:
+            return frame
+        parts = [older, frame]
+
+    result = pd.concat(parts).sort_index().tail(max(len(frame), MAX_DAYS))
+    result.attrs.update(frame.attrs)
+    unknown = {day for part in parts for day in part.attrs.get(UNKNOWN_VOLUME_DATES, ())}
+    result.attrs[UNKNOWN_VOLUME_DATES] = tuple(
+        day.isoformat() for day in result.index if day.isoformat() in unknown
+    )
+    result.attrs[HISTORY_BASIS_REPLACED] = replaced
+    return result
+
+
 def read_price_csv(path):
     if not os.path.exists(path):
         return pd.DataFrame()
 
     try:
         raw = clean_prices(read_kline_csv(path, index_col=0, parse_dates=True))
-        return liquidity.preserve_raw_volume(raw, tw_adjusted_analysis(raw, os.path.basename(path).removesuffix(".csv")))
+        adjusted = tw_adjusted_analysis(raw, os.path.basename(path).removesuffix(".csv"))
+        return with_history(liquidity.preserve_raw_volume(raw, adjusted), path, split_adjusted=adjusted is not raw)
     except Exception as exc:
         print(f"⚠️ {os.path.basename(path)} 讀取失敗：{type(exc).__name__}: {exc}")
         return pd.DataFrame()
