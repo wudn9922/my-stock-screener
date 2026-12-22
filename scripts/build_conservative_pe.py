@@ -220,6 +220,7 @@ NEWS_NOISE = {
         r"gains?|declines?|climbs?|hits?|breaks? (?:above|below)|edge[sd]? (?:higher|lower)|"
         r"is nosediving|up \d|down \d)\b|\b(?:up|down) \d+(?:\.\d+)?% (?:since|today|this week)\b|"
         r"\b(?:unusual volume alert|seasonal returns chart|stock price, news, quote & history|precision trading)\b|"
+        r"\bstock (?:out|under)performs\b|盤中焦點股|三大法人|[買賣]超|"
         r"股價.{0,12}(?:上漲|下跌|大漲|大跌|漲停|跌停|轉強|轉弱|創新高|創新低)|"
         r"(?:盤中|收盤|開盤).{0,15}(?:漲|跌|平盤)|股價漲跌|"
         r"重挫|失守|跌破|站上|收復|血洗|噴出|慘跌|急殺|爆量|漲停|跌停|"
@@ -317,6 +318,11 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
                 out[out.index(same)] = row  # the same story, with something to read
         return out
 
+    def readable_first(rows):
+        """Headlines with an extract say what happened, so they go before bare titles."""
+        parts = [row for row in rows if "snippet" in row], [row for row in rows if "snippet" not in row]
+        return [row for part in parts for row in (spread_by_month(part, today) if first else part)]
+
     # Lawsuits, regulators and rivals first, so trimming never drops them for another earnings headline.
     first = days > REFRESH_DAYS
     limit = RISK_LIMIT[FIRST_LOOKBACK_DAYS if first else REFRESH_DAYS]
@@ -326,14 +332,12 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     for rows in (legal.values(), rival.values(), general):
         kept = distinct(rows, seen)
         seen += kept
-        groups.append(spread_by_month(kept, today) if first else kept)
+        groups.append(readable_first(kept))
     # Alternate legal and rival headlines so each kind keeps about half the slots.
     risk = [group[i] for i in range(max(map(len, groups), default=0)) for group in groups if i < len(group)]
     risk = risk[:limit]
     rest = distinct([row for url, row in found.items() if url not in risky], risk)
-    if not first:
-        return (risk + rest)[:8]
-    return (risk + spread_by_month(rest, today))[:FIRST_NEWS_LIMIT]
+    return (risk + readable_first(rest))[:FIRST_NEWS_LIMIT if first else 8]
 
 
 def spread_by_month(rows, today):
@@ -425,7 +429,7 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
         day = email.utils.parsedate_to_datetime(published).date()
     except (ValueError, TypeError, AttributeError):
         return None
-    if (re.search(r"排行榜|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
+    if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
     matches = alias in title if language else re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", title, re.I)

@@ -62,6 +62,12 @@ class SecondNewsTests(unittest.TestCase):
         row, = self.read(google, bing([FINE]))
         self.assertIn("snippet", row)
 
+    def test_items_with_an_extract_go_before_newer_bare_titles(self):
+        google = rss([(f"Test Inc. {what} lawsuit", TODAY - dt.timedelta(days=1 + i)) for i, what in enumerate(
+            ("settles a wage", "loses a patent", "faces a privacy", "appeals an antitrust", "wins a fraud"))]).get.return_value
+        self.assertIn("snippet", self.read(google, bing([FINE]))[0])
+        self.assertIn("snippet", self.read(google, bing([FINE]), days=m.FIRST_LOOKBACK_DAYS)[0])
+
     def test_boilerplate_old_foreign_and_unsafe_items_are_dropped(self):
         rows = self.read(DOWN, bing([
             FINE,
