@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { calendarDateOffset, marketCalendarSnapshot, marketCalendarWindow } from './fixtures/marketCalendarWindow';
 import { getMarketProfile, marketDateTime } from '../src/market-data/MarketProfile';
-import type { CalendarSession } from '../src/market-data/MarketCalendar';
+import { MarketCalendarStore, type CalendarSession } from '../src/market-data/MarketCalendar';
 import {
   MarketSpecialDayCalendar, specialDayLabel, STANDARD_SLOTS, type EstimatorMarket, type VolumeTradingCalendar,
 } from '../src/market-data/MarketSpecialDayCalendar';
@@ -118,6 +119,35 @@ describe('market-wide special rules with exchange-local trading dates', () => {
 });
 
 describe('normal history, actual denominators and geometric persistence', () => {
+  it.each([
+    ['TW', '2026-12-22', 45, 19, null], ['US', '2026-12-22', 56, 17, null],
+    ['TW', '2027-01-04', 45, 17, null], ['US', '2027-01-04', 56, 15, null],
+    ['US', '2027-01-04', 56, 14, '2026-12-30'],
+  ] as const)('%s %s reaches 20 normal sessions from a %i-day feed (old limit %i, missing close: %s)',
+    async (market, day, feedDays, oldCount, missingClose) => {
+      const symbol = symbols[market], now = open(market, day) + 12 * 300;
+      const rows = Object.entries(marketCalendarSnapshot.markets[market].sessions)
+        .filter(([date]) => date >= calendarDateOffset(day, -feedDays) && date < day);
+      const bars = [...rows.flatMap(([date, s]) => series(market, date,
+        (s.close - s.open) / 300 - Number(date === missingClose), 20_000)), ...series(market, day, 12, 30_000)];
+      const evidence: VolumeEvidence = { symbol, market, asOf: now, completedThrough: now, bars,
+        source: market === 'TW' ? 'fugle-regular-lots' : 'yahoo-us-rth' };
+      const run = async (days: number) => {
+        const calendar = new MarketCalendarStore({ url: 'https://fixture.test/calendar',
+          fetcher: async () => Response.json(marketCalendarWindow(day, days)) });
+        await calendar.ensure(now * 1000);
+        return evaluate({ symbol, day, now, evidence, calendar });
+      };
+      const previous = await run(30), expanded = await run(65);
+      expect(previous.validHistoryDays).toBe(oldCount);
+      if (missingClose) expect(previous.status).toBe('insufficient_liquidity');
+      expect(expanded).toMatchObject({ status: 'ok', validHistoryDays: 20, densityHistoryDays: 20,
+        refDate: rows.at(-1)![0], refFullDayVolume: STANDARD_SLOTS[market] * 20_000,
+        currentCumVolume: 360_000, rvol20SameTime: 1.5 });
+      expect(expanded.historicalProgressF).toBeCloseTo(12 / STANDARD_SLOTS[market]);
+      expect(expanded.estimatedFullDayVolume).toBeGreaterThan(360_000);
+    });
+
   it.each([
     ['US', '2025-06-23', '2025-06-18', '四巫日'],
     ['US', '2025-07-07', '2025-07-02', '半日市'],

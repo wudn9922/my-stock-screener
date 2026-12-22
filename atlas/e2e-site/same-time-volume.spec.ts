@@ -6,6 +6,7 @@ import { expect, type Page } from '@playwright/test';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { dailyBars, mockSite, yahooChart } from './mocks';
 import { normalHistory, mockTwForecast, usForecastBars } from './volume-forecast-fixture';
+import { calendarDateOffset, marketCalendarWindow } from '../tests/fixtures/marketCalendarWindow';
 
 // Thursday 2026-10-08 10:32 in Taipei: the fixture's last daily bar is today's, the session is open.
 const NOW = new Date('2026-10-08T02:32:00Z');
@@ -536,6 +537,38 @@ test('US live chart uses only completed Yahoo bars and exposes both time and tra
   await expect(page.getByRole('tooltip')).toHaveCount(0);
 });
 
+
+test('US January chart fills 20 normal days with one bounded lookback despite a missing close', async ({ page }) => {
+  const day = '2027-01-04', start = Date.parse(day + 'T14:30:00Z') / 1000;
+  await page.clock.install({ time: new Date((start + 77 * 60) * 1000) });
+  await mockSite(page);
+  let calendarReads = 0, historyReads = 0;
+  await page.route('**/report/market-calendar.json', route => {
+    calendarReads++;
+    return route.fulfill({ json: marketCalendarWindow(day, 65) });
+  });
+  const history = normalHistory('US', day, 20_000).map(s => s.date === '2026-12-30' ? { ...s, buckets: 77 } : s);
+  await page.route('**/functions/v1/market-chart**', route => {
+    const p = new URL(route.request().url()).searchParams;
+    if (p.get('symbol') !== 'AAPL' || p.get('interval') !== '5m') return route.fallback();
+    const lookback = p.get('volumeLookback') === 'us-v1';
+    if (lookback) historyReads++;
+    return route.fulfill({ json: usForecastBars('AAPL', [
+      ...history.filter(s => s.date >= calendarDateOffset(day, lookback ? -56 : -30)),
+      { date: day, buckets: 13, volume: () => 30_000 },
+    ]) });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const chip = estimateChip(page);
+  await expect(chip).toHaveAttribute('data-status', 'ok');
+  await expect(chip).toContainText('估量較昨 +22.3%');
+  await openForecastDetails(page);
+  await expect(page.getByRole('tooltip')).toContainText('有效正常歷史20 日（最多 20 日）');
+  await expect(page.getByRole('tooltip')).toContainText('基準日2026/12/31');
+  await page.clock.fastForward('02:00');
+  expect(calendarReads).toBe(1);
+  expect(historyReads).toBe(1);
+});
 
 test('TW first session after MSCI names its actual comparison in the chart and the details', async ({ page }) => {
   const day = '2026-12-01', now = Date.parse(day + 'T02:32:00Z') / 1000;
