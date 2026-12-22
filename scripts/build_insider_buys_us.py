@@ -366,6 +366,13 @@ def _persistent_404(db, accession, indexed_day, observed_on):
         return (observed_on - date.fromisoformat(first)).days > MISSING_RETRY_DAYS
 
 
+def _index_ciks(raw, accession):
+    """Every filer EDGAR lists for the accession: the issuer and its reporting owners."""
+    found = {cik.zfill(10) for cik in re.findall(
+        rf"edgar/data/([0-9]{{1,10}})/{re.escape(accession)}\.txt", raw.decode("latin-1"))}
+    return found if len(found) > 1 else set()  # One filer alone may be an owner, not the issuer.
+
+
 def _roster(path):
     universe = read(path, {})
     try:
@@ -389,7 +396,7 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
     # Retain enough index dates to match an eligible original to a late amendment.
     cache.parent.mkdir(parents=True, exist_ok=True)
     filings = {}
-    bad_count = 0
+    bad_count = new_bad = 0
     failures = Counter()
     # Carry permanent exclusions in the published report even if Actions evicts the cache.
     excluded = set((previous or {}).get("permanentlySkipped404", []))
@@ -401,11 +408,11 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
         missing = dict(db.execute("SELECT accession, permanent FROM missing_filing"))
         for day, kind in indices:
             day_text = day.isoformat()
+            url = DAILY_INDEX + quarter_path(day) + f"{kind}.{day:%Y%m%d}.idx"
             cached = db.execute("SELECT records FROM day_index WHERE day = ?", (day_text,)).fetchone()
             if cached:
                 index = json.loads(cached[0])
             else:
-                url = DAILY_INDEX + quarter_path(day) + f"{kind}.{day:%Y%m%d}.idx"
                 parser = _parse_company if kind == "company" else parse_form_index
                 before = audit.skipped.total()
                 index = parser(client.get(url), day, audit=audit)
@@ -436,18 +443,23 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                         reason = "notFound" if isinstance(exc, FilingNotFound) else "malformed"
                         bad_count += 1
                         print(f"EDGAR filing skipped accession={accession} reason={reason}", file=sys.stderr)
-                        if bad_count > MAX_BAD_FILINGS:
+                        # A 404 already on record is not new evidence of a bulk failure. Counting it
+                        # again would stop every later run at the same filings.
+                        new_bad += not (reason == "notFound" and accession in missing)
+                        if new_bad > MAX_BAD_FILINGS:
                             raise SourceError("EDGAR bad filing limit exceeded; previous report retained") from None
-                        if (isinstance(exc, FilingNotFound) and record["form"] == "4"
+                        if (isinstance(exc, FilingNotFound)
                                 and _persistent_404(db, accession, day_text, observed_on)):
                             skipped.add(accession)
                         else:
                             failures[reason] += 1
                         if record["form"] == "4/A":
                             # Without a verified issuer an amendment could invalidate any original.
-                            if raw is None:
+                            # The daily index names the issuer among the filers of a missing document.
+                            issuers = {amendment_issuer(raw)} if raw is not None else _index_ciks(client.get(url), accession)
+                            if not issuers:
                                 raise SourceError("EDGAR unavailable amendment identity; previous report retained") from None
-                            audit.uncertain_amendments.add((amendment_issuer(raw), None))
+                            audit.uncertain_amendments.update((issuer, None) for issuer in issuers)
                         filings[accession] = None
                         continue
                     # 4/A matters even if it corrects a P to a non-purchase. An
