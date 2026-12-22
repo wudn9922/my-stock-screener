@@ -64,7 +64,7 @@
   }
 
   /* Spend the existing 6px above the tabs instead of taking 4px from the plot. */
-  .ws-header.ws-header-compact > .ws-stock-controls { margin-top: 2px; }
+  .ws-header.ws-header-compact > :is(.ws-stock-controls, .ws-stock-view-row) { margin-top: 2px; }
   .ws-header.ws-header-compact .stock-page-controls > .stock-tabs { gap: 8px; }
   .ws-header.ws-header-compact .stock-page-controls .stock-tabs > button {
     min-width: 44px;

@@ -3,8 +3,11 @@ import { inspectCandle } from '../e2e-support/inspect-candle';
 import { test } from '../e2e-support/test';
 import { readFileSync } from 'node:fs';
 import { expect, type Page } from '@playwright/test';
-import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { accessEnvelope, DEVICE_USER_ID, mockDeviceAccount, mockMarketLogin, SECOND_USER_ID } from './account-fixture';
+import { searchSymbol } from '../e2e/site-helpers';
 import { dailyBars, mockSite, yahooChart } from './mocks';
+import { normalHistory, mockTwForecast, usForecastBars } from './volume-forecast-fixture';
+import { calendarDateOffset, marketCalendarWindow } from '../tests/fixtures/marketCalendarWindow';
 
 // Thursday 2026-10-08 10:32 in Taipei: the fixture's last daily bar is today's, the session is open.
 const NOW = new Date('2026-10-08T02:32:00Z');
@@ -54,9 +57,55 @@ async function chart(page: Page, symbol: string, sessions: Session[], todayDaily
     if (todayDailyVolume !== undefined) volume[volume.length - 1] = todayDailyVolume;
     return route.fulfill({ json: payload });
   });
+  let profileReads: string[] | undefined;
+  if (/\.TWO?$/.test(symbol) && !conflict) {
+    const day = sessions.at(-1)!;
+    // Different volume scope on purpose: do not let a Yahoo chart provide a Fugle estimate.
+    profileReads = await mockTwForecast(page, symbol, day.date, now.getTime() / 1000, day.buckets, 27_000);
+  } else if (conflict) {
+    // An upstream outage cannot opt this conflicted bar into the legacy ratio.
+    await page.route('**/market-chart?*volumeProfile=*', route => route.fulfill({ status:503, json:{status:'unavailable'} }));
+  }
   await page.goto(`./?page=chart&symbol=${encodeURIComponent(symbol)}&tf=${conflict ? '5m' : '1D'}`);
   await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
-  return intraday;
+  return profileReads ?? intraday;
+}
+
+const estimateChip = (page: Page) => page.getByTestId('stock-volume-forecast');
+const estimatePanel = (page: Page) => page.getByRole('region', { name:'盤中收盤成交量', exact:true });
+
+async function openForecastDetails(page: Page) {
+  const chip = estimateChip(page);
+  if (!await page.evaluate(() => matchMedia('(any-pointer: coarse)').matches)) {
+    await chip.click();
+    return;
+  }
+  const target = await chip.evaluate(button => {
+    const { left, right, top, bottom, width, height } = button.getBoundingClientRect();
+    const band = button.closest('.ws-stock-view-row, .chart-series-status')!;
+    const row = band.getBoundingClientRect();
+    const tabs = band.querySelector('.stock-tabs')?.getBoundingClientRect();
+    const label = button.querySelector('.stock-volume-chip-label')!.getBoundingClientRect();
+    return {
+      width, height, visualHeight: label.height, visualTop: label.top - top,
+      withinRow: left >= row.left && right <= row.right && top >= row.top && bottom <= row.bottom,
+      tabsRemainClear: !tabs || tabs.right <= left && tabs.top < bottom && tabs.bottom > top,
+      missedPoints: [left + 1, left + width / 2, right - 1].flatMap(x =>
+        [top + 1, top + height / 2, bottom - 1].flatMap(y => {
+          const hit = document.elementFromPoint(x, y);
+          return button.contains(hit) ? [] : [{ x: x - left, y: y - top, hit: hit?.className }];
+        })),
+    };
+  });
+  expect(target.width).toBeGreaterThanOrEqual(44);
+  expect(target.height).toBeGreaterThanOrEqual(44);
+  expect(target.visualHeight).toBeLessThanOrEqual(24);
+  expect(target.visualTop).toBeGreaterThan(2);
+  expect(target.withinRow).toBe(true);
+  expect(target.tabsRemainClear).toBe(true);
+  expect(target.missedPoints).toEqual([]);
+  // The added space is usable, not just a larger visual outline.
+  await chip.tap({ position: { x: target.width / 2, y: 2 } });
 }
 
 // market-chart needs a LINE login; these tests are about the market data it returns.
@@ -67,29 +116,59 @@ test('late 5m data reports the actual lag without comparing a partial candle', a
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },
     { date: '2026-10-08', buckets: 44, volume: () => 1350 },
   ], undefined, undefined, new Date('2026-10-08T04:57:00Z'));
-  await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 12:40.*資料約延遲 17 分鐘/);
+  const chip = estimateChip(page);
+  await expect(chip).toHaveAttribute('data-status', 'ok');
+  await chip.click();
+  await expect(page.getByRole('tooltip')).toContainText('累計至 12:40（台北） · 截止時點落後 17 分鐘');
+  await expect(page.getByRole('tooltip')).toContainText('1,188,000 股');
   await page.getByTestId('stock-tab-volume').click();
-  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('資料約延遲 17 分鐘');
+  await expect(estimatePanel(page)).toContainText('累計至 12:40（台北） · 截止時點落後 17 分鐘');
 });
 
-test('the volume legend shows today’s volume against the previous session at the same time', async ({ page }) => {
+test('stock legend replaces raw same-time ratio with the full-day estimate; touch opens source-matched details', async ({ page }, info) => {
   const intraday = await chart(page, '2330.TW', [
     { date: '2026-10-07', buckets: 54, volume: () => 1000 },
     { date: '2026-10-08', buckets: 18, volume: () => 1350 },
   ]);
-  await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
-  await expect(page.getByTestId('same-time-volume')).toHaveAttribute('title', /開盤至 10:30.*24,300 股.*18,000 股/);
-  expect(intraday).toEqual(['2330.TW']);
-  for (const tf of ['1W','1M','5m']) {
-    await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
-    await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  const chip = estimateChip(page);
+  await expect(chip).toContainText('估量較昨 +21.6%');
+  await expect(chip).not.toContainText('1.35×');
+  await openForecastDetails(page);
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('累計至 10:30（台北）');
+  for (const text of ['486,000 股', '1,080,000 股', '1,313,442 股', '1.35×', '富果', '2026/10/07'])
+    await expect(tip).toContainText(text);
+  const box = (await tip.boundingBox())!;
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(page.viewportSize()!.width + 1);
+  expect(await tip.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  if (info.project.name === 'iphone-webkit' && page.viewportSize()?.width === 390) {
+    const path = info.outputPath('tw-volume-forecast-390.png');
+    await page.screenshot({ path, scale:'css' });
+    await info.attach('tw-volume-forecast-390.png', { path, contentType:'image/png' });
   }
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  await expect(page.getByTestId('same-time-volume')).toHaveText('量比(同時間)1.35×');
+  expect(intraday).toEqual(['2330.TW']);
+  await page.keyboard.press('Escape');
+  await expect(tip).toHaveCount(0);
+  const more = page.getByTestId('stock-more-toggle');
+  if (await more.isVisible()) {
+    await more.click();
+    await page.getByRole('button', { name:'全螢幕圖表', exact:true }).click();
+    await expect(page.locator('.chart-series-status').getByTestId('stock-volume-forecast')).toContainText('估量較昨 +21.6%');
+    await page.getByRole('button', { name:'離開全螢幕', exact:true }).click();
+    await expect(page.locator('.ws-stock-view-row').getByTestId('stock-volume-forecast')).toContainText('估量較昨 +21.6%');
+  }
+  for (const tf of ['1W','1M','5m']) {
+    await page.getByRole('button', { name:'週期 ' + tf, exact:true }).click();
+    await expect(chip).toHaveCount(0);
+  }
+  await page.getByRole('button', { name:'週期 1D', exact:true }).click();
+  await expect(chip).toContainText('估量較昨 +21.6%');
   await page.getByTestId('stock-tab-volume').click();
-  const panel = page.getByRole('region', { name: '前一交易日同時間量比' });
-  await expect(panel).toContainText('本次 24 張 · 前次 18 張');
-  await expect(panel.getByText('24 張', { exact: true })).toHaveAttribute('title', '24,300 股');
+  const panel = estimatePanel(page);
+  await expect(panel).toContainText('486 張（486,000 股）');
+  await expect(panel).toContainText('基準日同期量比1.35×');
+  await expect(panel).not.toContainText('24,300 股');
 });
 
 const history = dailyBars('^TWII');
@@ -170,13 +249,15 @@ test('conflicted TW five-minute chart keeps the suspect bar and the research pan
   await expect(page.getByTestId('ohlc-header')).toContainText('10:25 量柱與同場累計量不符，疑似來源異常，保留原量');
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveText('7,808 張');
   await expect(page.locator('[data-legacy-volume] [data-volume-value]')).toHaveAttribute('title', /7,808,089 股/);
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await expect(estimateChip(page)).toHaveCount(0);
+  await page.getByRole('button', { name:'週期 1D', exact:true }).click();
+  await expect(estimateChip(page)).toHaveAttribute('data-status', 'unavailable');
+  await expect(estimateChip(page)).not.toContainText('估量較');
   await page.getByTestId('stock-tab-volume').click();
-  await expect(page.getByRole('region', { name:'前一交易日同時間量比' })).toContainText(
-    '2026-10-08 分 K 加總與同場累計不符，保留原量，不計該日同時間量比');
+  const panel = estimatePanel(page);
+  await expect(panel).toContainText(/富果|授權/);
+  await expect(panel).not.toContainText('7,808,089');
+  await expect(panel).toContainText('基準日同期量比—');
 });
 
 for (const priorDayAvailable of [true, false]) test(`US same-time volume respects the actual prior session (available: ${priorDayAvailable})`, async ({ page }) => {
@@ -184,38 +265,38 @@ for (const priorDayAvailable of [true, false]) test(`US same-time volume respect
   await mockSite(page);
   await mockCalendar(page);
   const present = [
-    { date: '2026-12-03', buckets: 3, volume: () => 100 },
-    ...(priorDayAvailable ? [{ date: '2026-12-04', buckets: 3, volume: () => 200 }] : []),
-    { date: '2026-12-07', buckets: 3, volume: () => 200 },
+    { date: '2026-12-03', buckets: 78, volume: () => 100 },
+    ...(priorDayAvailable ? [{ date: '2026-12-04', buckets: 78, volume: () => 200 }] : []),
+    { date: '2026-12-07', buckets: 4, volume: (i:number) => i === 3 ? 90000 : 200 },
   ];
   await page.route('https://edge.test/functions/v1/market-chart**', route => {
     const url = new URL(route.request().url());
     if (url.searchParams.get('symbol') !== 'AAPL' || url.searchParams.get('interval') !== '5m') return route.fallback();
-    return route.fulfill({ json: fiveMinute('AAPL', present) });
+    return route.fulfill({ json: usForecastBars('AAPL', present) });
   });
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
-  const chip = page.getByTestId('same-time-volume');
+  const chip = estimateChip(page);
   await expect(chip).toHaveCount(0);
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  if (priorDayAvailable) {
-    await expect(chip).toHaveText('量比(同時間)1.00×');
-    await expect(chip).toHaveAttribute('title', /前一交易日 2026-12-04/);
-  } else {
-    await expect(chip).toHaveCount(0);
-  }
+  await page.getByRole('button', { name:'週期 1D', exact:true }).click();
+  await expect(chip).toBeVisible();
+  await expect(chip).not.toContainText('估量較');
   await page.getByTestId('stock-tab-volume').click();
-  const panel = page.getByRole('region', { name: '前一交易日同時間量比' });
+  const panel = estimatePanel(page);
+  await expect(panel).toContainText('600 股');
   if (priorDayAvailable) {
-    await expect(panel).toContainText('1.00 倍');
-    await expect(panel).toContainText('2026-12-04');
+    await expect(panel).toContainText('基準日同期量比1.00×');
+    await expect(panel).toContainText('2026/12/04');
   } else {
-    await expect(panel).toContainText('前一交易日 2026-12-04 缺少 5 分鐘資料');
-    await expect(panel).not.toContainText('2.00 倍');
+    await expect(panel).toContainText('基準日同期量比—');
+    await expect(panel).not.toContainText('2026/12/03');
+    // 12/03 contributes to historical RVOL with its true sample count; it cannot silently become yesterday.
+    await expect(panel).toContainText('20 日同期量比2.00×（有效 1 日）');
+    await expect(panel).toContainText('估量較基準日—');
+    await expect(panel).toContainText('基準日正式盤總量—');
     await page.getByTestId('stock-tab-chart').click();
     await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
-    await expect(chip).toHaveCount(0);
+    await expect(chip).not.toContainText('估量較');
   }
 });
 
@@ -252,13 +333,12 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   // legend still show prices and the unmodified final bar, not a fabricated single-bar warning.
   await expect(page.getByTestId('ohlc-header')).toContainText(/O [\d,.]+.*C [\d,.]+/);
   await expectInspectionVolume(page, page.locator('[data-legacy-volume] [data-volume-value]'), '1,000,000 股', '100萬股');
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await expect(estimateChip(page)).toHaveCount(0);
+  await page.getByRole('button', { name:'週期 1D', exact:true }).click();
+  await expect(estimateChip(page)).not.toContainText('估量較昨');
   await page.getByTestId('stock-tab-volume').click();
-  await expect(page.getByRole('region', {name:'前一交易日同時間量比'})).toContainText('2026-12-08 分 K 加總與同場累計不符');
+  await expect(estimatePanel(page)).toContainText('今日實際累計量—');
+  await expect(estimatePanel(page)).toContainText('基準日同期量比—');
 
   // A new response knows only today's total; yesterday's unchanged contradictory bars
   // are now the denominator. Reloading through the normal signed-in chart must keep the evidence.
@@ -266,13 +346,12 @@ test('NVDA keeps the raw five-minute volume bars but hides the contradictory sam
   await page.clock.setFixedTime(new Date((start + 86400 + 4600) * 1000));
   await page.goto('./?page=chart&symbol=NVDA&tf=5m');
   await expectInspectionVolume(page, page.locator('[data-legacy-volume] [data-volume-value]'), '3,000,000 股', '300萬股');
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
-  await page.getByRole('button', { name: '週期 1D', exact: true }).click();
-  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await expect(estimateChip(page)).toHaveCount(0);
+  await page.getByRole('button', { name:'週期 1D', exact:true }).click();
+  await expect(estimateChip(page)).not.toContainText('估量較昨');
   await page.getByTestId('stock-tab-volume').click();
-  await expect(page.getByRole('region', {name:'前一交易日同時間量比'})).toContainText('2026-12-08 分 K 加總與同場累計不符');
+  await expect(estimatePanel(page)).toContainText('基準日正式盤總量—');
+  await expect(estimatePanel(page)).toContainText('基準日同期量比—');
 });
 
 test('NVDA recovers a cached same-day volume conflict after the provider matches the exact regular cutoff', async ({ page }) => {
@@ -285,9 +364,9 @@ test('NVDA recovers a cached same-day volume conflict after the provider matches
   await page.route('https://edge.test/functions/v1/market-chart**', route => {
     const params = new URL(route.request().url()).searchParams;
     if (params.get('symbol') !== 'NVDA' || params.get('interval') !== '5m') return route.fallback();
-    const payload = fiveMinute('NVDA', [
-      { date: '2026-12-07', buckets: 4, volume: () => 1000 },
-      { date: '2026-12-08', buckets: reconciled ? 4 : 3, volume: () => 1500 },
+    const payload = usForecastBars('NVDA', [
+      ...normalHistory('US', '2026-12-08', 1_000),
+      { date:'2026-12-08', buckets:reconciled ? 4 : 3, volume:() => 1_500 },
     ]);
     Object.assign(payload.chart.result[0]!.meta, { currency: 'USD', exchangeTimezoneName: 'America/New_York',
       instrumentType: 'EQUITY', dataGranularity: '5m', regularMarketTime: start + (reconciled ? 1200 : 900),
@@ -295,16 +374,15 @@ test('NVDA recovers a cached same-day volume conflict after the provider matches
     return route.fulfill({ json: payload });
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
-  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
-
+  await expect(estimateChip(page)).toHaveAttribute('data-status','unavailable');
+  await expect(estimateChip(page)).not.toContainText('估量較昨');
   reconciled = true;
   await page.clock.setFixedTime(new Date((start + 1220) * 1000));
   await page.reload();
-  await expect(page.getByTestId('same-time-volume')).toContainText('1.50×');
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await expect(estimateChip(page)).toContainText('估量較昨');
   await page.getByTestId('stock-tab-volume').click();
-  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('1.50');
+  await expect(estimatePanel(page)).toContainText('基準日同期量比1.50×');
+  await expect(estimatePanel(page)).toContainText('20 日同期量比1.50×');
 });
 
 test('NVDA half-day source evidence excludes a 13:00 after-hours bucket from the restored ratio', async ({ page }) => {
@@ -331,14 +409,19 @@ test('NVDA half-day source evidence excludes a 13:00 after-hours bucket from the
     return route.fulfill({ json: payload });
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
-  await expect(page.getByTestId('same-time-volume-unverified')).toBeVisible();
+  await expect(estimateChip(page)).toContainText('特殊日略過估量');
+  await estimateChip(page).click();
+  await expect(page.getByRole('tooltip')).toContainText('今日實際累計量—');
   reconciled = true;
   await page.clock.setFixedTime(new Date((close + 310) * 1000));
   await page.reload();
-  const chip = page.getByTestId('same-time-volume');
-  await expect(chip).toHaveText('量比(同時間)1.00×');
-  await expect(chip).toHaveAttribute('title', /開盤至 13:00.*累計 4,200 股.*同時段 4,200 股/);
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveCount(0);
+  await expect(estimateChip(page)).toContainText('特殊日略過估量');
+  await estimateChip(page).click();
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('累計至 13:00（紐約）');
+  await expect(tip).toContainText('今日實際累計量4,200 股');
+  await expect(tip).not.toContainText('12,200');
+  await expect(tip).not.toContainText('估量較基準日');
 });
 
 test('background tabs do not request further same-time volume bars', async ({ page }) => {
@@ -347,7 +430,7 @@ test('background tabs do not request further same-time volume bars', async ({ pa
     { date: '2026-10-08', buckets: 18, volume: () => 1350 },
   ]);
   await page.getByTestId('stock-tab-volume').click();
-  await expect(page.getByRole('region', { name: '前一交易日同時間量比' })).toContainText('本次 24 張');
+  await expect(estimatePanel(page)).toContainText('今日實際累計量486 張');
   const before = requests.length;
   expect(before).toBeGreaterThan(0);
   await page.evaluate(() => {
@@ -360,8 +443,8 @@ test('background tabs do not request further same-time volume bars', async ({ pa
 });
 
 test('NVDA daily legend keeps the complete volume and MA20 visible alongside an unverified ratio', async ({ page }) => {
-  const start = Date.parse('2026-12-11T14:30:00Z') / 1000;
-  await page.clock.setFixedTime(new Date('2026-12-11T21:15:00Z'));
+  const start = Date.parse('2026-12-10T14:30:00Z') / 1000;
+  await page.clock.setFixedTime(new Date('2026-12-10T21:15:00Z'));
   await mockSite(page);
   await mockCalendar(page);
   await page.route('https://edge.test/functions/v1/market-chart**', route => {
@@ -369,8 +452,8 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
     if (p.get('symbol') !== 'NVDA') return route.fallback();
     if (p.get('interval') === '5m') {
       const payload = fiveMinute('NVDA', [
-        { date: '2026-12-10', buckets: 78, volume: () => 1_000_000 },
-        { date: '2026-12-11', buckets: 78, volume: i => i === 13 ? 205_352_208 : 1_000_000 },
+        { date: '2026-12-09', buckets: 78, volume: () => 1_000_000 },
+        { date: '2026-12-10', buckets: 78, volume: i => i === 13 ? 205_352_208 : 1_000_000 },
       ]);
       Object.assign(payload.chart.result[0]!.meta, { regularMarketTime: start + 390 * 60, regularMarketVolume: 271_591_579,
         currentTradingPeriod: { regular: { start, end: start + 390 * 60 } } });
@@ -390,8 +473,8 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
   });
   await page.goto('./?page=chart&symbol=NVDA&tf=1D');
   expect((await volume).ok()).toBe(true);
-  await expect(page.getByTestId('same-time-volume-unverified')).toHaveText('全日成交量待確認');
-  await expect(page.getByTestId('same-time-volume')).toHaveCount(0);
+  await expect(estimateChip(page)).toHaveAttribute('data-status', 'unavailable');
+  await expect(estimateChip(page)).not.toContainText('收盤較昨');
   if (page.viewportSize()!.width >= 1100) {
     const icon = (await page.locator('.ws-symbol-icon').boundingBox())!;
     const tag = (await page.locator('.ws-symbol .ws-market-tag').boundingBox())!;
@@ -412,5 +495,333 @@ test('NVDA daily legend keeps the complete volume and MA20 visible alongside an 
       return rect.left >= strip.left - 1 && rect.right <= strip.right + 1 &&
         rect.top >= strip.top - 1 && rect.bottom <= strip.bottom + 1;
     })).toBe(true);
+  }
+});
+
+
+test('US live chart uses only completed Yahoo bars and exposes both time and trading scope', async ({ page }) => {
+  const d = '2026-12-07', start = Date.parse(d + 'T14:30:00Z') / 1000;
+  const asOf = start + 77 * 60; // 10:47 New York; only 10:30 is evidenced complete.
+  await page.clock.setFixedTime(new Date(asOf * 1000));
+  await mockSite(page);
+  await mockCalendar(page);
+  await page.route('**/functions/v1/market-chart**', route => {
+    const p = new URL(route.request().url()).searchParams;
+    if (p.get('symbol') !== 'AAPL' || p.get('interval') !== '5m') return route.fallback();
+    const raw = usForecastBars('AAPL', [
+      ...normalHistory('US', d, 20_000), {date:d,buckets:13,volume:i => i === 12 ? 99_000_000 : 30_000},
+    ]);
+    return route.fulfill({json:raw});
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const chip = estimateChip(page);
+  await expect(chip).toHaveAttribute('data-status','ok');
+  await expect(chip).toContainText('估量較昨 +22.3%');
+  await expect(chip).toContainText('至 10:30 ET');
+  if (await page.evaluate(() => matchMedia('(hover: hover) and (pointer: fine)').matches)) {
+    await chip.hover();
+    await expect(page.getByRole('tooltip')).toContainText('360,000 股');
+    await page.mouse.move(0, 0);
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+    await chip.focus();
+    await page.keyboard.press('Enter');
+    await expect(chip).toHaveAttribute('aria-expanded', 'true');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('tooltip')).toHaveCount(0);
+  }
+  await openForecastDetails(page);
+  await expect(page.getByRole('tooltip')).toContainText('累計至 10:30（紐約） · 截止時點落後 17 分鐘');
+  await expect(page.getByRole('tooltip')).toContainText('今日實際累計量360,000 股');
+  await expect(page.getByRole('tooltip')).toContainText('基準日同期量比1.50×');
+  await expect(page.getByRole('tooltip')).toContainText('非回測 SIP');
+  await expect(page.getByRole('tooltip')).not.toContainText('99,000,000');
+  await page.getByTestId('active-symbol').click();
+  await expect(page.getByRole('tooltip')).toHaveCount(0);
+});
+
+
+test('US January chart fills 20 normal days with one bounded lookback despite a missing close', async ({ page }) => {
+  const day = '2027-01-04', start = Date.parse(day + 'T14:30:00Z') / 1000;
+  await page.clock.install({ time: new Date((start + 77 * 60) * 1000) });
+  await mockSite(page);
+  let calendarReads = 0, historyReads = 0;
+  await page.route('**/report/market-calendar.json', route => {
+    calendarReads++;
+    return route.fulfill({ json: marketCalendarWindow(day, 65) });
+  });
+  const history = normalHistory('US', day, 20_000).map(s => s.date === '2026-12-30' ? { ...s, buckets: 77 } : s);
+  await page.route('**/functions/v1/market-chart**', route => {
+    const p = new URL(route.request().url()).searchParams;
+    if (p.get('symbol') !== 'AAPL' || p.get('interval') !== '5m') return route.fallback();
+    const lookback = p.get('volumeLookback') === 'us-v1';
+    if (lookback) historyReads++;
+    return route.fulfill({ json: usForecastBars('AAPL', [
+      ...history.filter(s => s.date >= calendarDateOffset(day, lookback ? -56 : -30)),
+      { date: day, buckets: 13, volume: () => 30_000 },
+    ]) });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=1D');
+  const chip = estimateChip(page);
+  await expect(chip).toHaveAttribute('data-status', 'ok');
+  await expect(chip).toContainText('估量較昨 +22.3%');
+  await openForecastDetails(page);
+  await expect(page.getByRole('tooltip')).toContainText('有效正常歷史20 日（最多 20 日）');
+  await expect(page.getByRole('tooltip')).toContainText('基準日2026/12/31');
+  await page.clock.fastForward('02:00');
+  expect(calendarReads).toBe(1);
+  expect(historyReads).toBe(1);
+});
+
+test('TW first session after MSCI names its actual comparison in the chart and the details', async ({ page }) => {
+  const day = '2026-12-01', now = Date.parse(day + 'T02:32:00Z') / 1000;
+  await page.clock.setFixedTime(new Date(now * 1000));
+  await mockSite(page);
+  await mockCalendar(page);
+  await mockTwForecast(page, '2330.TW', day, now, 18, 27_000);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const chip = estimateChip(page);
+  await expect(chip).toContainText('估量較 11/27 +21.6%');
+  await expect(chip).not.toContainText('較昨');
+  await chip.click();
+  const tip = page.getByRole('tooltip');
+  await expect(tip).toContainText('基準日2026/11/27');
+  await expect(tip).toContainText('2026-11-30 台股 MSCI 指數調整日');
+  await expect(tip).toContainText('基準日同期量比1.35×');
+});
+
+test('US 5m chart to volume tab keeps advancing from the last completed candle, not the still-forming one', async ({ page }) => {
+  const day = '2026-12-07', start = Date.parse(day + 'T14:30:00Z') / 1000;
+  await page.clock.install({ time: new Date((start + 64 * 60) * 1000) }); // 10:34 ET
+  await mockSite(page);
+  await mockCalendar(page);
+  let newBucket = false;
+  const isAapl5m = (url: string) => {
+    const u = new URL(url);
+    return u.pathname.endsWith('/market-chart') && u.searchParams.get('symbol') === 'AAPL' && u.searchParams.get('interval') === '5m';
+  };
+  await page.route('**/functions/v1/market-chart**', route => {
+    if (!isAapl5m(route.request().url())) return route.fallback();
+    const n = newBucket ? 14 : 13;
+    return route.fulfill({ json: usForecastBars('AAPL', [
+      ...normalHistory('US', day, 20_000), { date:day, buckets:n, volume:i => i === n - 1 ? 99_000_000 : 30_000 },
+    ]) });
+  });
+  await page.goto('./?page=chart&symbol=AAPL&tf=5m');
+  await expect(page.getByTestId('ohlc-header')).not.toBeEmpty();
+  await page.getByTestId('stock-tab-volume').click();
+  const panel = estimatePanel(page);
+  await expect(panel).toContainText('累計至 10:30（紐約）');
+  await expect(panel).toContainText('今日實際累計量360,000 股');
+  // Observe both the successor request and rendered result. No wall-clock sleep or chart-tab round trip.
+  newBucket = true;
+  await Promise.all([page.waitForResponse(r => isAapl5m(r.url()) && r.ok()), page.clock.fastForward('02:00')]);
+  await expect(panel).toContainText('累計至 10:35（紐約）');
+  await expect(panel).toContainText('今日實際累計量390,000 股');
+  await expect(panel).not.toContainText('99,000,000');
+});
+
+const legacyTwSymbol = '2330.TW';
+const secondLegacyTwSymbol = '2454.TW';
+const legacyTwDay = '2026-10-08';
+const legacyChip = (page: Page) => page.getByTestId('same-time-volume');
+const profileRequest = (url: string) => new URL(url).searchParams.get('volumeProfile') === 'fugle-5m-v1';
+
+async function mockLegacyTwReads(page: Page, profileStatus: (symbol: string, token: string) => number | null | Promise<number | null>) {
+  const profileReads: { symbol: string; token: string }[] = [];
+  const legacyReads: { symbol: string; token: string; realtime: string | null }[] = [];
+  await page.route('https://edge.test/functions/v1/market-chart**', async route => {
+    const params = new URL(route.request().url()).searchParams, symbol = params.get('symbol') ?? '';
+    if (symbol !== legacyTwSymbol && symbol !== secondLegacyTwSymbol) return route.fallback();
+    const token = route.request().headers()['x-atlas-token'] ?? '';
+    if (params.get('volumeProfile') === 'fugle-5m-v1') {
+      profileReads.push({ symbol, token });
+      const status = await profileStatus(symbol, token);
+      return status === null ? route.fallback() : route.fulfill({ status, json:{ status:'unavailable' } });
+    }
+    if (params.get('interval') !== '5m') return route.fallback();
+    legacyReads.push({ symbol, token, realtime: params.get('twRealtime') });
+    return route.fulfill({ json: fiveMinute(symbol, [
+      { date:'2026-10-07', buckets:54, volume:() => 1_000 },
+      { date:legacyTwDay, buckets:19, volume:i => i === 18 ? 9_000_000 : 1_350 },
+    ]) });
+  });
+  return { profileReads, legacyReads };
+}
+
+test('TW verified entitlement denial shares one legacy 1.35× read and backs off across tabs and symbols', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockSite(page);
+  await mockCalendar(page);
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  const { profileReads, legacyReads } = await mockLegacyTwReads(page, async () => { await pending; return 403; });
+  try {
+    const access = page.waitForRequest(req => profileRequest(req.url()));
+    await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+    await access;
+    expect(legacyReads).toEqual([]);
+    await expect(legacyChip(page)).toHaveCount(0);
+    release();
+    await expect(legacyChip(page).locator('.indicator-value')).toHaveText('1.35×');
+    await expect(legacyChip(page)).toContainText('量比(同時間)');
+    await expect(legacyChip(page)).toHaveAttribute('title', /2026-10-08.*10:30.*2026-10-07/);
+    await expect(estimateChip(page)).toHaveCount(0);
+    expect(legacyReads.map(r => [r.symbol, r.realtime])).toEqual([[legacyTwSymbol, null]]);
+
+    await page.getByTestId('stock-tab-volume').click();
+    const panel = page.getByRole('region', { name:'前一交易日同時間量比', exact:true });
+    await expect(panel).toContainText('1.35 倍');
+    await expect(panel).toContainText('累計至 10:30');
+    await expect(estimatePanel(page)).toHaveCount(0);
+    await page.getByTestId('stock-tab-chart').click();
+    await expect(legacyChip(page)).toContainText('1.35×');
+    expect(legacyReads.map(r => r.symbol)).toEqual([legacyTwSymbol]);
+    expect(profileReads.map(r => r.symbol)).toEqual([legacyTwSymbol]);
+
+    // The same signed-in account should not need a fresh private grant/vendor probe for another stock.
+    await searchSymbol(page, '2454');
+    await expect(page.getByTestId('active-symbol')).toHaveText(secondLegacyTwSymbol);
+    await page.mouse.move(0, 0);
+    await expect(legacyChip(page).locator('.indicator-value')).toHaveText('1.35×');
+    expect(legacyReads.map(r => [r.symbol, r.realtime])).toEqual([[legacyTwSymbol, null], [secondLegacyTwSymbol, null]]);
+    expect(profileReads.map(r => r.symbol)).toEqual([legacyTwSymbol]);
+    const visibility = (hidden: boolean) => page.evaluate(value => {
+      Object.defineProperty(document,'hidden',{ configurable:true, value });
+      Object.defineProperty(document,'visibilityState',{ configurable:true, value:value ? 'hidden' : 'visible' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    }, hidden);
+    const beforeHidden = legacyReads.length;
+    await visibility(true);
+    await page.clock.fastForward('02:00');
+    expect(profileReads).toHaveLength(1);
+    expect(legacyReads).toHaveLength(beforeHidden);
+    await visibility(false);
+    await expect(legacyChip(page)).toContainText('1.35×');
+    // Allow the normal quote poll, but only the private grant's 15-minute expiry may recheck it.
+    await page.clock.fastForward('12:00');
+    expect(profileReads).toHaveLength(1);
+    const retry = page.waitForResponse(res => profileRequest(res.url()) && res.status() === 403);
+    await page.clock.fastForward('02:00');
+    await retry;
+    expect(profileReads.map(r => r.symbol)).toEqual([legacyTwSymbol, secondLegacyTwSymbol]);
+  } finally {
+    release();
+  }
+});
+
+test('TW temporary profile 503 never reads or renders the legacy ratio even when public 5m data is available', async ({ page }) => {
+  await page.clock.install({ time: NOW });
+  await mockSite(page);
+  await mockCalendar(page);
+  const { profileReads, legacyReads } = await mockLegacyTwReads(page, () => 503);
+  const unavailable = page.waitForResponse(res => profileRequest(res.url()) && res.status() === 503);
+  await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+  await unavailable;
+  await expect(estimateChip(page)).toHaveAttribute('data-status','unavailable');
+  await expect(estimateChip(page)).toContainText('收盤量暫不估算');
+  await expect(legacyChip(page)).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  await expect(estimatePanel(page)).toContainText('無法驗證富果');
+  await expect(page.getByRole('region', { name:'前一交易日同時間量比', exact:true })).toHaveCount(0);
+  await page.clock.fastForward('02:00');
+  expect(profileReads.length).toBeGreaterThanOrEqual(1);
+  expect(legacyReads).toEqual([]);
+});
+
+test('TW verified entitlement denial after close preserves the original daily 2.40× and its auction disclosure', async ({ page }) => {
+  const close = Date.parse(legacyTwDay + 'T05:30:00Z');
+  await page.clock.install({ time: new Date(close + 20 * 60_000) });
+  await mockSite(page);
+  await mockCalendar(page);
+  const { legacyReads } = await mockLegacyTwReads(page, () => 403);
+  const daily = yahooChart(legacyTwSymbol, '1d');
+  const snapshot = daily.chart.result[0]!;
+  snapshot.meta.regularMarketTime = close / 1000;
+  snapshot.indicators.quote[0]!.volume.splice(-2,2,5_000,12_000);
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('quotes')?.split(',').includes(legacyTwSymbol))
+      return route.fulfill({ json:{ results:{ [legacyTwSymbol]:daily }, errors:{} } });
+    if (params.get('symbol') === legacyTwSymbol && params.get('interval') === '1d') return route.fulfill({ json:daily });
+    return route.fallback();
+  });
+  await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+  await expect(legacyChip(page)).toContainText('量比（全日）');
+  await expect(legacyChip(page).locator('.indicator-value')).toHaveText('2.40×');
+  await expect(legacyChip(page)).toHaveAttribute('title', /包含收盤集合競價，不使用 5 分 K 加總/);
+  await expect(estimateChip(page)).toHaveCount(0);
+  await page.getByTestId('stock-tab-volume').click();
+  const panel = page.getByRole('region', { name:'全日量比', exact:true });
+  await expect(panel).toContainText('2.40 倍');
+  await expect(panel).toContainText('含收盤集合競價');
+  await expect(panel).not.toContainText('累計至');
+  await expect(estimatePanel(page)).toHaveCount(0);
+  expect(legacyReads).toEqual([]);
+});
+
+test('TW same-tab account switch cannot reuse the previous account’s denial or legacy bars', async ({ page }) => {
+  const secondToken = 'test-volume-account-b';
+  await page.clock.install({ time: NOW });
+  await mockSite(page);
+  await mockCalendar(page);
+  let releaseSettingsB!: () => void;
+  const settingsPending = new Promise<void>(resolve => { releaseSettingsB = resolve; });
+  await page.route('**/functions/v1/user-settings', async route => {
+    const body = route.request().postDataJSON() as { action?: string; idToken?: string };
+    if (body.action !== 'access.get') return route.fallback();
+    if (body.idToken === secondToken) await settingsPending;
+    return route.fulfill({ json:accessEnvelope(body.idToken === secondToken ? SECOND_USER_ID : DEVICE_USER_ID, 'none') });
+  });
+  await mockTwForecast(page, legacyTwSymbol, legacyTwDay, NOW.getTime() / 1000, 18, 27_000);
+  let releaseB!: () => void;
+  const pendingB = new Promise<void>(resolve => { releaseB = resolve; });
+  const { profileReads, legacyReads } = await mockLegacyTwReads(page, async (_symbol, token) => {
+    if (token !== secondToken) return 403;
+    await pendingB;
+    return null;
+  });
+  const accepted: string[] = [];
+  page.on('response', res => {
+    if (res.ok() && profileRequest(res.url())) accepted.push(res.request().headers()['x-atlas-token'] ?? '');
+  });
+  try {
+    await page.goto(`./?page=chart&symbol=${legacyTwSymbol}&tf=1D`);
+    await expect(legacyChip(page)).toContainText('1.35×');
+    const settingsB = page.waitForRequest(req => new URL(req.url()).pathname.endsWith('/user-settings') &&
+      req.method() === 'POST' && req.postDataJSON()?.action === 'access.get' && req.postDataJSON()?.idToken === secondToken);
+    await page.evaluate(({ userId, token }) => {
+      const state = globalThis as unknown as { __lineAccount: string; __lineToken: string };
+      state.__lineAccount = userId;
+      state.__lineToken = token;
+      window.dispatchEvent(new Event('focus'));
+    }, { userId:SECOND_USER_ID, token:secondToken });
+    await settingsB;
+    await expect(legacyChip(page)).toHaveCount(0);
+    await page.clock.fastForward('01:00');
+    // The unresolved account epoch may render placeholders but must send no private read.
+    expect(profileReads.map(r => r.token)).toEqual(['test-token']);
+    expect(legacyReads.map(r => r.token)).toEqual(['test-token']);
+    const requestB = page.waitForRequest(req => profileRequest(req.url()) && req.headers()['x-atlas-token'] === secondToken);
+    releaseSettingsB();
+    await requestB;
+    await expect(legacyChip(page)).toHaveCount(0);
+    await expect(estimateChip(page)).not.toContainText('估量較昨');
+    expect(legacyReads.map(r => r.token)).toEqual(['test-token']);
+    const acceptedB = page.waitForResponse(res => res.ok() && profileRequest(res.url())
+      && res.request().headers()['x-atlas-token'] === secondToken);
+    releaseB();
+    await acceptedB;
+    await expect(estimateChip(page)).toContainText('估量較昨 +21.6%');
+    // One new private read for B, not one per view, and no reuse of the old public A quantity.
+    expect(profileReads.map(r => r.token)).toEqual(['test-token', secondToken]);
+    await page.getByTestId('stock-tab-volume').click();
+    await expect(estimatePanel(page)).toContainText('486,000 股');
+    await expect(estimatePanel(page)).not.toContainText('24,300 股');
+    expect(accepted).toEqual([secondToken]);
+    expect(profileReads.map(r => r.token)).toEqual(['test-token', secondToken]);
+    expect(legacyReads.map(r => r.token)).toEqual(['test-token']);
+  } finally {
+    releaseSettingsB();
+    releaseB();
   }
 });

@@ -14,6 +14,10 @@ from zoneinfo import ZoneInfo
 
 import exchange_calendars as xcals
 
+# Stock volume forecasts can already receive 45 days of TW and 56 days of US 5-minute bars.
+# Publish enough exchange sessions to classify that history, with room for UTC vs. exchange dates.
+HISTORY_CALENDAR_DAYS = 65
+
 MARKETS = {
     "TW": ("XTAI", "Asia/Taipei", 13 * 60 + 30),
     "US": ("XNYS", "America/New_York", 16 * 60),
@@ -32,7 +36,7 @@ def utc_now(text=None):
 
 
 def build(now):
-    start = now.date() - timedelta(days=30)
+    start = now.date() - timedelta(days=HISTORY_CALENDAR_DAYS)
     end = now.date() + timedelta(days=366)
     result = {"version": 1, "generatedAt": now.astimezone(timezone.utc).isoformat(),
               "validFrom": start.isoformat(), "validTo": end.isoformat(), "markets": {}}

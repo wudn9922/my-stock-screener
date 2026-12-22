@@ -138,12 +138,13 @@
   }
   .ws-header-compact .ws-symbol-icon { flex: none; color: var(--text-3); }
   /* View tabs: underline, 40px, 22px apart. */
-  .ws-header-compact > .ws-stock-controls {
-    display: block;
+  .ws-header-compact > :is(.ws-stock-controls, .ws-stock-view-row) {
     margin-top: 6px;
     padding: 0 16px;
     border-bottom: 1px solid var(--border-strong);
   }
+  .ws-header-compact > .ws-stock-controls { display: block; }
+  .ws-stock-view-row { display: flex; align-items: center; gap: 12px; min-width: 0; }
 }
 /* Narrow phones: the badge and search hint give way to the stock name. */
 @media (max-width: 359px) {

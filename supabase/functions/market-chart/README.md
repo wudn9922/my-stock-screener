@@ -204,3 +204,9 @@ npx playwright test --config e2e-site/playwright.compact.config.ts live-quotes.s
   [個股 iPhone 375px](../../../atlas/docs/screenshots/twse-mis/stock-iphone375-webkit.png)。
 
 未以實機 iPhone 或真實 MIS 連線測試，不宣稱部署或獨立審查通過。完整 GitHub CI 結果另列於 PR。
+
+### 台股收盤估量專用：同源整股五分量
+
+`GET ?volumeProfile=fugle-5m-v1&symbol=2330.TW` 僅限既有富果管理員及已授權的本人副帳號；每次讀取含快取命中均重新驗證。對外 `private, no-store`；不讀日 K、Yahoo、MIS 或零股，不變更資料庫、金鑰或配額。一次冷讀最多取得標的資料、今天的原生 5 分 K、一份截至昨天的 45 日曆天歷史 5 分 K；每個上游請求先通過既有限流。單一實例只在記憶體保留有限筆投影，先前日期與今天分開快取。只有估量要求富果當日標的狀態的查詢結果未滿 120 秒，若重查失敗不沿用舊的正常狀態；原圖表的交易單位仍沿用同日快取。收盤後的權限確認可附上 accessOnly=1（僅接受三個參數）；相同驗證與授權通過才回傳 version、symbol、authorized，不讀金鑰、行情或配額。
+
+資格為 TWD、一般股票及已驗證標準交易單位。依[富果歷史Ｋ線](https://developer.fugle.tw/docs/data/http-api/historical/candles/)及[日內Ｋ線](https://developer.fugle.tw/docs/data/http-api/intraday/candles/)的整股分Ｋ口徑，回傳單位為股。13:25–13:30 無連續撮合棒；只有正量的原生 13:30 撮合列才落入最終時槽。盤中前一根完成要有後續來源列作證，收到回應的時間本身不是成交時間。缺棒不補零，歷史失敗只保留通過驗證的今日量。

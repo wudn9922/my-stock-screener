@@ -9,6 +9,7 @@ import { shareStockLink, StockHeaderShare, StockHeaderStar, StockHeaderSymbol } 
 import { readWorkspaceBars } from '../market-data/twRealtime';
 import { retainTaiwanPrint, taiwanIntradayHeadline } from '../market-data/taiwanIntradayHeadline';
 import { isStorageScopeChange } from '../market-data/CachedMarketDataProvider';
+import { getStorageContextKey } from '../auth/storage';
 import { chartRefreshFeedback } from './chartRefreshFeedback';
 import { indexUnit } from '../market-data/foreignIndex';
 import type { ResearchComparison } from './stockResearchRoute';
@@ -105,8 +106,11 @@ import { calendarDate, getMarketProfile, isIndexSymbol, marketDateTime, sessionD
 import { fullSessionVolume, sameTimeVolume, type SameTimeVolume } from '../market-data/SameTimeVolume';
 import { intradayIndexVolume, todayVolumeMissing, withIntradayIndexVolume } from '../market-data/IntradayVolume';
 import { watchIntradayRefresh } from '../market-data/intradayRefresh';
+import { isForecastSymbol, isTwForecastSymbol } from '../market-data/volumeForecastFeed';
+import { useStockVolumeForecast } from '../ui/useStockVolumeForecast';
 import { useIntradayVolumeBars } from '../ui/useIntradayVolumeBars';
 import { SameTimeVolumeChip } from '../ui/SameTimeVolumeChip';
+import { StockVolumeForecastChip } from '../ui/StockVolumeForecast';
 import { defaultMarketProxyUrl, EDGE_YAHOO_SOURCE } from '../market-data/EdgeYahooProvider';
 import { archiveUnavailableSource, mergeArchivedLive } from '../market-data/ArchiveFirstProvider';
 import { PageActiveContext } from './pageActivity';
@@ -383,6 +387,7 @@ export function App({
   // Indices and simulated data have no 價量／研究 views; the chart stays the only view there.
   const stockViews = !!onViewChange && !isIndex && providerId !== 'demo';
   const stockView: StockView = stockViews ? view : 'chart';
+  const [volumeMenuOpen, setVolumeMenuOpen] = useState(false);
   // Views mount on first visit and then stay mounted (hidden), so their data loads once per symbol.
   const [visitedViews, setVisitedViews] = useState<ReadonlySet<StockView>>(() => new Set(['chart']));
   if (!visitedViews.has(stockView)) setVisitedViews(new Set([...visitedViews, stockView]));
@@ -718,25 +723,45 @@ export function App({
   const liveState = useRef({ result, tool, selected });
   liveState.current = { result, tool, selected };
   const unverifiedChartVolume = hasUnverifiedChartVolume(symbol);
-  // Volume readouts: one cached 5m series per chart (see useIntradayVolumeBars).
+  const forecastStock = providerId === 'market' && !asset && !fund && isForecastSymbol(symbol);
+  const showLegacyVolume = !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf)
+    && !activeIndicators.some(i => i.type === 'Volume');
+  const volumeReadoutVisible = tf === '1D' && (showLegacyVolume || activeIndicators.some(i => i.type === 'Volume' && i.visible));
+  const forecastActive = forecastStock && active && !!currentSeries && symbolReady &&
+    (stockView === 'volume' || (!stockViews && volumeMenuOpen) || (intradayVisible && volumeReadoutVisible));
+  // US reuses the normal chart's authorized Yahoo 5m series. TW needs a separately verified
+  // regular-lot channel: never send the mixed Yahoo/Fugle display history to the estimator.
   const volumeBars = useIntradayVolumeBars(symbol, tf, providers[providerId], result,
-    active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume, intradayVisible);
-  const [volumeComparison, setVolumeComparison] = useState<{ bars: BarResult; symbol: string; value: SameTimeVolume }>();
-  useEffect(() => {
-    if (!volumeBars) return;
-    let live = true;
-    const now = Date.now();
-    void marketCalendar.ensure(now).then(() => {
-      if (live) setVolumeComparison({ bars: volumeBars, symbol,
-        value: sameTimeVolume(volumeBars, symbol, now / 1000, marketCalendar) });
-    });
-    return () => { live = false; };
-  }, [volumeBars, symbol]);
+    forecastStock ? forecastActive && !isTwForecastSymbol(symbol) && quoteAccess.status === 'ready'
+      : active && symbolReady && providerId === 'market' && isLiveSymbol(symbol) && !worldAssetFor(symbol) && !unverifiedChartVolume,
+    intradayVisible, forecastStock ? 'forecast' : 'legacy');
+  const { forecast: stockForecast, legacyTwRatio } = useStockVolumeForecast(symbol,providers[providerId],volumeBars,forecastActive,quoteAccess.status === 'ready',
+    taiwanQuote?.symbol === symbol ? taiwanQuote.quote : quote?.symbol === symbol && quote.provider === providerId ? quote.quote : null);
+  const showStockForecast = forecastStock && !legacyTwRatio;
+  // Only the interactive forecast needs the compact 44px tab-row position; the old ratio is passive.
+  const volumeInCompactTabs = mobile && !chartFocus.isFocused && !!onOpenFinancials && !isIndex && showStockForecast;
   const todaySessionDate = sessionDate(Date.now() / 1000, market);
   const currentSession = marketCalendar.session(market, Date.now());
   const marketClosed = currentSession !== null &&
     Date.now() / 1000 >= (currentSession?.close ?? marketDateTime(todaySessionDate, market.sessionCloseMinutes, market));
-  const postClose = active && (stockView === 'chart' || stockView === 'volume') && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol)
+  // A confirmed permission refusal restores just the old Yahoo comparison, never feeds Yahoo bars
+  // into the TW forecast, and shares a single reader with the legacy chip and panel.
+  const fallbackBars = useIntradayVolumeBars(symbol, tf, providers[providerId], currentSeries ? result : null,
+    legacyTwRatio && !marketClosed, intradayVisible, 'tw-yahoo-fallback');
+  const comparisonBars = legacyTwRatio ? fallbackBars : volumeBars;
+  const volumeAccount = getStorageContextKey();
+  const [volumeComparison, setVolumeComparison] = useState<{ bars: BarResult; symbol: string; account: string; value: SameTimeVolume }>();
+  useEffect(() => {
+    if (showStockForecast || !comparisonBars) return;
+    let live = true;
+    const now = Date.now();
+    void marketCalendar.ensure(now).then(() => {
+      if (live && getStorageContextKey() === volumeAccount) setVolumeComparison({ bars: comparisonBars, symbol, account: volumeAccount,
+        value: sameTimeVolume(comparisonBars, symbol, now / 1000, marketCalendar) });
+    });
+    return () => { live = false; };
+  }, [comparisonBars, symbol, showStockForecast, volumeAccount]);
+  const postClose = !showStockForecast && active && (stockView === 'chart' || stockView === 'volume') && isLiveSymbol(symbol) && !asset && !isIndexSymbol(symbol)
     && providerId === 'market' && marketClosed;
   const dailyForRatio = tf === '1D' && result?.archive && result.archive.lastDate >= todaySessionDate
     ? result : postClose && fullDaily?.symbol === symbol
@@ -746,7 +771,10 @@ export function App({
   const sameTime: SameTimeVolume | null = postClose
     ? dailyForRatio ? fullSessionVolume(dailyForRatio, symbol, Date.now() / 1000, marketCalendar)
       : { status: 'unavailable', reason: '尚無可核對的日 K 全日成交量。', volumeUnverified: true }
-    : volumeComparison?.bars === volumeBars && volumeComparison.symbol === symbol ? volumeComparison.value : null;
+    : volumeComparison?.bars === comparisonBars && volumeComparison.symbol === symbol && volumeComparison.account === volumeAccount
+      ? volumeComparison.value : null;
+  const volumeResearch = { forecast: showStockForecast ? stockForecast : undefined,
+    fullDay: postClose ? sameTime : undefined, intraday: legacyTwRatio && !postClose ? sameTime : undefined };
   const indexVolume = useMemo(() => !unverifiedChartVolume && tf === '1D' && result && isIndexSymbol(symbol)
     ? intradayIndexVolume(result.bars, volumeBars, symbol) : null, [tf, result, volumeBars, symbol, unverifiedChartVolume]);
   const indexVolumeRef = useRef(indexVolume);
@@ -1490,8 +1518,6 @@ export function App({
   const chartIndicators = activeIndicators.filter((i) => !unverifiedChartVolume || i.type !== 'Volume').sort(
     (a, b) => Number(a.type === 'Volume') - Number(b.type === 'Volume'),
   );
-  const showLegacyVolume =
-    !unverifiedChartVolume && legacyVolumeFor(symbol, s.preferences, tf) && !activeIndicators.some((i) => i.type === 'Volume');
   const changeTone = toneClass(headerChange);
   // Cloud MA groups are still editable in 加入清單, but only favorites and saved watchlists fill the star.
   const inAnyList = symbolInAnyList(symbol, { favorites: state.app.watchlist, watchlists: savedLists.lists });
@@ -1615,8 +1641,8 @@ export function App({
                 {symbolReady && !symbolNotFound && !isIndex && providerId !== 'demo' && (
                   <>
                     {!stockViews && (
-                      <StockStatsMenu inline label="價量" testId="volume-analysis-toggle">
-                        <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
+                      <StockStatsMenu inline label="價量" parentVisible={open} onOpenChange={setVolumeMenuOpen} testId="volume-analysis-toggle">
+                        <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" {...volumeResearch} /></Suspense>
                       </StockStatsMenu>
                     )}
                     <StockStatsMenu inline label="建議均線" testId="ma-recommendation-toggle">
@@ -1704,12 +1730,17 @@ export function App({
         </div>
       </section>
       {!isIndex && providerId !== 'demo' && onOpenFinancials && (
-        <div className="ws-stock-controls stock-page-controls">
-          <StockTabs
-            active={stockView}
-            tabs={stockViews ? undefined : ['chart', 'financials']}
-            onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
-          />
+        <div className="ws-stock-view-row">
+          <div className="ws-stock-controls stock-page-controls">
+            <StockTabs
+              active={stockView}
+              tabs={stockViews ? undefined : ['chart', 'financials']}
+              onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
+            />
+          </div>
+          {volumeInCompactTabs && stockView === 'chart' && volumeReadoutVisible && (
+            <StockVolumeForecastChip key={symbol} symbol={symbol} forecast={stockForecast} />
+          )}
         </div>
       )}
     </header>
@@ -1772,8 +1803,8 @@ export function App({
                 tabs={stockViews ? undefined : ['chart', 'financials']}
                 onSelect={(tab) => (tab === 'financials' ? onOpenFinancials(symbol, tf) : onViewChange?.(tab))}
               >
-                {!stockViews && <StockStatsMenu label="價量" testId="volume-analysis-toggle" tabStyle>
-                    <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
+                {!stockViews && <StockStatsMenu label="價量" onOpenChange={setVolumeMenuOpen} testId="volume-analysis-toggle" tabStyle>
+                    <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" {...volumeResearch} /></Suspense>
                   </StockStatsMenu>}
                 <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle" tabStyle>
                   {open => <><MaRecommendation active={symbolReady && open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
@@ -1785,8 +1816,8 @@ export function App({
             )}
             {!onOpenFinancials && <div className="ws-analysis-tools">
               <StockVolatility symbol={symbol} provider={providers[providerId]} reloadToken={reloadToken} />
-              {!stockViews && <><StockStatsMenu label="價量" testId="volume-analysis-toggle">
-                <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
+              {!stockViews && <><StockStatsMenu label="價量" onOpenChange={setVolumeMenuOpen} testId="volume-analysis-toggle">
+                <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" {...volumeResearch} /></Suspense>
               </StockStatsMenu>
               <StockStatsMenu label="建議均線" testId="ma-recommendation-toggle">
                 {open => <><MaRecommendation active={symbolReady && open} store={store} symbol={symbol} timeframe={tf} indicators={s.indicators} savedStock={parameter} parameterError={parameters.error} onNotice={setNotice} />
@@ -1839,7 +1870,7 @@ export function App({
           <div className="stock-view-card">
             <h2>價量分析</h2>
             <PageActiveContext.Provider value={active && stockView === 'volume'}>
-              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" fullDay={postClose ? sameTime : undefined} /></Suspense>
+              <Suspense fallback={<p>載入價量分析…</p>}><StockResearch key={`volume-${symbol}`} symbol={symbol} provider={providers[providerId]} mode="volume" {...volumeResearch} /></Suspense>
             </PageActiveContext.Provider>
           </div>
         </section>
@@ -1965,8 +1996,8 @@ export function App({
                       <span className="indicator-name">量能無法驗證</span>
                     </div>
                   )}
-                  {tf === '1D' && !unverifiedChartVolume && (showLegacyVolume || activeIndicators.some((i) => i.type === 'Volume' && i.visible)) && (
-                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
+                  {!volumeInCompactTabs && !unverifiedChartVolume && volumeReadoutVisible && (
+                    <SameTimeVolumeChip symbol={symbol} ratio={sameTime} forecast={volumeResearch.forecast} postClose={postClose || (market.market === 'TW' && isIndexSymbol(symbol) && marketClosed)} indexVolume={indexVolume}
                       indexVolumeMissing={todayVolumeMissing(result, symbol)} />
                   )}
           </div>

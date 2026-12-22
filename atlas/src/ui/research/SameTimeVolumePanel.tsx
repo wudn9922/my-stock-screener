@@ -17,11 +17,14 @@ export function SameTimeVolumePanel({
   symbol,
   provider,
   fullDay,
+  intraday,
 }: {
   symbol: string;
   provider: MarketDataProvider;
   /** Supplied by the workspace after the same trading session used by the K-line readout closes. */
   fullDay?: SameTimeVolume | null;
+  /** Omitted for standalone readers; null is the shared workspace's pending state. */
+  intraday?: SameTimeVolume | null;
 }) {
   const [state, setState] = useState<{
     symbol: string;
@@ -30,8 +33,9 @@ export function SameTimeVolumePanel({
   }>();
   const active = usePageActive();
   const postClose = fullDay !== undefined;
+  const shared = intraday !== undefined;
   useEffect(() => {
-    if (!active || postClose) return;
+    if (!active || postClose || shared) return;
     const abort = new AbortController();
     const load = () =>
       provider.getBars(symbol, "5m", undefined, abort.signal).then(
@@ -70,9 +74,9 @@ export function SameTimeVolumePanel({
       stop();
       abort.abort();
     };
-  }, [symbol, provider, active, postClose]);
+  }, [symbol, provider, active, postClose, shared]);
   const result =
-    postClose ? fullDay : state?.symbol === symbol && state.provider === provider
+    postClose ? fullDay : shared ? intraday : state?.symbol === symbol && state.provider === provider
       ? state.result : null;
   const taiwanStock = /\.TWO?$/.test(symbol);
   const volume = (value: number) =>

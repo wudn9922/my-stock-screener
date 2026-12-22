@@ -41,6 +41,9 @@ export interface Bar {
   volumeSuspect?: true;
 }
 export interface Quote {
+  /** Optional affirmative exchange/vendor state, not inferred from flat prices or touching a price limit.
+   * Must be freshly observed in this same symbol's current session by the supplying adapter. */
+  tradingPause?: { reason: 'TW_LIMIT_LOCKED' | 'US_LULD_HALTED'; observedAt: number };
   /** Validated daily research manifest; neither its calendar anchor nor fetchedAt is a trade time. */
   researchSession?: Pick<ResearchMeta, 'asOf' | 'status'>;
   indexObservation?: IndexObservation;
@@ -91,6 +94,8 @@ export interface YahooVolumeBound {
   shares: number;
 }
 export interface BarResult {
+  /** Native 5m provider sequence, not last trade/retrieval time. Older caches safely lack this receipt. */
+  nativeVolumeReceipt?: import('./volumeForecastFeed').YahooVolumeReceipt;
   yahooVolumeBounds?: YahooVolumeBound[];
   /** Yahoo's declared regular window for this 5m trading date, narrowed by any known exchange close. */
   yahooVolumeSession?: { date: string; start: number; end: number };
@@ -145,6 +150,12 @@ export interface MarketDataProvider {
     signal?: AbortSignal,
   ): Promise<BarResult>;
   getQuote(symbol: string, signal?: AbortSignal): Promise<Quote>;
+  /** Volume-only, existing Fugle grant; never cached in shared chart storage or used for prices. */
+  getTwVolumeEvidence?(symbol: string, signal: AbortSignal): Promise<import('./volumeForecastFeed').TwForecastPacket>;
+  /** Entitlement check only, never a vendor volume/quote request. */
+  verifyTwVolumeAccess?(symbol: string, signal: AbortSignal): Promise<void>;
+  /** Once-per-view optional same-source historical extension. Never used as today's bars. */
+  getUsVolumeHistory?(symbol: string, signal: AbortSignal): Promise<import('./VolumeEstimator').VolumeEvidence | null>;
   /** Optional private, non-persisted intraday read. Only called from the visible chart. */
   getTwChartBars?(symbol: string, timeframe: Timeframe, signal: AbortSignal): Promise<BarResult>;
   /** Optional background extension: keeps archive periods on screen while older data loads. */

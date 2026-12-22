@@ -6,8 +6,13 @@ import { ChevronDown } from 'lucide-react';
  * over the chart instead of adding rows that shrink it. Children stay mounted while closed so their data loads once.
  * `inline` (rows of the phone 更多 menu) opens the details in flow under the trigger instead of floating.
  */
-export function StockStatsMenu({ label, children, trigger, triggerLabel, tabStyle = false, inline = false, className, testId = 'stock-stats-toggle' }: { label: string; children: ReactNode | ((open: boolean, close: () => void) => ReactNode); trigger?: ReactNode; triggerLabel?: string; tabStyle?: boolean; inline?: boolean; className?: string; testId?: string }) {
+export function StockStatsMenu({ label, children, trigger, triggerLabel, tabStyle = false, inline = false, className, onOpenChange, parentVisible = true, testId = 'stock-stats-toggle' }: { label: string; children: ReactNode | ((open: boolean, close: () => void) => ReactNode); trigger?: ReactNode; triggerLabel?: string; tabStyle?: boolean; inline?: boolean; className?: string; onOpenChange?: (open: boolean) => void; parentVisible?: boolean; testId?: string }) {
   const [open, setOpen] = useState(false);
+  useEffect(() => {
+    if (!onOpenChange || !open || !parentVisible) return;
+    onOpenChange(true);
+    return () => onOpenChange(false);
+  }, [open, parentVisible, onOpenChange]);
   const panelId = useId();
   const root = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<CSSProperties>();

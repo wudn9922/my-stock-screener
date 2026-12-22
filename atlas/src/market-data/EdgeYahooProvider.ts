@@ -1,3 +1,4 @@
+import { fugleVolumeEvidence, isTwForecastSymbol, isForecastSymbol, yahooVolumeEvidence } from './volumeForecastFeed';
 import { usGridStart } from './usIntradayGrid';
 import { annotateRealtime, supportsTwRealtime, realtimeMeta } from './twRealtime';
 import { indexZone } from './foreignIndex';
@@ -27,6 +28,11 @@ import { isMarketLoginRequired, isMarketQuotaError, marketProxyAccess, type Mark
 
 /** User-facing provenance of every result served through the Supabase `market-chart` function. */
 export { EDGE_YAHOO_SOURCE } from './YahooSource';
+
+export class VolumeAccessUnavailable extends Error {
+  /** An invalid grant receipt still fails closed, but is not proof that the account lacks the grant. */
+  constructor(readonly confirmed = false) { super('未取得此帳號的富果整股 5 分 K，不以 Yahoo 或日 K 代算。'); }
+}
 
 export const EDGE_PROXY_NOT_CONFIGURED =
   '尚未設定行情代理網址（VITE_MARKET_PROXY_URL），無法載入 Yahoo 延遲行情。';
@@ -224,6 +230,65 @@ export class EdgeYahooProvider implements MarketDataProvider {
     if (token !== this.access.token()) throw new DOMException('Account changed', 'AbortError');
     return this.validated(normalized, () => annotateRealtime(
       normalizeYahooResponse(entry.raw, entry.retrievedAt, tf, normalized), entry.raw, normalized, tf));
+  }
+
+  /** Authenticated, per-view reads, isolated from HTTP/shared chart/IndexedDB caches. */
+  private async volumePayload(url: string, signal: AbortSignal, profileSymbol?: string) {
+    this.assertConfigured();
+    const token = await this.access.authorize();
+    const assertScope = () => {
+      signal.throwIfAborted();
+      if (token !== this.access.token()) throw new DOMException('Account changed','AbortError');
+    };
+    assertScope();
+    const response = await this.access.fetch(this.fetcher, url, { headers: { Accept:'application/json' }, cache:'no-store',
+      signal:AbortSignal.any([signal, AbortSignal.timeout(this.timeoutMs)]) });
+    assertScope();
+    if (response.status === 403) {
+      // Only the private profile handler's refusal is evidence of a missing grant. A generic
+      // gateway/origin denial or a stale account response must not activate the legacy ratio.
+      const body: unknown = profileSymbol && await response.json().catch(() => null);
+      assertScope();
+      throw new VolumeAccessUnavailable(!!body && typeof body === 'object' && 'status' in body && body.status === 'unavailable');
+    }
+    if (!response.ok) throw new Error('量能來源暫不可用。');
+    const payload: unknown = await response.json();
+    assertScope();
+    if (profileSymbol && payload && typeof payload === 'object' && 'version' in payload && payload.version === 1
+      && 'symbol' in payload && payload.symbol === profileSymbol && 'authorized' in payload && payload.authorized === false)
+      throw new VolumeAccessUnavailable(true);
+    return payload;
+  }
+
+  async getTwVolumeEvidence(symbol: string, signal: AbortSignal) {
+    if (!isTwForecastSymbol(symbol)) throw new Error('非支援的台股普通股。');
+    const url = new URL(this.proxyUrl);
+    url.searchParams.set('volumeProfile','fugle-5m-v1');
+    url.searchParams.set('symbol',symbol);
+    const raw = await this.volumePayload(url.href,signal,symbol);
+    const packet = fugleVolumeEvidence(raw,symbol,Math.floor(this.now()/1000));
+    if (!packet) throw new Error('未取得可驗證的富果整股 5 分 K，未混用 Yahoo 或日 K。');
+    return packet;
+  }
+
+  /** Fresh grant only, no vendor candles/quotes. An open post-close panel must not outlive a grant. */
+  async verifyTwVolumeAccess(symbol: string, signal: AbortSignal): Promise<void> {
+    if (!isTwForecastSymbol(symbol)) throw new VolumeAccessUnavailable();
+    const url = new URL(this.proxyUrl);
+    url.searchParams.set('volumeProfile', 'fugle-5m-v1');
+    url.searchParams.set('symbol', symbol);
+    url.searchParams.set('accessOnly', '1');
+    const raw = await this.volumePayload(url.href, signal, symbol);
+    if (!raw || typeof raw !== 'object' || !('authorized' in raw) || raw.authorized !== true ||
+      !('version' in raw) || raw.version !== 1 || !('symbol' in raw) || raw.symbol !== symbol)
+      throw new VolumeAccessUnavailable();
+  }
+
+  async getUsVolumeHistory(symbol: string, signal: AbortSignal) {
+    if (!isForecastSymbol(symbol) || isTwForecastSymbol(symbol)) return null;
+    const url = this.requestUrl(symbol,'5m') + '&volumeLookback=us-v1';
+    const raw = await this.volumePayload(url,signal);
+    return yahooVolumeEvidence(normalizeYahooResponse(raw,Math.floor(this.now()/1000),'5m',symbol),symbol);
   }
 
   async getQuote(symbol: string, signal?: AbortSignal): Promise<Quote> {

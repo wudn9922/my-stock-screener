@@ -21,10 +21,18 @@ class MarketCalendarTests(unittest.TestCase):
         cls.doc = build(utc_now("2026-10-08T12:00:00Z"))
 
     def test_one_year_and_lookback(self):
-        self.assertEqual(self.doc["validFrom"], "2026-09-08")
-        self.assertGreaterEqual(self.doc["validTo"], "2027-10-08")
+        self.assertEqual(self.doc["validFrom"], "2026-08-04")
+        self.assertEqual(self.doc["validTo"], "2027-10-09")
         for market in ("TW", "US"):
             self.assertGreater(len(self.doc["markets"][market]["sessions"]), 240)
+
+    def test_lookback_spans_five_minute_feed_windows_across_utc_rollover(self):
+        # January 5 UTC is still January 4 in New York. The data windows remain 56 and 45 days.
+        doc = build(utc_now("2027-01-05T00:15:00Z"))
+        self.assertLessEqual(doc["validFrom"], "2026-11-09")  # January 4 NY minus 56 days
+        self.assertIn("2026-11-09", doc["markets"]["US"]["sessions"])
+        self.assertIn("2026-11-27", doc["markets"]["US"]["earlyCloses"])
+        self.assertIn("2026-11-23", doc["markets"]["TW"]["sessions"])  # first session within TW's 45 days
 
     def test_asian_exchange_holidays_are_market_specific(self):
         markets = self.doc["markets"]

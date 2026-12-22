@@ -48,6 +48,8 @@ export interface ChartRequest {
   events: boolean;
   /** Yahoo `includePrePost=true`; only set for `prepost=1` on a PREPOST_INTERVALS interval. */
   prepost?: true;
+  /** Fixed, bounded native 5m volume-profile backfill; no caller-controlled dates. */
+  volumeLookback?: true;
 }
 
 export type ValidationResult =
@@ -88,15 +90,19 @@ export function validateChartRequest(params: URLSearchParams): ValidationResult 
   const events = !(eventsParam === '0' || eventsParam === 'false');
   // Ignored (not rejected) on intervals other than 1m/1d, so those keep includePrePost=false.
   const prepost = prepostRequested && PREPOST_INTERVALS.has(interval);
-  return { ok: true, value: { symbol, interval, range, events, ...(prepost ? { prepost: true as const } : {}) } };
+  const lookback = params.get('volumeLookback');
+  if (lookback !== null && (lookback !== 'us-v1' || !US_TICKER_REGEX.test(symbol) || interval !== '5m'
+    || range !== '1mo' || events || prepostRequested)) return { ok:false, status:400, code:'invalid_range', message:'Invalid volume lookback' };
+  return { ok: true, value: { symbol, interval, range, events, ...(lookback ? {volumeLookback:true as const} : {}), ...(prepost ? { prepost: true as const } : {}) } };
 }
 
 export const YAHOO_HOSTS = ['query2.finance.yahoo.com', 'query1.finance.yahoo.com'] as const;
 
-export function buildYahooChartUrl(host: (typeof YAHOO_HOSTS)[number], request: ChartRequest): string {
+export function buildYahooChartUrl(host: (typeof YAHOO_HOSTS)[number], request: ChartRequest, now = Date.now()): string {
+  const end = Math.floor(now/1000);
   const query = [
     `interval=${request.interval}`,
-    `range=${request.range}`,
+    ...(request.volumeLookback ? [`period1=${end - 56*86400}`, `period2=${end}`] : [`range=${request.range}`]),
     ...(request.events ? ['events=div%2Csplits'] : []),
     `includePrePost=${request.prepost ? 'true' : 'false'}`,
   ].join('&');

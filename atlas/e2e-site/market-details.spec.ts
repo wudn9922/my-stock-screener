@@ -92,6 +92,9 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
         ];
         const result = raw.chart.result[0]!;
         result.timestamp = times;
+        const start = times[78]!;
+        Object.assign(result.meta, { regularMarketTime: times.at(-1)!,
+          currentTradingPeriod:{regular:{start,end:start + 390 * 60}} });
         result.indicators.quote = [
           {
             open: times.map(() => 100),
@@ -136,10 +139,11 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
   expect(await page.getByTestId("header-quote").innerText()).toBe(regular);
   await page.getByTestId("extended-quotes-toggle").click();
   await page.getByRole("button", { name: "價量", exact: true }).click();
-  const volume = page.getByRole("region", { name: "前一交易日同時間量比" });
-  await expect(volume).toContainText("2.00 倍");
-  await expect(volume).toContainText("累計至 11:00");
-  await expect(volume).toContainText("本次交易日 2026-11-03，對照交易日 2026-11-02");
+  const volume = page.getByRole("region", { name: "盤中收盤成交量" });
+  await expect(volume).toContainText("基準日同期量比2.00×");
+  await expect(volume).toContainText("2026/11/03 · 累計至 11:00（紐約）");
+  await expect(volume).toContainText("基準日2026/11/02");
+  await expect(volume).toContainText("歷史不足 15 日");
   const daily = page.getByRole("region", { name: "異常量", exact: true }).locator("dd");
   await expect(daily.getByText("日 K 資料日 2026-10-21")).toBeVisible();
 });
@@ -147,8 +151,7 @@ test("stock volume view compares completed 5m sessions, while extended quotes ke
 test("missing extended coverage and missing intraday history explain the cause", async ({
   page,
 }) => {
-  // A Saturday: no session has closed today, so the panel stays on the
-  // same-time comparison instead of switching to the post-close full-day ratio.
+  // A Saturday: a stale daily close is never an estimate for this closed date.
   await page.clock.setFixedTime(new Date("2026-12-12T16:00:00Z"));
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
@@ -178,8 +181,8 @@ test("missing extended coverage and missing intraday history explain the cause",
   await closeStockMenu(page);
   await page.getByRole("button", { name: "價量", exact: true }).click();
   await expect(
-    page.getByRole("region", { name: "前一交易日同時間量比" }),
-  ).toContainText("無法計算");
+    page.getByRole("region", { name: "盤中收盤成交量" }),
+  ).toContainText("收盤量暫不估算");
 });
 
 test.describe('IPO timestamps on devices outside Taiwan', () => {

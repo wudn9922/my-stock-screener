@@ -50,3 +50,31 @@ Header/screener valuation helpers live in `fundamentals/peFigures.ts` and are re
 data facade. Shared screener conditions and the Node collector import the pure module directly, so
 the collector does not bundle browser market providers or Vite-only raw BTC assets. The valuation
 formulas and collector decisions are unchanged; a real esbuild entry-point test enforces this boundary.
+
+## Intraday closing-volume estimate (TW / US stocks)
+
+The chart and volume tab share one forecast. Every quantity is derived from completed,
+same-provider 5-minute regular-session slots, never daily volume. US uses native Yahoo
+5m (coverage is **not** certified SIP), plus at most one bounded 56-day history
+extension per active symbol/session when the chart's ordinary month has fewer than
+20 valid dates. The last bucket needs a later native observation or same-series
+reconciliation. TW uses the existing private Fugle grant and shared quota for
+native regular-lot history plus today's same-feed candles. The positive native
+13:30 closing match supplies the 54th TW slot exactly once. Yahoo Taiwan and
+the mixed realtime chart cannot certify regular-lot history. Unqualified data,
+missing buckets and unavailable permissions never fall back to a daily total.
+A confirmed upstream history failure keeps the current observed volume, not a
+spurious low-liquidity classification. Long-lived post-close TW views recheck
+their private grant every 15 minutes without requesting vendor candles.
+
+All formula inputs are shares. Historical profiles are bounded, memory-only,
+strictly prior, and rebuilt for corrections. TW uses γ=0.7, η=0.25 from
+[TW Round 3](https://github.com/wudn9922/quant-backtest/actions/runs/50728879273),
+with the new requested per-stock profile. The [US SIP study](https://github.com/wudn9922/quant-backtest/actions/runs/50778487091)
+did **not** lock a common γ/η, so 0.5/0.25 are configurable defaults, not a
+validated optimum on Yahoo. RTH age is shown from the last completed cutoff,
+not quote time. FOMC does not block estimates. Verified market-wide shortened
+sessions and external halt/lock observations are separate from a sparse stock or
+limit-price touch. No LULD feed, alerts, schedules, permanent raw archives, or
+Model 2B coefficients are introduced. The live US feed supplies no guaranteed
+LULD status; the module consumes affirmative external flags if available.

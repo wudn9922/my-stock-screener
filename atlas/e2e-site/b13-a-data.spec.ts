@@ -1,3 +1,4 @@
+import { mockTwForecast } from './volume-forecast-fixture';
 import { readFileSync } from 'node:fs';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
@@ -163,19 +164,21 @@ test('Atlas 13 A: stock volume and relative strength include a verified same-day
   } }));
   await page.route('**/report/research/volume/TW.json', route =>
     route.fulfill({ status: 206, contentType: 'application/json', body: packed }));
+  await mockTwForecast(page, '2330.TW', '2026-11-05', now / 1000, 54, 40_000, 20_000);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
-  const chip = page.getByTestId('same-time-volume');
-  await expect(chip).toContainText('量比（全日）');
-  const chartRatio = (await chip.locator('.indicator-value').innerText()).replace('×', '');
-  expect(Number(chartRatio)).toBeGreaterThan(0);
+  const chip = page.getByTestId('stock-volume-forecast');
+  await expect(chip).toHaveAttribute('data-status','post_close');
+  await expect(chip).toContainText('收盤較昨 +100.0%');
   await page.getByTestId('stock-tab-volume').click();
   const volume = page.getByRole('region', { name: '價量', exact: true });
   await expect(volume).toContainText('日 K 資料日 2026-11-05（已確認收盤）');
   await expect(volume).toContainText('6.17');
-  const allDay = volume.getByRole('region', { name: '全日量比', exact: true });
-  await expect(allDay).toContainText(chartRatio + ' 倍');
-  await expect(allDay).toContainText('含收盤集合競價');
-  await expect(allDay).not.toContainText('累計至');
+  const allDay = volume.getByRole('region', { name: '盤中收盤成交量', exact: true });
+  await expect(allDay).toContainText('收盤較昨 +100.0%');
+  await expect(allDay).toContainText('實際收盤量2,160 張（2,160,000 股）');
+  await expect(allDay).toContainText('不混用日 K 成交量');
+  await expect(allDay).toContainText('累計至 13:30（台北）');
+  await expect(allDay).not.toContainText('預估全日量');
   const anomaly = volume.getByRole('region', { name: '異常量' });
   await expect(anomaly).toBeVisible();
   await expect(anomaly.getByLabel('異常放量門檻')).toBeVisible();
