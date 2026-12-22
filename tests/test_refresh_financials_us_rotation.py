@@ -223,6 +223,38 @@ class MarketRotationTests(unittest.TestCase):
             sec.company_facts.reset_mock()
             self.assertEqual(rotation.run(report, out, NOW + timedelta(days=2), sec)["requested"], 0)
 
+    def test_a_stock_with_a_conservative_scenario_comes_before_larger_companies(self):
+        companies = {f"BIG{i}": (f"{i + 10:010d}", 1000 - i, END) for i in range(3)}
+        companies |= {"REPORT": ("0000000001", 2, END), "STRESS": ("0000000002", 3, END), "RISING": ("0000000003", 1, END)}
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, companies)
+            (report / "conservative-pe").mkdir()
+            (report / "conservative-pe/REPORT.json").write_text("{}")
+            (report / "conservative-pe-stress.json").write_text(json.dumps({"rows": {"STRESS": []}}))
+            # Its scenario is already withdrawn; five rising years make it a candidate again.
+            rising = history("RISING")
+            ends = [f"{year}-01-31" for year in range(2022, 2027)]
+            rising["annual"] = {"end": ends, "fy": list(range(2022, 2027)), "src": ["sec"] * 5,
+                                "values": {"epsDiluted": [1.0, 1.1, 1.2, 1.3, 1.4]}}
+            (out / "RISING.json").write_text(json.dumps(rising))
+            stats = rotation.run(report, out, NOW, sec, max_facts=4)
+            self.assertEqual(self.calls(sec), [2, 1, 3, 10])
+            self.assertEqual(stats["requested"], 4)
+
+    def test_stored_revenue_in_the_wrong_scale_is_corrected_without_a_request(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"PLXS": ("0000000001", 1, "2026-07-31")})
+            document = history("PLXS")
+            document["quarterly"]["values"].update(revenue=[1_304_778], costOfRevenue=[1_173_399_000], grossProfit=[131_379_000])
+            (out / "PLXS.json").write_text(json.dumps(document))
+            stats = rotation.run(report, out, NOW, sec, max_facts=0)
+            stored = json.loads((out / "PLXS.json").read_text())
+            self.assertEqual(stored["quarterly"]["values"]["revenue"], [1_304_778_000])
+            self.assertEqual(stored["quality"]["revisions"][-1]["old"], 1_304_778)
+            self.assertEqual(stats["revenueCorrected"], 1)
+            sec.company_facts.assert_not_called()
+            self.assertNotIn("revenueCorrected", rotation.run(report, out, NOW, sec, max_facts=0))
+
     def test_fallback_is_capped_only_while_sec_frames_can_tell(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 1, "2026-07-31") for i in range(5)}
         for as_of, requested in (("2026-12-11", 2), ("2026-11-01", 5)):
