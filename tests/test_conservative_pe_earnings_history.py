@@ -72,6 +72,27 @@ class EarningsHistoryTest(unittest.TestCase):
         self.write(good[:-1], ends=QUARTERS[:-2] + QUARTERS[-1:])  # one quarter of the last four is missing
         self.assertEqual(self.receipts(), [])
 
+    def test_annual_statements_fill_in_when_the_quarters_have_holes(self):
+        years = [f"{year}-12-31" for year in range(2014, 2026)]
+        def save(quarters, net=(10, 10, 5, 10, 10, 10, 5, 10, 10, 10, 10, 10), ends=years):
+            Path(self.folder, "1234.TW.json").write_text(json.dumps({
+                "quarterly": {"end": QUARTERS, "values": {"netIncome": quarters}},
+                "annual": {"end": ends, "values": {"netIncome": list(net), "revenue": [100] * len(ends)}}}))
+        holes = [10] * 38 + [None]
+        save(holes)
+        row, = self.receipts()
+        share = q.annual_downside([q.iso_day(e) for e in years], [10, 10, 5, 10, 10, 10, 5, 10, 10, 10, 10, 10], [100] * 12)[0]
+        self.assertEqual((row["date"], row["period"], row["cap"]), ("2025-12-31", "2025FY", round(share, 3)))
+        self.assertIn("年報", row["excerpt"])
+        self.assertTrue(q.contextual_number(row["excerpt"], row["number"]))
+        self.assertEqual(len(self.receipts(basis="annual")), 1)
+        save([10] * 39)  # whole quarters come first
+        self.assertEqual(self.receipts()[0]["period"], "2026Q3")
+        for case in (([10] * 38 + [-100],), (holes, [10] * 11 + [-1]), (holes, [10] * 5, years[-5:]),
+                     (holes, [10] * 11, years[:-1])):  # losing money now, last year or too little history, too old
+            save(*case)
+            self.assertEqual(self.receipts(), [], case)
+
     def test_prompt_offers_it_as_the_fallback_size_and_the_answer_is_accepted(self):
         self.write([10] * 39)
         fact, = self.receipts()
