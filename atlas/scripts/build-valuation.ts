@@ -6,7 +6,9 @@
  *   Env: SEC_USER_AGENT (default "my-stock-screener-atlas (https://github.com/wudn9922/my-stock-screener)"),
  *        ATLAS_VALUATION_OUT_DIR (default public/valuation), ATLAS_TODAY (YYYY-MM-DD, fixtures/tests),
  *        ATLAS_FIXTURE_DIR (same as --fixtures), ATLAS_FINANCIALS_DIR (default ../docs/report/financials;
- *        fixture runs default to the fixture directory's financials subdirectory).
+ *        fixture runs default to the fixture directory's financials subdirectory),
+ *        ATLAS_TW_FUNDAMENTALS_PATH (default ../docs/report/fundamentals/tw.json;
+ *        fixture runs use the fixture directory's fundamentals/tw.json).
  *
  * The workflow runs this with --market=tw only: SEC answers 403 to GitHub Actions runners, so
  * public/valuation/us.json is built by scripts/build_valuation_us.py (Yahoo Finance) instead. The SEC
@@ -14,7 +16,8 @@
  *
  * Taiwan annual EPS: the exchanges' statements give a full year only while their latest filing is Q4
  * (spring), so public/valuation/tw-annual.json (scripts/build_valuation_tw_annual.py, run just before
- * this) fills epsAnnual for the rest of the year; see buildTaiwanRecords for the precedence.
+ * this) fills epsAnnual for the rest of the year. Site financial reports can supply a newer complete
+ * year; the stored MOPS Q4 statements supply independent full-year evidence (no extra requests).
  *
  * A market whose sources fail keeps its previous file (the workflow seeds it from the last deployment);
  * the script then exits 1 so the workflow shows a warning.
@@ -23,7 +26,7 @@ import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createSourceFetcher, fixtureDirFromEnv, type SourceFetcher } from './lib/source-fetcher';
 import { directoryItemsFromDocument } from './symbol-directory';
-import { enrichTaiwanValuation, taipeiBuildDate } from './taiwan-valuation-history';
+import { enrichTaiwanValuation, parseMopsAnnualEps, taipeiBuildDate } from './taiwan-valuation-history';
 import { chooseTwsePe, twseDatedReportUrl, TWSE_DATED_FIXTURE } from './twse-valuation-date';
 import {
   addFrame,
@@ -214,6 +217,9 @@ async function main() {
       // Full-year EPS for the months when the exchanges' latest statement is not a Q4 one
       // (scripts/build_valuation_tw_annual.py; optional).
       const supplementalAnnual = parseTaiwanSupplementalAnnual(await readJson(join(OUT_DIR, 'tw-annual.json')));
+      const officialPath = process.env.ATLAS_TW_FUNDAMENTALS_PATH ||
+        (fixtureDir ? join(fixtureDir, 'fundamentals', 'tw.json') : '../docs/report/fundamentals/tw.json');
+      const mopsAnnual = parseMopsAnnualEps(await readJson(officialPath));
       const items: Record<string, ValuationRecord> = {};
       const stats: Record<string, unknown> = {};
       let loggedMismatches = 0;
@@ -231,7 +237,7 @@ async function main() {
               console.log(`[${exchange} ${mismatch.period}] ${mismatch.symbol} ${mismatch.market} ${mismatch.reported} ${mismatch.restated}`);
               loggedMismatches++;
             }
-          }));
+          }, mopsAnnual));
           stats[exchange] = { records: count, ...result.stats, ttmMismatches: mismatches.ttm, annualMismatches: mismatches.annual };
         } catch (error) {
           failed = true;
@@ -246,8 +252,8 @@ async function main() {
         version: 1,
         market: 'TW',
         generatedAt,
-        source: 'TWSE dated BWIBBU_d or OpenAPI BWIBBU_ALL / STOCK_DAY_ALL / t187ap14_L; TPEx OpenAPI tpex_mainboard_peratio_analysis / daily_close_quotes / mopsfin_t187ap14_O; Yahoo Finance annual EPS (tw-annual.json)',
-        notes: 'exchangePeTtm is the exchange P/E (latest four quarters); epsTtm = close / exchangePeTtm; epsAnnual from a full-year (Q4) exchange statement, kept until the next one, or from Yahoo Finance annual EPS in TWD (annualSource) when no exchange statement for that or a later year is stored. Optional financial-history EPS fields supersede exchange P/E when restated or when exchange P/E is unavailable.',
+        source: 'TWSE dated BWIBBU_d or OpenAPI BWIBBU_ALL / STOCK_DAY_ALL / t187ap14_L; TPEx OpenAPI tpex_mainboard_peratio_analysis / daily_close_quotes / mopsfin_t187ap14_O; Yahoo Finance annual EPS (tw-annual.json); Atlas financial reports (verified complete years)',
+        notes: 'exchangePeTtm is the exchange P/E (latest four quarters); epsTtm = close / exchangePeTtm; epsAnnual from a full-year (Q4) exchange statement, kept until the next one, or from Yahoo Finance annual EPS in TWD (annualSource) when no exchange statement for that or a later year is stored. A newer complete year may come from site financial reports; annualSource records the origin and epsNote identifies a verified four-quarter sum. Optional restated financial-history EPS fields supersede exchange P/E when applicable.',
         items,
       };
       const bytes = await writeAtomic(join(OUT_DIR, 'tw.json'), document);

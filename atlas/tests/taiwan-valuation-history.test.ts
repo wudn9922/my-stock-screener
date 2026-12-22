@@ -2,8 +2,8 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { applyTaiwanFinancials, enrichTaiwanValuation, taipeiBuildDate, type TaiwanEpsMismatch } from '../scripts/taiwan-valuation-history';
-import type { ValuationRecord } from '../scripts/valuation';
+import { applyTaiwanFinancials, enrichTaiwanValuation, parseMopsAnnualEps, taipeiBuildDate, type TaiwanEpsMismatch } from '../scripts/taiwan-valuation-history';
+import { buildTaiwanRecords, FINMIND_ANNUAL_SUM, type ValuationRecord } from '../scripts/valuation';
 import { getPeFigures, screenerPeValue } from '../src/fundamentals/peFigures';
 import { ValuationProvider } from '../src/fundamentals/ValuationProvider';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
@@ -17,6 +17,111 @@ const quarters = (symbol: string, eps: number[], end = ['2025-12-31', '2026-03-3
 });
 
 describe('Taiwan valuation financial history', () => {
+  const eps2024 = buildTaiwanRecords({
+    exchange: 'TWSE', pe: [{ code: '2851', pe: 4.07, date: today }],
+    close: new Map([['2851', { close: 42.45, date: today }]]),
+    annual: new Map(), previous: {}, fallbackDate: today,
+    supplementalAnnual: new Map([['2851.TW', { eps: 3.14, fiscalYear: 2024 }]]),
+  })['2851.TW']!;
+
+  const annual2025 = (quarterCount = 4) => ({
+    ...quarters('2851.TW', [0.78, 0.23, 0.99, 1.66].slice(0, quarterCount),
+      ['2025-03-31', '2025-06-30', '2025-09-30', '2025-12-31'].slice(0, quarterCount)),
+    fyEndMonth: 12, currency: 'TWD',
+    annual: { end: ['2025-12-31'], fy: [2025], src: ['finmind'], values: { epsBasic: [3.66] } },
+  });
+
+  it('replaces Yahoo FY2024 with the full FY2025 financial report while keeping the exchange quote', async () => {
+    expect(eps2024).toMatchObject({ epsAnnual: 3.14, fiscalYear: 2024, annualSource: 'Yahoo Finance' });
+    const directory = await mkdtemp(join(tmpdir(), 'atlas-pe-annual-'));
+    try {
+      await writeFile(join(directory, '2851.TW.json'), JSON.stringify(annual2025()));
+      const items = await enrichTaiwanValuation({ '2851.TW': eps2024 }, directory, today);
+      expect(items['2851.TW']).toMatchObject({
+        epsAnnual: 3.66, fiscalYear: 2025, annualSource: 'FinMind（財報）', asOf: today, exchangePeTtm: 4.07,
+      });
+      const provider = new ValuationProvider('/valuation/', { fetcher: async () => new Response(JSON.stringify({ version: 1, market: 'TW', items })) });
+      expect(await getPeFigures('2851.TW', 42.45, provider.getValuation.bind(provider), { priceDay: today, history: null }))
+        .toMatchObject({ pe: 11.6, fiscalYear: 2025, annualExplanation: expect.stringContaining('FinMind（財報）') });
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('does not upgrade three quarters, even if the annual row has a 12/31 label and MOPS has Q3', () => {
+    const parsed = parseFinancials(annual2025(3));
+    if (parsed.status !== 'ok') throw new Error('invalid fixture');
+    const mops = parseMopsAnnualEps({
+      version: 1, fields: ['rev', 'eps', 'ni'], seasons: ['2024Q4', '2025Q3'],
+      data: { '2851': [[11, 3.14, 20], [12, 3.66, 25]] },
+    });
+    expect(mops.get('2851')?.get(2025)).toBeUndefined();
+    expect(applyTaiwanFinancials(eps2024, parsed.data, today, undefined, mops.get('2851'))).toEqual(eps2024);
+  });
+
+  it('accepts the independent MOPS Q4 annual even when no single-quarter EPS is published', () => {
+    const raw = { ...annual2025(0), quality: { issues: ['eps-annual-summed'] } };
+    const parsed = parseFinancials(raw);
+    if (parsed.status !== 'ok') throw new Error('invalid fixture');
+    const mops = parseMopsAnnualEps({
+      version: 1, fields: ['rev', 'eps', 'ni'], seasons: ['2025Q3', '2025Q4'],
+      data: { '2851': [[12, 2, 20], [15, 3.66, 25]] },
+    });
+    expect(mops.get('2851')?.get(2025)).toBe(3.66);
+    const result = applyTaiwanFinancials(eps2024, parsed.data, today, undefined, mops.get('2851'));
+    expect(result).toMatchObject({ annualSource: 'FinMind（財報）', fiscalYear: 2025, epsAnnual: 3.66 });
+    expect(result).not.toHaveProperty('epsNote');
+    expect(applyTaiwanFinancials(eps2024, parsed.data, today, undefined, new Map([[2025, 3.8]]))).toEqual(eps2024);
+    expect(applyTaiwanFinancials({ ...eps2024, fiscalYear: 2025, epsAnnual: 3.5 }, parsed.data, today, undefined, mops.get('2851')))
+      .toMatchObject({ fiscalYear: 2025, epsAnnual: 3.5 });
+  });
+
+  it('checks MOPS against basic EPS and restates that same basis even when diluted EPS differs', () => {
+    const raw = annual2025(0);
+    const parsed = parseFinancials({
+      ...raw, annual: {
+        ...raw.annual, fieldSrc: [{ epsDiluted: 'yahoo' }],
+        values: { ...raw.annual.values, epsDiluted: [3.50] },
+      },
+      stockDividends: { events: [{ exDate: '2026-07-30', perShare: 1 }] },
+    });
+    if (parsed.status !== 'ok') throw new Error('invalid fixture');
+    const result = applyTaiwanFinancials(eps2024, parsed.data, today, undefined, new Map([[2025, 3.66]]));
+    expect(result).toMatchObject({ annualSource: 'FinMind（財報）', fiscalYear: 2025, epsAnnual: 3.66, epsAnnualRestated: 3.3273 });
+    expect(result.epsNote).toContain('EPS 公告 3.66 → 還原 3.33');
+  });
+
+  it('discloses an actual FinMind four-quarter sum and refuses a sum with an unstable share basis', async () => {
+    const raw = annual2025();
+    const storedSum = {
+      ...raw, quality: { issues: ['eps-annual-summed'] },
+      quarterly: {
+        ...raw.quarterly, fy: [2025, 2025, 2025, 2025], fq: [1, 2, 3, 4], src: Array<string>(4).fill('finmind'),
+        values: { ...raw.quarterly.values, netIncome: [780, 230, 990, 1660] },
+      },
+    };
+    const parsed = parseFinancials(storedSum);
+    if (parsed.status !== 'ok') throw new Error('invalid fixture');
+    const accepted = applyTaiwanFinancials(eps2024, parsed.data, today);
+    expect(accepted).toMatchObject({ epsAnnual: 3.66, fiscalYear: 2025, annualSource: FINMIND_ANNUAL_SUM });
+    expect(accepted.epsNote).toContain('2025 年度 EPS 由四季 EPS 加總');
+    parsed.data.quarterly.values.netIncome[1] = 450;
+    expect(applyTaiwanFinancials(eps2024, parsed.data, today)).toEqual(eps2024);
+    const saved = buildTaiwanRecords({
+      exchange: 'TWSE', pe: [{ code: '2851', pe: 4, date: today }], close: new Map(), annual: new Map(),
+      previous: { '2851.TW': accepted }, fallbackDate: today,
+    });
+    const missingDirectory = await mkdtemp(join(tmpdir(), 'atlas-pe-annual-saved-'));
+    try {
+      const next = await enrichTaiwanValuation(saved, missingDirectory, today);
+      expect(next['2851.TW']).toMatchObject({
+        fiscalYear: 2025, annualSource: FINMIND_ANNUAL_SUM, epsNote: expect.stringContaining('2025 年度 EPS 由四季 EPS 加總'),
+      });
+    } finally {
+      await rm(missingDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('uses Taipei calendar day at UTC midnight boundary', () => {
     expect(taipeiBuildDate(Date.parse('2026-11-21T16:00:00Z'))).toBe('2026-11-22');
     expect(taipeiBuildDate(Date.parse('2026-11-21T15:59:59Z'))).toBe('2026-11-21');
