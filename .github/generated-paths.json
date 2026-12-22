@@ -35,6 +35,7 @@
     "warrants": ["docs/report/warrants/*.json", ".cache/warrant-publication-state.json"],
     "research": ["docs/report/research/**"],
     "chips": ["docs/report/tw-chips.json"],
+    "taifexRetail": ["docs/report/taifex-retail-positioning.json"],
     "themes": ["docs/report/themes-tw.json"],
     "rates": ["docs/report/rates.json", "docs/report/rates-history.json", "docs/report/jp-rates.json", "docs/report/yield-band-params.json"],
     "ma": ["docs/report/ma-selector/**"]

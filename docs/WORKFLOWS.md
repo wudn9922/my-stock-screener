@@ -49,6 +49,7 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 |---|---|---|---|---|---|
 | [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
 | [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
+| [`taifex-retail-positioning.yml`](../.github/workflows/taifex-retail-positioning.yml) | Taiwan futures retail positioning | 定期資料更新 | cron `47 7 * * 1-5`、`7 8 * * 1-5`、`17 11 * * 1-5`（台北週一～五 15:47，16:07 和 19:17 重試） | 台股交易日用期交所公開資料計算微台及小台散戶多空比；休市、當日資料未齊、來源異常及已更新時不覆寫。只發布 `taifexRetail` 的 generated 資料；由現有 Pages 排程下一輪收錄，不額外發起部署、不使用 AI 或發通知。 | 否 |
 | [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
 | [`insider-buys-us.yml`](../.github/workflows/insider-buys-us.yml) | US SEC insider purchases | 定期資料更新 | cron `13 8 * * 2-6`（台灣二至六 16:13）；手動 | 台灣下午在 EDGAR 已完成前一美國工作日索引後，接續讀 Form 4；僅在 90 日窗完整時發布。 | 是 |
 | [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |

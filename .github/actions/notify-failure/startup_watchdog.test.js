@@ -81,3 +81,13 @@ test('unknown receipt outcome suppresses send this round and only logs the count
   assert.equal(f.warnings.length, 1);
   assert.equal(f.warnings[0].includes('inert local fixture'), false);
 });
+
+test('silent Taiwan futures producer is visible in the summary but never sends a startup notice', async () => {
+  const silent = run({id: 101, path: '.github/workflows/taifex-retail-positioning.yml'});
+  const f = fixture([silent, run()]);
+  assert.deepEqual((await f.exec()).map(item => item.run_id), [100]);
+  assert.equal(f.tables[0].length, 3);
+  const onlySilent = fixture([silent]);
+  assert.deepEqual(await onlySilent.exec(), []);
+  assert.equal(onlySilent.outs.send, 'false');
+});

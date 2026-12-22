@@ -166,6 +166,10 @@ class WorkflowCoverageTest(unittest.TestCase):
     MANUAL_DIAGNOSTICS = {'conservative-pe-benchmark.yml', 'conservative-pe-hydrogen-compare.yml', 'conservative-pe-aa-preview.yml',
                           'conservative-pe-muse-compare.yml', 'conservative-pe-orca-1214-probe.yml'}
 
+    # This independent display-only producer must never send LINE, including
+    # after cancellation or startup failure; it is not a report delivery slot.
+    SILENT_PRODUCERS = {'taifex-retail-positioning.yml'}
+
     def test_manual_diagnostics_are_dispatch_only_read_only_and_do_not_notify(self):
         for filename in self.MANUAL_DIAGNOSTICS:
             raw = (ROOT / '.github/workflows' / filename).read_text()
@@ -193,6 +197,10 @@ class WorkflowCoverageTest(unittest.TestCase):
         count = 0
         for path in (ROOT / '.github/workflows').glob('*.yml'):
             doc = yaml.load(path.read_text(), Loader=yaml.BaseLoader)
+            if path.name in self.SILENT_PRODUCERS:
+                self.assertNotIn('notify-system-failure', doc.get('jobs', {}), path.name)
+                self.assertNotRegex(path.read_text().lower(), r'notify[-_]failure|secrets\.line|api[.]line[.]me')
+                continue
             if path.name in self.REVIEW | self.HELPERS | self.MANUAL_DIAGNOSTICS:
                 self.assertNotIn('notify-system-failure', doc.get('jobs', {}), path.name)
                 continue
@@ -278,7 +286,7 @@ class WorkflowCoverageTest(unittest.TestCase):
         names = set(doc['on']['workflow_run']['workflows'])
         expected = set()
         for path in (ROOT / '.github/workflows').glob('*.yml'):
-            if path.name not in self.REVIEW | self.HELPERS | self.MANUAL_DIAGNOSTICS:
+            if path.name not in self.REVIEW | self.HELPERS | self.MANUAL_DIAGNOSTICS | self.SILENT_PRODUCERS:
                 expected.add(yaml.load(path.read_text(), Loader=yaml.BaseLoader)['name'])
         self.assertEqual(names, expected)
         job = doc['jobs']['fallback']

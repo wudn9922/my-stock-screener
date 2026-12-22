@@ -6,6 +6,7 @@ const RUN_LIMIT = 100;
 const KEY_LIMIT = 30;
 const SEND_LIMIT = 5;
 const HEAD = /^[a-f0-9]{40}$/;
+const SILENT_PRODUCER = '.github/workflows/taifex-retail-positioning.yml';
 const SAFE_WORKFLOW = /^\.github\/workflows\/[A-Za-z0-9_.-]{1,80}\.ya?ml$/;
 
 function startupRuns(raw, repo) {
@@ -57,6 +58,8 @@ async function scan({github, context, core, now = new Date()}) {
   const runs = startupRuns(result.data.workflow_runs, repo);
   const grouped = new Map();
   for (const run of runs) {
+    // User-requested silent data refresh: summarize but never notify.
+    if (run.path === SILENT_PRODUCER) continue;
     const name = identity(run);
     if (!grouped.has(name)) grouped.set(name, run);
   }

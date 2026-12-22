@@ -305,6 +305,15 @@ class WorkflowGuardTests(unittest.TestCase):
             workflow = yaml.safe_load(filename.read_text())
             on = workflow[True]
             native = on.get("schedule") if isinstance(on, dict) else None
+            if filename.name == "taifex-retail-positioning.yml":
+                # Native retries are intentionally not gated by external dispatch
+                # receipts. The validated as-of date is the deduplication key.
+                self.assertEqual(set(on), {"schedule"})
+                self.assertGreater(len(native), 1)
+                self.assertTrue(workflow["concurrency"]["group"])
+                self.assertIs(workflow["concurrency"]["cancel-in-progress"], False)
+                self.assertNotIn(filename.name, guard.POLICIES)
+                continue
             if filename.name in guard.DISPATCH_ONLY_SLOTS:
                 self.assertIsNone(native, filename.name)
                 manual_only.add(filename.name)

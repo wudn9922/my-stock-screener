@@ -1,0 +1,44 @@
+name: Taiwan futures retail positioning
+
+on:
+  schedule:
+    # Taipei weekdays (UTC+8). TAIFEX publishes this session's institutional OI
+    # around 15:00. Later slots retry missing or failed data; the builder
+    # skips exchange holidays and already-published dates.
+    - cron: '47 7 * * 1-5'   # 15:47
+    - cron: '7 8 * * 1-5'    # 16:07
+    - cron: '17 11 * * 1-5'  # 19:17
+
+permissions:
+  contents: read
+
+concurrency:
+  group: taifex-retail-generated
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.event_name == 'schedule' && github.ref == 'refs/heads/main' && vars.GENERATED_BRANCH_MODE == '1'
+    permissions:
+      contents: write
+    env:
+      GENERATED_BRANCH_MODE: ${{ vars.GENERATED_BRANCH_MODE }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+      - run: python -m pip install -c requirements.txt exchange-calendars
+      - name: Restore the previous generated snapshot
+        run: python scripts/generated_branch.py restore
+      - name: Validate and build the TAIFEX aggregate
+        id: collect
+        run: python -u scripts/build_taifex_retail.py --github-output "$GITHUB_OUTPUT"
+      - name: Publish the validated futures report only
+        id: publish
+        if: steps.collect.outputs.ready == 'true'
+        run: python scripts/generated_branch.py publish taifexRetail
