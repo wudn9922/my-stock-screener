@@ -166,7 +166,7 @@ class LeadersTest(unittest.TestCase):
         self.assertEqual(mw.latest_quantile_sample_count(values.iloc[:1], params), 0)
 
 
-class ArchivedCountTest(unittest.TestCase):
+class ArchiveFixture:
     def setUp(self):
         self.folder = tempfile.TemporaryDirectory()
         self.addCleanup(self.folder.cleanup)
@@ -189,6 +189,8 @@ class ArchivedCountTest(unittest.TestCase):
         for key, doc in archive._index_documents(stats).items():
             archive.json_write(self.root / key, doc)
 
+
+class ArchivedCountTest(ArchiveFixture, unittest.TestCase):
     def test_backfill_uses_existing_roster_and_counts_only_before_observed_values(self):
         now = datetime(2026, 12, 12, tzinfo=timezone.utc)
         days = mw.completed_calendar('tw', now, '2023-01-01')[-630:]
@@ -199,16 +201,16 @@ class ArchivedCountTest(unittest.TestCase):
         for symbol in spec['frames']:
             self.save(symbol, bars)
         old = mw.build_market(spec, {'^TWII':bars}, 'tw', now, params)
-        self.assertEqual(old['countP30PriorSamples'], 299)
+        self.assertEqual(old['countP30PriorSamples'], 319 - mw.COUNT_WARMUP)
         self.assertIsNone(old['latest']['count_p30'])
         old['series'][-311]['breakout_count_per_1000'] = 123.4
         filled = mw.build_market(spec, {'^TWII':bars}, 'tw', now, params, old, self.root)
         self.assertEqual(filled['series'][-311]['breakout_count_per_1000'],123.4)
-        self.assertIsNone(filled['series'][-310]['breakout_count_per_1000'])
+        self.assertIsNotNone(filled['series'][-310]['breakout_count_per_1000'])
         self.assertGreaterEqual(filled['countP30PriorSamples'], 400)
         self.assertIsNotNone(filled['latest']['count_p30'])
         self.assertIn('事後回算',filled['limitations'][-1])
-        self.assertEqual(filled['countReconstruction']['through'], old['series'][-312]['date'])
+        self.assertEqual(filled['countReconstruction']['through'], old['series'][-321 + mw.COUNT_WARMUP]['date'])
         for prev, row in zip(old['series'],filled['series'],strict=True):
             if prev['breakout_count_per_1000'] is not None:
                 self.assertEqual(row['breakout_count_per_1000'], prev['breakout_count_per_1000'])
@@ -264,17 +266,18 @@ class ArchivedCountTest(unittest.TestCase):
         self.assertEqual(retried['countReconstruction']['checkedAsOf'], result['asOf'])
 
     def test_no_missing_unknown_zero_volume_or_quarantined_observations(self):
-        bars = frame(range(100,220))
-        bars.loc[bars.index[25],'Volume'] = np.nan
-        bars.loc[bars.index[50],'Volume'] = 0
+        bars = frame(range(100,370))
+        bars.loc[bars.index[175],'Volume'] = np.nan
+        bars.loc[bars.index[200],'Volume'] = 0
         self.save('1234.TW',bars)
         self.journal.write_text(json.dumps({'version':1,'events':[], 'quarantined':[
-            {'symbol':'1234.TW','date':str(bars.index[80].date())}]}))
+            {'symbol':'1234.TW','date':str(bars.index[230].date())}]}))
         def historical(listed=1, use_liquidity=False):
             return mw.archive_counts(self.root,['1234.TW'],listed,'tw',bars.index,mw.PARAMS, use_liquidity=use_liquidity)
         for use_liquidity in (False, True):
             counts = historical(use_liquidity=use_liquidity)
-            for i in (25,50,80):
+            self.assertTrue(counts.iloc[:mw.COUNT_WARMUP].isna().all())
+            for i in (175,200,230):
                 self.assertTrue(counts.iloc[i:i+21].isna().all())
                 self.assertEqual(counts.iloc[i+21],0)
         self.assertTrue(historical(2).empty)
@@ -290,10 +293,143 @@ class ArchivedCountTest(unittest.TestCase):
         events = [('1234.TW',a) for a in swing_attempts(bars,bars.index)]
         valid = pd.DataFrame({'1234.TW':True},index=bars.index)
         normal = mw.breakout_counts(events,valid,1).round(7)
+        normal.iloc[:mw.COUNT_WARMUP] = np.nan
         self.assertGreater(normal.iloc[:200].max(),0)
         with patch('swing_cohort.evaluate_attempt',side_effect=AssertionError('no future prices')):
             prefix = mw.archive_counts(self.root,['1234.TW'],1,'tw',bars.index[:200],mw.PARAMS)
         pd.testing.assert_series_equal(prefix,normal.iloc[:200])
+
+
+class CacheSeamTest(ArchiveFixture, unittest.TestCase):
+    """The first cache months see no confirmed swing highs yet; they are not low readings."""
+    COUNT = 'breakout_count_per_1000'
+
+    def setUp(self):
+        super().setUp()
+        self.days = mw.completed_calendar('tw', datetime(2026, 12, 21, 12, tzinfo=timezone.utc), '2021-01-04')[-1000:]
+        t = np.arange(1000)
+        self.bars = {f'{1101 + i}.TW': frame(100 + t * .1 + 8 * np.sin((t + i * 5) / 6)).round(4).set_axis(self.days)
+                     for i in range(8)}
+        for bars in self.bars.values():
+            bars['High'], bars['Low'] = (bars.Close + .1).round(4), (bars.Close - .1).round(4)
+        self.index = {'^TWII': next(iter(self.bars.values()))}
+        self.params = {**mw.PARAMS, 'minEvaluated': 8}
+        for symbol, bars in self.bars.items():
+            self.save(symbol, bars)
+        self.truth = self.counts(self.build(0, 999, None, None))
+
+    def build(self, first, last, previous, archive):
+        bars = {s: b.iloc[first:last + 1] for s, b in self.bars.items()}
+        day = self.days[last]
+        return mw.build_market({'frames': bars, 'listed': 8, 'listingAsOf': str(day.date()), 'liquidity_market': 'tw'},
+                               {'^TWII': self.index['^TWII'].iloc[:last + 1]}, 'tw',
+                               day.to_pydatetime().replace(hour=12, tzinfo=timezone.utc), self.params, previous, archive)
+
+    def counts(self, result):
+        return pd.Series({pd.Timestamp(r['date']): r[self.COUNT] for r in result['series']}, dtype=float)
+
+    def old_snapshot(self, last):
+        """As published before the warm-up rule: archive prefix, then the cold cache as real values."""
+        first = last - 319
+        result = self.build(first, last, None, self.root)
+        joint = first + 36  # 16 volume observations, then a full 21-session window
+        cold = {str(d.date()): (i + 1) * .5 for i, d in enumerate(self.days[joint:first + mw.COUNT_WARMUP])}
+        for row in result['series']:
+            if row['date'] in cold:
+                row.update({self.COUNT: cold[row['date']], 'market_success': 1., 'market_success_n': 20.})
+        result['countReconstruction']['through'] = str(self.days[joint - 1].date())
+        result['countReconstruction']['listingAsOf'] = '2026-01-05'
+        result['countReconstruction']['samples'] = 500
+        del result['countWarmupSessions']
+        result['latest'] = result['series'][-1]
+        return result, list(cold)
+
+    def test_cold_cache_start_comes_from_the_archive_without_a_seam(self):
+        result = self.build(670, 989, None, self.root)
+        counts = self.counts(result)
+        self.assertGreater(self.truth.median(), 300)
+        self.assertEqual(counts.isna().sum(), 0)
+        shared = counts.index.intersection(self.truth.index)
+        # One close sits on its ATR threshold, where the smoothed ATR's own start decides the day.
+        self.assertLessEqual((counts[shared] != self.truth[shared]).sum(), 1)
+        self.assertEqual(result['countReconstruction']['through'], str(self.days[670 + mw.COUNT_WARMUP - 1].date()))
+        self.assertTrue(all(r['market_success'] is None and r['market_success_n'] is None for r in result['series']
+                            if r['date'] < str(self.days[670 + mw.COUNT_WARMUP].date())))
+        self.assertGreater(result['latest']['market_success_n'], 0)
+
+    def test_missing_archive_leaves_the_cold_start_unknown(self):
+        result = self.build(670, 989, None, self.root / 'missing')
+        counts = self.counts(result)
+        warm = self.days[670 + mw.COUNT_WARMUP]
+        self.assertTrue(counts[counts.index < warm].isna().all())
+        self.assertTrue(counts[counts.index >= warm].notna().all())
+        self.assertIsNone(result['latest']['count_p30'])
+        self.assertIsNone(result['latest']['breadth_divergence'])
+        self.assertEqual(result['countReconstruction']['samples'], 0)
+
+    def test_old_snapshot_is_repaired_once_and_survives_cache_roll_off(self):
+        old, cold = self.old_snapshot(984)
+        # Five sessions later: days the old cache already measured warm stay untouched.
+        repaired = self.build(670, 989, old, self.root)
+        before, after = self.counts(old), self.counts(repaired)
+        self.assertLess(before[cold].max(), 60)
+        pd.testing.assert_series_equal(after[cold], self.truth[cold])
+        kept = [d for d in before.index.intersection(after.index) if str(d.date()) not in cold]
+        pd.testing.assert_series_equal(after[kept], before[kept])
+        rebuilt = repaired['countReconstruction']
+        self.assertEqual((rebuilt['from'], rebuilt['through'], rebuilt['samples']),
+                         (old['countReconstruction']['from'], cold[-1], 500 + len(cold)))
+        self.assertIn(f"2026-01-05、{rebuilt['listingAsOf']} 名單", repaired['limitations'][-1])
+        self.assertTrue(all(r['market_success'] is None for r in repaired['series'] if r['date'] <= cold[-1]))
+        with patch.object(mw, 'archive_counts', side_effect=AssertionError('must not rescan')):
+            again = self.build(670, 989, repaired, self.root)
+            self.assertEqual(self.build(670, 989, again, self.root), again)
+            rolled = self.build(680, 999, repaired, self.root)
+        pd.testing.assert_series_equal(self.counts(again), after)
+        self.assertEqual((again['countReconstruction'], rolled['countReconstruction']), (rebuilt, rebuilt))
+        later = self.counts(rolled)
+        shared = later.index.intersection(after.index)
+        pd.testing.assert_series_equal(later[shared], after[shared])
+        self.assertEqual(later.isna().sum(), 0)
+
+    def test_old_snapshot_without_archive_drops_the_cold_values_and_retries_later(self):
+        old, cold = self.old_snapshot(970)
+        result = self.build(651, 970, old, self.root / 'missing')
+        counts, before = self.counts(result), self.counts(old)
+        self.assertTrue(counts[cold].isna().all())
+        pd.testing.assert_series_equal(counts.drop(pd.to_datetime(cold)), before.drop(pd.to_datetime(cold)))
+        self.assertEqual(result['countReconstruction'], {**old['countReconstruction'], 'checkedAsOf': result['asOf']})
+        self.assertIn('事後回算', result['limitations'][-1])
+        with patch.object(mw, 'archive_counts', side_effect=AssertionError('must not rescan')):
+            self.build(655, 974, result, self.root)
+        retried = self.build(680, 999, result, self.root)
+        pd.testing.assert_series_equal(self.counts(retried)[cold], self.truth[cold])
+        self.assertNotIn('checkedAsOf', retried['countReconstruction'])
+
+    def test_overlap_guard_refuses_an_archive_that_disagrees_with_the_cache(self):
+        old, cold = self.old_snapshot(984)
+        real = mw.archive_counts
+        for factor in (.8, 1.2):
+            with patch.object(mw, 'archive_counts', side_effect=lambda *a, f=factor, **k: real(*a, **k) * f), \
+                    patch('builtins.print') as log_line:
+                result = self.build(670, 989, old, self.root)
+            self.assertIn('不接合並留空', ''.join(str(c.args[0]) for c in log_line.call_args_list))
+            counts = self.counts(result)
+            self.assertTrue(counts[:cold[-1]].isna().all())
+            measured = counts[counts.index > cold[-1]].iloc[:-5]
+            pd.testing.assert_series_equal(measured, self.counts(old)[measured.index])
+            self.assertEqual(result['countReconstruction']['samples'], 0)
+            self.assertIsNone(result['latest']['count_p30'])
+        # Too few comparable sessions is not agreement either.
+        with patch.object(mw, 'archive_counts', side_effect=lambda *a, **k: real(*a, **k).iloc[:-15]):
+            self.assertEqual(self.build(670, 989, old, self.root)['countReconstruction']['samples'], 0)
+
+    def test_failed_coverage_inside_the_cold_start_is_not_filled(self):
+        for symbol in list(self.bars)[:2]:
+            self.bars[symbol] = self.bars[symbol].copy()
+            self.bars[symbol].loc[self.days[770], 'Volume'] = np.nan
+        counts = self.counts(self.build(670, 989, None, self.root))
+        self.assertEqual(list(counts.index[counts.isna()]), list(self.days[770:791]))
 
 
 class SafetyTest(unittest.TestCase):
@@ -367,7 +503,7 @@ class SafetyTest(unittest.TestCase):
         spec = {'frames': {'A':bars, 'B':bars}, 'listed':2, 'listingAsOf':'2022-09-01'}
         now = datetime(2022,10,1,tzinfo=timezone.utc)
         day = bars.index[-3].strftime('%Y-%m-%d')
-        prior = {'series':[{'date':day, 'breakout_count_per_1000':10,
+        prior = {'countWarmupSessions':mw.COUNT_WARMUP, 'series':[{'date':day, 'breakout_count_per_1000':10,
                            'leader_success':.2, 'market_success':.4,
                            'leader_success_n':20, 'market_success_n':50}]}
         result = mw.build_market(spec, {'^TWII':index}, 'tw', now,
@@ -379,7 +515,7 @@ class SafetyTest(unittest.TestCase):
 
     def test_revised_coverage_keeps_recent_count_and_light_unknown(self):
         now = datetime(2024, 1, 9, 12, tzinfo=timezone.utc)
-        days = mw.completed_calendar('tw', now, '2021-10-01')[-500:]
+        days = mw.completed_calendar('tw', now, '2021-01-04')[-600:]
         bars = frame(np.linspace(100, 200, len(days))).set_axis(days)
         params = {**mw.PARAMS, 'minEvaluated': 2}
         spec = {'frames': {'A': bars, 'B': bars}, 'listed': 2, 'listingAsOf': str(days[-1].date())}

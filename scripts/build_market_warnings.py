@@ -213,6 +213,58 @@ def warning_flags(row, market):
 
 # A count reconstruction that found nothing is retried no more often than this.
 RECONSTRUCTION_RETRY_DAYS = 30
+# Sessions of bars needed before a day's count stops depending on where the bars
+# start: a breakout first needs an earlier confirmed swing high. Truncating the
+# archive at 16 TW and 11 US dates (2021-2026), the 21-session count was short by a
+# median 64%/82% at session 60 and 9%/15% at 100; from 150 on it stayed within 3.0%/2.4%.
+# Not in PARAMS: a changed params block would discard the whole saved history.
+COUNT_WARMUP = 150
+# Archive and cache must agree on sessions where both are warm. Published cache counts
+# and archive counts differed by 0.4% (TW) and 0.3% (US) on average over the 21 sessions
+# after the warm-up, and by at most 0.4%/5.9% over any later 21. A source joined 80
+# sessions or less after its own start is off by 11% or more, at 60 by at least 41%.
+SPLICE_TOLERANCE = 0.10
+SPLICE_FLOOR = 1.0  # per 1000 stocks, so one stray event in a quiet market is not a mismatch
+SUCCESS_COLUMNS = ["leader_success", "market_success", "leader_success_n", "market_success_n"]
+
+
+def warm_position(valid):
+    """First session with COUNT_WARMUP earlier sessions since this source's bars begin.
+
+    Bars begin when half of the best-covered session's stocks are present: a few
+    halted names reach further back, and later listings have no older history.
+    """
+    present = valid.sum(axis=1).to_numpy()
+    return int(np.argmax(present >= present.max() / 2)) + COUNT_WARMUP
+
+
+def carried_history(previous, calendar, lag):
+    """Saved dated values. Snapshots from before COUNT_WARMUP lose their cold cache start."""
+    old = pd.DataFrame(previous.get("series", []), columns=["date", "breakout_count_per_1000", *SUCCESS_COLUMNS])
+    old = old.set_index(pd.to_datetime(old.pop("date"))).astype(float).reindex(calendar)
+    if "countWarmupSessions" not in previous:
+        # The cache's first count follows its archive prefix, `lag` sessions after its first bar.
+        through = (previous.get("countReconstruction") or {}).get("through")
+        first = old.loc[calendar > pd.Timestamp(through or 0), "breakout_count_per_1000"].first_valid_index()
+        if first is not None:
+            first = calendar.get_loc(first)
+            warm = max(first, first - lag + COUNT_WARMUP)
+            old.iloc[first:warm, 0] = np.nan
+            old.iloc[:warm, 1:] = np.nan
+    return old
+
+
+def splice_problem(earlier, cached, params):
+    """Why the archive may not be joined to the cache, from sessions both measured warm."""
+    both = pd.concat([earlier, cached], axis=1, join="inner").dropna()
+    if len(both) <= params["countWindow"] // 2:
+        return f"可比對的重疊日只有 {len(both)} 個"
+    gap, level = both.iloc[:, 0].sub(both.iloc[:, 1]).abs().mean(), both.iloc[:, 1].mean()
+    detail = f"{both.index[0].date()} 至 {both.index[-1].date()} 重疊 {len(both)} 日，快取平均 {level:.1f}、平均相差 {gap:.2f}"
+    if gap > max(SPLICE_TOLERANCE * level, SPLICE_FLOOR):
+        return detail
+    print(f"Market warnings archive splice accepted: {detail}", flush=True)
+    return None
 
 
 def market_attempts(clipped, valid, calendar, market, params, *, with_outcomes=True):
@@ -264,7 +316,7 @@ def archived_stock(root, symbol, market, years):
 
 
 def archive_counts(root, symbols, listed, market, calendar, params, *, use_liquidity=False):
-    """Reconstruct only the old prefix on the existing completed-session calendar."""
+    """Reconstruct warm counts on the existing completed-session calendar."""
     from kline_archive import LOG
     import kline_integrity as ki
     from tw_archive_split_basis import apply_rows, number
@@ -306,6 +358,7 @@ def archive_counts(root, symbols, listed, market, calendar, params, *, use_liqui
     if len(frames) / listed < params["minCoverage"]:
         return pd.Series(dtype=float)
     close, _, valid = stock_matrices(frames, calendar)
+    warm = warm_position(valid)
     events = market_attempts(frames, valid, calendar, f"{market} archive", params, with_outcomes=False)
     if use_liquidity:
         volume = pd.DataFrame({s: liquidity.raw_volume(bars) for s, bars in frames.items()}).reindex(calendar).where(close.notna())
@@ -313,7 +366,9 @@ def archive_counts(root, symbols, listed, market, calendar, params, *, use_liqui
         events = [(s, a) for s, a in events if states.at[a["date"], s] == liquidity.QUALIFIED]
         valid &= states.eq(liquidity.QUALIFIED)
         listed = listed - states.eq(liquidity.LOW).sum(axis=1)
-    return breakout_counts(events, valid, listed, params).round(7)
+    counts = breakout_counts(events, valid, listed, params).round(7)
+    counts.iloc[:warm] = np.nan
+    return counts
 
 
 def build_market(spec, indices, market, now, params=PARAMS, previous=None, archive_dir=None):
@@ -366,48 +421,62 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     # Match the persisted series precision so equal past/current counts do not
     # change sides of a strict quantile comparison after a JSON round trip.
     count = breakout_counts(events, measured, coverage_series, params).round(7)
+    # The cache's own first counts see almost no confirmed swing highs yet: they are
+    # not low readings but unmeasured days, to be taken from the archive or left null.
+    start_pos = np.flatnonzero(measured.sum(axis=1) / coverage_series >= params["minCoverage"])[0]
+    failed = count.isna() & (np.arange(len(calendar)) >= start_pos + params["countWindow"] - 1)
+    cold = np.arange(len(calendar)) < warm_position(valid)
+    count[cold] = np.nan
+    successes.loc[cold, SUCCESS_COLUMNS] = np.nan
     # Retain already-calculated dated observations after the rolling price cache
     # drops their input. This lets 400/756-session thresholds mature prospectively.
-    saved = (previous or {}).get("series", [])
-    old_counts = pd.Series({pd.Timestamp(r["date"]): r["breakout_count_per_1000"] for r in saved}, dtype=float)
+    previous = previous or {}
+    lag = params["countWindow"] - 1 + (0 if states is None else liquidity.MIN_OBSERVATIONS)
+    old = carried_history(previous, calendar, lag)
     observed_days = valid.index[valid.any(axis=1)]
     # Once old prices roll out, keep the previously observed left edge rather
     # than recomputing it with an incomplete wave/return warmup.
     warmup = params["leaderReturnDays"] + cfg["successWindow"] + params["observationDays"] + params["smoothDays"]
-    cutoff = observed_days[min(warmup, len(observed_days) - 1)]
-    count.loc[count.index < cutoff] = old_counts.reindex(count.index).combine_first(count).loc[count.index < cutoff]
+    keep = (calendar < observed_days[min(warmup, len(observed_days) - 1)]) | cold
+    count = old["breakout_count_per_1000"].combine_first(count).where(keep, count)
     # Beyond warmup the current inputs are authoritative: a failed coverage
     # window must stay unknown, even when a previous snapshot had a count.
     history_start = as_of - pd.DateOffset(years=params["historyYears"])
-    # Rebuild the missing prefix once, never the interior of a failed coverage
-    # window. The saved cohort can be shorter than 400 if older coverage is thin.
-    rebuilt = (previous or {}).get("countReconstruction")
+    # Rebuild the days the cache could not measure once, never the interior of a failed
+    # coverage window. The saved cohort can be shorter than 400 if older coverage is thin.
+    rebuilt = previous.get("countReconstruction")
     # An attempt that found nothing is remembered too, so a thin archive is not
     # re-read on every scheduled run; it is retried after RECONSTRUCTION_RETRY_DAYS.
-    if (rebuilt and not rebuilt.get("samples")
-            and as_of - pd.Timestamp(rebuilt.get("checkedAsOf") or "1970-01-01")
-            >= pd.Timedelta(days=RECONSTRUCTION_RETRY_DAYS)):
-        rebuilt = None
-    first = count.first_valid_index()
-    if (archive_dir and not rebuilt and first is not None
-            and latest_quantile_sample_count(count, params) < params["quantileMinValid"]):
-        # A few halted/stale securities may predate the common cache history.
-        # Never fill a failed 21-session window once the full roster was available.
-        start_pos = np.flatnonzero(measured.sum(axis=1) / coverage_series >= params["minCoverage"])[0]
-        prefix = calendar[:min(calendar.get_loc(first), start_pos + params["countWindow"] - 1)]
-        target = max(history_start, calendar[-min(len(calendar), params["quantileWindow"] + 1)])
-        begin = prefix.searchsorted(target)
-        if begin < len(prefix):
-            kwargs = {"use_liquidity": True} if states is not None else {}
-            earlier = archive_counts(archive_dir, clipped, spec["listed"], market,
-                                     prefix[max(0, begin - warmup):], params, **kwargs)
-            observed = earlier.reindex(prefix[begin:]).dropna()
-            if not observed.empty:
-                count.loc[observed.index] = observed
-                rebuilt = {"from": str(observed.index[0].date()), "through": str(observed.index[-1].date()),
-                           "samples": len(observed), "listingAsOf": spec["listingAsOf"]}
-            else:
-                rebuilt = {"samples": 0, "listingAsOf": spec["listingAsOf"], "checkedAsOf": str(as_of.date())}
+    due = (not rebuilt or "countWarmupSessions" not in previous
+           or "checkedAsOf" in rebuilt and as_of - pd.Timestamp(rebuilt["checkedAsOf"])
+           >= pd.Timedelta(days=RECONSTRUCTION_RETRY_DAYS))
+    prior = rebuilt if rebuilt and rebuilt.get("samples") else None
+    # An earlier reconstruction already found nothing usable before its first day.
+    target = max(history_start, calendar[-min(len(calendar), params["quantileWindow"] + 1)],
+                 pd.Timestamp(prior["from"] if prior else 0))
+    missing = calendar[cold & count.isna() & ~failed & (calendar >= target)]
+    overlap = count[~cold].dropna().iloc[:params["countWindow"]]
+    if archive_dir and due and len(missing) and len(overlap):
+        begin = max(0, calendar.get_loc(missing[0]) - max(warmup, COUNT_WARMUP))
+        kwargs = {"use_liquidity": True} if states is not None else {}
+        earlier = archive_counts(archive_dir, clipped, spec["listed"], market,
+                                 calendar[begin:calendar.get_loc(overlap.index[-1]) + 1], params, **kwargs)
+        observed = earlier.reindex(missing).dropna()
+        problem = None if observed.empty else splice_problem(earlier, overlap, params)
+        if problem:
+            print(f"⚠️ {market.upper()} 突破家數封存與快取不一致，不接合並留空：{problem}", flush=True)
+            if prior:  # the same archive supplied this prefix; do not rank against it either
+                count.loc[prior["from"]:prior["through"]] = np.nan
+                prior = None
+        if problem or observed.empty:
+            rebuilt = {**(prior or {"samples": 0, "listingAsOf": spec["listingAsOf"]}), "checkedAsOf": str(as_of.date())}
+        else:
+            count.loc[observed.index] = observed
+            rebuilt = {"from": str(observed.index[0].date()), "through": str(observed.index[-1].date()),
+                       "samples": len(observed), "listingAsOf": spec["listingAsOf"]}
+            if prior:
+                rebuilt.update({"from": min(prior["from"], rebuilt["from"]), "through": max(prior["through"], rebuilt["through"]),
+                                "samples": prior["samples"] + len(observed), "priorListingAsOf": prior["listingAsOf"]})
     p30 = past_quantile(count, params)
     primary = indices[cfg["indices"][0]].reindex(calendar).Close
     if pd.isna(primary.iloc[-1]) or primary.iloc[-1] <= 0:
@@ -423,15 +492,8 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
     out["uptrend"] = uptrend.where(prior_ma.notna() & primary.notna())
     high = observed_close.rolling(params["highWindow"]).max().reindex(calendar)
     out["breadth_divergence"] = ((primary >= high * params["nearHigh"]) & (count < p30)).where(high.notna() & p30.notna() & count.notna())
-    if saved:
-        old = pd.DataFrame(saved).set_index("date")
-        old.index = pd.to_datetime(old.index)
-        for column in ("leader_success", "market_success", "leader_success_n", "market_success_n"):
-            mask = out.index < cutoff
-            # All-null JSON columns otherwise remain object dtype, and pandas 3
-            # rejects assigning even an all-missing object series to numeric data.
-            restored = old[column].astype(float).reindex(out.index).combine_first(out[column])
-            out.loc[mask, column] = restored.loc[mask]
+    for column in SUCCESS_COLUMNS:
+        out[column] = old[column].combine_first(out[column]).where(keep, out[column])
     out["leader_lag"] = (uptrend & (out.leader_success < out.market_success - params["leaderGap"])).where(out.leader_success.notna() & out.market_success.notna() & out.uptrend.notna())
     index_out = {}
     for symbol in cfg["indices"]:
@@ -459,9 +521,12 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
         row.update(warning_flags(row, market))
     result = {"asOf": str(as_of.date()), "universeCount": spec["listed"], "evaluated": evaluated,
             "countP30PriorSamples": latest_quantile_sample_count(count, params),
+            # Also tells the next run that this snapshot's early cache days were already checked.
+            "countWarmupSessions": COUNT_WARMUP,
             "listingAsOf": spec["listingAsOf"], "series": series, "latest": series[-1], "indices": index_out,
             "limitations": ["名單是目前上市股票，含存活者偏差；歷史也使用這份現有名單，並非當時上市成分。",
                              "個股歷史依快取與已驗證封存實際覆蓋；已產生的突破家數沿用日期累積，三年分位數至少400個值，歷史不足保留缺值，不推定正常。",
+                             f"日線起點後前 {COUNT_WARMUP} 個交易日，波段高點還不夠：突破家數改用封存回算，封存沒有就留空；成功率留空。",
                              "缺乏上一個已確認高點的第一次高點不納入；日線無法推斷成交先後與可執行價格。"]}
     if meta is not None:
         result["liquidity"] = meta
@@ -471,8 +536,9 @@ def build_market(spec, indices, market, now, params=PARAMS, previous=None, archi
         result["countReconstruction"] = rebuilt
     elif rebuilt and rebuilt["through"] >= str(history_start.date()):
         result["countReconstruction"] = rebuilt
+        listings = "、".join(dict.fromkeys(filter(None, (rebuilt.get("priorListingAsOf"), rebuilt["listingAsOf"]))))
         result["limitations"].append(
-            f"突破家數 {rebuilt['from']} 至 {rebuilt['through']} 依 {rebuilt['listingAsOf']} 名單與永久封存事後回算，"
+            f"突破家數 {rebuilt['from']} 至 {rebuilt['through']} 依 {listings} 名單與永久封存事後回算，"
             "並非當時觀測；前瞻紀錄未回填。")
     return result
 
