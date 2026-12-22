@@ -15,7 +15,7 @@ async function hold(page: Page, host: string) {
   await gesture.send('touchEnd', [], [at]);
   await page.waitForTimeout(400);
 }
-for (const [name, symbol] of [['twii', '^TWII'], ['gspc', '^GSPC']] as const) test('pictures ' + name, async ({ page }, info) => {
+for (const [name, symbol] of [['twii', '^TWII'], ['twoii', '^TWOII'], ['gspc', '^GSPC']] as const) test('pictures ' + name, async ({ page }, info) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await indexCharts(page);
   await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=1D');
