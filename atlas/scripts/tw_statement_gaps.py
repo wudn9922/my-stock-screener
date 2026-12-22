@@ -18,6 +18,8 @@ Record (state file): "gaps": {code: [[periods, fields, class, reason], ...]}
   reason  see REASONS
 A wrong FinMind value is also replaced by the MOPS quarter without a person when the evidence settles it
 (replace_disagreements); until FinMind has repeated it after the final MOPS page the row is "pending".
+Revenue also needs the company's monthly revenue on the side of MOPS: a report that restates the earlier quarters of
+the year makes the year-to-date difference wrong for the quarter (6776 2026Q2).
 "gapsSince": first day the record was kept (older FinMind answers were read without the annual cash flow rule).
 "gapsCheckedOn": last day the record covered the whole listing.
 "mopsPages": {"bs:2026Q3:sii": {"at", "final", "status": "ok" | reason, "values": {code: [amounts] | null}}}, only the
@@ -41,6 +43,7 @@ REASONS = {
     "half-year": NONE,              # no report for the quarter before, so the year-to-date figure is no single quarter
     "no-source": NONE,              # older than tw.json, or a line only FinMind has: FinMind answered without it
     "no-line": NONE,                # the official report was read and has no such line for this company
+    "monthly-confirms": NONE,       # the monthly revenue proves the stored quarter; the year to date was restated
     "filing-open": PENDING,         # the season is not final yet
     "refetch": PENDING,             # FinMind has not been asked since it could have the figure
     "mops-unread": PENDING,         # the official report that decides it has not been read (again) yet
@@ -502,12 +505,51 @@ def annual_updates(documents, evidence, financial, now, log):
     return changed
 
 
-def replace_disagreements(documents, evidence, financial, doubtful, now, log):
+def monthly_quarter(monthly, symbol, season):
+    """The quarter's three monthly revenues (tw-monthly-revenue.json) added up, or None unless all were reported."""
+    year, quarter = tw.parse_season(season)
+    rows = (((monthly or {}).get("items") or {}).get(symbol) or {}).get("rows") or ()
+    reported = {row.get("month"): row.get("revenue") for row in rows if row.get("reported")}
+    amounts = [reported.get(f"{year}-{month:02d}") for month in range(quarter * 3 - 2, quarter * 3 + 1)]
+    return None if None in amounts else sum(amounts)
+
+
+def restore_revenue(documents, monthly, now, log):
+    """Undoes the revenue replacements the monthly revenue disproves → {code}. The year that followed one goes with it."""
+    changed = set()
+    for code, (symbol, document) in documents.items():
+        rows = document.get("sourceCorrections") or []
+        for row in [row for row in rows if isinstance(row, dict) and row.get("reason") == WRONG_QUARTER
+                    and row.get("field") == "revenue" and row.get("period") == "quarterly"]:
+            season = fmo.season_of(row["end"])
+            total = monthly_quarter(monthly, symbol, season)
+            if (replaced_quarters(document).get(season, {}).get("revenue") != row["new"] or total is None
+                    or not fin.annual_basis_matches(total, row["old"]) or fin.annual_basis_matches(total, row["new"])):
+                continue
+            undone = [row] + [other for other in rows if isinstance(other, dict) and other.get("reason") == WRONG_QUARTER
+                              and other.get("field") == "revenue" and other.get("period") == "annual"
+                              and other["end"][:4] == row["end"][:4] and other["seenAt"] == row["seenAt"]]
+            for item in undone:
+                section = document[item["period"]]
+                i = section["end"].index(item["end"])
+                if section["values"]["revenue"][i] == item["new"]:
+                    section["values"]["revenue"][i] = item["old"]
+                    section["fieldSrc"][i] = {k: v for k, v in section["fieldSrc"][i].items() if k != "revenue"} or None
+                rows.remove(item)
+            if not rows:
+                document.pop("sourceCorrections")
+            changed.add(code)
+            log(f"{symbol} {season} revenue: {row['new']} → {row['old']} (monthly revenue confirms the FinMind quarter)")
+    return changed
+
+
+def replace_disagreements(documents, evidence, financial, doubtful, now, log, monthly=None):
     """
     Replaces the doubtful FinMind revenue / net income cells ({(code, season, field)}) that are proven wrong by the MOPS
     quarter → ({code}, {(code, season, field): reason} of the ones waiting for evidence). Proof: every earlier quarter
     of the year equals its MOPS quarter, and either the following quarter of the year does too, or FinMind has been
     asked again after the final MOPS page was read and still differs. A year that was the sum of its quarters follows.
+    Revenue is replaced only when `monthly` also matches MOPS and not the stored quarter.
     """
     changed, waiting, filled = set(), {}, Counter()
     for code, season, field in sorted(doubtful):
@@ -524,6 +566,12 @@ def replace_disagreements(documents, evidence, financial, doubtful, now, log):
                 or (field == "revenue" and (symbol in financial or value < 0))):
             continue
         stored = quarters_of(document)[0]
+        if field == "revenue":
+            total = monthly_quarter(monthly, symbol, season)
+            if total is None or fin.annual_basis_matches(total, column[i]) or not fin.annual_basis_matches(total, value):
+                if total is not None and fin.annual_basis_matches(total, column[i]):
+                    waiting[code, season, field] = "monthly-confirms"
+                continue
 
         def exact(number, code=code, year=year, field=field, stored=stored):
             item = tw.season_key(year, number)
