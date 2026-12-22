@@ -32,6 +32,7 @@ from refresh_sec_eps_gaps import FILL_TOLERANCE, eligible, only_filled
 import sec_client
 from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures
 import sec_ifrs
+from sec_parent_income import with_parent_income
 from sec_merge import YAHOO_MATCH_DAYS, YAHOO_QUARTER_MATCH_DAYS, read_index, reference_from_document
 import sec_parse
 import seed_financials_sec as seeder
@@ -264,7 +265,7 @@ def run_cells(out, index, state, listed, now, client, clock, max_facts=MAX_CELL_
             continue
         stats["requested"] += 1
         try:
-            facts = client.company_facts(cik)
+            facts = with_parent_income(client.company_facts(cik))
         except FetchError:
             checks[key] = {"checkedOn": today.isoformat(), "outcome": FETCH_ERROR}
             raise
@@ -412,7 +413,7 @@ def check_listing(key, cik, listing, client, now, splits):
         return None, reason, None
     if not any(form in PERIODIC for form, _, _ in filings(submissions)):
         return None, "no-periodic-filing", None
-    facts = client.company_facts(cik)
+    facts = with_parent_income(client.company_facts(cik))
     if facts is not None:
         if str(facts.get("cik")).zfill(10) != cik:
             return None, "issuer-unverified", None

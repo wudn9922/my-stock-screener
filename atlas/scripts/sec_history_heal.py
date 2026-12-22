@@ -4,7 +4,7 @@ Close the gaps inside a stored domestic US statement from the companyfacts paylo
 heal() moves stored per-share figures onto a proven split basis, appends the newest quarters (sec_quarter_append),
 inserts missing interior quarters and years, fills empty cells, and names every gap that is left (gap_codes). Stored
 values change only through the repository's own rules: split adjustment (build_financials.adjust_splits), the audited
-restatement of a recast year (sec_restatements) and the curated duplicate quarters (sec_quarter_aliases).
+restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income) and the curated duplicate quarters (sec_quarter_aliases).
 
 A period or a cell is taken only when the stored rows next to it are the ones SEC reports, on the same concept and
 share basis; quarters are single quarters, and a fourth quarter is the year minus nine months of one version.
@@ -18,6 +18,7 @@ import refresh_sec_eps_gaps as eps_gaps
 from refresh_sec_eps_gaps import EPS, eligible
 from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
 import sec_merge
+import sec_parent_income
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
@@ -865,6 +866,8 @@ def heal(document, key, cik, facts, now, splits=None):
         reason = "short-history" if parsed.skip == "short-history" else "unsupported-basis"
         return result(reason, whole(reason))
     today = now.date()
+    if corrected := sec_parent_income.repair_document(document, parsed, facts, today.isoformat()):
+        document = corrected
 
     document, view = on_one_basis(document, View(document, parsed, facts), key, splits)
     updated, reason = append.append_quarters(document, key, cik, facts, now, view)
