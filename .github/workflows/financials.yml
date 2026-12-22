@@ -52,7 +52,8 @@ jobs:
           ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
            (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     runs-on: ubuntu-latest
-    # 各步驟時間上限合計約 22 分（Yahoo 600 秒、SEC EPS 90＋150 秒、全市場輪替 480 秒），另加連線重試、還原與發布約 8 分。
+    # 各步驟時間上限合計約 28 分（Yahoo 600 秒、SEC EPS 90＋150 秒、全市場輪替 480 秒、補缺 195 秒、外國發行人 150 秒），
+    # 另加連線重試、還原與發布約 8 分。
     timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && 60 || 40 }}
     steps:
       - name: Checkout main
@@ -115,6 +116,15 @@ jobs:
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/fill_us_sec_coverage.py
+
+      # 外國發行人（20-F／40-F／6-K）：判斷季報／半年報／年報頻率，用 SEC 補空格與新期別；換申報幣別只比對 SEC 與 Yahoo 並標記，不改已存數字。
+      # 進度與「來源沒有／等待／需人工」分類存在 financials/index.json 的 foreignCoverage，約 150 秒預算。
+      - name: Refresh foreign issuers' statements and classify their gaps
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/refresh_financials_foreign.py
 
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
