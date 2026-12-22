@@ -190,6 +190,34 @@ def company_term(name):
     return re.sub(r"(?:股份有限公司|有限公司)$", "", name).strip()[:100]
 
 
+def issuer_name(name):
+    """The company alone: exchange lists append the kind of share and a country or "(The)"."""
+    name = re.sub(r"\s*\([^()]*\)$", "", name.strip())
+    short = re.sub(r"(?i)[ ,]+(?:class [a-z]\b.*|(?:common|ordinary|american deposit[ao]ry|depositary|"
+                   r"(?:subordinate |limited )?voting) (?:stock|shares?|units?)\b.*)$", "", name).strip()
+    return short or name
+
+
+def news_term(name):
+    """What headlines call a US company: they drop the legal form, "Company" and the leading "The"."""
+    name, before = issuer_name(name), None
+    while name != before:
+        before = name
+        name = re.sub(r"(?i)^the (?=\S+ \S)", "", company_term(name))
+        name = re.sub(r"(?i)[ ,]+(?:company|companies|s\.a\.b\. de c\.v\.|[sn]\.[av]\.)$", "", name)
+        name = re.sub(r"[ ,&]+$", "", name)
+    return name
+
+
+def names_company(alias, ticker, text):
+    """A headline may write J.P. Morgan or JPMorgan, Casey's or Caseys, or give only the ticker, as in (COST)."""
+    words = re.findall(r"\w+", re.sub(r"['’]", "", alias))
+    named = r"(?<!\w)" + r"\W{0,3}".join(map(re.escape, words)) + r"(?!\w)"
+    # A one- or two-letter ticker in brackets can be anything, such as (IT), so it needs its exchange.
+    listed = r"\((?:(?i:nyse|nasdaq)\s*:\s*)" + ("?" if len(ticker) > 2 else "") + re.escape(ticker) + r"\)"
+    return bool(words and re.search(named, re.sub(r"['’]", "", text), re.I) or re.search(listed, text))
+
+
 # Keep material business and analyst developments even when the headline also mentions price.
 SUBSTANTIVE_NEWS = re.compile(
     r"\b(?:upgrad\w*|downgrad\w*|earnings|revenue|guidance|outlook|profits?|margins?|quarter(?:ly)?|"
@@ -283,7 +311,7 @@ RISK_LIMIT = {REFRESH_DAYS: 4, FIRST_LOOKBACK_DAYS: 8}
 def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     language = market == "TW"
     ticker = symbol.split(".")[0]
-    alias = company_term(name)
+    alias = company_term(name) if language else news_term(name)
     if not alias or '"' in alias:
         raise Invalid("Public company name unavailable")
     query = f'"{alias}" (股票 OR 財報 OR {ticker})' if language else f'"{alias}" (stock OR earnings OR {ticker})'
@@ -400,7 +428,7 @@ def bing_feed(session, query, language, alias, ticker, today, days):
         if not row:
             continue
         text = " ".join(re.sub(r"<[^>]+>", " ", item.findtext("description", "")).split())
-        if alias.casefold() in text.casefold():  # otherwise it is the site's own boilerplate
+        if alias in text if language else names_company(alias, ticker, text):  # otherwise it is the site's own boilerplate
             row["snippet"] = text[:SNIPPET_CHARS[language]]
         found.setdefault(url, row)
     return found
@@ -433,7 +461,7 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
     if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
-    matches = alias in title if language else re.search(r"(?<!\w)" + re.escape(alias) + r"(?!\w)", title, re.I)
+    matches = alias in title if language else names_company(alias, ticker, title)
     finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
         r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
     if not (matches and (finance or SUBSTANTIVE_NEWS.search(title) or RISK_NEWS.search(title)) and 0 <= (today - day).days <= days):
@@ -3020,6 +3048,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         name = sec.company_name(public)
     except (Invalid, KeyError):
         raise MissingCompanyName("Public company name unavailable") from None
+    name = issuer_name(name) if public["market"] == "US" else name
     public = dict(public, companyName=name)
     from scripts import conservative_pe_sec_releases as sec_releases
     from scripts import conservative_pe_tw_mops as tw_mops
