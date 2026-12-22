@@ -9,6 +9,8 @@ import {
 import { RegimeSummary } from './BreakoutRegimeSummary';
 import { formatDateTime } from './format';
 import { BreakoutHistoryPlot } from './BreakoutHistoryPlot';
+import { SignalTile } from './SignalOverview';
+import { signalCardId } from './signalOverviewSlot';
 import './breakouts.css';
 
 const MARKET_NAMES: Record<BreakoutMarketKey, string> = { tw: '台股', us: '美股' };
@@ -191,8 +193,13 @@ export function BreakoutCard({ market }: { market: BreakoutMarketKey }) {
   const latestLabel = newestDataDay && newestTestDay
     ? `${formatDateTime(newestDataDay, false).slice(-5)} 資料（${formatDateTime(newestTestDay, false).slice(-5)} 測試）`
     : '最新一次';
+  const newestStats = newest?.params.successModel === SUCCESS_MODEL && newest.markets[market]?.scope === 'full' ? newest.markets[market]?.windows['1m']?.strategies : undefined;
+  // Same guard as the rows: a swing count from another counting model is not comparable.
+  const held = (key: string) => rate(key === 'swingHigh' && newest?.params.swingCountingModel && newestStats?.[key]?.swingCounting?.countingModel !== newest.params.swingCountingModel
+    ? null : newestStats?.[key]?.comparison?.rules.hold5?.winRate ?? null);
   const params = result?.status === 'ok' ? result.data.params : DEFAULT_BREAKOUT_PARAMS;
-  return <section className="card breakout-card" aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
+  return <section className="card breakout-card" id={signalCardId('breakouts')} aria-label={`${MARKET_NAMES[market]}全市場突破條件達成率`} aria-busy={result === null}>
+    {newestStats && <SignalTile signal="breakouts" value={held('swingHigh')} note={`波段前高 · 箱型 ${held('box20')} · 20EMA ${held('ema20')}`} />}
     <header className="card-head"><h2><Rocket size={16} aria-hidden="true" />全市場突破條件達成率<small>{MARKET_NAMES[market]}</small></h2>
       {data?.scope === 'full' && data.asOf ? <span className="bo-asof">週報資料日 {formatDateTime(data.asOf, false)}</span> : null}
     </header>

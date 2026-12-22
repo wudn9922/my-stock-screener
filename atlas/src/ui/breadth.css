@@ -1,4 +1,4 @@
-/* Market breadth card (Markets page, side column above the LINE summary). */
+/* Market breadth card (Markets page, below the index cards). */
 .breadth-card {
   margin-bottom: 12px;
   overflow: hidden;
@@ -18,6 +18,12 @@
 }
 .breadth-body .muted-text {
   margin: 0;
+}
+
+/* Wrappers for the desktop columns (markets-desktop.css); elsewhere they add no box. */
+.breadth-layout,
+.breadth-readings {
+  display: contents;
 }
 
 .breadth-row {

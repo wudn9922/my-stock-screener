@@ -1,9 +1,4 @@
 /* ------------------------------------------------------------ Responsive */
-@media (max-width: 1280px) {
-  .markets-layout {
-    grid-template-columns: minmax(0, 1fr) 320px;
-  }
-}
 @media (max-width: 1099px) {
   :root {
     --topbar: 52px;
@@ -104,9 +99,6 @@
   }
   .search-sheet-head > .symbol-search-box {
     max-height: calc(100dvh - var(--safe-top) - 20px);
-  }
-  .markets-layout {
-    grid-template-columns: minmax(0, 1fr);
   }
 }
 @media (max-width: 767px) {

@@ -22,6 +22,8 @@ import {
 } from '../report/breadthSignals';
 import { formatDateTime } from './format';
 import { TimeChart, type ChartLine, type ChartScale } from './rates/TimeChart';
+import { SignalTile } from './SignalOverview';
+import { signalCardId } from './signalOverviewSlot';
 import './breadth.css';
 
 const MARKET_NAMES: Record<BreadthMarketKey, string> = {
@@ -302,6 +304,8 @@ export function BreadthBody({
   return (
     <>
       {data.update && <p className="breadth-foot" role="status">{data.update.reason}</p>}
+      <div className="breadth-layout">
+      <div className="breadth-readings">
       <BreadthRow
         label="站上 MA20"
         ratio={all.ma20}
@@ -345,6 +349,7 @@ export function BreadthBody({
           </tbody>
         </table>
       ) : null}
+      </div>
       <BreadthChart onPick={setSelectedDay}
         history={
           signals?.history && signals.history.dates.length >= 2
@@ -354,6 +359,7 @@ export function BreadthBody({
         signals={signals}
       />
       <BreadthHistorySamples selectedDay={selectedDay} setSelectedDay={setSelectedDay} history={data.history} />
+      </div>
       {twSignals ? (
         <HelpDisclosure label="超買超賣訊號不適用">
           {twSignals.reason}
@@ -441,9 +447,12 @@ export function BreadthCard({ market }: { market: BreadthMarketKey }) {
   return (
     <section
       className="card breadth-card"
+      id={signalCardId('breadth')}
       aria-label={`${name}市場寬度`}
       aria-busy={result === null}
     >
+      {data && <SignalTile signal="breadth" value={data.segments.all.ma20.pct === null ? '—' : `${data.segments.all.ma20.pct.toFixed(1)}%`}
+        note={`${signals ? `${ZONE_LABELS[signals.readings.ma20.zone]} · ` : ''}MA60 ${data.segments.all.ma60.pct === null ? '—' : `${data.segments.all.ma60.pct.toFixed(1)}%`}`} />}
       <header className="card-head">
         <h2>
           <Gauge size={16} aria-hidden="true" />
