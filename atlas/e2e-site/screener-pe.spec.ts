@@ -394,13 +394,17 @@ for (const source of valuationCases) {
   });
 }
 
-async function fixedScopeFixture(page: Page, withUnmatched = false) {
+async function fixedScopeFixture(page: Page, withUnmatched = false, options: {
+  configuredCount?: number | null; failedRow?: boolean;
+} = {}) {
   await mockDeviceAccount(page);
   const report = buildReport(20);
   report.reportDate = '2026-10-07';
-  const group = (report.groups as { key: string; items: unknown[] }[]).find(group => group.key === 'us_g2')!;
+  const group = (report.groups as { key: string; items: unknown[]; configuredCount?: number }[]).find(group => group.key === 'us_g2')!;
   group.items = withUnmatched ? [{ symbol: 'MSFT', name: 'Microsoft', status: 'unmatched', close: 100,
     maList: [20], maValues: { 20: 90 }, asOf: '2026-10-06' }] : [];
+  if (options.failedRow) group.items.push({ symbol: 'AMD', name: 'AMD', status: 'failed' });
+  if (options.configuredCount !== null) group.configuredCount = options.configuredCount ?? group.items.length;
   const universe = {
     version: 1, reportDate: '2026-10-08', fields: ['symbol', 'name', 'close', 'changePct', 'volume', 'asOf'],
     markets: { US: { benchmark: 'SPY', scope: 'full', asOf: '2026-10-08', universe: '測試美股名單',
@@ -484,6 +488,38 @@ test('zero in the fixed low-P/E daily group is not a zero for the US full-market
   expect(await page.locator('#main').evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
 });
 
+test('verified empty fixed group offers list management, not a zero-matches claim', async ({ page }) => {
+  await fixedScopeFixture(page);
+  await page.goto('./?page=screener&group=us_g2');
+  const empty = page.locator('.list-empty');
+  await expect(empty).toHaveText('這個群組還沒有股票，可以到「管理自選清單」加入。');
+  await expect(empty).not.toContainText('未符合');
+  await empty.getByRole('button', { name: '管理自選清單', exact: true }).click();
+  await expect(page).toHaveURL(/view=lists/);
+});
+
+for (const configuredCount of [null, 2] as const) {
+  test(`fixed group without results does not infer empty or unmatched (configuredCount=${configuredCount})`, async ({ page }) => {
+    await fixedScopeFixture(page, false, { configuredCount });
+    await page.goto('./?page=screener&group=us_g2');
+    const empty = page.locator('.list-empty');
+    await expect(empty).toHaveText(configuredCount === null ? '此群組今日沒有結果，日報未提供可核實的設定檔數。'
+      : '群組已設定 2 檔股票，今日日報沒有可判定的結果。');
+    await expect(empty.getByRole('button', { name: '管理自選清單' })).toHaveCount(0);
+    await expect(empty).not.toContainText('未符合');
+  });
+}
+
+test('failed fixed stock is not counted as unmatched even when no stocks qualify', async ({ page }) => {
+  await fixedScopeFixture(page, true, { failedRow: true });
+  await page.goto('./?page=screener&group=us_g2');
+  const chip = page.getByRole('group', { name: '選股群組', exact: true }).getByRole('button', { name: /^低本益比/ });
+  await expect(chip.locator('.chip-unmatched')).toHaveText('未符合 1');
+  await expect(chip.locator('.chip-unavailable')).toHaveText('資料無法判定 1');
+  await page.getByRole('group', { name: '依分組判定篩選', exact: true }).getByRole('button', { name: /^符合/ }).click();
+  await expect(page.locator('.list-empty')).toHaveText('此群組今日沒有符合的股票 · 未符合 1 檔 · 資料無法判定 1 檔');
+});
+
 test('fixed daily chip zero still distinguishes unmatched rows and the daily report date', async ({ page }) => {
   await fixedScopeFixture(page, true);
   await page.goto('./?page=screener&group=us_g2');
@@ -499,5 +535,6 @@ test('fixed daily chip zero still distinguishes unmatched rows and the daily rep
   await expect(page.locator('.screener-row')).toHaveCount(0);
   await expect(result.locator('.result-count')).toHaveText('0 檔');
   await expect(result).toContainText('日報符合 0 檔');
+  await expect(page.locator('.list-empty')).toHaveText('此群組今日沒有符合的股票 · 未符合 1 檔');
   await expect(chip.locator('.chip-unmatched')).toHaveText('未符合 1');
 });
