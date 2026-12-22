@@ -847,6 +847,48 @@ class RunTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertFalse(any("backfill not finished" in line for line in logs), logs)
 
+    def current_answers(self):
+        answers = {}
+        for index, code in enumerate(self.CODES):
+            statements, _ = statements_of(code, "ytd", 100 + index, extra=((2026, 1), (2026, 2)), finance=(code == "2881"))
+            answers.update({(dataset, code): statements[name] for name, dataset in ftw.DATASETS.items()})
+        return answers
+
+    def test_a_partly_published_quarter_already_marked_ok_is_fetched_again_and_heals(self):
+        self.answers = self.current_answers()
+        balance = (ftw.DATASETS["bs"], "1103")
+        partial = {**self.answers, balance: [row for row in self.answers[balance] if row["date"] != "2026-06-30"]}
+        self.assertEqual(self.go(answers=partial)[0], 0)
+        state = self.state()
+        self.assertEqual(state["fetch"]["1103"], [TODAY.isoformat(), "2026Q2", "ok"])
+        self.assertEqual(self.go()[1].requests, [])                               # not before the cadence allows it
+        for info in state["fetch"].values():
+            info[0] = "2026-09-10"
+        Path(self.report, "fundamentals", ftw.STATE_FILE).write_text(json.dumps(state), encoding="utf-8")
+        _, http, _ = self.go()
+        self.assertEqual([request[1] for request in http.requests], ["1103"] * 3)
+        with open(self.file_of("1103.TW"), encoding="utf-8") as file:
+            self.assertIsNotNone(json.load(file)["quarterly"]["values"]["totalAssets"][-1])
+        self.assertEqual(self.go()[1].requests, [])
+
+    def test_run_fills_a_null_quarter_from_mops_without_a_request(self):
+        self.answers = self.current_answers()
+        self.go()
+        path = Path(self.file_of("1103.TW"))
+        document = json.loads(path.read_text())
+        revenue = document["quarterly"]["values"]["revenue"]
+        first, second = revenue[-2:]
+        revenue[-1] = None
+        fin.write_atomic(str(path), document)
+        store = ftw.tw.empty_store()
+        store["data"]["1103"] = {"2026Q1": [first / 1000, None, None, 0], "2026Q2": [(first + second) / 1000, None, None, 0]}
+        Path(self.report, "fundamentals", "tw.json").write_text(
+            json.dumps(ftw.tw.dump_store(store, ["2026Q1", "2026Q2"])), encoding="utf-8")
+        self.assertEqual(self.go()[1].requests, [])
+        section = json.loads(path.read_text())["quarterly"]
+        self.assertAlmostEqual(section["values"]["revenue"][-1], second, delta=1000)
+        self.assertEqual(section["fieldSrc"][-1]["revenue"], "mops")
+
     def test_undecided_verdicts_stop_the_run_and_write_nothing(self):
         ftw.WARMUP_LIMIT = 5
         answers = dict(self.answers)
@@ -872,9 +914,156 @@ class PlanTest(unittest.TestCase):
         chosen = ftw.plan(state, ["1101", "1102", "1103", "1104", "1105"], TODAY)
         self.assertEqual(chosen, [("1105", "new"), ("1102", f"behind {target}"), ("1103", "empty")])
 
+    def test_incomplete_quarters_are_rechecked_weekly_then_monthly_and_forgotten_once_complete(self):
+        # 2026Q3 is due on 2026-11-21: weekly until 2026-12-21, monthly after it.
+        def chosen(today, checked, incomplete):
+            state = ftw.load_state(None)
+            state["fetch"] = {"6214": [checked, "2026Q3", "ok"]}
+            return ftw.plan(state, ["6214"], today, (), incomplete)
+
+        partial = {"6214": ("revenue",)}
+        due = [("6214", "incomplete 2026Q3")]
+        self.assertEqual(chosen(date(2026, 11, 18), "2026-11-12", partial), [])
+        self.assertEqual(chosen(date(2026, 11, 19), "2026-11-12", partial), due)
+        self.assertEqual(chosen(date(2026, 12, 21), "2026-12-01", partial), [])
+        self.assertEqual(chosen(date(2026, 12, 31), "2026-12-01", partial), due)
+        self.assertEqual(chosen(date(2026, 12, 31), "2026-12-01", {}), [])
+
     def test_a_state_file_of_another_version_is_refused(self):
         with self.assertRaises(ftw.StoreError):
             ftw.load_state({"version": 9})
+
+
+def quarter_document(columns, field_sources=None, year=2026, **extra):
+    """A FinMind file with quarters 1..n of `year`; columns: {field: [value per quarter]}."""
+    count = len(next(iter(columns.values())))
+    section = {"end": [ftw.tw.quarter_end(year, q).isoformat() for q in range(1, count + 1)], "fy": [year] * count,
+               "fq": list(range(1, count + 1)), "src": ["finmind"] * count, "values": copy.deepcopy(columns)}
+    if field_sources:
+        section["fieldSrc"] = field_sources
+    return {"version": fin.VERSION, "symbol": "6214.TW", "market": "TW", "currency": "TWD", "fyEndMonth": 12,
+            "annual": {"end": [], "fy": [], "values": {}}, "quarterly": section,
+            "split": {"adjusted": False, "events": []}, "quality": {"level": "good", "issues": []}, **extra}
+
+
+class MissingCellsTest(unittest.TestCase):
+    def missing(self, nulls=(), field_sources=None, **columns):
+        values = {**{field: [1, 2, 3] for field in ftw.EXPECTED_CELLS}, **{field: [1, 2, None] for field in nulls}, **columns}
+        return ftw.missing_cells(quarter_document(values, field_sources), "2026Q3")
+
+    def test_every_statement_of_the_quarter_is_needed(self):
+        self.assertEqual(self.missing(), ())
+        self.assertEqual(self.missing(["totalAssets", "equity"]), ("totalAssets", "equity"))
+        self.assertEqual(self.missing(["operatingCashFlow"]), ("operatingCashFlow",))
+
+    def test_a_line_the_format_never_has_is_not_expected(self):
+        self.assertEqual(self.missing(revenue=[None] * 3), ())
+        self.assertEqual(self.missing(revenue=[None, 2, None]), ("revenue",))
+
+    def test_yahoo_supplement_or_mops_fill_does_not_hide_a_missing_finmind_statement(self):
+        yahoo = [None, None, {"totalAssets": "yahoo", "equity": "yahoo"}]
+        self.assertEqual(self.missing(field_sources=yahoo), ("totalAssets", "equity"))
+        mops = [None, None, {"revenue": "mops", "netIncome": "mops"}]
+        self.assertEqual(self.missing(["pretaxIncome"], field_sources=mops), ("pretaxIncome",))
+        self.assertEqual(self.missing(field_sources=mops), ())
+
+
+# 6214, 2026: tw.json year-to-date rows (NT$ thousand) and the stored FinMind singles
+YTD_6214 = {"2026Q1": [11968686, 2.64, 718327, 0], "2026Q2": [27367791, 6.15, 1673093, 0],
+            "2026Q3": [46384555, 7.38, 2008880, 0]}
+STORED_6214 = {1: {"revenue": 11968686000, "netIncome": 718327000, "epsBasic": 2.64},
+               2: {"revenue": 15399105000, "netIncome": 954766000, "epsBasic": 3.51}, 3: {}}
+
+
+class MopsQuarterTest(unittest.TestCase):
+    def values(self, rows=None, stored=None, quarter=3, **kwargs):
+        return ftw.mops_quarter_values(2026, quarter, {**YTD_6214, **(rows or {})},
+                                       copy.deepcopy({**STORED_6214, **(stored or {})}), **kwargs)
+
+    def test_third_quarter_is_nine_months_less_six(self):
+        self.assertEqual(self.values(), ({"revenue": 19016764000, "netIncome": 335787000, "epsBasic": 1.23}, {}))
+
+    def test_first_quarter_is_the_published_figure(self):
+        self.assertEqual(self.values(stored={1: {}}, quarter=1)[0],
+                         {"revenue": 11968686000, "netIncome": 718327000, "epsBasic": 2.64})
+
+    def test_stored_values_are_not_proposed(self):
+        self.assertEqual(self.values(stored={3: {"revenue": 1, "epsBasic": 1.0}})[0], {"netIncome": 335787000})
+
+    def test_both_year_to_date_values_must_be_official_mops_figures(self):
+        values, held = self.values(rows={"2026Q2": [27367791, 6.15, None, 0]})
+        self.assertEqual((sorted(values), held), (["epsBasic", "revenue"], {"netIncome": "no official year-to-date pair"}))
+        values, held = self.values(rows={"2026Q2": None})
+        self.assertEqual((values, len(held)), ({}, 3))
+        values, held = self.values(rows={"2026Q3": [46384555, 7.38, 2008880, ftw.tw.FLAG_OPENAPI]})
+        self.assertEqual((values, set(held.values())), ({}, {"provisional OpenAPI figure"}))
+
+    def test_earlier_stored_quarters_must_be_present_and_agree(self):
+        values, held = self.values(stored={2: {"revenue": 14000000000, "netIncome": None, "epsBasic": 3.4}})
+        self.assertEqual(values, {})
+        self.assertEqual(held, {"revenue": "stored quarters disagree with MOPS", "netIncome": "earlier quarter missing",
+                                "epsBasic": "stored quarters disagree with MOPS"})
+
+    def test_financial_format_or_negative_revenue_is_held(self):
+        for kwargs in ({"financial": True}, {"rows": {"2026Q3": [46384555, 7.38, 2008880, 1 << 1]}}):
+            values, held = self.values(**kwargs)
+            self.assertEqual((sorted(values), held), (["epsBasic", "netIncome"], {"revenue": "financial-format revenue"}))
+        values, held = self.values(rows={"2026Q3": [27000000, 7.38, 2008880, 0]})
+        self.assertEqual((sorted(values), held), (["epsBasic", "netIncome"], {"revenue": "negative revenue"}))
+
+    def test_eps_is_held_when_the_share_count_moves_in_the_year(self):
+        held = self.values(rows={"2026Q3": [46384555, 6.9, 2008880, 0]})[1]              # 272m → 291m shares
+        self.assertEqual(held, {"epsBasic": "share count changed in the year"})
+        held = self.values(splits=[(date(2026, 8, 1), 2.0)])[1]
+        self.assertEqual(held, {"epsBasic": "split in the year"})
+        # A yearly EPS near zero says little about the shares; the best report of the year still does (6591, 2026).
+        rows = {"2026Q1": [325120, 0.75, 30943, 0], "2026Q2": [544167, 0.73, 30178, 0], "2026Q3": [822817, -0.05, -1989, 0]}
+        stored = {1: {"netIncome": 30943000, "epsBasic": 0.75}, 2: {"netIncome": -765000, "epsBasic": -0.02},
+                  3: {"netIncome": -32167000, "revenue": 1}}
+        self.assertEqual(self.values(rows, stored), ({"epsBasic": -0.78}, {}))
+        stored[1]["netIncome"] = None
+        rows["2026Q1"][2] = None
+        self.assertEqual(self.values(rows, stored)[1], {"epsBasic": "share count not verifiable"})
+
+    def test_update_records_provenance_and_a_later_finmind_answer_coexists(self):
+        columns = {field: [STORED_6214[q].get(field) for q in (1, 2, 3)] for field in ftw.MOPS_FIELDS}
+        columns["epsBasic"][2] = 1.22
+        store = ftw.tw.empty_store()
+        store["data"]["6214"] = YTD_6214
+        official = ftw.tw.dump_store(store, sorted(YTD_6214))
+        with tempfile.TemporaryDirectory() as out:
+            path = os.path.join(out, "6214.TW.json")
+            fin.write_atomic(path, quarter_document(columns))
+            before = json.loads(Path(path).read_text())
+            updates, held = ftw.mops_quarter_updates(out, {"6214": "6214.TW"}, official, set(), NOW, QUIET)
+            self.assertEqual((list(updates), held), ([path], []))
+            self.assertEqual(json.loads(Path(path).read_text()), before)                 # planned, not written
+            fin.write_atomic(path, updates[path])
+            section = updates[path]["quarterly"]
+            self.assertEqual(section["values"]["revenue"], [11968686000, 15399105000, 19016764000])
+            self.assertEqual(section["values"]["epsBasic"][2], 1.22)
+            self.assertEqual(section["fieldSrc"], [None, None, {"revenue": "mops", "netIncome": "mops"}])
+            self.assertEqual([(row["field"], row["old"], row["source"]) for row in updates[path]["sourceCorrections"]],
+                             [("revenue", None, "MOPS"), ("netIncome", None, "MOPS")])
+            self.assertEqual(ftw.mops_quarter_updates(out, {"6214": "6214.TW"}, official, set(), NOW, QUIET)[0], {})
+            answer = [fin.period("2026-09-30", {"revenue": 19016764000, "netIncome": 335787000, "pretaxIncome": 5}, "finmind")]
+            self.assertEqual(ftw.write_stock(out, "6214.TW", [], answer, set(), NOW, TODAY), "written")
+            section = json.loads(Path(path).read_text())["quarterly"]
+            self.assertEqual((section["values"]["revenue"][2], section["values"]["pretaxIncome"][2]), (19016764000, 5))
+            self.assertEqual(section["fieldSrc"][2]["revenue"], "mops")
+
+    def test_a_cell_corrected_before_is_left_alone(self):
+        columns = {field: [STORED_6214[q].get(field) for q in (1, 2, 3)] for field in ftw.MOPS_FIELDS}
+        store = ftw.tw.empty_store()
+        store["data"]["6214"] = YTD_6214
+        corrections = [{"period": "quarterly", "end": "2026-09-30", "field": "revenue", "old": 5, "new": None}]
+        with tempfile.TemporaryDirectory() as out:
+            path = os.path.join(out, "6214.TW.json")
+            fin.write_atomic(path, quarter_document(columns, sourceCorrections=corrections))
+            updates, held = ftw.mops_quarter_updates(
+                out, {"6214": "6214.TW"}, ftw.tw.dump_store(store, sorted(YTD_6214)), set(), NOW, QUIET)
+        self.assertIsNone(updates[path]["quarterly"]["values"]["revenue"][2])
+        self.assertEqual(held, [("6214.TW", "2026Q3", "revenue", "cell already corrected")])
 
 
 class GrowthTieTest(unittest.TestCase):

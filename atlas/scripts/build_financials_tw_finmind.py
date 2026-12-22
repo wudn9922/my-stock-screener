@@ -42,6 +42,14 @@ share-basis change: the readers restate it (annual − Q1..Q3, every piece on to
 src/fundamentals/epsBasis.ts (build_growth.recompute_derived_q4 for the YoY). Splits: FinMind EPS are never
 split-adjusted, so split.adjusted is false (not carried over from a Yahoo-era file, build_financials.split_adjusted).
 
+Completeness: a stock is done for its newest quarter only when FinMind supplied every EXPECTED_CELLS line one of
+its previous two quarters had (missing_cells, read from the stored file, so older "ok" records heal themselves).
+Otherwise it is asked again every RECHECK_DAYS until SLOW_RECHECK_DAYS after the due date, then every
+SLOW_RECHECK_DAYS, until a newer quarter replaces it.
+MOPS fills: after fetching, null revenue / net income / basic EPS of the newest FinMind quarters are filled from the
+official year-to-date figures of tw.json, YTD(Q) - YTD(Q-1) (mops_quarter_values lists the conditions), with
+fieldSrc "mops" and a sourceCorrections entry; stored values are never replaced.
+
 State: <report-dir>/fundamentals/tw-financials-finmind.json: the verdicts (with evidence), per stock
 [checked day, newest quarter, "ok" | "empty"], historyStart for completed history windows, and the type / origin_name
 pairs seen per dataset.
@@ -55,7 +63,7 @@ import os
 import sys
 import time
 from collections import Counter
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import build_financials as fin
@@ -93,6 +101,10 @@ PL_LINES = ("costOfRevenue", "grossProfit", "operatingIncome", "pretaxIncome", "
 CF_LINES = ("operatingCashFlow", "capex", "dividendsPaid")
 CF_ABSOLUTE = ("capex", "dividendsPaid")       # outflows: stored as positive numbers
 BS_LINES = ("totalAssets", "equity", "cash")
+# Lines that tell whether FinMind has published each of the three statements of a quarter
+EXPECTED_CELLS = ("revenue", "pretaxIncome", "netIncome", "epsBasic", "totalAssets", "equity", "operatingCashFlow")
+MOPS_FIELDS = {"revenue": 0, "netIncome": 2, "epsBasic": 1}       # field → index in a tw.json entry
+MOPS_EPS_TOLERANCE = 0.021      # rounded quarters may add up 1-2 cents apart (fmo.cross_check)
 DEBT_LINES = ("debt.short", "debt.long", "debt.longCurrent", "debt.bonds", "debt.bondsCurrent", "debt.cp")
 
 
@@ -542,6 +554,177 @@ def official_eps_updates(out_dir, official_annual, now, log=print):
     return updates
 
 
+def missing_cells(document, season):
+    """EXPECTED_CELLS of `season` FinMind has not supplied, of those it supplied in one of the two quarters before."""
+    periods = {item["end"]: item for item in fin.read_section((document or {}).get("quarterly"))[0]}
+
+    def origin(item, field):
+        return (item["extra"].get("fieldSrc") or {}).get(field, item["src"]) if item["values"].get(field) is not None else None
+
+    end = tw.quarter_end(*tw.parse_season(season)).isoformat()
+    current = periods.get(end)
+    if current is None:
+        return ()
+    before = [periods[key] for key in sorted(periods) if key < end and periods[key]["src"] == SRC][-2:]
+    expected = [field for field in EXPECTED_CELLS
+                if not before or any(origin(item, field) == SRC for item in before)]
+    # A MOPS fill settles its own cell; the FinMind-only pretax line shows whether the statement itself is still missing.
+    return tuple(field for field in expected if origin(current, field) not in (SRC, "mops"))
+
+
+def incomplete_stocks(state, listing, out_dir):
+    """{code: missing fields} of the fetched stocks whose newest stored quarter is only partly there."""
+    result = {}
+    for code, symbol in listing.items():
+        _, last, status = state["fetch"].get(code) or (None, None, None)
+        if status != "ok" or last is None:
+            continue
+        loaded, document = fin.load_document(os.path.join(out_dir, symbol + ".json"), symbol)
+        missing = missing_cells(document, last) if loaded == "ok" else ()
+        if missing:
+            result[code] = missing
+    return result
+
+
+def share_bounds(eps, ni):
+    """Share counts a cent-rounded EPS allows → (low, high), or None when EPS and net income cannot be paired."""
+    if eps is None or not ni or (eps and (eps > 0) != (ni > 0)):
+        return None
+    size = abs(eps) - 0.005
+    return abs(ni) / (abs(eps) + 0.005), abs(ni) / size if size > 1e-9 else float("inf")
+
+
+def mops_quarter_eps(ytd_eps, ytd_ni, quarter):
+    """YTD EPS difference → (EPS, None), or (None, reason) unless one share count explains every report of the year."""
+    if quarter == 1:
+        return round(ytd_eps[1], 4), None
+    bounds = [share_bounds(ytd_eps[q], ytd_ni[q]) for q in range(1, quarter + 1)]
+    if None in bounds:
+        return None, "share count not verifiable"
+    if max(low for low, _ in bounds) / min(high for _, high in bounds) - 1 >= fmo.SHARE_STABLE_MAX:
+        return None, "share count changed in the year"
+    eps = round(ytd_eps[quarter] - ytd_eps[quarter - 1], 4)
+    best = max(range(1, quarter + 1), key=lambda q: abs(ytd_eps[q]))
+    if not ytd_eps[best]:
+        return None, "share count not verifiable"
+    if abs((ytd_ni[quarter] - ytd_ni[quarter - 1]) * ytd_eps[best] / ytd_ni[best] - eps) > MOPS_EPS_TOLERANCE:
+        return None, "EPS disagrees with net income"
+    return eps, None
+
+
+def mops_quarter_values(year, quarter, rows, stored, financial=False, splits=()):
+    """
+    One quarter from official YTD figures → ({field: value}, {field: reason held}) for its null MOPS_FIELDS.
+    rows: {season: tw.json entry}; stored: {quarter: values of the same year}. The YTD pair must come from MOPS itself
+    and the stored earlier quarters must add up to the earlier one; financial formats never get a revenue.
+    """
+    values, held = {}, {}
+    now, before = rows.get(tw.season_key(year, quarter)), rows.get(tw.season_key(year, quarter - 1)) if quarter > 1 else None
+
+    def singles(field, last):
+        found = [stored.get(q, {}).get(field) for q in range(1, last + 1)]
+        return None if None in found else sum(found)
+
+    for field, at in MOPS_FIELDS.items():
+        if stored[quarter].get(field) is not None:
+            continue
+        pair = (now,) if quarter == 1 else (now, before)
+        if any(entry is None or entry[at] is None for entry in pair):
+            held[field] = "no official year-to-date pair"
+            continue
+        if any(entry[3] & tw.FLAG_OPENAPI for entry in pair):
+            held[field] = "provisional OpenAPI figure"
+            continue
+        if field == "revenue" and (financial or any(tw.kind_of(entry[3]) for entry in pair)):
+            held[field] = "financial-format revenue"
+            continue
+        if quarter > 1:
+            total = singles(field, quarter - 1)
+            if total is None:
+                held[field] = "earlier quarter missing"
+                continue
+            agrees = (abs(total - before[at]) <= MOPS_EPS_TOLERANCE if field == "epsBasic"
+                      else fin.annual_basis_matches(before[at] * 1000, total))
+            if not agrees:
+                held[field] = "stored quarters disagree with MOPS"
+                continue
+        if field == "epsBasic":
+            if any(date(year, 1, 1) <= day <= tw.quarter_end(year, quarter) for day, _ in splits):
+                held[field] = "split in the year"
+                continue
+            # Net income is only evidence of the share count here: FinMind's singles stand in where MOPS has none.
+            ytd_eps, ytd_ni = {}, {}
+            for q in range(1, quarter + 1):
+                _, ytd_eps[q], income, _ = rows.get(tw.season_key(year, q)) or (None,) * 4
+                ytd_ni[q] = income * 1000 if income is not None else singles("netIncome", q)
+            value, reason = mops_quarter_eps(ytd_eps, ytd_ni, quarter)
+        else:
+            value, reason = (now[at] - (before[at] if before else 0)) * 1000, None
+            if field == "revenue" and value < 0:
+                value, reason = None, "negative revenue"
+        if reason:
+            held[field] = reason
+        else:
+            values[field] = fin.clean_value(value)
+    return values, held
+
+
+def mops_quarter_updates(out_dir, listing, official, financial, now, log=print):
+    """Plan the MOPS fills of the newest fmo.RECENT_QUARTERS FinMind quarters → ({path: document}, held rows)."""
+    updates, held_rows, reasons, filled = {}, [], Counter(), Counter()
+    try:
+        data = tw.load_store(official)["data"]
+    except tw.StoreError:
+        data = {}
+    for code, symbol in sorted(listing.items()):
+        rows = data.get(code)
+        path = os.path.join(out_dir, symbol + ".json")
+        if not rows or not os.path.isfile(path):
+            continue
+        status, document = fin.load_document(path, symbol)
+        if status != "ok" or document.get("market") != "TW" or document.get("currency") != "TWD":
+            continue
+        section = document.get("quarterly") or {}
+        ends = section.get("end", [])
+        columns = section.get("values") or {}
+        sources = section.get("src") or ["yahoo"] * len(ends)
+        stored = {end: {field: columns[field][i] for field in MOPS_FIELDS if field in columns} for i, end in enumerate(ends)}
+        corrected = {(row.get("period"), row.get("end"), row.get("field"))
+                     for row in document.get("sourceCorrections") or () if isinstance(row, dict)}
+        for i in range(max(0, len(ends) - fmo.RECENT_QUARTERS), len(ends)):
+            season = tw.parse_season(fmo.season_of(ends[i]) or "")
+            if sources[i] != SRC or not season or tw.quarter_end(*season).isoformat() != ends[i]:
+                continue
+            year, quarter = season
+            of_year = {q: stored.get(tw.quarter_end(year, q).isoformat(), {}) for q in range(1, quarter + 1)}
+            values, held = mops_quarter_values(year, quarter, rows, of_year, symbol in financial, growth.split_events(document))
+            for field in [field for field in values if ("quarterly", ends[i], field) in corrected]:
+                del values[field]
+                held[field] = "cell already corrected"
+            for field, reason in held.items():
+                held_rows.append((symbol, tw.season_key(year, quarter), field, reason))
+                reasons[reason] += 1
+            if not values:
+                continue
+            if not isinstance(section.get("fieldSrc"), list) or len(section["fieldSrc"]) != len(ends):
+                section["fieldSrc"] = [None] * len(ends)
+            section["fieldSrc"][i] = {**(section["fieldSrc"][i] or {}), **dict.fromkeys(values, "mops")}
+            audit = document.setdefault("sourceCorrections", [])
+            for field, value in values.items():
+                columns.setdefault(field, [None] * len(ends))[i] = value
+                stored[ends[i]][field] = value
+                audit.append({"period": "quarterly", "end": ends[i], "field": field, "old": None, "new": value,
+                              "seenAt": now.isoformat(), "source": "MOPS"})
+                filled[field] += 1
+            issues = (document.get("quality") or {}).get("issues")
+            if quarter == 4 and isinstance(issues, list) and "q4-derived" not in issues:
+                issues.append("q4-derived")
+            updates[path] = document
+    log(f"MOPS quarter fills: {json.dumps(dict(filled))} in {len(updates)} files; "
+        f"held {json.dumps(dict(reasons), ensure_ascii=False)}")
+    return updates, held_rows
+
+
 def merge_interest(document, amounts, differences, *, previous=None):
     """Update only the interest column and its field provenance on existing periods."""
     if (document.get("market") != "TW" or document.get("currency") != "TWD"
@@ -887,13 +1070,14 @@ def dump_state(state, now):
     }
 
 
-def plan(state, codes, today, forced=()):
-    """[(code, reason)] for this run, most needed first: never fetched, behind the due quarter, filing window, empty."""
+def plan(state, codes, today, forced=(), incomplete=()):
+    """[(code, reason)] for this run, most needed first: never fetched, behind the due quarter, filing window,
+    newest quarter incomplete (incomplete_stocks), empty."""
     if forced:
         # --tickers: exactly those stocks (full history again), nothing else
         return [(code, "forced" if code in state["fetch"] else "new") for code in codes if code in forced]
     target, window = fmo.due_season(today), fmo.open_season(today)
-    missing, behind, waiting, empty = [], [], [], []
+    missing, behind, waiting, partial, empty = [], [], [], [], []
     for code in codes:
         info = state["fetch"].get(code)
         if code in forced or info is None:
@@ -912,7 +1096,11 @@ def plan(state, codes, today, forced=()):
                 behind.append((checked_day, code, f"behind {target}"))
         elif fmo.season_number(window) > fmo.season_number(last) and age >= fmo.RECHECK_DAYS:
             waiting.append((checked_day, code, f"filing window {window}"))
-    ordered = [(code, reason) for group in (behind, waiting, empty) for _, code, reason in sorted(group)]
+        elif code in incomplete:
+            recent = today < fmo.due_date(last) + timedelta(days=fmo.SLOW_RECHECK_DAYS)
+            if age >= (fmo.RECHECK_DAYS if recent else fmo.SLOW_RECHECK_DAYS):
+                partial.append((checked_day, code, f"incomplete {last}"))
+    ordered = [(code, reason) for group in (behind, waiting, partial, empty) for _, code, reason in sorted(group)]
     return missing + ordered
 
 
@@ -1030,8 +1218,8 @@ def probe(codes, http, token, sleep, clock, log):
     return 0
 
 
-def dry_run(state, listing, codes, today, token, log, forced=()):
-    chosen = plan(state, codes, today, forced)
+def dry_run(state, listing, codes, today, token, log, forced=(), incomplete=()):
+    chosen = plan(state, codes, today, forced, incomplete)
     requests = 3 * len(chosen)
     rate = HOURLY_LIMIT[bool(token)]
     log(f"dry run (offline): {len(listing)} listed stocks, {len(chosen)} to fetch now "
@@ -1093,7 +1281,8 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         unknown = sorted(forced - set(listing))
         if unknown:
             log(f"::warning::not in universe.json, skipped: {unknown}")
-        return dry_run(state, listing, sorted(listing), today, token, log, forced & set(listing))
+        return dry_run(state, listing, sorted(listing), today, token, log, forced & set(listing),
+                       incomplete_stocks(state, listing, out_dir))
     if args.probe:
         codes = [code for code in args.probe if code]
         try:
@@ -1133,7 +1322,8 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     unknown = [code for code in sorted(forced) if code not in listing]
     if unknown:
         log(f"::warning::not in universe.json, skipped: {unknown}")
-    daily = plan(state, codes, today, forced & set(listing))
+    incomplete = {} if args.tickers else incomplete_stocks(state, listing, out_dir)
+    daily = plan(state, codes, today, forced & set(listing), incomplete)
     backlog = interest_plan(state, listing, out_dir, exclusions, daily) if not args.tickers else []
     history = []
     if (not args.tickers and state["modes"]["pl"] and state["modes"]["cf"]
@@ -1309,6 +1499,12 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         if held:
             log(f"{len(held)} stocks held without decided verdicts: they are fetched again next run")
         save()
+
+    # After fetching, so that a cell FinMind has published by now keeps FinMind's own figure.
+    chosen_listing = {code: symbol for code, symbol in listing.items() if not forced or code in forced}
+    updates, _ = mops_quarter_updates(out_dir, chosen_listing, official, exclusions, now, log)
+    for path, document in updates.items():
+        write_atomic(path, document)
 
     for name in DATASETS:
         if types_seen[name]:
