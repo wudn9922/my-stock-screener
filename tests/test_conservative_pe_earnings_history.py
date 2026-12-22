@@ -58,6 +58,25 @@ class EarningsHistoryTest(unittest.TestCase):
         self.assertIn("也沒有明顯衰退", row["excerpt"])
         self.assertGreaterEqual(row["cap"], .08)
 
+    def test_unusually_high_non_operating_income_comes_off_before_the_bad_year(self):
+        operating = [10] * 39
+        def write(last, *, with_operating=True):
+            pretax = [11] * 38 + [11 + last]
+            values = {"netIncome": [p * .8 for p in pretax], "revenue": [100] * 39, "pretaxIncome": pretax}
+            values |= {"operatingIncome": operating} if with_operating else {}
+            Path(self.folder, "1234.TW.json").write_text(json.dumps({"quarterly": {"end": QUARTERS, "values": values}}))
+            return self.receipts()[0]
+
+        self.assertNotIn("業外收益", write(0)["excerpt"])
+        self.assertNotIn("業外收益", write(4)["excerpt"])  # 4 of 48: under a tenth
+        row = write(20)  # 20 of 64 pre-tax: 31.25% of net income
+        self.assertIn("稅後約占淨利 31.2%", row["excerpt"])
+        self.assertTrue(q.contextual_number(row["excerpt"], row["number"]))
+        plain = write(20, with_operating=False)
+        self.assertNotIn("業外收益", plain["excerpt"])
+        self.assertAlmostEqual(row["cap"], 1 - (1 - plain["cap"]) * (1 - 20 / 64), places=2)
+        self.assertEqual(write(400)["cap"], .5)
+
     def test_nothing_without_a_fresh_matching_profitable_ttm_or_enough_history(self):
         good = [10] * 39
         self.write(good)
