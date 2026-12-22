@@ -62,6 +62,45 @@ test('without lists the board opens on LINE 熱門 with quotes, and explains the
   await expect(page.getByRole('button', { name: '建立手動清單', exact: true })).toBeVisible();
 });
 
+for (const mode of ['guest', 'rejected-token', 'signed-in'] as const) {
+  test(`batch 26 LINE 熱門: ${mode} during the US session with available archived daily bars`, async ({ page }) => {
+    const now = Date.parse('2026-12-22T12:20:00-05:00');
+    await page.clock.install({ time: now });
+    if (mode !== 'guest') await mockMarketLogin(page);
+    await mockSite(page);
+    await trending(page, ['NVDA']);
+    await archives(page, ['NVDA'], symbol => dailyBars(symbol, 2).map((bar, i) => ({
+      ...bar, time: Date.parse(['2026-12-18', '2026-12-21'][i]! + 'T14:30:00Z') / 1000,
+    })));
+    let quoteBatches = 0;
+    await page.route('**/functions/v1/market-chart**', route => {
+      const symbols = new URL(route.request().url()).searchParams.get('quotes')?.split(',');
+      if (!symbols?.includes('NVDA')) return route.fallback();
+      quoteBatches++;
+      if (mode !== 'signed-in') return route.fulfill({ status: 401, json: { ok: false, code: 'LOGIN_REQUIRED' } });
+      const packet = yahooChart('NVDA', '1d'), value = packet.chart.result[0]!, series = value.indicators.quote[0]!;
+      value.timestamp.push(Date.parse('2026-12-22T14:30:00Z') / 1000);
+      series.open.push(160); series.low.push(159); series.high.push(165); series.close.push(164); series.volume.push(70000);
+      value.meta.regularMarketTime = now / 1000; value.meta.regularMarketPrice = 164;
+      return route.fulfill({ json: { results: { NVDA: packet }, errors: {} } });
+    });
+    await page.goto('./?page=watchlist');
+    await expect(source(page, 'LINE 熱門')).toHaveAttribute('aria-pressed', 'true');
+    const caption = board(page).locator('.wb-caption span').last(), prompt = board(page).locator('.market-login-prompt');
+    if (mode === 'signed-in') {
+      await expect(caption).toHaveText('盤中每分鐘更新');
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-22');
+      await expect(prompt).toHaveCount(0);
+    } else {
+      await expect(caption).toHaveText('登入後盤中每分鐘更新');
+      await expect(prompt).toHaveCount(1);
+      await expect(prompt).toBeVisible();
+      await expect(rows(page).first().locator('.wb-quote-date')).toHaveAttribute('datetime', '2026-12-21');
+    }
+    expect(quoteBatches).toBe(mode === 'guest' ? 0 : 1);
+  });
+}
+
 test('each daily quote shows its own trading date separately from the newer after-hours print', async ({ page }) => {
   const now = '2026-10-09T22:30:00Z';
   await page.clock.install({ time: new Date(now) });
