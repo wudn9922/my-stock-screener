@@ -87,6 +87,11 @@ class EarningsHistoryTest(unittest.TestCase):
                                     f"假設遇到壞年份，淨利減少 {fact['number']} [Q1]。", fact["cap"], None)
         self.assertTrue(valid)
         self.assertEqual(q.supported_cap(None, rows), fact["cap"])
+        bare = fact["number"][:-1]
+        for number, accepted in ((bare, True), (float(bare), True), ("1" + bare, False), (None, False)):
+            _, valid = q.cited_facts([{"id": "Q1", "number": number}], sources.quantitative,
+                                     f"假設遇到壞年份，淨利減少 {fact['number']} [Q1]。", fact["cap"], None)
+            self.assertEqual(valid, accepted, number)
 
 
 if __name__ == "__main__":

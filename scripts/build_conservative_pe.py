@@ -983,13 +983,17 @@ CITATION_ECHO = re.compile(
     r"\s*[（(]?\s*\{\s*\"?id\"?\s*:\s*\"?Q\d+\"?\s*,\s*\"?number\"?\s*:\s*\"?[^{}\"]{1,40}\"?\s*\}\s*[）)]?")
 
 
+# A sentence closed twice, 14億美元；。
+STRAY_SEMICOLON = re.compile(r"\s*[；;]+\s*(?=[。；;])")
+
+
 def naturalize_scenario_narrative(value):
     # Leave citations untouched: their literal text is checked against the
     # filing/news inputs. Only the model's plain-language commentary changes.
     result = re.sub(r"\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?", "沒有可核對的分部資料", value)
     result = re.sub(r"(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?",
                     "無法估計盈餘減損比例", result)
-    result = CITATION_ECHO.sub("", result)
+    result = STRAY_SEMICOLON.sub("", CITATION_ECHO.sub("", result))
     return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
 
 
@@ -1036,6 +1040,8 @@ def validate_answer(raw, news, segments):
     ids = {row["id"] for row in facts}
     for field in ("concern", "evidence"):
         value = answer[field]
+        if isinstance(value, list) and value and all(isinstance(line, str) for line in value):
+            answer[field] = value = "".join(line.strip() for line in value)  # one sentence per item
         if isinstance(value, str):
             # News ids belong in the news list; a reader can't look one up, so it leaves the text.
             answer[field] = value = NEWS_MARK.sub("", value)

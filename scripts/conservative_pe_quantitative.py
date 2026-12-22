@@ -639,6 +639,14 @@ def prompt_facts(news, segments):
     return distinct[:MAX_FACTS]
 
 
+def with_unit(row, number):
+    """22.2 or "22.2" for a row that says 22.2%: the row's own literal. Any other value stays as given."""
+    literal = row["number"]
+    plain = str(number).strip() if type(number) in (int, float, str) else ""
+    return literal if literal.endswith("%") and re.fullmatch(r"\d+(?:\.\d+)?", plain) \
+        and float(plain) == float(literal[:-1]) else number
+
+
 def cited_facts(references, facts, evidence, ratio, segment_excerpt):
     """A call-local Q id binds the model to its exact trusted prompt row."""
     if not isinstance(references, list) or len(references) > MAX_FACTS:
@@ -661,7 +669,7 @@ def cited_facts(references, facts, evidence, ratio, segment_excerpt):
         problem = ("repeat" if key in seen else "unknown-id" if row is None
                    else "source" if not public_url(row["url"]) or not iso_day(row["date"])
                    else "number-not-in-excerpt" if not contextual_number(row["excerpt"], row["number"])
-                   else "number-not-in-evidence" if not cited_number(row, ref["number"], evidence)
+                   else "number-not-in-evidence" if not cited_number(row, with_unit(row, ref["number"]), evidence)
                    else "segment" if row["kind"] == "segment" and row["excerpt"] != segment_excerpt else None)
         seen.add(key)
         if problem:
