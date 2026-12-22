@@ -2,7 +2,7 @@ import { settleLayout } from './layout';
 import { openListActions } from './archive-fixture';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockSite } from './mocks';
+import { dailyBars, mockSite } from './mocks';
 import { accessEnvelope, accountPreference, installLineAccount, mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { researchFixtureBody } from './research-fixtures';
 import { overlayMis, parseMisRow } from '../../supabase/functions/market-chart/twse-mis';
@@ -1096,4 +1096,78 @@ test('B21 broker review suggests the recent broker week even when MEXC history i
   const contracts=panel(page).getByRole('region',{name:'本週合約平倉'});
   await expect(contracts.getByRole('alert')).toContainText('未能讀取本週合約');
   await expect(contracts).not.toContainText('本週沒有可核對平倉日期的合約');
+});
+
+test('trade review shows swing statistics first and sends only anonymous numbers when AI is pressed', async({page})=>{
+  await page.clock.setFixedTime(new Date('2026-10-09T02:00:00Z'));
+  await installLineAccount(page);
+  const tw='10000000-0000-4000-8000-000000000001',mexc='10000000-0000-4000-8000-000000000002';
+  const symbols=['2330.TW','2317.TW','2454.TW'];
+  // Fills at the mocked daily closes, so the comparison with daily bars is real.
+  const rows=Array.from({length:12},(_,i)=>{
+    const symbol=symbols[i%3]!,bars=dailyBars(symbol),end=bars.length-4-i*9,start=end-3-i%5;
+    const day=(n:number)=>new Date(bars[n]!.time*1000).toLocaleDateString('sv-SE',{timeZone:'Asia/Taipei'});
+    const buy=bars[start]!.close,sell=bars[end]!.close;
+    return {key:`${day(end)}|${symbol}`,symbol,currency:'TWD',opened:day(start),closed:day(end),quantity:'987',buyAvg:String(buy),sellAvg:String(sell),
+      profit:String((sell-buy)*987),days:Math.round((Date.parse(day(end))-Date.parse(day(start)))/86400000),reliable:true};
+  });
+  const contract={id:'1',symbol:'BTC_USDT',side:'short',leverage:'20',quantity:'5',entryPrice:'100',exitPrice:'104',realized:'-4',fees:null,funding:null,
+    openedAt:'2026-10-01T02:00:00Z',closedAt:'2026-10-03T02:00:00Z',updatedAt:'2026-10-03T02:00:00Z'};
+  const sent:Record<string,unknown>[]=[]; let unconfigured=true;
+  const ok=(data:unknown)=>({json:{ok:true,data}});
+  await open(page,()=>page.route('**/functions/v1/user-settings',route=>{
+    const b=route.request().postDataJSON();
+    switch(b.action){
+      case 'access.get':return route.fulfill({json:accessEnvelope(undefined,'cloud',true)});
+      case 'holdings.list':return route.fulfill(ok({version:1,accounts:[
+        {account:{id:tw,name:'PRIVATE 券商',kind:'tw-broker',broker:'sinopac',currency:'TWD'},revision:0,holdings:[]},
+        {account:{id:mexc,name:'PRIVATE 交易所',kind:'crypto-exchange',broker:'mexc',currency:'USDT'},revision:0,holdings:[]}]}));
+      case 'holdings.historySettings':return route.fulfill(ok({tracking:[]}));
+      case 'holdings.mexc.status':return route.fulfill(ok({connections:[],retryAt:null,configured:false}));
+      case 'holdings.historyClosed':return route.fulfill(ok({next:null,rows:[...rows,
+        {key:'x',symbol:'2603.TW',currency:'TWD',opened:null,closed:'2026-09-01',quantity:'2',buyAvg:null,sellAvg:'17',profit:null,days:null,reliable:true}]}));
+      case 'holdings.mexc.closed':return route.fulfill(ok({rows:b.week?[]:[contract],more:false,latestClosedDay:null}));
+      case 'holdings.historyWeek':return route.fulfill(ok({rows:[],tracking:[],next:null}));
+      case 'holdings.historyLatest':return route.fulfill(ok({day:null}));
+      case 'holdings.review':
+        sent.push(b);
+        return unconfigured ? route.fulfill({status:503,json:{ok:false,error:'AI 尚未設定，統計仍可正常使用。'}}) : route.fulfill(ok({provider:'gemini',review:{
+          findings:[{market:'TW',stat:'lossDays',text:'虧損單和獲利單抱得差不多久，停損沒有比較快。樣本少，只能當線索。'}],
+          rules:['進場當天先寫下停損價，跌破就出場。','出場後 5 日回頭看一次，記錄是否賣得太早。'],limits:['看不出當時為什麼進場。']}}));
+      default:return route.fulfill(ok([]));
+    }
+  }));
+  await panel(page).getByText('持倉歷史與每週回顧',{exact:true}).click();
+  const review=panel(page).getByRole('group',{name:'交易檢討',exact:true});
+  await expect(review.getByRole('region')).toHaveCount(0);
+  await review.getByText('交易檢討',{exact:true}).click();
+  const stock=review.getByRole('region',{name:'台股（TWD）交易統計'});
+  await expect(stock).toContainText('12 筆');
+  await expect(stock).toContainText('少於 20 筆，樣本偏少');
+  await expect(stock).toContainText('未納入：成本未知 1 筆');
+  await expect(stock).toContainText('出場後 5 日');
+  await expect(stock.getByRole('table')).toBeVisible();
+  await expect(review.getByRole('region',{name:'永續合約（USDT）交易統計'})).toContainText('-4.00%');
+  const ai=review.getByRole('region',{name:'AI 檢討'});
+  await expect(ai).toContainText('不含代號、帳戶、日期、股數與金額');
+  expect(sent).toHaveLength(0);
+  await ai.getByRole('button',{name:'AI 檢討',exact:true}).click();
+  await expect(ai.getByRole('alert')).toHaveText('AI 尚未設定，統計仍可正常使用。');
+  unconfigured=false;
+  await ai.getByRole('button',{name:'AI 檢討',exact:true}).click();
+  await expect(ai).toContainText('進場當天先寫下停損價');
+  await expect(ai).toContainText('依據：台股（TWD） 虧損單持有天數中位數');
+  expect(sent).toHaveLength(2);
+  expect(Object.keys(sent[1]!.review as object).sort()).toEqual(['groups','period','trades']);
+  expect(JSON.stringify(sent[1]!.review)).not.toMatch(/PRIVATE|2330|2317|2454|BTC|987|2026|10000000/);
+  await layout(page);
+  // Reopening shows the saved review for the same numbers without another request; other numbers do not reuse it.
+  await review.getByText('交易檢討',{exact:true}).click();
+  await expect(ai).toHaveCount(0);
+  await review.getByText('交易檢討',{exact:true}).click();
+  await expect(ai).toContainText('進場當天先寫下停損價');
+  await review.getByRole('button',{name:'全部',exact:true}).click();
+  await expect(ai.getByRole('button',{name:'AI 檢討',exact:true})).toBeVisible();
+  await expect(ai).not.toContainText('進場當天先寫下停損價');
+  expect(sent).toHaveLength(2);
 });

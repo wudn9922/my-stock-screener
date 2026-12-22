@@ -177,6 +177,21 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, kind: 'revenue-proxy' }] }).success).toBe(false);
   });
 
+  it('accepts the size of the company\'s own bad years, capped at half, until a later statement is due', () => {
+    const citation = { id: 'Q1', kind: 'earnings-history', source: 'official-quarterly-history',
+      url: 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=TEST&type=10-Q', date: '2026-09-30',
+      excerpt: '合併後以全市場經驗微調，壞年份假設淨利減少 18.0%（回測中約四次有一次實際更差）。這是歷史幅度，不代表風險已經發生。',
+      number: '18.0%', cap: .18, period: '2026Q3', corroborates: false };
+    const input = { ...sample, generatedAt: '2026-12-17T20:30:00Z', news: [], segment: null, scenarioEps: 8.2,
+      affectedEarningsRatio: .18, evidence: '假設遇到壞年份，淨利減少 18.0% [Q1]。', quantitativeCitations: [citation] };
+    expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.18);
+    expect(scenarioSchema.parse({ ...input, affectedEarningsRatio: .19, scenarioEps: 8.1 }).affectedEarningsRatio).toBeNull();
+    expect(scenarioSchema.safeParse({ ...input, generatedAt: '2027-05-20T00:00:00Z' }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, cap: .6 }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly-trend' }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, kind: 'revenue-proxy' }] }).success).toBe(false);
+  });
+
   it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
     const base = { ...sample, news: [], segment: null, scenarioEps: null,
       affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };

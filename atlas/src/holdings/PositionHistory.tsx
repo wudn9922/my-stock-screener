@@ -3,8 +3,9 @@ import { userStorage } from '../auth/storage';
 import { holdingsContextApi } from './contextApi';
 import { formatAmount, Money, type HoldingAccount } from './model';
 
-import { ClosedHistory, MexcClosedWeek, type MexcLatestWeek } from './ClosedHistory';
+import { closedAccounts, ClosedHistory, MexcClosedWeek, type MexcLatestWeek } from './ClosedHistory';
 import { HistoryCaptureSettings } from './HistoryCaptureSettings';
+import { TradeReview } from './TradeReview';
 
 interface Row {
   key: string; kind: 'trade' | 'observation' | 'open'; accountId: string; day: string; at?: string; symbol: string;
@@ -88,8 +89,9 @@ export function PositionHistory({ context, scope, accounts, cloud }: {
         try { userStorage.setItem('history:include-open', e.target.checked ? 'on' : 'off'); } catch { /* Optional display preference. */ }
       }} />納入仍持有部位的評論</label>
       <ClosedHistory context={context} scope={scope} accounts={accounts}/>
+      <TradeReview key={JSON.stringify(['review',context,scope])} context={context} accounts={closedAccounts(scope,accounts)}/>
       <WeekEntries key={JSON.stringify([context, scope, week])} context={context} scope={scope} week={week} accounts={accounts} includeOpen={includeOpen} mutation={mutation} autoMove={autoMove}/>
-      <p className="holdings-muted">成交依私人對帳單，庫存只記錄你開啟保存後的帳戶變更；首次庫存不是買進日。未回補早期庫存，合約平倉另依 MEXC 紀錄列示。不設定自動清除期限；刪除持股帳戶會一併移除其庫存歷史。此回顧不傳送個資給 AI，也不發通知。</p>
+      <p className="holdings-muted">成交依私人對帳單，庫存只記錄你開啟保存後的帳戶變更；首次庫存不是買進日。未回補早期庫存，合約平倉另依 MEXC 紀錄列示。不設定自動清除期限；刪除持股帳戶會一併移除其庫存歷史。此回顧不發通知；只有按下「AI 檢討」才會送出匿名統計給 AI。</p>
     </>}
   </details></section>;
 }

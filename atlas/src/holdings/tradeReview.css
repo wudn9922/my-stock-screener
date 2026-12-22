@@ -1,0 +1,20 @@
+.trade-review { margin: 12px 0; }
+.trade-review > summary { font-weight: 700; }
+.trade-review p { margin: 4px 0; }
+.trade-review h4 { margin: 12px 0 4px; }
+.trade-review h5 { margin: 12px 0 4px; font-size: 13px; }
+.trade-review-periods { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.trade-review-periods [aria-pressed='true'] { border-color: var(--accent); color: var(--accent-text); }
+.trade-review-market { border-top: 1px solid var(--border); margin-top: 12px; }
+.trade-review dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0; }
+.trade-review dt { color: var(--text-3); font-size: 11px; }
+.trade-review dd { margin: 2px 0 0; font-variant-numeric: tabular-nums; }
+.trade-review table { width: 100%; border-collapse: collapse; font-size: 13px; }
+.trade-review th, .trade-review td { padding: 6px 0; border-top: 1px solid var(--border); text-align: right; font-weight: 400; font-variant-numeric: tabular-nums; }
+.trade-review thead th { color: var(--text-3); font-size: 11px; }
+.trade-review tr > :first-child { text-align: left; }
+.trade-review-ai { border-top: 1px solid var(--border); margin-top: 12px; padding-top: 8px; }
+.trade-review-ai > button { width: 100%; }
+.trade-review-ai ol, .trade-review-ai ul { margin: 4px 0; padding-left: 20px; display: grid; gap: 6px; }
+.trade-review-ai li { overflow-wrap: anywhere; }
+.trade-review-ai li small { display: block; color: var(--text-3); }
