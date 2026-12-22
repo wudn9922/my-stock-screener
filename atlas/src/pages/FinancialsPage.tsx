@@ -419,7 +419,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         history={history}
         kind={effectiveKind}
         showQuarterly={showQuarterly}
-        futuHref={symbol && key && !isTaiwanSymbol ? `https://www.futunn.com/stock/${encodeURIComponent(symbol)}-US` : null}
+        futuSymbol={symbol && key && !isTaiwanSymbol ? symbol.replace(/^([A-Z]+)-([A-Z])$/, '$1.$2') : null}
         mode={mode}
         localSymbols={localSymbols}
         homeListing={homeListing}

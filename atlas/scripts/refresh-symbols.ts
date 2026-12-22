@@ -6,6 +6,7 @@ import type {
   SymbolCatalogSource,
 } from '../src/market-data/SymbolCatalog';
 import { symbolCatalogDocumentSchema } from '../src/market-data/SymbolCatalog';
+import { decodeEntities, taiwanFundsFromList } from './symbol-directory';
 
 const sources = [
   {
@@ -22,6 +23,11 @@ const sources = [
     market: 'TWSE',
     kind: 'fund-directory',
     url: 'https://openapi.twse.com.tw/v1/opendata/t187ap47_L',
+  },
+  {
+    market: 'TPEx',
+    kind: 'fund-directory',
+    url: 'https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes',
   },
 ] as const satisfies ReadonlyArray<Pick<SymbolCatalogSource, 'market' | 'kind' | 'url'>>;
 
@@ -78,7 +84,7 @@ function officialEntry(
   kind: SymbolCatalogEntry['kind'],
 ): SymbolCatalogEntry {
   const ticker = tickerValue.trim().toUpperCase();
-  const name = nameValue.trim();
+  const name = decodeEntities(nameValue).trim();
   if (
     !/^[0-9]{4,6}[A-Z]?$/.test(ticker) ||
     !name ||
@@ -95,24 +101,18 @@ function buildEntries(
   twseIssuers: Record<string, unknown>[],
   tpexIssuers: Record<string, unknown>[],
   twseFunds: Record<string, unknown>[],
+  tpexQuotes: Record<string, unknown>[],
 ): SymbolCatalogEntry[] {
   if (twseIssuers.length < 500 || tpexIssuers.length < 300 || twseFunds.length < 100) {
     throw new Error(
       `Official directory unexpectedly shrank (${twseIssuers.length} TWSE issuers, ${tpexIssuers.length} TPEx issuers, ${twseFunds.length} TWSE funds)`,
     );
   }
-  const etfs = twseFunds.flatMap((row) => {
-    const type = recordValue(row, '基金類型');
-    // The official fund table also lists futures-trust funds; add only funds
-    // whose published type explicitly identifies a stock ETF or exchange-traded fund.
-    if (!type.includes('股票型基金') && !type.includes('交易所交易基金')) return [];
-    return [
-      officialEntry(recordValue(row, '基金代號'), recordValue(row, '基金簡稱'), 'TWSE', 'etf'),
-    ];
-  });
-  if (etfs.length < 100)
+  const etfs = [...taiwanFundsFromList(twseFunds, 'TWSE'), ...taiwanFundsFromList(tpexQuotes, 'TPEx')];
+  const tpexEtfs = etfs.filter((entry) => entry.market === 'TPEx').length;
+  if (etfs.length - tpexEtfs < 100 || tpexEtfs < 50)
     throw new Error(
-      `Official TWSE ETF classification unexpectedly shrank to ${etfs.length} records`,
+      `Official ETF lists unexpectedly shrank (${etfs.length - tpexEtfs} TWSE, ${tpexEtfs} TPEx)`,
     );
   const entries = [
     ...twseIssuers.map((row) =>
@@ -140,7 +140,7 @@ function buildEntries(
 
 try {
   const responses = await Promise.all(sources.map(fetchDirectory));
-  const entries = buildEntries(responses[0]!.rows, responses[1]!.rows, responses[2]!.rows);
+  const entries = buildEntries(responses[0]!.rows, responses[1]!.rows, responses[2]!.rows, responses[3]!.rows);
   const document: SymbolCatalogDocument = symbolCatalogDocumentSchema.parse({
     version: 1,
     fetchedAt,

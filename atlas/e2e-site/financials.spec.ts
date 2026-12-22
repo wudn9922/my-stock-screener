@@ -399,9 +399,9 @@ test('US financials retain quarterly figures and safe web and app links', async 
   await page.locator('.fin-other-queries > summary').click();
   await expect(page.getByRole('link', { name: '在富途網頁查看財報', exact: true })).toHaveAttribute(
     'href',
-    'https://www.futunn.com/stock/BRK-B-US',
+    'https://www.futunn.com/stock/BRK.B-US',
   );
-  await expect(page.getByRole('link', { name: '在富途 App 開啟', exact: true })).toHaveAttribute('href', 'ftnn://quote/2/BRK-B/');
+  await expect(page.getByRole('link', { name: '在富途 App 開啟', exact: true })).toHaveAttribute('href', 'ftnn://quote/2/BRK.B/');
 });
 
 test('Taiwan quarterly view keeps sparse labels and trailing-four-quarter ROE', async ({ page }) => {
