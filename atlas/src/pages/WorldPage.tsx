@@ -30,6 +30,7 @@ import {
   WINDOWS,
   actualReturnRange,
   mapWithConcurrency,
+  overlayRange,
   performanceRow,
   rebase,
   repeatedDailyCandle,
@@ -184,7 +185,8 @@ function OverlayChart({
     // Room for the full first month label and the right crosshair; no synthetic bars.
     if (times.size) {
       firstDateRef.current = Math.min(...times);
-      chart.timeScale().setVisibleLogicalRange({ from: -Math.ceil(times.size * .16), to: times.size - 1 + Math.ceil(times.size * .06) });
+      const timeScale = chart.timeScale();
+      timeScale.setVisibleLogicalRange(overlayRange(times.size, timeScale.width() || (hostRef.current?.clientWidth ?? 0)));
     }
   }, [indices, loads, visible, window]);
   return <div ref={hostRef} className="overlay-chart" role="img" aria-label="世界指數相對表現走勢圖（起點為 0%）" />;

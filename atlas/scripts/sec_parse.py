@@ -10,6 +10,7 @@ from build_financials import (
     FIELDS, PER_SHARE_FIELDS, SAME_PERIOD_DAYS, adr_eps_factor, clean_value, eps_inconsistent,
     finite_number, parse_day, period, q4_eps, read_sections, share_basis,
 )
+import eps_sign
 import revenue_consistency
 
 # Yahoo labels 52/53-week year ends with month-end dates (AAPL: SEC 2022-09-24, Yahoo 2022-09-30), up to
@@ -1587,6 +1588,7 @@ def _extract_periods(companyfacts, reference=None):
         result.period_issues[("quarterly", item["end"])] = issues
     _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
                                        if concept not in ARBITER_ONLY_CONCEPTS])
+    eps_sign.correct_loss_signs(result.annual, result.quarterly)
     # Partial debt balances next to full ones (_suspect_debt): null
     for frequency, items in (("annual", result.annual), ("quarterly", result.quarterly)):
         series = [(item["end"], item["values"]["totalDebt"], result.period_concepts[(frequency, item["end"])]["totalDebt"])
