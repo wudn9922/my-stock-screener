@@ -2903,7 +2903,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     issuer = [*china, *quantitative.curated_issuer_receipts(public, current.date())]
     # Two straight quarters of falling profit, carried one more quarter, comes first so it is never cut.
     # The company's own bad years follow: nearly every stock has them, so a size is seldom missing.
-    facts = (quantitative.earnings_trend_receipts(public, current.date())
+    facts = (quantitative.earnings_trend_receipts(public, current.date(), releases=releases)
              + quantitative.earnings_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
