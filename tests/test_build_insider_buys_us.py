@@ -99,6 +99,57 @@ class ProducerTest(unittest.TestCase):
             self.assertEqual(again["permanentlySkipped404"], result["permanentlySkipped404"])
             self.assertFalse(any(url.endswith("000002.txt") for url in client.queried))
 
+    def test_known_404s_do_not_stop_later_runs_at_the_same_filings(self):
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()), \
+             patch("build_insider_buys_us.MAX_BAD_FILING_RATE", 1.0):
+            root = Path(directory)
+            universe, report = root / "universe.json", root / "report.json"
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"]]}}}))
+            client = Documents()
+            client.failures = 12
+            args = dict(client=client, cache=root / "cache.sqlite", universe=universe, report=report, as_of=DAY)
+            for _ in range(2):  # Five new ones per run are recorded, then the run stops.
+                with self.assertRaisesRegex(SourceError, "limit exceeded"):
+                    build(**args, observed_on=DAY)
+            self.assertEqual(build(**args, observed_on=DAY)["filingsSkipped"], {"notFound": 12})
+            result = build(**args, observed_on=DAY + timedelta(days=8))
+            self.assertEqual(len(result["permanentlySkipped404"]), 12)
+            self.assertNotIn("incomplete", result)
+            self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 1785)
+
+    def test_missing_amendment_excludes_only_the_filers_its_index_rows_name(self):
+        class MissingAmendment(FakeSec):
+            filers = (b"1090001", b"1990009")
+
+            def get(self, url):
+                row = INDEX.splitlines()[-1]
+                if url.endswith("form.20261127.idx"):
+                    lost = row.replace(b"4 ", b"4/A ", 1).replace(b"-26-000001", b"-26-000003")
+                    return (INDEX + row.replace(b"1090001", b"1090002") + b"\n"
+                            + b"".join(lost.replace(b" 1090001", b" " + cik).replace(b"data/1090001", b"data/" + cik) + b"\n"
+                                       for cik in self.filers))
+                if url.endswith("000003.txt"):
+                    raise FilingNotFound("EDGAR filing: HTTP 404")
+                if url.endswith("0001090002-26-000001.txt"):
+                    return FORM.read_bytes().replace(b"EXMP", b"KEEP").replace(b"1090001", b"1090002")
+                return super().get(url)
+
+        with TemporaryDirectory() as directory, redirect_stderr(io.StringIO()):
+            root = Path(directory)
+            universe, report = root / "universe.json", root / "report.json"
+            universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"], ["KEEP"]]}}}))
+            client = MissingAmendment()
+            args = dict(client=client, cache=root / "cache", universe=universe, report=report, as_of=DAY)
+            first = build(**args, observed_on=DAY)
+            self.assertEqual((list(first["stocks"]), first["filingsSkipped"]), (["KEEP"], {"notFound": 1}))
+            for days in (8, 9):  # The issuer stays excluded once the 404 is permanent.
+                later = build(**args, observed_on=DAY + timedelta(days=days))
+                self.assertEqual(list(later["stocks"]), ["KEEP"])
+                self.assertNotIn("incomplete", later)
+            client.filers = (b"1990009",)  # Only one filer: it may not be the issuer.
+            with self.assertRaisesRegex(SourceError, "amendment identity"):
+                build(**args, observed_on=DAY + timedelta(days=9))
+
     def test_pending_fails_only_after_three_sessions_and_resets_on_publication(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)

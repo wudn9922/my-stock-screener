@@ -220,6 +220,23 @@ test('email and LINE resolve the same legacy storage, with onboarding blocked un
   expect(fx.refreshes).toContain('refresh-fixture');
 });
 
+test('the guest account card keeps each box beside its button on desktop', async ({ page }) => {
+  test.skip((page.viewportSize()?.width ?? 1440) <= 1099, 'desktop layout');
+  await setup(page);
+  await page.goto('./?page=console');
+  const bottoms = async (box: string, button: string) => {
+    const [left, right] = [(await page.getByRole('textbox', { name: box, exact: true }).boundingBox())!, (await page.getByRole('button', { name: button, exact: true }).boundingBox())!];
+    expect(right.x).toBeGreaterThanOrEqual(left.x + left.width);
+    expect(Math.abs(left.y + left.height - right.y - right.height)).toBeLessThanOrEqual(1);
+  };
+  await bottoms('信箱', '寄送驗證碼');
+  expect((await page.locator('.storage-policy-account').boundingBox())!.height).toBeLessThanOrEqual(150);
+  await page.getByRole('textbox', { name: '信箱', exact: true }).fill(EMAIL);
+  await page.getByRole('button', { name: '寄送驗證碼', exact: true }).click();
+  await expect(page.getByRole('textbox', { name: '六位數驗證碼', exact: true })).toBeVisible();
+  await bottoms('六位數驗證碼', '驗證並繼續');
+});
+
 test('new email account keeps its storage when LINE is added and removed after a new OTP', async ({ page }) => {
   const fx = await setup(page);
   await page.goto('./?page=console');

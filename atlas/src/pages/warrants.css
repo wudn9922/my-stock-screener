@@ -27,10 +27,11 @@
   .warrants-page > h2 { margin: 0 0 12px; }
   .warrant-guest-note { display: none; }
 }
-/* Desktop: target, search and price basis share one line; result counts left, source dates right. */
+/* Portrait tablet: two rows of filters, wide enough for their longest option. */
 @media (min-width: 768px) and (max-width: 1099px) {
   .warrant-filters { grid-template-columns: 1fr 1.15fr .9fr 1.25fr; }
 }
+/* Desktop: target, search and price basis share one line; result counts left, source dates right. */
 @media (min-width: 1100px) {
   .warrants-controls {
     display: grid;

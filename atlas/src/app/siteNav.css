@@ -14,6 +14,12 @@
 }
 .console-watchlist-link { display: block; margin-bottom: 12px; color: var(--accent-text); font-weight: 600; text-decoration: none; transition: background 0.15s var(--ease), border-color 0.15s var(--ease); }
 .console-watchlist-link:hover { background: var(--surface-2); border-color: var(--border-strong); }
+/* 我的 on desktop: the two short cards share one row; the opened events list takes the full width. */
+@media (min-width: 1100px) {
+  .console-overview { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin-bottom: 12px; }
+  .console-overview > .upcoming-events[open] { grid-column: 1 / -1; }
+  .console-overview > .console-watchlist-link { display: flex; align-items: center; margin: 0; padding-block: 4px; min-height: 44px; }
+}
 /* 市場 sections: one row of five equal segments, sticky under the top bar while the page scrolls. */
 .market-section-nav {
   position: sticky;

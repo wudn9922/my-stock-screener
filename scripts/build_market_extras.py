@@ -1,7 +1,7 @@
 """Read public IPO/extended quotes. Writes only new display snapshots; never K-lines/prices records.
 
-No paid key. Nasdaq dates are estimates. Coverage is bounded and explicit; unchanged/failed
-observations retain their actual timestamps. Raw response bodies are never published or logged.
+No paid key. Yahoo supplies the quotes and SEC filings the IPO rows while Nasdaq does not answer.
+Nasdaq dates are estimates. Coverage is bounded and explicit; unchanged/failed observations retain their actual timestamps. Raw response bodies are never published or logged.
 """
 from __future__ import annotations
 import argparse
@@ -46,6 +46,7 @@ def fetch(url):
     return r.json()
 
 IPO_RETENTION = timedelta(days=90)
+CALENDAR_IDS = ('nasdaq-', 'sec-')
 IPO_DATES = ('filedDate', 'listingDate', 'expectedPricingDate', 'pricingDate')
 
 
@@ -175,26 +176,32 @@ def merge_ipos(previous, seeds, fresh, now):
     # Never refresh checkedAt just for carrying a filing across a calendar boundary.
     companies = {}
     for item in previous + seeds + fresh:
-        if item['id'].startswith('nasdaq-'):
+        if item['id'].startswith(CALENDAR_IDS):
             stamp = instant(item.get('checkedAt'), now)
             if not stamp or now - stamp > IPO_RETENTION:
                 continue
         item = {**item, **{field: ipo_date(item.get(field)) for field in IPO_DATES}}
         key = item['symbol'] or item['id']
-        old = companies.get(key)
+        # A later SEC filing can add the ticker that an earlier one left open.
+        renamed = next((k for k, row in companies.items() if k != key and row['id'] == item['id']
+                        and item['id'].startswith('sec-')), None)
+        unnamed = companies.pop(renamed, None)
+        old = companies.get(key) or unnamed
         if not old:
             companies[key] = item
             continue
-        curated = not old['id'].startswith('nasdaq-')
-        if curated and item['id'].startswith('nasdaq-') and old['name'].casefold() not in item['name'].casefold():
+        curated = not old['id'].startswith(CALENDAR_IDS)
+        if curated and item['id'].startswith(CALENDAR_IDS) and old['name'].casefold() not in item['name'].casefold():
             continue  # don't mix a curated issuer with an unrelated ticker reuse
         # A neighbouring month's filing must not replace actual pricing terms.
         def priority(row):
-            return (bool(row['pricingDate']), bool(row['expectedPricingDate']), row['checkedAt'])
+            return (bool(row['pricingDate']) or str(row.get('status')).startswith('已定價'), bool(row['expectedPricingDate']), row['checkedAt'])
         best, other = sorted((old, item), key=priority, reverse=True)
         merged = {**other, **{k: v for k, v in best.items() if v not in (None, '', [])}}
         if curated:
             merged.update(id=old['id'], name=old['name'], aliases=old['aliases'])
+        elif best['id'].startswith('sec-'):
+            merged['id'] = other['id']  # Verified listing disclosures are recorded against the Nasdaq deal id.
         companies[key] = merged
     return companies
 
@@ -269,6 +276,39 @@ def extended_quote(payload, symbol, mode, now, calendar=None):
     return quote_observation(payload, symbol, mode, now, calendar)[0]
 
 
+def yahoo_observation(row, symbol, mode, now, calendar=None):
+    """The same slot and log-only reason as quote_observation, from one Yahoo quote row."""
+    base = {'status': 'unavailable', 'price': None, 'asOf': None,
+            'sourceUrl': f'https://finance.yahoo.com/quote/{symbol}', 'reason': '來源未提供此時段成交報價'}
+    if not isinstance(row, dict) or row.get('exchangeTimezoneName') != NEW_YORK.key:
+        return base, 'invalid_fields'
+    price, traded = row.get(f'{mode}MarketPrice'), row.get(f'{mode}MarketTime')
+    if price is None or traded is None:
+        return base, 'empty_trade_rows'
+    if type(price) not in (int, float) or type(traded) is not int or not math.isfinite(price) or price <= 0:
+        return base, 'invalid_fields'
+    if traded > now.timestamp() + 300:
+        return base, 'future_timestamp'
+    stamp = datetime.fromtimestamp(traded, NEW_YORK)
+    if not source_extended_window(stamp, mode, calendar):
+        return base, 'wrong_session'
+    return ({**base, 'status': 'ok', 'price': price, 'asOf': stamp.astimezone(timezone.utc).isoformat(), 'reason': None},
+            'trade_observed')
+
+
+def yahoo_quotes(symbols):
+    """Batched rows by symbol, through the Yahoo client the valuation build already uses."""
+    sys.path.insert(0, str(ROOT / 'atlas/scripts'))
+    from build_valuation_us import QUOTE_BATCH, QUOTE_URL, Yahoo
+
+    client, rows = Yahoo(), {}
+    fields = ','.join(['symbol', 'exchangeTimezoneName', *(f'{mode}Market{part}' for mode in MODES for part in ('Price', 'Time'))])
+    for start in range(0, len(symbols), QUOTE_BATCH):
+        payload = client.get_json(QUOTE_URL, {'symbols': ','.join(symbols[start:start + QUOTE_BATCH]), 'fields': fields})
+        rows.update((row['symbol'], row) for row in payload['quoteResponse']['result'])
+    return rows
+
+
 def quote_code_outcome(code, prefix):
     if isinstance(code, int):
         if code == 429:
@@ -317,6 +357,9 @@ NO_ATTEMPT = datetime.min.replace(tzinfo=timezone.utc)
 INDEX_ROSTER_MAX_AGE = timedelta(days=7)
 ROSTER_MAX_AGE = timedelta(days=7)
 QUOTE_SOURCE = 'Nasdaq 公開延長時段成交快照（非即時）'
+YAHOO_QUOTE_SOURCE = 'Yahoo 延長時段報價快照（非即時）'
+# Yahoo answers hundreds of symbols per request, so one run can cover the whole roster.
+BACKUP_LIMIT = 1000
 COMPLETE, FAILED, PARTIAL = 0, 1, 2
 
 
@@ -542,6 +585,14 @@ def github_quote_run_number():
     return int(value)
 
 
+def quote_source(slots):
+    """Name every source whose price the file still holds; the two sessions can differ."""
+    yahoo = {'finance.yahoo.com' in (slot.get('sourceUrl') or '') for slot in slots if slot.get('price')}
+    if yahoo == {True}:
+        return YAHOO_QUOTE_SOURCE
+    return 'Nasdaq／Yahoo 延長時段報價快照（非即時）' if True in yahoo else QUOTE_SOURCE
+
+
 def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=False, modes=MODES, cursor=None,
                 run_number=None):
     cursor = cursor or {}
@@ -587,7 +638,7 @@ def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=Fals
 
 
 def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort='active', sp500_loader=None, modes=MODES,
-            quote_run_number=None, record_missing=None):
+            quote_run_number=None, record_missing=None, backup=None, ipo_backup=None):
     live_clock = now is None
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
@@ -605,10 +656,26 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         if not isinstance(previous, dict):
             previous = {}
         verified_prior_ipo = prior_ipo_ok(previous, now)
+        sec_through, ipo_source = previous.get('secThrough'), {}
         try:
-            fresh = ipo_window(fetch_ipo if getter is fetch else getter, now, checked)
+            try:
+                fresh = ipo_window(fetch_ipo if getter is fetch else getter, now, checked)
+                failure = None if fresh else '本月行事曆暫無資料'
+            except requests.RequestException as exc:
+                if ipo_backup is None or isinstance(exc, requests.JSONDecodeError):
+                    raise
+                transport_outage = True
+                try:
+                    fresh, withdrawn, sec_through = ipo_backup(sec_through, now)
+                except Exception as fault:  # noqa: BLE001 - any SEC fault keeps the existing outage handling
+                    print(f'::warning::SEC IPO filings unavailable: {type(fault).__name__}', flush=True)
+                    raise exc from None
+                previous = {**previous, 'companies': [
+                    row for row in previous.get('companies', [])
+                    if not any(f'/edgar/data/{cik}/' in row.get('sourceUrl', '') for cik in withdrawn)]}
+                failure, ipo_source = None, {'source': 'sec'}
+                print(f'US IPO calendar from SEC filings: {len(fresh)} new, read through {sec_through}', flush=True)
             companies = merge_ipos(previous.get('companies', []), seeds, fresh, now)
-            failure = None if fresh else '本月行事曆暫無資料'
         except (requests.RequestException, ValueError, TypeError, OutputRejected) as exc:
             # Failure reason goes to the job log; the previous file (including reason/generatedAt) stays byte-for-byte.
             reason = str(exc) if isinstance(exc, OutputRejected) else type(exc).__name__
@@ -621,8 +688,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         else:
             listed = listed_us_symbols(read(dest / 'universe.json', {}))
             pending = list(ipo_watch_rows(companies.values(), listed, now))
-            write(ipo_path, {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000]})
-            ipo_status = {'state': 'updated', 'checkedAt': checked}
+            write(ipo_path, {'version': 1, 'generatedAt': checked, 'reason': failure, 'companies': pending[:1000],
+                             **({'secThrough': sec_through} if sec_through else {})})
+            ipo_status = {'state': 'updated', 'checkedAt': checked, **ipo_source}
     trending = read(dest / 'trending-stocks.json')
     report = read(dest / 'latest.json')
     validated = roster(trending, report)
@@ -645,8 +713,20 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         for data, field in ((trending, 'fetchedAt'), (report, 'generatedAt'))
     ) and (sp500_loader is None or bool(sp500))
     cursor = read_rotation_cursor(prior_status, now)
-    queue = quote_queue(dest, symbols, limit, now, priority=hot, retained_only=cohort == 'retained',
-                        modes=modes, cursor=cursor, run_number=quote_run_number)
+    # The IPO calendar and the quotes share one host. When it did not answer, each quote would only
+    # wait for its own timeout. The retained lane relies on the active lane's last recorded check.
+    nasdaq_down = transport_outage or (cohort == 'retained' and (
+        ipo_status.get('state') in {'retained', 'missing'} or ipo_status.get('source') == 'sec'))
+    use_backup = backup is not None and nasdaq_down
+    queue = quote_queue(dest, symbols, BACKUP_LIMIT if use_backup else limit, now, priority=hot,
+                        retained_only=cohort == 'retained', modes=modes, cursor=cursor, run_number=quote_run_number)
+    backup_rows = None
+    if use_backup:
+        try:
+            backup_rows = backup([symbol for symbol, _, _ in queue])
+        except Exception as exc:  # noqa: BLE001 - client, schema and rate-limit faults all mean "no backup"
+            print(f'::warning::Yahoo extended quotes unavailable: {type(exc).__name__}; trying Nasdaq', flush=True)
+            queue = queue[:limit]
     calendar = read(dest / 'market-calendar.json')
     started = time.monotonic()
     deadline = started + budget
@@ -674,9 +754,12 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
         url = f'https://api.nasdaq.com/api/quote/{symbol}/extended-trading?assetclass=stocks&markettype={mode}'
         raw = None
         try:
-            raw = session_get(url, remaining) if getter is fetch else getter(url)
-            incoming, outcome = quote_observation(raw, symbol, mode, at, calendar)
-            if outcome in {'empty_trade_rows', 'invalid_fields'}:
+            if backup_rows is not None:
+                incoming, outcome = yahoo_observation(backup_rows.get(symbol), symbol, mode, at, calendar)
+            else:
+                raw = session_get(url, remaining) if getter is fetch else getter(url)
+                incoming, outcome = quote_observation(raw, symbol, mode, at, calendar)
+            if backup_rows is None and outcome in {'empty_trade_rows', 'invalid_fields'}:
                 outcome = quote_provider_code_outcome(raw) or outcome
             if outcome == 'trade_observed':
                 observed = datetime.fromisoformat(incoming['asOf']).astimezone(NEW_YORK).date()
@@ -734,7 +817,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     # Skips are execution-budget outcomes, never provider failures or fresh observations.
     attempted_slots = sum(sum(by_mode.values()) for by_mode in outcomes.values())
     planned_slots = len(queue) * len(modes)
-    summary = {'cohort': cohort, 'plannedSlots': planned_slots, 'attemptedSlots': attempted_slots,
+    summary = {'cohort': cohort, 'source': 'nasdaq' if backup_rows is None else 'yahoo', 'plannedSlots': planned_slots, 'attemptedSlots': attempted_slots,
                'deadlineSkippedSlots': planned_slots - attempted_slots, 'qualifiedCurrentSlots': current_trade_slots,
                'byMode': outcomes, 'core': core_outcomes}
     print('Market extras quote diagnostic: ' + json.dumps(summary, sort_keys=True, separators=(',', ':')), flush=True)
@@ -779,6 +862,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 output[mode] = prior if prior.get('status') in {'ok', 'stale', 'unavailable'} else {'status': 'unavailable'}
             else:
                 output[mode] = {**prior, 'status': 'stale', 'reason': '本次收集已達時間上限，保留上次報價時間'}
+        output['source'] = quote_source([output[mode] for mode in MODES])
         write(dest / 'extended-quotes' / f'{symbol}.json', output)
 
     deleted = remove_expired_quotes(dest, current, now) if roster_fresh and cohort == 'active' and not ipo_error_type else 0
@@ -839,12 +923,13 @@ def main():
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
     from ticker_lists import get_us_tickers
+    from sec_ipos import sec_ipos
     missing = []
     def mark(dest, previous, ipo):
         missing.append(record_missing_outage(dest, previous, ipo))
     outcome = collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
                       modes=(args.mode,) if args.mode else MODES, quote_run_number=github_quote_run_number(),
-                      record_missing=mark if args.github_output else None)
+                      record_missing=mark if args.github_output else None, backup=yahoo_quotes, ipo_backup=sec_ipos)
     if args.github_output and missing:
         with args.github_output.open('a', encoding='utf-8') as output:
             output.write(f'delivery=unavailable\nfirst_ipo_outage={str(missing[0]).lower()}\n')
