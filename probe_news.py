@@ -1,27 +1,25 @@
-import re, time, requests, xml.etree.ElementTree as ET
-s = requests.Session()
-def show(tag, url, params, ua=None):
-    try:
-        r = s.get(url, params=params, timeout=20, allow_redirects=False, headers={"User-Agent": ua} if ua else {})
-        print("##", tag, r.status_code, len(r.content), r.headers.get("content-type"), r.headers.get("retry-after"), r.headers.get("location"))
-        if r.status_code == 200:
-            items = ET.fromstring(r.content).findall(".//item")
-            print("  items", len(items))
-            for it in items[:4]:
-                f = {c.tag.split("}")[-1]: (c.text or "").strip() for c in it}
-                print("   -", f.get("pubDate"), "|", f.get("title"), "|", f.get("source") or f.get("Source"), "|", f.get("link", "")[:200], "|", re.sub("<[^>]+>", " ", f.get("description", ""))[:260])
-    except Exception as e:
-        print("##", tag, type(e).__name__, str(e)[:200])
-    time.sleep(2)
-G = "https://news.google.com/rss/search"; B = "https://www.bing.com/news/search"
-tw = dict(hl="zh-TW", gl="TW", ceid="TW:zh-Hant"); us = dict(hl="en-US", gl="US", ceid="US:en")
-show("google tw", G, dict(q='"台積電" (股票 OR 財報 OR 2330) when:183d', **tw))
-show("google us", G, dict(q='"Zoetis" (stock OR earnings OR ZTS) when:183d', **us))
-show("google us legal", G, dict(q='"Lululemon" (lawsuit OR tariff OR investigation) when:30d', **us))
-for ua in (None, "Mozilla/5.0"):
-    show(f"bing tw {ua}", B, dict(q='台積電 競爭 三星', format="rss", mkt="zh-TW", setlang="zh-hant"), ua)
-    show(f"bing us {ua}", B, dict(q='Zoetis earnings', format="rss", mkt="en-US", setlang="en-us"), ua)
-show("bing small tw", B, dict(q='旭隼 財報', format="rss", mkt="zh-TW", setlang="zh-hant"), None)
-show("bing us legal", B, dict(q='Universal Health Services lawsuit verdict', format="rss", mkt="en-US"), None)
-show("yahoo us", "https://feeds.finance.yahoo.com/rss/2.0/headline", dict(s="ZTS", region="US", lang="en-US"), None)
-show("yahoo tw", "https://tw.stock.yahoo.com/rss", dict(s="2330.TW"), None)
+import re, sys, time, requests, datetime as dt, email.utils, xml.etree.ElementTree as ET
+s = requests.Session(); T = dt.date(2026, 12, 22)
+def get(q, tw, extra=""):
+    p = dict(q=q, format="rss", mkt="zh-TW" if tw else "en-US", setlang="zh-hant" if tw else "en-us", count="30")
+    if extra: p["qft"] = extra
+    r = s.get("https://www.bing.com/news/search", params=p, timeout=20, allow_redirects=False)
+    time.sleep(1)
+    if r.status_code != 200: return r.status_code, []
+    out = []
+    for it in ET.fromstring(r.content).findall(".//item"):
+        f = {c.tag.split("}")[-1].lower(): (c.text or "").strip() for c in it}
+        d = email.utils.parsedate_to_datetime(f["pubdate"]).date()
+        out.append(((T - d).days, f["title"], f.get("source"), re.sub("<[^>]+>", " ", f.get("description", ""))))
+    return 200, out
+for alias, tw in (("Zoetis", 0), ("MAXIMUS", 0), ("Universal Health Services", 0), ("lululemon athletica", 0), ("Lululemon", 0), ("Powell Industries", 0), ("台達電", 1), ("亞弘電", 1), ("臺企銀", 1)):
+    forms = ([f'"{alias}" (lawsuit OR settlement OR investigation OR recall OR tariff)', f"{alias} lawsuit investigation", f'"{alias}" (competition OR rival OR "market share" OR downgrade OR "cuts guidance")', f"{alias} competition risk", f"{alias} earnings guidance", f'"{alias}"'] if not tw else
+             [f'"{alias}" (訴訟 OR 調查 OR 罰款 OR 關稅)', f"{alias} 訴訟 調查", f"{alias} 競爭 市占", f"{alias} 毛利率 衰退", f"{alias} 財報 營收", f'"{alias}"'])
+    for q in forms:
+        for extra in ("", 'sortbydate="1"', 'interval="9"'):
+            code, rows = get(q, tw, extra)
+            half = [r for r in rows if r[0] <= 183]
+            print("##", q, "|", extra, code, len(rows), "half", len(half), "month", sum(r[0] <= 30 for r in rows), "alias", sum(alias.lower() in r[1].lower() for r in half))
+            if not extra:
+                for r in half[:4]: print("    ", r[0], r[1][:110], "|", r[2], "|", r[3][:160])
+code, rows = get("Zoetis", 0); print("raw", rows[:1])
