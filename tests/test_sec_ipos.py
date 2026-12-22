@@ -102,8 +102,11 @@ class SecIpoTests(unittest.TestCase):
                 sec_ipos(None, NOW, edgar=edgar)
             self.assertNotIn('contact', str(caught.exception))
         self.assertEqual((len(source.asked), len(recorded)), (1, 1))
-        with self.assertRaises(ValueError):
-            Edgar('')
+        for unusable in ('', None, 'Test', 'Test contact@example.invalid\nX-Other: 1'):
+            with self.assertRaises(ValueError):
+                Edgar(unusable)
+        # The repository secret ends with a newline (2026-12-22: every run failed with ValueError).
+        self.assertEqual(Edgar(' Test contact@example.invalid\n').agent, 'Test contact@example.invalid')
 
     def collect(self, root, backup, now=NOW):
         def nasdaq(url):
