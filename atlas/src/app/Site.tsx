@@ -1,4 +1,4 @@
-import { MarketsPage, WorldPage, ThemesPage, SentimentPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
+import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
@@ -350,7 +350,6 @@ export function Site() {
       case 'warrants': return <WarrantsPage {...pageProps} symbol={shown.symbol} />;
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
-      case 'sentiment': return <SentimentPage />;
       case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} />;
       case 'watchlist': return <ConsolePage {...pageProps} section="lists" list={shown.list} />;
       case 'console':
@@ -394,7 +393,7 @@ export function Site() {
             <Search size={21} aria-hidden="true" />
           </button>}
           {reportDate && (route.page !== 'world' || route.view === 'indices') && (
-            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants' || route.page === 'sentiment'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
@@ -488,7 +487,7 @@ export function Site() {
           )}
           {/* Phones and tablets keep the storage mode and data health under 我的 › 資料狀態, not under every page. */}
           {!mobile && route.page === 'console' && <StorageModeNotice />}
-          {!mobile && route.page !== 'sentiment' && <DataHealthPanel report={reportState} />}
+          {!mobile && <DataHealthPanel report={reportState} />}
         </div>
       </main>
       <nav className="site-tabbar" aria-label="主要頁面">
