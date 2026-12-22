@@ -1,101 +1,67 @@
 import { describe, expect, it } from 'vitest';
-import type { IChartApi, MouseEventParams } from 'lightweight-charts';
-import { followForeignSession, foreignSessionSelection, releasedPlotPoint } from '../src/ui/foreignSessionSelection';
+import type { IChartApi } from 'lightweight-charts';
+import { chartReadoutSession, foreignSessionSelection } from '../src/ui/foreignSessionSelection';
+import { PressInspectionGate, TOUCH_MOUSE_QUIET_MS } from '../src/chart/PressInspection';
 
-function harness(compact = false) {
-  const element = new EventTarget();
-  let move: ((e: MouseEventParams) => void) | undefined, click: typeof move, double: typeof move;
-  const selection = foreignSessionSelection();
-  let clock = 0;
-  let clears = 0;
-  const setup = followForeignSession({
-    chartElement: () => element,
-    subscribeCrosshairMove: (fn: typeof move) => { move = fn; },
-    unsubscribeCrosshairMove: () => { move = undefined; },
-    subscribeClick: (fn: typeof move) => { click = fn; }, unsubscribeClick: () => { click = undefined; },
-    subscribeDblClick: (fn: typeof move) => { double = fn; }, unsubscribeDblClick: () => { double = undefined; },
-  } as unknown as IChartApi, selection, () => clock, {
-    active: () => compact, hasBar: time => time < 900, clear: () => { clears++; },
-  });
-  const sample = (time?: number, source = false) => ({ time, ...(source ? { sourceEvent: { clientX: 30, clientY: 40 } } : {}) }) as MouseEventParams;
-  const dispatch = (type: string, action: () => void, x?: number) => {
-    const event = Object.assign(new Event(type), { pointerType: 'mouse', movementX: type === 'pointermove' ? 2 : 0, clientX: x ?? (type === 'pointermove' ? 30.75 : 30), clientY: 40, touches: type === 'touchend' ? [] : [{ clientX: 30, clientY: 40 }] });
-    // Node EventTarget has no DOM ancestor/target phases. Model the browser's
-    // single native dispatch while the library handles the descendant event.
-    Object.defineProperty(event, 'eventPhase', { configurable: true, value: Event.CAPTURING_PHASE });
-    element.addEventListener(type, action, { once: true });
-    element.dispatchEvent(event);
-    Object.defineProperty(event, 'eventPhase', { value: Event.NONE });
-  };
-  return { selection, setup, dispatch, advance: (ms: number) => { clock += ms; }, move: (time?: number, source?: boolean) => move?.(sample(time, source)),
-    clears: () => clears, tap: (time?: number) => click?.(sample(time, true)), double: (time: number) => double?.(sample(time, true)) };
-}
-
-describe('foreign session readouts', () => {
-  it('ignores passive projections with or without a saved source event, including after the keyboard moves', () => {
-    const h = harness(), samples: (number | undefined)[] = [];
-    h.dispatch('touchend', () => h.tap(101));
-    const unsubscribe = h.selection.subscribe(() => samples.push(h.selection.get()));
-    h.move(202); h.move(202, true);
-    h.selection.select(303);
-    h.move(undefined); h.move(202, true);
-    expect(samples).toEqual([101, 303]);
-    unsubscribe(); h.setup();
-    h.tap(404);
-    expect(h.selection.get()).toBe(303);
-  });
-  it('follows an actual long press and drag, preserving the last touch until a real mouse hover or exit on the same device', () => {
-    const h = harness();
-    h.dispatch('touchstart', () => {});
-    h.move(10, true); // long-press callback arrives after the original touchstart dispatch
-    expect(h.selection.get()).toBe(10);
-    h.dispatch('touchmove', () => h.move(20, true));
-    h.dispatch('touchend', () => h.move(undefined));
-    h.move(40, true);
-    expect(h.selection.get()).toBe(20);
-    h.dispatch('mousemove', () => h.move(35, true)); // compatibility mouse event alone is not user input
-    h.dispatch('pointermove', () => {}); // WebKit can also generate a companion pointer event.
-    h.dispatch('mousemove', () => h.move(35, true));
-    expect(h.selection.get()).toBe(20);
-    h.advance(651);
-    h.dispatch('pointermove', () => {});
-    h.dispatch('mousemove', () => h.move(30, true));
-    expect(h.selection.get()).toBe(30);
-    h.dispatch('mouseleave', () => h.move()); // Scroll/focus moved the chart, not the mouse.
-    expect(h.selection.get()).toBe(30);
-    h.dispatch('mouseleave', () => h.move(), 3);
-    expect(h.selection.get()).toBeUndefined();
-    h.dispatch('touchend', () => h.double(40));
-    expect(h.selection.get()).toBe(40);
-    h.setup();
-  });
-
-  it('restores the latest on compact touch release and empty taps, not on a short selection', () => {
-    const h = harness(true);
-    h.dispatch('touchstart', () => {});
-    h.advance(260);
-    h.move(10, true);
-    expect(h.selection.get()).toBe(10);
-    h.dispatch('touchend', () => h.move(undefined));
-    expect(h.selection.get()).toBeUndefined();
-    h.tap(10); // synthetic compatibility click, not a fresh finger down
-    expect(h.selection.get()).toBeUndefined();
-    h.dispatch('touchstart', () => h.tap(20));
-    h.dispatch('touchend', () => {});
-    expect(h.selection.get()).toBe(20);
-    h.dispatch('touchstart', () => h.tap(999)); // preserved future horizon, no candle
-    h.dispatch('touchend', () => {});
-    expect(h.selection.get()).toBeUndefined();
-    expect(h.clears()).toBe(2);
-    h.setup();
+describe('shared candle readout', () => {
+  it('notifies every pane once per change and is shared per chart', () => {
+    const selection = foreignSessionSelection(), seen: (number | undefined)[] = [];
+    const stop = selection.subscribe(() => seen.push(selection.get()));
+    selection.select(10); selection.select(10); selection.select(undefined);
+    stop(); selection.select(20);
+    expect(seen).toEqual([undefined, 10, undefined]);
+    const chart = {} as IChartApi;
+    expect(chartReadoutSession(chart)).toBe(chartReadoutSession(chart));
+    expect(chartReadoutSession({} as IChartApi)).not.toBe(chartReadoutSession(chart));
   });
 });
 
-it('projects a released touch into the mounted price plot, not a hidden/pending axis widget', () => {
-  const rect = {left:35, right:330, top:80, bottom:480};
-  expect(releasedPlotPoint(rect, 35, 80)).toEqual({x:0,y:0});
-  expect(releasedPlotPoint(rect, 135, 200)).toEqual({x:100,y:120});
-  for (const [x,y] of [[34,100],[330,100],[100,79],[100,480]] as const)
-    expect(releasedPlotPoint(rect, x,y)).toBeNull();
-  expect(releasedPlotPoint(undefined,135,200)).toBeNull();
+describe('TradingView-style press inspection', () => {
+  const touch = (type: string, fingers: number) => ({ type, touches: { length: fingers } });
+  it('allows a cursor only while a finger is down', () => {
+    let clock = 0;
+    const gate = new PressInspectionGate(() => clock);
+    expect(gate.allows()).toBe(false); // nothing has hovered or pressed yet
+    gate.touch(touch('touchstart', 1));
+    expect(gate.allows()).toBe(true);
+    expect(gate.pressed).toBe(true);
+    gate.touch(touch('touchmove', 1));
+    expect(gate.allows()).toBe(true);
+    gate.touch(touch('touchend', 0));
+    expect(gate.allows()).toBe(false);
+    // WebKit/Chromium compatibility mouse events after the tap are not a hover.
+    clock += 300;
+    gate.pointer({ type: 'mousemove' });
+    gate.pointer({ type: 'pointermove', pointerType: 'mouse' });
+    expect(gate.allows()).toBe(false);
+    clock += TOUCH_MOUSE_QUIET_MS;
+    gate.pointer({ type: 'pointermove', pointerType: 'mouse', sourceCapabilities: { firesTouchEvents: true } });
+    expect(gate.allows()).toBe(false);
+    gate.pointer({ type: 'pointerdown', pointerType: 'touch' });
+    expect(gate.allows()).toBe(false);
+  });
+  it('lets a real mouse hover until it leaves or a finger takes over', () => {
+    let clock = 5_000;
+    const gate = new PressInspectionGate(() => clock);
+    gate.pointer({ type: 'pointermove', pointerType: 'mouse' });
+    expect(gate.allows()).toBe(true);
+    gate.leave();
+    expect(gate.allows()).toBe(false);
+    gate.pointer({ type: 'mousemove' });
+    expect(gate.allows()).toBe(true);
+    gate.touch(touch('touchstart', 1));
+    gate.touch(touch('touchend', 0));
+    expect(gate.allows()).toBe(false);
+    clock += TOUCH_MOUSE_QUIET_MS + 1;
+    gate.pointer({ type: 'pointermove', pointerType: 'pen' });
+    expect(gate.allows()).toBe(true);
+  });
+  it('keeps a two-finger pinch pressed until the last finger lifts', () => {
+    const gate = new PressInspectionGate(() => 0);
+    gate.touch(touch('touchstart', 2));
+    gate.touch(touch('touchend', 1));
+    expect(gate.pressed).toBe(true);
+    gate.touch(touch('touchcancel', 0));
+    expect(gate.pressed).toBe(false);
+  });
 });

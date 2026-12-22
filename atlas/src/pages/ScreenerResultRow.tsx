@@ -13,6 +13,7 @@ import { displayTicker, formatPercent, formatPrice, formatRatio, maDistance, maV
 import { serializeRoute } from '../app/routes';
 import { getMarketProfile } from '../market-data/MarketProfile';
 import { EarningsBadge } from '../ui/EarningsBadge';
+import type { HotNote } from '../report/usHot';
 
 export function rowMaDistance(item: GroupItem, period: number) {
   return period === 20 ? metric(item, 'ma') ?? null : maDistance(item.close, maValue(item.maValues, period));
@@ -57,6 +58,7 @@ export function Row({
   compact = false,
   barScale,
   displayMode,
+  hot,
 }: {
   item: GroupItem;
   pe: PeFigures | undefined;
@@ -75,6 +77,8 @@ export function Row({
   cards: boolean;
   barScale?: number;
   displayMode: ScreenerDisplayMode;
+  /** 美股熱門 only: state tag, main reason and the Yahoo badge. */
+  hot?: HotNote;
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
   const tone = toneClass(item.changePct);
@@ -186,7 +190,14 @@ export function Row({
       <span className="change-pill"><i className="change-sign">{changeSign}</i>{changeSign ? change.slice(1) : change}</span>
     </span>
   );
-  if (simple) return <a {...rowProps} {...linkProps}>{identity}{changeCell}</a>;
+  const hotLine = hot && (
+    <span className="row-hot" id={cardLink ? `${id}-hot` : undefined}>
+      <span className="hot-state" data-state={hot.state}>{hot.state}</span>
+      {hot.trending && <span className="hot-trending">Yahoo 熱搜</span>}
+      <span className="hot-reason">{hot.text}</span>
+    </span>
+  );
+  if (simple) return <a {...rowProps} {...linkProps}>{identity}{changeCell}{hotLine}</a>;
   const indicators = (
     <>
       {displayMode === 'default' ? compact ? defaultMetricCell : <>
@@ -236,10 +247,11 @@ export function Row({
         </span>
       ) : indicators}
       {changeCell}
+      {hotLine}
     </>
   );
   if (!hasGrowthButton) return (
-    <a {...rowProps} {...linkProps} aria-labelledby={cardLink ? `${id} ${id}-price ${id}-data ${id}-metrics` : undefined}>
+    <a {...rowProps} {...linkProps} aria-labelledby={cardLink ? `${id} ${id}-price ${id}-data ${id}-metrics${hot ? ` ${id}-hot` : ''}` : undefined}>
       {identity}{cells}
       {cardLink && <span hidden id={`${id}-metrics`}>
         {[displayMode === 'default' ? maLabel : '', unresolvedPeText ?? peDescription].filter(Boolean).join('；')}

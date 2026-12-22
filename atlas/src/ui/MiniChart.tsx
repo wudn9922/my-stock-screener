@@ -221,7 +221,12 @@ export function MiniChart({
       },
       grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
       crosshair: { mode: interactive ? CrosshairMode.Normal : CrosshairMode.Hidden },
-      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.1, bottom: drawVolume ? 0.25 : 0.08 } },
+      rightPriceScale: {
+        borderVisible: false,
+        // A tick at the very edge would be drawn half outside the canvas; leave it out instead.
+        entireTextOnly: true,
+        scaleMargins: { top: 0.1, bottom: drawVolume ? 0.25 : 0.08 },
+      },
       timeScale: { borderVisible: false, rightOffset: 2, fixLeftEdge: true, fixRightEdge: true, tickMarkFormatter },
       handleScroll: interactive ? { mouseWheel: false, pressedMouseMove: true, horzTouchDrag: true, vertTouchDrag: false } : false,
       handleScale: interactive ? { mouseWheel: wheelZoom, pinch: true, axisPressedMouseMove: { time: true, price: false } } : false,

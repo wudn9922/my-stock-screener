@@ -36,7 +36,7 @@ import { ScreenerResultSummary } from './ScreenerResultSummary';
 import { ScreenerResultList } from './ScreenerResultList';
 import '../ui/research.css';
 import './screener-overview.css';
-import { useScreenerViewport } from './useScreenerViewport';
+import { HOT_LINE_HEIGHT, useScreenerViewport } from './useScreenerViewport';
 import './screener-cards.css';
 
 /** The screener's `f` parameter, read from the address bar (the site router keeps it there). */
@@ -59,8 +59,8 @@ function ScreenerView({
 }: { report: Report; group?: string; market?: 'tw' | 'us'; f?: string } & Pick<PageProps, 'navigate' | 'openChart'>) {
   const routeMarket = requestedMarket === 'us' ? 'US' : requestedMarket === 'tw' ? 'TW' : undefined;
   const source = useScreenerGroup(report, requested, appliedFilter, routeMarket);
-  const { group, groups, manualList, manualLists, unavailableWatchlist, watchlistError, isTrending, market,
-    universeMarket, universe, universeData, universeMarketData, sourceMarket, sourceMarketData, trendingData } = source;
+  const { group, groups, manualList, manualLists, unavailableWatchlist, watchlistError, isHot, market,
+    universeMarket, universe, universeMarketData, sourceMarket, sourceMarketData, hotData } = source;
 
   // Temporary conditions belong to this URL. A fresh visit never restores old market preferences.
   const filterText = appliedFilter ?? '';
@@ -107,7 +107,7 @@ function ScreenerView({
 
   const columns = useColumns();
   const viewport = useScreenerViewport(pageActive, items.length,
-    JSON.stringify([group?.key, query, activeSort, filterText, activeView, columns.sort]));
+    JSON.stringify([group?.key, query, activeSort, filterText, activeView, columns.sort]), isHot ? HOT_LINE_HEIGHT : 0);
   const { start, end, density } = viewport;
   const grid=!compact && density==='detail' && !charts;
   const sortColumn=grid?columns.sort:null;
@@ -172,7 +172,7 @@ function ScreenerView({
     routeTo(key, '', false);
   };
   const universePending = !!sourceMarket && !sourceMarketData;
-  const groupPending = universePending || (isTrending && !trendingData);
+  const groupPending = universePending || (isHot && !hotData);
   const manualDataStatus = manualList && universePending
     ? (universe.status === 'idle' || universe.status === 'loading' ? '自選篩選資料載入中…' : '自選篩選資料無法取得')
     : null;
@@ -186,13 +186,12 @@ function ScreenerView({
     ? (growth === undefined ? '財報成長資料載入中…' :
       growth === null ? '財報成長資料無法取得' : '所選財報成長條件缺少比較資料')
     : null;
-  const latestReportDay = [report.reportDate, universeData?.reportDate, sourceMarketData?.asOf].filter((date): date is string => !!date).sort().at(-1);
   // Result rows' data day(s): the same text as the date line under the toolbar.
   const groupDateText = groupDates.length
     ? `${formatDateTime(groupDates[0]!, false)}${groupDates.length > 1 ? ` ～ ${formatDateTime(groupDates.at(-1)!, false)}` : ''}`
     : null;
   const headDate = universeMarketData?.asOf ? formatDateTime(universeMarketData.asOf, false) : (groupDateText ?? formatDateTime(report.reportDate, false));
-  const fixedDailyGroup = !manualList && !isTrending && !universeMarket && group.kind === 'fixed';
+  const fixedDailyGroup = !manualList && !isHot && !universeMarket && group.kind === 'fixed';
   const scopedResults = fixedDailyGroup || !!universeMarket;
   // A fixed group can be empty, so its report date cannot depend on the rows' data dates.
   const reportDay = report.reportDate ? formatDateTime(report.reportDate, false) : '未提供';
@@ -220,7 +219,7 @@ function ScreenerView({
 
   return (
     <>
-    <div className="screener-body" data-grid={grid?displayMode:undefined} data-density={density} data-manual={manualList ? true : undefined}>
+    <div className="screener-body" data-grid={grid?displayMode:undefined} data-density={density} data-manual={manualList ? true : undefined} data-hot={isHot || undefined}>
       <ScreenerGroups
         source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}
@@ -231,7 +230,7 @@ function ScreenerView({
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
         setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={mode=>{columns.reset();setDisplayMode(mode)}}
         scopedResults={scopedResults} fixedDailyGroup={fixedDailyGroup} reportDay={reportDay}
-        resultCount={resultCount} groupDateText={groupDateText} latestReportDay={latestReportDay}
+        resultCount={resultCount} groupDateText={groupDateText}
         universePending={universePending} noteOpen={noteOpen} setNoteOpen={setNoteOpen} openChart={openChart}
       />
       <ScreenerResultList columns={columns}
@@ -275,7 +274,7 @@ function ScreenerView({
     </div>
     {/* Phone and tablet: below the list (which fills the screen above the dock), before the page footer. */}
     {compact && changes}
-    {compact && !isTrending && <SignalOutcomesCard market={market} />}
+    {compact && <SignalOutcomesCard market={market} />}
     </>
   );
 }

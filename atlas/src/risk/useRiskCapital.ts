@@ -2,93 +2,89 @@ import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { getDailyBarResult } from '../app/dataSources';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
-import { Money, valueHolding, type HoldingAccount, type HoldingQuote, type HoldingsDocument } from '../holdings/model';
-import { accountPrincipal, reconcileCashLedger } from '../holdings/principal';
-import { holdingCloseQuote } from '../holdings/quotes';
+import { mexcStore } from '../holdings/mexc';
+import type { FxRate, HoldingQuote, HoldingsDocument } from '../holdings/model';
+import { holdingCloseQuote, loadHoldingQuotes } from '../holdings/quotes';
 import { holdingsStore } from '../holdings/store';
 import { useOwnedCashLedgers } from '../holdings/useOwnedCashLedgers';
-import { getMarketProfile } from '../market-data/MarketProfile';
+import { brokerCapital, capitalAccounts, mexcCapital, withCombined, type CapitalOption, type RiskMarket } from './riskCapital';
 
-type Currency = 'USD' | 'TWD';
-type Account = Pick<HoldingAccount, 'id' | 'name' | 'currency'>;
-export interface RiskCapitalOption {
-  key: string;
-  label: string;
-  amount: string | null;
-  cash: string | null;
-}
-interface VerifiedCapital { amount: string; cash: string }
 const noSnapshot = () => null;
 const noSubscription = () => () => {};
-const noPending: ReadonlySet<string> = new Set();
 const noAccounts: HoldingsDocument['accounts'] = [];
+export interface RiskCapital { options: CapitalOption[]; loading: boolean; error: string }
 
-/** The list can offer one verified account. "All" always means the complete roster.
- * No contributed principal, positions-only proxy, or implicit FX. */
-export function accountCapitalOptions(
-  accounts: readonly Account[],
-  currency: Currency,
-  verified: ReadonlyMap<string, VerifiedCapital> = new Map(),
-): RiskCapitalOption[] {
-  const options = accounts.map(({ id, name, currency: accountCurrency }): RiskCapitalOption => {
-    const balance = verified.get(id);
-    const label = name + '（' + accountCurrency + '）';
-    return accountCurrency === currency && balance && new Money(balance.amount).isFinite() && new Money(balance.amount).gt(0)
-      ? { key:'account:' + id, label, ...balance }
-      : { key:'account:' + id, label:label + ' · 尚未支援', amount:null, cash:null };
-  });
-  if (!options.some(o => o.amount !== null)) return [];
-  return options.length > 1 && options.every(o => o.amount !== null && o.cash !== null)
-    ? [{ key:'all', label:'全部帳戶淨值', amount:options.reduce((sum, o) => sum.plus(o.amount!), new Money(0)).toString(),
-      cash:options.reduce((sum, o) => sum.plus(o.cash!), new Money(0)).toString() }, ...options]
-    : options;
-}
-
-/** Only valuation inputs for verified ledger accounts are read. The account
- * roster/revision and quote response must belong to the same visible snapshot. */
-export function useRiskCapital(currency: Currency, enabled: boolean): { options: RiskCapitalOption[] } {
+/** The owner's account totals for one market. Read only: it never starts a broker or MEXC sync. */
+export function useRiskCapital(market: RiskMarket, enabled: boolean): RiskCapital {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot, accessState.getSnapshot);
   const store = enabled && access.ready && access.isAdmin && access.storageMode === 'cloud' && canPersist() ? holdingsStore() : null;
   const snapshot = useSyncExternalStore(store?.subscribe ?? noSubscription, store?.getSnapshot ?? noSnapshot, noSnapshot);
+  const [loadedStore, setLoadedStore] = useState<typeof store>(null);
   useEffect(() => {
-    if (store) void store.reload();
+    if (!store) return;
+    let active = true;
+    void store.reload().catch(() => { /* Signed out meanwhile; the form remounts for the new identity. */ })
+      .then(() => { if (active) setLoadedStore(store); });
+    return () => { active = false; };
   }, [store]);
-  const document = store && !snapshot?.loading && !snapshot?.error ? snapshot?.document : undefined;
+  const document = store && loadedStore === store && !snapshot?.error ? snapshot?.document : undefined;
   const ledger = useOwnedCashLedgers(document, Boolean(document));
-  const accounts = document?.accounts ?? noAccounts;
-  const supported = useMemo(() => accounts.filter(({ account, holdings }) =>
-    account.currency === currency &&
-    holdings.every(h => h.costCurrency === currency && !h.symbol.includes('/') && getMarketProfile(h.symbol).currency === currency) &&
-    reconcileCashLedger(account, holdings, ledger.get(account.id)).status === 'verified'), [accounts, currency, ledger]);
-  const [closed, setClosed] = useState<{ candidates: typeof supported; quotes: Map<string, HoldingQuote> } | null>(null);
+  const accounts = useMemo(() => capitalAccounts(document?.accounts ?? noAccounts, market), [document, market]);
+
+  const symbols = [...new Set(accounts.filter(a => a.account.broker !== 'mexc' && a.account.principal !== undefined)
+    .flatMap(a => a.holdings.map(h => h.symbol)))].sort().join(',');
+  const [closes, setCloses] = useState<{ symbols: string; quotes: Map<string, HoldingQuote & { dated?: boolean }> } | null>(null);
   useEffect(() => {
-    if (!supported.length) return;
-    const abort = new AbortController();
-    const symbols = [...new Set(supported.flatMap(row => row.holdings.map(h => h.symbol)))];
-    const quotes = new Map<string, HoldingQuote>();
+    if (!symbols) return;
+    let active = true;
+    const list = symbols.split(','), quotes = new Map<string, HoldingQuote & { dated?: boolean }>();
     let cursor = 0;
-    void Promise.all(Array.from({ length: Math.min(4, symbols.length) }, async () => {
-      while (!abort.signal.aborted && cursor < symbols.length) {
-        const symbol = symbols[cursor++]!;
+    void Promise.all(Array.from({ length: Math.min(4, list.length) }, async () => {
+      while (active && cursor < list.length) {
+        const symbol = list[cursor++]!;
         try {
           const bars = await getDailyBarResult(symbol);
-          if (abort.signal.aborted || bars.cacheStatus === 'stale' || bars.sourceStale || bars.archive?.incomplete) continue;
           const quote = holdingCloseQuote(symbol, bars);
-          if (quote) quotes.set(symbol, quote);
+          if (quote) quotes.set(symbol, { ...quote, dated: bars.cacheStatus === 'stale' || bars.sourceStale || bars.archive?.incomplete });
         } catch { /* An unavailable mark never becomes zero account capital. */ }
       }
-    })).then(() => { if (!abort.signal.aborted) setClosed({ candidates:supported, quotes }); });
+    })).then(() => { if (active) setCloses({ symbols, quotes }); });
+    return () => { active = false; };
+  }, [symbols]);
+  const quotes = !symbols ? new Map<string, HoldingQuote>() : closes?.symbols === symbols ? closes.quotes : null;
+
+  const mexcIds = accounts.filter(a => a.account.broker === 'mexc').map(a => a.account.id).sort().join(',');
+  const mexc = store && mexcIds ? mexcStore() : null;
+  const exchange = useSyncExternalStore(mexc?.subscribe ?? noSubscription, mexc?.getSnapshot ?? noSnapshot, noSnapshot);
+  const [loadedMexc, setLoadedMexc] = useState<typeof mexc>(null);
+  const [rates, setRates] = useState<FxRate[] | null>(null);
+  useEffect(() => {
+    if (!mexc) return;
+    const abort = new AbortController();
+    void mexc.load().catch(() => { /* The failed account state is reported below. */ })
+      .then(() => { if (!abort.signal.aborted) setLoadedMexc(mexc); });
+    void loadHoldingQuotes([], abort.signal).then(result => result.rates, () => [])
+      .then(next => { if (!abort.signal.aborted) setRates(next); });
     return () => abort.abort();
-  }, [supported]);
-  const verified = new Map<string, VerifiedCapital>();
-  if (closed?.candidates === supported) {
-    for (const { account, holdings } of supported) {
-      const rows = holdings.map(holding => ({ holding, result:valueHolding(holding, closed.quotes.get(holding.symbol)) }));
-      const metrics = accountPrincipal(account, rows, noPending, ledger.get(account.id));
-      if (metrics?.verifiedAccountTotal != null && metrics.cash !== null) {
-        verified.set(account.id, { amount:metrics.verifiedAccountTotal, cash:metrics.cash });
-      }
-    }
-  }
-  return { options:accountCapitalOptions(accounts.map(a => a.account), currency, verified) };
+  }, [mexc]);
+  const mexcReady = !!mexc && loadedMexc === mexc && !exchange?.loading;
+  useEffect(() => {
+    if (mexc && mexcReady) for (const id of mexcIds.split(',')) void mexc.loadFutures(id);
+  }, [mexc, mexcReady, mexcIds]);
+
+  const options = accounts.map(entry => {
+    const { id, broker } = entry.account;
+    if (broker !== 'mexc') return brokerCapital(entry, ledger.get(id), quotes);
+    return mexcCapital(entry, {
+      loading: !mexcReady,
+      failed: !!exchange?.error && !exchange.state.connections.length,
+      connection: exchange?.state.connections.find(c => c.accountId === id),
+      futures: exchange?.accountFutures[id],
+      futuresFailed: exchange?.futuresErrors[id],
+      spotFailed: !!exchange?.accountErrors[id],
+      skippedAssets: exchange?.accountSkippedAssets[id],
+      retainedQuotes: exchange?.accountRetainedQuotes[id],
+    }, rates);
+  });
+  return { options: withCombined(options), loading: !!store && loadedStore !== store, error: store && snapshot?.error ? snapshot.error : '' };
 }

@@ -1,18 +1,17 @@
 import { useEffect, useState } from 'react';
 import { holdingsContextApi } from './contextApi';
 import { formatAmount, type HoldingAccount } from './model';
+import type { BrokerRow, ContractRow } from './tradeReviewStats';
 
-interface BrokerRow { key:string; symbol:string; currency:string; opened:string|null; closed:string; quantity:string;
-  buyAvg:string|null; sellAvg:string; profit:string|null; days:number|null; reliable:boolean }
-interface ContractRow { id:string; symbol:string; side:'long'|'short'; leverage:string; quantity:string;
-  entryPrice:string; exitPrice:string; realized:string; fees:string|null; funding:string|null;
-  openedAt:string; closedAt:string|null; updatedAt:string }
 const marketDay=(iso:string) => new Date(iso).toLocaleDateString('sv-SE',{timeZone:'Asia/Taipei'});
+
+export const closedAccounts=(scope:string|null,accounts:HoldingAccount[])=>
+  accounts.filter(a=>(!scope||scope===a.id) && (a.kind!=='crypto-exchange'||a.broker==='mexc'));
 
 export function ClosedHistory({context,scope,accounts}:{
   context:string;scope:string|null;accounts:HoldingAccount[]
 }) {
-  const eligible=accounts.filter(a=>(!scope||scope===a.id) && (a.kind!=='crypto-exchange'||a.broker==='mexc'));
+  const eligible=closedAccounts(scope,accounts);
   const [preferred,setPreferred]=useState('');
   const account=eligible.find(a=>a.id===preferred) ?? eligible[0];
   return <section aria-label="已平倉紀錄"><h3>已平倉紀錄（不限本週）</h3>

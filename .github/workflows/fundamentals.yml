@@ -166,7 +166,10 @@ jobs:
         env:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         # 初次全量回補由人工（Codex）執行；回補完成前本步驟不抓，避免搶同一個 token 的配額、改到同一批檔案
-        run: python -u atlas/scripts/build_financials_tw_finmind.py --budget 1500 --only-after-backfill
+        # 觀測站本次未擋請求時，同一時間預算內以資產負債表／現金流量表彙總報表（t163sb05／t163sb20）補缺格，只抓有缺的季別
+        run: >-
+          python -u atlas/scripts/build_financials_tw_finmind.py --budget 1500 --only-after-backfill
+          ${{ steps.notice_soft_01.outputs.mops_transport_ok == 'true' && '--mops-statements' || '' }}
 
       # 台股配股（FinMind TaiwanStockDividend）→ financials/<代號>.TW(O).json 的 stockDividends 區塊，供還原 EPS（追溯調整）使用；每檔 30 天重抓一次
       # 同一步也抓減資（TaiwanStockCapitalReductionReferencePrice，全市場一次請求）→ capitalReductions 區塊

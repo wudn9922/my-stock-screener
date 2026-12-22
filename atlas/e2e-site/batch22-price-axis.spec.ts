@@ -2,6 +2,7 @@ import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockMarketLogin } from './account-fixture';
 import { mockSite, yahooChart } from './mocks';
+import { holdChart } from '../e2e-support/candle-touch';
 
 type Paint = { text: string; y: number; end: number; font: string; background: string; color: string; digitSpread: number };
 declare global { interface Window { __priceAxisPaint?: Paint[]; __pricePaneStrokes?: string[]; __priceAxisCursor?: string[] } }
@@ -50,7 +51,7 @@ for (const [symbol, base, url] of [
   ['AMZN', 290, '?page=chart&symbol=AMZN&tf=1D'],
   ['BTC_USDT', 65000, '?page=mexc&market=futures&pair=BTC_USDT'],
 ] as const) {
-  test(`B22 axis: ${symbol} paints complete latest and EMA20 badges even at nearly the same price`, async ({ page, isMobile }, info) => {
+  test(`B22 axis: ${symbol} paints complete latest and EMA20 badges even at nearly the same price`, async ({ page, isMobile, browserName }, info) => {
     await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
     await observeAxis(page);
     await page.route(/^https:\/\//, route => route.abort());
@@ -72,7 +73,8 @@ for (const [symbol, base, url] of [
     const host = page.locator('.chart-host');
     const row = host.locator('tr').first(), right = row.locator('td').last(), pane = row.locator('td').nth(1);
     await expect(right.locator('canvas').first()).toBeVisible();
-    await expect(page.locator('.chart-overlay')).toBeHidden();
+    // Batch 23: the legend is always on the plot; only the cursor waits for a press.
+    await expect(host).not.toHaveAttribute('data-inspecting', '');
     const full = (p: number) => p.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     const close = full(base + .5), ema = full(base + .5 * 2 / 21);
     await expect.poll(() => page.evaluate(() => (window.__priceAxisPaint || []).map(p => p.text))).toContain(close);
@@ -103,18 +105,18 @@ for (const [symbol, base, url] of [
     console.log('B22-price-width', info.project.name, symbol, 'axis', width, 'plot', (await pane.boundingBox())!.width,
       'EMA/last', tag!.text, last!.text, 'vertical separation', Math.abs(tag!.y - last!.y));
     if (isMobile && symbol === 'AMZN') {
-      // Tap a real candle 9px below a visible background tick. The badge's
+      // Hold a real candle 9px below a visible background tick. The badge's
       // 21px fill would otherwise obscure only the lower half of that tick.
       const tick = ticks.find(p => p.text === '310');
       expect(tick).toBeTruthy();
       const box = (await pane.boundingBox())!;
-      await page.touchscreen.tap(box.x + Math.round(0.67 * box.width), Math.round(box.y + tick!.y + 9));
-      await expect(host).toHaveAttribute('data-inspecting', '');
+      const held = await holdChart(page, browserName === 'chromium',
+        { x: box.x + Math.round(0.67 * box.width), y: Math.round(box.y + tick!.y + 9) });
       await expect.poll(() => page.evaluate(() => window.__priceAxisCursor?.length ?? 0)).toBeGreaterThan(0);
       const paint = () => page.evaluate(() => (window.__priceAxisPaint || []).map(p => p.text));
       await expect.poll(paint).not.toContain('310');
       for (const kept of ['300', '320', close, ema]) await expect.poll(paint).toContain(kept);
-      await page.touchscreen.tap(box.x + box.width - 2, Math.round(box.y + tick!.y + 9));
+      await held.release();
       await expect(host).not.toHaveAttribute('data-inspecting', '');
       await expect.poll(paint).toContain('310');
     }

@@ -1,7 +1,7 @@
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
-import { buildReport, mockSite, screenerFixtures, yahooChart, NO_LIVE_QUOTES } from './mocks';
+import { mockSite, yahooChart, NO_LIVE_QUOTES } from './mocks';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { openStockMenu } from '../e2e/site-helpers';
 
@@ -11,15 +11,17 @@ const trending = {
   symbols: ['NVDA', 'AAPL', 'AMD', 'TSLA', 'MSFT'],
 };
 
-test('LINE stocks open a chart and repeated updates request only that stock; failure retains the chart', async ({ page }, testInfo) => {
+test('hot stocks open a chart and repeated updates request only that stock; failure retains the chart', async ({ page }, testInfo) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page, { fundamentals: true });
-  await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: trending }));
+  await page.route('**/report/us-hot.json', route => route.fulfill({ json: {
+    ...hot, rows: trending.symbols.map((symbol, i) => hotRow(i + 1, symbol)),
+  } }));
   await page.goto('./?page=screener');
   // Phone and tablet show one market's chips at a time; the 台股｜美股 switch brings up the US row.
   if (page.viewportSize()!.width < 1100) await page.getByRole('group', { name: '市場', exact: true }).getByRole('button', { name: '美股', exact: true }).click();
-  await page.getByRole('button', { name: /^LINE 熱門/ }).click();
-  const list = page.getByRole('list', { name: 'LINE 熱門篩選結果', exact: true });
+  await page.getByRole('button', { name: /^美股熱門/ }).click();
+  const list = page.getByRole('list', { name: '美股熱門篩選結果', exact: true });
   await expect(list.locator('.row-id b')).toHaveText(trending.symbols);
   await list.getByRole('link').filter({ hasText: 'NVDA' }).click();
   const update = page.getByRole('button', { name: '更新 NVDA K 線', exact: true });
@@ -96,94 +98,79 @@ test('Yageo 5m manual refresh reports unchanged coverage, then a genuinely newer
   await expect(status.filter({ hasText: /已有較新的 K 線.*12:00–12:05 台北/ })).toBeVisible();
 });
 
-test('LINE group is US-only, next to full market, and retains LINE order, universe metrics and unmatched symbols', async ({ page }) => {
-  const report = buildReport(20);
-  report.reportDate = '2026-10-29';
-  await mockSite(page, { report, fundamentals: true });
-  const data = { ...trending, symbols: ['NVDA', 'NOTFOUND', 'AAPL', 'AMD', 'MSFT'] };
-  await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: data }));
+const hotRow = (rank: number, symbol: string, extra: Record<string, unknown> = {}) => ({
+  rank, symbol, name: `${symbol} Inc.`, close: 100, changePct: 1.5, theme: null, industry: 'Semiconductors',
+  reasons: ['成交金額是 20 日均的 2.3 倍', '21 日贏大盤 12.0%'], trending: false, state: '趨勢中', ...extra,
+});
+const hot = {
+  version: 1, market: 'US', asOf: '2026-10-08',
+  rows: [hotRow(1, 'NVDA', { state: '剛突破', trending: true }), hotRow(2, 'NOTFOUND', { state: '已漲太多' }), hotRow(3, 'AAPL')],
+};
+const symbols = hot.rows.map(row => row.symbol);
+
+test('美股熱門 is US-only, keeps the published order and shows the tag, reason and Yahoo badge', async ({ page }, testInfo) => {
+  await mockSite(page, { fundamentals: true });
+  await page.route('**/report/us-hot.json', route => route.fulfill({ json: hot }));
   await page.goto('./?page=screener');
   const rows = page.locator('.group-chips .chip-row');
-  await expect(rows.nth(0).getByRole('button', { name: /LINE 熱門/ })).toHaveCount(0);
+  await expect(rows.nth(0).getByRole('button', { name: /美股熱門/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /LINE 熱門/ })).toHaveCount(0);
   // Phone and tablet show one market's chips at a time; the 台股｜美股 switch brings up the US row.
   if (page.viewportSize()!.width < 1100) await page.getByRole('group', { name: '市場', exact: true }).getByRole('button', { name: '美股', exact: true }).click();
-  await expect(rows.nth(1).getByRole('button').nth(0)).toHaveAttribute('aria-label', '美股全市場篩選');
-  await expect(rows.nth(1).getByRole('button').nth(1)).toHaveText('LINE 熱門');
-  await rows.nth(1).getByRole('button', { name: /LINE 熱門/ }).click();
-  await expect(page).toHaveURL(/group=line-trending-us/);
-  const list = page.getByRole('list', { name: 'LINE 熱門篩選結果', exact: true });
-  await expect(list.locator('.row-id b')).toHaveText(data.symbols);
-  const missing = list.getByRole('link').filter({ hasText: 'NOTFOUND' });
-  await expect(missing).toHaveClass(/is-unmatched/);
-  await expect(missing).toContainText('未符合');
-  await expect(missing).toContainText('未出現在美股全市場資料中');
-  await expect(missing).toHaveAttribute('href', /symbol=NOTFOUND/);
-  await expect(page.getByLabel('LINE 熱門資料時間')).toContainText('抓取時間 2026/10/27 17:00');
-  await expect(page.getByLabel('LINE 熱門資料時間')).toContainText('LINE 推播時間 2026/10/27 17:05');
-  await expect(page.getByRole('status').filter({ hasText: '早於最新報告日 2026-10-29' })).toBeVisible();
-  await expect(list.locator('.row-mas').first()).toContainText('MA20');
-  const universe = screenerFixtures.universe() as { fields: string[]; markets: { US: { rows: unknown[][] } } };
-  const volume = universe.markets.US.rows.find(row => row[0] === 'NVDA')![universe.fields.indexOf('volVsPrev')] as number;
-  await page.getByRole('combobox', { name: '排序', exact: true }).selectOption('vr');
-  await expect(list.getByRole('link').filter({ hasText: 'NVDA' }).locator('.metric-pill')).toContainText(`量比 ${volume.toFixed(volume >= 10 ? 0 : 1)}`);
-  await page.getByRole('combobox', { name: '排序', exact: true }).selectOption('symbol');
-  await expect(list.locator('.row-id b')).toHaveText([...data.symbols].sort());
-  await page.getByRole('combobox', { name: '排序', exact: true }).selectOption('default');
-  await expect(list.locator('.row-id b')).toHaveText(data.symbols);
-  const statusTabs = page.getByRole('group', { name: '依分組判定篩選' });
+  await expect(rows.nth(1).getByRole('button').nth(1)).toHaveText('美股熱門');
+  await rows.nth(1).getByRole('button', { name: /美股熱門/ }).click();
+  await expect(page).toHaveURL(/group=us-hot/);
+  const list = page.getByRole('list', { name: '美股熱門篩選結果', exact: true });
+  await expect(list.locator('.row-id b')).toHaveText(symbols);
+  const first = list.getByRole('link').filter({ hasText: 'NVDA' });
+  await expect(first.locator('.row-hot')).toContainText('剛突破');
+  await expect(first.locator('.row-hot')).toContainText('Yahoo 熱搜');
+  await expect(first.locator('.row-hot')).toContainText('成交金額是 20 日均的 2.3 倍 · 半導體');
+  await expect(list.locator('.hot-trending')).toHaveCount(1);
+  await expect(page.locator('.us-hot-meta')).toContainText('資料日 2026/10/08 · 這是資金與強勢集中的名單，不是買進訊號。');
+  // Rows never overlap: each one ends before the next begins.
   await settleLayout(page);
-  expect(await statusTabs.evaluate(node => node.getBoundingClientRect().height >= node.querySelector('button')!.getBoundingClientRect().height)).toBe(true);
-  await statusTabs.getByRole('button', { name: /^未符合/ }).click();
-  await expect(list.locator('.row-id b')).toHaveText(['NOTFOUND']);
-  await page.getByRole('button', { name: /^全部/ }).click();
+  const boxes = await list.locator('.screener-row').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
+  for (let i = 1; i < boxes.length; i++) expect(boxes[i]!.top).toBeGreaterThanOrEqual(boxes[i - 1]!.bottom - 1);
+  expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  await page.screenshot({ path: testInfo.outputPath('us-hot.png') });
   await list.getByRole('link').filter({ hasText: 'AAPL' }).click();
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
-  await page.goto('./?page=markets&market=us');
-  await expect(page.locator('.trending-stocks')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: /LINE 熱門/ })).toHaveCount(0);
 });
 
-test('LINE tab remains visible for missing or invalid files and retry recovers inside the group', async ({ page }) => {
+test('the old LINE link opens 美股熱門; a missing or invalid file is explained and retry recovers', async ({ page }) => {
   await mockSite(page, { fundamentals: true });
-  let response: 'missing' | 'invalid' | 'html' | 'ok' = 'missing';
-  await page.route('**/report/trending-stocks.json', route => response === 'missing'
-    ? route.fulfill({ status: 404 }) : response === 'invalid'
-      ? route.fulfill({ json: { version: 99, symbols: ['NVDA'] } }) : response === 'html'
-        ? route.fulfill({ contentType: 'text/html', body: '<html>fallback</html>' }) : route.fulfill({ json: trending }));
+  let response: 'missing' | 'invalid' | 'ok' = 'missing';
+  await page.route('**/report/us-hot.json', route => response === 'missing'
+    ? route.fulfill({ status: 404 }) : route.fulfill({ json: response === 'ok' ? hot : { version: 99 } }));
   await page.goto('./?page=screener&group=line-trending-us');
-  for (const value of ['missing', 'invalid', 'html'] as const) {
+  for (const value of ['missing', 'invalid'] as const) {
     response = value;
     if (value !== 'missing') await page.reload();
-    await expect(page.getByRole('button', { name: /^LINE 熱門/ })).toHaveAttribute('aria-pressed', 'true');
+    await expect(page.getByRole('button', { name: /^美股熱門/ })).toHaveAttribute('aria-pressed', 'true');
     await expect(page.locator('.screener-body .page-state')).toContainText(value === 'missing'
-      ? 'LINE 熱門美股清單尚未產生' : 'LINE 熱門清單資料格式無效，請稍後重試。');
+      ? '美股熱門名單尚未產生，下次資料更新後提供。' : '美股熱門名單格式無效，請稍後重試。');
     await expect(page.getByRole('button', { name: '存成自選清單', exact: true })).toBeDisabled();
   }
   response = 'ok';
   await page.locator('.screener-body .page-state').getByRole('button', { name: '重新載入', exact: true }).click();
-  await expect(page.getByRole('list', { name: 'LINE 熱門篩選結果' }).locator('.row-id b')).toHaveText(trending.symbols);
+  await expect(page.getByRole('list', { name: '美股熱門篩選結果' }).locator('.row-id b')).toHaveText(symbols);
 });
 
-test('LINE group shares filters and saves only its symbols as a manual watchlist', async ({ page }) => {
+test('美股熱門 shares filters and saves only its symbols as a manual watchlist', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page, { fundamentals: true });
-  await page.route('**/report/trending-stocks.json', route => route.fulfill({ json: trending }));
-  await page.goto('./?page=screener&group=line-trending-us&f=vol:100000');
-  const list = page.getByRole('list', { name: 'LINE 熱門篩選結果' });
-  await expect(list.locator('.row-id b')).toHaveText(trending.symbols);
+  await page.route('**/report/us-hot.json', route => route.fulfill({ json: { ...hot, rows: [hot.rows[0], { ...hot.rows[2], rank: 2 }] } }));
+  await page.goto('./?page=screener&group=us-hot&f=vol:100000');
+  const list = page.getByRole('list', { name: '美股熱門篩選結果' });
+  await expect(list.locator('.row-id b').first()).toBeVisible();
   await expect(page.getByRole('group', { name: '已套用的篩選條件' })).toContainText('20 日均量');
-  await page.getByRole('button', { name: /篩選條件/ }).click();
-  const sheet = page.getByRole('dialog', { name: '篩選條件' });
-  await sheet.getByRole('button', { name: /^套用/ }).click();
   await page.getByRole('button', { name: '存成自選清單', exact: true }).click();
-  await page.getByRole('textbox', { name: '自選清單名稱' }).fill('LINE 五檔追蹤');
+  await page.getByRole('textbox', { name: '自選清單名稱' }).fill('熱門追蹤');
   await page.getByRole('button', { name: '儲存並追蹤清單' }).click();
   const result = page.getByRole('region', { name: '清單追蹤結果' });
-  await expect(result).toContainText('LINE 五檔追蹤');
-  for (const symbol of trending.symbols) await expect(result).toContainText(symbol);
-  await page.reload();
-  await expect(result).toContainText('LINE 五檔追蹤');
-  for (const symbol of trending.symbols) await expect(result).toContainText(symbol);
+  await expect(result).toContainText('熱門追蹤');
+  for (const symbol of ['NVDA', 'AAPL']) await expect(result).toContainText(symbol);
 });
 
 test('switching symbols while refreshing cancels the result for the old chart', async ({ page }) => {

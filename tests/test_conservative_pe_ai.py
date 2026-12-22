@@ -542,8 +542,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(m.request_tokens(row, "a" * m.MAX_PROMPT_BYTES), 7728)
         self.assertEqual(row["daily_limit"], 25)
         # Force the TPM constraint to bind before the shared byte limit.
-        tight = dict(row, max_output_tokens=6500)
-        news = NEWS + [dict(NEWS[0], title="中" * 1000, url="https://example.com/extra")]
+        tight = dict(row, max_output_tokens=6100)
+        news = NEWS + [dict(NEWS[0], title="中" * 700, url="https://example.com/extra")]
         shared, _, _ = m.build_prompt(PUBLIC, news, SEGMENTS)
         self.assertGreater(m.request_tokens(tight, shared), m.GROQ_MINUTE_TOKENS)
         prompt, sources, _ = m.build_prompt(PUBLIC, news, SEGMENTS, tight)
@@ -759,6 +759,29 @@ class InputTests(unittest.TestCase):
                              ["segment"]["metric"], "pre-tax-income")
             self.assertEqual(sec.segments(dict(PUBLIC, symbol="OLD"), NOW.date())["metric"], "operating-income")
             self.assertIsNone(sec.segments(dict(PUBLIC, symbol="BAD"), NOW.date()))
+
+    def test_a_filing_without_segment_facts_still_supplies_its_risk_factors(self):
+        risk = "We depend on a few large customers and losing one would reduce our sales."
+        row = cached_row(parser=3, facts={}, reason="no-segment-facts", riskFactors=[risk])
+        with TemporaryDirectory() as directory, patch.object(requests.Session, "get", side_effect=AssertionError("network")):
+            path = Path(directory) / "segments.json"
+            write_cache(path, {"TEST": row})
+            sec = m.SecSegments(path)
+            self.assertIsNone(sec.segments(PUBLIC, NOW.date()))
+            evidence = sec.segments(PUBLIC, NOW.date(), risks=True)
+        self.assertEqual((evidence["facts"], evidence["riskFactors"]), ({}, [risk]))
+        self.assertIn(risk, m.build_prompt(PUBLIC, NEWS, evidence)[0])
+        answer = m.validate_answer(json.dumps(dict(ANSWER, segmentEvidence=None, riskEvidence=risk)), NEWS, evidence)
+        self.assertEqual((answer["segment"], answer["riskEvidence"]), (None, risk))
+        self.assertEqual(answer["riskSource"]["url"], row["url"])
+
+    def test_general_risk_headings_give_way_before_the_last_news_items(self):
+        risks = [f"Risk heading number {i} " + "x" * 180 for i in range(15)]
+        news = [dict(NEWS[0], url=f"https://example.com/{i}", title=f"Headline {i} " + "y" * 60) for i in range(8)]
+        evidence = dict(SEGMENTS, facts={}, riskFactors=risks)
+        _, shown, segments = m.build_prompt(PUBLIC, news, evidence)
+        self.assertEqual(len(shown), 8)
+        self.assertIn(len(segments["riskFactors"]), range(6, 15))
 
     def test_offline_coverage_counts_only_us_attempts(self):
         with TemporaryDirectory() as directory:

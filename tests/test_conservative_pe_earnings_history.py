@@ -1,0 +1,93 @@
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from datetime import date
+from unittest.mock import patch
+
+from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_quantitative as q
+
+QUARTERS = [f"{year}-{end}" for year in range(2017, 2027) for end in ("03-31", "06-30", "09-30", "12-31")][:39]
+END = "2026-09-30"
+
+
+def public(symbol="1234.TW", market="TW", end=END, basis="ttm"):
+    return {"symbol": symbol, "market": market, "baseline": {"basis": basis, "end": end}}
+
+
+class EarningsHistoryTest(unittest.TestCase):
+    def setUp(self):
+        self.folder = tempfile.mkdtemp()
+
+    def write(self, net, revenue=None, ends=QUARTERS, symbol="1234.TW"):
+        values = {"netIncome": net} | ({"revenue": revenue} if revenue else {})
+        Path(self.folder, f"{symbol}.json").write_text(json.dumps({"quarterly": {"end": ends, "values": values}}))
+
+    def receipts(self, *args, today=date(2026, 12, 22), **kwargs):
+        return q.earnings_history_receipts(public(*args, **kwargs), today, financials=self.folder)
+
+    def test_size_averages_own_bad_years_and_the_margin_then_leans_on_the_market(self):
+        # Profit halves in calendar 2019 and 2024; revenue is flat, and the last quarters earn 10 on 100.
+        net = [5 if end[:4] in ("2019", "2024") else 10 for end in QUARTERS]
+        self.write(net, [100] * len(QUARTERS))
+        row, = self.receipts()
+        share, own, margin, now, low, count = q.history_downside([q.iso_day(e) for e in QUARTERS], net, [100] * 39)
+        self.assertEqual(count, 32)
+        self.assertLess(own, 0)
+        self.assertAlmostEqual((now, low / now - 1)[0], .10)
+        self.assertAlmostEqual(share, .8 * (-own - margin) / 2 + .2 * .4)
+        self.assertEqual((row["kind"], row["source"], row["date"], row["period"], row["cap"]),
+                         ("earnings-history", "official-quarterly-history", END, "2026Q3", round(share, 3)))
+        self.assertEqual(row["number"], f"{row['cap'] * 100:.1f}%")
+        self.assertTrue(q.contextual_number(row["excerpt"], row["number"]))
+        self.assertIn("不代表風險已經發生", row["excerpt"])
+
+    def test_the_past_only_and_the_cap(self):
+        net = [1 if int(end[:4]) % 2 else 100 for end in QUARTERS]
+        net[-4:] = [100] * 4
+        self.write(net)
+        row, = self.receipts()
+        self.assertEqual((row["cap"], row["number"]), (.5, "50.0%"))
+        self.assertIn("上限", row["excerpt"])
+        self.assertNotIn("淨利率", row["excerpt"])
+
+    def test_steady_growth_still_gets_the_small_market_wide_size(self):
+        self.write([10 + i for i in range(39)], [100 + 10 * i for i in range(39)])
+        row, = self.receipts()
+        self.assertIn("也沒有明顯衰退", row["excerpt"])
+        self.assertGreaterEqual(row["cap"], .08)
+
+    def test_nothing_without_a_fresh_matching_profitable_ttm_or_enough_history(self):
+        good = [10] * 39
+        self.write(good)
+        self.assertEqual(len(self.receipts()), 1)
+        self.assertEqual(self.receipts(end="2026-06-30"), [])
+        self.assertEqual(self.receipts(basis="annual"), [])
+        self.assertEqual(self.receipts(today=date(2027, 5, 1)), [])
+        self.write(good[:-1] + [-100])
+        self.assertEqual(self.receipts(), [])
+        self.write(good[:18], ends=QUARTERS[-18:])
+        self.assertEqual(self.receipts(), [])
+        self.write(good[:-1], ends=QUARTERS[:-2] + QUARTERS[-1:])  # one quarter of the last four is missing
+        self.assertEqual(self.receipts(), [])
+
+    def test_prompt_offers_it_as_the_fallback_size_and_the_answer_is_accepted(self):
+        self.write([10] * 39)
+        fact, = self.receipts()
+        company = dict(public(), companyName="測試", baseline=dict(
+            eps=10, basis="ttm", end=END, annualEnd="2025-12-31", currency="TWD", shareBasis="tw", adrRatio=None))
+        news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="測試 接單")]
+        with patch.object(pe, "reported_trend", return_value=None):
+            prompt, sources, included = pe.build_prompt(company, q.EvidenceNews(news, [fact]), None)
+            plain, _, _ = pe.build_prompt(company, q.EvidenceNews(news, []), None)
+        self.assertIn("An earnings-history quantitativeSource", prompt)
+        self.assertNotIn("An earnings-history quantitativeSource", plain)
+        rows, valid = q.cited_facts([{"id": "Q1", "number": fact["number"]}], sources.quantitative,
+                                    f"假設遇到壞年份，淨利減少 {fact['number']} [Q1]。", fact["cap"], None)
+        self.assertTrue(valid)
+        self.assertEqual(q.supported_cap(None, rows), fact["cap"])
+
+
+if __name__ == "__main__":
+    unittest.main()

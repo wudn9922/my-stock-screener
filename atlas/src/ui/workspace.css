@@ -2686,16 +2686,16 @@
 
 .ws-extended-login { display: block; color: var(--text-2); font-size: 11px; line-height: 1.4; }
 
-/* Candle inspection is a layer over the price pane, not a permanent row. The
-   chart host determines available height, irrespective of readout visibility. */
+/* The candle legend is a layer over the price pane, not a permanent row: the
+   chart host determines available height. Like TradingView it is always
+   shown (latest candle when idle, the held/hovered candle while inspecting). */
 .chart-plot-frame { position:relative; display:flex; flex:1 1 0; min-width:0; min-height:0; }
 .chart-plot-frame > .chart-overlay {
   position:absolute; top:3px; right:calc(var(--chart-inspect-right, 0px) + 4px);
   left:calc(var(--chart-inspect-left, 0px) + 4px); height:auto; min-height:0; padding-block:2px;
-  max-height:55%; z-index:3; pointer-events:none; visibility:hidden;
-  background:color-mix(in srgb,var(--bg) 84%,transparent); border-radius:4px;
+  z-index:3; pointer-events:none; visibility:hidden; border-radius:4px;
 }
-.chart-plot-frame:has(> .chart-host[data-inspecting]) > .chart-overlay { visibility:visible; }
+.chart-plot-frame:has(> .chart-host[data-has-bars]) > .chart-overlay:not(:has(> .ohlc-header[hidden])) { visibility:visible; }
 .chart-series-status:empty { display:none; }
 .chart-series-status:not(:empty) { display:flex; flex-wrap:wrap; align-items:center; gap:2px 8px; padding:1px 8px; font-size:11px; }
 .chart-series-status .tw-candle-coverage {
@@ -2706,9 +2706,11 @@
 .main-workspace:has(.indicator-chips[data-historical-candle]) .chart-series-status [data-latest-volume-comparison] { visibility:hidden; }
 .chart-series-status:not(:has(> :not([data-latest-volume-comparison]))):not(:has(> [data-latest-volume-comparison]:not([hidden]))) { padding:0; }
 
-/* The fixed two-row layout is shared by equities, index charts and MEXC.
-   Long interactive output (Ma-return diagnostics) is only a third row when
-   explicitly opened, not a permanent chart strip. */
+/* One legend layout for equities, index charts and MEXC: a price row that
+   wraps between whole "O 1,465.00" tokens, then indicator / volume values
+   that wrap as whole "label value" items. Nothing is clipped, folded or
+   ellipsized; the box only grows downwards over the plot. Ma-return
+   diagnostics are a further row only when explicitly opened. */
 .chart-plot-frame > .chart-overlay {
   top: var(--inspect-y, 3px);
   left: calc(var(--chart-inspect-left, 0px) + var(--inspect-x, 3px));
@@ -2716,56 +2718,59 @@
   width: max-content;
   max-width: calc(100% - var(--chart-inspect-left, 0px) - var(--chart-inspect-right, 0px) - 6px);
   max-height: none;
-  display: grid;
-  grid-template: auto auto / max-content minmax(0, 1fr);
-  gap: 0 6px;
+  display: flex; flex-direction: column; align-items: flex-start;
+  gap: 1px; overflow: visible;
   padding: 2px 4px;
-  font: 12px/15px var(--font-ui);
+  font: 12px/16px var(--font-ui);
   font-variant-numeric: tabular-nums;
-  background: color-mix(in srgb, var(--bg) 60%, transparent);
-  text-shadow: 0 0 2px var(--bg);
+  background: color-mix(in srgb, var(--bg) 55%, transparent);
+  text-shadow: 0 0 2px var(--bg), 0 0 1px var(--bg);
 }
 .chart-plot-frame > .chart-overlay > .chart-heading { display: none; } /* duplicate of the workspace title */
 .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden]) {
-  display: grid;
-  grid-area: 1 / 1 / 3 / 3;
-  grid-template-rows: subgrid;
-  grid-template-columns: subgrid;
-  align-items: center;
-  min-width: 0; max-width: none; min-height: 0; margin: 0; padding: 0;
+  display: block; flex: none;
+  min-width: 0; max-width: 100%; min-height: 0; height: auto; margin: 0; padding: 0;
   font: inherit; font-variant-numeric: tabular-nums;
-  white-space: nowrap; overflow: visible; text-overflow: clip;
+  white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: normal; word-break: keep-all;
 }
-.inspection-prices { grid-area: 1 / 1 / 2 / 3; width: max-content; }
-.inspection-change { grid-area: 2 / 1; width: max-content; }
+.inspection-prices { display: inline; }
+.inspection-token, .inspection-change { white-space: nowrap; }
 .inspection-candle-note:not([hidden]) {
-  grid-area: 1 / 1 / 2 / 3; justify-self: end;
+  margin-left: 4px;
   font-size: 0; /* icon and exact source warning share the same accessible field */
 }
 .inspection-candle-note:not([hidden])::after { content: '⚠'; font-size: 11px; color: var(--warn); }
-.chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies, .mexc-inspect-volume) {
-  grid-area: 2 / 2;
-  min-width: 0; max-width: 100%; height: auto; padding: 0;
-  display: flex; gap: 5px; align-items: center; flex-wrap: nowrap;
+.chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) {
+  flex: none;
+  min-width: 0; max-width: 100%; width: auto; height: auto; max-height: none; padding: 0;
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 10px;
+  overflow: visible;
   font: inherit; font-variant-numeric: tabular-nums;
 }
-.chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .indicator-average) {
-  display: inline-flex; height: auto; gap: 2px; align-items: baseline;
-  font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap;
+.chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .indicator-average, .mexc-inspect-volume) {
+  display: inline-flex; flex: none; height: auto; gap: 4px; align-items: baseline;
+  min-width: auto; max-width: none;
+  font: inherit; font-variant-numeric: tabular-nums; white-space: nowrap; line-height: inherit;
 }
+.chart-plot-frame > .chart-overlay .indicator-average { margin-left: 4px; }
+.chart-plot-frame > .chart-overlay :is(.indicator-value, .indicator-average, .mexc-inspect-volume) { color: var(--text-2); }
+.chart-plot-frame > .chart-overlay .mexc-inspect-ma { display: contents; }
+.chart-plot-frame > .chart-overlay .mexc-inspect-ma > span { white-space: nowrap; }
 .chart-plot-frame > .chart-overlay :is(.legacy-volume-chip, .indicator-chip:has(.indicator-average)) { order: -1; }
-.chart-plot-frame > .chart-overlay .ma-return-readout:not([hidden]) { grid-area: 3 / 1 / 4 / 3; }
+.chart-plot-frame > .chart-overlay .ma-return-readout:not([hidden]) { flex: none; max-width: 100%; white-space: normal; }
 @media (max-width:480px) {
   .chart-plot-frame > .chart-overlay {
-    padding: 1px 2px;
-    gap: 0 3px;
-    font: 11px/14px var(--font-ui);
+    padding: 1px 3px;
+    font: 11px/15px var(--font-ui);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -.08px;
   }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-block: 0; line-height: 12px; }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies, .mexc-inspect-volume) { gap: 3px; }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .indicator-average) { gap: 1px; }
+  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { gap: 0 8px; }
+  /* Taiwan intraday: date and time lengthen the price row, so the values follow
+     it on the same row (still wrapping as whole items) to stay two rows high. */
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] { display: block; padding-block: 0; line-height: 12px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] .ohlc-header:not([hidden]) { display: inline; margin-right: 8px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] .indicator-chips { display: inline; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 8px; vertical-align: top; }
 }
 
 .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) > [data-inspection-folded], .chart-overlay .inspection-more[hidden] { display: none; }
@@ -2773,23 +2778,10 @@
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label] { font-size: 0; }
 .chart-overlay .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '量'; font-size: 11px; }
 .chart-overlay[data-index-day] .indicator-chips[data-short-labels] [data-indicator-volume-label]::after { content: '來源量'; }
-.chart-overlay .mexc-inspect-studies { min-width: 0; }
-.chart-overlay .mexc-inspect-studies .mexc-inspect-volume { flex: none; }
 .inspection-field-detail {
   position: absolute; z-index: 5; left: 4px; bottom: 32px;
   max-width: calc(100% - var(--chart-inspect-right, 0px) - 8px);
   border: 1px solid var(--border); border-radius: 4px; background: var(--surface); color: var(--text);
   padding: 4px 7px; font: 12px/1.35 var(--font-ui); font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere; pointer-events: none;
-}
-
-.chart-plot-frame > .chart-overlay:not(:has(.ma-return-readout:not([hidden]))) { max-height: calc(2lh + 4px); }
-@media (max-width: 374px) {
-  /* At 320px a five-digit index has only ~234px around the scale.
-     Keep every decimal instead of cropping the closing price; only this
-     smaller device class can wrap its price line onto a third overlay row. */
-  .chart-plot-frame > .chart-overlay .inspection-prices {
-    width: auto; max-width: 100%; white-space: normal; overflow-wrap: normal; word-break: keep-all;
-  }
-  .chart-plot-frame > .chart-overlay:not(:has(.ma-return-readout:not([hidden]))) { max-height: calc(3lh + 4px); }
 }

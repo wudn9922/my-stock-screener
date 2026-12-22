@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { type GroupItem } from '../report/schema';
 import { getScreenerPeFigures, type ScreenerPeFigures } from '../app/dataSources';
-import { fetchTrendingStocks, type TrendingStocksResult } from '../report/trendingStocks';
+import { fetchUsHot, type UsHotResult } from '../report/usHot';
 import { loadUniverse, type UniverseLoadResult, type UniverseMarketKey } from '../report/universe';
 import type { GrowthFile } from '../fundamentals/growthData';
 import { loadPeRiverFile, type PeRiverFile } from '../fundamentals/peRiverRank';
@@ -26,14 +26,14 @@ export function useUniverse(market: UniverseMarketKey | null) {
   return { state, retry };
 }
 
-export function useTrendingStocks(wanted: boolean) {
-  const [state, setState] = useState<TrendingStocksResult>();
+export function useUsHot(wanted: boolean) {
+  const [state, setState] = useState<UsHotResult>();
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!wanted) return;
     const abort = new AbortController();
     setState(undefined);
-    void fetchTrendingStocks(abort.signal).then(result => {
+    void fetchUsHot(abort.signal).then(result => {
       if (!abort.signal.aborted) setState(result);
     });
     return () => abort.abort();

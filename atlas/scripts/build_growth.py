@@ -629,6 +629,15 @@ def dividend_events(files):
             if market_of(key) == "TW" and (events := stock_dividends.events_of(document)) is not None}
 
 
+def corrected_quarters(files):
+    """{Taiwan key: {season: {field: value}}}: FinMind quarters the financials documents replaced by the MOPS figure.
+    FinMind's growth history (tw-finmind.json) still has the wrong ones."""
+    import tw_statement_gaps as gaps  # noqa: PLC0415 - that module imports this one
+
+    return {key: quarters for key, document in files if market_of(key) == "TW"
+            and (quarters := gaps.replaced_quarters(document, (gaps.WRONG_QUARTER, gaps.CUMULATIVE_QUARTER)))}
+
+
 def financials_blocks(document, today, *, financial_issuer=False, symbol=None):
     """→ (quality level, quarterly block, annual block) of one financials document, or None."""
     if not isinstance(document, dict):
@@ -875,9 +884,9 @@ def same_content(old, new):
     return isinstance(old, dict) and all(old.get(key) == new.get(key) for key in keys)
 
 
-def official_candidates(fundamentals_dir, universe, today, tw_keys=(), dividends=None):
+def official_candidates(fundamentals_dir, universe, today, tw_keys=(), dividends=None, corrected=None):
     """{key: [(level, q, y)]} from fundamentals/tw.json and fundamentals/us-sec.json, plus a summary. dividends:
-    {Taiwan key: stock dividend events} → the Taiwan EPS are restated before their YoY (restate_periods)."""
+    {Taiwan key: stock dividend events} → the Taiwan EPS are restated before their YoY (restate_periods). corrected: see corrected_quarters."""
     extra, summary = {}, {}
     if not fundamentals_dir:
         return extra, summary
@@ -892,7 +901,7 @@ def official_candidates(fundamentals_dir, universe, today, tw_keys=(), dividends
             print(f"::warning::{TW_FILE} ignored: {error}")
         summary["tw"] = len(tw_rows)
     tw_rows = finmind_candidates(fundamentals_dir, tw.symbol_map(universe, tw_keys), today, store, tw_rows, summary,
-                                 dividends)
+                                 dividends, corrected)
     for key, blocks in tw_rows.items():
         extra.setdefault(key, []).append(blocks)
     frames = sec_frame_candidates(read_json(os.path.join(fundamentals_dir, US_SEC_FILE)), today)
@@ -902,7 +911,7 @@ def official_candidates(fundamentals_dir, universe, today, tw_keys=(), dividends
     return extra, summary
 
 
-def finmind_candidates(fundamentals_dir, symbols, today, official, tw_rows, summary, dividends=None):
+def finmind_candidates(fundamentals_dir, symbols, today, official, tw_rows, summary, dividends=None, corrected=None):
     """tw.json candidates combined with fundamentals/tw-finmind.json (when present) → one per Taiwan symbol."""
     import build_fundamentals_tw_finmind as finmind  # noqa: PLC0415 - that module imports this one
 
@@ -910,7 +919,8 @@ def finmind_candidates(fundamentals_dir, symbols, today, official, tw_rows, summ
     if document is None:
         return tw_rows
     try:
-        rows, summary["finmind"] = finmind.growth_candidates(document, symbols, today, official, dividends=dividends)
+        rows, summary["finmind"] = finmind.growth_candidates(document, symbols, today, official, dividends=dividends,
+                                                                    corrected=corrected)
     except finmind.StoreError as error:
         print(f"::warning::{finmind.FILE_NAME} ignored: {error}")
         summary["finmind"] = {"rows": 0, "error": str(error)}
@@ -979,7 +989,8 @@ def run(financials_dir, out_path, now=None, fundamentals_dir=None, universe_path
     files, bad = read_documents(financials_dir)
     universe = read_json(universe_path) if universe_path else None
     tw_keys = [key for key, _ in files if market_of(key) == "TW"]
-    extra, official = official_candidates(fundamentals_dir, universe, now.date(), tw_keys, dividend_events(files))
+    extra, official = official_candidates(fundamentals_dir, universe, now.date(), tw_keys, dividend_events(files),
+                                           corrected_quarters(files))
     if not files and not extra:
         raise RuntimeError(f"no readable financials files in {financials_dir} and no official fundamentals")
     document = build_document(files, now, extra, universe=universe)

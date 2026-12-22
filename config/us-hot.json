@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "rules": "us-hot-1",
+  "input": { "maxAgeDays": 5, "minRows": 3000, "minCurrentShare": 0.5, "themesMaxLagDays": 7, "trendingMaxLagDays": 5 },
+  "eligibility": { "minPrice": 5, "minTurnover20Usd": 100000000, "excludeIndustries": ["Blank Checks"] },
+  "score": { "volumeRatio": 1, "relativeStrength21": 1, "groupStrength": 1 },
+  "selection": { "count": 20, "maxPerGroup": 4, "maxOverextended": 5, "minIndustryMembers": 3 },
+  "state": { "nearHighPct": 2, "highBars": 20, "overextendedAtr": 4, "overextendedR21": 40 }
+}

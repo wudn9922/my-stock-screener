@@ -11,6 +11,7 @@ import { configuredBreakoutMonitor } from '../../../supabase/functions/user-sett
 import * as deviceSession from '../../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../../supabase/functions/_shared/lineIdToken';
 import * as holdings from '../../../supabase/functions/user-settings/holdings';
+import { handleTradeReview } from '../../../supabase/functions/user-settings/tradeReview';
 import { handlePushAction, WebPushError } from '../../../supabase/functions/user-settings/webPush';
 import * as mexc from '../../../supabase/functions/user-settings/mexc';
 import type {
@@ -501,7 +502,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
       ...lineHandoff,
       ...accountIdentity, ...deviceSession,
       ...lineIdToken,
-      ...holdings,
+      ...holdings, handleTradeReview,
       ...mexc,
       handleMexc: (
         database: Parameters<typeof mexc.handleMexc>[0],
