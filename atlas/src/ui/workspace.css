@@ -2795,6 +2795,11 @@
   .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label]) { font-size: 0; line-height: 0; }
   .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label])::after { content: '量'; font-size: 11px; line-height: var(--legend-line); }
   .chart-plot-frame > .chart-overlay [data-average-label]::after { content: '均'; }
+  /* A phone wording of an exact text (index levels, their volume, 「MA20」): see setPhoneText. */
+  .chart-plot-frame > .chart-overlay [data-short] { font-size: 0; line-height: 0; letter-spacing: 0; word-spacing: 0; }
+  .chart-plot-frame > .chart-overlay [data-short]::after {
+    content: attr(data-short); font-size: 11px; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px;
+  }
   /* Only when all four prices are whole numbers (see renderInspectionHeader). */
   .chart-plot-frame > .chart-overlay .inspection-cents { display: none; }
 }

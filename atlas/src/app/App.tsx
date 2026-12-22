@@ -123,9 +123,11 @@ import { taiwanCandleCoverage, taiwanClosingReadKey } from '../market-data/taiwa
 import { marketCalendar } from '../market-data/MarketCalendar';
 import {
   getLoadedSymbolDirectory,
+  isAbsentFromDirectory,
   loadSymbolCatalog,
   loadSymbolDirectory,
   resolveSymbolInput,
+  symbolForName,
   type SymbolCatalogEntry,
 } from '../market-data/SymbolCatalog';
 import { getStockPeFigures, type PeFigures } from '../fundamentals/peFigures';
@@ -230,6 +232,8 @@ export interface ChartWorkspaceProps {
   onManageLists?: () => void;
 }
 
+/** SMA 20 prints as MA20 on phones, the name the index cards already use. */
+const phoneAverageName = (type: string, period: number) => (type === 'SMA' ? 'MA' : type) + period;
 export function App({
   active = true,
   request = null,
@@ -298,7 +302,10 @@ export function App({
     [drawingPickerOpen, setDrawingPickerOpen] = useState(false),
     [reloadToken, setReloadToken] = useState(0);
   const [drawingMenuPoint, setDrawingMenuPoint] = useState<Point | null>(null);
-  const symbolNotFound = absentSymbol?.symbol === symbol && absentSymbol.provider === providerId;
+  // Signed out, the live source cannot say that a symbol is missing; the loaded directory sometimes can.
+  const directoryAbsent = loginRequired && !dataError && !worldAssetFor(symbol) && isAbsentFromDirectory(symbol, getLoadedSymbolDirectory());
+  const symbolNotFound = directoryAbsent || (absentSymbol?.symbol === symbol && absentSymbol.provider === providerId);
+  const chartError = directoryAbsent ? `股票目錄中沒有 ${symbol}，請確認代號。` : dataError;
   const currentSeries = loadedSeries?.context === chartContext ? loadedSeries.result : null;
   const [drawingMenuBounds, setDrawingMenuBounds] = useState<{ top: number; bottom: number } | null>(null);
   const [quickEditing, setQuickEditing] = useState(false);
@@ -394,8 +401,10 @@ export function App({
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
   const chartVolumeLabel = symbol === '^TWII' ? '來源量（口徑待確認）' : '成交量';
-  // Phones print a plain 成交量 as 量; a label that carries a caveat stays whole.
+  // Phones print a plain 成交量 as 量; ^TWII's caveated label keeps its
+  // full text (and the note in each value's title) and also prints 量.
   const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
+  const volumeLabelShort = symbol === '^TWII' ? '量' : undefined;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -1088,13 +1097,20 @@ export function App({
     appliedRequest.current = request.id;
     // The symbol catalog or timeframe check can finish after the user opens another stock.
     const stillPending = () => pendingRequest.current === request.id;
-    const launch = parseLaunchParams(
-      `?symbol=${encodeURIComponent(request.symbol)}${request.timeframe ? `&tf=${request.timeframe}` : ''}`,
+    const parse = (requested: string) => parseLaunchParams(
+      `?symbol=${encodeURIComponent(requested)}${request.timeframe ? `&tf=${request.timeframe}` : ''}`,
     );
     void (async () => {
       try {
+        let launch = parse(request.symbol);
+        if (launch?.error) {
+          // A link may carry the stock's Chinese name (?symbol=台積電).
+          const named = await symbolForName(request.symbol).catch(() => null);
+          if (!stillPending()) return;
+          if (named) launch = parse(named);
+        }
         if (!launch || launch.error || !launch.symbol) {
-          setNotice(String(new Error(launch?.error ?? '網址中的股票代號無效。')));
+          setNotice(launch?.error ?? '網址中的股票代號無效。');
           return;
         }
         let target: string;
@@ -1241,7 +1257,7 @@ export function App({
   const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
   const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
   const narrowFlow = useNarrowForeignFlow();
-  const compactFlow = useCompactForeignFlow() && /\.TWO?$/.test(symbol);
+  const compactFlow = useCompactForeignFlow() && (isIndex || /\.TWO?$/.test(symbol));
   // The native axes align across all panes. Use stable plot columns on
   // narrow OTC charts so showing or hiding foreign flow does not zoom candles.
   const [listedPane, setListedPane] = useState<string>();
@@ -1447,7 +1463,7 @@ export function App({
         watchPanel
       ) : panel === 'indicators' ? (
         <>
-          {active && currentSeries && result && !dataError && !showMarketLogin && (
+          {active && currentSeries && result && !chartError && !showMarketLogin && (
             <CandleReader key={chartContext} symbol={symbol} timeframe={tf} bars={result.bars}
               market={result.market ?? market} precision={asset?.precision} />
           )}
@@ -1540,7 +1556,7 @@ export function App({
   const clockNow = Date.now();
   const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
     ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
-  const showMarketLogin = loginRequired && !dataError;
+  const showMarketLogin = loginRequired && !chartError;
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
     ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
   const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
@@ -2048,7 +2064,8 @@ export function App({
                         key={i.id}
                         data-indicator-id={i.id}
                       >
-                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined} style={{ color: i.color }}>
+                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined}
+                          data-short={i.type === 'Volume' ? volumeLabelShort : repeatedPeriod ? undefined : phoneAverageName(i.type, i.period)} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
@@ -2066,14 +2083,14 @@ export function App({
                   {showsDefaultMovingAverage(s, tf) && (
                     <div className="default-ma-chip" data-default-indicator-id={defaultMovingAverage(symbol, tf).id} data-testid="default-ma-chip"
                       title="尚未設定均線時預設顯示，不會儲存為個股均線">
-                      <span className="indicator-name" style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
+                      <span className="indicator-name" data-short={phoneAverageName(defaultMovingAverage(symbol, tf).type, defaultMovingAverage(symbol, tf).period)} style={{ color: defaultMovingAverage(symbol, tf).color }}>{defaultMovingAverage(symbol, tf).type} {defaultMovingAverage(symbol, tf).period}</span>
 
                       <span className="indicator-value" data-indicator-value />
                     </div>
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark}>{chartVolumeLabel}</span>
+                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark} data-short={volumeLabelShort}>{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
                         <span data-average-label>MA20</span>
@@ -2111,10 +2128,10 @@ export function App({
                   </button>}
                 </div>
               )}
-              {dataError && (
+              {chartError && (
                 <div className="chart-loading error">
                   <b>{symbolNotFound ? '查無此代號' : '行情資料暫時無法取得'}</b>
-                  <p>{dataError}</p>
+                  <p>{chartError}</p>
                   <div className="error-actions">
                     {symbolNotFound && onOpenSearch ? <button className="primary-button" type="button" onClick={onOpenSearch}>回到搜尋</button> : <button className="primary-button" type="button" onClick={() => setReloadToken((n) => n + 1)}>
                       <RefreshCw size={15} />

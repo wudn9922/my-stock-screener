@@ -1,4 +1,5 @@
-import { formatMarketVolume, marketVolumeUnit } from '../ui/format';
+import { isPublishedIndex } from '../market-data/MarketProfile';
+import { formatMarketVolume, indexAxisCount, marketVolumeUnit, marketVolumeValue } from '../ui/format';
 
 /** Use the original candle's calendar day. Never run a date-only string through Date. */
 export function inspectionDate(label: string, currentYear: string): string {
@@ -21,6 +22,23 @@ export function inspectionVolume(raw: number, symbol: string, average: boolean):
   return counts.format(scaled) + (yi ? '億' : '萬') + unit;
 }
 
+/** An index's volume as a phone prints it: 472萬, 99.2萬張, 45.1億股. The Taiwan
+ * Weighted source quantity has no known unit, so none is printed;
+ * an average drops the unit its volume just stated. */
+export function indexVolumeShort(raw: number, symbol: string, average = false): string | null {
+  if (!isPublishedIndex(symbol)) return null;
+  const amount = marketVolumeValue(raw, symbol);
+  if (amount === null) return null;
+  const unit = marketVolumeUnit(symbol);
+  return indexAxisCount(amount) + (average || unit === '單位' ? '' : unit);
+}
+
+/** Phones print `short` (CSS) while the element's own text and title stay exact. */
+export function setPhoneText(target: Element, short: string | null) {
+  if (short === null || short === target.textContent) target.removeAttribute('data-short');
+  else if (target.getAttribute('data-short') !== short) target.setAttribute('data-short', short);
+}
+
 export interface InspectionWick { x: number; top: number; bottom: number; halfBar: number }
 /** All inputs are CSS pixels relative to pane 0's price plot (excluding its axes
  * and any overlaid volume band). Prefer the top left unless it covers the wick.
@@ -38,10 +56,14 @@ export function inspectionCorner(width: number, safeHeight: number, boxWidth: nu
   return choices.reduce((best, pos) => area(pos) < area(best) ? pos : best, kept || choices[0]!);
 }
 
+/** What each price row last printed, its phone wording included. */
+const printed = new WeakMap<HTMLElement, string>();
+
 /** Reuse the stable price/change rows; all provider text stays textContent.
  * Every "O 1,465.00" style pair is its own no-wrap token, so a narrow phone
  * wraps between values, never inside a number and never with an ellipsis. */
-export function renderInspectionHeader(header: HTMLElement, date: string, prices: readonly string[], change: string, note: string, full: string) {
+export function renderInspectionHeader(header: HTMLElement, date: string, prices: readonly string[], change: string, note: string, full: string,
+  phone?: { date: string; prices: readonly string[]; change: string }) {
   let line = header.querySelector<HTMLSpanElement>('.inspection-prices');
   if (!line) {
     line = document.createElement('span'); line.className = 'inspection-prices';
@@ -57,7 +79,9 @@ export function renderInspectionHeader(header: HTMLElement, date: string, prices
   // Four whole prices: phones hide the ".00" that says nothing (CSS), so the
   // readout stays in two rows for a four-digit stock. The text keeps it.
   const whole = prices.length > 0 && prices.every(price => /\d\.0+$/.test(price));
-  if (line.textContent !== joined) {
+  const short = phone && [...(date ? [phone.date + ' ·'] : []), ...phone.prices];
+  const shown = joined + (short ? '|' + short.join('|') : '');
+  if (line.textContent !== joined || printed.get(line) !== shown) {
     const nodes: Node[] = [];
     tokens.forEach((token, i) => {
       if (i) nodes.push(document.createTextNode(i === 1 && date ? ' ' : '   '));
@@ -71,11 +95,14 @@ export function renderInspectionHeader(header: HTMLElement, date: string, prices
         zeros.textContent = token.slice(cents);
         part.replaceChildren(document.createTextNode(token.slice(0, cents)), zeros);
       }
+      if (short) setPhoneText(part, short[i] ?? null);
       nodes.push(part);
     });
     line.replaceChildren(...nodes);
+    printed.set(line, shown);
   }
   text(move, change);
+  if (phone) setPhoneText(move, phone.change); else move.removeAttribute('data-short');
   text(warning, note ? ' · ' + note : '');
   warning.hidden = !note;
   if (note) warning.title = note; else warning.removeAttribute('title');

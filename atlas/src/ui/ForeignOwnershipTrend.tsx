@@ -7,7 +7,7 @@ import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
 import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
-import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
+import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadStockChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const title = '外資及陸資總持股（張）';
 const lineColor = palette.accent;
@@ -60,9 +60,9 @@ export default function ForeignOwnershipTrend(props: Props) {
   const [report, setReport] = useState<TwChipsLoadResult>();
   useEffect(() => {
     let active = true;
-    void loadTwChips().then(result => { if (active) setReport(result); });
+    void loadStockChips(symbol).then(result => { if (active) setReport(result); });
     return () => { active = false; };
-  }, []);
+  }, [symbol]);
   const holding = useMemo(() => {
     if (report?.status !== 'ok') return null;
     const shares = foreignShareChipsForSymbol(report.data, symbol);

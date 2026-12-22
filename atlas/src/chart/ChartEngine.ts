@@ -31,7 +31,7 @@ import {
   type MouseEventParams,
 } from 'lightweight-charts';
 import { bindInspectionDetails, fitInspectionChips } from './InspectionDetails';
-import { inspectionCorner, inspectionDate, inspectionVolume, renderInspectionHeader } from './InspectionReadout';
+import { indexVolumeShort, inspectionCorner, inspectionDate, inspectionVolume, renderInspectionHeader, setPhoneText } from './InspectionReadout';
 import { CompactMaAxis, type MaBadge } from './CompactMaAxis';
 import { CorporateEventRail, locateCorporateEvents, type ChartAction } from './CorporateEventRail';
 import { captureViewRange, DEFAULT_RIGHT_BARS, latestViewRange, listedTailRange, restoreViewRange, type ViewRange } from './ChartPreferences';
@@ -62,7 +62,7 @@ import type { StrategyResult } from '../strategy';
 import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
-import { calendarDate, getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
+import { calendarDate, getMarketProfile, isPublishedIndex, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
 import { chartReadoutSession } from '../ui/foreignSessionSelection';
 import { PressInspectionGate } from './PressInspection';
 import { PinnedCrosshairTouch, type PinSpot } from './PinnedCrosshair';
@@ -103,12 +103,11 @@ export class ChartEngine {
   private readonly latestAxisView: ISeriesPrimitiveAxisView = {
     coordinate: () => -10_000,
     fixedCoordinate: () => this.latestAxisY() ?? undefined,
-    text: () => this.latestPrice === null ? '' : this.priceFormatter?.(this.latestPrice)
-      ?? formatPrice(this.latestPrice, this.pricePrecision),
+    text: () => this.latestPrice === null ? '' : this.axisPrice(this.latestPrice),
     textColor: () => palette.bg,
     backColor: () => palette.crosshair,
     tickVisible: () => false,
-    visible: () => this.compactTaiwan() && this.latestAxisY() !== null,
+    visible: () => this.compactScale() && this.latestAxisY() !== null,
   };
   private readonly latestAxisViews = [this.latestAxisView];
   private readonly latestAxisBadge: ISeriesPrimitive<Time> = { priceAxisViews: () => this.latestAxisViews };
@@ -117,7 +116,7 @@ export class ChartEngine {
     height: () => this.chart.panes()[0]?.getHeight() ?? 0,
     latestY: () => this.latestAxisY(),
     y: price => this.candles.priceToCoordinate(price),
-    format: price => this.priceFormatter?.(price) ?? formatPrice(price, this.pricePrecision),
+    format: price => this.axisPrice(price),
     fontSize: axisFontSize,
   });
   private readonly maAxisLines = new Map<string, IPriceLine>();
@@ -312,17 +311,33 @@ export class ChartEngine {
       minimumFractionDigits: this.pricePrecision, maximumFractionDigits: this.pricePrecision,
     });
     this.candles.applyOptions({ priceFormat: {
-      type: 'custom', base: 10 ** this.pricePrecision, formatter: formatter ?? price.format,
+      type: 'custom', base: 10 ** this.pricePrecision,
+      // Checked while painting: the crosshair label must not widen a phone's index axis with cents.
+      formatter: (value: number) => {
+        const digits = this.indexDigits();
+        return digits !== null ? formatPrice(value, digits) : (formatter ?? price.format)(value);
+      },
       tickmarksFormatter: (values: readonly number[]) => this.crosshairTicks.format(values, value => {
         // Suppress the whole tick, rather than painting over half its text.
-        const y = this.compactTaiwan() ? this.candles.priceToCoordinate(value) : null;
+        const y = this.compactScale() ? this.candles.priceToCoordinate(value) : null;
         return y !== null && this.nearLatestAxis(y) ? '' : compactAxisPrice((formatter ?? price.format)(value));
       }),
     } });
     this.renderHeader();
   }
-  private compactTaiwan() {
-    return !!this.compactPhone?.matches && /\.TWO?$/.test(this.symbol);
+  /** Taiwan stocks and every index share the narrow phone axis with its own volume pane. */
+  private compactScale() {
+    return !!this.compactPhone?.matches && (/\.TWO?$/.test(this.symbol) || isPublishedIndex(this.symbol));
+  }
+  /** Decimals of an index level on a phone, where cents only cost width: 38,667 and 290.9.
+   * Null keeps the normal precision (^VIX 16.42, stocks, wider screens). */
+  private indexDigits(): number | null {
+    const level = Math.abs(this.latestPrice ?? 0);
+    return !this.compactPhone?.matches || level < 100 || !isPublishedIndex(this.symbol) ? null : level >= 1000 ? 0 : 1;
+  }
+  private axisPrice(price: number) {
+    const digits = this.indexDigits();
+    return digits !== null ? formatPrice(price, digits) : this.priceFormatter?.(price) ?? formatPrice(price, this.pricePrecision);
   }
   private latestAxisY() {
     if (this.latestPrice === null) return null;
@@ -342,7 +357,7 @@ export class ChartEngine {
   }
   private updateCompactAxis = () => {
     this.syncTouchTracking();
-    const showNormalBadge = !this.compactTaiwan();
+    const showNormalBadge = !this.compactScale();
     this.latestCandleLine?.applyOptions({ axisLabelVisible: showNormalBadge });
     this.syncMaAxis(this.indicatorInstances, this.bars);
     this.syncVolumePane(this.indicatorInstances);
@@ -354,12 +369,12 @@ export class ChartEngine {
       if (this.latestCandleLine) this.candles.removePriceLine(this.latestCandleLine);
       this.latestCandleLine = null;
     } else if (this.latestCandleLine) {
-      this.latestCandleLine.applyOptions({ price: bar.close, axisLabelVisible: !this.compactTaiwan() });
+      this.latestCandleLine.applyOptions({ price: bar.close, axisLabelVisible: !this.compactScale() });
     } else {
       this.latestCandleLine = this.candles.createPriceLine({
         // Always on the chart, so dotted: dashes are reserved for the held crosshair.
         price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted,
-        axisLabelVisible: !this.compactTaiwan(), axisLabelTextColor: palette.bg, title: '',
+        axisLabelVisible: !this.compactScale(), axisLabelTextColor: palette.bg, title: '',
       });
     }
   }
@@ -682,7 +697,7 @@ export class ChartEngine {
       if (i.type === 'Volume' || !i.visible || i.symbol !== this.symbol || lastTime === undefined) continue;
       const price = this.indicators.valueAt(i.id, lastTime);
       if (price === null || !Number.isFinite(price)) continue; // warm-up or another timeframe
-      if (this.compactTaiwan()) { compact.push({ price, color: i.color }); continue; }
+      if (this.compactScale()) { compact.push({ price, color: i.color }); continue; }
       retained.add(i.id);
       const line = this.maAxisLines.get(i.id);
       if (line) line.applyOptions({ price, color: i.color, axisLabelVisible: true });
@@ -724,11 +739,13 @@ export class ChartEngine {
     const visibleVolume = this.legacyVolumeVisible || instances.some(i => i.type === 'Volume' && i.visible
       && (!i.scope.timeframe || i.scope.timeframe === this.timeframe));
     this.placeDailyVolume(visibleVolume && this.timeframe === '1D'
-      && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale || this.compactTaiwan()
+      && (this.symbol.endsWith('.TWO') || this.indicators.candlesOnlyScale
+        // An index without any volume (such as ^VIX) gets no empty pane.
+        || (this.compactScale() && (!isPublishedIndex(this.symbol) || this.bars.some(bar => bar.volume > 0)))
         || this.mapper?.calendar === 'continuous-utc'));
   }
   private placeDailyVolume(separate: boolean) {
-    const compact = this.compactTaiwan();
+    const compact = this.compactScale();
     this.host.toggleAttribute('data-compact-volume-pane', separate && compact);
     const bottom = separate && compact ? 0.06 : this.indicators.candlesOnlyScale ? 0.05 : 0.22;
     const top = this.priceTopMargin(), margins = this.candles.priceScale().options().scaleMargins;
@@ -764,7 +781,7 @@ export class ChartEngine {
   private fitDailyVolume = () => {
     // Preserve the price pane’s majority even with P/E and foreign flow. Only
     // a breakpoint change (not normal resize) resets the volume pane size.
-    const fraction = this.compactTaiwan() ? (this.shortPhone?.matches ? 0.085 : 0.15)
+    const fraction = this.compactScale() ? (this.shortPhone?.matches ? 0.085 : 0.15)
       : this.indicators.candlesOnlyScale ? 0.18 : this.shortPhone?.matches ? 0.085 : 0.14;
     this.dailyVolumePane?.setStretchFactor(this.chart.panes()[0]!.getStretchFactor() * fraction);
   };
@@ -837,7 +854,7 @@ export class ChartEngine {
   setCorporateEvents(events: readonly ChartAction[]) {
     this.corporateActions = events;
     if (!events.length && !this.corporateRail) return;
-    this.corporateRail ??= new CorporateEventRail(this.chart, this.host, () => this.compactTaiwan());
+    this.corporateRail ??= new CorporateEventRail(this.chart, this.host, () => this.compactScale());
     this.corporateRail.set(locateCorporateEvents(events, this.bars, this.timeframe, getMarketProfile(this.symbol)));
   }
   /** Optional, chart-local display. No alert, signal or preference mutation. */
@@ -1306,8 +1323,16 @@ export class ChartEngine {
     }
     const compact = !!this.compactPhone?.matches && !!this.header.closest('.chart-overlay');
     const year = compact && this.mapper ? calendarDate(Date.now() / 1000, this.mapper.market).slice(0,4) : '';
-    renderInspectionHeader(this.header, compact ? inspectionDate(dateLabel, year) : dateLabel, prices, move, note,
-      [dateLabel, prices.join('   '), move, note].filter(Boolean).join(' · '));
+    const shownDate = compact ? inspectionDate(dateLabel, year) : dateLabel;
+    const digits = compact ? this.indexDigits() : null;
+    const points = (value: number) => formatPrice(value, digits ?? 2);
+    renderInspectionHeader(this.header, shownDate, prices, move, note,
+      [dateLabel, prices.join('   '), move, note].filter(Boolean).join(' · '),
+      digits !== null ? {
+        date: shownDate.replace(' 日K', ''),
+        prices: [`O ${points(b.open)}`, `H ${points(b.high)}`, `L ${points(b.low)}`, `C ${points(b.close)}`],
+        change: formatCandleChange(change, previous, Math.abs(change) < 10 ? price : points),
+      } : undefined);
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
     const studies = this.legend ?? this.header.parentElement?.querySelector<HTMLElement>('.mexc-inspect-studies');
@@ -1346,6 +1371,10 @@ export class ChartEngine {
           : format === 'volume'
             ? compactVolume ? inspectionVolume(value, volumeSymbol, average) : formatMarketVolume(value, volumeSymbol, average && marketVolumeUnit(volumeSymbol) === '股' ? 0 : 3)
             : formatPrice(value, 2);
+      const digits = this.indexDigits();
+      const short = hidden || value === null || !compactVolume ? null
+        : format === 'volume' ? indexVolumeShort(value, volumeSymbol, average)
+        : digits !== null ? formatPrice(value, digits) : null;
       const measured = format === 'volume' && !hidden && value !== null;
       const observation = measured && auctionWithoutSize && !target.hasAttribute('data-volume-average');
       const unknownTaiwanIndex = format === 'volume' && !hidden && !target.hasAttribute('data-volume-average') && !!bar
@@ -1355,6 +1384,7 @@ export class ChartEngine {
         && !!bar && format === 'volume' && target.hasAttribute('data-volume-average') && value === null;
       if (unknownTaiwanIndex || incompleteOtcAverage) target.textContent = '—';
       else if (observation) target.textContent = '量未提供';
+      setPhoneText(target, unknownTaiwanIndex || incompleteOtcAverage || observation ? null : short);
       const fullVolume = measured ? formatMarketVolume(value, volumeSymbol) : '';
       const exact = measured && taiwanLots && Math.abs(value) >= 1000 ? formatMarketVolumeDetail(value, volumeSymbol) : '';
       const title = incompleteOtcAverage ? '近 20 個交易日沒有完整、同口徑的成交量，無法計算 MA20。'
@@ -1410,6 +1440,7 @@ export class ChartEngine {
       ?.querySelectorAll('[data-indicator-value], [data-volume-average], [data-volume-value]')
       .forEach((target) => {
         target.textContent = 'N/A';
+        setPhoneText(target, null);
         target.removeAttribute('title');
       });
   }

@@ -86,6 +86,11 @@ test('approved chart alerts persist across periods and hold series can be inspec
   await expect(legend).toHaveText(/^\d{4}\/\d{2}\/\d{2} · 策略 /);
   await expect(panel.locator('.backtest-results')).toContainText('賣出證交稅 30 bp');
   const before = await legend.textContent();
+  // The cursor reads each day as it moves and gives the last day back when it leaves.
+  await chart.hover();
+  await expect(legend).not.toHaveText(before!);
+  await page.mouse.move(1, 1);
+  await expect(legend).toHaveText(before!);
   await chart.click();
   await expect(legend).not.toHaveText(before!);
   await legend.scrollIntoViewIfNeeded();
