@@ -17,7 +17,15 @@ MISSING_TABLE_CODES = frozenset({"42P01", "PGRST205"})
 
 
 class CloudStorageDenied(PermissionError):
-    """The user has not authorized server storage, or policy cannot be verified."""
+    """The user has not authorized server storage."""
+
+
+class CloudStorageUnavailable(PermissionError):
+    """The grant could not be read right now. Access stays denied, but this is an outage, not a choice.
+
+    Deliberately not a CloudStorageDenied: a caller that treats "not enrolled" as
+    a normal, successful skip must not hide an outage the same way.
+    """
 
 
 def admin_user_id():
@@ -31,12 +39,12 @@ def is_public_report_owner(user_id):
     )
 
 
-def storage_mode(user_id, rest_url, *, headers=None, request=None):
+def _read_storage_mode(user_id, rest_url, *, headers=None, request=None):
     """Read one existing grant. Never POST/UPSERT a record or trust a client claim.
 
     The existing owner retains cloud access while bootstrapping the new table. A
     real owner's explicit `device`/`none` row overrides that default. Transport,
-    malformed responses, and all other database errors deny access to everyone.
+    malformed responses, and all other database errors return None: no answer.
     """
     if not ACCOUNT_KEY.fullmatch(str(user_id or "")):
         return "none"
@@ -58,22 +66,28 @@ def storage_mode(user_id, rest_url, *, headers=None, request=None):
         if response.status_code >= 400:
             if isinstance(body, dict) and body.get("code") in MISSING_TABLE_CODES:
                 return owner_default
-            return "none"
+            return None
         if not isinstance(body, list) or len(body) > 1:
-            return "none"
+            return None
         if not body:
             return owner_default
         row = body[0]
         if not isinstance(row, dict) or row.get("line_user_id") != user_id:
-            return "none"
+            return None
         value = row.get("storage_mode")
-        return value if value in STORAGE_MODES else "none"
+        return value if value in STORAGE_MODES else None
     except (requests.RequestException, ValueError, TypeError, AttributeError):
-        return "none"
+        return None
+
+
+def storage_mode(user_id, rest_url, *, headers=None, request=None):
+    """The verified grant; an unreadable one is "none", so every caller fails closed."""
+    return _read_storage_mode(user_id, rest_url, headers=headers, request=request) or "none"
 
 
 def require_cloud_storage(user_id, rest_url, *, headers=None, request=None):
-    if storage_mode(user_id, rest_url, headers=headers, request=request) != "cloud":
-        raise CloudStorageDenied(
-            "Account cloud storage is disabled or permission is unavailable"
-        )
+    mode = _read_storage_mode(user_id, rest_url, headers=headers, request=request)
+    if mode is None:
+        raise CloudStorageUnavailable("Account storage permission is temporarily unavailable")
+    if mode != "cloud":
+        raise CloudStorageDenied("Account cloud storage is disabled")
