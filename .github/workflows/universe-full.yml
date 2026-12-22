@@ -102,6 +102,20 @@ jobs:
           ENTRY_SUCCESS_EVENT: ${{ (github.event_name == 'workflow_dispatch' && inputs.delivery) && 'schedule' || github.event_name }}
         run: python scripts/entry_success_schedule.py --event "$ENTRY_SUCCESS_EVENT"
 
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: pip install -c requirements.txt --quiet pandas requests 'curl_cffi>=0.7,<1' exchange-calendars
+
+      # A weekly run can precede calibration. Repair only its label once the
+      # published CSV has the exact US session; never use the bootstrap seed.
+      - name: Fill missing US regime in the saved weekly report
+        if: steps.entry_success_gate.outputs.run == 'false' && inputs.entry_success != 'skip'
+        run: python -u scripts/build_full_market_breakouts.py --fill-missing-us-regime
+
       # These derived calibration inputs are checked in beside their code as a read-only
       # seed. Restore the durable generated copy when it exists; initialize it once
       # after first deploy or if generated storage is reset.
@@ -115,14 +129,6 @@ jobs:
           if [ ! -f docs/report/breadth-us-history.csv ]; then
             cp scripts/breadth_signals/bootstrap/breadth-us-history.csv docs/report/breadth-us-history.csv
           fi
-
-      - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        with:
-          python-version: '3.12'
-
-      - name: Install dependencies
-        run: pip install -c requirements.txt --quiet pandas requests 'curl_cffi>=0.7,<1' exchange-calendars
 
       # 最近一次保存的日 K 快取（key 每次不同，restore-keys 取最新的一份）
       - name: Restore daily-bar cache
@@ -280,11 +286,16 @@ jobs:
             --archive-dir .cache/kline-archive \
             --out docs/report/breadth-signals.json \
             --stage-directory "$stage"
-          printf 'base=%s\n' "$base" >> "$GITHUB_OUTPUT"
+          printf 'base=%s\nhistory=%s\n' "$base" "$stage/breadth-us-history.csv" >> "$GITHUB_OUTPUT"
 
       - name: Build full-market entry success rates
         if: always() && !cancelled() && steps.entry_success_gate.outputs.run == 'true'
-        run: python -u scripts/build_full_market_breakouts.py --cache-dir .cache/universe-full
+        env:
+          STAGED_US_HISTORY: ${{ steps.notice_soft_05.outcome == 'success' && steps.notice_soft_05.outputs.history || '' }}
+        run: |
+          args=()
+          if [[ -n "$STAGED_US_HISTORY" ]]; then args+=(--us-breadth-history "$STAGED_US_HISTORY"); fi
+          python -u scripts/build_full_market_breakouts.py --cache-dir .cache/universe-full "${args[@]}"
 
       - id: notice_soft_06
         name: Build market risk warnings

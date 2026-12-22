@@ -3,9 +3,12 @@ from datetime import datetime
 import json
 import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
+
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
@@ -102,6 +105,39 @@ class EntrySuccessScheduleTests(unittest.TestCase):
         self.assertIn("always()", publish)
         self.assertNotIn("entry_success_gate", publish)
         self.assertIn("entry_success:", workflow)
+
+    def test_weekly_breakouts_consume_only_the_current_successful_daily_breadth_stage(self):
+        jobs = yaml.safe_load((ROOT / ".github/workflows/universe-full.yml").read_text())["jobs"]
+        steps = next(job["steps"] for job in jobs.values() if "archive_payload" in job.get("outputs", {}))
+        names = [step.get("name") for step in steps]
+        breadth = names.index("Build full-market breadth")
+        daily = names.index("Build breadth trading signals")
+        entry = names.index("Build full-market entry success rates")
+        publish = names.index("Publish paired daily US breadth history and signals")
+        self.assertLess(breadth, daily)
+        self.assertLess(daily, entry)
+        self.assertLess(entry, publish)
+        repair = names.index("Fill missing US regime in the saved weekly report")
+        self.assertLess(names.index("Restore generated inputs"), repair)
+        self.assertLess(repair, names.index("Seed missing breadth signal inputs"))
+        self.assertLess(repair, names.index("Publish owned outputs to generated and durable records to main"))
+        self.assertIn("steps.entry_success_gate.outputs.run == 'false' && inputs.entry_success != 'skip'", steps[repair]["if"])
+        self.assertIn("scripts/build_full_market_breakouts.py --fill-missing-us-regime", steps[repair]["run"])
+        owners = json.loads((ROOT / ".github/generated-paths.json").read_text())["owners"]
+        self.assertIn("docs/report/breakouts.json", owners["universe"])
+        producer = steps[daily]["run"]
+        self.assertIn('stage="$RUNNER_TEMP/breadth-daily-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"', producer)
+        self.assertLess(producer.index('--stage-directory "$stage"'), producer.index('"$stage/breadth-us-history.csv"'))
+        self.assertIn(f"steps.{steps[daily]['id']}.outcome == 'success' && steps.{steps[daily]['id']}.outputs.history",
+                      steps[entry]["env"]["STAGED_US_HISTORY"])
+        # Exercise the actual shell arguments without running a job or touching market data.
+        command = 'python() { printf "%s\\n" "$@"; }\n' + steps[entry]["run"]
+        for path in ("", "/runner temp/staged/breadth-us-history.csv"):
+            with self.subTest(path=path):
+                result = subprocess.run(["bash", "-eu", "-c", command], env={**os.environ, "STAGED_US_HISTORY": path},
+                                        text=True, capture_output=True, check=True)
+                expected = ["-u", "scripts/build_full_market_breakouts.py", "--cache-dir", ".cache/universe-full"]
+                self.assertEqual(result.stdout.splitlines(), expected + (["--us-breadth-history", path] if path else []))
 
     def test_opted_in_external_delivery_keeps_the_saturday_refresh(self):
         workflow = (ROOT / ".github/workflows/universe-full.yml").read_text()

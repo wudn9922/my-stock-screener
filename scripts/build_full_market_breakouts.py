@@ -96,9 +96,9 @@ def load_inputs(cache_dir, today):
 
 
 
-def attach_regime_histories(inputs, report_dir, archive):
+def attach_regime_histories(inputs, report_dir, archive, *, us_history=None):
     if "us" in inputs:
-        inputs["us"]["regimeBreadth"] = regimes.us_history(report_dir / "breadth-us-history.csv")
+        inputs["us"]["regimeBreadth"] = regimes.us_history(us_history or report_dir / "breadth-us-history.csv")
     if "tw" in inputs:
         spec = inputs["tw"]
         published = regimes.tw_history(report_dir / "breadth.json", require_liquidity=True)
@@ -218,6 +218,25 @@ def verified_prior(key, market):
             and latest["strategies"] == market["windows"]["1m"]["strategies"])
 
 
+def fill_missing_us_regime(report_path, history_path):
+    """Repair only the mutable report's missing label after canonical history catches up."""
+    try:
+        report = json.loads(Path(report_path).read_text(encoding="utf-8"))
+        us = report["markets"]["us"]
+        if (report["version"] != bo.BREAKOUTS_JSON_VERSION or us["scope"] != "full" or us.get("update")
+                or us["currentRegime"] is not None):
+            return False
+        reading = regimes.regime(regimes.us_history(history_path).get(us["asOf"]))
+        if reading is None or not verified_prior("us", us):
+            return False
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        return False  # An incomplete/future-format report is not a repair target.
+    us["currentRegime"] = reading
+    write_json_atomic(report_path, report)
+    print(f"US {us['asOf']}：依已發布的同日寬度補上 {reading}；未重算週報。")
+    return True
+
+
 def archive_snapshot(report_path, as_of):
     """Keep immutable reports at least 20 calendar days apart, on available data dates.
 
@@ -281,12 +300,20 @@ def main(argv=None):
     parser.add_argument("--out", default=bo.DEFAULT_OUT)
     parser.add_argument("--breadth-dir", type=Path, default=Path(bo.DEFAULT_OUT).parent,
                         help="Published breadth.json and breadth-us-history.csv (independent of output path)")
+    parser.add_argument("--us-breadth-history", type=Path,
+                        help="Use the US history CSV from this run's completed daily breadth stage")
+    parser.add_argument("--fill-missing-us-regime", action="store_true",
+                        help="Fill only a null US currentRegime in the latest report using published same-day history")
     parser.add_argument("--previous", help="Read-only published baseline for offline replay")
     args = parser.parse_args(argv)
+    if args.fill_missing_us_regime:
+        fill_missing_us_regime(args.out, args.breadth_dir / "breadth-us-history.csv")
+        return 0
     now = datetime.now(timezone.utc).replace(microsecond=0)
     try:
         inputs = load_inputs(args.cache_dir, now.date().isoformat())
-        attach_regime_histories(inputs, args.breadth_dir, Path(args.cache_dir).parent / "kline-archive")
+        attach_regime_histories(inputs, args.breadth_dir, Path(args.cache_dir).parent / "kline-archive",
+                               us_history=args.us_breadth_history)
         payload = build_payload(inputs, now.isoformat())
         problems = coverage_problems(payload)
         resolve_coverage(payload, args.previous or args.out, problems, verified_prior)
