@@ -32,7 +32,7 @@ def config(**overrides):
 
 def row(symbol, **values):
     base = {"symbol": symbol, "name": f"{symbol} Inc. Common Stock", "close": 100, "changePct": 1,
-            "volume": 1_000_000, "turnover20": 50_000_000, "r5": 2, "r21": 10, "rs21": 5, "ma20": 3,
+            "volume": 1_000_000, "turnover20": 200_000_000, "r5": 2, "r21": 10, "rs21": 5, "ma20": 3,
             "atrPct": 3, "fromHi52": -20, "asOf": DAY, "industry": f"Industry {symbol}", "dataAnomaly": None}
     base.update(values)
     return [base[field] for field in FIELDS]
@@ -55,8 +55,8 @@ def build(rows, *, themes=None, trending=None, load=lambda _: None, settings=Non
 class UsHotBuilderTests(unittest.TestCase):
     def test_eligibility_boundaries(self):
         result = build([
-            row("EDGE", close=5, turnover20=20_000_000), row("CHEAP", close=4.99),
-            row("THIN", turnover20=19_999_999), row("WEAK", rs21=0), row("DOWN", changePct=-1, r5=0),
+            row("EDGE", close=5, turnover20=100_000_000), row("CHEAP", close=4.99),
+            row("THIN", turnover20=99_999_999), row("WEAK", rs21=0), row("DOWN", changePct=-1, r5=0),
             row("BOUNCE", changePct=-1, r5=1), row("ODD", dataAnomaly="r63"),
             row("STALE", asOf="2026-12-18"), row("SHELL", industry="Blank Checks"),
         ])
@@ -74,6 +74,15 @@ class UsHotBuilderTests(unittest.TestCase):
         self.assertEqual([r["rank"] for r in result["rows"]], list(range(1, 21)))
         self.assertEqual(sum(s.startswith("S") for s in symbols), 4)
         self.assertEqual(sum(s.startswith("GOOG") for s in symbols), 1)
+
+    def test_overextended_names_are_capped_in_rank_order(self):
+        # The names that already ran have the most turnover, so they lead the ranking.
+        rows = [row(f"RUN{i}", r21=50, volume=9_000_000 - i) for i in range(8)]
+        rows += [row(f"Z{i:02}", volume=100_000) for i in range(30)]
+        result = build(rows)
+        ran = [r["symbol"] for r in result["rows"] if r["state"] == "已漲太多"]
+        self.assertEqual(ran, [f"RUN{i}" for i in range(5)])
+        self.assertEqual(len(result["rows"]), 20)
 
     def test_strongest_current_theme_replaces_industry_and_future_theme_is_ignored(self):
         themes = {"asOf": "2026-12-18", "themes": [

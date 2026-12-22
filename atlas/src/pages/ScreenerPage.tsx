@@ -230,7 +230,8 @@ function ScreenerView({
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
         setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={mode=>{columns.reset();setDisplayMode(mode)}}
         scopedResults={scopedResults} fixedDailyGroup={fixedDailyGroup} reportDay={reportDay}
-        resultCount={resultCount} groupDateText={groupDateText}         universePending={universePending} noteOpen={noteOpen} setNoteOpen={setNoteOpen} openChart={openChart}
+        resultCount={resultCount} groupDateText={groupDateText}
+        universePending={universePending} noteOpen={noteOpen} setNoteOpen={setNoteOpen} openChart={openChart}
       />
       <ScreenerResultList columns={columns}
         source={source} results={results} group={group} compact={compact} filters={filters} query={query}

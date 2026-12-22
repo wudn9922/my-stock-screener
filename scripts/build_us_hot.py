@@ -195,12 +195,18 @@ def build(universe, themes, trending, load_bars, now, config=CONFIG):
         scored[symbol] = (sum(weights[key] * value for key, value in ranks.items()) / sum(weights.values()), ranks)
 
     selection = config["selection"]
-    used, companies, picked = Counter(), set(), []
+    used, companies, picked, states, recent_highs = Counter(), set(), [], {}, {}
     for symbol in sorted(candidates, key=lambda s: (-scored[s][0], -ratios[s], s)):
         # Two share classes of one company take one place.
         company = re.split(r"\s+(?:Class|Common|Ordinary|American)\b", str(candidates[symbol].get("name") or symbol))[0]
         if used[groups[symbol]["key"]] >= selection["maxPerGroup"] or company in companies:
             continue
+        recent_highs[symbol] = near_recent_high(load_bars(symbol), candidates[symbol], as_of, config)
+        state = classify(candidates[symbol], recent_highs[symbol], config)
+        # Strength ranking favours names that already ran; keep room for ones that have not.
+        if state == "已漲太多" and list(states.values()).count(state) >= selection["maxOverextended"]:
+            continue
+        states[symbol] = state
         used[groups[symbol]["key"]] += 1
         companies.add(company)
         picked.append(symbol)
@@ -211,8 +217,7 @@ def build(universe, themes, trending, load_bars, now, config=CONFIG):
     output, without_bars = [], 0
     for rank, symbol in enumerate(picked, 1):
         row, group = candidates[symbol], groups[symbol]
-        recent_high = near_recent_high(load_bars(symbol), row, as_of, config)
-        without_bars += recent_high is None
+        without_bars += recent_highs[symbol] is None
         output.append({
             "rank": rank, "symbol": symbol, "name": row.get("name") or symbol, "close": row["close"],
             "changePct": row.get("changePct"), "volumeRatio": round(ratios[symbol], 2),
@@ -220,7 +225,7 @@ def build(universe, themes, trending, load_bars, now, config=CONFIG):
             "theme": group["theme"], "industry": row.get("industry") or None,
             "score": round(scored[symbol][0], 4),
             "reasons": reasons(row, ratios[symbol], group, scored[symbol][1]),
-            "trending": symbol in hot, "state": classify(row, recent_high, config),
+            "trending": symbol in hot, "state": states[symbol],
         })
     return {"version": 1, "rules": config["rules"], "market": "US", "asOf": as_of,
             "generatedAt": universe.get("generatedAt"), "themesAsOf": themes_as_of,
