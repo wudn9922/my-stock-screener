@@ -53,6 +53,10 @@ describe('warrant underlying price evidence', () => {
     expect(pick({ ...mis, source: 'unverified' })).toBeNull();
     const end = Date.parse(today + 'T13:30:00+08:00');
     expect(warrantObservedPrice(row.symbol, { ...q(end / 1000 - 60), retrievedAt: end / 1000 }, end + 1, today, c)).toBeNull();
+    const index = (minute: number) => warrantObservedPrice('^TWII', { ...mis, symbol: '^TWII', asOf: end / 1000 + minute * 60,
+      retrievedAt: end / 1000 + 3600 }, end + 3_600_000, today, c);
+    expect(index(3)).toEqual({ price: 115, day: today, basis: 'closing-print' });
+    expect(index(16)).toBeNull();
     for (const value of [q(close / 1000 - 1), q(now / 1000 + 1), q(now / 1000 - 3600),
       { ...q(now / 1000), cacheStatus: 'stale' as const }, { ...q(now / 1000), dataState: 'simulated' as const },
       { ...q(now / 1000), symbol: '2330.TWO' }, { ...q(now / 1000), regularSessionPrint: undefined }])

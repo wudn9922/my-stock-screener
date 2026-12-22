@@ -21,7 +21,8 @@ export function warrantObservedPrice(symbol: string, quote: Quote | null, now: n
   if (!proof) return null;
   const day = warrantDate(quote.asOf * 1000), session = calendar.sessionForDate('TW', day);
   if (!session) return null;
-  if (day === completedDay && quote.asOf === session.close)
+  // The closing auction may be stamped seconds late, and an index's final value comes at 13:33 (as taiwanIndexObservation).
+  if (day === completedDay && quote.asOf >= session.close && quote.asOf <= session.close + 900)
     return { price: quote.price, day, basis: 'closing-print' };
   // Allow delayed exchange observations, but never an old/open-only daily candle as a current estimate.
   if (day === warrantDate(now) && quote.asOf >= session.open && now < session.close * 1000
