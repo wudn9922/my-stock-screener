@@ -23,10 +23,11 @@ async function middleDay(page: Page, host: Locator, readout: Locator) {
   const box = (await plotOf(host).boundingBox())!;
   await page.mouse.move(box.x + box.width / 2 + 2, box.y + box.height / 2);
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
-  await expect(readout).toHaveText(/\d{4}[-/]\d{2}[-/]\d{2}/);
-  const [year, month, day] = (await readout.textContent())!.match(/(\d{4})[-/](\d{2})[-/](\d{2})/)!.slice(1).map(Number);
+  await expect(readout).toHaveText(/\d{2}[-/]\d{2}/);
+  // Candle readouts leave out the current year.
+  const [, year, month, day] = (await readout.textContent())!.match(/(?:(\d{4})[-/])?(\d{2})[-/](\d{2})/)!;
   await page.mouse.move(1, 1);
-  return Date.UTC(year!, month! - 1, day!) / 86_400_000;
+  return Date.UTC(year ? Number(year) : new Date().getFullYear(), Number(month) - 1, Number(day)) / 86_400_000;
 }
 const expectNear = (day: number, expected: number, days: number, at: number[]) =>
   expect(Math.abs(day - expected), `middle of the chart at ${at.join('×')} moved by ${day - expected} days`).toBeLessThanOrEqual(days);
@@ -110,11 +111,18 @@ test('the warning charts keep every point, or the part the reader zoomed to', as
 
 test('the monthly success bars all stay on screen', async ({ page }) => {
   await mockSite(page);
-  await page.route('**/report/breakouts.json', route => route.fulfill({ json: sample('breakouts/breakouts.sample.json') }));
+  const payload = sample('breakouts/breakouts.sample.json'), market = payload.markets.tw;
+  market.monthly = { intervalMonths: 1, referenceDate: market.asOf, points: Array.from({ length: 7 }, (_, index) => {
+    const strategies = structuredClone(market.windows['1m'].strategies), date = `2026-${String(index + 4).padStart(2, '0')}-09`;
+    strategies.swingHigh.comparison.rules.hold5 = { wins: 110, failures: 110, evaluatedN: 220, winRate: 50 };
+    return { targetDate: date, asOf: date, evaluated: 900, universeCount: 1000, status: 'ok', strategies };
+  }) };
+  await page.route('**/report/breakouts.json', route => route.fulfill({ json: payload }));
   await page.route('**/report/breakouts-history.json', route => route.fulfill({ json: { version: 1, intervalDays: 20, snapshots: [] } }));
   await resize(page, landscape);
   await page.goto('./?page=markets&market=tw');
-  const chart = page.locator('section.breakout-card .bo-history-chart').first();
+  const card = page.locator('section.breakout-card'), chart = card.locator('.bo-row[data-method="swingHigh"] .bo-history-chart');
+  await card.getByRole('combobox', { name: '成功率顯示月數' }).selectOption('0');
   await chart.scrollIntoViewIfNeeded();
   await expect(chart.locator('canvas').first()).toBeVisible();
   /** Bars crossing a line just above the time axis, read from the painted canvas. */
@@ -129,11 +137,9 @@ test('the monthly success bars all stay on screen', async ({ page }) => {
     }
     return count;
   });
-  await expect.poll(bars).toBeGreaterThan(2);
-  const all = await bars();
-  for (const size of [portrait, narrow, [360, 740], landscape]) {
+  for (const size of [landscape, portrait, narrow, [360, 740], landscape]) {
     await resize(page, size);
-    await expect.poll(bars, { message: size.join('×') }).toBe(all);
+    await expect.poll(bars, { message: size.join('×') }).toBe(7);
   }
 });
 

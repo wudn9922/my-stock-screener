@@ -305,11 +305,12 @@ export function MiniChart({
     }) : undefined;
     const scale = chart.timeScale();
     let rangeFrame = 0;
-    const showRange = (range: LogicalRange | null) => {
+    const showRange = () => {
       cancelAnimationFrame(rangeFrame);
       rangeFrame = requestAnimationFrame(() => {
         // Native pan/pinch updates the readout without React or persistence on
         // pointer movement. The range remains owned by Lightweight Charts.
+        const range = scale.getVisibleLogicalRange();
         if (countRef.current && range)
           countRef.current.value = String(Math.min(barsRef.current?.length ?? bars.length, Math.round(range.to - range.from + 1)));
       });
@@ -318,6 +319,8 @@ export function MiniChart({
       scale.subscribeVisibleLogicalRangeChange(showRange);
       const view = viewRef.current?.symbol === symbol ? viewRef.current.range : null;
       keeper.move(view && view.to < source.length + 10 ? view : { from: miniChartStart(source, initialMonths), to: source.length - 1 });
+      // A chart that already fits every candle reports no range change of its own.
+      showRange();
     } else keeper.show(() => scale.fitContent());
     return () => {
       viewRef.current = { symbol, range: scale.getVisibleLogicalRange() };
