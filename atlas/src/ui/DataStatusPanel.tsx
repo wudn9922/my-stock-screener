@@ -21,6 +21,7 @@ import { PageState } from "./PageState";
 import { marketCalendar } from "../market-data/MarketCalendar";
 import { HelpDisclosure } from "./HelpDisclosure";
 import { ArchiveHealthSection } from "./ArchiveHealthSection";
+import { FinancialsAuditSection } from "./FinancialsAuditSection";
 import "./dataStatus.css";
 
 const taipei = (value: string | null) =>
@@ -163,6 +164,7 @@ export function DataStatusPanel() {
   const allOk = counts.ok === total;
   const digestWarning = data.artifactOutcomes && !["updated", "unchanged"].includes(data.artifactOutcomes.stockDigest?.status ?? "");
   const archiveWarning = Object.values(data.archiveHealth?.metrics ?? {}).some(metric => metric.state === "warning");
+  const auditWarning = data.financialsAudit?.lanes.some(lane => lane.status === "late" || lane.status === "stale");
   return (
     <section className="data-status-panel" aria-label="資料狀態">
       <div className="console-card data-status-summary">
@@ -172,7 +174,7 @@ export function DataStatusPanel() {
         </p>}
         <p className="data-status-summary-label" role="status">
           {total === 0 ? "目前沒有適用的即時狀態檢查" : allOk
-            ? (inactive ? "其餘時效檢查正常" : (digestWarning || archiveWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
+            ? (inactive ? "其餘時效檢查正常" : (digestWarning || archiveWarning || auditWarning || Object.values(data.heldInputs ?? {}).some(hold => (hold?.count ?? 0) > 0)
               ? "新鮮度全部正常" : "全部正常"))
             : (counts.retained ? counts.retained + " 項更新失敗但仍有效・" : "") + `${counts.late} 項延遲・${counts.stale} 項過期・${counts.missing} 項缺少`}
         </p>
@@ -181,6 +183,7 @@ export function DataStatusPanel() {
           {taipei(data.generatedAt)}（台灣時間）
           {inactive && " · 檢查時為非延長盤，該列不計入摘要"}
         </p>
+        {auditWarning && <p>財報自動補件有警示，請看下方「財報完整度」。</p>}
         <button
           type="button"
           className="ghost-button"
@@ -189,6 +192,7 @@ export function DataStatusPanel() {
           重新載入狀態
         </button>
       </div>
+      {data.financialsAudit && <FinancialsAuditSection audit={data.financialsAudit} />}
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
       {data.archiveStaleUS && <ArchiveStaleUS audit={data.archiveStaleUS} />}
       <HeldInputs holds={data.heldInputs} />

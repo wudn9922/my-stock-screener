@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta, timezone
 from functools import lru_cache
 from http.client import HTTPException
@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 import exchange_calendars as xcals
 
 if __package__:
-    from . import (artifact_outcomes, data_status_history, ma_selector_health, market_holds, monthly_revenue_outcome,
+    from . import (artifact_outcomes, data_status_history, financials_audit, ma_selector_health, market_holds, monthly_revenue_outcome,
                    workflow_cadence, workflow_delivery_status)
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
@@ -28,6 +28,7 @@ if __package__:
 else:
     import artifact_outcomes
     import data_status_history
+    import financials_audit
     import market_holds
     import ma_selector_health
     import monthly_revenue_outcome
@@ -783,6 +784,24 @@ def held_inputs(universe, report_dir, now):
     return diagnostics, checkpoints
 
 
+def statement_audit(report, now):
+    """financials_audit for this moment; its history lives in the data-status.json being replaced."""
+    try:
+        previous = json.loads((report / "data-status.json").read_text())
+    except (OSError, ValueError):
+        previous = None
+    rotation = next(source for source in SOURCES if source.id == "us-sec-market-rotation")
+    # fundamentals.yml starts at 19:37 UTC on the day of the 05:30 UTC close.
+    sources = {"tw": replace(rotation, calendar="XTAI", publish_minutes=18 * 60)}
+
+    def sessions_behind(lane, day):
+        source = sources.get(lane, rotation)
+        return lag_days(source, day, expected_date(source, now))
+
+    return financials_audit.audit(report, now, sessions_behind,
+                                  previous.get("financialsAudit") if isinstance(previous, dict) else None)
+
+
 def upcoming_warning(report, now):
     """A failed event refresh is not a new trading day or a fresh event snapshot."""
     try:
@@ -984,6 +1003,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     universe = loaded.get("universe.json", (None, None))[0]
     result["archiveStaleUS"] = market_holds.stale_us_observation(universe, now)
     result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
+    result["financialsAudit"] = statement_audit(Path(root) / "docs/report", now)
     return result
 
 

@@ -63,7 +63,7 @@ operating cash flow cells are filled from the official MOPS summary reports, req
 
 State: <report-dir>/fundamentals/tw-financials-finmind.json: the verdicts (with evidence), per stock
 [checked day, newest quarter, "ok" | "empty"], historyStart for completed history windows, the type / origin_name
-pairs seen per dataset, and "gaps" / "gapsSince" / "mopsPages" (format in tw_statement_gaps.py).
+pairs seen per dataset, and "gaps" / "gapsSince" / "gapsCheckedOn" / "mopsPages" (format in tw_statement_gaps.py).
 Status lines: "FinMind statements DONE" (every listed stock fetched once), "PAUSED" (time budget, --limit, or
 FinMind's request limit: run the same command again), "STOPPED" (token refused, or failures in a row).
 """
@@ -1204,7 +1204,7 @@ def write_stock(out_dir, symbol, annual, quarterly, flags, now, today, *, intere
 def empty_state():
     return {"modes": {"pl": None, "cf": None, "evidence": {}}, "fetch": {}, "types": {},
             "interestRules": {}, "historyStart": {},
-            "gaps": {}, "gapsSince": None, "mopsPages": {}}
+            "gaps": {}, "gapsSince": None, "gapsCheckedOn": None, "mopsPages": {}}
 
 
 def load_state(document):
@@ -1232,6 +1232,7 @@ def load_state(document):
         "historyStart": fmo.history_starts(document, checked),
         "gaps": document.get("gaps") if isinstance(document.get("gaps"), dict) else {},
         "gapsSince": document.get("gapsSince") if growth.parse_day(document.get("gapsSince")) else None,
+        "gapsCheckedOn": document.get("gapsCheckedOn") if growth.parse_day(document.get("gapsCheckedOn")) else None,
         "mopsPages": document.get("mopsPages") if isinstance(document.get("mopsPages"), dict) else {},
     }
 
@@ -1246,7 +1247,7 @@ def dump_state(state, now):
         "types": {dataset: state["types"][dataset] for dataset in sorted(state["types"])},
         "interestRules": dict(sorted(state.get("interestRules", {}).items())),
         "historyStart": dict(sorted(state.get("historyStart", {}).items())),
-        **{name: state[name] for name in ("gapsSince", "gaps", "mopsPages") if state.get(name)},
+        **{name: state[name] for name in ("gapsSince", "gapsCheckedOn", "gaps", "mopsPages") if state.get(name)},
     }
 
 
@@ -1464,6 +1465,8 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     # --tickers runs look at some stocks only; the others keep their record while they are in the listing.
     state["gaps"] = {**{code: row for code, row in state["gaps"].items() if code in state["fetch"] and code not in listing},
                      **found}
+    if not args.tickers:
+        state["gapsCheckedOn"] = today.isoformat()      # a quiet day changes nothing else in the file
     log(f"Statement gaps: {json.dumps(gaps.summary(found))} in {len(found)} stocks; MOPS report pages needed: "
         f"{json.dumps(sorted({key for keys in scan().values() for key in keys}))}")
 
