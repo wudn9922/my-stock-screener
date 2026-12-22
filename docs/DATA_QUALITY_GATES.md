@@ -47,7 +47,7 @@
 | `breakouts.json` | universe-full.yml:74-80,230,250 → scripts/build_full_market_breakouts.py:28,68-75,163-165,225-265；scripts/build_breakouts.py:80,444-471 | P | 全市場有效 >=90%；舊單獨 builder 最少 200 股票，缺市場不寫；週期 gate 不等於缺資料。 |
 | `breakouts-history.json` | universe-full.yml:230 → scripts/build_full_market_breakouts.py:177-223,225-254 | P | 由保留的 archive snapshots 重建 index；即使今日 coverage 失敗仍可重建既有索引，不覆蓋歷史觀測。 |
 | `breakouts-archive/*.json` | universe-full.yml:230 → scripts/build_full_market_breakouts.py:177-223,247-251；scripts/generated_branch.py:241-243 | P | 合法 ISO date、先通過同一 coverage gate；同日期快照不覆寫，append_only publisher。 |
-| `market-warnings.json` | universe-full.yml:232-239 → scripts/build_market_warnings.py:210-227,258,310-373；scripts/market_warnings_params.json | P | 有效標的比率/絕對數、指數最新完成日/代理量、兩市場都缺拒絕；部分指數失敗保留該市場，JSON finite validation。 |
+| `market-warnings.json` | universe-full.yml:232-239 → scripts/build_market_warnings.py:210-227,258,310-373；scripts/market_warnings_params.json | P | 有效標的比率/絕對數、指數最新完成日/代理量、兩市場都缺拒絕；部分指數失敗保留該市場，JSON finite validation；突破家數的封存／快取接合先比對重疊21日，平均差 >10% 不接合並留空。 |
 | `breakout-warning.json` | universe-full.yml:241-246 → scripts/build_breakout_warning.py:194-259 | G | 新增 evaluated/failedStocks；每市場失敗率 <=10%、前版有效數 >=85%，gate 拒絕整檔不寫。零訊號合法。 |
 | `market-closures.json` | universe-full.yml:124-152 → scripts/scan_market_closures.py:88-144,174-212；scripts/kline_archive.py（CLOSED_SESSION_MIN_SYMBOLS） | P | archive schema/hash/日期/invalidRows 與至少 50 symbols 的 closure evidence、保留 prior evidence；不把少量缺價視為休市。 |
 | `ipo-watch.json` | market-extras.yml:31-40 → scripts/build_market_extras.py:38-64,93-129 | G | Nasdaq 三個表均須明確提供 rows（陣列或 null）；空陣列及 null 均合法，缺欄位或錯誤型別拒絕、保留整檔並非0，extended quotes 收集不變。 |

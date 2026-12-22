@@ -48,6 +48,15 @@ python scripts/build_market_warnings.py --cache-dir .cache/universe-full --archi
 5. 灰底含未確認末段，會隨後續價格變動。圖表的歷史回算可更新，前瞻 CSV 首次紀錄永不重算。
 6. 本機試算使用先前由唯讀封存 commit `4c934296ac3bb1003d0d4a7f106d21a099cddb87` 種子重建、每檔保留320根的 universe-full 格式快取；名單日2026-10-25。不是本次重新下載的最新 Actions cache，資料日至台股2026-10-22、美股2026-10-23。PR 預覽明列原日期，不冒充當天即時資料或正式站已更新。
 
+### 快取起點與封存的接縫
+
+每檔快取約320根。突破要先有一個已確認的波段高點，所以快取剛開始的日子幾乎數不到突破：這是還沒量到，不是家數真的低。以永久封存（2021–2026）從台股16個、美股11個日期截斷重算，和完整歷史相比，第60個交易日中位數少算64%／82%，第100日少9%／15%，第150日以後最多差3.0%／2.4%。因此：
+
+- 日線起點後前150個交易日（`countWarmupSessions`）不採用快取家數，改用封存回算；封存自己的前150日也不採用。封存沒有就是 null，不補猜。有效值不到400個時，分位數為 null。
+- 接合前先比對兩邊都暖機完成的21個交易日，逐日平均差超過10%（或每千檔1次，取較大者）、或可比對不到11日，就不接合，相關日期留空並在 log 說明。
+- 同樣原因，這150日的 `market_success`、`leader_success` 與次數也是 null。封存只回算家數，不回算成功率。
+- 沒有 `countWarmupSessions` 的舊檔會自動修復一次。封存讀不到或接合被拒時記下 `checkedAsOf`，30天後才再試。`countReconstruction` 記錄回算範圍與名單日，分兩次回算時另列 `priorListingAsOf`。前瞻 CSV 不回填。
+
 研究原文與完整設計見 [ADR-028](architecture/ADR-028-market-warnings.md)。測試與實際數值見 PR 和 review package；Playwright WebKit 為模擬，沒有實體 iPhone 簽核。
 
 ## 休市日投影（2026-11-06）
