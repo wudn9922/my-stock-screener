@@ -255,6 +255,19 @@ class MarketRotationTests(unittest.TestCase):
             sec.company_facts.assert_not_called()
             self.assertNotIn("revenueCorrected", rotation.run(report, out, NOW, sec, max_facts=0))
 
+    def test_a_stored_loss_without_its_minus_sign_is_corrected_without_a_request(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"TMC": ("0000000001", 1, "2026-07-31")})
+            document = history("TMC")
+            document["quarterly"]["values"].update(epsDiluted=[0.14], netIncome=[-60_123_000], dilutedShares=[433_243_064])
+            (out / "TMC.json").write_text(json.dumps(document))
+            stats = rotation.run(report, out, NOW, sec, max_facts=0)
+            stored = json.loads((out / "TMC.json").read_text())
+            self.assertEqual(stored["quarterly"]["values"]["epsDiluted"], [-0.14])
+            self.assertEqual(stats["lossSignCorrected"], 1)
+            sec.company_facts.assert_not_called()
+            self.assertNotIn("lossSignCorrected", rotation.run(report, out, NOW, sec, max_facts=0))
+
     def test_fallback_is_capped_only_while_sec_frames_can_tell(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 1, "2026-07-31") for i in range(5)}
         for as_of, requested in (("2026-12-11", 2), ("2026-11-01", 5)):

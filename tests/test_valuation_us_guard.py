@@ -120,6 +120,31 @@ class NewerAnnualTests(unittest.TestCase):
             with self.subTest(reason):
                 self.assertIsNone(newer(record, quote, self.avgo()))
 
+    def same_year(self, stated, eps, income, shares, quarters, now=None):
+        document = annual_file("2025-12-31", eps, income, "2024-12-31")
+        document["annual"]["values"]["dilutedShares"] = [shares, shares]
+        document["quarterly"] = {"end": ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"], "values": {"epsDiluted": quarters}}
+        return valuation.newer_annual({"epsAnnual": stated, "annualPeriodEnd": "2025-12-31", "fiscalYear": 2025},
+                                      {"price": 100.0, "marketCap": 100.0 * (now or shares)}, document)
+
+    def test_a_proven_figure_replaces_a_contradicting_one_of_the_same_year(self):
+        for symbol, stated, eps, income, shares, quarters in (
+                ("ABNB: one quarter as the year", 1.03, 4.03, 2511e6, 623e6, [0.24, 1.03, 2.21, 0.55]),
+                ("DLR: a fourth, preferred dividends off", 0.895, 3.58, 1308.589e6, 347.81e6, [0.27, 2.94, 0.15, 0.22]),
+                ("CARG", 3.51, 1.55, 155.903e6, 100.41e6, [0.37, 0.22, 0.45, 0.51])):
+            with self.subTest(symbol):
+                self.assertEqual(self.same_year(stated, eps, income, shares, quarters), (eps, "2025-12-31", 2025))
+
+    def test_the_same_year_stays_without_proof(self):
+        year = (4.03, 2511e6, 623e6, [0.24, 1.03, 2.21, 0.55])
+        for reason, arguments, now in (
+                ("agrees", (4.0, *year), None), ("a missing quarter", (1.03, *year[:3], [0.24, None, 2.21, 0.55]), None),
+                ("quarters disagree", (1.03, *year[:3], [0.24, 1.03, 2.21, 1.55]), None),
+                ("between the two (WSO)", (11.44, 12.25, 496.8e6, 37.9e6, [1.93, 4.52, 3.98, 1.82]), None),
+                ("2-for-1 split since (SFBS)", (2.53, 5.06, 276.8e6, 54.7e6, [1.16, 1.12, 1.2, 1.58]), 109.3e6)):
+            with self.subTest(reason):
+                self.assertIsNone(self.same_year(*arguments, now=now))
+
     def test_eps_of_another_share_count_is_not_used(self):
         for symbol, price, shares, eps, income in (
                 ("ITP after a reverse split", 2.41, 0.5e6, -1.68, -24.36e6), ("ZSQR", 2.79, 53.2e6, -2.81, -11.9e6),
