@@ -1692,6 +1692,16 @@ def build_prompt(public, news, segments, row=None):
         included["metric"] = segments.get("metric", "operating-income")
         included["riskFactors"] = list(segments.get("riskFactors", []))
     verified = quantitative.prompt_facts(news, included)
+    if any(fact["kind"] == "earnings-trend" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " An earnings-trend quantitativeSource is computed by the program from the company's own "
+                  "quarterly statements: profit fell 10%+ year over year in each of the last two quarters, and 75% of "
+                  "the latest decline is carried into the next quarter. Its number is already the share of trailing "
+                  "net earnings, valid only until the next report. Cite it as the ratio when the supplied news or "
+                  "filings suggest the cause is still present; do not cite it when the decline came from a disclosed "
+                  "one-time charge, and say when one-time gains may flatter the latest quarter. When another cited "
+                  "source measures the same decline, such as company guidance, cite only the more conservative one and "
+                  "never add them. Refer to its quarter by the end date in its excerpt. Input:\n" + delimiter)
     risks = list(getattr(news, "risks", []))
     announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}
                      for i, item in enumerate(getattr(news, "announcements", []))]
@@ -2840,7 +2850,9 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     # TSMC's China share: the quarterly report when it could be read, else the annual 20-F on EDGAR.
     china = tsmc_report.receipts(public, current.date()) or tsmc_annual.receipts(public, current.date())
     issuer = [*china, *quantitative.curated_issuer_receipts(public, current.date())]
-    facts = (list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
+    # Two straight quarters of falling profit, carried one more quarter, comes first so it is never cut.
+    facts = (quantitative.earnings_trend_receipts(public, current.date())
+             + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices or releases or legal)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
