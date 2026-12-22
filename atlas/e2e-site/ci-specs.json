@@ -111,6 +111,10 @@
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
     },
+    "sentiment-warrants-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the sentiment and warrants pages per width."
+    },
     "financials-recovery.spec.ts": {
       "projects": ["desktop-chromium", "iphone-webkit"],
       "reason": "Check issuer identity and retained-report recovery in the actual financials view on desktop and iPhone."

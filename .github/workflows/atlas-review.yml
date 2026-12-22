@@ -480,6 +480,8 @@ jobs:
             atlas/test-results/site/**/batch20-sentiment-*.png
             atlas/test-results/site/**/a2-closed-header.png
             atlas/test-results/site/**/markets-layout-*.png
+            atlas/test-results/site/**/sentiment-layout-*.png
+            atlas/test-results/site/**/warrants-layout-*.png
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0

@@ -104,16 +104,18 @@ function MarketTable({ market, cohorts }: { market: SentimentMarket; cohorts: Se
   return (
     <section className="card sentiment-market" aria-labelledby={`sentiment-market-${market}`}>
       <h2 id={`sentiment-market-${market}`}>{label}</h2>
-      <table className="sentiment-table" aria-label={`${label}看多看空比例`}>
-        <thead><tr><th scope="col">樣本層別</th><th scope="col">情緒分布</th><th scope="col">樣本數</th></tr></thead>
-        <tbody>
+      {/* Above phone width the rows are laid out as grids, so the table roles are stated explicitly. */}
+      <table className="sentiment-table" role="table" aria-label={`${label}看多看空比例`}>
+        <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">樣本層別</th><th role="columnheader" scope="col">情緒分布</th><th role="columnheader" scope="col">樣本數</th></tr></thead>
+        <tbody role="rowgroup">
           {LAYER_KEYS.map(layer => {
             const data = cohorts[layer];
             const unit = layer === 'youtube' ? '支' : '則';
-            return <tr key={layer}>
-              <th scope="row">{LAYERS[layer]}{data?.basis_note && <small className="sentiment-basis">{data.basis_note}</small>}</th>
-              <td>{data ? <Distribution data={data} /> : <span className="sentiment-missing">未提供</span>}</td>
-              <td className="sentiment-count">{data ? `${number.format(data.sample_size)} ${unit}` : '—'}</td>
+            return <tr key={layer} role="row">
+              <th role="rowheader" scope="row">{LAYERS[layer]}</th>
+              <td role="cell" className="sentiment-distribution">{data ? <Distribution data={data} /> : <span className="sentiment-missing">未提供</span>}
+                {data?.basis_note && <small className="sentiment-basis">{data.basis_note}</small>}</td>
+              <td role="cell" className="sentiment-count">{data ? `${number.format(data.sample_size)} ${unit}` : '—'}</td>
             </tr>;
           })}
         </tbody>
