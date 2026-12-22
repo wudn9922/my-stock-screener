@@ -107,6 +107,10 @@
     "insider-buys.spec.ts"
   ],
   "focused": {
+    "themes-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the Taiwan and US themes page per width."
+    },
     "markets-layout.spec.ts": {
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
