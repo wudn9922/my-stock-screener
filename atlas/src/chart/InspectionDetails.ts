@@ -7,13 +7,16 @@ export function fitInspectionChips(strip: HTMLElement) {
   for (const row of rows) row.removeAttribute('data-inspection-folded');
   strip.removeAttribute('data-short-labels');
   more.hidden = true;
-  if (strip.clientWidth < 1 || strip.scrollWidth <= strip.clientWidth + 1) return;
+  // Phone Taiwan intraday charts flow the strip inline after the price, where it
+  // has no width of its own; the legend box is then what a long value overflows.
+  const box = strip.clientWidth < 1 && strip.parentElement ? strip.parentElement : strip;
+  if (box.clientWidth < 1 || box.scrollWidth <= box.clientWidth + 1) return;
   strip.setAttribute('data-short-labels', '');
-  if (strip.scrollWidth <= strip.clientWidth + 1) return;
+  if (box.scrollWidth <= box.clientWidth + 1) return;
   const order = rows.sort((a,b) => Number(b.matches('.mexc-inspect-volume') || !!b.querySelector('[data-volume-average]')) - Number(a.matches('.mexc-inspect-volume') || !!a.querySelector('[data-volume-average]')));
   const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
   more.textContent = '+' + rows.length; more.hidden = false;
-  let available = strip.clientWidth - more.offsetWidth - gap;
+  let available = box.clientWidth - more.offsetWidth - gap;
   const hidden: string[] = [];
   const widths = order.map(row => row.getBoundingClientRect().width);
   order.forEach((row,i) => {

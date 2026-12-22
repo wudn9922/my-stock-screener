@@ -32,17 +32,6 @@ async function paintedSeries(chart: Locator) {
   }, directional);
 }
 
-/** Opaque pixels in the top row of the price axis: any there belong to a label cut off by the edge. */
-async function clippedAxisPixels(chart: Locator) {
-  return chart.locator('.mini-chart-canvas tr:first-child td:last-child canvas').evaluateAll(canvases => canvases.reduce((sum, element) => {
-    const canvas = element as HTMLCanvasElement;
-    const context = canvas.getContext('2d');
-    if (!context || !canvas.width || !canvas.height) return sum;
-    const { data } = context.getImageData(0, 0, canvas.width, 1);
-    return sum + data.filter((value, index) => index % 4 === 3 && value > 0).length;
-  }, 0));
-}
-
 // market-chart needs a LINE login; these tests are about the market data it returns.
 test.beforeEach(({ page }) => mockMarketLogin(page));
 
@@ -67,14 +56,10 @@ test('market chart paints configured long MAs and volume, zooms independently an
   await expect.poll(async () => (await paintedSeries(chart)).volume).toBeGreaterThan(20);
   await chart.getByRole('button', { name: '放大圖表', exact: true }).click();
   await expect(count).toHaveText('87');
-  await expect.poll(() => clippedAxisPixels(chart)).toBe(0);
   await chart.getByRole('button', { name: '縮小圖表', exact: true }).click();
   await expect(count).toHaveText('131');
-  await expect.poll(() => clippedAxisPixels(chart)).toBe(0);
   await chart.getByRole('button', { name: '重設', exact: true }).click();
   await expect(count).toHaveText('130');
-  await expect(chart.locator('.mini-chart-canvas tr:first-child td:last-child canvas').first()).toBeVisible();
-  await expect.poll(() => clippedAxisPixels(chart)).toBe(0);
   await expect(page).toHaveURL(/page=markets&market=tw/);
   expect(await page.evaluate(() => document.scrollingElement!.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await card.screenshot({ path: info.outputPath('market-configured-ma-volume.png') });
@@ -84,6 +69,53 @@ test('market chart paints configured long MAs and volume, zooms independently an
   // The full chart shows the same daily index MAs as the mini chart (index.list is unavailable here: the report's set).
   await expect(page.locator('.indicator-chip .indicator-name')).toHaveText(['SMA 200', 'SMA 250']);
   expect(errors).toEqual([]);
+});
+
+test('the market chart never prints a price label cut off by the top edge', async ({ page }) => {
+  // Every text drawn on the price axis: how far its ink starts above (negative) or below the canvas edge.
+  await page.addInitScript(() => {
+    const original = CanvasRenderingContext2D.prototype.fillText;
+    const drawn: { canvas: HTMLCanvasElement; text: string; top: number }[] = [];
+    Object.defineProperty(window, 'miniAxisLabels', { value: () => drawn
+      .filter(label => label.canvas.matches('.mini-chart-canvas tr:first-child td:last-child canvas'))
+      .map(({ text, top }) => ({ text, top })) });
+    CanvasRenderingContext2D.prototype.fillText = function(text, ...args: [number, number, number?]) {
+      const matrix = this.getTransform();
+      drawn.push({ canvas: this.canvas as HTMLCanvasElement, text,
+        top: matrix.f / matrix.d + args[1] - this.measureText(text).actualBoundingBoxAscent });
+      return original.call(this, text, ...args);
+    };
+  });
+  await mockSite(page, { report: buildReport(3) });
+  // An index climbing to 52,000: the zoom levels below bring round thousands to within a few pixels of the edge.
+  await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === '^TWII' &&
+    url.searchParams.get('interval') === '1d', route => {
+    const packet = yahooChart('^TWII', '1d'), data = packet.chart.result[0]!;
+    const close = data.timestamp.map((_, i, all) => 38000 + 14000 * i / (all.length - 1));
+    data.meta.regularMarketPrice = 52000;
+    data.meta.chartPreviousClose = close.at(-2)!;
+    data.indicators.quote = [{ open: close.map(v => v - 20), high: close.map(v => v + 30), low: close.map(v => v - 60),
+      close, volume: close.map(() => 5e6) }];
+    return route.fulfill({ json: packet });
+  });
+  await page.goto('./?page=markets&market=tw');
+  const chart = page.getByRole('article', { name: '台灣加權指數', exact: true }).locator('.mini-chart');
+  await expect(chart).toHaveAttribute('data-status', 'ready');
+  const labels = () => page.evaluate(() =>
+    (window as Window & { miniAxisLabels?: () => { text: string; top: number }[] }).miniAxisLabels!());
+  await expect.poll(async () => (await labels()).some(label => /^5\d,?\d{3}/.test(label.text))).toBe(true);
+  const count = chart.getByLabel('顯示 K 線根數');
+  const step = async (button: string, times: number) => {
+    for (let i = 0; i < times; i++) {
+      await chart.getByRole('button', { name: button, exact: true }).click();
+      await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+    }
+  };
+  await expect(count).toHaveText('130');
+  await step('放大圖表', 5);
+  await expect(count).toHaveText('20');
+  await step('縮小圖表', 9);
+  expect((await labels()).filter(label => label.top <= -1)).toEqual([]);
 });
 
 test('an unconfigured market chart has volume and the display-only default EMA20, and unavailable data keeps controls disabled', async ({ page }) => {

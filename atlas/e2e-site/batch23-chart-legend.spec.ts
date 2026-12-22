@@ -3,6 +3,7 @@ import { test } from '../e2e-support/test';
 import { chartExamples } from '../e2e-support/chart-inspection-fixture';
 import { candlePaint } from '../e2e-support/candle-paint';
 import { touchSequence } from '../e2e-support/candle-touch';
+import { yahooChart } from './mocks';
 
 /** Batch 23 (TradingView feel):
  * A. the legend is always on the price pane, latest candle when idle;
@@ -201,6 +202,34 @@ for (const [market, name, url] of scenarios) {
       await expect.poll(async () => (await legendText(legend)).bad).toEqual([]);
       await expect(header).toHaveText(latest);
       await shot('idle-' + width);
+    }
+  });
+}
+
+// Taiwan intraday phones flow the values after the dated price row; long index volumes must still fit.
+for (const symbol of ['2330.TW', '^TWII']) {
+  test(`B23 ${symbol} 5m: every value stays whole on narrow phones`, async ({ page }) => {
+    test.skip(page.viewportSize()!.width > 480, 'phone layout only');
+    await chartExamples(page);
+    await page.route(url => url.pathname.endsWith('/market-chart') && url.searchParams.get('symbol') === symbol &&
+      url.searchParams.get('interval') === '5m', route => {
+      const packet = yahooChart(symbol, '5m'), data = packet.chart.result[0]!;
+      const start = Date.parse('2026-12-07T09:00:00+08:00') / 1000, base = symbol === '^TWII' ? 51000 : 1200;
+      const at = Array.from({ length: 40 }, (_, i) => i);
+      data.timestamp = at.map(i => start + i * 300);
+      data.meta.regularMarketTime = start + 39 * 300;
+      data.meta.regularMarketPrice = base + 40;
+      data.indicators.quote = [{ open: at.map(i => base + i), high: at.map(i => base + i + 5), low: at.map(i => base + i - 5),
+        close: at.map(i => base + i + 1), volume: at.map(i => 754654200 + i) }];
+      return route.fulfill({ json: packet });
+    });
+    await page.goto('./?page=chart&symbol=' + encodeURIComponent(symbol) + '&tf=5m');
+    const legend = page.locator('.chart-overlay');
+    await expect(legend.locator('.ohlc-header')).toContainText('O ');
+    for (const width of [390, 375, 320]) {
+      await page.setViewportSize({ width, height: 700 });
+      await frames(page);
+      await expect.poll(async () => (await legendText(legend)).bad).toEqual([]);
     }
   });
 }

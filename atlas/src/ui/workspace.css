@@ -2764,14 +2764,13 @@
     font: 11px/15px var(--font-ui);
     font-variant-numeric: tabular-nums;
   }
-  /* Phones: the values follow the price change on the same row and wrap as
-     whole items, so the text covers one row less of the candles. */
-  .chart-plot-frame > .chart-overlay { display: block; }
-  .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden]) { display: inline; margin-right: 8px; }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { display: inline; }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume) { margin-right: 8px; vertical-align: top; }
-  .chart-plot-frame > .chart-overlay .mexc-inspect-ma > span { display: inline-block; margin-right: 8px; vertical-align: top; }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-block: 0; line-height: 12px; }
+  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { gap: 0 8px; }
+  /* Taiwan intraday: date and time lengthen the price row, so the values follow
+     it on the same row (still wrapping as whole items) to stay two rows high. */
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] { display: block; padding-block: 0; line-height: 12px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] .ohlc-header:not([hidden]) { display: inline; margin-right: 8px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] .indicator-chips { display: inline; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 8px; vertical-align: top; }
 }
 
 .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) > [data-inspection-folded], .chart-overlay .inspection-more[hidden] { display: none; }
