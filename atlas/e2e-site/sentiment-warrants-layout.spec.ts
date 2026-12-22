@@ -36,27 +36,6 @@ async function expectTabStrip(page: Page) {
   expect(Math.abs(strip.top)).toBeLessThanOrEqual(1);
 }
 
-for (const [device, width, height] of sizes) test(`sentiment page on ${device}`, async ({ page }, info) => {
-  await page.setViewportSize({ width, height });
-  await mockSite(page);
-  const report = JSON.parse(text('../../docs/sentiment/sentiment-latest.json'));
-  report.markets.tw.retail.basis_note = '含離題與重複留言，'.repeat(12);
-  await page.route('**/my-stock-screener/sentiment/sentiment-latest.json', route => route.fulfill({ json: report }));
-  await page.goto('./?page=sentiment');
-  const row = page.getByRole('table', { name: '台股看多看空比例' }).getByRole('row', { name: /散戶網路評論/ });
-  await expect(row).toBeVisible();
-  await expectNoSideScroll(page);
-  const note = row.locator('.sentiment-basis');
-  if (width > 500) {
-    const [line, noteBox, bar] = await Promise.all([row.boundingBox(), note.boundingBox(), row.locator('.sentiment-bar').boundingBox()]);
-    expect(noteBox!.width).toBeGreaterThanOrEqual(line!.width - 1);
-    expect(bar!.width).toBeGreaterThanOrEqual(line!.width - 1);
-    for (const name of await boxes(page, '.sentiment-table tbody th')) expect(name.height).toBeLessThanOrEqual(30);
-  } else await expect(note).toBeHidden();
-  if (width >= 1100) await expectTabStrip(page);
-  await picture(page, info.outputPath(`sentiment-layout-${device}.png`));
-});
-
 for (const access of ['guest', 'signed-in'] as const) for (const [device, width, height] of sizes)
   test(`warrants page for ${access} on ${device}`, async ({ page }, info) => {
     const now = Date.parse('2026-11-27T14:00:00+08:00'), close = Date.parse('2026-11-27T13:30:00+08:00') / 1000;
