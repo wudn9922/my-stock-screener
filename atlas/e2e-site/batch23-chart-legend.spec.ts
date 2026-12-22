@@ -167,6 +167,12 @@ for (const [market, name, url] of scenarios) {
     await send('touchMove', [point({ ...press, x: press.x + 28 }, 1)]); await frames(page);
     await holding(press.x + 28);
     await expect(header).not.toHaveText(held!);
+    if (market === 'mexc') {
+      // WebKit replays a mouse move at the last tap after a redraw; a resting finger keeps the crosshair.
+      await page.waitForTimeout(600);
+      await page.mouse.move(p.x, p.y); await frames(page);
+      await holding(press.x + 28);
+    }
     // Lifting the finger leaves the crosshair and its candle's values in place.
     const read = await header.textContent();
     await send('touchEnd', [], [point({ ...press, x: press.x + 28 }, 1)]);
