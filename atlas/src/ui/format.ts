@@ -142,7 +142,10 @@ export function indexAxisCount(value: number): string {
 /** Volume axis ticks. Phones drop the unit and use 萬/億 so volume never widens the shared price axis. */
 export function formatVolumeAxis(shares: number, symbolOrMarket: string, compact: boolean): string {
   const value = compact ? marketVolumeValue(shares, symbolOrMarket) : null;
-  return value === null ? formatMarketVolume(shares, symbolOrMarket) : isPublishedIndex(symbolOrMarket) ? indexAxisCount(value) : compactAxisCount(value);
+  if (value === null) return formatMarketVolume(shares, symbolOrMarket);
+  if (!isPublishedIndex(symbolOrMarket)) return compactAxisCount(value);
+  // 0.94億 is narrower than 9430萬, which the foot of an index's volume pane reaches.
+  return Math.abs(value) >= 10_000_000 && Math.abs(value) < 99_995_000 ? Number((value / 100_000_000).toFixed(2)) + '億' : indexAxisCount(value);
 }
 
 /** Preserve the original share count in detailed readouts when the overview rounds lots. */

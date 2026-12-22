@@ -43,7 +43,8 @@ it('shortens index volume for phones and never invents a unit for the Taiwan sou
   expect(indexVolumeShort(4_512_345_678, '^GSPC')).toBe('45.1億股');
   expect(indexVolumeShort(4_512_345_678, '^GSPC', true), 'the average repeats no unit').toBe('45.1億');
   expect(indexVolumeShort(4_723_000, '2330.TW')).toBeNull();
-  expect([formatVolumeAxis(4_351_111, '^TWII', true), formatVolumeAxis(4_512_345_678, '^GSPC', true)]).toEqual(['435萬', '45.1億']);
+  expect([formatVolumeAxis(4_351_111, '^TWII', true), formatVolumeAxis(4_512_345_678, '^GSPC', true), formatVolumeAxis(94_300_000, '^GSPC', true)])
+    .toEqual(['435萬', '45.1億', '0.94億']);
 });
 
 it('reads the held candle of a small index chart: date, prices, change, averages and volume', () => {
