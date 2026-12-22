@@ -16,6 +16,9 @@ does not load it). Runs in the daily schedule workflow; the files are committed 
   foreignReporter true or the "foreign-filer" code (universe.json has no country column), or
   FOREIGN_MANUAL. They refresh in a lane of their own, at most FOREIGN_SHARE of the requests while the
   list above is due, and are logged as "Foreign issuers outside the core list: …".
+- Listings of the full US list without a file that fill_us_sec_coverage.py identified at SEC (index.json
+  usSecCoverage.files[KEY].receipt) are fetched too, but their first file is only written when Yahoo's history
+  agrees with the SEC figures of the receipt (receipt_conflict); the others are misses.
 - Yahoo values in another currency than the file's statement currency (e.g. a USD conversion of a TWD
   statement) are never mixed into the file: left out, counted, and noted in the log.
 - Foreign reporters (foreignReporter true): Yahoo's EPS and share count are per ADR (1 ADR = k ordinary
@@ -92,6 +95,11 @@ SEC_MARKET_ATTEMPT_KEY = "secMarketAttemptedAt"
 SEC_MARKET_OUTCOME_KEY = "secMarketOutcome"
 SEC_MARKET_STATUS_KEY = "secMarketQuarterStatus"
 SEC_MARKET_ROTATION_KEY = "usSecMarketRotation"
+# State of fill_us_sec_coverage.py: {"cells": {KEY: check}, "files": {KEY: check + optional "receipt"}}
+SEC_NEW_FILES_KEY = "usSecCoverage"
+RECEIPT_FIELDS = ("revenue", "netIncome", "totalAssets")
+RECEIPT_MATCH_DAYS = 10
+RECEIPT_GAP_DAYS = 400               # a longer hole in a first history: another issuer held the ticker before
 SEC_MARKET_OUTCOMES = ("advanced", "no-verified-new-quarter")
 SEC_MARKET_QUARTER_STATUSES = ("independent-basis", "stale", "usable", "unavailable")
 SEC_MARKET_RUN_STATUSES = ("checked", "no-request", "source-hold", "no-contact")
@@ -617,8 +625,10 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
                         filled.append((target["end"], field))
             continue
         sources = target["extra"].get("fieldSrc") or {}
+        # An amount that SEC filled (fill_us_sec_coverage.py) stays; per-share figures move as one Yahoo set
         values = {field: value for field, value in item["values"].items()
                   if sources.get(field) != "mops"
+                  and not (field not in PER_SHARE_FIELDS and sources.get(field) == "sec")
                   and not (field == "interestExpense" and sources.get(field) == "finmind")}
         # An explicitly filled EPS belongs to one stored quarter on one net-income basis.
         # Drop only that overlay if Yahoo supplies its own EPS or revises its evidence.
@@ -1891,6 +1901,45 @@ def foreign_issuers(universe, documents):
     return [key for key in universe if key in flagged or key in FOREIGN_MANUAL]
 
 
+def listing_receipts(index, universe):
+    """{key: SEC receipt} of the listings still in the full US list (fill_us_sec_coverage.receipt)."""
+    state = index.get(SEC_NEW_FILES_KEY)
+    files = state.get("files") if isinstance(state, dict) else None
+    listed = set(universe)
+    return {key: entry["receipt"] for key, entry in files.items()
+            if key in listed and isinstance(entry, dict) and isinstance(entry.get("receipt"), dict)
+            } if isinstance(files, dict) else {}
+
+
+def receipt_conflict(document, receipt):
+    """Why a first Yahoo history does not belong to the issuer of the SEC receipt, or None."""
+    if receipt.get("currency") not in (None, document["currency"]):
+        return "currency differs"
+    matched, newest = False, []
+    for kind in PERIOD_TYPES:
+        periods, _ = read_section(document[kind])
+        ends = [item["end"] for item in periods]
+        if any(days_between(a, b) > RECEIPT_GAP_DAYS for a, b in zip(ends, ends[1:], strict=False)):
+            return f"{kind} history is interrupted"
+        newest += ends[-1:]
+        for filed in receipt.get(kind) or []:
+            near = [item for item in periods if abs(days_between(item["end"], filed["end"])) <= RECEIPT_MATCH_DAYS]
+            if len(near) != 1:
+                continue
+            for field in RECEIPT_FIELDS:
+                ours, theirs = near[0]["values"].get(field), filed.get(field)
+                if ours is not None and theirs is not None:
+                    if relative_change(theirs, ours) > RESTATE_TOLERANCE:
+                        return f"{field} {filed['end']} differs"
+                    matched = matched or field == "netIncome"
+        if kind == "annual" and ends:
+            matched = matched or any(abs(days_between(ends[-1], end)) <= SAME_PERIOD_DAYS
+                                     for end in receipt.get("annualEnds") or [])
+    if len(newest) == 2 and abs(days_between(*newest)) > RECEIPT_GAP_DAYS:
+        return "annual and quarterly history do not meet"
+    return None if matched else "no common period with SEC"
+
+
 def interleave(core, extra, share):
     """
     Order two queues: `extra` takes about `share` of the slots while `core` still has entries, the rest
@@ -2053,13 +2102,16 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             corrupt.append(key)
             print(f"::warning::{key}.json cannot be merged into ({value}); left untouched")
 
+    # A listing that the reports or themes name themselves keeps its normal admission
+    receipts = {key: receipt for key, receipt in listing_receipts(index, universe).items() if key not in symbols}
     listed = []
-    for symbol in symbols:
+    for symbol in [*symbols, *(key for key, receipt in receipts.items() if not receipt.get("foreign"))]:
         if symbol not in listed:
             listed.append(symbol)
     # Foreign issuers outside the core list come after it (priority) and in a lane of their own
     core_set = set(listed)
-    foreign = [key for key in foreign_issuers(universe, documents) if key not in core_set]
+    flagged = {*foreign_issuers(universe, documents), *(k for k, receipt in receipts.items() if receipt.get("foreign"))}
+    foreign = [key for key in dict.fromkeys(universe) if key in flagged and key not in core_set]
     foreign_set = set(foreign)
     listed += foreign
     priority = {key: position for position, key in enumerate(listed)}
@@ -2123,7 +2175,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "splitChecks": 0, "misses": 0, "stopped": None, "failed": False, "corrupt": corrupt,
         "errors": [], "deleted": [],
         "foreign": {"listed": len(foreign), "due": len(foreign_due), "requested": 0, "updated": 0, "errors": 0},
-        "epsBasis": {"unity": 0, "rescaled": 0, "replaced": 0},
+        "epsBasis": {"unity": 0, "rescaled": 0, "replaced": 0}, "receiptHeld": [],
     }
     foreign_stats = stats["foreign"]
     deadline = clock() + budget_seconds
@@ -2163,8 +2215,11 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
                 sleep(delay)
 
         try:
+            previous = documents.get(key)
+            if previous is None and receipts.get(key, {}).get("foreign"):
+                previous = {"version": VERSION, "symbol": key, "foreignReporter": True}
             document, info = update_document(
-                documents.get(key), payload, key, now, fetch_splits if fetch_chart else None,
+                previous, payload, key, now, fetch_splits if fetch_chart else None,
                 currency_observation=observations.get(key),
             )
         except Exception as error:  # noqa: BLE001 - one bad payload must not stop the run
@@ -2187,6 +2242,13 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
                 items[key]["checkedAt"] = today_iso
             else:
                 misses[key] = today_iso
+            continue
+        conflict = (receipt_conflict(document, receipts[key])
+                    if key in receipts and key not in documents else None)
+        if conflict:
+            misses[key] = today_iso
+            stats["receiptHeld"].append(key)
+            print(f"::notice::{key}: no file yet, Yahoo's history is not confirmed by SEC ({conflict})")
             continue
         misses.pop(key, None)
         if key in documents and same_content(documents[key], document):
@@ -2278,6 +2340,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
             final[key] = dict(previous, lastListed=last_listed)
     stats["misses"] = len(misses)
     market_rotation = previous_sec_market_rotation(index, today)
+    coverage = index.get(SEC_NEW_FILES_KEY)
     write_atomic(os.path.join(out_dir, "index.json"), {
         "version": VERSION,
         "generatedAt": now.isoformat().replace("+00:00", "Z"),
@@ -2285,6 +2348,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "misses": dict(sorted(misses.items())),
         "failures": dict(sorted(failed.items())),
         **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
+        **({SEC_NEW_FILES_KEY: coverage} if isinstance(coverage, dict) else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}
            if observations else {}),
     })
