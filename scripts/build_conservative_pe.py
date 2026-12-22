@@ -53,6 +53,7 @@ VALIDATION_SKIP_PERCENT = 20
 SLOW_FLASH_SECONDS = 100
 REFRESH_DAYS = 30  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
 MAX_ELIGIBLE = 600
+NEW_QUARTER_DAYS = 45  # atlas/scripts/refresh_financials_us_rotation.py: a later SEC quarter, not a relabelled one.
 LEGACY_WEEKLY_LIMIT = 20
 MAX_PROMPT_BYTES = 6200
 # A stock's first analysis (no report yet, or one made before half-year evidence) reads about half a
@@ -2706,11 +2707,40 @@ def fill_us_names(selected, universe_path):
         return
 
 
+def lagging_quarters(root=None):
+    """US keys whose financials file misses a quarter that SEC frames (us-sec.json) already show: their EPS baseline
+    is not the latest one, so no scenario may be built or shown on it until the file has caught up."""
+    report = (root or ROOT) / "docs/report"
+    try:
+        frames = json.loads((report / "fundamentals/us-sec.json").read_text(encoding="utf-8"))
+        stored = json.loads((report / "financials/index.json").read_text(encoding="utf-8"))["items"]
+        symbol_at, end_at = (frames["fields"].index(field) for field in ("symbol", "qEnd"))
+        newest = {row[symbol_at]: row[end_at] for row in frames["rows"] if date(row[end_at])}
+        return {symbol for symbol, end in newest.items() if isinstance(stored.get(symbol), dict)
+                and date(known := stored[symbol].get("latestQuarter"))
+                and (dt.date.fromisoformat(end) - dt.date.fromisoformat(known)).days > NEW_QUARTER_DAYS}
+    except (OSError, KeyError, TypeError, ValueError, AttributeError, IndexError):
+        return set()            # without a readable reference nothing is proven to lag
+
+
+def withdraw_lagging_reports(output, root=None):
+    """Remove published scenarios whose EPS baseline a newer reported quarter has replaced."""
+    withdrawn = []
+    for symbol in sorted(lagging_quarters(root)):
+        path = output / (symbol + ".json")
+        if path.is_file() and not path.is_symlink():
+            path.unlink()
+            withdrawn.append(symbol)
+    return withdrawn
+
+
 def select_public(selector, current, *, root=None):
     eligible = public_symbols(FINANCIALS if root is None else root / "docs/report/financials")
     raw = json.loads(subprocess.run(["node", selector], cwd=root or ROOT, input=json.dumps(eligible),
                                     text=True, check=True, capture_output=True, timeout=120).stdout)
     selected = validate_selection(raw, set(eligible), current)
+    for symbol in lagging_quarters(root) & set(selected):
+        del selected[symbol]
     fill_us_names(selected, (root or ROOT) / "docs/report/universe.json")
     return selected
 
@@ -3600,6 +3630,7 @@ def main():
             stream.write("publish_reports=true\n")
     OUTPUT.mkdir(parents=True, exist_ok=True)
     retired = retire_legacy_reports(selected, args.selector, OUTPUT, current) if not private else []
+    withdrawn = withdraw_lagging_reports(OUTPUT) if not private else []
     # Only missing reports in the owner-confirmed window. Preserve the
     # complete selection for the independent mechanical stress publisher.
     eligible = ({s: r for s, r in selected.items() if not (OUTPUT / (s + ".json")).exists()}
@@ -3641,6 +3672,7 @@ def main():
                f'Public evidence recheck deferred for {len(deferred)} stocks (3 days at most).\n\n'
                f'Published narratives without a verified quantitative downside: {counts.get("unquantified", 0)}\n\n'
                f'Proven ineligible legacy reports retired: {len(retired)} ({", ".join(retired) or "-"})\n\n'
+               f'Withdrawn until the newest SEC quarter is stored: {len(withdrawn)} ({", ".join(withdrawn) or "-"})\n\n'
                f'Failure breakdown: transient capacity only {counts["capacity_failed"]}; '
                f'news source unavailable {len(counts.get("news_unavailable", {}))}; '
                f'actionable {counts["failed"] - counts["capacity_failed"] - len(counts.get("news_unavailable", {}))}\n\n'
