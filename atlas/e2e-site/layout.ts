@@ -30,3 +30,17 @@ export async function expectForeignChartAboveDock(page: Page) {
     return { foreign: fullyVisible(foreign), axis: fullyVisible(axis) };
   }, { paneSelector, axisSelector })).toEqual({ foreign: true, axis: true });
 }
+
+/** The page scrolls inside #main, so the window is made as tall as the page to picture all of it. */
+export async function picturePage(page: Page, path: string): Promise<void> {
+  const { width, height } = page.viewportSize()!;
+  const content = await page.locator('#main').evaluate(main => main.scrollHeight - main.clientHeight);
+  await page.setViewportSize({ width, height: height + content });
+  await settleLayout(page);
+  await page.screenshot({ path, scale: 'css' });
+}
+
+export async function expectNoSideScroll(page: Page): Promise<void> {
+  await settleLayout(page);
+  expect(await page.locator('#main').evaluate(main => main.scrollWidth - main.clientWidth)).toBeLessThanOrEqual(0);
+}

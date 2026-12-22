@@ -19,3 +19,11 @@
 .risk-plan-main dd { font-size: 1.3rem; }
 .risk-plan-loss dd { font-size: 1.3rem; color: var(--warn); }
 .risk-plan-quiet dd { font-size: 1rem; font-weight: 500; color: var(--text-2); }
+/* Tablet and desktop: the plan stays beside the inputs, so a change shows without scrolling. */
+@media (min-width: 768px) {
+  .risk-entry-body { grid-template: auto auto 1fr / minmax(0, 1fr) minmax(0, 1fr); column-gap: 24px; align-items: start; }
+  .risk-entry-body > * { grid-column: 1 / -1; }
+  .risk-entry-body > .risk-plan { grid-area: 1 / 1 / span 3; }
+  .risk-entry-body > .risk-entry-fields { grid-area: 1 / 2; }
+  .risk-entry-body > details { grid-area: 2 / 2; }
+}

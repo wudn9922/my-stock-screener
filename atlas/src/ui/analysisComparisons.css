@@ -111,3 +111,22 @@
 }
 
 .analysis-rs time { white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* 研究 tab, tablet and desktop: the rank, the pickers and the result share one row above the chart. */
+@media (min-width: 768px) {
+  .stock-view-card > .analysis-comparison {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 12px 24px;
+    align-items: center;
+  }
+  .stock-view-card > .analysis-comparison > * { grid-column: 1 / -1; margin-block: 0; }
+  .stock-view-card > .analysis-comparison > .analysis-rs { grid-area: 2 / 1 / span 2; }
+  .stock-view-card > .analysis-comparison > .analysis-controls:not(.analysis-custom-controls) { grid-area: 2 / 2; }
+  .stock-view-card > .analysis-comparison > .analysis-stat { grid-area: 3 / 2; }
+}
+@media (min-width: 1100px) {
+  .stock-view-card > .analysis-comparison { grid-template-columns: minmax(0, 460px) auto minmax(0, 1fr); }
+  .stock-view-card > .analysis-comparison > .analysis-rs { grid-area: 2 / 1; }
+  .stock-view-card > .analysis-comparison > .analysis-stat { grid-area: 2 / 3; }
+}

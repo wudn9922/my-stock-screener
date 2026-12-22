@@ -123,6 +123,10 @@
       "projects": ["iphone-webkit"],
       "reason": "Measure reading-position stability as delayed Taiwan monthly revenue and chips resolve on a phone."
     },
+    "research-tab-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the stock research tab per width."
+    },
     "chips.spec.ts": {
       "projects": [
         "iphone-webkit"

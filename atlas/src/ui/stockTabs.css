@@ -72,6 +72,12 @@
   background: var(--bg);
 }
 .stock-volume-open .stock-view[aria-label="價量"] { flex: 1 0 auto; overflow: visible; }
+/* Tablet and desktop: 研究 scrolls with the page like 價量, so there is one scrollbar instead of two. */
+@media (min-width: 768px) {
+  .site.on-chart .chart-page-layout:has(> .app-shell > .stock-view[aria-label="研究"]:not([hidden])),
+  .site.on-chart .app-shell:has(> .stock-view[aria-label="研究"]:not([hidden])) { height: auto; overflow: visible; }
+  .stock-view[aria-label="研究"] { flex: 1 0 auto; overflow: visible; }
+}
 .stock-view[hidden] {
   display: none;
 }
