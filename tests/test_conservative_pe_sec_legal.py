@@ -148,6 +148,30 @@ class LegalFetchTests(unittest.TestCase):
         self.assertTrue(releases.history_read("UHS", self.cache))
         self.assertIsNotNone(releases.load_legal({"symbol": "UHS", "market": "US"}, TODAY, cache=self.cache))
 
+    def test_a_stock_outside_the_segment_file_gets_the_risk_headings_of_its_10k(self):
+        listed = submissions(("10-Q", Q3, "2026-10-28", "abc-20260930.htm"),
+                             ("10-K", "0000352915-26-000020", "2026-02-25", "abc-20251231.htm"))
+        listed["filings"]["recent"]["reportDate"] = ["2026-09-30", "2025-12-31"]
+        self.pages["https://data.sec.gov/submissions/CIK" + CIK + ".json"] = json.dumps(listed).encode()
+        url = "https://www.sec.gov/Archives/edgar/data/352915/000035291526000020/abc-20251231.htm"
+        heading = "A significant portion of our revenue comes from facilities in Texas and Nevada."
+        self.pages[url] = (f"<h1>Item 1A. Risk Factors</h1><p><b>{heading}</b></p><p>Explanation.</p>"
+                           "<h1>Item 2. Properties</h1>").encode()
+        public = dict(symbol="UHS", market="US", baseline=BASELINE)
+        for rows, expected in (({}, None), ({"OTHER": {}}, [heading])):  # no segment file: nothing extra is read
+            with patch.object(pe, "SecSegments", return_value=Mock(rows=rows)):
+                self.fetch()
+                found = releases.load_risks(public, TODAY, cache=self.cache)
+                self.assertEqual(found and found["riskFactors"], expected)
+                calls = self.http.get.call_count
+                self.assertEqual(self.fetch(), (0, 0))
+                self.assertEqual(self.http.get.call_count, calls)
+        self.assertEqual((found["url"], found["date"], found["periodEnd"], found["facts"]),
+                         (url, "2026-02-25", "2025-12-31", {}))
+        self.assertIsNotNone(releases.load_legal(public, TODAY, cache=self.cache))  # shares the cache file
+        other_year = dict(public, baseline=dict(BASELINE, annualEnd="2024-12-31"))
+        self.assertIsNone(releases.load_risks(other_year, TODAY, cache=self.cache))
+
     def test_note_comes_right_after_releases_and_is_cited_like_news(self):
         self.fetch()
         public = dict(symbol="UHS", market="US", companyName="Universal Health Services", baseline=BASELINE)

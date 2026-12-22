@@ -2981,12 +2981,13 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     except (Invalid, KeyError):
         raise MissingCompanyName("Public company name unavailable") from None
     public = dict(public, companyName=name)
-    segments = sec.segments(public, current.date(), risks=True)
+    from scripts import conservative_pe_sec_releases as sec_releases
     from scripts import conservative_pe_tw_mops as tw_mops
 
+    # A stock outside the segment file still has the risk-factor headings of its own 10-K.
+    segments = (sec.segments(public, current.date(), risks=True)
+                or sec_releases.load_risks(public, current.date()))
     tw = tw_mops.load_evidence(public, current, days=max(window, tw_mops.REFRESH_TENORS))
-    from scripts import conservative_pe_sec_releases as sec_releases
-
     releases = sec_releases.load(public, current.date(), days=window, limit=2 if window > REFRESH_DAYS else 1)
     legal = sec_releases.load_legal(public, current.date())
     # Trusted dated official receipts take precedence by source category.
