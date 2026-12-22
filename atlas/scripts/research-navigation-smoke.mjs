@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { chromium, webkit, devices } from 'playwright';
 import { networkBoundary } from '../e2e-support/network-boundary.mjs';
+import { retryWebKitInternalError } from '../e2e-support/webkit-navigation.ts';
 
 const csv = 'Date,Open,High,Low,Close,Volume\n2026-01-02,100,101,99,100,1000\n';
 const index = { version: 1, symbol: 'AAPL', market: 'us', path: 'us/AAPL', firstDate: '2026-01-02', lastDate: '2026-01-02',
@@ -79,6 +80,7 @@ try {
         const context = await browser.newContext({ ...settings, serviceWorkers: 'block', proxy: boundary.proxy });
         await boundary.register(context);
         const page = await context.newPage();
+        if (type === webkit) retryWebKitInternalError(page);
         const errors = [];
         page.on('pageerror', error => errors.push(error.message));
         try {
