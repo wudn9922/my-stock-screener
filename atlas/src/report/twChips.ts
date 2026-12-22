@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { reportUrl } from './loadReport';
+import { stockSliceUrl } from './stockSlice';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
 
 /**
@@ -325,6 +326,24 @@ export function loadTwChips(refresh = false): Promise<TwChipsLoadResult> {
     shared = request;
   }
   return shared;
+}
+
+const slices = new Map<string, Promise<TwChipsLoadResult>>();
+
+/** Enough of the file for one stock's page. Uses the full file when it is already loaded or no usable slice exists. */
+export function loadStockChips(symbol: string, refresh = false): Promise<TwChipsLoadResult> {
+  const url = stockSliceUrl('tw-chips', symbol);
+  if (shared || !url) return loadTwChips(refresh);
+  let slice = slices.get(url);
+  if (!slice || refresh) {
+    slice = fetchTwChips(url).then((result) => {
+      if (result.status === 'ok') return result;
+      slices.delete(url);
+      return loadTwChips();
+    });
+    slices.set(url, slice);
+  }
+  return slice;
 }
 
 // -- Staleness and formatting (pure; `today` is injectable for tests)

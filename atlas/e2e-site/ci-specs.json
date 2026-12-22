@@ -14,6 +14,7 @@
     "batch23-chart-legend.spec.ts",
     "batch22-price-axis.spec.ts",
     "batch22-readout.spec.ts",
+    "index-and-small-charts.spec.ts",
     "market-closures.spec.ts",
     "market-calendar.spec.ts",
     "archive-intraday-fill.spec.ts",

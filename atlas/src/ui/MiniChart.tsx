@@ -26,6 +26,7 @@ import { ema } from '../indicators/ExponentialMovingAverage';
 import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { previewMovingAverages } from '../app/defaultMovingAverage';
 import './mini-chart-controls.css';
+import { attachMiniChartReadout } from './miniChartReadout';
 import { miniChartStart } from './miniChartRange';
 import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
 import { usePageActive } from '../app/pageActivity';
@@ -124,6 +125,7 @@ export function MiniChart({
   const chartRef = useRef<IChartApi | null>(null);
   const viewRef = useRef<{ symbol: string; range: LogicalRange | null } | null>(null);
   const countRef = useRef<HTMLOutputElement>(null);
+  const readoutRef = useRef<HTMLDivElement>(null);
   const [bars, setBars] = useState<Bar[] | null>(null);
   const barsRef = useRef<Bar[] | null>(null);
   const archivedThrough = useRef<string | undefined>(undefined);
@@ -220,7 +222,11 @@ export function MiniChart({
         attributionLogo: interactive,
       },
       grid: { vertLines: { visible: false }, horzLines: { color: palette.grid } },
-      crosshair: { mode: interactive ? CrosshairMode.Normal : CrosshairMode.Hidden },
+      crosshair: {
+        mode: interactive ? CrosshairMode.Normal : CrosshairMode.Hidden,
+        vertLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+        horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+      },
       rightPriceScale: {
         borderVisible: false,
         // A tick at the very edge would be drawn half outside the canvas; leave it out instead.
@@ -246,8 +252,9 @@ export function MiniChart({
       priceLineVisible: false,
       lastValueVisible: true,
     });
-    const averages: { period: number; series: ISeriesApi<'Line'> }[] = maKey.split(',').filter(Boolean).map(Number)
-      .map((period, index) => ({ period, series: chart.addSeries(LineSeries, {
+    const averages = maKey.split(',').filter(Boolean).map(Number).map((period, index) => ({
+      period, name: `${usesDefaultMa ? 'EMA' : 'MA'}${period}`, color: indicatorColors[index % indicatorColors.length]!,
+      series: chart.addSeries(LineSeries, {
         color: indicatorColors[index % indicatorColors.length],
         lineWidth: 2, priceLineVisible: false, lastValueVisible: false, crosshairMarkerVisible: false,
       }) }));
@@ -288,6 +295,11 @@ export function MiniChart({
       paint(next);
       if (range) chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
     };
+    // Press and hold (or hover) reads a candle; the cursor stays until the next tap.
+    const detachReadout = interactive && readoutRef.current ? attachMiniChartReadout({
+      chart, candles, averages, volume, symbol, output: readoutRef.current, colors: { up, down },
+      latestClose: () => drawnRef.current?.at(-1)?.close ?? lastClose,
+    }) : undefined;
     const scale = chart.timeScale();
     let rangeFrame = 0;
     const showRange = (range: LogicalRange | null) => {
@@ -306,6 +318,7 @@ export function MiniChart({
     } else scale.fitContent();
     return () => {
       viewRef.current = { symbol, range: scale.getVisibleLogicalRange() };
+      detachReadout?.();
       cancelAnimationFrame(rangeFrame);
       scale.unsubscribeVisibleLogicalRangeChange(showRange);
       chartRef.current = null;
@@ -341,7 +354,10 @@ export function MiniChart({
         <output ref={countRef} aria-label="顯示 K 線根數">—</output><span>根</span>
       </div>}
       {status === 'ready' ? (
-        <div ref={hostRef} className="mini-chart-canvas" aria-hidden="true" />
+        <>
+          <div ref={hostRef} className="mini-chart-canvas" aria-hidden="true" />
+          {interactive && <div ref={readoutRef} className="mini-chart-readout" data-testid="mini-chart-readout" />}
+        </>
       ) : status === 'error' && blocked && 'login' in blocked ? (
         <div className="mini-chart-login"><MarketLoginPrompt compact /></div>
       ) : status === 'error' ? (

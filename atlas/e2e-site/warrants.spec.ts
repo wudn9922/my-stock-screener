@@ -37,6 +37,20 @@ async function site(page: Page, instant: number) {
 
 const list = (page: Page) => page.getByLabel('權證清單').getByRole('article');
 const row = (page: Page, symbol: string) => list(page).and(page.getByRole('article', { name: symbol, exact: true }));
+/** Wide table: the remaining-session note stays on one line and no cell spills into the next column. */
+async function expectCompactTable(page: Page) {
+  for (const width of [1280, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await expect(page.locator('.warrant-columns')).toBeVisible();
+    expect(await page.locator('.warrant-session-count').evaluateAll(notes => notes.map(note => {
+      const range = document.createRange();
+      range.selectNodeContents(note);
+      return new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
+    }).filter(lines => lines !== 1))).toEqual([]);
+    expect(await list(page).locator('dd').evaluateAll(cells => cells.filter(cell => cell.scrollWidth > cell.clientWidth + 1).map(cell => cell.textContent))).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  }
+}
 const section = (page: Page, name: string) => page.getByRole('navigation', { name: '市場分頁' }).getByRole('link', { name, exact: true });
 
 function deferred() {
@@ -85,7 +99,7 @@ test('the warrant underlying search resolves the official bare Taiwan ETF code',
   await expect(controls).toContainText('元大台灣50 0050');
 });
 
-test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }) => {
+test('guest lists public warrant terms in symbol order without querying or claiming missing quotes', async ({ page }, info) => {
   await page.clock.install({ time: REGULAR });
   await mockSite(page);
   await mockWarrantCalendar(page);
@@ -110,7 +124,24 @@ test('guest lists public warrant terms in symbol order without querying or claim
   await expect(list(page).locator('.warrant-details > div:nth-child(3) dd').getByText('2027-01-12', { exact: true })).toHaveCount(2);
   await expect(list(page).getByText('履約價')).toHaveCount(2);
   expect(requests).toEqual([]);
+  if (info.project.name === 'desktop-chromium') await expectCompactTable(page);
 });
+
+for (const delayed of [false, true]) {
+  test(`batch 26 warrant master ${delayed ? 'warns if one exchange is behind' : 'accepts both expected editions'}`, async ({ page }) => {
+    await page.clock.install({ time: Date.parse('2026-12-23T01:20:00+08:00') });
+    await mockSite(page); await mockWarrantCalendar(page);
+    await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({ json: {
+      ...file('2330.TW', [warrant('066186', 'call', '2027-04-12')]), asOf: { TWSE: '2026-12-21', TPEx: delayed ? '2026-12-20' : '2026-12-21' } } }));
+    await page.goto('./?page=warrants&symbol=2330.TW');
+    const source = page.locator('.warrant-source');
+    await expect(source).toContainText('交易所主檔出表日 上市 2026-12-21');
+    // The common calendar is loaded asynchronously. Wait for a verified session count first.
+    await expect(list(page).first()).toContainText(/可交易 \d+ 天/);
+    if (delayed) await expect(source).toContainText('最新掛牌可能尚未納入');
+    else await expect(source).not.toContainText('最新掛牌可能尚未納入');
+  });
+}
 
 const BATCH24_DAY = '2026-12-22', BATCH24_CLOSE_DAY = '2026-12-21';
 const BATCH24_TIME = Date.parse(BATCH24_DAY + 'T13:00:00+08:00');
@@ -940,7 +971,7 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
     lastTradingDate: '2026-12-17', issuer: '統一綜合證券股份有限公司',
   }));
   await page.route('**/report/warrants/2330.TW.json', route => route.fulfill({
-    json: { ...file('2330.TW', rows), asOf: { TWSE: '2026-12-13', TPEx: '2026-12-13' } },
+    json: { ...file('2330.TW', rows), asOf: { TWSE: '2026-12-12', TPEx: '2026-12-12' } },
   }));
   await page.route('https://edge.test/functions/v1/market-chart**', route =>
     new URL(route.request().url()).searchParams.has('warrantQuotes')
@@ -955,7 +986,7 @@ test('batch 13 shows 18 two-sided but only 14 comparable books; separates master
   await expect(page.getByRole('region', { name: '權證篩選' })).toContainText('台積電 2330');
   await anyRemaining(page); // Deliberately inspect near-expiry books below the new 30-session default.
   await expect(page.getByText(/14 檔可比較 · 雙邊掛價 18 · 單邊 2 · 價差異常 4/)).toBeVisible();
-  await expect(page.getByText(/主檔出表日 上市 2026-12-13 · 上櫃 2026-12-13.*最新掛牌可能尚未納入/)).toBeVisible();
+  await expect(page.getByText(/主檔出表日 上市 2026-12-12 · 上櫃 2026-12-12.*最新掛牌可能尚未納入/)).toBeVisible();
   await expect(page.getByText(/收盤快照 · 報價時間（台北）.*13:30:00 · 更新時間（台北）.*14:00:00/)).toBeVisible();
   await expect(list(page).first()).toContainText('可交易 2 天');
   await expect(list(page).first()).not.toContainText('含今日交易日');
@@ -1028,6 +1059,9 @@ test('sorts and filters by actual warrant spreads while keeping good books from 
   await expect(list(page)).toHaveCount(1);
   await expect(row(page, '066190.TW').locator('.warrant-session-count')).toHaveText(/可交易 \d+\+ 天（含今日交易日）/);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+  await anyRemaining(page);
+  await expect(list(page)).toHaveCount(5);
+  if (info.project.name === 'desktop-chromium') await expectCompactTable(page);
 });
 
 test('warrants include a proved long-expiry lower bound and stop counting the Taipei session at close', async ({ page }) => {

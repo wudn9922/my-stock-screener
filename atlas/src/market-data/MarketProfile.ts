@@ -31,6 +31,12 @@ export function isIndexSymbol(symbol: string): boolean {
   return INDEX_SYMBOL_REGEX.test(normalized) || CHINA_INDEX_SYMBOL_REGEX.test(normalized);
 }
 
+/** A real index, not the synthetic `^R…` hash under which inline research charts (MEXC,
+ * themes, world assets) save their drawings: see researchDrawingSymbol. */
+export function isPublishedIndex(symbol: string): boolean {
+  return isIndexSymbol(symbol) && !/^\^R[0-9A-Z]{8,}$/.test(symbol);
+}
+
 export interface MarketProfile {
   market: 'US' | 'TW';
   currency: 'USD' | 'TWD';

@@ -216,12 +216,26 @@ describe('Taipei warrant trading sessions and exchange catalogue dates', () => {
     expect(warrantDate(Date.parse('2027-01-01T15:59:59.999Z'))).toBe('2027-01-01');
     expect(warrantDate(Date.parse('2027-01-01T16:00:00.000Z'))).toBe('2027-01-02');
   });
-  it('compares issue dates with the latest official closed session and does not invent missing releases', async () => {
+  it('expects the previous calendar date only after the evening catalogue check, not at the closing bell', async () => {
     const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
-    const t = Date.parse('2026-12-15T13:30:00+08:00');
+    const check = (a: string, b: string, time: string) => warrantMasterNeedsUpdate(
+      { TWSE: a, TPEx: b }, Date.parse(time + '+08:00'), calendar);
+    await calendar.ensure(Date.parse('2026-12-23T01:20:00+08:00'));
+    expect(check('2026-12-21', '2026-12-21', '2026-12-23T01:20:00')).toBe(false);
+    expect(check('2026-12-21', '2026-12-20', '2026-12-23T01:20:00')).toBe(true);
+    // Monday's expected edition is Sunday, not the previous trading day (Friday).
+    expect(check('2026-12-17', '2026-12-17', '2026-12-21T20:24:00')).toBe(false);
+    expect(check('2026-12-17', '2026-12-20', '2026-12-21T21:09:00')).toBe(true);
+    expect(check('2026-12-20', '2026-12-20', '2026-12-21T21:09:00')).toBe(false);
+    expect(check('2026-12-17', '2026-12-17', '2026-12-20T23:01:00')).toBe(false);
+    expect(check('2026-12-23', '2026-12-23', '2026-12-25T22:00:00')).toBe(false); // market holiday
+  });
+  it('compares issue dates with the last eligible catalogue check and does not invent missing releases', async () => {
+    const calendar = new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+    const t = Date.parse('2026-12-15T21:09:00+08:00');
     await calendar.ensure(t);
     expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-13', TPEx: '2026-12-13' }, t, calendar)).toBe(true);
-    expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-15', TPEx: '2026-12-14' }, t, calendar)).toBe(true);
+    expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-14', TPEx: '2026-12-13' }, t, calendar)).toBe(true);
     expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-14', TPEx: '2026-12-14' }, t-1, calendar)).toBe(false);
     expect(warrantMasterNeedsUpdate({ TWSE: '2026-12-13', TPEx: '2026-12-13' }, t, new MarketCalendarStore())).toBe(false);
     expect(warrantIssuerName('統一綜合證券股份有限公司')).toBe('統一證券');
