@@ -100,3 +100,4 @@ docs/report/**/*.tmp
 
 # Daily public MEXC equity route catalogue (stored on generated).
 /docs/report/mexc-equity-catalog.json
+/docs/report/taifex-retail-positioning.json

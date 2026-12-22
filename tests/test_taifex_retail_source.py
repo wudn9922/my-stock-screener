@@ -2,6 +2,8 @@ import csv
 import io
 import zipfile
 from datetime import date
+from email.message import Message
+from urllib.error import HTTPError
 
 import pytest
 
@@ -227,3 +229,93 @@ def test_annual_archive_parsing_does_not_skip_taifex_legacy_eof_or_bad_archives(
     assert len(source.parse_market_csv(body, ANCHOR, ANCHOR, archive_year=2026)[ANCHOR, "TMF"]) == 6
     with pytest.raises(source.SourceError, match="Unexpected TAIFEX annual archive"):
         source._archive_csv(zip_file.getvalue(), 2025)
+
+
+
+def test_source_retries_a_transient_timeout_but_not_rate_limit_or_denial(monkeypatch):
+    class Response(io.BytesIO):
+        def geturl(self):
+            return source.BASE + "/futDataDown"
+
+    calls, pauses = [], []
+
+    def transient(request, **_opts):
+        calls.append(request)
+        if len(calls) == 1:
+            raise TimeoutError("network timeout")
+        return Response(b"sample")
+
+    monkeypatch.setattr(source, "urlopen", transient)
+    monkeypatch.setattr(source.time, "sleep", pauses.append)
+    assert source._fetch("futDataDown", {}) == b"sample"
+    assert len(calls) == 2 and pauses == [2]
+
+    def refused(request, **_opts):
+        calls.append(request)
+        raise HTTPError(request.full_url, 429, "Too Many Requests", Message(), None)
+
+    monkeypatch.setattr(source, "urlopen", refused)
+    with pytest.raises(source.SourceError, match="429"):
+        source._fetch("futDataDown", {})
+    assert len(calls) == 3 and pauses == [2]
+
+
+@pytest.mark.parametrize(("status", "retry_after"), [(403, None), (429, None), (503, "240")])
+def test_no_immediate_retry_if_denied_rate_limited_or_server_requests_wait(monkeypatch, status, retry_after):
+    calls = []
+
+    def delay(request, **_opts):
+        calls.append(request)
+        headers = Message()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        raise HTTPError(request.full_url, status, "declined", headers, None)
+
+    monkeypatch.setattr(source, "urlopen", delay)
+    monkeypatch.setattr(source.time, "sleep", lambda *_: pytest.fail("Immediate retry isn't allowed"))
+    with pytest.raises(source.SourceError, match=str(status)):
+        source._fetch("futDataDown", {})
+    assert len(calls) == 1
+
+
+def test_source_one_503_recovers_and_unexpected_schema_does_not_retry(monkeypatch):
+    class Response(io.BytesIO):
+        def geturl(self):
+            return source.BASE + "/futDataDown"
+
+    calls, pauses = [], []
+
+    def load(request, **_opts):
+        calls.append(request)
+        if len(calls) == 1:
+            raise HTTPError(request.full_url, 503, "temporarily unavailable", Message(), None)
+        return Response(b"wrong,header")
+
+    monkeypatch.setattr(source, "urlopen", load)
+    monkeypatch.setattr(source.time, "sleep", pauses.append)
+    with pytest.raises(source.SourceError, match="CSV schema"):
+        source.fetch_range(ANCHOR, ANCHOR, previous_session=PREVIOUS, today=ANCHOR)
+    assert len(calls) == 2 and pauses == [2]
+
+
+def test_persistent_timeout_preserves_prior_bytes_with_production_fetch(monkeypatch, tmp_path):
+    from scripts import build_taifex_retail as builder
+
+    calls, pauses = [], []
+
+    def timeout(request, **_opts):
+        calls.append(request)
+        raise TimeoutError("network timeout")
+
+    monkeypatch.setattr(source, "urlopen", timeout)
+    monkeypatch.setattr(source.time, "sleep", pauses.append)
+    output = tmp_path / "report.json"
+    first, next_day = date(2024, 7, 29), date(2024, 7, 30)
+    prior = {first: {sym: {"totalOi": 10, "institutionalLong": 1, "institutionalShort": 3}
+                     for sym in source.PRODUCTS}}
+    assert builder.refresh(output, first, fetch=lambda *_: prior, calendar_sessions=lambda _: [first]) == "updated"
+    original = output.read_bytes()
+    with pytest.raises(source.SourceError, match="network timeout"):
+        builder.refresh(output, next_day, calendar_sessions=lambda _: [first, next_day])
+    assert output.read_bytes() == original
+    assert len(calls) == 2 and pauses == [2]

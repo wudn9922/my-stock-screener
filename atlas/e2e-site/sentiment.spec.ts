@@ -223,3 +223,71 @@ test('bad futures data is not replaced by sample values and does not hide the we
   await expect(futures.getByRole('img')).toHaveCount(0);
   await expect(page.getByText('試跑範例 · 非正式報告', { exact: true })).toBeVisible();
 });
+
+test('futures positioning retains its last verified date and values until a retry validates newer data', async ({ page }) => {
+  await mockSite(page);
+  await page.route(weeklyAsset, route => route.fulfill({ status: 404 }));
+  const point = (institutionalLong: number, institutionalShort: number) => ({
+    totalOi: 100,
+    institutionalLong,
+    institutionalShort,
+    retailLong: 100 - institutionalLong,
+    retailShort: 100 - institutionalShort,
+    ratioPct: institutionalShort - institutionalLong,
+    weekChangePp: null,
+    percentile1y: null,
+  });
+  const row = (date: string, TMF = point(40, 65), MTX = point(55, 40)) => ({ date, TMF, MTX });
+  const first = row('2026-12-11');
+  const newer = row('2026-12-14', point(35, 75), point(30, 60));
+  const older = row('2026-12-10', point(25, 80), point(30, 60));
+  let version: 'initial' | 'malformed' | 'unavailable' | 'older' | 'newer' = 'initial';
+  await page.route(taifexAsset, route => {
+    if (version === 'unavailable') return route.fulfill({ status: 503 });
+    if (version === 'older') return route.fulfill({ json: { schemaVersion: 1, inception: '2024-07-29', asOf: older.date, history: [older] } });
+    return route.fulfill({ json: {
+      schemaVersion: 1, inception: '2024-07-29', asOf: version === 'initial' ? first.date : newer.date,
+      history: version === 'initial' ? [first] : [first, version === 'newer' ? newer : { ...newer, TMF: { ...newer.TMF, ratioPct: 99 } }],
+    } });
+  });
+  await page.goto('./?page=sentiment');
+  const futures = page.getByRole('region', { name: '期貨散戶多空比' });
+  const assertOriginal = async () => {
+    await expect(futures.getByText('資料日期 2026/12/11')).toBeVisible();
+    await expect(futures.getByText('+25.00%', { exact: true })).toBeVisible();
+    await expect(futures.getByText('−15.00%', { exact: true })).toBeVisible();
+    await expect(futures.getByText('+99.00%', { exact: true })).toHaveCount(0);
+    await expect(futures.getByRole('img', { name: /微台多空比走勢.*\+25\.00%/ })).toBeVisible();
+  };
+  await assertOriginal();
+  const nav = marketNav(page);
+  await nav.getByRole('link', { name: '大盤', exact: true }).click();
+  await expect(futures).toBeHidden();
+  version = 'malformed';
+  await nav.getByRole('link', { name: '股市情緒', exact: true }).click();
+  await expect(futures.getByRole('status')).toHaveText('無法更新期貨散戶資料，仍顯示上次核對的資料。');
+  await assertOriginal();
+
+  const retry = futures.getByRole('button', { name: '重試期貨資料' });
+  version = 'unavailable';
+  const unavailable = page.waitForResponse(response => response.url().endsWith('/taifex-retail-positioning.json') && response.status() === 503);
+  await retry.click();
+  await unavailable;
+  await expect(futures.getByRole('status')).toHaveText('無法更新期貨散戶資料，仍顯示上次核對的資料。');
+  await assertOriginal();
+
+  version = 'older';
+  const olderResponse = page.waitForResponse(response => response.url().endsWith('/taifex-retail-positioning.json') && response.ok());
+  await retry.click();
+  await olderResponse;
+  await expect(futures.getByRole('status')).toHaveText('無法更新期貨散戶資料，仍顯示上次核對的資料。');
+  await assertOriginal();
+
+  version = 'newer';
+  await retry.click();
+  await expect(futures.getByText('資料日期 2026/12/14')).toBeVisible();
+  await expect(futures.getByText('+40.00%', { exact: true })).toBeVisible();
+  await expect(futures.getByText('+30.00%', { exact: true })).toBeVisible();
+  await expect(futures.getByRole('status')).toHaveCount(0);
+  await expect(retry).toHaveCount(0);
+});

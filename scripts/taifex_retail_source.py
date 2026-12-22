@@ -6,12 +6,13 @@ import calendar
 import csv
 import io
 import re
+import time
 import zipfile
 from collections import defaultdict
 from collections.abc import Iterator
 from datetime import date, datetime, timedelta
 from http.client import HTTPException
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
@@ -49,16 +50,27 @@ def _fetch(endpoint: str, parameters: dict[str, str | int]) -> bytes:
         f"{BASE}/{endpoint}?{urlencode(parameters)}",
         headers={"User-Agent": "Atlas/TAIFEX-public-daily-statistics"},
     )
-    try:
-        with urlopen(request, timeout=25) as response:
-            if response.geturl().split("?", 1)[0] != request.full_url.split("?", 1)[0]:
-                raise SourceError("TAIFEX redirected away from the public data endpoint")
-            body = response.read(MAX_WIRE_BYTES + 1)
-    except (URLError, OSError, HTTPException) as exc:
-        raise SourceError(f"TAIFEX {endpoint}: {exc}") from exc
-    if not body or len(body) > MAX_WIRE_BYTES:
-        raise SourceError(f"TAIFEX {endpoint}: empty or oversized response")
-    return body
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=30) as response:
+                if response.geturl().split("?", 1)[0] != request.full_url.split("?", 1)[0]:
+                    raise SourceError("TAIFEX redirected away from the public data endpoint")
+                body = response.read(MAX_WIRE_BYTES + 1)
+        except HTTPError as exc:
+            # Never retry denial/rate limits or an explicit Retry-After; the next
+            # normal schedule is the opportunity to check again.
+            if attempt or exc.code not in {500, 502, 503, 504} or exc.headers.get("Retry-After"):
+                raise SourceError(f"TAIFEX {endpoint} {parameters}: HTTP {exc.code}") from exc
+        except (URLError, OSError, HTTPException) as exc:
+            if attempt:
+                raise SourceError(f"TAIFEX {endpoint} {parameters}: {exc}") from exc
+        else:
+            if not body or len(body) > MAX_WIRE_BYTES:
+                raise SourceError(f"TAIFEX {endpoint}: empty or oversized response")
+            return body
+        time.sleep(2)
+    raise AssertionError("unreachable TAIFEX retry state")
+
 
 
 def _rows(

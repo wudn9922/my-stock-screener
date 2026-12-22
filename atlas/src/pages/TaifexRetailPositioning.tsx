@@ -98,21 +98,36 @@ function Trend({ history }: { history: TaifexRetailReport['history'] }) {
   );
 }
 
+type ReportState =
+  | Extract<TaifexRetailLoadResult, { status: 'ok' }>
+  | ((Exclude<TaifexRetailLoadResult, { status: 'ok' }> | { status: 'loading' }) & { previous?: TaifexRetailReport });
+
+const verifiedReport = (state: ReportState) => state.status === 'ok' ? state.report : state.previous;
+
 export default function TaifexRetailPositioning() {
   const active = usePageActive();
   const headingId = useId();
-  const [state, setState] = useState<TaifexRetailLoadResult | { status: 'loading' }>({ status: 'loading' });
+  const [state, setState] = useState<ReportState>({ status: 'loading' });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     if (!active) return;
     const operation = new AbortController();
     void fetchTaifexRetailPositioning(undefined, undefined, operation.signal).then(result => {
-      if (!operation.signal.aborted) setState(result);
+      if (!operation.signal.aborted) {
+        setState(current => {
+          const previous = verifiedReport(current);
+          if (result.status !== 'ok') return { ...result, previous };
+          // A valid but older response can come from a different publication replica.
+          return previous && result.report.asOf < previous.asOf
+            ? { status: 'invalid', message: '收到較早的期貨散戶資料。', previous }
+            : result;
+        });
+      }
     });
     return () => operation.abort();
   }, [active, attempt]);
 
-  const report = state.status === 'ok' ? state.report : null;
+  const report = verifiedReport(state);
   const latest = report?.history.at(-1);
   return (
     <section className="card taifex-position" aria-labelledby={headingId}>
@@ -120,23 +135,24 @@ export default function TaifexRetailPositioning() {
         <h2 id={headingId}>期貨散戶多空比</h2>
         {report && <p>資料日期 <time dateTime={report.asOf}>{formatDateTime(report.asOf, false)}</time></p>}
       </header>
-      {report && latest ? (
+      {state.status === 'loading' ? (
+        <p className="taifex-position-note" role="status">{report ? '正在更新期貨散戶資料…' : '載入期貨散戶資料…'}</p>
+      ) : state.status !== 'ok' && (
+        <div className="taifex-position-unavailable">
+          <p className="taifex-position-note" role="status">{report ? '無法更新期貨散戶資料，仍顯示上次核對的資料。' : state.message}</p>
+          <button type="button" className="ghost-button" onClick={() => {
+            setState(current => ({ status: 'loading', previous: verifiedReport(current) }));
+            setAttempt(value => value + 1);
+          }}>重試期貨資料</button>
+        </div>
+      )}
+      {report && latest && (
         <>
           <div className="taifex-position-overview">
             {contractKeys.map(code => <ContractSummary key={code} code={code} position={latest[code]} />)}
           </div>
           <Trend history={report.history} />
         </>
-      ) : state.status === 'loading' ? (
-        <p className="taifex-position-note" role="status">載入期貨散戶資料…</p>
-      ) : state.status !== 'ok' && (
-        <div className="taifex-position-unavailable">
-          <p className="taifex-position-note" role="status">{state.message}</p>
-          <button type="button" className="ghost-button" onClick={() => {
-            setState({ status: 'loading' });
-            setAttempt(value => value + 1);
-          }}>重試期貨資料</button>
-        </div>
       )}
       <footer className="taifex-position-source">
         <p><strong>散戶＝非三大法人，含大戶</strong>。多空比＝（散戶多單－散戶空單）÷ 全部未平倉；只採一般交易時段，加總各月份與小台週契約。結算日不含當日已到期契約，與法人資料口徑一致。</p>

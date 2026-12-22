@@ -92,6 +92,28 @@ class GeneratedStorageTests(unittest.TestCase):
     def body(self, ref, path):
         return subprocess.check_output(["git", "show", f"{ref}:{path}"])
 
+    def test_existing_pages_assembly_includes_published_taifex_report_after_unrelated_producer(self):
+        report = 'docs/report/taifex-retail-positioning.json'
+        day = '2024-07-29'
+        pos = {'totalOi': 100, 'institutionalLong': 30, 'institutionalShort': 40,
+               'retailLong': 70, 'retailShort': 60, 'ratioPct': 10.0,
+               'weekChangePp': None, 'percentile1y': None}
+        payload = json.dumps({'schemaVersion': 1, 'asOf': day, 'inception': day,
+                              'history': [{'date': day, 'TMF': pos, 'MTX': pos}]}).encode()
+        self.assertNotIn(report, self.files)  # No generated history required on main.
+        self.write(report, payload)
+        self.store.publish('taifexRetail')  # Isolated temporary bare remote, not GitHub.
+        self.store.restore()
+        self.write('docs/report/data-status.json', b'{"asOf":"2026-12-22"}')
+        self.store.publish('status')  # Existing Data status workflow triggers Pages normally.
+        latest = self.remote('generated')
+        dest = Path(self.temp.name) / 'site'
+        self.store.assemble(self.base, latest, dest)
+        self.assertEqual(self.body(latest, report), payload)
+        self.assertEqual((dest/'report/taifex-retail-positioning.json').read_bytes(), payload)
+        self.assertEqual((dest/'report/data-status.json').read_bytes(), b'{"asOf":"2026-12-22"}')
+        self.assertFalse((dest/'.cache').exists())
+
     def test_status_and_pages_keep_event_bytes_when_only_its_source_fails(self):
         events = "docs/report/upcoming-events.json"
         status = "docs/report/data-status.json"
