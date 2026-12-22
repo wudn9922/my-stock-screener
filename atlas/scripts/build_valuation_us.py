@@ -68,6 +68,9 @@ NEXT_FISCAL_YEAR_DAYS = 300
 # Shares now (market cap / price) over the shares behind the reported EPS. Outside this the EPS may be on a count from
 # before a split (3-for-2 = 1.5, less a year of buybacks: RUSHA 1.44; 1-for-2 = 0.5) or of another share class.
 SHARE_BASIS_RANGE = (0.55, 1.35)
+CONTRADICTION = 0.05            # Yahoo's EPS of a fiscal year this far from a proven one is another figure
+QUARTERS_TOLERANCE = 0.03
+INCOME_TOLERANCE = 0.10         # preferred dividends come off net income first (DLR 2025: 3.58 of 3.76)
 
 
 def round4(value):
@@ -257,10 +260,31 @@ def ttm_supported(eps, price, annual, quarters):
     return agrees(annual) and eps <= ABSURD_EPS_TO_PRICE * price
 
 
+def proven_year(eps, stated, income, shares, quarters):
+    """The four quarters add up to this EPS, and net income / diluted shares is close to it and not to `stated`."""
+    if None in (eps, income, shares) or shares <= 0 or len(quarters) != 4 or None in quarters:
+        return False
+    off = abs(income / shares - eps)
+    return (abs(sum(quarters) - eps) <= max(0.02, QUARTERS_TOLERANCE * abs(eps))
+            and off <= max(0.02, INCOME_TOLERANCE * abs(eps)) and 3 * off < abs(income / shares - stated))
+
+
+def quarters_of_year(document, end):
+    """Diluted EPS of the four quarters that end with the fiscal year, or []."""
+    block = document.get("quarterly") or {}
+    ends, eps = block.get("end") or [], (block.get("values") or {}).get("epsDiluted") or []
+    if end not in ends or ends.index(end) < 3:
+        return []
+    last = ends.index(end)
+    days = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(ends[last - 3], "%Y-%m-%d")).days
+    return [finite_number(value) for value in eps[last - 3:last + 1]] if days < TRAILING_YEAR_DAYS else []
+
+
 def newer_annual(record, quote, document):
     """
     (eps, 'YYYY-MM-DD', fiscal year) of the newest complete fiscal year in a financials file (SEC, 350-380 days) when
-    it is newer than the record's, or updates a value that came from here; None whenever anything is unsure: another
+    it is newer than the record's, contradicts Yahoo's figure for the same year with a proven one (ABNB 2025: 1.03 for
+    4.03), or updates a value that came from here; None whenever anything is unsure: another
     currency or a foreign issuer (EPS per ordinary share, not per ADR), a rejected EPS grade, a share count that does
     not match today's (ITP: -1.68 on 14.5M shares, 0.5M after a reverse split), or no older year to replace
     (preferred shares carry the common stock's EPS in these files).
@@ -293,7 +317,11 @@ def newer_annual(record, quote, document):
         return None
     gap = (datetime.strptime(end, "%Y-%m-%d") - datetime.strptime(known, "%Y-%m-%d")).days
     if gap < NEXT_FISCAL_YEAR_DAYS and not (gap == 0 and record.get("annualSource") == SEC_ANNUAL_SOURCE):
-        return None
+        stated, filed = finite_number(record.get("epsAnnual")), value("epsDiluted")
+        if gap != 0 or field != "epsDiluted" or stated is None \
+                or abs(stated - filed) <= max(0.02, CONTRADICTION * max(abs(stated), abs(filed))) \
+                or not proven_year(filed, stated, value("netIncome"), value("dilutedShares"), quarters_of_year(document, ends[-1])):
+            return None
     split = document.get("split") or {}
     if not split.get("adjusted") and any(event[0] > end for event in split.get("events") or []):
         return None
@@ -307,14 +335,15 @@ def newer_annual(record, quote, document):
 
 
 def apply_newer_annuals(items, quotes, financials_dir):
-    """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols on a newer year."""
+    """Annual EPS from the site's own financials where newer_annual has one, in place. → symbols no longer on
+    Yahoo's figure since this run."""
     replaced = []
     for symbol, record in items.items():
         document = read_json(os.path.join(financials_dir, symbol.replace(".", "-") + ".json"))
         annual = newer_annual(record, quotes.get(symbol) or {}, document)
         if annual is None:
             continue
-        if annual[1] != record["annualPeriodEnd"]:
+        if annual[1] != record["annualPeriodEnd"] or record.get("annualSource") != SEC_ANNUAL_SOURCE:
             replaced.append(symbol)
         record.update(epsAnnual=annual[0], annualPeriodEnd=annual[1], fiscalYear=annual[2], annualSource=SEC_ANNUAL_SOURCE)
     return replaced
@@ -556,7 +585,8 @@ def main():
         "notes": (
             "epsTtm refreshed every run; epsAnnual = latest fiscal year, re-checked after the period "
             "is over ~13 months old; a newer complete year from the site's SEC financials replaces it "
-            "(annualSource). Foreign-currency reporters (ADRs, method field): EPS per ADR = "
+            "(annualSource), and so does the same year when Yahoo's figure contradicts its net income / "
+            "shares and four quarters. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
             "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
             "asOf = data date."

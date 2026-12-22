@@ -14,6 +14,7 @@ import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
 from revenue_consistency import repair_document
+import eps_sign
 from sec_client import FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import resolve_user_agent
 import sec_history_heal as history
@@ -166,6 +167,12 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
                 items[key].update(fin.index_item(doc, items[key].get("checkedAt"), items[key].get("lastListed")))
             stats["revenueCorrected"] = stats.get("revenueCorrected", 0) + 1
             print(f"{key}: revenue corrected from the file's own statements")
+        if corrected := eps_sign.repair_document(doc, today.isoformat()):
+            history.coverage().regrade(corrected, set())
+            write_atomic(str(out / f"{key}.json"), corrected)
+            doc = corrected
+            stats["lossSignCorrected"] = stats.get("lossSignCorrected", 0) + 1
+            print(f"{key}: losses per share filed without their minus sign corrected")
         docs[key] = doc
         item = items.setdefault(key, fin.index_item(doc))
         end, _ = quarter_observation(doc)
