@@ -2,6 +2,7 @@ import json
 import random
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 
@@ -11,6 +12,7 @@ import pandas as pd
 ROOT = Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import build_breakout_warning as bw  # noqa: E402
+import build_full_market_breakouts as full  # noqa: E402
 
 
 def write_symbol(root, market, symbol, frame, kind="stock"):
@@ -348,6 +350,42 @@ class EndToEndTest(unittest.TestCase):
             self.assertEqual(bw.main(args), 1)
             self.assertEqual(out.read_bytes(), before)
 
+    def test_delisted_stocks_keep_their_history_but_are_not_a_coverage_gap(self):
+        days = pd.bdate_range(end="2026-12-10", periods=420)
+        signals = bw.PARAMS["minSignals"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(bw, "MIN_STOCKS", 1), \
+                patch.dict(full.MIN_LIST, US=1), patch.object(bw, "datetime") as clock:
+            clock.now.return_value = datetime(2026, 12, 11, tzinfo=timezone.utc)
+            write_symbol(tmp, "us", "^GSPC", trend_frame(days, 1), "index")
+            for i in range(signals):
+                write_symbol(tmp, "us", f"S{i}", trend_frame(days, 15))
+            for i in range(3):  # 15/18 active is below 90%; all three left the exchange
+                write_symbol(tmp, "us", f"GONE{i}", trend_frame(days, 15).iloc[:-40])
+            out, cache = Path(tmp) / "warning.json", Path(tmp) / "cache"
+            cache.mkdir()
+            args = ["--archive-dir", tmp, "--markets", "us", "--out", str(out), "--workers", "1"]
+            self.assertEqual(bw.main(args), 1)
+            self.assertFalse(out.exists())
+
+            def listed(*extra, fetched="2026-12-11"):
+                items = {symbol: {} for symbol in [*(f"S{i}" for i in range(signals)), *extra]}
+                (cache / "lists.json").write_text(json.dumps({"US": {"fetchedAt": fetched, "items": items}}))
+                return bw.main([*args, "--cache-dir", str(cache)])
+
+            # A stale listing cannot shrink the denominator.
+            self.assertEqual(listed(fetched="2026-11-01"), 1)
+            # Listed stocks that lack current bars, or any bars, still count as gaps.
+            self.assertEqual(listed("GONE0", "GONE1", "NEVER"), 1)
+            self.assertFalse(out.exists())
+            self.assertEqual(listed("NEVER"), 0)
+            us = json.loads(out.read_text())["markets"]["us"]
+            self.assertEqual((us["stocks"], us["evaluated"], us["failedStocks"]), (signals + 1, signals, 1))
+            self.assertEqual((us["liquidity"]["listed"], us["liquidity"]["coverageUniverse"],
+                              us["liquidity"]["evaluated"]), (signals + 1, signals + 1, signals))
+            everything = bw.build_market(tmp, "us", 1)["methods"]["ema20"]["rows"]
+            self.assertEqual(us["methods"]["ema20"]["rows"], everything)
+            self.assertEqual(max(row["n"] for row in everything) % (signals + 3), 0)
+
     def test_both_markets_failing_keeps_the_old_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "breakout-warning.json"
@@ -371,11 +409,11 @@ class CoverageGateTest(unittest.TestCase):
                         "failedStocks": failed, "methods": methods, "closes": [{"date": row["date"], "close": 100}]}
             for evaluated, failed in [(0, 200), (169, 0), (180, 21)]:
                 out.write_bytes(raw)
-                with patch.object(bw, "build_market", side_effect=lambda root, market, workers, evaluated=evaluated, failed=failed: candidate(market, evaluated, failed) if market == "tw" else candidate(market, 200, 0)):
+                with patch.object(bw, "build_market", side_effect=lambda root, market, workers, listing, evaluated=evaluated, failed=failed: candidate(market, evaluated, failed) if market == "tw" else candidate(market, 200, 0)):
                     self.assertEqual(bw.main(args), 1)
                 self.assertEqual(out.read_bytes(), raw)
             out.write_bytes(raw)
-            with patch.object(bw, "build_market", side_effect=lambda root, market, workers: candidate(market, 170, 0) if market == "tw" else candidate(market, 180, 20)):
+            with patch.object(bw, "build_market", side_effect=lambda root, market, workers, listing: candidate(market, 170, 0) if market == "tw" else candidate(market, 180, 20)):
                 self.assertEqual(bw.main(args), 0)
             self.assertEqual(json.loads(out.read_text())["markets"]["tw"]["evaluated"], 170)
             self.assertEqual(json.loads(out.read_text())["markets"]["us"]["failedStocks"], 20)
@@ -399,7 +437,7 @@ class CoverageGateTest(unittest.TestCase):
                      "markets": {"us": old_us, "tw": old_tw}}
             current = {"tw": candidate("tw", "2026-12-15", 180, 1),
                        "us": candidate("us", "2026-12-15", 179, 0)}  # 179/200 < 90%
-            with patch.object(bw, "build_market", side_effect=lambda _, key, __: current[key]):
+            with patch.object(bw, "build_market", side_effect=lambda _, key, *__: current[key]):
                 target.write_text(json.dumps(prior))
                 self.assertEqual(bw.main(args), 0)
                 markets = json.loads(target.read_text())["markets"]
@@ -429,7 +467,7 @@ class CoverageGateTest(unittest.TestCase):
             current["tw"]["liquidity"]["evaluated"] = 100
             target.write_text(json.dumps(prior))
             before = target.read_bytes()
-            with patch.object(bw, "build_market", side_effect=lambda _, key, __: current[key]):
+            with patch.object(bw, "build_market", side_effect=lambda _, key, *__: current[key]):
                 self.assertEqual(bw.main(args), 1)
             self.assertEqual(target.read_bytes(), before)
 
