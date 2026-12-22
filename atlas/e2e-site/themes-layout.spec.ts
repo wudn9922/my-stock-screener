@@ -16,6 +16,7 @@ for (const market of ['us', 'tw'] as const) for (const [device, width, height] o
     await page.route('**/my-stock-screener/report/themes-tw.json', route => route.fulfill({ contentType: 'application/json', body: sample('themes-tw.sample.json') }));
     await page.goto(market === 'us' ? './?page=themes' : './?page=themes&market=tw');
     await expect(page.locator('.theme-tile').first()).toBeVisible();
+    // The detail table is the widest part: it must fit a portrait tablet too.
     await expectNoSideScroll(page);
     const view = page.getByRole('group', { name: '檢視' }), period = page.getByRole('group', { name: '期間' });
     const measure = page.getByRole('group', { name: '指標' }), help = page.locator('.themes-help'), summary = help.locator('summary');
@@ -24,8 +25,8 @@ for (const market of ['us', 'tw'] as const) for (const [device, width, height] o
       // One row of buttons with the help at its end, and the first tiles high on the first screen.
       const row = await middle(view);
       for (const item of [period, measure, summary]) expect(Math.abs(await middle(item) - row)).toBeLessThanOrEqual(6);
-      expect((await page.locator('.theme-tile').first().boundingBox())!.y - top).toBeLessThanOrEqual(320);
-      if (width >= 1100) expect(Math.abs(await middle(page.getByRole('tablist', { name: '市場' })) - await middle(page.locator('.themes-page > .page-head')))).toBeLessThanOrEqual(12);
+      expect((await page.locator('.theme-tile').first().boundingBox())!.y - top).toBeLessThanOrEqual(340);
+      expect(Math.abs(await middle(page.getByRole('tablist', { name: '市場' })) - await middle(page.locator('.themes-page > .page-head')))).toBeLessThanOrEqual(12);
     } else expect(await middle(measure)).toBeGreaterThan(await middle(period) + 20);
     await picturePage(page, info.outputPath(`themes-layout-${market}-${device}.png`));
     await page.setViewportSize({ width, height });

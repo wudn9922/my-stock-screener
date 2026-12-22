@@ -865,17 +865,28 @@
     min-width: 0;
   }
 }
+/* Portrait tablets: the detail table narrows to the page instead of pushing the whole page sideways. */
 @media (min-width: 768px) and (max-width: 1099px) {
-  /* Tablets hide the page title: the markets lead the row and the data date follows. */
-  .themes-page {
-    grid-template-columns: auto minmax(0, 1fr);
+  .themes-table th,
+  .themes-table td {
+    padding-inline: 4px;
   }
-  .themes-page > .themes-market {
-    grid-area: 1 / 1;
+  .themes-table thead button {
+    padding-inline: 4px;
+    text-align: right;
   }
-  .themes-page > .page-head {
-    grid-area: 1 / 2;
-    justify-content: flex-end;
+  .themes-table .col-rank {
+    width: 52px;
+  }
+  .themes-table .col-rank,
+  .themes-table .col-name,
+  .themes-table thead th:nth-last-child(-n + 3) {
+    white-space: normal;
+  }
+  .themes-table .theme-breadth {
+    display: inline-grid;
+    justify-items: end;
+    gap: 4px;
   }
 }
 @media (max-width: 767px) {
