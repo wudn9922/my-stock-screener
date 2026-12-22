@@ -7,6 +7,7 @@ import { restoreViewRange } from '../src/chart/ChartPreferences';
 import { expectForeignChartAboveDock, settleLayout } from './layout';
 import { closePanel, openPanel } from '../e2e/site-helpers';
 import { clickDrawingUtility } from '../e2e/drawing-picker-helper';
+import { holdChart } from '../e2e-support/candle-touch';
 
 test.use({ screenshot: 'off' });
 
@@ -60,7 +61,7 @@ function sessionX(box: { x: number; width: number }, count: number, index: numbe
   const range = restoreViewRange(undefined, count);
   return Math.round(box.x + box.width * (index - range.from + .5) / (range.to - range.from + 1) - 1);
 }
-test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and market isolation', async ({ page, isMobile }) => {
+test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and market isolation', async ({ page, isMobile, browserName }) => {
   await page.addInitScript(() => {
     const tracked = window as Window & { __foreignFlowOnlineListeners?: number };
     tracked.__foreignFlowOnlineListeners = 0;
@@ -170,13 +171,15 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     const area = (await foreignCanvas.boundingBox())!;
     const x = sessionX(area, bars.length, bars.length - 100 + i);
     const y = area.y + area.height / 2;
+    // Batch 23: a phone inspects only while the finger is held (TradingView).
+    let held: Awaited<ReturnType<typeof holdChart>> | undefined;
     if (isMobile) {
       expect(await page.evaluate(({ x, y }) => !!document.elementFromPoint(x, y)?.closest('.chart-host'), { x, y })).toBe(true);
-      await page.touchscreen.tap(x, y);
+      held = await holdChart(page, browserName === 'chromium', { x, y });
     } else await page.mouse.move(x, y);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
-    if (!isMobile) await expect(header).toContainText(`O ${sample.open}`);
-    if (i === 8) {
+    await expect(header).toContainText(`O ${sample.open}`);
+    if (i === 8 && !isMobile) {
       // Hiding and showing the series triggers real native chart reprojections, without
       // touching a different candle. It must inherit the already selected day.
       const startScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
@@ -192,6 +195,21 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await expect(total).toHaveText(ownership === null ? '該交易日無總持股紀錄' : `${day} · ${ownership}`);
     await expect(readout).toHaveText(`${day} · ${sample.text}`);
     await expect(paneLegend).toHaveText(`${day.replaceAll('-', '/')} 外資 ${sample.text} · 持股 ${ownership ?? '無紀錄'}`);
+    if (held) {
+      await held.release();
+      // Lifting the finger returns every readout to the latest session.
+      await expect(readout).toHaveText(/資料至 2026-10-07/);
+      if (i === 8) {
+        const startScale = await page.evaluate(() => window.visualViewport?.scale ?? 1);
+        for (const pressed of ['false', 'true']) {
+          await toggle.tap();
+          await expect(toggle).toHaveAttribute('aria-pressed', pressed);
+          await settleLayout(page);
+        }
+        // Consecutive taps toggle the plot, not iPad Safari’s document zoom.
+        expect(await page.evaluate(() => window.visualViewport?.scale ?? 1)).toBeCloseTo(startScale, 3);
+      }
+    }
   }
   if (!isMobile) {
     await page.mouse.move(0, 0);
@@ -239,7 +257,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   expect(requests).toBe(2);
 });
 
-test('[foreign-flow] a delayed OTC range respects the active stock and selected candle', async ({ page, isMobile }) => {
+test('[foreign-flow] a delayed OTC range respects the active stock and selected candle', async ({ page, isMobile, browserName }) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const index = JSON.parse(researchFixtureBody('institutions.json').toString());
@@ -288,21 +306,26 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   const bar = bars[indexOfDay]!, day = new Date((bar.time + shift) * 1000).toISOString().slice(0, 10);
   const x = sessionX(box, bars.length, indexOfDay), y = box.y + box.height / 2;
   const header = page.getByTestId('ohlc-header');
-  if (isMobile) {
-    await plot.evaluate(host => host.addEventListener('touchend', event => {
-      if (event.isTrusted && (event.target as Element).closest('.tv-lightweight-charts')) host.dataset.tappedSession = 'yes';
-    }, { capture: true, once: true }));
-    await page.touchscreen.tap(x, y);
-    await expect(plot).toHaveAttribute('data-tapped-session', 'yes');
-  } else {
-    await page.mouse.move(x, y);
-    await expect(header).toContainText(`O ${candlePrice.format(bar.open)}`);
-  }
+  // Batch 23: a phone inspects while the finger stays down (TradingView).
+  const held = isMobile ? await holdChart(page, browserName === 'chromium', { x, y }) : undefined;
+  if (!isMobile) await page.mouse.move(x, y);
+  await expect(header).toContainText(`O ${candlePrice.format(bar.open)}`);
   await pending.get(second)!();
   const readout = flow.locator('.foreign-flow-value');
   await expect(flow).toContainText('資料自 2026-10-20 · 買賣超資料至 2026-10-22 · 2 日');
-  await openForeignDetails(flow);
+  if (held) {
+    // Keyboard, not a second finger, while the first one is still held.
+    const disclosure = flow.locator('.foreign-flow-disclosure');
+    if (await disclosure.isVisible() && await disclosure.getAttribute('aria-expanded') === 'false') {
+      await disclosure.focus(); await disclosure.press('Enter');
+      await expect(disclosure).toHaveAttribute('aria-expanded', 'true');
+    }
+  } else await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
+  if (held) {
+    await held.release();
+    await expect(readout).not.toHaveText(`${day} · 無資料`);
+  }
 
 });
 
@@ -371,7 +394,7 @@ test('[foreign-flow] indicator can be hidden per stock and the latest holding re
   expect(listedFlowReads).toBe(0);
 });
 
-test('[foreign-flow] OTC compact loading/error and native legend do not reflow through hover and latest', async ({ page, isMobile }) => {
+test('[foreign-flow] OTC compact loading/error and native legend do not reflow through hover and latest', async ({ page, isMobile, browserName }) => {
   await mockMarketLogin(page);
   await mockSite(page);
   const symbol = '1240.TWO';
@@ -539,8 +562,10 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
     const headline = await disclosure.innerText();
     const signed = [/\+123,457 張$/, /-98,765 張$/, / · 0 張$/];
     const found = new Set<RegExp>();
+    // Batch 23: a phone reads by holding a finger and dragging it (TradingView).
+    const held = isMobile ? await holdChart(page, browserName === 'chromium', { x: box.x + box.width * .35, y }) : undefined;
     for (let x = box.x + box.width * .35; found.size < signed.length && x < box.x + box.width * .70; x++) {
-      if (isMobile) await page.touchscreen.tap(x, y); else await page.mouse.move(x, y);
+      if (held) await held.move({ x, y }); else await page.mouse.move(x, y);
       await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
       const text = await readout.textContent() ?? '';
       for (const match of signed) if (!found.has(match) && match.test(text)) {
@@ -551,6 +576,7 @@ test('[foreign-flow] OTC compact loading/error and native legend do not reflow t
         await checkCollapsed(width);
       }
     }
+    await held?.release();
     expect(found.size).toBe(signed.length);
     await disclosure.click();
     await expect(details.getByRole('link', { name: '櫃買中心 · 外資買賣超' })).toBeVisible();

@@ -23,19 +23,25 @@ export function inspectionVolume(raw: number, symbol: string, average: boolean):
 
 export interface InspectionWick { x: number; top: number; bottom: number; halfBar: number }
 /** All inputs are CSS pixels relative to pane 0's price plot (excluding its axes
- * and any overlaid volume band). Prefer the top left unless it covers the wick. */
-export function inspectionCorner(width: number, safeHeight: number, boxWidth: number, boxHeight: number, wick: InspectionWick) {
+ * and any overlaid volume band). Prefer the top left unless it covers the wick.
+ * `previous` is where the box already sits during the same press: stay in that
+ * corner while it is clear, so dragging along candles doesn't bounce the text. */
+export function inspectionCorner(width: number, safeHeight: number, boxWidth: number, boxHeight: number, wick: InspectionWick,
+  previous?: { x: number; y: number } | null) {
   const pad = 3, left = pad, right = Math.max(left, width - boxWidth - pad);
   const top = pad, bottom = Math.max(top, safeHeight - boxHeight - pad);
   const choices = [{ x: left, y: top }, { x: left, y: bottom }, { x: right, y: top }, { x: right, y: bottom }];
   const area = ({ x,y }: typeof choices[number]) =>
     Math.max(0, Math.min(x + boxWidth, wick.x + wick.halfBar + pad) - Math.max(x, wick.x - wick.halfBar - pad)) *
     Math.max(0, Math.min(y + boxHeight, wick.bottom + pad) - Math.max(y, wick.top - pad));
-  return choices.reduce((best, pos) => area(pos) < area(best) ? pos : best);
+  const kept = previous && choices.find(pos => (pos.x > pad) === (previous.x > pad) && (pos.y > pad) === (previous.y > pad));
+  return choices.reduce((best, pos) => area(pos) < area(best) ? pos : best, kept || choices[0]!);
 }
 
-/** Reuse stable text spans at chart-frame frequency; all provider text stays textContent. */
-export function renderInspectionHeader(header: HTMLElement, date: string, prices: string, change: string, note: string, full: string) {
+/** Reuse the stable price/change rows; all provider text stays textContent.
+ * Every "O 1,465.00" style pair is its own no-wrap token, so a narrow phone
+ * wraps between values, never inside a number and never with an ellipsis. */
+export function renderInspectionHeader(header: HTMLElement, date: string, prices: readonly string[], change: string, note: string, full: string) {
   let line = header.querySelector<HTMLSpanElement>('.inspection-prices');
   if (!line) {
     line = document.createElement('span'); line.className = 'inspection-prices';
@@ -46,7 +52,19 @@ export function renderInspectionHeader(header: HTMLElement, date: string, prices
   const move = header.querySelector<HTMLElement>('.inspection-change')!;
   const warning = header.querySelector<HTMLElement>('.inspection-candle-note')!;
   const text = (el: HTMLElement, s: string) => { if (el.textContent !== s) el.textContent = s; };
-  text(line, (date ? date + ' · ' : '') + prices);
+  const tokens = date ? [date + ' ·', ...prices] : [...prices];
+  const joined = tokens.map((token, i) => (i === 0 ? '' : i === 1 && date ? ' ' : '   ') + token).join('');
+  if (line.textContent !== joined) {
+    const nodes: Node[] = [];
+    tokens.forEach((token, i) => {
+      if (i) nodes.push(document.createTextNode(i === 1 && date ? ' ' : '   '));
+      const part = document.createElement('span');
+      part.className = 'inspection-token';
+      part.textContent = token;
+      nodes.push(part);
+    });
+    line.replaceChildren(...nodes);
+  }
   text(move, change);
   text(warning, note ? ' · ' + note : '');
   warning.hidden = !note;

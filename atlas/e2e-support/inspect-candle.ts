@@ -19,7 +19,8 @@ export async function inspectCandle(page: Page, match?: string | RegExp, latest 
     // Read the selected candle, not the text left over from the prior probe.
     await page.evaluate(() => new Promise<void>(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
-    if (!await readout.isVisible()) continue;
+    // Batch 23: the legend is always visible; require the chart's own cursor.
+    if (!await readout.isVisible() || await host.first().getAttribute('data-inspecting') === null) continue;
     if (latest && !await page.locator('.chart-overlay .indicator-chips:not([data-historical-candle])').count()) continue;
     if (!match) return;
     const text = await readout.textContent() || '';
