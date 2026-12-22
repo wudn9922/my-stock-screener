@@ -284,6 +284,51 @@ class PublicReportingPrivacyTests(unittest.TestCase):
         self.assertEqual(indices[0]["ticker"], "^GSPC")
         request.assert_not_called()
 
+    def test_report_distinguishes_a_verified_empty_roster_from_missing_results(self):
+        from breakout_alert.supabase_store import FIXED_STOCK_GROUP_ID, fixed_parameter_map, get_ma_list, parameter_ticker_key
+        from report_json import build_report_groups
+
+        stock = {"ticker": "MSFT", "line_user_id": USER, "group_id": "us_g1"}
+        for case, groups_status, row_status, owner_rows, content_range, verified in [
+            ("complete", 200, 200, [stock], "0-0/1", True),
+            ("complete empty", 200, 200, [], "*/0", True),
+            ("missing exact total", 200, 200, [stock], "0-0/*", False),
+            ("row limit", 200, 206, [stock], "0-0/1234", False),
+            ("missing group input", 503, 200, [stock], "0-0/1", False),
+            ("missing stock input", 200, 503, [], "*/0", False),
+            ("wrong owner", 200, 200, [{**stock, "line_user_id": OTHER}], "0-0/1", False),
+        ]:
+            with self.subTest(case=case):
+                groups = response([], groups_status)
+                groups.headers = {"Content-Range": "*/0"}
+                stocks = response(owner_rows, row_status)
+                stocks.headers = {"Content-Range": content_range}
+                request = Mock(side_effect=[groups, stocks, response([])])
+                loader = main_functions(
+                    "load_configs_from_supabase", source_path="group_config.py", requests=Mock(get=request),
+                    get_supabase_settings=lambda: (REST, "offline-test-only"), storage_mode=lambda *a, **kw: "cloud",
+                    get_default_group_metadata=lambda: {key: {"market": "us", "ma_list": [20]} for key in ("us_g1", "us_g2")},
+                    get_default_index_configs=lambda: [], fixed_parameter_map=fixed_parameter_map, get_stock_ma_list=get_ma_list,
+                    parameter_ticker_key=parameter_ticker_key, FIXED_STOCK_GROUP_ID=FIXED_STOCK_GROUP_ID,
+                    normalize_custom_ticker=lambda value: value,
+                )["load_configs_from_supabase"]
+                configs, _, meta = loader(USER)
+                with patch("report_json._us_names", return_value={}):
+                    reports = build_report_groups({}, meta, ["us_g1", "us_g2", "us_all"])
+                self.assertEqual(request.call_count, 3)
+                for call in request.call_args_list[:2]:
+                    self.assertEqual(call.kwargs["headers"]["Prefer"], "count=exact")
+                    self.assertEqual(call.kwargs["params"]["line_user_id"], f"eq.{USER}")
+                self.assertNotIn("configuredCount", reports[2])  # whole-market scan is not a configured roster
+                if verified:
+                    self.assertEqual(reports[0]["configuredCount"], len(owner_rows))
+                    self.assertEqual(reports[1]["configuredCount"], 0)
+                    self.assertEqual(reports[0]["items"], [])  # before screening: config independent of result count
+                else:
+                    self.assertTrue(all("configuredCount" not in report for report in reports))
+                if case == "row limit":
+                    self.assertIn("MSFT", configs["us_g1"])  # do not discard previously usable partial rows
+
     def test_foreign_fixed_group_cannot_change_owner_defaults(self):
         from breakout_alert.supabase_store import (
             fixed_parameter_map,

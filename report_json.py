@@ -943,6 +943,9 @@ def build_report_groups(
                 "count": len(items),
                 "unmatchedCount": len(unmatched_items),
                 "items": items + unmatched_items,
+                # This is the configured roster, not matched + unmatched/failed output rows.
+                **({"configuredCount": metadata["configuredCount"]}
+                   if kind != "scan" and "configuredCount" in metadata else {}),
                 **({"scanRule": metadata["scanRule"], "scanRuleAsOf": metadata["scanRuleAsOf"]}
                    if group_key == "us_all" and metadata.get("scanRule") == "daily-scan-v2" else {}),
             }

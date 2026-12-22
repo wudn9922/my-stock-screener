@@ -60,8 +60,11 @@ export function ScreenerResultList({columns,
 }) {
   const { listRef, start, scroll, rowHeight, cards, density, phone } = viewport;
   const { market, manualList, isHot, hotData, hot, retryHot, hotNotes, universe, sourceMarket,
-    retryUniverse } = source;
-  const { items, pills, activeView, chips, growth, growthSourceFailed, fixedMAs, barScale, observationDate,
+    retryUniverse, universeMarket } = source;
+  const reportRoster = !manualList && !isHot && !universeMarket && group.kind !== 'scan' &&
+    group.key !== 'tw_all' && group.key !== 'us_all';
+  const emptyRoster = reportRoster && !group.items.length && group.configuredCount === 0;
+  const { items, pills, activeView, counts, chips, growth, growthSourceFailed, fixedMAs, barScale, observationDate,
     insiderBlocked, insiderBuys, insiderSourceStatus, setInsiderAttempt, monthlyRevenueBlocked,
     monthlyRevenue, setMonthlyRevenueAttempt, growthBlocked, setGrowthAttempt, peFigures, retryPe, peRiver,
     retryPeRiver, ambushUnavailable, valuationStatus } = results;
@@ -174,6 +177,8 @@ export function ScreenerResultList({columns,
             </div>
           ) : (
             <div className="list-empty">
+              {emptyRoster && <div>這個群組還沒有股票，<span className="screener-roster-action">可以到「<button type="button" className="text-button"
+                onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>」加入。</span></div>}
               {manualList?.symbols.length === 0 ? (
                 <>這份手動自選清單還沒有股票。<br />
                   <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>加入或移除股票</button></>
@@ -187,6 +192,14 @@ export function ScreenerResultList({columns,
                     調整條件
                   </button>
                 </>
+              ) : emptyRoster ? null : reportRoster && !group.items.length ? (
+                group.configuredCount !== undefined
+                  ? `群組已設定 ${group.configuredCount} 檔股票，今日日報沒有可判定的結果。`
+                  : '此群組今日沒有結果，日報未提供可核實的設定檔數。'
+              ) : activeView === 'matched' && !counts.matched && counts.unmatched + counts.failed > 0 ? (
+                <>此群組今日沒有符合的股票
+                  {counts.unmatched > 0 && ` · 未符合 ${counts.unmatched} 檔`}
+                  {counts.failed > 0 && ` · 資料無法判定 ${counts.failed} 檔`}</>
               ) : (
                 activeView === 'all' ? '此群組今日沒有股票' : `此群組今日沒有${STATUS_VIEW_LABELS[activeView]}的股票`
               )}

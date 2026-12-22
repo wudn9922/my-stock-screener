@@ -240,6 +240,18 @@ test("historical screener uses the same condition for entries, retained and exit
   }
   await expect(daily).not.toContainText(/\d新進入/);
   await expect(daily.locator('.up, .down')).toHaveCount(0);
+  await expect(daily).toHaveText('10/28 新進入 1 檔、離開 1 檔');
+  // Also check generated content: innerText/accessible names cannot see CSS-drawn +/− strokes.
+  const changeStyles = await daily.locator('.delta-entered, .delta-left').evaluateAll(nodes => nodes.map(node => ({
+    color: getComputedStyle(node).color, before: getComputedStyle(node, '::before').content,
+    after: getComputedStyle(node, '::after').content,
+  })));
+  expect(changeStyles).toHaveLength(2);
+  expect(changeStyles[0]!.color).not.toEqual(changeStyles[1]!.color);
+  for (const style of changeStyles) {
+    expect(['none', 'normal']).toContain(style.before);
+    expect(['none', 'normal']).toContain(style.after);
+  }
   expect(await daily.evaluate(el => Number.parseFloat(getComputedStyle(el).borderTopWidth))).toBeGreaterThan(0);
   await page.getByRole("button", { name: "查看 2330 名單原因" }).click();
   const why = page.getByRole("dialog", { name: /2330.*名單原因/ });

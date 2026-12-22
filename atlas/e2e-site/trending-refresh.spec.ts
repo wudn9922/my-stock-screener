@@ -1,7 +1,7 @@
 import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect } from '@playwright/test';
-import { mockSite, yahooChart, NO_LIVE_QUOTES } from './mocks';
+import { buildReport, mockSite, yahooChart, NO_LIVE_QUOTES } from './mocks';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { openStockMenu } from '../e2e/site-helpers';
 
@@ -155,6 +155,41 @@ test('the old LINE link opens 美股熱門; a missing or invalid file is explain
   response = 'ok';
   await page.locator('.screener-body .page-state').getByRole('button', { name: '重新載入', exact: true }).click();
   await expect(page.getByRole('list', { name: '美股熱門篩選結果' }).locator('.row-id b')).toHaveText(symbols);
+});
+
+test('switching report groups keeps an unconfigured roster distinct from unavailable US hot data', async ({ page }) => {
+  const report = buildReport(20);
+  const groupsFixture = report.groups as { key: string; items: unknown[]; configuredCount?: number }[];
+  const lowPe = groupsFixture.find(group => group.key === 'us_g2')!;
+  lowPe.configuredCount = 0;
+  lowPe.items = [];
+  await mockSite(page, { report });
+  await page.route('**/report/us-hot.json', route => route.fulfill({ status: 404 }));
+  await page.goto('./?page=screener&group=us_g2');
+
+  const groups = page.getByRole('group', { name: '美股選股群組', exact: true });
+  const fixedGroup = groups.getByRole('button', { name: /^低本益比/ });
+  const hotGroup = groups.getByRole('button', { name: /^美股熱門/ });
+  const body = page.locator('.screener-body');
+  const result = body.locator('.list-empty');
+  const management = result.getByRole('button', { name: '管理自選清單', exact: true });
+  const pageState = body.locator('.page-state');
+  for (let cycle = 0; cycle < 2; cycle += 1) {
+    await expect(fixedGroup).toHaveAttribute('aria-pressed', 'true');
+    await expect(result).toHaveText('這個群組還沒有股票，可以到「管理自選清單」加入。');
+    await expect(management).toBeVisible();
+    await expect(pageState).toHaveCount(0);
+
+    await hotGroup.click();
+    await expect(page).toHaveURL(/group=us-hot/);
+    await expect(hotGroup).toHaveAttribute('aria-pressed', 'true');
+    await expect(pageState).toContainText('美股熱門名單尚未產生，下次資料更新後提供。');
+    await expect(pageState.getByRole('button', { name: '重新載入', exact: true })).toBeEnabled();
+    await expect(result).toHaveCount(0);
+    await expect(management).toHaveCount(0);
+    await fixedGroup.click();
+    await expect(page).toHaveURL(/group=us_g2/);
+  }
 });
 
 test('美股熱門 shares filters and saves only its symbols as a manual watchlist', async ({ page }) => {

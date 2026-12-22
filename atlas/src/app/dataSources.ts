@@ -162,6 +162,21 @@ export function getLegacyDailyResult(symbol: string): Promise<BarResult> {
   legacyDailyProvider ??= createScreenerMarketProvider({ archive: false });
   return legacyDailyProvider.getBars(symbol, '1D');
 }
+/** Warrant moneyness only: a specific completed TW session in the existing public archive.
+ * The archive verifies the exact symbol/exchange, index-to-CSV hash and trading-date rows.
+ * Never query a private provider or promote the current forming candle for this fallback. */
+export async function getWarrantArchivedClose(symbol: string, day: string, signal: AbortSignal): Promise<number | null> {
+  const profile = getMarketProfile(symbol), now = Date.now();
+  const session = marketCalendar.sessionForDate('TW', day);
+  if (profile.market !== 'TW' || !session || session.close * 1000 > now) return null;
+  // ^TWOII's archive uses UTC midnight; other TW rows use the exchange's opening timestamp.
+  const from = Date.parse(day + 'T00:00:00Z') / 1000;
+  const result = await klineArchive().getDaily(symbol, { from, to: from + 86_399 }, signal);
+  const row = result?.bars.length === 1 ? result.bars[0] : undefined;
+  return result?.archive?.status === 'archive' && !result.archive.incomplete && result.archive.lastDate === day
+    && row && !row.noTrade && calendarDate(row.time, profile) === day && Number.isFinite(row.close) && row.close > 0 ? row.close : null;
+}
+
 /** A current underlier print, not the quote derived from the permanent daily archive. */
 export function getUnarchivedQuote(symbol: string, signal: AbortSignal) {
   legacyDailyProvider ??= createScreenerMarketProvider({ archive: false });

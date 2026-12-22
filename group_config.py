@@ -382,7 +382,7 @@ def load_configs_from_supabase(
     try:
         groups_response = requests.get(
             f"{supabase_url}/groups",
-            headers=headers,
+            headers={**headers, "Prefer": "count=exact"},
             params={
                 "select": "*",
                 "line_user_id": f"eq.{target_user_id}"
@@ -392,7 +392,7 @@ def load_configs_from_supabase(
 
         stocks_response = requests.get(
             f"{supabase_url}/stocks",
-            headers=headers,
+            headers={**headers, "Prefer": "count=exact"},
             params={
                 "select": "*",
                 "line_user_id": f"eq.{target_user_id}"
@@ -410,7 +410,7 @@ def load_configs_from_supabase(
             f"{stocks_response.status_code}"
         )
 
-        if groups_response.status_code == 200:
+        if groups_response.status_code in (200, 206):
             groups_data = (
                 groups_response.json()
             )
@@ -422,7 +422,7 @@ def load_configs_from_supabase(
                 f"{groups_response.text[:500]}"
             )
 
-        if stocks_response.status_code == 200:
+        if stocks_response.status_code in (200, 206):
             stocks_data = (
                 stocks_response.json()
             )
@@ -727,6 +727,19 @@ def load_configs_from_supabase(
             "📊 成功載入群組股票數："
             f"{loaded_count}"
         )
+
+        # The API can cap a successful page. Only attest roster size after *both*
+        # owner-scoped lists are complete; missing/partial reads are not zero.
+        def complete_owner_list(response, rows):
+            if response.status_code != 200 or not isinstance(rows, list):
+                return False
+            expected = f"0-{len(rows) - 1}/{len(rows)}" if rows else "*/0"
+            return (response.headers.get("Content-Range") == expected
+                    and all(row.get("line_user_id") == target_user_id for row in rows))
+
+        if complete_owner_list(groups_response, groups_data) and complete_owner_list(stocks_response, stocks_data):
+            for key in group_metadata.keys() & configs.keys():
+                group_metadata[key]["configuredCount"] = len(configs[key])
 
         if matched_user_count == 0:
             print(

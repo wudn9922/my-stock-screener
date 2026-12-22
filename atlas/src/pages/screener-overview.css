@@ -98,12 +98,12 @@
 }
 .screener-delta:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .screener-delta:hover { background: var(--surface-3); }
-:is(.delta-entered, .delta-left)::before, .delta-entered::after {
-  content: ''; display: inline-block; width: .65em; height: 1px;
-  background: currentColor; vertical-align: middle; margin-inline: 0 .3em;
-}
-.delta-entered { position: relative; }
-.delta-entered::after { position: absolute; inset-inline-start: 0; top: 50%; transform: rotate(90deg); }
+.delta-entered { color: var(--accent-text); }
+.delta-left { color: var(--warn); }
+/* Keep the inline action together at phone widths, without shrinking its tap target. */
+.screener-roster-action { display: inline-block; }
+.list-empty .screener-roster-action .text-button { margin: 0; padding-inline: 2px; min-height: 44px; }
+
 @media (max-width: 1099px) {
   /* The footer already reserves the fixed dock. */
   .screener-page .screener-body:has(+ .screener-delta) { padding-bottom: 0; }
