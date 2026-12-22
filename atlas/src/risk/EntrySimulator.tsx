@@ -1,7 +1,8 @@
-import { Activity, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { Activity, useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { defaultMovingAverage } from '../app/defaultMovingAverage';
 import { formatAmount } from '../holdings/model';
 import { accessState } from '../auth/access';
-import { getStorageContextKey, userStorage } from '../auth/storage';
+import { getStorageContextKey } from '../auth/storage';
 import { getMarketProfile, marketDateTime, sessionDate } from '../market-data/MarketProfile';
 import { marketCalendar } from '../market-data/MarketCalendar';
 import { closedMarketDates } from '../market-data/MarketClosures';
@@ -10,23 +11,14 @@ import type { BarResult, MarketDataProvider, Quote } from '../market-data/Market
 import { fetchMaRecommendation, recommendedPeriods } from '../report/maRecommendation';
 import type { Drawing } from '../drawing/DrawingModel';
 import type { IndicatorInstance } from '../indicators/IndicatorRegistry';
-import { boardLotShortfall, defaultPolicy, resolveEntryStop, sizeEntry, strategyLabels, type SizingInput, type Strategy, type TickRule } from './entrySizing';
-import { drawingLevels, previousMA, entryCloseReference, entryMaChoices, entryQuoteState, observedStopTouch, type CompletedEntrySession } from './entrySources';
+import { autoStop, stopLevels, type AutoStop } from './autoStop';
+import { EntryPlanCard, priceText } from './EntryPlanCard';
+import { defaultPolicy, planEntry, positive, resolveEntryStop, strategyLabels, twoRPrice, type Strategy, type TickRule } from './entrySizing';
+import { completedDailyBars, drawingLevels, entryMaChoices, entryQuoteState, entryReference, lastMovingAverage, nearestLevelBelow, observedStopTouch, type CompletedEntrySession } from './entrySources';
+import { MANUAL_CAPITAL, pickCapital, usable } from './riskCapital';
+import { saveCapitalSource, saveManualCapital, savePolicy, savedCapitalSource, savedManualCapital, savedPolicy, type RiskPolicy } from './riskPreferences';
 import { useRiskCapital } from './useRiskCapital';
 import './entrySimulator.css';
-
-type Inputs = ReturnType<typeof defaultPolicy>;
-function saved(market: 'TW' | 'US'): Inputs {
-  const defaults = defaultPolicy(market);
-  try {
-    const data: unknown = JSON.parse(userStorage.getItem('risk-entry-policy:' + market) ?? '{}');
-    if (typeof data === 'object' && data) for (const k of Object.keys(defaults) as (keyof Inputs)[]) {
-      const value: unknown = (data as Partial<Inputs>)[k];
-      if (typeof value === 'string' && /^\d+(?:\.\d+)?$/.test(value) && Number(value) <= 100) defaults[k] = value;
-    }
-  } catch { /* storage not available: retain local defaults */ }
-  return defaults;
-}
 
 interface Props { symbol: string; provider: MarketDataProvider; daily: BarResult | null; indicators: IndicatorInstance[]; defaultDailyMA: boolean; drawings: Drawing[]; quote: Quote | null; tickRule: TickRule }
 export function EntrySimulator(props: Props) {
@@ -64,25 +56,62 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
     });
     return () => { active = false; };
   }, [nowMs, market, symbol]);
-  const day = completed?.day ?? null;
-  const state = entryQuoteState(symbol, quote, nowMs, completed, daily);
-  const closeQuote = state === 'closed' ? entryCloseReference(symbol, quote, nowMs, completed, daily) : null;
-  const money = (value: string) => formatAmount(value, currency === 'TWD' ? 0 : 2);
-  const quoteLabel = { live: '盤中即時報價', delayed: '延遲報價', stale: '報價過期', closed: '已收盤', unknown: '報價或交易狀態無法確認' }[state];
-  const [policy, setPolicy] = useState(() => saved(market.market));
-  const [storageWarning, setStorageWarning] = useState(false);
+  // A quote can arrive between clock ticks; without this it would look like a future print.
+  useLayoutEffect(() => setNowMs(Date.now()), [quote]);
+
+  // Inputs. null / 'auto' / '' = the automatic value, so a quote tick never overwrites an edit.
   const context = getStorageContextKey();
-  function changePolicy(field: keyof Inputs, value: string) {
-    const next = { ...policy, [field]: value }; setPolicy(next);
-    if (context !== getStorageContextKey()) return;
-    try { userStorage.setItem('risk-entry-policy:' + market.market, JSON.stringify(next)); } catch { setStorageWarning(true); }
-  }
-  const [strategy, setStrategy] = useState<Strategy>('ma'), [entry, setEntry] = useState(''), [manualStop, setManualStop] = useState('');
-  const [capitalKey, setCapitalKey] = useState('manual'), [manualCapital, setManualCapital] = useState('');
-  const [riskMode, setRiskMode] = useState<'percent' | 'amount'>('percent'), [amount, setAmount] = useState('');
-  const [lot, setLot] = useState<1 | 1000>(market.market === 'TW' ? 1000 : 1);
+  const [policy, setPolicy] = useState(() => savedPolicy(market.market));
+  const [source, setSource] = useState(() => savedCapitalSource(market.market));
+  const [manualCapital, setManualCapital] = useState(() => savedManualCapital(market.market));
+  const [entryDraft, setEntryDraft] = useState<string | null>(null);
+  const [strategy, setStrategy] = useState<Strategy | 'auto'>('auto'), [manualStop, setManualStop] = useState('');
   const [manualMA, setManualMA] = useState(''), [manualLevel, setManualLevel] = useState('');
   const [maChoice, setMaChoice] = useState(''), [drawingId, setDrawingId] = useState('');
+  const [riskMode, setRiskMode] = useState<'percent' | 'amount'>('percent'), [amount, setAmount] = useState('');
+  const [preferLots, setPreferLots] = useState(true);
+  const [storageWarning, setStorageWarning] = useState(false);
+  const remember = (saved: boolean) => { if (!saved) setStorageWarning(true); };
+  const changePolicy = (field: keyof RiskPolicy, value: string) => {
+    const next = { ...policy, [field]: value };
+    setPolicy(next); remember(savePolicy(context, market.market, next));
+  };
+  const changeSource = (key: string | null) => { setSource(key); remember(saveCapitalSource(context, market.market, key)); };
+  const changeManualCapital = (value: string) => { setManualCapital(value); remember(saveManualCapital(context, market.market, value)); };
+  const changeStrategy = (next: Strategy | 'auto') => { setStrategy(next); setDrawingId(''); setManualLevel(''); };
+  const defaults = defaultPolicy(market.market);
+  const edited = entryDraft !== null || strategy !== 'auto' || !!manualMA || !!maChoice || riskMode !== 'percent' || !preferLots || source !== null
+    || (Object.keys(defaults) as (keyof RiskPolicy)[]).some(k => policy[k] !== defaults[k]);
+  const reset = () => {
+    setEntryDraft(null); changeStrategy('auto'); setManualStop(''); setManualMA(''); setMaChoice(''); setRiskMode('percent'); setAmount(''); setPreferLots(true);
+    setPolicy(defaults); remember(savePolicy(context, market.market, null)); changeSource(null);
+  };
+
+  // Daily bars: the open daily chart when there is one, otherwise loaded here.
+  const [loaded, setLoaded] = useState<BarResult | 'failed' | null>(null);
+  const completedDay = completed?.day;
+  useEffect(() => {
+    if (daily) return;
+    const abort = new AbortController();
+    provider.getBars(symbol, '1D', undefined, abort.signal)
+      .then(result => { if (!abort.signal.aborted) setLoaded(result); })
+      .catch(() => { if (!abort.signal.aborted) setLoaded(previous => previous ?? 'failed'); });
+    return () => abort.abort();
+  }, [provider, symbol, daily, completedDay]);
+  const barResult = daily ?? (loaded === 'failed' ? null : loaded);
+  const available = useMemo(() => completedDailyBars(symbol, barResult, completed, nowMs), [symbol, barResult, completed, nowMs]);
+  const history = available?.tooOld ? null : available;
+  const shortDay = (value: string) => value.slice(5).replace('-', '/');
+  const barsLoading = !barResult && loaded !== 'failed';
+
+  const noBars = available ? `日 K 只到 ${available.day.replaceAll('-', '/')}，資料太舊` : '沒有可用的日 K';
+
+  const reference = entryReference(symbol, quote, nowMs, completed, barResult, history);
+  const entry = entryDraft ?? reference?.price ?? '';
+  const entryPrice = positive(entry)?.toNumber() ?? 0;
+  const entryNote = entryDraft !== null ? '自己輸入' : !reference ? '' : reference.day ? `${shortDay(reference.day)} ${reference.label}`
+    : `${reference.label}（${new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Taipei' }).format(reference.asOf! * 1000)} 台北）`;
+
   const [periods, setPeriods] = useState<number[]>([]);
   useEffect(() => {
     const abort = new AbortController();
@@ -92,82 +121,87 @@ function EntryForm({ symbol, provider, daily, indicators, defaultDailyMA, drawin
     return () => abort.abort();
   }, [symbol]);
   const maChoices = useMemo(() => entryMaChoices(symbol, indicators, defaultDailyMA, periods), [symbol, indicators, defaultDailyMA, periods]);
-  const selected = (maChoices.find(({ indicator }) => indicator.id === maChoice) ?? maChoices[0])?.indicator;
-  const levels = drawingLevels(drawings, symbol, strategy);
-  const level = levels.find(l => l.id === (drawingId || (levels.length === 1 ? levels[0]?.id : undefined)));
-  const needsMa = strategy === 'ma' || strategy === 'boxBreak' || strategy === 'highBreak';
-  const [loaded, setLoaded] = useState<BarResult | null>(null);
-  useEffect(() => {
-    if (daily || !needsMa || !selected || manualMA) return;
-    const abort = new AbortController();
-    const chart = provider.getBars(symbol, '1D', undefined, abort.signal);
-    void chart.then(result => { if (!abort.signal.aborted) setLoaded(result); })
-      .catch(() => { if (!abort.signal.aborted) setLoaded(null); });
-    return () => abort.abort();
-  }, [provider, symbol, daily, market, needsMa, selected, manualMA]);
-  const ma = previousMA(symbol, daily ?? loaded, completed, selected, nowMs);
-  const stop = resolveEntryStop({ strategy, entry, ma: manualMA || ma, key: manualLevel || level?.price || null, manual: manualStop, distancePct: policy.distancePct, tickRule });
-  const touch = observedStopTouch(state, quote, stop.ok ? stop.price : null);
-  const { options } = useRiskCapital(currency, true);
-  const account = options.find(o => o.key === capitalKey && o.amount !== null);
-  const capital = account?.amount ?? manualCapital;
-  const sizing: SizingInput | null = stop.ok ? { capital, entry, stop: stop.price, risk: { kind: riskMode, value: riskMode === 'percent' ? policy.riskPct : amount },
-    lot, buyPct: policy.buyPct, sellPct: policy.sellPct, shockPct: policy.shockPct } : null;
-  const result = sizing && sizeEntry(sizing);
-  const shortfall = sizing && result && boardLotShortfall(sizing, result, account ? account.cash : undefined);
-  const textInput = (label: string, value: string, onChange: (v: string) => void) =>
-    <label>{label}<input inputMode="decimal" autoComplete="off" value={value} onChange={e => onChange(e.target.value)} /></label>;
+  const selectedMA = (maChoices.find(({ indicator }) => indicator.id === maChoice) ?? maChoices[0])?.indicator ?? defaultMovingAverage(symbol, '1D');
+  const maValue = positive(manualMA)?.toNumber() ?? (history && lastMovingAverage(history.bars, selectedMA));
+  const maLabel = manualMA ? '自訂均線' : `${selectedMA.type} ${selectedMA.period}`;
+
+  // Stop: the automatic rule, or the one the user picked.
+  const drawnFor = (rule: Strategy) => nearestLevelBelow(drawingLevels(drawings, symbol, rule), entryPrice);
+  const automatic: AutoStop = history ? autoStop(history.bars, {
+    entry, tickRule, distancePct: policy.distancePct, ma: maValue ? { value: maValue, label: maLabel } : null,
+    drawn: { breakout: drawnFor('boxBreak'), swingLow: drawnFor('priorLow'), boxBottom: drawnFor('boxBottom') },
+  }) : { ok: false, reason: barsLoading ? '讀取日 K 中…' : `${noBars}，請自己輸入停損價。` };
+  const levels = strategy === 'auto' ? [] : drawingLevels(drawings, symbol, strategy);
+  const computed = history && stopLevels(history.bars, entryPrice);
+  const computedLevel = !computed ? null : strategy === 'boxBottom' ? computed.boxBottom : strategy === 'priorLow' ? computed.swingLow
+    : strategy === 'boxBreak' || strategy === 'highBreak' ? computed.breakout : null;
+  const level = levels.find(l => l.id === (drawingId || (levels.length === 1 ? levels[0]!.id : undefined)))?.price ?? computedLevel;
+  const picked = strategy === 'auto' ? null
+    : resolveEntryStop({ strategy, entry, ma: maValue, key: manualLevel || level, manual: manualStop, distancePct: policy.distancePct, tickRule });
+  const stopPrice = picked ? picked.ok ? picked.price : null : automatic.ok ? automatic.price : null;
+  const stopNote = picked?.ok ? picked.source === 'manual' ? '自己輸入' : picked.source === 'ma' ? `${maLabel} 下方 1.5%` : strategyLabels[strategy as Strategy]
+    : automatic.ok ? automatic.reason : '';
+  const stop = stopPrice === null ? null : { price: stopPrice, note: stopNote, distancePct: positive(entry)!.minus(stopPrice).div(entry).times(100).toString() };
+  const stopProblem = picked ? picked.ok ? '' : picked.reason : automatic.ok ? '' : automatic.reason;
+  const touch = observedStopTouch(entryQuoteState(symbol, quote, nowMs, completed, barResult), quote, stopPrice);
+
+  // Capital.
+  const accounts = useRiskCapital(market.market, true);
+  const pick = accounts.loading && source !== MANUAL_CAPITAL ? { kind: 'loading' as const } : pickCapital(accounts.options, source);
+  const account = pick.kind === 'account' ? pick.option : null;
+  const capital = account ? { amount: account.amount!, note: `${account.name} · ${account.status === 'verified' ? '已核對' : '估算'}（${account.note}）` }
+    : pick.kind === 'manual' && positive(manualCapital) ? { amount: manualCapital.trim(), note: '自己輸入' } : null;
+  const plan = capital && stop ? planEntry({
+    capital: capital.amount, cash: account?.cash ?? null, entry, stop: stop.price, preferLots: market.market === 'TW' && preferLots,
+    risk: { kind: riskMode, value: riskMode === 'percent' ? policy.riskPct : amount }, buyPct: policy.buyPct, sellPct: policy.sellPct, shockPct: policy.shockPct,
+  }) : null;
+
+  const field = (label: string, value: string, onChange: (v: string) => void, placeholder?: string) =>
+    <label>{label}<input inputMode="decimal" autoComplete="off" value={value} placeholder={placeholder} onChange={e => onChange(e.target.value)} /></label>;
+  const usesMA = strategy === 'auto' || strategy === 'ma' || strategy === 'boxBreak' || strategy === 'highBreak';
   return <div className="risk-entry-body">
-    <p>{symbol} · {currency}。只做模擬，不會下單或變更持股。</p>
-    <div className="risk-entry-fields">
-    {options.some(o => o.amount !== null) && <label>總資金來源<select value={account?.key ?? 'manual'} onChange={e => setCapitalKey(e.target.value)}>
-      <option value="manual">手動輸入</option>{options.map(o => <option key={o.key} value={o.key} disabled={o.amount === null}>{o.label}</option>)}
-    </select></label>}
-    {account?.amount != null ? <p>{money(account.amount)} {currency}（已核對現金＋持股按收盤價估值）</p>
-      : textInput('總資金（' + currency + '）', manualCapital, setManualCapital)}
-    {textInput('預計進場價', entry, setEntry)}
-    {closeQuote && day ? <p>已收盤，參考價為 {day.slice(5).replace('-', '/')} 收盤價（{closeQuote.price}）。</p> :
-      <p>{quoteLabel}{quote?.symbol === symbol && quote.price > 0 && Number.isFinite(quote.asOf) && quote.asOf > 0 &&
-        <> · 參考價 {quote.price}（{new Intl.DateTimeFormat('zh-TW', {dateStyle:'short', timeStyle:'short', hourCycle:'h23', timeZone:'Asia/Taipei'}).format(quote.asOf * 1000)} 台北）</>}。
-        {(state === 'stale' || state === 'unknown') && '目前是否可交易或停牌無法確認。'}</p>}
-    <label>進場策略<select value={strategy} onChange={e => { setStrategy(e.target.value as Strategy); setDrawingId(''); setManualLevel(''); }}>
-      {Object.entries(strategyLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
-    {needsMa && <>
-      {maChoices.length > 0 && <label>指定日均線<select value={selected?.id ?? ''} onChange={e => setMaChoice(e.target.value)}>
-        {maChoices.map(({ indicator: i, source }) => <option key={i.id} value={i.id}>{i.type} {i.period}（{source} · {i.source}）</option>)}</select></label>}
-      <p>{ma != null ? day + ' 日 K 已收盤均線：' + ma.toFixed(4) : '無可驗證的前一交易日均線，可手動指定。'}</p>
-      {textInput('手動指定前一交易日均線', manualMA, setManualMA)}</>}
-    {strategy !== 'ma' && strategy !== 'manual' && <>
-      {levels.length > 0 && <label>圖上策略價位<select value={level?.id ?? ''} onChange={e => setDrawingId(e.target.value)}>
-        {levels.length > 1 && <option value="">請選擇這次進場的價位</option>}{levels.map(l => <option key={l.id} value={l.id}>{l.label} · {l.price}</option>)}</select></label>}
-      {textInput(({boxBottom:'箱型最低價',priorLow:'前低最低價',boxBreak:'箱型上緣',highBreak:'前高價'})[strategy] + '（手動）', manualLevel, setManualLevel)}</>}
-    {strategy === 'manual' && textInput('手動停損價', manualStop, setManualStop)}
-    <label>風險預算方式<select value={riskMode} onChange={e => setRiskMode(e.target.value as typeof riskMode)}>
-      <option value="percent">總資金比例</option><option value="amount">固定金額</option></select></label>
-    {riskMode === 'percent' ? textInput('單筆風險（%）', policy.riskPct, v => changePolicy('riskPct', v)) : textInput('固定風險金額', amount, setAmount)}
-    {market.market === 'TW' && <label>交易單位<select value={lot} onChange={e => setLot(e.target.value === '1' ? 1 : 1000)}><option value={1000}>整張（1,000 股）</option><option value={1}>以股計，含零股</option></select></label>}
-    </div><details><summary>成本與情境設定</summary><div className="risk-entry-fields">
-    {textInput('買入成本（%）', policy.buyPct, v => changePolicy('buyPct', v))}
-    {textInput('賣出成本（%）', policy.sellPct, v => changePolicy('sellPct', v))}
-    {textInput('突破優先用均線的距離（%）', policy.distancePct, v => changePolicy('distancePct', v))}
-    {textInput('壓力測試跌幅（%）', policy.shockPct, v => changePolicy('shockPct', v))}
-    </div><small>買賣費率為各方整體成本估計，不再另外扣稅。</small></details>
-    {storageWarning && <p>偏好暫時無法儲存，此次試算仍可使用。</p>}
-    {!stop.ok ? <p>{stop.reason}</p> : <><p>有效停損 {stop.price}（{stop.source === 'ma' ? '均線下方 1.5%' : stop.source === 'manual' ? '手動' : '策略關鍵價'}） · {tickRule === 'tw-stock' ? '依股價級距向下取整' : '未驗證價格級距'}</p>
-      {touch && <p>{touch}</p>}</>}
-    {result ? <section aria-label="初次進場試算結果" aria-live="polite">
-      {shortfall ? <>
-        <strong>風險預算不足以買一張</strong>
-        <p>一張（1,000 股）最低停損損失 {money(shortfall.minimumLoss)} {currency}（含買賣成本，佔總資金 {formatAmount(shortfall.minimumPct)}%）。</p>
-        {shortfall.shares !== '0' ? <p>以風險預算及{account ? '帳戶現金' : '總資金'}估算，改用零股最多可買 {formatAmount(shortfall.shares, 0)} 股。 {!account && <button type="button" onClick={() => setLot(1)}>改用零股</button>}</p>
-          : <p>目前風險預算或可用資金不足以買一股。</p>}
-      </> : <>
-      <strong>可買 {formatAmount(result.shares, 0)} 股</strong>
-      <p>停損損失占總資金 {formatAmount(result.stopPct)}% <small>（{money(result.stopLoss)} {currency}）</small></p>
-      <p>投入資金 {money(result.invested)} {currency} · 風險預算 {money(result.riskBudget)} {currency}</p>
-      {result.exceedsCapital && <p>投入金額超過總資金，實際購買力可能不足；未縮減股數。</p>}
-      <small>壓力測試：從進場價下跌 {policy.shockPct}% 可能損失總資金 {formatAmount(result.stressPct)}%（{money(result.stressLoss)} {currency}）。非最大損失保證，不限制股數。</small></>}
-    </section> : stop.ok && <p>無法試算：請確認總資金、風險預算及成本設定。</p>}
-    <small>參考價不保證可在該價成交。手動價格須與進場價採相同除權息／拆股基準。</small>
+    {accounts.error && <p>{accounts.error}</p>}
+    {pick.kind !== 'loading' && pick.skipped.map(o => <p key={o.key}>{o.name}：{o.note}</p>)}
+    {pick.kind === 'manual' && <div className="risk-entry-fields">{field(`總資金（${currency}）`, manualCapital, changeManualCapital, '輸入一次，下次會記住')}</div>}
+    <EntryPlanCard currency={currency} capital={capital} capitalLoading={pick.kind === 'loading'} entry={positive(entry) ? { price: entry.trim(), note: entryNote } : null}
+      entryProblem={entryDraft !== null ? '請輸入有效的進場價。' : barsLoading ? '讀取報價中…' : `沒有可用的報價，${noBars}，請自己輸入。`}
+      stop={stop} stopProblem={positive(entry) ? stopProblem : ''} plan={plan} cash={account?.cash ?? null} target={stop && twoRPrice(entry, stop.price, tickRule)} />
+    {capital && stop && !plan && <p>無法試算，請檢查風險與成本設定。</p>}
+    {touch && <p>{touch}</p>}
+    {edited && <button type="button" className="ghost-button" onClick={reset}>全部回到自動值</button>}
+    <details><summary>調整條件</summary><div className="risk-entry-fields">
+      {accounts.options.length > 0 && <label>總資金來源<select value={account?.key ?? MANUAL_CAPITAL} onChange={e => changeSource(e.target.value)}>
+        {accounts.options.map(o => <option key={o.key} value={o.key} disabled={!usable(o)}>{o.name}{usable(o) ? '' : o.status === 'loading' ? '（讀取中）' : '（無法使用）'}</option>)}
+        <option value={MANUAL_CAPITAL}>自己輸入</option></select></label>}
+      {field('進場價', entry, setEntryDraft)}
+      {field('停損價', strategy === 'manual' ? manualStop : stop ? priceText(stop.price).replaceAll(',', '') : '', v => { setStrategy('manual'); setManualStop(v); })}
+      <label>停損方式<select value={strategy} onChange={e => {
+        const next = e.target.value as Strategy | 'auto';
+        if (next === 'manual' && stop) setManualStop(stop.price);
+        changeStrategy(next);
+      }}>
+        <option value="auto">自動選擇</option>{Object.entries(strategyLabels).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select></label>
+      {usesMA && <>
+        {maChoices.length > 0 && <label>日均線<select value={selectedMA.id} onChange={e => setMaChoice(e.target.value)}>
+          {maChoices.map(({ indicator: i, source: from }) => <option key={i.id} value={i.id}>{i.type} {i.period}（{from}）</option>)}</select></label>}
+        {field('均線價位', manualMA, setManualMA, maValue && !manualMA ? `自動：${priceText(maValue)}` : '')}</>}
+      {strategy !== 'auto' && strategy !== 'ma' && strategy !== 'manual' && <>
+        {levels.length > 1 && <label>圖上價位<select value={drawingId} onChange={e => setDrawingId(e.target.value)}>
+          <option value="">自動計算</option>{levels.map(l => <option key={l.id} value={l.id}>{l.label} · {priceText(l.price)}</option>)}</select></label>}
+        {field({ boxBottom: '箱底價位', priorLow: '前低價位', boxBreak: '箱頂價位', highBreak: '前高價位' }[strategy], manualLevel, setManualLevel, level ? `自動：${priceText(level)}` : '')}</>}
+      <label>風險算法<select value={riskMode} onChange={e => setRiskMode(e.target.value as typeof riskMode)}>
+        <option value="percent">總資金比例</option><option value="amount">固定金額</option></select></label>
+      {riskMode === 'percent' ? field('單筆風險（%）', policy.riskPct, v => changePolicy('riskPct', v)) : field(`單筆最多虧（${currency}）`, amount, setAmount)}
+      {market.market === 'TW' && <label>交易單位<select value={preferLots ? 'lot' : 'share'} onChange={e => setPreferLots(e.target.value === 'lot')}>
+        <option value="lot">整張優先，不足改零股</option><option value="share">以股計算</option></select></label>}
+      {field('買入成本（%）', policy.buyPct, v => changePolicy('buyPct', v))}
+      {field('賣出成本（%）', policy.sellPct, v => changePolicy('sellPct', v))}
+      {field('均線停損最遠（%）', policy.distancePct, v => changePolicy('distancePct', v))}
+      {field('壓力測試跌幅（%）', policy.shockPct, v => changePolicy('shockPct', v))}
+    </div>
+    {plan && plan.shares !== '0' && <p>若從進場價跌 {policy.shockPct}%，約虧 {formatAmount(plan.stressLoss, currency === 'TWD' ? 0 : 2)} {currency}（{formatAmount(plan.stressPct)}%）。</p>}
+    </details>
+    {storageWarning && <p>設定暫時無法儲存，這次試算仍可使用。</p>}
+    <small>{history && `日 K 到 ${shortDay(history.day)}。`}只做試算，不會下單；實際成交價可能不同。</small>
   </div>;
 }
