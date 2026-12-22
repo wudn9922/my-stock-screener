@@ -54,7 +54,8 @@ other income lines shown to be cumulative with it are emptied (cumulative_lines)
 FinMind answer before it is used (drop_cumulative). A newest quarter that disagrees with MOPS otherwise is only
 fetched again (mops_disagreements); revenue / net income that the other quarters prove wrong, or that FinMind repeats
 after the final MOPS page, becomes the MOPS quarter (gaps.replace_disagreements), and
-the EPS with a corrected net income when one share count explains the year (gaps.correct_eps).
+the EPS with a corrected net income when one share count explains the year (gaps.correct_eps). A Q4 EPS that provably
+still contains earlier quarters of the year becomes annual - Q1..Q3 (gaps.fourth_quarter_updates).
 
 Gaps: every null or absent cell of the last 20 quarters and 10 years is classified after each run
 (tw_statement_gaps.py: settled / pending / needs a person, with the reason). A gap only FinMind can close makes the
@@ -625,6 +626,32 @@ def ytd_amounts(rows, year, quarter, field):
     return pair[0][at] * 1000, pair[1][at] * 1000
 
 
+def cumulative_income(rows, year, quarter, stored):
+    """
+    The real single-quarter net income when the stored one is the MOPS year-to-date amount but MOPS has no net income for
+    the quarter before (its older rows carry none), else None: 5439 2024Q4 326,769 is the full year, next to 232,287 of
+    Q1..Q3. The year-to-date EPS less the stored EPS of the earlier quarters must fit the difference and not the amount. A revenue that is
+    cumulative too means the whole column is: that needs the full proof of cumulative_fields.
+    """
+    entry, before = (rows.get(tw.season_key(year, q)) for q in (quarter, quarter - 1))
+    if (quarter < 2 or entry is None or entry[1] is None or not entry[2] or entry[3] & tw.FLAG_OPENAPI
+            or (before is not None and before[2] is not None)):
+        return None
+    now, earlier = entry[2] * 1000, [stored.get(q, {}) for q in range(1, quarter)]
+    income, eps = ([values.get(field) for values in earlier] for field in ("netIncome", "epsBasic"))
+    single, revenue = (stored.get(quarter, {}).get(field) for field in ("netIncome", "revenue"))
+    if revenue is not None and entry[0] is not None and abs(revenue - entry[0] * 1000) <= 1000:
+        return None
+    if single is None or None in income or None in eps or abs(single - now) > 1000 or fin.annual_basis_matches(now, now - sum(income)):
+        return None
+    published, value = entry[1] - sum(eps), now - sum(income)
+
+    def off(amount):
+        return abs(amount * entry[1] / now - published)
+
+    return fin.clean_value(value) if off(now) > 4 * off(value) + fmo.Q4_EPS_ROUNDING else None
+
+
 def cumulative_fields(rows, year, quarter, stored):
     """
     {field: the real single quarter} for the revenue / net income of `stored` ({quarter: values}) that is provably
@@ -641,6 +668,8 @@ def cumulative_fields(rows, year, quarter, stored):
         if (abs(singles[-1] - now) <= 1000 and abs(sum(singles[:-1]) - before) <= 1000 * quarter
                 and not fin.annual_basis_matches(now, now - before) and (field != "revenue" or now >= before)):
             result[field] = fin.clean_value(now - before)
+    if "netIncome" not in result and (value := cumulative_income(rows, year, quarter, stored)) is not None:
+        result["netIncome"] = value
     return result
 
 
@@ -678,7 +707,7 @@ def drop_cumulative(pl, mode, rows):
     """
     repaired = {}
     for year, quarters in by_year(pl).items() if mode in ("quarter", "q4annual") else ():
-        stored = {q: {"revenue": row.get("rev"), "netIncome": row.get("ni"), **{line: row.get(line) for line in PL_LINES}}
+        stored = {q: {"revenue": row.get("rev"), "netIncome": row.get("ni"), "epsBasic": row.get("eps"), **{line: row.get(line) for line in PL_LINES}}
                   for q, row in quarters.items()}
         for q in sorted(quarters):
             if q == 4 and mode == "q4annual":
@@ -810,7 +839,7 @@ def mops_quarter_values(year, quarter, rows, stored, financial=False, splits=())
 
 
 def cumulative_updates(out_dir, listing, official_rows, financial, now, log=print):
-    """Plan the repair of stored cumulative "quarters" (newest gaps.QUARTERS) → {path: document}."""
+    """Plan the repair of stored cumulative "quarters", and of the years that added them up → {path: document}."""
     updates, cells = {}, Counter()
     for code, symbol in sorted(listing.items()):
         rows = official_rows.get(code)
@@ -823,7 +852,8 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
         section = document.get("quarterly") or {}
         ends, columns = section.get("end", []), section.get("values") or {}
         stored = {end: {field: column[i] for field, column in columns.items()} for i, end in enumerate(ends)}
-        for i in range(max(0, len(ends) - gaps.QUARTERS), len(ends)):
+        annual = document.get("annual") or {}
+        for i in range(len(ends)):
             season = tw.parse_season(fmo.season_of(ends[i]) or "")
             if (section.get("src") or ["yahoo"] * len(ends))[i] != SRC or not season:
                 continue
@@ -843,6 +873,19 @@ def cumulative_updates(out_dir, listing, official_rows, financial, now, log=prin
                      "seenAt": now.isoformat(), "source": "MOPS", "reason": gaps.CUMULATIVE_QUARTER})
                 columns[field][i] = stored[ends[i]][field] = value
                 cells[field] += 1
+            for field, value in singles.items():
+                before, year_end = document["sourceCorrections"][-1 - list(changes)[::-1].index(field)]["old"], f"{year}-12-31"
+                column, quarters = (annual.get("values") or {}).get(field), [
+                    stored.get(tw.quarter_end(year, q).isoformat(), {}).get(field) for q in (1, 2, 3, 4)]
+                at = annual["end"].index(year_end) if year_end in annual.get("end", []) else None
+                if (at is None or not column or None in quarters or column[at] is None
+                        or abs(column[at] - (sum(quarters) - value + before)) > 4000):
+                    continue
+                document["sourceCorrections"].append(
+                    {"period": "annual", "end": year_end, "field": field, "old": column[at], "new": sum(quarters),
+                     "seenAt": now.isoformat(), "source": "MOPS", "reason": gaps.CUMULATIVE_QUARTER})
+                column[at] = sum(quarters)
+                cells["annual " + field] += 1
             updates[path] = document
     log(f"Cumulative quarters repaired from MOPS: {json.dumps(dict(cells))} in {len(updates)} files")
     return updates
@@ -1448,6 +1491,7 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     replaced, waiting = gaps.replace_disagreements(documents, evidence, financial, disagreements(), now, log, monthly)
     eps_changed, eps_held = gaps.correct_eps(documents, evidence, mops_quarter_eps, MOPS_EPS_TOLERANCE, now, log)
     changed |= replaced | eps_changed | gaps.annual_updates(documents, evidence, financial, now, log)
+    changed |= gaps.fourth_quarter_updates(documents, now, log)
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:
