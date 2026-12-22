@@ -1,15 +1,14 @@
 /** TradingView-style inspection policy, shared by every candle chart.
  *
  * - A mouse (or pen) hovers: the crosshair follows it and leaving restores the latest candle.
- * - A finger only inspects while it is down: the chart library starts its
- *   long-press tracking mode, a drag moves the cursor and lifting the finger
- *   (TrackingModeExitMode.OnTouchEnd) hides it again. A quick tap, swipe or
- *   pinch never leaves a cursor behind.
+ * - A finger's long press starts the chart library's tracking mode and a drag
+ *   moves the cursor. Lifting the finger pins it (see PinnedCrosshair) until a
+ *   tap on the chart. A quick tap, swipe or pinch never leaves a cursor behind.
  *
  * Mobile browsers also emit compatibility mouse events after a touch (and
  * WebKit may replay them when the page moves under its virtual cursor). Those
- * are not a hovering mouse, so a cursor that appears without a finger down
- * and without a real mouse is treated as stray and removed. */
+ * are not a hovering mouse, so a cursor that appears without a finger down,
+ * a pin or a real mouse is treated as stray and removed. */
 export const TOUCH_MOUSE_QUIET_MS = 1000;
 
 type TouchLike = { type: string; touches: { length: number } };
@@ -42,6 +41,8 @@ export class PressInspectionGate {
   leave() { this.hovering = false; }
   /** A finger is currently on the chart. */
   get pressed() { return this.contacts > 0; }
+  /** A real mouse or pen is over the chart. */
+  get hovers() { return this.hovering; }
   /** Whether a visible crosshair is backed by a real input right now. */
   allows() { return this.contacts > 0 || this.hovering; }
 }

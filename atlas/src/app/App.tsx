@@ -394,6 +394,8 @@ export function App({
   // A Taiwan bar and its average can use different units, which are shown on each value.
   const chartVolumeUnit = marketVolumeUnit(symbol);
   const chartVolumeLabel = symbol === '^TWII' ? '來源量（口徑待確認）' : '成交量';
+  // Phones print a plain 成交量 as 量; a label that carries a caveat stays whole.
+  const volumeLabelMark = chartVolumeLabel === '成交量' ? 'short' : true;
   const marketLabel = asset ? asset.kind === 'fx' ? '匯率' : asset.id === 'btcusdt' ? '加密現貨' : '原物料期貨' : isIndex
     ? market.market === 'TW' ? '台股指數' : '指數'
     : market.market === 'TW' ? (market.exchange === 'TWSE' ? '上市' : '上櫃') : '美股';
@@ -1253,8 +1255,8 @@ export function App({
     engine.current?.setListedFlowLayout(listedLayout);
     engine.current?.chart.applyOptions({
       leftPriceScale: { visible: flowAxes, minimumWidth: flowAxes && reserveOtcFlowAxes ? 68 : 0, borderVisible: false },
-      // The phone gutter also fits a ten-character holdings label (e.g. 17,489,871).
-      rightPriceScale: { minimumWidth: compactFlow ? 88 : flowAxes ? 82 : 0 },
+      // Phones use as much axis as the price needs, never less than TradingView's corner mark.
+      rightPriceScale: { minimumWidth: compactFlow ? 44 : flowAxes ? 82 : 0 },
     });
   }, [state.ready, sourceLabel, flowAxes, reserveOtcFlowAxes, listedLayout, compactFlow]);
 
@@ -1662,7 +1664,7 @@ export function App({
                     {market.market === 'US' && !isIndex && !asset && providerId !== 'demo' && <ExtendedQuotes key={symbol} symbol={symbol} quote={headerQuote} live={liveExtended} active={open && sourceOpen} />}
                   </div>}
                 </StockStatsMenu>
-                <button className="ws-more-item" type="button" onClick={() => { close(); void chartFocus.enter(); }}>
+                <button className="ws-more-item ws-more-fullscreen" type="button" onClick={() => { close(); void chartFocus.enter(); }}>
                   <Expand size={18} aria-hidden="true" />全螢幕圖表
                 </button>
                 <button className="ws-more-item" type="button" onClick={() => { close(); setSheet(rightTab); }}>
@@ -2046,7 +2048,7 @@ export function App({
                         key={i.id}
                         data-indicator-id={i.id}
                       >
-                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' || undefined} style={{ color: i.color }}>
+                        <span className="indicator-name" data-indicator-volume-label={i.type === 'Volume' ? volumeLabelMark : undefined} style={{ color: i.color }}>
                           {i.type === 'Volume'
                             ? chartVolumeLabel
                             : `${i.type} ${i.period}${repeatedPeriod ? ` ${i.source.toUpperCase()}` : ''}`}
@@ -2054,7 +2056,7 @@ export function App({
                         <span className="indicator-value" data-indicator-value />
                         {i.type === 'Volume' && (
                           <span className="indicator-average">
-                            <span>MA20</span>
+                            <span data-average-label>MA20</span>
                             <span data-volume-average />
                           </span>
                         )}
@@ -2071,10 +2073,10 @@ export function App({
                   )}
                   {showLegacyVolume && (
                     <div className="legacy-volume-chip" data-legacy-volume>
-                      <span className="indicator-name" data-indicator-volume-label>{chartVolumeLabel}</span>
+                      <span className="indicator-name" data-indicator-volume-label={volumeLabelMark}>{chartVolumeLabel}</span>
                       <span className="indicator-value" data-volume-value />
                       <span className="indicator-average">
-                        <span>MA20</span>
+                        <span data-average-label>MA20</span>
                         <span data-volume-average />
                       </span>
                     </div>

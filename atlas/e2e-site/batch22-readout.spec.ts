@@ -93,6 +93,32 @@ test('B23: multiple configured averages wrap as whole values at 390px, none fold
   expect((await typography(overlay)).bad).toEqual([]);
 });
 
+test('375px: a usual stock with two averages prints everything in two rows', async ({page},info)=>{
+  await page.setViewportSize({width:375,height:812}); await chartExamples(page);
+  await page.route(url=>url.pathname.endsWith('/market-chart'), route=>{
+    const q=new URL(route.request().url()).searchParams;
+    if(q.get('symbol')!=='1618.TW' || q.get('interval')!=='1d') return route.fallback();
+    const data=yahooChart('1618.TW','1d'), quote=data.chart.result[0]!.indicators.quote[0]!;
+    const close=quote.close.map((_,i)=>30.45+(i%7)*.1);
+    Object.assign(quote,{close,open:close.map(v=>v-.45),high:close.map(v=>v+.45),low:close.map(v=>v-.55),volume:close.map(()=>346_000)});
+    return route.fulfill({json:data});
+  });
+  await page.goto('./?page=chart&symbol=1618.TW&tf=1D'); await openPanel(page,'indicators');
+  const panel=page.locator('.indicator-panel:visible');
+  for (const period of [32,70]) {
+    await panel.getByRole('spinbutton',{name:'SMA 週期'}).fill(String(period));
+    await panel.getByRole('button',{name:'新增 SMA',exact:true}).click();
+  }
+  await closePanel(page);
+  const overlay=page.locator('.chart-plot-frame > .chart-overlay');
+  for (const label of ['SMA 32','SMA 70']) await expect(overlay).toContainText(label);
+  const legend=await typography(overlay);
+  await info.attach('375px-two-rows',{body:JSON.stringify(legend),contentType:'application/json'});
+  await page.screenshot({path:info.outputPath('pwa-two-row-legend-375.png')});
+  expect(legend.bad).toEqual([]);
+  expect(legend.lines).toBeLessThanOrEqual(2);
+});
+
 test('B22: a compact number exposes the original share and lot count on long-press', async ({page, browserName})=>{
   await page.setViewportSize({width:390,height:844}); await chartExamples(page);
   await page.route(url=>url.pathname.endsWith('/market-chart'), route=>{
@@ -115,6 +141,10 @@ test('B22: a compact number exposes the original share and lot count on long-pre
       await expect(detail).toContainText('37,534,000 股');
       await expect(detail).toContainText('37,534 張');
       await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
+      // The cursor stays after lifting; a tap lower on the plot puts it away.
+      await expect(page.locator('.chart-host')).toHaveAttribute('data-inspecting', '');
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchStart',touchPoints:[{x,y:y+150,id:2}]});
+      await cdp.send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]});
     } finally { await cdp.detach(); }
   } else {
     // WebKit exposes trusted tap() but not a held contact in Playwright.
@@ -131,10 +161,12 @@ test('B22: a compact number exposes the original share and lot count on long-pre
       window.dispatchEvent(new PointerEvent('pointerup',{
         clientX:x,clientY:y,pointerType:'touch',pointerId:5,bubbles:true,composed:true}));
     },{x,y});
-    await touch.send('touchEnd',[],[contact]); await touch.close();
+    await touch.send('touchEnd',[],[contact]);
+    await expect(page.locator('.chart-host')).toHaveAttribute('data-inspecting', '');
+    const away=touch.point({x,y:y+150},6);
+    await touch.send('touchStart',[away]); await touch.send('touchEnd',[],[away]); await touch.close();
   }
-  // Lifting the finger clears the cursor (TradingView). Both precise units
-  // were visible while held; none can linger.
+  // The tap clears the cursor. Both precise units were visible while held; none can linger.
   await expect(page.locator('.chart-host')).not.toHaveAttribute('data-inspecting', '');
   await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
   await expect(detail).toHaveCount(0);

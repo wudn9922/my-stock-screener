@@ -116,8 +116,11 @@ for (const [symbol, base, url] of [
       const paint = () => page.evaluate(() => (window.__priceAxisPaint || []).map(p => p.text));
       await expect.poll(paint).not.toContain('310');
       for (const kept of ['300', '320', close, ema]) await expect.poll(paint).toContain(kept);
-      await held.release();
-      await expect(host).not.toHaveAttribute('data-inspecting', '');
+      // At the latest price's own height the cursor still prints its price.
+      const box2 = (await pane.boundingBox())!;
+      await held.move({ x: box2.x + Math.round(0.67 * box2.width), y: Math.round(box2.y + last!.y) });
+      await expect.poll(() => page.evaluate(() => (window.__priceAxisCursor || []).join(' '))).toMatch(/^290\.\d\d$/);
+      await held.finish();
       await expect.poll(paint).toContain('310');
     }
     if (symbol === 'BTC_USDT') {
