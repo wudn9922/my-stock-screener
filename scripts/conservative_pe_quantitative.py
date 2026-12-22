@@ -47,9 +47,11 @@ HOST = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 
 class EvidenceNews(list):
-    def __init__(self, rows, quantitative=(), *, risks=(), announcements=(), announcement_coverage=None, window=30):
+    def __init__(self, rows, quantitative=(), *, risks=(), announcements=(), announcement_coverage=None, window=30,
+                 unavailable=None):
         super().__init__(rows)
         self.window = window
+        self.unavailable = unavailable  # why the public news search gave no answer, or None when it was read
         self.quantitative = list(quantitative)
         self.risks = list(risks)
         self.announcements = list(announcements)

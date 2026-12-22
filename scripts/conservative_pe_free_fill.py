@@ -240,7 +240,8 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
                         answer = providers.analyze(public, news, segments, one_post=True)
                     else:
                         answer = providers.analyze(public, news, segments)
-                    pe.write_report(target / (safe + ".json"), public, answer, current(), window=window)
+                    pe.write_report(target / (safe + ".json"), public, answer, current(), window=window,
+                                    news_read=not getattr(news, "unavailable", None))
                     status, reason = "written", "Report written"
                 except (pe.Skipped, pe.StopRun) as error:
                     status, reason = "skipped", pe.stock_failure_reason(error)
