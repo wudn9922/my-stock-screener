@@ -20,3 +20,70 @@
 .warrant-spread-warning, .warrant-session-count { display: block; font-size: .79rem; }
 .warrant-spread-warning { color: var(--warning, #f5bd67); }
 .warrant-session-count { color: var(--text-3); }
+.warrant-columns { display: none; }
+
+/* Tablet and desktop: the line above the list already says that quotes need a login. */
+@media (min-width: 768px) {
+  .warrants-page > h2 { margin: 0 0 12px; }
+  .warrant-guest-note { display: none; }
+}
+/* Portrait tablet: two rows of filters, wide enough for their longest option. */
+@media (min-width: 768px) and (max-width: 1099px) {
+  .warrant-filters { grid-template-columns: 1fr 1.15fr .9fr 1.25fr; }
+}
+/* Desktop: target, search and price basis share one line; result counts left, source dates right. */
+@media (min-width: 1100px) {
+  .warrants-controls {
+    display: grid;
+    grid-template-columns: auto minmax(280px, 420px) minmax(0, 1fr);
+    gap: 12px 16px;
+    align-items: center;
+    padding: 14px;
+  }
+  .warrants-controls > * { grid-column: 1 / -1; order: 1; margin: 0; }
+  .warrants-controls > :is(p:first-child, .muted, .symbol-search-box) { grid-column: auto; order: 0; }
+  .warrants-controls > button { justify-self: start; }
+  .warrant-filters { grid-template-columns: .8fr 1.2fr .8fr 1.5fr .9fr 1fr 1fr; margin: 0; }
+  .warrant-summary {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 420px);
+    gap: 24px;
+    align-items: start;
+    margin: 14px 0 10px;
+    font-size: 13px;
+  }
+  .warrant-source { grid-area: 1 / 2; margin: 0; font-size: 12px; }
+  .warrant-result { grid-area: 1 / 1; display: grid; gap: 4px; justify-items: start; }
+  .warrant-result > * { margin: 0; }
+  .warrant-paging { justify-content: flex-end; }
+}
+/* Wide desktop: one line per warrant, so the same figure lines up down the page. */
+@media (min-width: 1280px) {
+  .warrant-list {
+    --warrant-columns: minmax(200px, 2fr) repeat(2, minmax(80px, 1fr)) repeat(2, minmax(110px, 1fr)) repeat(2, minmax(84px, 1fr));
+    display: block;
+    overflow: hidden;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--surface);
+  }
+  .warrant-list[data-quotes] {
+    --warrant-columns: minmax(180px, 2fr) repeat(2, minmax(56px, .7fr)) minmax(62px, .8fr) minmax(70px, .9fr) minmax(56px, .7fr)
+      minmax(84px, 1fr) minmax(106px, 1.2fr) minmax(66px, .8fr) minmax(72px, .9fr) minmax(82px, 1fr) minmax(60px, .8fr);
+  }
+  .warrant-list:not(:has(.warrant-row)) { display: none; }
+  .warrant-columns, .warrant-row { display: grid; grid-template-columns: var(--warrant-columns); column-gap: 8px; align-items: center; }
+  .warrant-columns { padding: 8px 14px; background: var(--surface-2); color: var(--text-3); font-size: 12px; text-align: end; }
+  .warrant-columns > :first-child { text-align: start; }
+  .warrant-list > .warrant-row { min-height: 54px; padding: 7px 14px; border: 0; border-top: 1px solid var(--border); border-radius: 0; font-size: 13px; }
+  .warrant-list > .warrant-row:hover { background: var(--surface-2); }
+  .warrant-row > header { grid-area: 1 / 1; display: grid; gap: 2px; justify-content: start; }
+  .warrant-row > header > span { color: var(--text-3); font-size: 12px; }
+  .warrant-row > p { grid-area: 2 / 1; margin: 0; }
+  .warrant-row > dl { display: contents; }
+  .warrant-row > dl > div { grid-row: 1 / span 2; min-width: 0; text-align: end; }
+  .warrant-row dt { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .warrant-row dd { margin: 0; }
+  .warrant-book dd { font-size: 14px; }
+  .warrant-spread-warning, .warrant-session-count { font-size: 12px; }
+}
