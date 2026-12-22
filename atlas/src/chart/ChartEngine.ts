@@ -62,7 +62,8 @@ import type { FilingEvent } from '../events/FilingEvents';
 import { coloredVolume, setVolumeColors, volumeSma } from '../indicators/Volume';
 import { averageTrueRange } from '../indicators/AverageTrueRange';
 import { calendarDate, getMarketProfile, TAIWAN_INDEX_EXCHANGES, type MarketProfile } from '../market-data/MarketProfile';
-import { chartReadoutSession, followForeignSession } from '../ui/foreignSessionSelection';
+import { chartReadoutSession } from '../ui/foreignSessionSelection';
+import { PressInspectionGate } from './PressInspection';
 import { chartTimeZone, marketTimeOptions, taipeiChartLabel } from './MarketTimeLabels';
 import { AXIS_FONT_FAMILY, AXIS_TEXT_COLOR, axisFontSize, compactAxisPrice, CrosshairTickMask } from './AxisAppearance';
 import { formatCandleChange, formatPrice, formatMarketVolume, formatMarketVolumeDetail, marketVolumeUnit } from '../ui/format';
@@ -78,6 +79,8 @@ export interface ChartCallbacks {
   tool: (t: ActiveTool) => void;
   view: (symbol: string, timeframe: Timeframe, range: ViewRange) => void;
 }
+const TOUCH_EVENTS = ['touchstart', 'touchmove', 'touchend', 'touchcancel'] as const;
+const HOVER_EVENTS = ['pointerdown', 'pointermove', 'mousemove'] as const;
 export class ChartEngine {
   readonly chart: IChartApi;
   readonly candles: ISeriesApi<'Candlestick'>;
@@ -140,7 +143,10 @@ export class ChartEngine {
   private allDrawings: Drawing[] = [];
   private ohlcRaf = 0;
   private suppressCrosshairReadout = false;
-  private readonly detachReadout: () => void;
+  private readonly gate = new PressInspectionGate();
+  private releaseFrame = 0;
+  /** Where the legend sits during the current press or hover; null at rest. */
+  private inspectionSpot: { x: number; y: number } | null = null;
   private readonly compactPhone = typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 480px)') : undefined;
   private ohlcBar: Bar | null = null;
   private legacyVolumeValues = new Map<number, number>();
@@ -240,15 +246,10 @@ export class ChartEngine {
       title: '',
     });
     this.indicators = new IndicatorEngine(this.chart);
-    this.detachReadout = followForeignSession(this.chart, chartReadoutSession(this.chart), undefined, {
-      // Only the compact Taiwan chart has its historical hold-to-read policy.
-      active: () => this.compactTaiwan(),
-      hasBar: time => this.barIndices.has(time),
-      clear: () => this.restoreLatestReadout(),
-      pinTap: (time, y) => this.pinCompletedInspection(time, y),
-      cancelTap: () => this.cancelTapFrame(),
-    });
     this.chart.subscribeCrosshairMove(this.crosshair);
+    for (const type of TOUCH_EVENTS) host.addEventListener(type, this.touchInput, { capture: true, passive: true });
+    for (const type of HOVER_EVENTS) host.addEventListener(type, this.hoverInput, { capture: true, passive: true });
+    host.addEventListener('mouseleave', this.hoverLeave);
     window.addEventListener('blur', this.blurInspection);
     host.addEventListener('pointerup', this.scheduleView);
     host.addEventListener('pointerdown', this.pointerDown);
@@ -310,11 +311,10 @@ export class ChartEngine {
     return last !== null && Math.abs(y - last) < axisFontSize() + 6;
   }
   private syncTouchTracking() {
-    // End native *drag tracking* on release outside compact Taiwan. The last
-    // confirmed candle is re-pinned separately; leaving v5 in tracking mode
-    // would turn the user's next ordinary swipe back into crosshair dragging.
-    this.chart.applyOptions({ trackingMode: { exitMode: this.compactTaiwan()
-      ? TrackingModeExitMode.OnNextTap : TrackingModeExitMode.OnTouchEnd } });
+    // TradingView-like on every market: the cursor exists only while a finger
+    // is held. Lifting it ends v5's tracking mode and clears the crosshair, so
+    // the next swipe pans and the legend returns to the latest candle.
+    this.chart.applyOptions({ trackingMode: { exitMode: TrackingModeExitMode.OnTouchEnd } });
   }
   private updateCompactAxis = () => {
     this.syncTouchTracking();
@@ -334,7 +334,8 @@ export class ChartEngine {
       this.latestCandleLine.applyOptions({ price: bar.close, axisLabelVisible: !this.compactTaiwan() });
     } else {
       this.latestCandleLine = this.candles.createPriceLine({
-        price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dashed,
+        // Always on the chart, so dotted: dashes are reserved for the held crosshair.
+        price: bar.close, color: palette.crosshair, lineWidth: 1, lineStyle: LineStyle.Dotted,
         axisLabelVisible: !this.compactTaiwan(), axisLabelTextColor: palette.bg, title: '',
       });
     }
@@ -957,10 +958,9 @@ export class ChartEngine {
       this.scheduleView();
     }
   }
-  private tapFrame = 0;
-  private cancelTapFrame() {
-    if (this.tapFrame) cancelAnimationFrame(this.tapFrame);
-    this.tapFrame = 0;
+  private cancelReleaseFrame() {
+    if (this.releaseFrame) cancelAnimationFrame(this.releaseFrame);
+    this.releaseFrame = 0;
   }
   private setInspecting(visible: boolean) {
     if (visible) this.host.toggleAttribute('data-inspecting', true);
@@ -970,7 +970,7 @@ export class ChartEngine {
     }
   }
   private endInspection() {
-    this.cancelTapFrame();
+    this.cancelReleaseFrame();
     this.crosshairAxisY = null;
     this.setInspecting(false);
   }
@@ -978,42 +978,48 @@ export class ChartEngine {
     if (this.bars.length) this.restoreLatestReadout();
     else this.endInspection();
   };
-  /** Short taps do not place a cursor in v5. On foreign long-press release,
-   * retain the last inspected point without retaining active drag mode.
-   * Apply AFTER native touchend, never at pointerdown or during a pan. */
-  private pinCompletedInspection(time: number, y: number) {
-    this.cancelTapFrame();
-    if (this.controller?.machine.tool !== 'select') return;
-    this.tapFrame = requestAnimationFrame(() => {
-      this.tapFrame = 0;
-      const bar = this.bars[this.barIndices.get(time) ?? -1];
-      const price = this.candles.coordinateToPrice(y);
-      if (!bar || price === null) return;
-      this.chart.setCrosshairPosition(price, time as UTCTimestamp, this.candles);
-      // Programmatic v5 positioning expressly does not emit crosshairMove.
-      this.showCrosshairAxis = !this.compactTaiwan() || !this.nearLatestAxis(y);
-      this.crosshairAxisY = y;
-      this.applyInspection(bar, true);
+  private touchInput = (event: TouchEvent) => {
+    this.gate.touch(event);
+    if (event.touches.length || (event.type !== 'touchend' && event.type !== 'touchcancel')) {
+      this.cancelReleaseFrame();
+      return;
+    }
+    // v5 clears its own tracking cursor on touchend, but not after a
+    // touchcancel (system gesture, alert). Never leave a cursor without a finger.
+    this.cancelReleaseFrame();
+    this.releaseFrame = requestAnimationFrame(() => {
+      this.releaseFrame = 0;
+      if (!this.gate.allows() && this.host.hasAttribute('data-inspecting')) this.restoreLatestReadout(true);
     });
-  }
+  };
+  private hoverInput = (event: Event) => this.gate.pointer(event as PointerEvent);
+  private hoverLeave = () => this.gate.leave();
   private applyInspection(bar: Bar | null, visible: boolean) {
     this.ohlcBar = bar;
-    this.setInspecting(visible && !!bar);
+    const inspecting = visible && !!bar;
+    this.setInspecting(inspecting);
+    // Foreign flow and P/E panes read the same candle as the price legend.
+    chartReadoutSession(this.chart).select(inspecting ? bar!.time : undefined);
     this.scheduleVisualFrame();
   }
-  private restoreLatestReadout() {
+  private restoreLatestReadout(keepMaReturn = false) {
     this.endInspection();
     this.suppressCrosshairReadout = true;
     this.chart.clearCrosshairPosition();
     this.suppressCrosshairReadout = false;
     chartReadoutSession(this.chart).select(undefined);
     this.ohlcBar = this.bars.at(-1) ?? null;
-    this.maReturnSelectedTime = null;
+    if (!keepMaReturn) this.maReturnSelectedTime = null;
     this.showCrosshairAxis = true;
     this.scheduleVisualFrame();
   }
   private crosshair = (param: MouseEventParams) => {
     if (this.suppressCrosshairReadout || !this.bars.length) return;
+    if (param.point && !this.gate.allows()) {
+      // A compatibility mouse event after a tap, not a held finger or a hovering mouse.
+      this.restoreLatestReadout(true);
+      return;
+    }
     if (this.maReturnReadout && typeof param.time === 'number' && this.maReturnDetails.has(param.time)) {
       this.maReturnSelectedTime = param.time;
     }
@@ -1082,7 +1088,10 @@ export class ChartEngine {
   }
   private logicalRangeChanged = (range: { from: number; to: number } | null) => {
     this.updateLatestVisibility(range);
-    this.scheduleStrokeRefresh();
+    // The idle legend is fixed and still describes the latest candle, so a plain
+    // pan or pinch needs no text or layout work. Only a cursor's candle moves.
+    if (this.host.hasAttribute('data-inspecting')) this.scheduleVisualFrame();
+    else this.scheduleStrokeRefresh();
   };
   private syncInspectionBounds() {
     const frame = this.host.parentElement;
@@ -1101,17 +1110,23 @@ export class ChartEngine {
       if (frame.style.getPropertyValue(property) !== inset) frame.style.setProperty(property, inset);
     }
   }
-  private placeInspection(bar: Bar) {
-    if (!this.host.hasAttribute('data-inspecting')) return;
+  /** The legend is always on the price pane (TradingView style). At rest it is
+   * fixed at the top left, so panning, zooming and live prices never move it.
+   * While inspecting it steps aside only if it would cover the read candle. */
+  private placeInspection(bar: Bar | null) {
     const frame = this.host.parentElement, overlay = this.header.closest<HTMLElement>('.chart-overlay');
     if (!frame || !overlay || overlay.parentElement !== frame) return;
+    this.syncInspectionBounds();
     const scale = this.chart.timeScale(), firstPane = this.chart.panes()[0];
-    const x = scale.timeToCoordinate(bar.time as UTCTimestamp);
-    const high = this.candles.priceToCoordinate(bar.high), low = this.candles.priceToCoordinate(bar.low);
-    if (!firstPane || x === null || high === null || low === null) return;
-    const safeHeight = firstPane.getHeight() * (this.dailyVolumePane ? 1 : .78);
-    const point = inspectionCorner(scale.width(), safeHeight, overlay.offsetWidth, overlay.offsetHeight,
-      { x, top: Math.min(high, low), bottom: Math.max(high, low), halfBar: Math.max(1, scale.options().barSpacing / 2) });
+    const read = this.host.hasAttribute('data-inspecting') ? bar : null;
+    const x = read ? scale.timeToCoordinate(read.time as UTCTimestamp) : null;
+    const high = read ? this.candles.priceToCoordinate(read.high) : null, low = read ? this.candles.priceToCoordinate(read.low) : null;
+    const safeHeight = (firstPane?.getHeight() ?? 0) * (this.dailyVolumePane ? 1 : .78);
+    this.inspectionSpot = !firstPane || x === null || high === null || low === null ? null
+      : inspectionCorner(scale.width(), safeHeight, overlay.offsetWidth, overlay.offsetHeight,
+        { x, top: Math.min(high, low), bottom: Math.max(high, low), halfBar: Math.max(1, scale.options().barSpacing / 2) },
+        this.inspectionSpot);
+    const point = this.inspectionSpot ?? { x: 3, y: 3 };
     for (const [key, value] of [['--inspect-x', point.x], ['--inspect-y', point.y]] as const) {
       const px = Math.round(value) + 'px';
       if (frame.style.getPropertyValue(key) !== px) frame.style.setProperty(key, px);
@@ -1119,12 +1134,12 @@ export class ChartEngine {
   }
   private scaleSizeChanged = () => {
     this.syncInspectionBounds();
-    this.scheduleStrokeRefresh();
+    this.scheduleVisualFrame();
   };
   private renderHeader() {
-    // The floating readout must never tint price badges or axis ticks. Axis
+    // The floating legend must never tint price badges or axis ticks. Axis
     // sizes vary as price formats, pane series and crosshair labels change.
-    if (this.host.hasAttribute('data-inspecting')) this.syncInspectionBounds();
+    this.host.toggleAttribute('data-has-bars', this.bars.length > 0);
     if (this.crosshairAxisRendered !== this.showCrosshairAxis) {
       this.crosshairAxisRendered = this.showCrosshairAxis;
       this.chart.applyOptions({ crosshair: { horzLine: { labelVisible: this.crosshairAxisRendered } } });
@@ -1142,13 +1157,14 @@ export class ChartEngine {
       b ? this.indicatorInstances.flatMap(i => {
         if (!i.visible || i.type === 'Volume' || i.symbol !== this.symbol || (i.scope.timeframe && i.scope.timeframe !== this.timeframe)) return [];
         const value = this.indicators.valueAt(i.id, b.time);
-        return value === null ? [] : [{ name: i.type + i.period, text: this.priceFormatter?.(value) ?? formatPrice(value, this.pricePrecision), color: i.color }];
+        return value === null ? [] : [{ name: i.type + ' ' + i.period, text: this.priceFormatter?.(value) ?? formatPrice(value, this.pricePrecision), color: i.color }];
       }) : []);
     if (!b) {
       this.header.textContent = this.bars.length ? '此處無 K 棒' : '';
       this.header.style.color = '';
       this.header.removeAttribute('title');
       this.renderLegend();
+      this.placeInspection(null);
       return;
     }
     const index = this.barIndices.get(b.time) ?? -1,
@@ -1160,7 +1176,7 @@ export class ChartEngine {
     const dateLabel = candleDay ? candleDay + ' 日K' : this.mapper?.market.market === 'TW'
       ? taipeiChartLabel(b.time as UTCTimestamp, this.timeframe)
       : this.timeframe === '1D' && this.mapper ? calendarDate(b.time, this.mapper.market).replaceAll('-', '/') : '';
-    const prices = `O ${price(b.open)}   H ${price(b.high)}   L ${price(b.low)}   C ${price(b.close)}`;
+    const prices = [`O ${price(b.open)}`, `H ${price(b.high)}`, `L ${price(b.low)}`, `C ${price(b.close)}`];
     const move = formatCandleChange(change, previous, price);
     let note = '';
     if (b.volumeSuspect) {
@@ -1170,13 +1186,11 @@ export class ChartEngine {
     const compact = !!this.compactPhone?.matches && !!this.header.closest('.chart-overlay');
     const year = compact && this.mapper ? calendarDate(Date.now() / 1000, this.mapper.market).slice(0,4) : '';
     renderInspectionHeader(this.header, compact ? inspectionDate(dateLabel, year) : dateLabel, prices, move, note,
-      [dateLabel, prices, move, note].filter(Boolean).join(' · '));
+      [dateLabel, prices.join('   '), move, note].filter(Boolean).join(' · '));
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
-    if (this.host.hasAttribute('data-inspecting')) {
-      const studies = this.legend ?? this.header.parentElement?.querySelector<HTMLElement>('.mexc-inspect-studies');
-      if (studies) fitInspectionChips(studies);
-    }
+    const studies = this.legend ?? this.header.parentElement?.querySelector<HTMLElement>('.mexc-inspect-studies');
+    if (studies) fitInspectionChips(studies);
     this.placeInspection(b);
   }
   private renderLegend() {
@@ -1351,7 +1365,9 @@ export class ChartEngine {
     this.activePointers.clear();
     this.chart.timeScale().unsubscribeVisibleLogicalRangeChange(this.logicalRangeChanged);
     this.chart.timeScale().unsubscribeSizeChange(this.scaleSizeChanged);
-    this.detachReadout();
+    for (const type of TOUCH_EVENTS) this.host.removeEventListener(type, this.touchInput, true);
+    for (const type of HOVER_EVENTS) this.host.removeEventListener(type, this.hoverInput, true);
+    this.host.removeEventListener('mouseleave', this.hoverLeave);
     this.chart.unsubscribeCrosshairMove(this.crosshair);
     this.candles.detachPrimitive(this.maReturnMarks);
     this.candles.detachPrimitive(this.compactMaAxis);

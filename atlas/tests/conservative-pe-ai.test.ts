@@ -187,6 +187,10 @@ describe('scenario PE', () => {
     expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.18);
     expect(scenarioSchema.parse({ ...input, affectedEarningsRatio: .19, scenarioEps: 8.1 }).affectedEarningsRatio).toBeNull();
     expect(scenarioSchema.safeParse({ ...input, generatedAt: '2027-05-20T00:00:00Z' }).success).toBe(false);
+    // Read from annual statements, it holds until the next annual statement is filed.
+    const yearly = { ...input, quantitativeCitations: [{ ...citation, date: '2025-12-31', period: '2025FY' }] };
+    expect(scenarioSchema.parse(yearly).affectedEarningsRatio).toBe(.18);
+    expect(scenarioSchema.safeParse({ ...yearly, generatedAt: '2027-05-20T00:00:00Z' }).success).toBe(false);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, cap: .6 }] }).success).toBe(false);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly-trend' }] }).success).toBe(false);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, kind: 'revenue-proxy' }] }).success).toBe(false);

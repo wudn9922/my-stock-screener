@@ -11,7 +11,7 @@
     "chart-mobile-recovery.spec.ts",
     "chart-corporate-events.spec.ts",
     "batch21-chart-inspection.spec.ts",
-    "batch22-chart-gestures.spec.ts",
+    "batch23-chart-legend.spec.ts",
     "batch22-price-axis.spec.ts",
     "batch22-readout.spec.ts",
     "market-closures.spec.ts",

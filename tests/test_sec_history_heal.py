@@ -1,0 +1,374 @@
+"""Offline repair of gaps inside stored US statements: exact restoration, and a named reason for every refusal."""
+from copy import deepcopy
+from datetime import date, datetime, timedelta, timezone
+import unittest
+from unittest.mock import Mock, patch
+
+import _test_paths  # noqa: F401
+import build_financials as fin
+import sec_history_heal as history
+from test_sec_quarter_aliases import make_doc
+from test_sec_quarter_append import CIK, NOW, QUARTER_ENDS, TAGS, company, quarter, stored, year
+
+YEARS = [year(2024), year(2025)]
+ROWS = [quarter(f"{number}-{end}") for number in (2024, 2025) for end in QUARTER_ENDS] + [
+    quarter(f"2026-{end}") for end in QUARTER_ENDS[:3]]
+FILED = [row for row in ROWS if not row["end"].endswith("12-31")]       # 10-Qs; a fourth quarter has none
+WITH_Q4 = [{**row, "dilutedShares": None} if row["end"].endswith("12-31") else row for row in ROWS]
+
+
+def records(facts, name):
+    concept = facts["facts"]["us-gaap"][TAGS[name]]["units"]
+    return next(iter(concept.values()))
+
+
+def without(document, kind, end):
+    result = deepcopy(document)
+    section = result[kind]
+    at = section["end"].index(end)
+    for column in (*section["values"].values(), *(c for c in section.values() if isinstance(c, list))):
+        del column[at]
+    return result
+
+
+def blank(document, kind, end, *names):
+    result = deepcopy(document)
+    for name in names:
+        result[kind]["values"][name][result[kind]["end"].index(end)] = None
+    return result
+
+
+def chart(day=None, ratio=1):
+    events = {}
+    if day:
+        stamp = datetime.combine(date.fromisoformat(day), datetime.min.time(), timezone.utc).timestamp()
+        events = {"events": {"splits": {"1": {"date": stamp, "numerator": ratio, "denominator": 1}}}}
+    return Mock(fetch_chart=Mock(return_value={"chart": {"result": [events]}}))
+
+
+class HealTests(unittest.TestCase):
+    maxDiff = None
+
+    def setUp(self):        # the synthetic company files no cash flow statement
+        watched = patch.object(history, "WATCHED", tuple(n for n in history.WATCHED if n != "operatingCashFlow"))
+        watched.start()
+        self.addCleanup(watched.stop)
+
+    def heal(self, document, facts, **kwargs):
+        before = deepcopy(document)
+        updated, reason, codes = history.heal(document, document["symbol"], CIK, facts, NOW, **kwargs)
+        self.assertEqual(document, before)
+        result = updated or document
+        self.assertLessEqual(set(codes.values()), {*fin.SEC_GAPS_NONE, *fin.SEC_GAPS_PENDING, *fin.SEC_GAPS_HELD})
+        self.assertEqual(set(codes), set(history.gaps(result)))
+        return result, reason, codes
+
+    def same(self, result, full):
+        for kind in ("annual", "quarterly"):
+            for name in ("end", "fy", "fq", "src"):
+                self.assertEqual(result[kind].get(name), full[kind].get(name))
+            for name, column in full[kind]["values"].items():
+                self.assertEqual(result[kind]["values"][name], column, name)
+
+    def untouched(self, document, facts, target, code, **kwargs):
+        result, _, codes = self.heal(document, facts, **kwargs)
+        self.assertEqual(result, document)
+        self.assertEqual(codes.get(target), code)
+
+    # --- missing periods ---------------------------------------------------------------------
+    def test_missing_quarters_and_years_come_back_exactly_with_their_filing(self):
+        years = [year(2023), *YEARS]
+        full, facts = stored(WITH_Q4, years), company(FILED, years)
+        for kind, end in (("quarterly", "2025-06-30"), ("quarterly", "2025-12-31"), ("quarterly", "2026-03-31"),
+                          ("annual", "2024-12-31")):
+            with self.subTest(end=end, kind=kind):
+                result, reason, codes = self.heal(without(full, kind, end), facts)
+                self.same(result, full)
+                self.assertEqual((reason, codes), ("no-newer-quarter", {}))
+                section = result[kind]
+                at = section["end"].index(end)
+                if kind == "quarterly" and section["fq"][at] == 4:
+                    self.assertEqual(section["derived"][at], 1)
+                    self.assertIsNone((section.get("epsFiling") or [None] * 20)[at])
+                else:
+                    self.assertEqual(section["epsFiling"][at]["end"], end)
+                again, _, _ = history.heal(result, "TEST", CIK, facts, NOW)
+                self.assertIsNone(again)
+
+    def test_two_missing_quarters_in_a_row(self):
+        full = stored(WITH_Q4, YEARS)
+        cut = without(without(full, "quarterly", "2025-06-30"), "quarterly", "2025-09-30")
+        self.same(self.heal(cut, company(FILED, YEARS))[0], full)
+
+    def test_a_stored_neighbour_that_is_not_secs_figure_keeps_the_hole(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        cut["quarterly"]["values"]["revenue"][cut["quarterly"]["end"].index("2025-03-31")] *= 1.01
+        self.untouched(cut, company(FILED, YEARS), "q:2025-03-31/2025-09-30", "conflict")
+
+    def test_a_quarter_sec_never_got_is_settled_not_guessed(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        facts = company([row for row in FILED if row["end"] != "2025-06-30"], YEARS)
+        self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "no-filed-period")
+
+    def test_half_year_minus_first_quarter_is_not_a_filed_quarter(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        facts = company(FILED, YEARS)
+        for name in ("revenue", "netIncome"):
+            row = next(r for r in records(facts, name) if r["end"] == "2025-06-30")
+            row.update(start="2025-01-01", val=2 * row["val"])
+        self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "unproven")
+
+    def test_a_filing_under_another_fiscal_quarter_is_not_used(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        facts = company(FILED, YEARS)
+        for name in TAGS:
+            for row in records(facts, name) if TAGS[name] in facts["facts"]["us-gaap"] else ():
+                if row["end"] == "2025-06-30":
+                    row["fy"], row["form"] = 2031, "10-Q/A"
+        # The comparatives of no later filing report the quarter either
+        for name in ("revenue",):
+            next(r for r in records(facts, name) if r["end"] == "2025-06-30")["accn"] = f"{CIK}-26-000099"
+        self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "unproven")
+
+    def test_a_recast_year_gives_its_fourth_quarter_from_the_original_10k(self):
+        """D, AFL, ECHO 2021 Q4: a later 10-K shows the year on another scope, so it does not fit the nine months."""
+        full, facts = stored(WITH_Q4, YEARS), company(FILED, YEARS)
+        for name in ("revenue", "netIncome", "epsBasic", "epsDiluted"):
+            facts_of = records(facts, name)
+            original = next(r for r in facts_of if r["end"] == "2024-12-31" and r["accn"].endswith("101"))
+            later = next(r for r in facts_of if r["end"] == "2024-12-31" and r["accn"].endswith("102"))
+            later["val"] = original["val"] * .8
+        nine = {"start": "2024-01-01", "fp": "Q3"}
+        for name in ("revenue", "netIncome"):
+            third = next(r for r in records(facts, name) if r["end"] == "2024-09-30")
+            records(facts, name).append({**third, **nine, "val": 3 * third["val"]})
+        cut = without(full, "quarterly", "2024-12-31")
+        result, _, codes = self.heal(cut, facts)
+        at = result["quarterly"]["end"].index("2024-12-31")
+        values = {name: column[at] for name, column in result["quarterly"]["values"].items()}
+        self.assertEqual({name: values[name] for name in ("revenue", "netIncome", "equity", "totalAssets", "epsDiluted")},
+                         {name: ROWS[3][name] for name in ("revenue", "netIncome", "equity", "totalAssets", "epsDiluted")})
+        self.assertEqual(result["quarterly"]["secRestatementIssues"][at], ["quarterly-as-reported"])
+        self.assertEqual(result["quarterly"]["secFilingBasis"][at]["accn"], f"{CIK}-26-000101")
+        self.assertEqual((result["annual"]["values"], codes), (cut["annual"]["values"], {}))
+        # Without the nine months of the same version nothing connects the 10-K to the stored quarters.
+        for name in ("revenue", "netIncome"):
+            records(facts, name).pop()
+        self.untouched(cut, facts, "q:2024-09-30/2025-03-31", "year-recast")
+
+    def test_a_changed_fiscal_calendar_is_settled(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        facts = company([row for row in FILED if row["end"] != "2025-06-30"], YEARS)
+        records(facts, "netIncome").append({**records(facts, "netIncome")[0], "start": "2025-04-01", "end": "2025-05-31",
+                                            "form": "10-KT", "fp": "FY"})
+        self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "calendar-change")
+
+    # --- empty cells -------------------------------------------------------------------------
+    def test_empty_cells_of_any_age_take_secs_value_for_that_period(self):
+        full, facts = stored(WITH_Q4, YEARS), company(FILED, YEARS)
+        for kind, end, names in (("quarterly", "2024-06-30", ("equity", "totalAssets")),
+                                 ("quarterly", "2025-12-31", ("revenue",)), ("quarterly", "2025-03-31", ("netIncome",)),
+                                 ("quarterly", "2025-06-30", ("epsBasic", "epsDiluted")),
+                                 ("quarterly", "2025-12-31", ("epsBasic", "epsDiluted")),
+                                 ("quarterly", "2025-06-30", ("epsBasic",)), ("annual", "2025-12-31", ("epsDiluted",)),
+                                 ("annual", "2024-12-31", ("revenue",))):
+            with self.subTest(end=end, names=names):
+                result, _, codes = self.heal(blank(full, kind, end, *names), facts)
+                self.same(result, full)
+                self.assertEqual(codes, {})
+
+    def test_cells_are_left_empty_when_the_period_or_the_line_is_not_the_same(self):
+        full, facts = stored(WITH_Q4, YEARS), company(FILED, YEARS)
+        cut = blank(full, "quarterly", "2025-06-30", "revenue")
+        changed = deepcopy(cut)
+        changed["quarterly"]["values"]["netIncome"][5] *= 1.05
+        self.untouched(changed, facts, "q:2025-06-30:revenue", "conflict")
+        reviewed = deepcopy(cut)
+        reviewed["quarterly"]["secKeepAsReported"] = [None] * 5 + [True] + [None] * 5
+        self.untouched(reviewed, facts, "q:2025-06-30:revenue", "reviewed-row")
+        # The stored neighbours carry another revenue line than SEC's current one
+        other = deepcopy(cut)
+        other["quarterly"]["values"]["revenue"] = [value and value * 2 for value in other["quarterly"]["values"]["revenue"]]
+        self.untouched(other, facts, "q:2025-06-30:revenue", "scope-changed")
+
+    def test_fourth_quarter_cell_is_left_empty_when_filings_disagree_on_the_year(self):
+        facts = company(FILED, YEARS)
+        next(r for r in records(facts, "revenue") if r["end"] == "2024-12-31" and r["accn"].endswith("102"))["val"] *= 1.1
+        cut = blank(stored(WITH_Q4, YEARS), "quarterly", "2024-12-31", "revenue")
+        result, _, codes = self.heal(cut, facts)
+        self.assertIsNone(result["quarterly"]["values"]["revenue"][3])
+        self.assertEqual(codes["q:2024-12-31:revenue"], "year-recast")
+
+    def test_fourth_quarter_cell_needs_its_three_quarters_on_the_years_scope(self):
+        """CARG 2023: the year was recast, one stored quarter was missing, and the remainder was no quarter's sales."""
+        full, target = stored(WITH_Q4, YEARS), "q:2025-12-31:revenue"
+        cut = blank(full, "quarterly", "2025-12-31", "revenue")
+        absent = blank(without(cut, "quarterly", "2025-09-30"), "quarterly", "2025-12-31", "revenue")
+        facts = company([row for row in FILED if row["end"] != "2025-09-30"], YEARS)
+        for name in ("revenue", "netIncome"):
+            nine = next(r for r in records(company(FILED, YEARS), name) if r["end"] == "2025-09-30")
+            records(facts, name).append({**nine, "start": "2025-01-01", "val": 3 * nine["val"]})
+        self.untouched(absent, facts, target, "not-derivable")
+        facts = company(FILED, YEARS)       # its 10-K shows the year before without a business the 10-K before had
+        next(r for r in records(facts, "revenue") if r["end"] == "2024-12-31" and r["accn"].endswith("102"))["val"] *= .7
+        self.untouched(cut, facts, target, "year-recast")
+        facts = company(FILED, [YEARS[0], {**YEARS[1], "revenue": 3_010_000_000}])
+        narrow = deepcopy(cut)
+        narrow["annual"]["values"]["revenue"][1] = 3_010_000_000
+        self.untouched(narrow, facts, target, "unproven")
+
+    def test_one_missing_eps_needs_its_filing_and_a_possible_sign(self):
+        full = stored(WITH_Q4, YEARS)
+        cut = blank(full, "quarterly", "2025-06-30", "epsBasic")
+        facts = company(FILED, YEARS)
+        next(r for r in records(facts, "epsBasic") if r["end"] == "2025-06-30")["val"] = -1.0
+        self.untouched(cut, facts, "q:2025-06-30:epsBasic", "unproven")
+        facts = company(FILED, YEARS)
+        next(r for r in records(facts, "epsBasic") if r["end"] == "2025-06-30")["val"] = 0.5     # below diluted
+        self.untouched(cut, facts, "q:2025-06-30:epsBasic", "unproven")
+
+    # --- the newest quarter ------------------------------------------------------------------
+    def yahoo_last(self, **changes):
+        doc = stored(ROWS[8:10], YEARS)
+        doc["quarterly"]["src"][-1] = "yahoo"
+        for name, value in changes.items():
+            doc["quarterly"]["values"][name][-1] = value
+        return doc
+
+    def test_a_yahoo_row_that_is_secs_quarter_is_filled_and_followed(self):
+        doc = self.yahoo_last(revenue=None, netIncome=None, equity=None, totalAssets=None)
+        result, reason, _ = self.heal(doc, company(FILED, YEARS))
+        self.assertIsNone(reason)
+        q = result["quarterly"]
+        self.assertEqual((q["end"], q["src"]), ([row["end"] for row in ROWS[8:]], ["sec", "yahoo", "sec"]))
+        self.assertEqual(q["values"]["revenue"], [1_000_000_000] * 3)
+        self.assertEqual(q["fieldSrc"][1], dict.fromkeys(("revenue", "netIncome", "equity", "totalAssets"), "sec"))
+        self.assertEqual(q["secEnd"][1], "2026-06-30")
+
+    def test_a_yahoo_row_that_contradicts_sec_still_ends_the_walk(self):
+        doc = self.yahoo_last(revenue=None, epsDiluted=1.4, epsBasic=1.4)
+        result, reason, codes = self.heal(doc, company(FILED, YEARS))
+        self.assertEqual((result, reason, codes["q:2026-06-30:revenue"]), (doc, "anchor-not-sec", "conflict"))
+
+    def test_an_unreconcilable_fourth_quarter_is_named_and_the_next_quarters_follow(self):
+        rows, years = [quarter(f"2025-{end}") for end in QUARTER_ENDS[:3]], [year(2023), year(2024), year(2025)]
+        facts = company([*rows, *ROWS[8:]], years)
+        for record in records(facts, "revenue"):
+            if record["end"] == "2024-12-31" and record["accn"].endswith("103"):
+                record["val"] = 3_000_000_000           # the 2025 10-K is on a new scope
+        doc = stored(rows, years[:2])
+        result, reason, codes = self.heal(doc, facts)
+        self.assertIsNone(reason)
+        self.assertEqual(result["quarterly"]["end"], [row["end"] for row in (*rows, *ROWS[8:])])
+        self.assertEqual(codes["q:2025-09-30/2026-03-31"], "year-recast")
+
+    def test_the_audited_restatement_keeps_every_replaced_figure(self):
+        rows, years = [quarter(f"2025-{end}") for end in QUARTER_ENDS[:3]], [year(2023), year(2024), year(2025)]
+        facts = company([*rows, *ROWS[8:]], years)
+        for name in ("revenue", "netIncome", "epsBasic", "epsDiluted"):
+            for record in records(facts, name):
+                if record["end"] == "2024-12-31" and record["accn"].endswith("103"):
+                    record["val"] *= .75
+        doc = stored(rows, years[:2])
+        result, _, _ = self.heal(doc, facts)
+        self.assertEqual(result["annual"]["values"]["revenue"][1], 3_000_000_000)
+        self.assertIn(("annual", "2024-12-31", "revenue", 4_000_000_000, 3_000_000_000), [
+            tuple(r.get(k) for k in ("period", "end", "field", "old", "new")) for r in result["quality"]["revisions"]])
+
+    # --- share basis -------------------------------------------------------------------------
+    def split_company(self):
+        """Filed before a 2:1 split of 2026-08-01 on the old basis, the third quarter of 2026 on the new one."""
+        after = quarter("2026-09-30", dilutedShares=200_000_000, epsBasic=.5, epsDiluted=.5)
+        return company([*FILED[:-1], after], YEARS)
+
+    def test_stored_rows_move_over_a_split_sec_already_carries(self):
+        splits = chart("2026-08-01", 2)
+        result, reason, _ = self.heal(stored(WITH_Q4[:-1], YEARS), self.split_company(), splits=splits)
+        self.assertIsNone(reason)
+        values = result["quarterly"]["values"]
+        self.assertEqual(values["dilutedShares"], [row["dilutedShares"] and 200_000_000 for row in WITH_Q4])
+        self.assertEqual((values["epsDiluted"], values["epsBasic"]), ([.5] * 11, [.5] * 11))
+        self.assertEqual(result["annual"]["values"]["epsDiluted"], [2.0, 2.0])
+        self.assertEqual(values["revenue"], [1_000_000_000] * 11)
+        self.assertEqual(result["split"], {"adjusted": True, "events": [["2026-08-01", 2]]})
+        self.assertIn("split-adjusted", result["quality"]["issues"])
+
+    def test_rows_already_on_the_new_basis_need_no_second_adjustment(self):
+        """MLI: the file is adjusted for the split, SEC's quarter before it is not restated yet."""
+        moved, _, _ = self.heal(stored(WITH_Q4[:-1], YEARS), self.split_company(), splits=chart("2026-08-01", 2))
+        cut = without(moved, "quarterly", "2026-09-30")
+        splits = chart("2026-08-01", 2)
+        result, reason, _ = self.heal(cut, self.split_company(), splits=splits)
+        self.assertIsNone(reason)
+        self.assertEqual(result["quarterly"]["values"]["epsDiluted"], [.5] * 11)
+        splits.fetch_chart.assert_not_called()
+
+    def test_a_share_jump_without_a_matching_split_is_held(self):
+        doc = stored(WITH_Q4[:-1], YEARS)
+        for splits in (None, chart(), chart("2026-08-01", 5), Mock(fetch_chart=Mock(side_effect=OSError))):
+            with self.subTest(splits=splits):
+                result, reason, _ = self.heal(doc, self.split_company(), splits=splits)
+                self.assertEqual((result["quarterly"]["values"], reason), (doc["quarterly"]["values"], "share-basis"))
+
+    def test_shares_really_issued_are_told_apart_by_last_years_unchanged_comparative(self):
+        issued = quarter("2026-09-30", dilutedShares=250_000_000, epsBasic=.4, epsDiluted=.4)
+        facts = company([*FILED[:-1], issued], YEARS)
+        doc = stored(WITH_Q4[:-1], YEARS)
+        self.assertEqual(self.heal(doc, facts, splits=chart())[1], "share-basis")
+        for name in ("dilutedShares", "epsBasic", "epsDiluted"):    # the new 10-Q repeats 2025's quarter as it was
+            rows = records(facts, name)
+            before = next(r for r in rows if r["end"] == "2025-09-30")
+            rows.append({**before, "accn": rows[-1]["accn"], "filed": rows[-1]["filed"], "fy": 2026})
+        result, reason, _ = self.heal(doc, facts, splits=chart())
+        self.assertIsNone(reason)
+        self.assertEqual(result["quarterly"]["values"]["dilutedShares"][-2:], [100_000_000, 250_000_000])
+
+    # --- duplicates, whole files, classification ------------------------------------------------
+    def test_only_a_reviewed_duplicate_quarter_is_removed(self):
+        document = make_doc("PEP")
+        document["annual"] = {"end": [], "fy": [], "src": [], "values": {}}
+        result, _, codes = history.heal(document, "PEP", CIK, None, NOW)
+        self.assertEqual((result["quarterly"]["end"], codes.get("d:2026-09-05/2026-09-30")), (["2026-09-05"], None))
+        document["symbol"] = "OTHER"
+        result, _, codes = history.heal(document, "OTHER", CIK, None, NOW)
+        self.assertIsNone(result)
+        self.assertEqual(codes["d:2026-09-05/2026-09-30"], "no-company-facts")
+
+    def test_banks_and_untagged_lines_are_classified_not_estimated(self):
+        rows = [{**row, "revenue": None} for row in WITH_Q4]
+        years = [{**row, "revenue": None} for row in YEARS]
+        facts = company([row for row in rows if not row["end"].endswith("12-31")], years)
+        doc = stored(rows, years)
+        self.untouched(doc, facts, "q:*:revenue", "no-concept")
+        income = records(facts, "netIncome")
+        facts["facts"]["us-gaap"]["NoninterestIncome"] = {"units": {"USD": deepcopy(income)}}
+        self.untouched(doc, facts, "q:*:revenue", "components-only")
+
+    def test_whole_file_refusals_classify_every_gap(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        other = {**company(FILED, YEARS), "cik": 43}
+        self.untouched(cut, other, "q:2025-03-31/2025-09-30", "identity-mismatch")
+        self.untouched({**cut, "currency": "CAD"}, other, "q:2025-03-31/2025-09-30", "unsupported-basis")
+
+    def test_settled_gaps_wait_long_and_new_ones_do_not(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+        target, today = "q:2025-03-31/2025-09-30", NOW.date()
+        self.assertFalse(history.due(stored(WITH_Q4, YEARS), None, today))
+        self.assertTrue(history.due(cut, None, today))
+        for code, days in (("no-filed-period", 180), ("not-filed-yet", 14), ("conflict", 30), (None, 7)):
+            with self.subTest(code=code):
+                entry = history.gap_entry(cut, {target: code} if code else {}, today)
+                self.assertFalse(history.due(cut, entry, today + timedelta(days=days - 1)))
+                self.assertTrue(history.due(cut, entry, today + timedelta(days=days)))
+
+    def test_a_result_that_would_change_a_stored_value_is_refused(self):
+        cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
+
+        def spoil(document, kind, row, columns):
+            document["annual"]["values"]["revenue"][0] += 1
+        with patch.object(history, "insert_row", spoil), self.assertRaises(ValueError):
+            history.heal(cut, "TEST", CIK, company(FILED, YEARS), NOW)
+
+
+if __name__ == "__main__":
+    unittest.main()

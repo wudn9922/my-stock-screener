@@ -4,6 +4,8 @@ Append the filed SEC quarters a stored domestic statement is missing, oldest fir
 Each quarter needs its own original filing: a 10-Q (Q1-Q3), or the 10-K of the year (Q4, by subtraction as in
 sec_parse: year minus the three stored quarters, checked field by field). The walk stops at the first quarter that
 cannot be proven and says why (build_financials.SEC_MARKET_HELD_REASONS); quarters proven before it are kept.
+sec_history_heal.py calls it with a View: splits and Yahoo rows proven there no longer end the walk, and a Q4 that the
+year cannot give is left out when the next first quarter proves itself.
 """
 from copy import deepcopy
 
@@ -15,6 +17,8 @@ from refresh_sec_eps_gaps import EPS, append_row, eligible, evidence, receipt_an
 CORE = ("revenue", "netIncome")
 # Facts that identify the stored quarter in SEC's data without any per-share figure
 SUPPORT = ("revenue", "equity", "totalAssets", "operatingCashFlow", "dilutedShares")
+SAME_TOTAL = 0.001              # thousands next to millions, not another figure
+ANCHOR = (*CORE, "dilutedShares", "epsDiluted", "equity", "totalAssets", "operatingCashFlow")
 # start..end inclusive, as evidence() counts: 12- to 17-week quarters, far below a six-month total
 QUARTER_DAYS = tuple(days + 1 for days in sec_parse.QUARTER_DAYS)
 SCOPE_ROWS = {"quarterly": 8, "annual": 4}
@@ -47,11 +51,10 @@ def check_anchor(row, filed):
     if filed is None:
         raise Held("anchor-unverified")
     sources = row["extra"].get("fieldSrc") or {}
-    names = [*CORE, "dilutedShares", "equity", "totalAssets", "operatingCashFlow"]
-    if row["fq"] != 4:          # a Q4 EPS is derived or reviewed separately, not filed for the quarter
-        names.append("epsDiluted")
     agreed = set()
-    for name in names:
+    for name in ANCHOR:
+        if name == "epsDiluted" and row["fq"] == 4:
+            continue            # derived or reviewed separately, not filed for the quarter
         stored, sec = row["values"].get(name), filed["values"].get(name)
         if stored is None or sec is None or sources.get(name, "sec") != "sec":
             continue
@@ -141,9 +144,9 @@ def filed_receipt(facts, parsed, kind, new, fy, fq, today):
     return receipt
 
 
-def recast(facts, parsed, end, name, receipt):
+def recast(facts, tags, name, receipt):
     """The year's own 10-K shows another prior-year figure than was filed before: its year has another scope."""
-    for tag in parsed.period_concepts["annual", end].get(name, []):
+    for tag in tags:
         years = {}
         for r in facts["facts"]["us-gaap"][tag]["units"][sec_parse.FIELD_UNITS[name]]:
             if (r.get("form") in sec_parse.ANNUAL_FORMS and fin.parse_day(r.get("start")) and fin.parse_day(r.get("end"))
@@ -154,6 +157,16 @@ def recast(facts, parsed, end, name, receipt):
                 fin.relative_change(old, new) > fin.RESTATE_TOLERANCE for old in years[False] for new in years[True]):
             return True
     return False
+
+
+def year_recast(facts, tags, name, end):
+    """The filings give different totals for one year: the nine months may belong to another version than the year."""
+    totals = [r["val"] for tag in tags
+              for r in ((facts["facts"]["us-gaap"].get(tag) or {}).get("units") or {}).get(sec_parse.FIELD_UNITS[name]) or []
+              if r.get("end") == end and r.get("form") in sec_parse.ANNUAL_FORMS and fin.parse_day(r.get("start"))
+              and fin.finite_number(r.get("val")) is not None
+              and sec_parse.ANNUAL_DAYS[0] <= fin.days_between(r["start"], end) <= sec_parse.ANNUAL_DAYS[1]]
+    return bool(totals) and max(totals) - min(totals) > SAME_TOTAL * max(map(abs, totals))
 
 
 def fourth_quarter(facts, parsed, rows, new, year, fy, filer_fy, today):
@@ -174,7 +187,8 @@ def fourth_quarter(facts, parsed, rows, new, year, fy, filer_fy, today):
         known = total is not None and None not in parts
         fits = known and value is not None and abs(sum(parts) + value - total) <= sec_parse.Q4_TOLERANCE * max(
             abs(total), sum(abs(part) for part in parts))
-        changed = known and recast(facts, parsed, year["end"], name, receipt)
+        tags = parsed.period_concepts["annual", year["end"]].get(name, [])
+        changed = known and (recast(facts, tags, name, receipt) or year_recast(facts, tags, name, year["end"]))
         if name in CORE and known and changed:
             raise Held("restated")
         if name in CORE and known and not fits:
@@ -213,13 +227,13 @@ def only_appended(before, after):
     return True
 
 
-def append_quarters(doc, key, cik, facts, now):
+def append_quarters(doc, key, cik, facts, now, view=None):
     """→ (updated document or None, why the file is still not at SEC's newest quarter or None)."""
     if not eligible(doc, key):
         return None, "unsupported-basis"
     if not facts:
         return None, "no-company-facts"
-    parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
+    parsed = view.parsed if view else sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
     if parsed.cik != cik:
         return None, "identity-mismatch"
     if parsed.skip or "foreign-filer" in parsed.issues:
@@ -227,8 +241,9 @@ def append_quarters(doc, key, cik, facts, now):
     today = now.date().isoformat()
     result = deepcopy(doc)
     current = {kind: {p["end"]: p for p in getattr(parsed, kind)} for kind in ("annual", "quarterly")}
-    rows, years = rows_of(doc, "quarterly"), rows_of(doc, "annual")
-    added, reason = [], None
+    rows, years = (list(view.rows[kind]) if view else rows_of(doc, kind) for kind in ("quarterly", "annual"))
+    share_check = view.check_shares if view else check_shares
+    added, reason, left_out = [], None, None
     try:
         anchor = actual_end(rows[-1])
         newer = sorted(end for end in {*current["quarterly"], *current["annual"]}
@@ -237,39 +252,55 @@ def append_quarters(doc, key, cik, facts, now):
             raise Held("no-newer-quarter")
         if rows[-1]["src"] != "sec":
             raise Held("anchor-not-sec")
-        if anchor < max((day for day, _ in fin.read_sections(doc)["events"]), default=""):
+        if view:
+            view.check_basis()
+        elif anchor < max((day for day, _ in fin.read_sections(doc)["events"]), default=""):
             raise Held("share-basis")
         if type(rows[-1]["fy"]) is not int or rows[-1]["fq"] not in (1, 2, 3, 4):
             raise Held("period-label")
-        check_anchor(rows[-1], current["quarterly"].get(anchor))
+        if view:
+            view.check_row("quarterly", rows[-1])
+        else:
+            check_anchor(rows[-1], current["quarterly"].get(anchor))
         offset = filer_year_offset(facts, parsed, rows[-1])
+        last = rows[-1]
         for end in newer:
-            last = rows[-1]
             fy, fq = last["fy"] + int(last["fq"] == 4), last["fq"] % 4 + 1
             if not sec_parse.QUARTER_DAYS[0] <= fin.days_between(actual_end(last), end) <= sec_parse.QUARTER_DAYS[1]:
                 raise Held("quarter-gap")
             if (fq == 4) != (end in current["annual"]) or any((row["fy"], row["fq"]) == (fy, fq) for row in rows):
                 raise Held("period-label")
-            if end not in current["quarterly"]:
-                raise Held("q4-unreconciled")       # sec_parse saw the year and the interim totals disagree
-            new = deepcopy(current["quarterly"][end])
-            new.update(fy=fy, fq=fq)
             year, columns = None, {"fy": fy, "fq": fq}
-            if fq == 4:
-                year = deepcopy(current["annual"][end])
-                year.update(fy=fy, fq=None)
-                check_scope(years, "annual", year, parsed)
-                receipt = fourth_quarter(facts, parsed, rows, new, year, fy, fy + offset, today)
-                check_shares(rows, year)
-            else:
+            try:
+                if end not in current["quarterly"]:
+                    raise Held("q4-unreconciled")   # sec_parse saw the year and the interim totals disagree
+                new = deepcopy(current["quarterly"][end])
+                new.update(fy=fy, fq=fq)
+                if fq == 4:
+                    year = deepcopy(current["annual"][end])
+                    year.update(fy=fy, fq=None)
+                    check_scope(years, "annual", year, parsed)
+                    receipt = fourth_quarter(facts, parsed, rows, new, year, fy, fy + offset, today)
+                    if view:
+                        view.rebase("annual", year)
+                    share_check(rows, year)
+            except Held as held:
+                if not view or held.args[0] not in ("q4-unreconciled", "restated"):
+                    raise
+                left_out, last = held.args[0], {"end": end, "fy": fy, "fq": fq, "extra": {}}
+                view.left_out.add(left_out)
+                continue
+            if fq != 4:
                 check_scope(rows, "quarterly", new, parsed)
                 receipt = filed_receipt(facts, parsed, "quarterly", new, fy + offset, fq, today)
                 if fin.days_between(actual_end(last), receipt["start"]) != 1:
                     raise Held("quarter-gap")
-            check_shares(rows, new)
+            if view:
+                view.rebase("quarterly", new)
+            share_check(rows, new)
             if year:
                 if next_year(years, year, receipt, fy):
-                    check_shares(years, year)
+                    share_check(years, year)
                     filing = receipt if any(year["values"].get(name) is not None for name in EPS) else None
                     append_row(result, "annual", year, {"fy": fy, "epsFiling": filing},
                                parsed.period_issues["annual", end])
@@ -283,8 +314,10 @@ def append_quarters(doc, key, cik, facts, now):
             append_row(result, "quarterly", new, columns, parsed.period_issues["quarterly", end])
             rows.append(new)
             added.append(("quarterly", end, new["values"]))
+            left_out, last = None, new
+        reason = left_out
     except Held as held:
-        reason = held.args[0]
+        reason = left_out or held.args[0]
     receipted = receipt_annual_end(result, current["annual"], parsed, facts, now) if result.get("annual") else False
     if not added and not receipted:
         return None, reason

@@ -3,7 +3,8 @@
   display: flex;
   align-items: center;
   gap: 18px;
-  min-height: 62px;
+  /* Fits the late quote-status line, so the chart below keeps its height. */
+  min-height: 64px;
   padding: 6px 10px 6px 8px;
   border-bottom: 1px solid var(--border);
   background: var(--surface);

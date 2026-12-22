@@ -113,7 +113,7 @@ const quantitativeCitationSchema = z.object({
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
   cap: z.number().positive().max(1),
-  period: z.string().regex(/^[0-9]{4}-(?:0[1-9]|1[0-2])(?:-[0-9]{2})?$|^[0-9]{4}Q[1-4]$/).nullable(),
+  period: z.string().regex(/^[0-9]{4}-(?:0[1-9]|1[0-2])(?:-[0-9]{2})?$|^[0-9]{4}(?:Q[1-4]|FY)$/).nullable(),
   corroborates: z.boolean(),
 }).strict();
 type QuantitativeCitation = z.infer<typeof quantitativeCitationSchema>;
@@ -137,6 +137,8 @@ const COMPUTED_ROWS = {
   'earnings-history': { source: 'official-quarterly-history', days: 200 },
 } as const;
 const COMPUTED_CAP = 0.5;
+// Bad years read from annual statements ("2025FY") hold until the next annual statement is filed.
+const ANNUAL_HISTORY_DAYS = 460;
 
 function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookbackDays: number): boolean {
   const age = daysBetween(generatedDay, row.date);
@@ -144,7 +146,8 @@ function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookb
   if (computed ? row.source !== computed.source
     : row.source === 'official-quarterly-trend' || row.source === 'official-quarterly-history') return false;
   if (computed) {
-    return age >= 0 && age <= computed.days && row.cap <= COMPUTED_CAP
+    const days = row.kind === 'earnings-history' && row.period?.endsWith('FY') ? ANNUAL_HISTORY_DAYS : computed.days;
+    return age >= 0 && age <= days && row.cap <= COMPUTED_CAP
       && !row.corroborates && containsNumber(row.excerpt, row.number);
   }
   return age >= 0 && age <= (row.source === 'article' ? lookbackDays

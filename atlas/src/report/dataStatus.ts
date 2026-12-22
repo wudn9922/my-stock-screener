@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { reportUrl } from "./loadReport";
 import { archiveHealthSchema } from "./archiveHealth";
+import { financialsAuditSchema } from "./financialsAudit";
 import { extendedWindowAt, type SessionCalendar } from "../market-data/extendedMarketHours";
 import { getMarketProfile, sessionDate } from "../market-data/MarketProfile";
 
@@ -198,6 +199,7 @@ const schema = z.object({
   version: z.literal(1),
   generatedAt: timestamp,
   archiveHealth: archiveHealthSchema.optional().catch(undefined),
+  financialsAudit: financialsAuditSchema.optional().catch(undefined),
   archiveStaleUS: staleUS.nullish().catch(null),
   artifactOutcomes: z.object({ stockDigest: digestOutcome.nullable().catch(null) }).optional().catch(undefined),
   sources: z

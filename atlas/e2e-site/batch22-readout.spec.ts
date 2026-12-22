@@ -32,25 +32,30 @@ async function typography(readout: Locator) {
         }
       }
     }
-    const prices=el.querySelector('.inspection-prices')!.getBoundingClientRect();
-    const move=el.querySelector('.inspection-change')!.getBoundingClientRect();
-    return { bad, lines:rows.length, height:box.height, width:box.width,
-      order:move.top >= prices.bottom-1, description:el.textContent };
+    // Values are never horizontally scrolled out of view either.
+    for (const node of [el, ...el.querySelectorAll<HTMLElement>('*')])
+      if (getComputedStyle(node).visibility === 'visible' && node.scrollWidth > node.clientWidth + 1 && node.clientWidth > 0) bad.push('overflow: '+node.className);
+    return { bad, lines:rows.length, height:box.height, width:box.width, description:el.textContent };
   });
 }
 
 for (const [name, query] of [['2330.TW','?page=chart&symbol=2330.TW&tf=1D'], ['AMZN','?page=chart&symbol=AMZN&tf=1D'],
   ['BTC_USDT','?page=mexc&market=futures&pair=BTC_USDT']]) {
-  test('B22: 390px inspection prints two complete text rows ('+name+')', async ({page},info)=>{
+  test('B23: 390px legend prints every value completely, idle and inspected ('+name+')', async ({page},info)=>{
     await page.setViewportSize({width:390,height:844}); await chartExamples(page); await page.goto('./'+query);
     const readout=page.locator('.chart-plot-frame > .chart-overlay');
+    // Idle: TradingView-style legend of the latest candle, no cursor.
+    await expect(readout).toBeVisible();
+    await expect(readout.locator('.ohlc-header')).toContainText('C ');
+    const idle=await typography(readout);
+    await info.attach('390px-idle-text-measurements',{body:JSON.stringify(idle),contentType:'application/json'});
+    expect(idle.bad).toEqual([]);
     await inspectCandle(page);
     const details=await typography(readout);
     await info.attach('390px-text-measurements',{body:JSON.stringify(details),contentType:'application/json'});
     expect(details.bad).toEqual([]);
-    expect(details.lines).toBe(2);
-    expect(details.order).toBe(true);
-    expect(details.height).toBeLessThanOrEqual(34);
+    // Wrapping between whole values may add rows; it must still leave most of the plot visible.
+    expect(details.lines).toBeLessThanOrEqual(4);
     if (name === 'BTC_USDT') {
       await expect(readout.locator('.mexc-inspect-volume')).toContainText('MA20');
       await expect(readout.locator('.mexc-inspect-ma')).toContainText('EMA');
@@ -61,7 +66,7 @@ for (const [name, query] of [['2330.TW','?page=chart&symbol=2330.TW&tf=1D'], ['A
   });
 }
 
-test('B22: multiple configured averages remain readable without slicing a number at the 390px edge', async ({page})=>{
+test('B23: multiple configured averages wrap as whole values at 390px, none folded or ellipsized', async ({page})=>{
   await page.setViewportSize({width:390,height:844}); await chartExamples(page);
   await page.goto('./?page=chart&symbol=2330.TW&tf=1D'); await openPanel(page,'indicators');
   const panel=page.locator('.indicator-panel:visible');
@@ -70,28 +75,22 @@ test('B22: multiple configured averages remain readable without slicing a number
     await panel.getByRole('button',{name:'新增 SMA',exact:true}).click();
   }
   await closePanel(page); await inspectCandle(page);
-  const overlay=page.locator('.chart-overlay'), more=overlay.locator('.inspection-more');
+  const overlay=page.locator('.chart-plot-frame > .chart-overlay'), more=overlay.locator('.inspection-more');
   expect((await typography(overlay)).bad).toEqual([]);
-  expect((await typography(overlay)).lines).toBe(2);
-  const hidden=overlay.locator('[data-inspection-folded]');
-  const n=await hidden.count();
-  expect(n).toBeGreaterThan(0);
-  await expect(more).toHaveText('+'+n);
+  await expect(overlay.locator('[data-inspection-folded]')).toHaveCount(0);
+  await expect(more).toBeHidden();
   await expect(overlay.locator('[data-volume-average]')).toBeVisible();
-  await more.focus(); await more.press('Enter');
-  const detail=page.locator('.inspection-field-detail'); await expect(detail).toBeVisible();
-  for (let i=0; i<n; i++) {
-    const row=hidden.nth(i);
-    await expect(detail).toContainText((await row.locator('.indicator-name').textContent())!);
-    await expect(detail).toContainText((await row.locator('[data-indicator-value]').textContent())!);
+  for (const period of [11,22,44,89]) {
+    const chip=overlay.locator('.indicator-chip').filter({hasText:'SMA '+period});
+    await expect(chip.locator('.indicator-name')).toBeVisible();
+    await expect(chip.locator('[data-indicator-value]')).toHaveText(/^(?:[\d,]+\.\d+|N\/A)$/);
   }
-  await more.press('Escape'); await expect(detail).toHaveCount(0);
-  // No second chart click: leaving must also close a keyboard-expanded list.
-  await more.focus(); await more.press('Enter'); await expect(detail).toBeVisible();
+  // Leaving restores the latest candle; the legend stays, the cursor goes.
   await page.mouse.move(0,0);
-  await expect(overlay).toBeHidden();
+  await expect(overlay).toBeVisible();
+  await expect(page.locator('.chart-host')).not.toHaveAttribute('data-inspecting','');
   await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
-  await expect(detail).toHaveCount(0);
+  expect((await typography(overlay)).bad).toEqual([]);
 });
 
 test('B22: a compact number exposes the original share and lot count on long-press', async ({page, browserName})=>{
@@ -103,7 +102,8 @@ test('B22: a compact number exposes the original share and lot count on long-pre
     quotes.volume=quotes.volume.map(()=>37_534_000);
     return route.fulfill({json:data});
   });
-  await page.goto('./?page=chart&symbol=2330.TW&tf=1D'); await inspectCandle(page);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  // Batch 23: the idle legend already shows the latest volume; hold it to read the exact count.
   const value=page.locator('.chart-overlay [data-volume-value]'), detail=page.locator('.inspection-field-detail');
   await expect(value).toHaveText('3.75萬張'); await expect(value).toHaveAttribute('title',/37,534,000 股/);
   const b=(await value.boundingBox())!, x=b.x+b.width/2, y=b.y+b.height/2;
@@ -133,9 +133,9 @@ test('B22: a compact number exposes the original share and lot count on long-pre
     },{x,y});
     await touch.send('touchEnd',[],[contact]); await touch.close();
   }
-  // This is a Taiwan phone chart: the original long-press release clears
-  // the cursor. Both precise units were visible while held; none can linger.
-  await expect(page.locator('.chart-overlay')).toBeHidden();
+  // Lifting the finger clears the cursor (TradingView). Both precise units
+  // were visible while held; none can linger.
+  await expect(page.locator('.chart-host')).not.toHaveAttribute('data-inspecting', '');
   await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
   await expect(detail).toHaveCount(0);
 });
@@ -153,7 +153,7 @@ test('B22: a pending volume hold cannot reopen details after inspection ends', a
       clientX:x,clientY:y,pointerType:'touch',pointerId:42,buttons:1,bubbles:true,composed:true}));
     window.dispatchEvent(new Event('blur'));
   },{x:b.x+b.width/2,y:b.y+b.height/2});
-  await expect(overlay).toBeHidden();
+  await expect(page.locator('.chart-host')).not.toHaveAttribute('data-inspecting', '');
   await page.clock.runFor(650);
   await expect.poll(async () => (await candlePaint(page)).crossX).toBeNull();
   await expect(detail).toHaveCount(0);
