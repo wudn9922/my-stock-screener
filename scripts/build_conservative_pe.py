@@ -983,13 +983,17 @@ CITATION_ECHO = re.compile(
     r"\s*[（(]?\s*\{\s*\"?id\"?\s*:\s*\"?Q\d+\"?\s*,\s*\"?number\"?\s*:\s*\"?[^{}\"]{1,40}\"?\s*\}\s*[）)]?")
 
 
+# A sentence closed twice, 14億美元；。
+STRAY_SEMICOLON = re.compile(r"\s*[；;]+\s*(?=[。；;])")
+
+
 def naturalize_scenario_narrative(value):
     # Leave citations untouched: their literal text is checked against the
     # filing/news inputs. Only the model's plain-language commentary changes.
     result = re.sub(r"\bsegments\s*(?:為|[:=]|is)\s*`?null\b`?", "沒有可核對的分部資料", value)
     result = re.sub(r"(?:將\s*)?\baffectedEarningsRatio\s*(?:設為|為|[:=]|is)\s*`?null\b`?",
                     "無法估計盈餘減損比例", result)
-    result = CITATION_ECHO.sub("", result)
+    result = STRAY_SEMICOLON.sub("", CITATION_ECHO.sub("", result))
     return INTERNAL_NARRATIVE_TOKENS.sub(lambda match: INTERNAL_NARRATIVE[match[1]], result)
 
 
@@ -1036,6 +1040,8 @@ def validate_answer(raw, news, segments):
     ids = {row["id"] for row in facts}
     for field in ("concern", "evidence"):
         value = answer[field]
+        if isinstance(value, list) and value and all(isinstance(line, str) for line in value):
+            answer[field] = value = "".join(line.strip() for line in value)  # one sentence per item
         if isinstance(value, str):
             # News ids belong in the news list; a reader can't look one up, so it leaves the text.
             answer[field] = value = NEWS_MARK.sub("", value)
@@ -2903,6 +2909,9 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
                 and not sec_releases.history_read(company["symbol"])):
             # Half a year of SEC earnings releases is read before analysis; wait for it within the cohort.
             priority += 0.5
+        if 1 <= priority < 2 and old.get("affectedEarningsRatio") is not None:
+            # Reports without any estimate are the weakest ones on the site, so they are redone first.
+            priority += 0.25
         # Keep existing ordering within cohorts; no evidence tier blocks either market.
         tier = 2
         if company["market"] == "US":
@@ -2933,14 +2942,18 @@ class NewsPacer:
 
 # Reports written on this day before this time were stamped as reviewed while the news feed answered 503.
 UNREAD_STAMP = ("2026-12-22", dt.datetime(2026, 12, 22, 5, tzinfo=dt.timezone.utc))
+# Half-year reports without a ratio written before this had no company figure to cite; they are redone once.
+NUMBERS_SINCE = dt.datetime(2026, 12, 22, 12, tzinfo=dt.timezone.utc)
 
 
 def half_year_reviewed(report):
     """The day a report's analysis last read about half a year of evidence, carried by later refreshes."""
     value = report.get("halfYearReviewedOn") if isinstance(report, dict) else None
-    if value == UNREAD_STAMP[0]:
+    blank = isinstance(value, str) and report.get("affectedEarningsRatio", 0) is None
+    if value == UNREAD_STAMP[0] or blank:
         try:
-            if dt.datetime.fromisoformat(report["generatedAt"]) < UNREAD_STAMP[1]:
+            written = dt.datetime.fromisoformat(report["generatedAt"])
+            if value == UNREAD_STAMP[0] and written < UNREAD_STAMP[1] or blank and written < NUMBERS_SINCE:
                 return None
         except (KeyError, TypeError, ValueError):
             return None

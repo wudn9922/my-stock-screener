@@ -317,6 +317,9 @@ class ProviderAccountingTests(unittest.TestCase):
                 m.validate_answer(json.dumps(dict(ANSWER, news=refs)), news, segment)
         text = m.validate_answer(json.dumps(dict(ANSWER, concern=ANSWER["concern"] + "（N1、N2）[N1]")), news, segment)
         self.assertNotRegex(text["concern"], r"N\d")
+        lines = m.validate_answer(json.dumps(dict(ANSWER, evidence=["甲。", ANSWER["evidence"] + "；。"])), news, segment)
+        self.assertTrue(lines["evidence"].startswith("甲。"))
+        self.assertNotIn("；。", lines["evidence"])
 
     def test_no_filing_prompt_requires_real_citation_even_for_a_null_report(self):
         public = dict(PUBLIC, symbol="1737.TW", market="TW")

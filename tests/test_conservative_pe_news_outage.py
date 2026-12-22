@@ -43,6 +43,20 @@ class NewsOutageTests(unittest.TestCase):
         self.assertEqual(m.half_year_reviewed(stamp | {"generatedAt": "2026-12-22T15:50:00+00:00"}), dt.date(2026, 12, 22))
         self.assertEqual(m.half_year_reviewed({"halfYearReviewedOn": "2026-12-21"}), dt.date(2026, 12, 21))
 
+    def test_reports_left_blank_before_company_figures_are_redone_once_and_first(self):
+        old, new = "2026-12-21T04:00:00+00:00", "2026-12-22T15:50:00+00:00"
+        stamp = {"halfYearReviewedOn": "2026-12-21", "affectedEarningsRatio": None}
+        self.assertIsNone(m.half_year_reviewed(stamp | {"generatedAt": old}))
+        self.assertIsNotNone(m.half_year_reviewed(stamp | {"generatedAt": new}))
+        self.assertIsNotNone(m.half_year_reviewed(stamp | {"generatedAt": old, "affectedEarningsRatio": .1}))
+        selected = {}
+        for symbol, ratio in (("A", .1), ("B", None), ("C", .2), ("D", None)):
+            company = selected[symbol] = dict(PUBLIC, symbol=symbol, market="TW")
+            m.write_report(self.output / f"{symbol}.json", company, self.answer | {"affectedEarningsRatio": ratio},
+                           NOW - dt.timedelta(days=1))
+        state = {"used": 0, "attempted": {}, "day": "2026-12-23"}
+        self.assertEqual([c["symbol"] for c in m.plan_reports(selected, state, 45, self.output, NOW)], list("BDAC"))
+
     def test_an_outage_keeps_published_reports_asks_no_model_and_stops_early(self):
         for symbol in "ABCDE":
             m.write_report(self.output / f"{symbol}.json", dict(PUBLIC, symbol=symbol), self.answer,
