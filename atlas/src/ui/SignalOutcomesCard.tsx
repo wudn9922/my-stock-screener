@@ -5,9 +5,9 @@ import './breakouts.css';
 import './signal-outcomes.css';
 import { signalSampleSufficient, formatSignalPercent, sharedZeroPending } from './signalOutcomesDisplay';
 
-const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1', 'daily-scan-v2'] as const;
-const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單', 'daily-scan-v2': '標普 500 成分股潛伏（新規則）' };
-const COMPARISON_NAMES = { 'ambush-v2': '潛伏 v2', 'ambush-v1': '潛伏 v1', 'daily-scan-v1': '每日掃描', 'daily-scan-v2': '美股潛伏新規則' };
+const TYPES = ['ambush-v2', 'ambush-v1', 'daily-scan-v1', 'daily-scan-v2', 'us-hot-v1'] as const;
+const NAMES = { 'ambush-v2': '全市場潛伏 v2（流動性門檻）', 'ambush-v1': '全市場潛伏 v1（歷史條件）', 'daily-scan-v1': '每日公開掃描清單', 'daily-scan-v2': '標普 500 成分股潛伏（新規則）', 'us-hot-v1': '美股熱門 20 檔' };
+const COMPARISON_NAMES = { 'ambush-v2': '潛伏 v2', 'ambush-v1': '潛伏 v1', 'daily-scan-v1': '每日掃描', 'daily-scan-v2': '美股潛伏新規則', 'us-hot-v1': '美股熱門' };
 const HORIZONS = ['1', '5', '20'] as const;
 const MONTHS = ['1', '3', '6'] as const;
 
@@ -44,7 +44,7 @@ export function SignalOutcomesCard({ market }: { market: UniverseMarketKey }) {
     return () => abort.abort();
   }, [open]);
   const entry = data?.markets[market];
-  const visibleTypes = TYPES.filter(kind => kind !== 'daily-scan-v2' || Boolean(entry?.signals[kind]));
+  const visibleTypes = TYPES.filter(kind => (kind !== 'daily-scan-v2' && kind !== 'us-hot-v1') || Boolean(entry?.signals[kind]));
   const zeroPendingShared = sharedZeroPending(visibleTypes.map(kind => entry?.signals[kind]?.windows[months].pendingVerification?.count));
   return <details className="card breakout-card signal-outcomes" onToggle={event => setOpen(event.currentTarget.open)}>
     <summary>訊號事後表現</summary>

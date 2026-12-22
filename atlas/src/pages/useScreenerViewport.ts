@@ -7,12 +7,14 @@ const subscribe = (notify: () => void) => {
   return () => phoneQuery?.removeEventListener('change', notify);
 };
 const OVERSCAN = 8;
+/** Extra row height for 美股熱門's tag and reason line (matches screener-cards.css). */
+export const HOT_LINE_HEIGHT = 22;
 
-export function useScreenerViewport(active: boolean, count: number, resetKey: string) {
+export function useScreenerViewport(active: boolean, count: number, resetKey: string, extraRowHeight = 0) {
   const phone = useSyncExternalStore(subscribe, () => phoneQuery?.matches ?? false, () => false);
   const density = useSyncExternalStore(sitePreferences.subscribe, () => sitePreferences.get().screenerDensity ?? 'detail');
   const cards = phone && density === 'detail';
-  const rowHeight = cards ? 100 : density === 'compact' ? 48 : 64;
+  const rowHeight = (cards ? 100 : density === 'compact' ? 48 : 64) + extraRowHeight;
   const [list, listRef] = useState<HTMLDivElement | null>(null);
   const [scroll, setScroll] = useState({ top: 0, height: 600 });
   const lastKey = useRef(resetKey);

@@ -3,14 +3,14 @@ import { Globe2 } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { type GroupItem, type Report, type ReportGroup } from '../report/schema';
 import { SignalOutcomesCard } from '../ui/SignalOutcomesCard';
-import { LINE_TRENDING_GROUP_KEY, trendingStocksGroup } from '../report/trendingStocks';
+import { LEGACY_TRENDING_GROUP_KEY, US_HOT_GROUP_KEY, usHotGroup, usHotNotes } from '../report/usHot';
 import { latentCriteria } from './screenerLabels';
 import { statusCounts } from './screenerItems';
 import { UNIVERSE_GROUP_KEYS, UNIVERSE_LABELS, universeGroup, universeMarketOf, type UniverseMarketKey } from '../report/universe';
 import { watchlistStore } from '../watchlists/store';
 import { isScreenerWatchlistKey, screenerWatchlist, screenerWatchlistKey, watchlistScreenerGroup } from '../watchlists/screenerSource';
 import type { ReactNode } from 'react';
-import { useTrendingStocks, useUniverse } from './useScreenerSources';
+import { useUniverse, useUsHot } from './useScreenerSources';
 
 const KIND_LABELS: Record<ReportGroup['kind'], string> = { fixed: '精選', custom: '自訂', scan: '掃描' };
 const MARKETS: UniverseMarketKey[] = ['TW', 'US'];
@@ -29,7 +29,7 @@ function GroupChips({
   reportDay,
   active,
   universeCounts,
-  trendingGroup,
+  hotGroup,
   onChange,
   compactMarket,
 }: {
@@ -37,7 +37,7 @@ function GroupChips({
   reportDay: string;
   active: string;
   universeCounts: Partial<Record<UniverseMarketKey, number>>;
-  trendingGroup: ReportGroup;
+  hotGroup: ReportGroup;
   onChange: (key: string) => void;
   /** Phone and tablet: only this market's row is shown (the 台股｜美股 switch picks it). */
   compactMarket?: UniverseMarketKey;
@@ -67,10 +67,10 @@ function GroupChips({
               {universeCounts[market] !== undefined && <span className="chip-count">{universeCounts[market]}</span>}
             </button>
             {market === 'US' && (
-              <button type="button" className={`chip ${active === LINE_TRENDING_GROUP_KEY ? 'active' : ''}`}
-                aria-pressed={active === LINE_TRENDING_GROUP_KEY} onClick={() => onChange(LINE_TRENDING_GROUP_KEY)}>
-                LINE 熱門
-                {trendingGroup.items.length > 0 && <span className="chip-count">{trendingGroup.items.length}</span>}
+              <button type="button" className={`chip ${active === US_HOT_GROUP_KEY ? 'active' : ''}`}
+                aria-pressed={active === US_HOT_GROUP_KEY} onClick={() => onChange(US_HOT_GROUP_KEY)}>
+                美股熱門
+                {hotGroup.items.length > 0 && <span className="chip-count">{hotGroup.items.length}</span>}
               </button>
             )}
             {list.map((group) => {
@@ -100,11 +100,12 @@ function GroupChips({
   );
 }
 
-export function useScreenerGroup(report: Report, groupParam?: string, appliedFilter?: string, routeMarket?: UniverseMarketKey) {
+export function useScreenerGroup(report: Report, routeGroup?: string, appliedFilter?: string, routeMarket?: UniverseMarketKey) {
+  const groupParam = routeGroup === LEGACY_TRENDING_GROUP_KEY ? US_HOT_GROUP_KEY : routeGroup;
   const groups = report.groups;
   // Resolve the deep link before activating any group-specific data hook. A
   // known explicit group (including a private list) remains authoritative.
-  const explicitGroup = groupParam && (groupParam === LINE_TRENDING_GROUP_KEY || universeMarketOf(groupParam) ||
+  const explicitGroup = groupParam && (groupParam === US_HOT_GROUP_KEY || universeMarketOf(groupParam) ||
     isScreenerWatchlistKey(groupParam) || groups.some(group => group.key === groupParam));
   // No market parameter keeps the original implicit private-list selection:
   // passing the report's first key here would silently skip the account's list.
@@ -116,28 +117,29 @@ export function useScreenerGroup(report: Report, groupParam?: string, appliedFil
   const ruleLists = watchlists.lists.filter(list => list.kind === 'rules');
   const manualList = screenerWatchlist(manualLists, requested, !!appliedFilter);
   const unavailableWatchlist = isScreenerWatchlistKey(requested) && !manualList;
-  const isTrending = requested === LINE_TRENDING_GROUP_KEY;
+  const isHot = requested === US_HOT_GROUP_KEY;
   const universeMarket = universeMarketOf(requested);
-  const sourceMarket = manualList ? (manualList.symbols.length ? manualList.market : null) : isTrending ? 'US' : universeMarket;
+  const sourceMarket = manualList ? (manualList.symbols.length ? manualList.market : null) : isHot ? 'US' : universeMarket;
   const { state: universe, retry: retryUniverse } = useUniverse(sourceMarket);
   const universeData = universe.status === 'ok' ? universe.universe : null;
   const sourceMarketData = sourceMarket ? universeData?.markets[sourceMarket] : undefined;
   const universeMarketData = universeMarket ? (universeData?.markets[universeMarket] ?? null) : null;
-  const { state: trending, retry: retryTrending } = useTrendingStocks(isTrending);
-  const trendingData = trending?.status === 'ok' ? trending.data : undefined;
-  const trendingGroup = useMemo(() => trendingStocksGroup(trendingData, universeData?.markets.US), [trendingData, universeData]);
+  const { state: hot, retry: retryHot } = useUsHot(isHot);
+  const hotData = hot?.status === 'ok' ? hot.data : undefined;
+  const hotGroup = useMemo(() => usHotGroup(hotData, universeData?.markets.US), [hotData, universeData]);
+  const hotNotes = useMemo(() => usHotNotes(hotData), [hotData]);
   const manualSource = useMemo(() => manualList ? watchlistScreenerGroup(manualList, sourceMarketData?.items ?? EMPTY_GROUP_ITEMS) : null,
     [manualList, sourceMarketData]);
-  const group: ReportGroup | undefined = manualSource?.group ?? (isTrending ? trendingGroup : universeMarket
+  const group: ReportGroup | undefined = manualSource?.group ?? (isHot ? hotGroup : universeMarket
     ? universeMarketData
       ? universeGroup(universeMarketData)
       : { key: UNIVERSE_GROUP_KEYS[universeMarket], name: UNIVERSE_LABELS[universeMarket], market: universeMarket, kind: 'scan', maList: [20, 50, 200], items: EMPTY_GROUP_ITEMS }
     : (groups.find((g) => g.key === requested) ?? groups[0]));
   const market = group?.market ?? 'TW';
   return {
-    groups, store, watchlistError, manualLists, ruleLists, manualList, unavailableWatchlist, isTrending,
+    groups, store, watchlistError, manualLists, ruleLists, manualList, unavailableWatchlist, isHot,
     universeMarket, sourceMarket, universe, retryUniverse, universeData, sourceMarketData, universeMarketData,
-    trending, retryTrending, trendingData, trendingGroup, manualSource, group, market,
+    hot, retryHot, hotData, hotGroup, hotNotes, manualSource, group, market,
   };
 }
 
@@ -160,7 +162,7 @@ export function ScreenerGroups({
   navigate: PageProps['navigate'];
   changes: ReactNode;
 }) {
-  const { market, groups, manualLists, manualList, ruleLists, isTrending, universeData, trendingGroup } =
+  const { market, groups, manualLists, manualList, ruleLists, universeData, hotGroup } =
     source;
   const universeCounts: Partial<Record<UniverseMarketKey, number>> = {};
   for (const key of MARKETS) if (universeData?.markets[key]) universeCounts[key] = universeData.markets[key]!.items.length;
@@ -208,9 +210,9 @@ export function ScreenerGroups({
       </div>
       {/* Phone and tablet keep these below the list, so the list still fills the screen down to the dock. */}
       {!compact && changes}
-      {!compact && !isTrending && <SignalOutcomesCard market={market} />}
+      {!compact && <SignalOutcomesCard market={market} />}
       </div>
-      {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} trendingGroup={trendingGroup} onChange={changeGroup}
+      {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} hotGroup={hotGroup} onChange={changeGroup}
         compactMarket={compact ? market : undefined} />}
       {(group.key === 'tw_all' || (group.key === 'us_all' && group.scanRule === 'daily-scan-v2')) && <p className="screener-source-caption">{latentCriteria(market)}</p>}
       {group.key === 'us_all' && group.scanRule !== 'daily-scan-v2' && <p className="screener-source-caption">這份日報仍使用舊規則；新條件只適用於改版後發布的清單。</p>}

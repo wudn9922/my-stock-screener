@@ -59,7 +59,7 @@ export function ScreenerResultList({columns,
   openChart: PageProps['openChart'];
 }) {
   const { listRef, start, scroll, rowHeight, cards, density, phone } = viewport;
-  const { market, manualList, isTrending, trendingData, trending, retryTrending, universe, sourceMarket,
+  const { market, manualList, isHot, hotData, hot, retryHot, hotNotes, universe, sourceMarket,
     retryUniverse } = source;
   const { items, pills, activeView, chips, growth, growthSourceFailed, fixedMAs, barScale, observationDate,
     insiderBlocked, insiderBuys, insiderSourceStatus, setInsiderAttempt, monthlyRevenueBlocked,
@@ -92,9 +92,10 @@ export function ScreenerResultList({columns,
           {columns.headers(displayMode==='default'?['symbol','ma','rs','high','ratio','month','pe','price']:['symbol',displayMode,'pe','price'])}
         </div>
       ))}
-      {isTrending && !trendingData ? (
-        <PageState kind={trending ? 'empty' : 'loading'} title={trending?.status === 'error' ? trending.message : '載入 LINE 熱門美股…'}
-          onRetry={trending ? retryTrending : undefined} />
+      {isHot && !hotData ? (
+        <PageState kind={!hot ? 'loading' : hot.status === 'error' ? 'error' : 'empty'}
+          title={hot && hot.status !== 'ok' ? hot.message : '載入美股熱門…'}
+          onRetry={hot ? retryHot : undefined} />
       ) : universePending ? (
         <UniverseStatus state={universe} market={sourceMarket!} onRetry={retryUniverse} />
       ) : insiderBlocked ? (
@@ -160,6 +161,7 @@ export function ScreenerResultList({columns,
                     simple={density === 'compact'}
                     barScale={barScale}
                     displayMode={displayMode}
+                    hot={isHot ? hotNotes.get(item.symbol) : undefined}
                     onOpen={() => openChart({ symbol: item.symbol, name: item.name, tf: '1D', maList: item.maList, list: chartListContext })}
                   />
                   <button type="button" className="screener-why" style={{ top: (start + offset) * rowHeight }}

@@ -42,7 +42,7 @@ export function screenerToolbar({
   resultCount: string;
   setSort: (value: SortMode) => void;
 }) {
-  const { store, market, manualList, isTrending, universeMarketData } = source;
+  const { store, market, manualList, isHot, universeMarketData } = source;
   const { items, groupItems, observationDate, chips, activeSort, sortModes } = results;
   // The list actions (存成自選清單, 匯出 CSV, 連續看圖) sit in a toolbar row on wide screens and in the dock on phones and tablets.
   const toggleSaving = () => {
@@ -63,8 +63,8 @@ export function screenerToolbar({
   const csvTitle = '下載目前列表（已套用篩選與排序）';
   const showChartToggle = !actionsBlocked && (items.length > 0 || charts);
   const saveQueryNoteId = 'screener-save-query-note';
-  const saveQueryNote = !manualList && query.trim() ? (isTrending
-    ? '會儲存原本的 LINE 熱門名單，不會儲存搜尋關鍵字。'
+  const saveQueryNote = !manualList && query.trim() ? (isHot
+    ? '會儲存整份美股熱門名單，不會儲存搜尋關鍵字。'
     : '搜尋關鍵字不會儲存。清單會依「篩選條件」更新。') : null;
   const saveForm = savingList && !actionsBlocked && <form className={saveQueryNote ? 'save-watchlist with-query-note' : 'save-watchlist'} onSubmit={(event) => {
     event.preventDefault();
@@ -73,7 +73,7 @@ export function screenerToolbar({
       const list = createWatchlist({ name: listName, market, group: manualList ? UNIVERSE_GROUP_KEYS[market] : group.key,
         filters: manualList ? '' : serializeFilters(filters), maList: group.maList.length ? group.maList.slice(0, 4) : [20, 50, 200],
         ...(manualList ? { kind: 'manual', symbols: items.map(item => item.symbol) }
-          : isTrending ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
+          : isHot ? { kind: 'manual', symbols: groupItems.map(item => item.symbol) } : {}) });
       store.save(list); navigate({ page: 'watchlist', list: list.id });
     } catch (error) { setSaveError(error instanceof Error ? error.message : '清單儲存失敗'); }
   }}>
@@ -85,7 +85,7 @@ export function screenerToolbar({
   const tools = (
     <>
       <div className="screener-tools">
-        {!compact && !isTrending && <span className={universeMarketData ? 'screener-date' : 'screener-meta'}>資料日 {headDate}</span>}
+        {!compact && !isHot && <span className={universeMarketData ? 'screener-date' : 'screener-meta'}>資料日 {headDate}</span>}
         <label className="filter-field">
           <Search size={compact ? 18 : 15} aria-hidden="true" />
           <input

@@ -148,3 +148,35 @@
 }
 
 .screener-source-caption { margin: 0; color: var(--text-3); font-size: 12px; }
+
+/* 美股熱門: one extra line per row for the state tag and main reason (HOT_LINE_HEIGHT). */
+.screener-page .screener-body[data-hot] .row-hot {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 22px;
+  font-size: 12px;
+  color: var(--text-2);
+  white-space: nowrap;
+}
+.row-hot > :is(.hot-state, .hot-trending) {
+  flex: none;
+  padding: 0 5px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 16px;
+}
+.row-hot > .hot-state[data-state='剛突破'] { border-color: var(--accent); color: var(--accent); }
+.row-hot > .hot-reason { overflow: hidden; text-overflow: ellipsis; }
+.screener-page .screener-body[data-hot][data-density='compact'] :is(.screener-row, .screener-why) { height: 70px; }
+.screener-page .screener-body[data-hot][data-density='detail'] .screener-row { height: 86px; }
+@media (max-width: 600px) {
+  .screener-page .screener-body[data-hot][data-density='detail'] .screener-row {
+    height: 118px;
+    grid-template-rows: 46px 48px 22px;
+  }
+  .screener-body[data-hot] .row-hot { grid-row: 3; padding-right: 8px; }
+}
