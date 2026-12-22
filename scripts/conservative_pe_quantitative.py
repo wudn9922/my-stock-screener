@@ -164,6 +164,22 @@ TREND_CARRY = 0.75
 TREND_CAP = 0.5
 TREND_MAX_AGE_DAYS = 135  # past this the next report is due; the carry ends there
 TREND_SOURCE = "official-quarterly-trend"
+RELEASE_AGE_DAYS = 100  # a quarter's own results release comes out within about three months of its end
+ONE_TIME_GAIN = (r"tariff refunds?|insurance (?:recover(?:y|ies)|proceeds|settlement gains?)|"
+                 r"gains? (?:on|from) (?:the )?(?:sale|disposal|disposition|divestiture)s?(?: of [a-z ,'-]{1,60}?)?")
+GAIN_AMOUNT = r"\$(?P<amount>[0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{1,3})?)\s+(?P<scale>million|billion)\b"
+NOTE_MARK = r"(?:\s*\([0-9a-z]\))?"
+GAINS = (re.compile(rf"\b(?:{ONE_TIME_GAIN}){NOTE_MARK}\s+(?:of|totall?ing|was|were)\s+{GAIN_AMOUNT}", re.I),
+         re.compile(rf"{GAIN_AMOUNT}\s+(?:of|in|from)\s+(?:pre-?tax\s+)?(?:{ONE_TIME_GAIN})", re.I))
+OPERATING_WORDS = re.compile(r"gross (?:margin|profit)|operating (?:margin|income|profit)|income from operations|"
+                             r"cost of (?:goods sold|sales|revenue)", re.I)
+# A sentence about another period, or one that leaves the item out already, says nothing about this quarter's income.
+OTHER_PERIOD = re.compile(r"nine months|six months|first (?:two|three) quarters|year[- ]to[- ]date|prior[- ]year|"
+                          r"previous year|last year|compared (?:to|with) (?:a|an|the)\b.{0,40}\bgain|exclud|"
+                          r"\bexpect|outlook|guidance", re.I)
+YEAR_EPS = re.compile(r"\bdiluted (?:earnings|net income) per (?:common )?share\b(?P<words>[^$]{0,120}?\bexpected\b[^$]{0,60}?)"
+                      r"\$(?P<low>[0-9]{1,4}\.[0-9]{2}) (?:to|and|-|–) \$(?P<high>[0-9]{1,4}\.[0-9]{2}) for the (?:fiscal |full |full fiscal )?year\b",
+                      re.I)
 
 
 def trend_url(public):
@@ -174,11 +190,46 @@ def trend_url(public):
             if re.fullmatch(r"[A-Z][A-Z0-9.\-]{0,9}", code) else None)
 
 
-def earnings_trend_receipts(public, today, *, financials=None):
+def quarter_release(releases, end):
+    """The issuer's own results release for the quarter that ended on `end`."""
+    for release in releases or ():
+        day = iso_day(release.get("date"))
+        if day and 0 <= (day - end).days <= RELEASE_AGE_DAYS and isinstance(release.get("body"), str):
+            return release["body"]
+    return ""
+
+
+def one_time_gain(text):
+    """The largest single one-time gain the release places inside this quarter's operating income, in dollars.
+
+    The largest, not the sum: releases repeat the same item for the margin, the segment and the footnote.
+    """
+    found = [0.0]
+    for sentence in re.split(r"\n+|(?<=[a-z0-9)%])\.\s+(?=[A-Z\"“])", text):
+        if OPERATING_WORDS.search(sentence) and not OTHER_PERIOD.search(sentence):
+            found += [millions(match) * 1e6 for pattern in GAINS for match in pattern.finditer(sentence)]
+    return max(found)
+
+
+def guided_year_drop(text, eps):
+    """How far the low end of the company's own full-year EPS guidance sits below its trailing four quarters."""
+    text = " ".join(text.split())
+    match = YEAR_EPS.search(text)
+    if (not match or re.search(r"adjusted|non-gaap|exclud", text[max(0, match.start() - 60):match.end()], re.I)
+            or None in eps or len(eps) != 4 or sum(eps) <= 0):
+        return None
+    low = float(match["low"])
+    drop = 1 - low / sum(eps)
+    return (low, drop) if 0 < drop < 1 else None
+
+
+def earnings_trend_receipts(public, today, *, financials=None, releases=()):
     """One computed row when the latest two quarters both fell 10%+ year over year, sized as a TTM share.
 
     Uses operating income (no non-operating one-offs) when it is reported, else net income; the
     share is of the trailing four quarters' net income the report's TTM baseline is built on.
+    A one-time gain that the issuer's own release puts in the latest operating income (a tariff refund,
+    an insurance recovery) is taken out first, and lower full-year guidance replaces the carry, never adds to it.
     """
     baseline = public.get("baseline") or {}
     url = trend_url(public)
@@ -216,9 +267,15 @@ def earnings_trend_receipts(public, today, *, financials=None):
         latest, previous = points[0] / points[2] - 1, points[1] / points[3] - 1
         return (max(-1.0, latest), previous) if latest <= TREND_DECLINE and previous <= TREND_DECLINE else None
 
+    release = quarter_release(releases, days[-1]) if public.get("market") == "US" and data.get("currency", "USD") == "USD" else ""
+    gain = one_time_gain(release)
+    if operating is None or operating[i] is None or not 0 < gain < operating[i]:
+        gain = 0.0
+    if gain:
+        operating[i] -= gain
     label, pair = "營業利益", declines(operating) if operating is not None else None
     if pair is None and (operating is None or None in [operating[j] for j in (i, i - 1, i - 4, i - 5)]):
-        label, pair = "稅後淨利", declines(net)
+        label, pair, gain = "稅後淨利", declines(net), 0.0
     window = net[i - 3:i + 1]
     if pair is None or None in window or net[i - 3] is None:
         return []
@@ -227,7 +284,11 @@ def earnings_trend_receipts(public, today, *, financials=None):
         return []
     latest, previous = pair
     # Rounded like the printed number: a ratio copied from "9.4%" must not exceed the cap.
-    share = round(min(TREND_CAP, TREND_CARRY * -latest * base / ttm), 3)
+    carried = TREND_CARRY * -latest * base / ttm
+    eps = column("epsDiluted")
+    guided = guided_year_drop(release, eps[i - 3:i + 1]) if eps else None
+    leads = bool(guided) and guided[1] > carried
+    share = round(min(TREND_CAP, guided[1] if leads else carried), 3)
     if share < 0.005:
         return []
     number = f"{share * 100:.1f}%"
@@ -236,8 +297,16 @@ def earnings_trend_receipts(public, today, *, financials=None):
         return "由盈轉虧" if change <= -1 else f"年減 {-change * 100:.1f}%"
 
     excerpt = (f"截至 {end.isoformat()} 的最近兩季，{label}分別{fall(latest)}、{fall(previous)}"
-               f"（程式依公司季報計算）。假設下一季延續最近一季年減幅度的 75%，近四季淨利約少 {number}；"
-               "下一次財報公布後重算。")
+               f"（程式依公司季報計算"
+               + (f"，最近一季已扣除公司新聞稿所列一次性收益 {gain / 1e6:,.1f} 百萬美元" if gain else "") + "）。")
+    if leads:
+        excerpt += (f"公司全年每股盈餘財測低標 {guided[0]:.2f} 美元，比近四季合計少 {number}，"
+                    "比延續最近一季年減幅度更保守，因此採用財測，兩者不相加；")
+    else:
+        excerpt += f"假設下一季延續最近一季年減幅度的 75%，近四季淨利約少 {number}；"
+        if guided:
+            excerpt += f"公司全年每股盈餘財測低標 {guided[0]:.2f} 美元低於近四季合計，但幅度較小，兩者不相加；"
+    excerpt += "下一次財報公布後重算。"
     return [source_row("earnings-trend", TREND_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
