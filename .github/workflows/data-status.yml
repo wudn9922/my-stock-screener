@@ -88,6 +88,10 @@ jobs:
         if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'
         id: screener_history
         run: python scripts/build_screener_history.py
+      - name: Build the US hot stock list (offline)
+        # A rejected input keeps the previous list and must not skip later steps.
+        if: always() && !cancelled() && steps.refresh.outputs.ancillary == 'true'
+        run: python scripts/build_us_hot.py
       - name: Capture permanent public signal cohorts
         id: signal_capture
         if: always() && !cancelled() && steps.screener_history.outcome == 'success'

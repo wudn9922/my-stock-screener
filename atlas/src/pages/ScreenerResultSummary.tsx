@@ -3,7 +3,7 @@ import { ScreenerDisplaySelector, type ScreenerDisplayMode } from './ScreenerDis
 import { X } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { LEVEL_TEXT } from '../ui/financials/qualityLabels';
-import { trendingStocksStale } from '../report/trendingStocks';
+import { US_HOT_DISCLAIMER } from '../report/usHot';
 import { STATUS_VIEWS, STATUS_VIEW_LABELS, isGrowthPill, type StatusView } from './screenerItems';
 import { growthRecordFor, needsMonthlyRevenue, parseFilters, removeFilter, type ChipId, type FilterState } from './screenerFilters';
 import { formatDateTime } from '../ui/format';
@@ -13,7 +13,7 @@ import type { ScreenerResults } from './useScreenerResults';
 
 export function ScreenerResultSummary({
   density, source, results, compact, filters, setFilters, setView, charts, displayMode, setDisplayMode, scopedResults,
-  fixedDailyGroup, reportDay, resultCount, groupDateText, latestReportDay, universePending, noteOpen,
+  fixedDailyGroup, reportDay, resultCount, groupDateText, universePending, noteOpen,
   setNoteOpen, openChart,
 }: {
   density: ScreenerDensity;
@@ -31,24 +31,20 @@ export function ScreenerResultSummary({
   reportDay: string;
   resultCount: string;
   groupDateText: string | null;
-  latestReportDay: string | undefined;
   universePending: boolean;
   noteOpen: boolean;
   setNoteOpen: Dispatch<SetStateAction<boolean>>;
   openChart: PageProps['openChart'];
 }) {
-  const { market, manualList, manualSource, isTrending, trendingData, universeMarketData } = source;
+  const { market, manualList, manualSource, hotData, isHot, universeMarketData } = source;
   const { groupItems, viewItems, items, chips, counts, showStatusViews, activeView, monthlyMissingReasons,
     growthKeepMissing, resultsBlocked, insiderBlocked, monthlyRevenueBlocked, growthBlocked,
     ambushUnavailable, monthlyRevenue, growth, observationDate, pills } = results;
   return (
     <>
-      {isTrending && trendingData && <div className="screener-meta line-trending-meta" aria-label="LINE 熱門資料時間">
-        <p>抓取時間 {formatDateTime(trendingData.fetchedAt)} · LINE 推播時間 {formatDateTime(trendingData.sentAt)}</p>
-        {trendingStocksStale(trendingData, latestReportDay) && <p className="screener-date-notice" role="status">
-          LINE 熱門清單早於最新報告日 {latestReportDay}，目前顯示上次成功推播的名單。
-        </p>}
-      </div>}
+      {isHot && hotData && <p className="screener-meta us-hot-meta">
+        資料日 {formatDateTime(hotData.asOf, false)} · {US_HOT_DISCLAIMER}
+      </p>}
       {manualList && !universePending && !!manualSource?.missing.length && (
         <details className="screener-watchlist-missing">
           <summary>{manualSource.missing.length} 檔自選股缺少篩選資料，未納入結果</summary>

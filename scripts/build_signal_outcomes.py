@@ -29,7 +29,9 @@ MARKETS = {"TW": "^TWII", "US": "^GSPC"}
 # Versioned configuration is also imported by the Atlas preset. Never change a published cohort.
 AMBUSH_V2 = json.loads((ROOT / "config/ambush-v2.json").read_text())
 DAILY_SCANS = ("daily-scan-v1", "daily-scan-v2")
-TYPES = ("ambush-v1", "ambush-v2", *DAILY_SCANS)
+# The 美股熱門 list (scripts/build_us_hot.py); US only and independent of the other cohorts.
+US_HOT = "us-hot-v1"
+TYPES = ("ambush-v1", "ambush-v2", *DAILY_SCANS, US_HOT)
 RETIRED_TYPES = frozenset({"ambush-v1"})
 MARKET_TZ = {"TW": "Asia/Taipei", "US": "America/New_York"}
 HORIZONS = (1, 5, 20)
@@ -40,7 +42,7 @@ MAX_UNAVAILABLE_SHARE = .05
 ZERO_VOLUME_WARN_SHARE = .05
 MAX_ZERO_VOLUME_SHARE = .15
 ZERO_VOLUME = object()
-NAME = re.compile(r"(TW|US)-(\d{4}-\d{2}-\d{2})-(ambush-v[12]|daily-scan-v[12])\.json")
+NAME = re.compile(r"(TW|US)-(\d{4}-\d{2}-\d{2})-(ambush-v[12]|daily-scan-v[12]|us-hot-v1)\.json")
 SYMBOL = re.compile(r"[A-Z0-9][A-Z0-9.^=-]{0,31}")
 LABEL = "signal outcomes"
 
@@ -174,6 +176,27 @@ def check_ambush_boundary(market, stamp, kind, starts):
         require(stamp < starts[market], LABEL, "v1 shard overlaps the v2 rollout boundary")
 
 
+def us_hot_cohort(report, ledger):
+    """The published hot list as an immutable cohort; returns None when there is nothing new."""
+    source = report / "us-hot.json"
+    if not source.is_file():
+        return None
+    document = load(source)
+    require(document["version"] == 1 and document["market"] == "US", LABEL, "us-hot identity mismatch")
+    stamp = document["asOf"]
+    day(stamp)
+    path = ledger / f"US-{stamp}-{US_HOT}.json"
+    if path.exists() or stamp not in exchange_sessions("us", stamp, stamp) or stamp in verified_closures("us"):
+        return None
+    rows = sorted((row["symbol"], row["close"]) for row in document["rows"])
+    unique_keys((symbol for symbol, _ in rows), LABEL)
+    require(bool(rows) and all(valid_symbol(symbol, "US") and positive(close) for symbol, close in rows),
+            LABEL, "invalid us-hot entry")
+    return path, {"version": 1, "market": "US", "signalType": US_HOT, "triggerDate": stamp, "rows": rows,
+                  "source": {"kind": "us-hot", "rules": document["rules"],
+                             "generatedAt": document.get("generatedAt")}}
+
+
 def capture(root, *, now=None):
     # A first deployment must not reinterpret the retained history as v2. Use the exchange's
     # actual date, not the newest snapshot (which may be stale after a holiday or outage).
@@ -231,6 +254,12 @@ def capture(root, *, now=None):
                                                "triggerDate": stamp, "rows": rows,
                                                "source": {"kind": "public-report", "reportDate": report_date,
                                                           "generatedAt": public_report.get("generatedAt")}}))
+    try:
+        hot = us_hot_cohort(report, ledger)
+        if hot:
+            staged.append(hot)
+    except Exception as error:  # a bad hot list must not cost the other cohorts their day
+        print(f"::warning::{LABEL}: {US_HOT} not captured: {error}")
     if new_marker:
         require(not marker.exists(), LABEL, "v2 rollout marker already exists")
         write(marker, starts)
@@ -255,6 +284,7 @@ def read_ledger(folder, prior):
         market, stamp, kind = match.groups()
         day(stamp)
         check_ambush_boundary(market, stamp, kind, starts)
+        require(kind != US_HOT or market == "US", LABEL, "the hot list is US-only")
         if kind in DAILY_SCANS:
             require(kind != "daily-scan-v2" or market == "US", LABEL, "v2 daily scan is US-only")
             require((market, stamp) not in daily_dates, LABEL, "overlapping daily scan versions")
@@ -577,7 +607,14 @@ def build(root, archive):
                 require(stamp in dates, LABEL, "signal date is not a market session")
                 for symbol, _observed_close in rows:
                     results.append((stamp, evaluate(stamp, symbol, dates, through, bars, benchmark)))
-            check_availability(market, kind, results)
+            try:
+                check_availability(market, kind, results)
+            except Exception as error:
+                if kind != US_HOT:
+                    raise
+                # Omit only this cohort's figures; the ledger stays and is scored again next run.
+                print(f"::warning::{LABEL}: {kind} outcomes withheld: {error}")
+                continue
             windows = {m: window_summary(results, cutoff, unverifiable=unverifiable) for m, cutoff in cutoffs.items()}
             types[kind] = {"startDate": batches[0][0], "lastSignalDate": batches[-1][0],
                            "capturedSessions": len(batches), "pendingVerification": windows["6"]["pendingVerification"],
