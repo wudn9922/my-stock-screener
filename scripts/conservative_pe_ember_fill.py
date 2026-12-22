@@ -136,6 +136,7 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
             public, news, segments = pe.public_evidence_with_hold(company, session, sec, stamp, input_holds,
                                                                   window=window)
             path = output / (public["symbol"] + ".json")
+            pe.keep_published(path, public, news)
             if check is not None and not check(kind, path):
                 raise pe.Skipped("Prior analysis retained")
             if stepped and bounded_429_step is not None:
@@ -147,7 +148,8 @@ def run(chosen, output, session, sec, providers, current=pe.now, *, quota_left=l
             # Another route may have written or replaced this report meanwhile; never overwrite it.
             if check is not None and not check(kind, path):
                 raise pe.Skipped("Prior analysis retained")
-            pe.write_report(path, public, answer, current(), window=window)
+            pe.write_report(path, public, answer, current(), window=window,
+                            news_read=not getattr(news, "unavailable", None))
             status, reason = "written", "Report written"
         except pe.UnresolvedEvidence as error:
             status, reason = "skipped", pe.stock_failure_reason(error)

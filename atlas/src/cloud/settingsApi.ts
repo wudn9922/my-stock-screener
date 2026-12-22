@@ -82,7 +82,10 @@ export async function settingsApi<T>(action: string, payload: Record<string, unk
     if (context !== getStorageContextKey()) controller.abort(new Error('帳號或儲存權限已變更。'));
   });
   // Broker login + two accounting queries run in this request; keep ordinary settings reads at 15s.
-  const timeout = setTimeout(() => controller.abort(new Error(action === 'holdings.sinopac.sync' ? '永豐同步逾時，請稍後再試' : '設定讀寫逾時。')), action === 'holdings.sinopac.sync' ? 125000 : 15000);
+  // The AI review may wait for two providers in turn (70 s + 45 s).
+  const [deadline, late] = action === 'holdings.sinopac.sync' ? [125000, '永豐同步逾時，請稍後再試'] as const
+    : action === 'holdings.review' ? [130000, 'AI 檢討逾時，請稍後再試。'] as const : [15000, '設定讀寫逾時。'] as const;
+  const timeout = setTimeout(() => controller.abort(new Error(late)), deadline);
   try {
     const response = await fetch(import.meta.env.VITE_SETTINGS_API_URL || SETTINGS_API_URL, {
       ...accountPost(action, idToken, identity?.kind === 'email', payload),

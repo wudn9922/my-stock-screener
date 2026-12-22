@@ -76,6 +76,7 @@ docs/report/**/*.tmp
 /docs/report/market-calendar.json
 /docs/report/insider-buys-us.json
 /docs/report/industry-rotation.json
+/docs/report/us-hot.json
 /docs/report/screener-history/*.json
 /docs/report/signal-ledger/*.json
 /docs/report/signal-ledger-meta/ambush-v2.json

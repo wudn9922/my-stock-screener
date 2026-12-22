@@ -19,7 +19,7 @@ export function ScreenerComparison({
   setExplainSymbol: (value: string) => void;
   openChart: PageProps['openChart'];
 }) {
-  const { market, manualList, isTrending } = source;
+  const { market, manualList, isHot } = source;
   const { items, chips, activeView, resultsBlocked } = results;
   const selected = explainSymbol ? items.find(item => item.symbol === explainSymbol) : undefined;
   const explain = (history: string) => selected && (
@@ -33,7 +33,7 @@ export function ScreenerComparison({
       <button type="button" className="ghost-button" onClick={() => setExplainSymbol('')}>關閉</button>
     </ConsoleDialog>
   );
-  const changes = !isTrending && !manualList && !resultsBlocked && !filters.insiderCluster
+  const changes = !isHot && !manualList && !resultsBlocked && !filters.insiderCluster
     ? <ScreenerChanges market={market} group={group.key} filters={filters} query={query} view={activeView}
         openChart={openChart} selected={selected} explain={explain} />
     : explain('這份清單或條件不支援歷史名單比較。');

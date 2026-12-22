@@ -47,3 +47,13 @@ and focus the reverse-code field when foregrounded or when readiness arrives lat
 No server transport, authorization or storage policy changes. Native app dispatch
 and the physical iOS keyboard remain owner device acceptance items.
 See [details and limitations](../../../docs/LINE_LOGIN_LAUNCH.md).
+
+## Owner-only AI trade review (2026-12-22)
+
+`holdings.review` is the only account action that sends anything about personal trades to an AI provider
+(Gemini, then Groq once). It runs for the owner only, after the cloud gate and only on an explicit button press.
+The server rebuilds the outgoing payload from validated numbers and fixed enum values: rounded percentages,
+holding days, market, inferred entry type and aggregate statistics, with trades numbered T1..Tn. Symbols, accounts,
+dates, share counts, cash amounts and client text are refused, not filtered. Requests and replies are neither
+logged nor stored on the server; the last review is kept in the owner's own `userStorage`. The one-minute cooldown is
+best effort (per Edge isolate). The two provider keys are copied from GitHub secrets by the deploy workflow.
