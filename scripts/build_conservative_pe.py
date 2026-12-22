@@ -2834,9 +2834,12 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     # Trusted dated official receipts take precedence by source category.
     # Reviewed issuer fallbacks remain distinct for categories not found.
     primary_kinds = {fact["kind"] for fact in tw.facts}
+    from scripts import conservative_pe_tsmc_annual as tsmc_annual
     from scripts import conservative_pe_tsmc_report as tsmc_report
 
-    issuer = [*tsmc_report.receipts(public, current.date()), *quantitative.curated_issuer_receipts(public, current.date())]
+    # TSMC's China share: the quarterly report when it could be read, else the annual 20-F on EDGAR.
+    china = tsmc_report.receipts(public, current.date()) or tsmc_annual.receipts(public, current.date())
+    issuer = [*china, *quantitative.curated_issuer_receipts(public, current.date())]
     facts = (list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices or releases or legal)
