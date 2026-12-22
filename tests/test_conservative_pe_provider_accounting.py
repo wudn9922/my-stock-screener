@@ -279,7 +279,7 @@ class ProviderAccountingTests(unittest.TestCase):
         prompt, news, segment = m.build_prompt(PUBLIC, NEWS, SEGMENTS, configured("groq-qwen")[0])
         raw = prompt.split("Input:\n", 1)[1]
         evidence = json.loads(raw)
-        self.assertEqual(evidence["news"], NEWS)
+        self.assertEqual(evidence["news"], [{"id": "N1"} | {k: v for k, v in NEWS[0].items() if k != "url"}])
         self.assertEqual(news, NEWS)
         self.assertEqual(evidence["segments"], segment)
         self.assertEqual(segment["facts"], SEGMENTS["facts"])
@@ -304,10 +304,24 @@ class ProviderAccountingTests(unittest.TestCase):
             self.assertEqual([p["symbol"] for p in plan], ["ZZZ", "AAA", "1737.TW", "NEW"])
             self.assertNotIn("1737.TW", [c.args[0]["symbol"] for c in sec.segments.call_args_list])
 
+    def test_news_is_cited_by_its_place_in_the_input(self):
+        rows = NEWS + [dict(NEWS[0], url="https://news.google.com/rss/articles/b", title="Second headline")]
+        prompt, news, segment = m.build_prompt(PUBLIC, rows, SEGMENTS)
+        self.assertNotIn("news.google.com", prompt)
+        for refs in (["N2"], ["[N2]"], [{"id": "N2"}], [{"newsId": "N2"}], ["N2", {"id": "N2", "date": "2020-01-01"}]):
+            saved = m.validate_answer(json.dumps(dict(ANSWER, news=refs)), news, segment)["news"]
+            self.assertEqual({row["url"] for row in saved}, {rows[1]["url"]}, refs)
+            self.assertNotIn("id", saved[0])
+        for refs in (["N3"], ["N0"], [{"id": "N1", "other": "N2"}]):
+            with self.assertRaisesRegex(m.ProviderInvalid, "citation-not-in-input"):
+                m.validate_answer(json.dumps(dict(ANSWER, news=refs)), news, segment)
+        text = m.validate_answer(json.dumps(dict(ANSWER, concern=ANSWER["concern"] + "（N1、N2）[N1]")), news, segment)
+        self.assertNotRegex(text["concern"], r"N\d")
+
     def test_no_filing_prompt_requires_real_citation_even_for_a_null_report(self):
         public = dict(PUBLIC, symbol="1737.TW", market="TW")
         prompt, refs, segments = m.build_prompt(public, NEWS, None)
-        self.assertIn("Use at least one clickable supplied news link", prompt)
+        self.assertIn("Use at least one clickable supplied news id", prompt)
         self.assertIn("Use headlines for context only", prompt)
         self.assertIn("ratio to null", prompt)
         answer = dict(ANSWER, segmentEvidence=None, affectedEarningsRatio=None)

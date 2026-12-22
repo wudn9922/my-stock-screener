@@ -77,8 +77,8 @@ class RiskTests(unittest.TestCase):
 
     def test_prompt_requires_numeric_receipts_and_exact_news_copying(self):
         prompt, _, _ = m.build_prompt(PUBLIC, NEWS, SOURCES)
-        for rule in ("matching number and unit", "quantitativeSources [Qn]", "SAME input news item",
-                     "operating event is a proxy capped at 10%", "Omit title"):
+        for rule in ("matching number and unit", "quantitativeSources [Qn]", "only ids of input items you used",
+                     "operating event is a proxy capped at 10%", "never links"):
             self.assertIn(rule, prompt)
 
     def test_trims_news_before_risks_and_preserves_evidence_order(self):

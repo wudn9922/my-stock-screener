@@ -113,7 +113,7 @@ class SecReleaseTests(unittest.TestCase):
         self.assertIn("revenue of $5.2 billion", sent[0]["excerpt"])
         answer = {"concern": "雲端客戶需求放緩", "evidence": "公司新聞稿說營收年減，假設需求續弱。",
                   "affectedEarningsRatio": None, "confidence": "low", "segmentEvidence": None, "riskEvidence": None,
-                  "news": [{"url": sent[0]["url"], "date": sent[0]["date"]}]}
+                  "news": [sent[0]["id"]]}
         saved = pe.validate_answer(json.dumps(answer), bounded, segments)["news"]
         self.assertEqual(saved[0]["url"], "https://www.sec.gov" + FOLDER + "abc-ex991.htm")
         self.assertNotIn("excerpt", saved[0])
@@ -158,7 +158,7 @@ class SecReleaseTests(unittest.TestCase):
                                              rows, None)
         self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
         sent = json.loads(prompt.split(" Input:\n")[1])["news"]
-        self.assertEqual(sent[0]["url"], rows[0]["url"])
+        self.assertEqual((sent[0]["id"], bounded[0]["url"]), ("N1", rows[0]["url"]))
         self.assertGreater(len(sent[0]["excerpt"]), pe.ANNOUNCEMENT_EXCERPT_FLOOR)
 
 

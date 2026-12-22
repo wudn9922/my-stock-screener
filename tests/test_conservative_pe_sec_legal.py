@@ -193,7 +193,7 @@ class LegalFetchTests(unittest.TestCase):
         self.assertIn("$26 million reserve", sent[0]["excerpt"])
         answer = {"concern": "行為健康醫院訴訟", "evidence": "10-Q 附註說已提列和解準備，假設另有調查風險。",
                   "affectedEarningsRatio": None, "confidence": "low", "segmentEvidence": None, "riskEvidence": None,
-                  "news": [{"url": sent[0]["url"], "date": sent[0]["date"]}]}
+                  "news": [sent[0]["id"]]}
         saved = pe.validate_answer(json.dumps(answer), bounded, segments)["news"]
         self.assertEqual(saved[0]["url"], DOC)
         self.assertNotIn("excerpt", saved[0])
