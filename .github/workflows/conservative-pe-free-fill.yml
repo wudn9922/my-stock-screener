@@ -114,6 +114,7 @@ jobs:
           if printf '%s' "$CONSERVATIVE_PE_FOCUS" | grep -q 2330; then
             python -m pip install pypdf==6.17.0 >/dev/null && python -m scripts.conservative_pe_tsmc_report fetch \
               || echo "TSMC management report was not read this run."
+            python -m scripts.conservative_pe_tsmc_annual fetch || echo "TSMC 20-F was not read this run."
           fi
       - name: Compare or fill on the free routes
         id: fill
