@@ -145,6 +145,10 @@
       ],
       "reason": "Real shareholding and unavailable-source cases on the phone layout."
     },
+    "chart-resize.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Resizes one open page between iPad landscape, iPad portrait and phone widths itself."
+    },
     "world-layout.spec.ts": {
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the world bonds and commodities pages per width."

@@ -4,6 +4,7 @@ import type { StrategyResult } from '../strategy/types';
 import { palette } from '../app/palette';
 import { marketTimeFormatter, marketTimeOptions } from '../chart/MarketTimeLabels';
 import type { MarketProfile } from '../market-data/MarketProfile';
+import { keepRangeOnResize } from './keepRangeOnResize';
 
 const money = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
 export function EquityChart({ result, market }: { result: StrategyResult; market: MarketProfile }) {
@@ -62,8 +63,12 @@ export function EquityChart({ result, market }: { result: StrategyResult; market
       const reading = !!e.point && e.logical != null;
       show(reading ? Math.max(0, Math.min(result.equity.length, Math.round(e.logical!))) : result.equity.length);
     });
-    chart.timeScale().fitContent();
-    return () => chart.remove();
+    const view = keepRangeOnResize(chart);
+    view.show(() => chart.timeScale().fitContent());
+    return () => {
+      view.stop();
+      chart.remove();
+    };
   }, [result, market]);
   return (
     <section>
