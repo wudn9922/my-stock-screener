@@ -108,6 +108,18 @@ SEC_MARKET_HELD_REASONS = (
     "identity-mismatch", "anchor-not-sec", "anchor-unverified", "anchor-conflict", "quarter-gap", "period-label",
     "filing-unverified", "concept-changed", "share-basis", "restated", "q4-unreconciled", "invalid-facts",
 )
+# Gaps inside a file that SEC's data could not close (sec_history_heal.py), and what each code means for the reader:
+# {"version": 1, "items": {KEY: {"on": day of the check, "gaps": {code: [targets]}}}}, targets as sec_history_heal.gaps
+SEC_GAPS_KEY = "usSecGaps"
+SEC_GAPS_NONE = (           # SEC has no such figure: settled
+    "no-concept", "components-only", "not-reported", "q4-eps-underivable", "not-derivable", "no-filed-period",
+    "calendar-change", "year-recast", "no-company-facts",
+)
+SEC_GAPS_PENDING = ("not-filed-yet", "short-history")
+SEC_GAPS_HELD = (           # SEC has a figure, or may have one, that no rule can prove: needs a person
+    "conflict", "unproven", "scope-changed", "share-basis", "reviewed-row", "duplicate-quarter", "no-sec-ticker",
+    "identity-mismatch", "unsupported-basis", "invalid-facts",
+)
 SEC_MARKET_QUARTER_STATUSES = ("independent-basis", "stale", "usable", "unavailable")
 SEC_MARKET_RUN_STATUSES = ("checked", "no-request", "source-hold", "no-contact")
 REQUEST_DELAY = 0.15
@@ -1120,7 +1132,7 @@ def fill_q4_eps(annual, quarterly):
             continue
         from sec_restatements import BLOCKED, REASON, same_basis
         if any(piece is None for piece in pieces):
-            if year.get("extra", {}).get("secFilingBasis", {}).get("restated"):
+            if (year.get("extra", {}).get("secFilingBasis") or {}).get("restated"):
                 item.setdefault("extra", {})[BLOCKED] = "restated-quarterly-eps-inputs-unavailable"
             continue
         if not same_basis(year, [item, *pieces]):
@@ -2359,6 +2371,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         "failures": dict(sorted(failed.items())),
         **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
         **({SEC_NEW_FILES_KEY: coverage} if isinstance(coverage, dict) else {}),
+        **({SEC_GAPS_KEY: index[SEC_GAPS_KEY]} if isinstance(index.get(SEC_GAPS_KEY), dict) else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}
            if observations else {}),
     })

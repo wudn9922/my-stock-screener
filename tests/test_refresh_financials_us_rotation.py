@@ -226,7 +226,8 @@ class MarketRotationTests(unittest.TestCase):
     def test_fallback_is_capped_only_while_sec_frames_can_tell(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 1, "2026-07-31") for i in range(5)}
         for as_of, requested in (("2026-12-11", 2), ("2026-11-01", 5)):
-            with self.subTest(as_of=as_of), TemporaryDirectory() as tmp, patch.object(rotation, "FALLBACK_FACTS", 2):
+            with self.subTest(as_of=as_of), TemporaryDirectory() as tmp, \
+                    patch.object(rotation, "FALLBACK_FACTS", 2), patch.object(rotation.history, "due", return_value=False):
                 report, out, sec = self.market(tmp, companies, as_of=as_of)
                 self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], requested)
 
@@ -246,6 +247,8 @@ class MarketRotationTests(unittest.TestCase):
             report, out, sec = self.market(tmp, companies)
             stuck = history("STUCK")
             stuck["split"] = {"events": [["2026-09-30", 2]]}
+            values = stuck["quarterly"]["values"]       # neither the filed basis nor the one after the split
+            values["dilutedShares"] = [count * 3 for count in values["dilutedShares"]]
             (out / "STUCK.json").write_text(json.dumps(stuck))
             sec.ticker_map.return_value.pop("NOCIK")
             stats = rotation.run(report, out, NOW, sec, max_facts=1)
@@ -268,6 +271,54 @@ class MarketRotationTests(unittest.TestCase):
             # Once another writer brought the file up to date its old reason goes.
             (out / "STUCK.json").write_text((out / "NEXT.json").read_text().replace("NEXT", "STUCK"))
             self.assertEqual(rotation.run(report, out, later, sec)["heldReasons"], {"no-sec-ticker": 1})
+
+    def test_gaps_use_what_the_newest_quarters_leave_and_their_verdict_survives_index_rebuilds(self):
+        fin = rotation.fin
+        companies = {"BEHIND": ("0000000001", 1, END), "HOLE": ("0000000002", 9, "2026-07-31"),
+                     "NOCIK": ("0000000003", 8, "2026-07-31"), "SMALL": ("0000000004", 2, "2026-07-31")}
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, companies)
+            sec.ticker_map.return_value.pop("NOCIK")
+            recent = {"items": {key: {rotation.ATTEMPT: (NOW - timedelta(days=1)).date().isoformat(),
+                                      rotation.OUTCOME: "advanced"} for key in ("HOLE", "NOCIK", "SMALL")}}
+            (out / "index.json").write_text(json.dumps({"version": 1, **recent}))
+            doc = history("HOLE")
+            doc["annual"]["values"]["epsBasic"][1] = doc["annual"]["values"]["epsDiluted"][1] = None
+            (out / "HOLE.json").write_text(json.dumps(doc))
+            first = rotation.run(report, out, NOW, sec, max_facts=1)
+            self.assertEqual((self.calls(sec), first["gapsDue"]), ([1], 4))
+            self.assertGreater(first["gaps"]["unchecked"], 0)
+            sec.company_facts.reset_mock()
+            second = rotation.run(report, out, NOW, sec)
+            self.assertEqual(self.calls(sec), [2, 4])           # BEHIND was healed with its newest quarter
+            self.assertEqual((second["healed"], second["updated"], second["gaps"]["unchecked"]), (1, 2, 0))
+            self.assertEqual(json.loads((out / "HOLE.json").read_text())["annual"]["values"]["epsDiluted"], [1, 1])
+            saved = json.loads((out / "index.json").read_text())[fin.SEC_GAPS_KEY]
+            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "gaps": {
+                "no-concept": [f"{kind}:*:{name}" for kind in "qa" for name in ("totalAssets", "equity",
+                                                                               "operatingCashFlow")]}})
+            self.assertEqual(list(saved["items"]["NOCIK"]["gaps"]), ["no-sec-ticker"])
+            self.assertGreater(second["gaps"]["needsPerson"], 0)
+
+            fin.run_refresh([], str(out), self.fail, NOW + timedelta(hours=2), budget_seconds=120,
+                            universe=list(companies), sleep=lambda _: None)
+            update_index(str(out), {"HOLE": json.loads((out / "HOLE.json").read_text())}, NOW.date().isoformat())
+            self.assertEqual(json.loads((out / "index.json").read_text())[fin.SEC_GAPS_KEY], saved)
+            sec.company_facts.reset_mock()
+            self.assertEqual(rotation.run(report, out, NOW + timedelta(days=1), sec)["requested"], 0)
+            # Another writer closed the gaps: the verdict goes with them.
+            with patch.object(rotation.history, "gaps", return_value=[]):
+                rotation.run(report, out, NOW + timedelta(days=1), sec)
+            self.assertEqual(json.loads((out / "index.json").read_text())[fin.SEC_GAPS_KEY]["items"], {})
+
+    def test_a_history_that_cannot_be_repaired_does_not_cost_the_newest_quarter(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"CASE": ("0000000001", 1, END)})
+            with patch.object(rotation.history, "heal", side_effect=ValueError("conflict")):
+                self.assertEqual(rotation.run(report, out, NOW, sec)["updated"], 1)
+            self.assertEqual(json.loads((out / "CASE.json").read_text())["quarterly"]["end"][-1], END)
+            index = json.loads((out / "index.json").read_text())
+            self.assertEqual(list(index[rotation.GAPS]["items"]["CASE"]["gaps"]), ["invalid-facts"])
 
     def test_refusal_stops_at_once_and_a_single_lost_answer_does_not(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 9 - i, END) for i in range(7)}
@@ -306,7 +357,8 @@ class MarketRotationTests(unittest.TestCase):
             self.assertEqual(index[rotation.fin.SEC_MARKET_ROTATION_KEY]["requested"], 2)
             sec.company_facts.side_effect = lambda cik: {**company(), "cik": int(cik)}
             resumed = rotation.run(report, out, NOW, sec)
-            self.assertEqual((resumed["requested"], resumed["updated"]), (2, 2))
+            # The third file was written but not indexed: its open gaps are unchecked, so it is asked once more
+            self.assertEqual((resumed["requested"], resumed["updated"]), (3, 2))
 
     def test_verified_fresher_frames_can_compete_but_stale_quarter_cannot(self):
         doc = deepcopy(history())

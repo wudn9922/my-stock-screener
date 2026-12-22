@@ -428,14 +428,14 @@ def _common_eps(facts, name, kind, end, shares, today):
     return value, {**receipt, "basis": common[0]}
 
 
-def fill(doc, key, cik, facts, now):
+def fill(doc, key, cik, facts, now, parsed=None):
     """→ (document, [(kind, end, fields)]) with proven empty EPS cells filled, or (None, []) when none is."""
     if not eligible(doc, key) or not facts:
         return None, []
     targets = list(fillable(doc))
     if not targets:
         return None, []
-    parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
+    parsed = parsed or sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
     if parsed.skip or parsed.cik != cik or "foreign-filer" in parsed.issues:
         return None, []
     stored = fin.read_sections(doc)

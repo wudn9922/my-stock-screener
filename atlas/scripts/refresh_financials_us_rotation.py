@@ -1,4 +1,7 @@
-"""Bounded, resumable SEC catch-up of existing domestic US files: missing quarters are appended, nothing rewritten."""
+"""
+Bounded, resumable SEC catch-up of existing domestic US files (sec_history_heal): newest quarters first, then files with
+gaps in their history with what is left of the budget. Every payload repairs the whole file it was fetched for.
+"""
 from collections import Counter
 from datetime import datetime, timezone
 import json
@@ -10,8 +13,9 @@ import time
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
-from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures
+from sec_client import FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import resolve_user_agent
+import sec_history_heal as history
 from sec_merge import read_index
 from sec_quarter_append import append_quarters
 from us_history_freshness import domestic_quarter_stale, quarter_observation
@@ -33,6 +37,8 @@ ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
 HELD = fin.SEC_MARKET_HELD_KEY
 STATUS = fin.SEC_MARKET_STATUS_KEY
+GAPS = fin.SEC_GAPS_KEY
+PAYLOAD_ERRORS = (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError)
 
 
 def cohort(report, today):
@@ -81,7 +87,36 @@ def order_behind(behind, retry):
     return fin.interleave(mixed(behind), mixed(retry), RETRY_SHARE)
 
 
-def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
+def gap_items(index):
+    state = index.get(GAPS)
+    items = state.get("items") if isinstance(state, dict) and state.get("version") == 1 else None
+    return {key: entry for key, entry in items.items() if isinstance(entry, dict) and isinstance(entry.get("gaps"), dict)
+            } if isinstance(items, dict) else {}
+
+
+def gap_summary(documents, items):
+    """Open gaps by what they need: SEC has none, wait for SEC, a person, or not checked yet."""
+    groups = {code: name for name, codes in (("sourceHasNone", fin.SEC_GAPS_NONE), ("pending", fin.SEC_GAPS_PENDING),
+                                             ("needsPerson", fin.SEC_GAPS_HELD)) for code in codes}
+    counts = dict.fromkeys(("sourceHasNone", "pending", "needsPerson", "unchecked"), 0)
+    for key, targets in documents.items():
+        known = {target: code for code, found in (items.get(key) or {"gaps": {}})["gaps"].items() for target in found}
+        for target in targets:
+            counts[groups.get(known.get(target), "unchecked")] += 1
+    return {"files": sum(bool(targets) for targets in documents.values()), **counts}
+
+
+def history_changed(before, after):
+    """More than new periods at the end: a period or a value inside the stored history is different."""
+    for kind in ("annual", "quarterly"):
+        columns = {"end": before[kind]["end"], **before[kind]["values"]}
+        newer = {"end": after[kind]["end"], **after[kind]["values"]}
+        if any(newer.get(name, [])[:len(column)] != column for name, column in columns.items()):
+            return True
+    return False
+
+
+def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, splits=None):
     stop = clock() + BUDGET_SECONDS
     today = now.date()
     keys = cohort(report, today)
@@ -90,8 +125,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
     if not keys or state != "ok":
         return stats
     frames, caps = frame_quarters(report, today), market_caps(report)
-    behind, retry, fallback = [], [], []
-    docs = {}
+    behind, retry, fallback, incomplete = [], [], [], []
+    docs, open_gaps, known_gaps = {}, {}, gap_items(index)
     items = index["items"]
     unreadable = 0
     for key in keys:
@@ -105,8 +140,14 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
         stale = domestic_quarter_stale(doc, today)
         item[STATUS] = ("independent-basis" if fin.foreign_filer(doc) else
                         "stale" if stale else "usable" if end else "unavailable")
+        if not fin.foreign_filer(doc):
+            open_gaps[key] = history.gaps(doc)
         if not eligible(doc, key) or not end:
+            if open_gaps.get(key):
+                known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
+        if history.due(doc, known_gaps.get(key), today):
+            incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None
         timely = fin.parse_day(end)
@@ -128,7 +169,9 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
                                                 else RECHECK_DAYS))):
             fallback.append((bool(filed), last or datetime.min.date(), not stale, key))
     queue, rest = order_behind(behind, retry), [entry[-1] for entry in sorted(fallback)]
-    stats.update(due=len(behind) + len(retry) + len(fallback), behind=len(behind) + len(retry), annualReceipts=0)
+    gapped = [entry[-1] for entry in sorted(incomplete)]
+    stats.update(due=len(behind) + len(retry) + len(fallback), behind=len(behind) + len(retry), annualReceipts=0,
+                 gapsDue=len(gapped), healed=0)
     if frames is None:
         del stats["behind"]
 
@@ -138,6 +181,9 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
         stats["independentBasis"] = summary["independent-basis"]
         stats["held"] = unreadable + summary["stale"] + summary["unavailable"]
         stats["heldReasons"] = dict(sorted(Counter(items[k][HELD] for k in docs if items[k].get(HELD)).items()))
+        items_left = {key: entry for key, entry in known_gaps.items() if open_gaps.get(key)}
+        stats["gaps"] = gap_summary(open_gaps, items_left)
+        index[GAPS] = {"version": 1, "items": dict(sorted(items_left.items()))}
         stats["status"] = status or ("checked" if stats["requested"] else "no-request" if client else "no-contact")
         index[fin.SEC_MARKET_ROTATION_KEY] = {"checkedOn": today.isoformat(), **stats}
         write_atomic(str(out / "index.json"), index)
@@ -146,9 +192,16 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
         item = items[key]
         item[ATTEMPT] = today.isoformat()
         try:
-            updated, reason = append_quarters(docs[key], key, cik, facts, now)
-        except (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError):
-            updated, reason = None, "invalid-facts"
+            updated, reason, codes = history.heal(docs[key], key, cik, facts, now, splits)
+        except PAYLOAD_ERRORS as error:
+            print(f"{key}: SEC facts not usable for the history ({type(error).__name__}: {error})")
+            codes = dict.fromkeys(open_gaps[key], "invalid-facts")
+            try:                # a gap that cannot be repaired must not cost the newest quarter
+                updated, reason = append_quarters(docs[key], key, cik, facts, now)
+            except PAYLOAD_ERRORS:
+                updated, reason = None, "invalid-facts"
+        known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
+        open_gaps[key] = history.gaps(updated or docs[key])
         item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
         item.pop(HELD, None)
         if reason:
@@ -160,18 +213,23 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS):
         docs[key] = updated
         item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed")))
         item[STATUS] = "stale" if domestic_quarter_stale(updated, today) else "usable"
-        stats["updated"] += updated["quarterly"]["end"] != prior["quarterly"]["end"]
+        stats["updated"] += updated["quarterly"]["end"][-1:] != prior["quarterly"]["end"][-1:]
+        stats["healed"] += history_changed(prior, updated)
         stats["annualReceipts"] += updated["annual"].get("secEnd") != prior["annual"].get("secEnd")
 
     status = None
     unreached = 0
     try:
-        ciks = client.ticker_map() if client and (queue or rest) and clock() < stop else {}
+        ciks = client.ticker_map() if client and (queue or rest or gapped) and clock() < stop else {}
         for key in (*queue, *rest) if ciks else ():
             if not ciks.get(key):
                 items[key].update({ATTEMPT: today.isoformat(), OUTCOME: "no-verified-new-quarter", HELD: "no-sec-ticker"})
+        for key in gapped if ciks else ():
+            if not ciks.get(key):
+                known_gaps[key] = history.gap_entry(docs[key], dict.fromkeys(open_gaps[key], "no-sec-ticker"), today)
         rest = [key for key in rest if ciks.get(key)]
         queue = [key for key in queue if ciks.get(key)] + (rest if frames is None else rest[:FALLBACK_FACTS])
+        queue = list(dict.fromkeys([*queue, *(key for key in gapped if ciks.get(key))]))
         siblings = {}
         for key in queue:
             siblings.setdefault(ciks[key], []).append(key)
@@ -213,4 +271,6 @@ if __name__ == "__main__":
     # An HTTP refusal stops the run rather than retrying the same service.
     client = SecClient(agent, backoff=(), stop_on_forbidden=True,
                        sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
-    print("SEC full-market financial history:", json.dumps(run(report, out, datetime.now(timezone.utc), client)))
+    splits = SplitChecker(sleep=lambda period: time.sleep(min(period, 5)))
+    print("SEC full-market financial history:",
+          json.dumps(run(report, out, datetime.now(timezone.utc), client, splits=splits)))

@@ -336,10 +336,11 @@ def same_basis(year, pieces):
     if basis is None or not basis.get("restated"):
         return True
     accn = basis.get("accn")
+    # A stored column holds null for the periods without a marker
+    markers = [p.get("extra", {}).get(BASIS) or {} for p in pieces]
     return (bool(accn) and not any(field in basis.get("retainedFields", []) for field in EPS)
-            and all(p.get("extra", {}).get(BASIS, {}).get("accn") == accn
-                    and not any(field in p.get("extra", {}).get(BASIS, {}).get("retainedFields", []) for field in EPS)
-                    for p in pieces))
+            and all(marker.get("accn") == accn and not any(field in marker.get("retainedFields", []) for field in EPS)
+                    for marker in markers))
 
 
 def preserve_quality(document, previous, revisions, seen):
