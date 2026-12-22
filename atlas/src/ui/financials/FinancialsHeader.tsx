@@ -22,7 +22,8 @@ export interface FinancialsHeaderProps {
   history: FinancialHistory | null;
   kind: PeriodKind;
   showQuarterly: boolean;
-  futuHref: string | null;
+  /** Futu spells US share classes with a dot (BRK.B). */
+  futuSymbol: string | null;
   mode: FinancialsDisplayMode;
   localSymbols: readonly LocalSymbol[];
   /** Taiwan listing of the ADR being viewed: the header links to its financials. */
@@ -40,7 +41,7 @@ export interface FinancialsHeaderProps {
 }
 
 export function FinancialsHeader({
-  symbol, name, history, kind, showQuarterly, futuHref, mode, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
+  symbol, name, history, kind, showQuarterly, futuSymbol, mode, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
 }: FinancialsHeaderProps) {
   const [searching, setSearching] = useState(!symbol);
   const [qualityOpen, setQualityOpen] = useState(false);
@@ -93,12 +94,12 @@ export function FinancialsHeader({
       </div>
       <div className="fin-head-row">
         <div className="fin-head-tools">
-            {(futuHref && symbol || homeListing && onHomeListing) && (
+            {(futuSymbol || homeListing && onHomeListing) && (
               <FinancialNote label="其他財報查詢" className="fin-other-queries">
-                {futuHref && symbol && (
+                {futuSymbol && (
                   <div className="fin-outbound-row">
-                    <a className="fin-futu-link" href={futuHref} target="_blank" rel="noopener noreferrer">在富途網頁查看財報</a>
-                    <a className="fin-futu-link" href={`ftnn://quote/2/${encodeURIComponent(symbol)}/`}>在富途 App 開啟</a>
+                    <a className="fin-futu-link" href={`https://www.futunn.com/stock/${encodeURIComponent(futuSymbol)}-US`} target="_blank" rel="noopener noreferrer">在富途網頁查看財報</a>
+                    <a className="fin-futu-link" href={`ftnn://quote/2/${encodeURIComponent(futuSymbol)}/`}>在富途 App 開啟</a>
                   </div>
                 )}
                 {homeListing && onHomeListing && (
