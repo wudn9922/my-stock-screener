@@ -12,6 +12,8 @@ import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff'
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as holdings from '../../supabase/functions/user-settings/holdings';
+import { handleTradeReview } from '../../supabase/functions/user-settings/tradeReview';
+import { AI_REVIEW, reviewInput } from './fixtures/tradeReview';
 
 const OWNER = policy.DEFAULT_ADMIN_LINE_ID;
 const A = 'U11111111111111111111111111111111';
@@ -130,7 +132,8 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
   return { db, rows, calls, selects, rpcCalls, deviceSessions, portfolios };
 }
 
-function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Record<string, Row[]> = {}, policyError: DbError | null = null, verified = true, monitorOwner?: string) {
+function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Record<string, Row[]> = {}, policyError: DbError | null = null, verified = true, monitorOwner?: string,
+  ai?: (url: string, init: RequestInit) => Response) {
   const fixture = database(seed, policyError);
   const lineVerifications: string[] = [];
   const errorLogs: unknown[][] = [];
@@ -138,7 +141,8 @@ function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Recor
   const source = readFileSync(new URL(`../../supabase/functions/${kind}/index.ts`, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...policy, ...watchlists, ...lineHandoff, ...accountIdentity, ...accountSearch, ...deviceSession, ...lineIdToken, ...holdings,
-    ...breakoutLine, WebPushError,
+    ...breakoutLine, WebPushError, handleTradeReview: (...args: Parameters<typeof handleTradeReview>) => handleTradeReview(args[0], args[1], args[2],
+      (name) => ai && args[3](name), async (url, init) => ai!(String(url), init!)),
     Deno: { env: { get: (key: string) => key === 'ADMIN_LINE_USER_ID' ? OWNER : key === 'ATLAS_BREAKOUT_MONITOR_OWNER' ? monitorOwner : key === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? '1' : 'offline-test-only' }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => fixture.db,
     fetch: async (_url: string, init: RequestInit) => {
@@ -157,6 +161,33 @@ function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Recor
     },
   };
 }
+
+describe('holdings.review request handler', () => {
+  const body = { action: 'holdings.review', review: reviewInput() };
+  it('answers the owner without caching or logging, and enforces the cooldown', async () => {
+    const urls: string[] = [];
+    const fixture = handler('user-settings', OWNER, {}, null, true, undefined, (url) => {
+      urls.push(url);
+      return Response.json({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: JSON.stringify(AI_REVIEW) }] } }] });
+    });
+    const answer = await fixture.request(body);
+    expect(answer).toEqual({ status: 200, cacheControl: 'no-store', body: { ok: true, data: { provider: 'gemini', review: AI_REVIEW } } });
+    expect(await fixture.request(body)).toMatchObject({ status: 429, cacheControl: 'no-store' });
+    expect(urls).toHaveLength(1);
+    expect(fixture.errorLogs).toEqual([]);
+    expect(fixture.rpcCalls).toEqual([]);
+  });
+  it('refuses another cloud account and an ungranted one before any provider call', async () => {
+    const never = () => { throw new Error('provider must not be called'); };
+    const cloud = handler('user-settings', A, { atlas_storage_access: [grant(A, 'cloud')] }, null, true, undefined, never);
+    expect(await cloud.request(body)).toMatchObject({ status: 403, body: { ok: false, error: 'AI 檢討僅限管理員使用。' } });
+    expect((await handler('user-settings', A, {}, null, true, undefined, never).request(body)).status).toBe(403);
+  });
+  it('says clearly when no AI key is configured', async () => {
+    expect(await handler('user-settings', OWNER).request(body)).toMatchObject({ status: 503, cacheControl: 'no-store',
+      body: { ok: false, error: 'AI 尚未設定，統計仍可正常使用。' } });
+  });
+});
 
 describe('holdings actual request handler', () => {
   const create = { action: 'holdings.replaceAccount', account: holdingAccount, holdings: [holdingRow], expectedRevision: null };

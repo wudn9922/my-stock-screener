@@ -11,6 +11,7 @@ import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff'
 import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDigest';
 import * as webPush from '../../supabase/functions/user-settings/webPush';
 import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
+import { handleTradeReview } from '../../supabase/functions/user-settings/tradeReview';
 import * as breakoutLine from '../../supabase/functions/user-settings/breakoutLine';
 import { base64UrlDecode, base64UrlEncode } from '../../supabase/functions/user-settings/webPushCrypto';
 import * as pushCrypto from '../../supabase/functions/user-settings/webPushCrypto';
@@ -191,7 +192,7 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   }
   source = source.replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
-      manageFugleSelfGrant,
+      manageFugleSelfGrant, handleTradeReview,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
     sendLinePushResult, ...breakoutLine,
     handlePushNotify: (req: Request, body: Row, runtime: webPush.PushDeps,

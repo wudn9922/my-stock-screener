@@ -11,6 +11,7 @@ import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as breakoutLine from '../../supabase/functions/user-settings/breakoutLine';
 import { WebPushError } from '../../supabase/functions/user-settings/webPush';
+import { handleTradeReview } from '../../supabase/functions/user-settings/tradeReview';
 import * as alertSettings from '../../supabase/functions/user-settings/alertSettings';
 
 type Row = Record<string, unknown>;
@@ -109,7 +110,7 @@ function handlerFixture(seed: Row[] = [], count = seed.length, enabled = true, t
     format: 'cjs',
   }).code;
   runInNewContext(code, {
-      manageFugleSelfGrant,
+      manageFugleSelfGrant, handleTradeReview,
     Deno: {
       env: {
         get: (name: string) => name === 'ADMIN_LINE_USER_ID' ? storageAccess.DEFAULT_ADMIN_LINE_ID : (name === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? (enabled ? '1' : '0') : name === 'ATLAS_STOCK_MA_RESET_ENABLED' ? (options.stockResetEnabled ? '1' : '0') : 'configured-test-value'),
