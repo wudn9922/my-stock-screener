@@ -175,7 +175,8 @@ for (const [market, name, url] of scenarios) {
     await expect(header).toHaveText(read!);
     await shot('released');
     // One finger anywhere on the plot drags it by the distance the finger moves, without panning.
-    const still = (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)]);
+    // Only the columns are comparable here: a line under the crosshair is drawn over the candles' wicks.
+    const still = (await candlePaint(page)).bars.map(b => b.x);
     const grip = { x: plot.x + plot.width * .75, y: plot.y + plot.height * .6 };
     await send('touchStart', [point(grip, 1)]);
     for (const dx of [-12, -28]) await send('touchMove', [point({ ...grip, x: grip.x + dx }, 1)]);
@@ -185,7 +186,7 @@ for (const [market, name, url] of scenarios) {
     await send('touchEnd', [], [point({ ...grip, x: grip.x - 28 }, 1)]);
     await frames(page);
     await holding(press.x);
-    expect((await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)])).toEqual(still);
+    expect((await candlePaint(page)).bars.map(b => b.x)).toEqual(still);
     // A tap elsewhere puts it away; the legend returns to the latest candle.
     const tapAway = async () => {
       await send('touchStart', [point(grip, 1)]);
@@ -194,6 +195,9 @@ for (const [market, name, url] of scenarios) {
       await expect(header).toHaveText(latest);
     };
     await tapAway();
+    // Nothing panned or rescaled between the first press and the tap that put it away.
+    await expect.poll(async () => (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)]))
+      .toEqual(bars.map(b => [b.x, Math.round(b.top)]));
     await shot('dismissed');
 
     // C. Holding the highest visible candle moves the legend off its wicks.

@@ -323,7 +323,8 @@ test('[foreign-flow] a delayed OTC range respects the active stock and selected 
   } else await openForeignDetails(flow);
   await expect(readout).toHaveText(`${day} · 無資料`);
   if (held) {
-    await held.finish();
+    // The open details card covers the middle of the candles; tap above it.
+    await held.finish({ x, y: box.y + box.height * .3 });
     await expect(readout).not.toHaveText(`${day} · 無資料`);
   }
 

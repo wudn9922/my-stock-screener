@@ -2779,7 +2779,7 @@
   /* Phones print one running text: prices, change, averages and volume follow each
      other and wrap only between whole items, so nothing starts a row of its own.
      Slightly tighter tracking keeps a usual stock with two averages in two rows. */
-  .chart-plot-frame > .chart-overlay { display: block; line-height: 14px; letter-spacing: -.2px; word-spacing: -1px; }
+  .chart-plot-frame > .chart-overlay { --legend-line: 14px; display: block; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px; }
   .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden]) { display: inline; margin-right: 6px; }
   .chart-plot-frame > .chart-overlay .inspection-token { margin-right: 4px; }
   .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { display: inline; }
@@ -2787,10 +2787,11 @@
     margin-right: 6px; gap: 3px; vertical-align: top;
   }
   .chart-plot-frame > .chart-overlay .indicator-average { gap: 3px; margin-left: 2px; }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] { padding-block: 0; line-height: 12px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] { --legend-line: 12px; padding-block: 0; }
   /* 「量 203 張 均 346 張」: the long names stay in the DOM and in each value's title. */
-  .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label]) { font-size: 0; }
-  .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label])::after { content: '量'; font-size: 11px; }
+  /* An empty font sits on the middle of its line: without line-height 0 it would make the row taller. */
+  .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label]) { font-size: 0; line-height: 0; }
+  .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label])::after { content: '量'; font-size: 11px; line-height: var(--legend-line); }
   .chart-plot-frame > .chart-overlay [data-average-label]::after { content: '均'; }
   /* Only when all four prices are whole numbers (see renderInspectionHeader). */
   .chart-plot-frame > .chart-overlay .inspection-cents { display: none; }
