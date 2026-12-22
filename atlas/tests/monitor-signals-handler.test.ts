@@ -1,11 +1,10 @@
-import * as accountKeys from '../../supabase/functions/_shared/accountKeys';
+import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as accountIdentity from '../../supabase/functions/_shared/accountIdentity';
 import { describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import * as policy from '../../supabase/functions/_shared/storageAccess';
-import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as monitorHandler from '../../supabase/functions/monitor-signals/handler';
 import { createMonitorHandler, MAX_SIGNALS } from '../../supabase/functions/monitor-signals/handler';
 import { projectSignal } from '../../supabase/functions/monitor-signals/contract';
@@ -120,8 +119,7 @@ describe('read-only Discord signal projection', () => {
       require: (name: string) => {
         if (name === '@supabase/supabase-js') return { createClient: () => db };
         if (name.endsWith('accountIdentity.ts')) return accountIdentity;
-        if (name.endsWith('accountKeys.ts')) return accountKeys;
-        if (name.endsWith('deviceSession.ts')) return deviceSession;
+        if (name.endsWith('lineIdToken.ts')) return lineIdToken;
         if (name.endsWith('storageAccess.ts')) return policy;
         if (name.endsWith('handler.ts')) return monitorHandler;
         throw new Error('Unexpected module');

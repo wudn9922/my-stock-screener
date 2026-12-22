@@ -423,6 +423,98 @@ class ReportLineDeliveryTests(unittest.TestCase):
             self.prepare()
         self.session.post.assert_not_called()
 
+    def rotate(self, dates="TW=2026-12-17,US=2026-12-16", completed="2026-12-17T10:00:00+00:00", run=92):
+        """The owner's seed dispatch after a token change, recorded as its own run."""
+        result, marker = self.prepare(
+            now=datetime.fromisoformat(completed), ATLAS_LINE_SLOT="", GITHUB_EVENT_NAME="workflow_dispatch",
+            ATLAS_LINE_PUBLISHED="false", GITHUB_RUN_ID=str(run), ATLAS_LINE_RECEIPT_SEED=dates)
+        self.assertEqual(result, "seed")
+        self.add_history(run, marker, completed=completed, event="workflow_dispatch", published=False)
+
+    def deliver(self, run, day=DAY, completed="2026-12-17T09:30:00+00:00", **env):
+        now = datetime.fromisoformat(completed)
+        line.stage_daily(day, [f"report {day}"], env=self.env)
+        result, intent = self.prepare(now=now, GITHUB_RUN_ID=str(run), **env)
+        self.assertEqual(result, "ready")
+        self.add_history(run, intent, completed=completed)
+        _, receipt = self.send(intent, now=now, GITHUB_RUN_ID=str(run), **env)
+        self.add_history(run, receipt, completed=completed)
+
+    FRIDAY = {"now": datetime.fromisoformat("2026-12-18T09:30:00+00:00"), "GITHUB_RUN_ID": "95",
+              "ATLAS_LINE_SLOT": "2026-12-18T08:47:00+00:00"}
+
+    def test_token_change_fails_closed_until_the_owner_seeds_then_resumes_once(self):
+        self.deliver(90)
+        self.env["LINE_ACCESS_TOKEN"] = "rotated-mock-token"
+        self.write_dates("2026-12-18", DAY)
+        line.stage_daily("2026-12-18", ["Friday"], env=self.env)
+        for env in (self.FRIDAY, {**self.explicit, "now": self.FRIDAY["now"]}):
+            with self.assertRaisesRegex(receipts.ReceiptError, "LINE_ACCESS_TOKEN.*line_receipt_seed") as caught:
+                self.prepare(**env)
+            self.assertNotIn("mock", str(caught.exception))
+        with self.assertRaisesRegex(receipts.ReceiptError, "repository owner"):
+            self.prepare(ATLAS_LINE_SLOT="", GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_ACTOR="not-owner",
+                         ATLAS_LINE_RECEIPT_SEED="TW=2026-12-17,US=2026-12-16")
+        self.rotate()
+        with self.assertRaisesRegex(receipts.ReceiptError, "cannot replace"):
+            self.rotate(run=93, completed="2026-12-17T11:00:00+00:00")
+        friday = self.FRIDAY["now"].isoformat()
+        self.deliver(95, "2026-12-18", friday, ATLAS_LINE_SLOT=self.FRIDAY["ATLAS_LINE_SLOT"])
+        self.assertEqual(self.prepare(**{**self.FRIDAY, "GITHUB_RUN_ID": "96"}), ("skipped", ""))
+        self.assertEqual(self.session.post.call_count, 2)
+        # A second change within the lookback recovers the same way.
+        self.env["LINE_ACCESS_TOKEN"] = "rotated-again-mock-token"
+        self.rotate("TW=2026-12-18,US=2026-12-17", "2026-12-18T10:00:00+00:00", run=97)
+        self.assertEqual(self.prepare(**{**self.FRIDAY, "GITHUB_RUN_ID": "98",
+                                         "now": datetime.fromisoformat("2026-12-18T10:30:00+00:00")}), ("skipped", ""))
+
+    def test_seed_after_token_change_never_repeats_a_delivered_report(self):
+        self.deliver(90)
+        self.env["LINE_ACCESS_TOKEN"] = "rotated-mock-token"
+        with self.assertRaisesRegex(receipts.ReceiptError, "older than a LINE report already accepted"):
+            self.rotate("TW=2026-12-16,US=2026-12-16")
+        self.rotate()
+        later = datetime.fromisoformat("2026-12-17T10:30:00+00:00")
+        self.assertEqual(self.prepare(now=later, GITHUB_RUN_ID="93"), ("skipped", ""))
+        # Even newer sessions wait for the next delivery day.
+        self.write_dates(DAY, DAY)
+        line.stage_daily(DAY, ["again today"], env=self.env)
+        self.assertEqual(self.prepare(now=later, GITHUB_RUN_ID="93"), ("skipped", ""))
+        self.assertEqual(self.prepare(now=later, **self.explicit), ("already-accepted", ""))
+        self.session.post.assert_called_once()
+
+    def test_returning_to_the_first_token_still_remembers_its_delivered_report(self):
+        self.deliver(90)
+        first = self.env["LINE_ACCESS_TOKEN"]
+        self.env["LINE_ACCESS_TOKEN"] = "rotated-mock-token"
+        self.rotate()
+        self.env["LINE_ACCESS_TOKEN"] = first
+        with self.assertRaisesRegex(receipts.ReceiptError, "older than a LINE report already accepted"):
+            self.rotate("TW=2026-12-16,US=2026-12-16", "2026-12-17T11:00:00+00:00", run=93)
+        self.rotate(completed="2026-12-17T11:00:00+00:00", run=93)
+        later = datetime.fromisoformat("2026-12-17T11:30:00+00:00")
+        self.assertEqual(self.prepare(now=later, GITHUB_RUN_ID="94"), ("skipped", ""))
+        self.session.post.assert_called_once()
+
+    def test_unverifiable_receipt_not_older_than_the_seed_still_fails_closed(self):
+        old_key = self.key()
+        self.env["LINE_ACCESS_TOKEN"] = "rotated-mock-token"
+        self.rotate("TW=2026-12-16,US=2026-12-15")
+        self.write_dates("2026-12-18", DAY)
+        line.stage_daily("2026-12-18", ["Friday"], env=self.env)
+        stale = receipts.seal(["a", 90, 1, DAY, {"TW": DAY, "US": "2026-12-16"}, int(NOW.timestamp()), "0" * 32], old_key)
+        for completed in ("2026-12-17T10:00:00+00:00", "2026-12-17T10:00:05+00:00"):
+            with self.subTest(completed=completed):
+                self.rows[:] = [row for row in self.rows if row["id"] != 90]
+                self.run_jobs.pop(90, None)
+                self.add_history(90, stale, completed=completed)
+                with self.assertRaisesRegex(receipts.ReceiptError, "line_receipt_seed"):
+                    self.prepare(**self.FRIDAY)
+        # An old-token run that finished after the seed is recovered by seeding once more.
+        self.rotate("TW=2026-12-17,US=2026-12-16", "2026-12-17T11:00:00+00:00", run=94)
+        self.assertEqual(self.prepare(**self.FRIDAY)[0], "ready")
+        self.session.post.assert_not_called()
+
     def test_operational_refusal_warns_and_fails_soft_step(self):
         stdout = StringIO()
         output = Path(self.env["ATLAS_LINE_OUTBOX"]) / "workflow-output"
