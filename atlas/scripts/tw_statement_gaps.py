@@ -66,6 +66,7 @@ HELD = {
     "negative revenue": "negative-revenue", "cell already corrected": "corrected-cell",
 }
 CUMULATIVE_QUARTER = "cumulative value stored as a quarter"     # cumulative_updates' reason
+LEFT_IN = "FinMind fourth quarter contains earlier quarters"
 WRONG_QUARTER = "FinMind quarter contradicts MOPS"      # sourceCorrections reason; the cell is not given back to FinMind
 INCOME = ("revenue", "pretaxIncome", "netIncome", "epsBasic")
 BALANCE = ("totalAssets", "equity", "cash")
@@ -640,6 +641,38 @@ def correct_eps(documents, evidence, quarter_eps, tolerance, now, log):
             changed.add(code)
             log(f"{symbol} {season} epsBasic: {old} → {value} ({WRONG_QUARTER})")
     return changed, held
+
+
+def fourth_quarter_updates(documents, now, log):
+    """FinMind Q4 EPS that still contain earlier quarters of the year (fmo.fourth_quarter_eps) → {code}. The cell stays
+    FinMind's: the value is the stored annual EPS less Q1..Q3."""
+    changed, count = set(), 0
+    for code, (_, document) in documents.items():
+        annual, section = document.get("annual") or {}, document.get("quarterly") or {}
+        ends, columns = section.get("end") or [], section.get("values") or {}
+        eps, income = columns.get("epsBasic") or [], columns.get("netIncome") or []
+        full_year = dict(zip(annual.get("end") or [], (annual.get("values") or {}).get("epsBasic") or [], strict=False))
+        for i, end in enumerate(ends):
+            year = int(end[:4])
+            if (i < 3 or full_year.get(end) is None or min(len(eps), len(income)) <= i
+                    or ends[i - 3:i + 1] != [tw.quarter_end(year, q).isoformat() for q in (1, 2, 3, 4)]
+                    or ((section.get("fieldSrc") or {i: None})[i] or {}).get(
+                        "epsBasic", (section.get("src") or {i: "yahoo"})[i]) != "finmind"):
+                continue
+            value = fmo.fourth_quarter_eps(dict(zip((1, 2, 3, 4), eps[i - 3:i + 1], strict=True)),
+                                           dict(zip((1, 2, 3, 4), income[i - 3:i + 1], strict=True)), full_year[end])
+            if value is None:
+                continue
+            rows = document.setdefault("sourceCorrections", [])
+            if not any(isinstance(row, dict) and (row.get("end"), row.get("reason"), row.get("new")) == (end, LEFT_IN, value)
+                       for row in rows):
+                rows.append({"period": "quarterly", "end": end, "field": "epsBasic", "old": eps[i], "new": value,
+                             "seenAt": now.isoformat(), "source": "FinMind", "reason": LEFT_IN})
+            eps[i] = value
+            changed.add(code)
+            count += 1
+    log(f"Fourth-quarter EPS with earlier quarters left in: {count} corrected in {len(changed)} files")
+    return changed
 
 
 def replace(document, period, end, field, value, now):

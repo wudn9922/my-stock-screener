@@ -22,6 +22,7 @@ import { marketCalendar } from "../market-data/MarketCalendar";
 import { HelpDisclosure } from "./HelpDisclosure";
 import { ArchiveHealthSection } from "./ArchiveHealthSection";
 import { FinancialsAuditSection } from "./FinancialsAuditSection";
+import { StatementCrossCheckSection } from "./StatementCrossCheckSection";
 import "./dataStatus.css";
 
 const taipei = (value: string | null) =>
@@ -193,6 +194,7 @@ export function DataStatusPanel() {
         </button>
       </div>
       {data.financialsAudit && <FinancialsAuditSection audit={data.financialsAudit} />}
+      {data.statementCrossCheck && <StatementCrossCheckSection result={data.statementCrossCheck} />}
       {data.archiveHealth && <ArchiveHealthSection snapshot={data.archiveHealth} />}
       {data.archiveStaleUS && <ArchiveStaleUS audit={data.archiveStaleUS} />}
       <HeldInputs holds={data.heldInputs} />
