@@ -107,8 +107,8 @@ const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).t
 
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge']),
-  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'article']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
@@ -130,8 +130,17 @@ function containsNumber(text: string, number: string): boolean {
   return new RegExp(`(?:^|[^0-9.,%％])${literal}(?![0-9,%％]|\\.[0-9])`).test(text);
 }
 
+// Computed from two straight quarters of falling profit; it holds only until the next report is due.
+const EARNINGS_TREND_DAYS = 135;
+const EARNINGS_TREND_CAP = 0.5;
+
 function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookbackDays: number): boolean {
   const age = daysBetween(generatedDay, row.date);
+  if ((row.kind === 'earnings-trend') !== (row.source === 'official-quarterly-trend')) return false;
+  if (row.kind === 'earnings-trend') {
+    return age >= 0 && age <= EARNINGS_TREND_DAYS && row.cap <= EARNINGS_TREND_CAP
+      && !row.corroborates && containsNumber(row.excerpt, row.number);
+  }
   return age >= 0 && age <= (row.source === 'article' ? lookbackDays
     : row.source === 'official-issuer-release' ? Math.max(90, lookbackDays) : 540)
     && containsNumber(row.excerpt, row.number)

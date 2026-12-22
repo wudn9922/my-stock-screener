@@ -162,6 +162,21 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, cap: .2 }] }).success).toBe(false);
   });
 
+  it('accepts a computed earnings-trend share up to its cap while the next report is not yet due', () => {
+    const citation = { id: 'Q1', kind: 'earnings-trend', source: 'official-quarterly-trend',
+      url: 'https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=TEST&type=10-Q', date: '2026-09-30',
+      excerpt: '截至 2026-09-30 的最近兩季，營業利益分別年減 45.2%、年減 30.1%（程式依公司季報計算）。假設下一季延續最近一季年減幅度的 75%，近四季淨利約少 12.3%；下一次財報公布後重算。',
+      number: '12.3%', cap: .123, period: '2026Q3', corroborates: false };
+    const input = { ...sample, generatedAt: '2026-12-17T20:30:00Z', news: [], segment: null, scenarioEps: 8.77,
+      affectedEarningsRatio: .123, evidence: '假設獲利延續衰退，近四季淨利約少 12.3% [Q1]。', quantitativeCitations: [citation] };
+    expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.123);
+    // Past 135 days the next report is due, so the carry no longer holds.
+    expect(scenarioSchema.safeParse({ ...input, generatedAt: '2027-02-20T00:00:00Z' }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, cap: .6 }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, source: 'official-quarterly' }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, kind: 'revenue-proxy' }] }).success).toBe(false);
+  });
+
   it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
     const base = { ...sample, news: [], segment: null, scenarioEps: null,
       affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };
