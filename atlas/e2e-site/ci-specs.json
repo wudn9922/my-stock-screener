@@ -106,6 +106,10 @@
     "insider-buys.spec.ts"
   ],
   "focused": {
+    "markets-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
+    },
     "financials-recovery.spec.ts": {
       "projects": ["desktop-chromium", "iphone-webkit"],
       "reason": "Check issuer identity and retained-report recovery in the actual financials view on desktop and iPhone."
@@ -163,10 +167,6 @@
         "iphone-webkit"
       ],
       "reason": "Independent statement-linking fixture; dedicated email-account-regressions step."
-    },
-    "markets-layout.spec.ts": {
-      "projects": ["desktop-chromium"],
-      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
     }
   },
   "excluded": {
