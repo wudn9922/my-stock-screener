@@ -52,6 +52,22 @@ test('signed out: 自選, 市場, 選股 and 個股 never call market-chart; unp
   expect(requests.map((request) => request.url())).toEqual([]);
 });
 
+test('signed out: the header TTM P/E stays with its dated price when 5m and 1H have no candles', async ({ page }) => {
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const figures = page.getByTestId('valuation').locator('dd');
+  const price = page.getByTestId('header-quote');
+  await expect(figures.last()).toHaveText('22.6');
+  const shown = await figures.allTextContents(), quoted = (await price.textContent())!;
+  for (const tf of ['5m', '1H']) {
+    await page.locator(`.timeframe-buttons button[aria-label="週期 ${tf}"]`).click();
+    await expect(page.locator('.market-login-overlay')).toBeVisible();
+    await expect(price).toHaveText(quoted);
+    await expect(figures).toHaveText(shown);
+  }
+});
+
 test('signed in: every market-chart request carries X-Atlas-Token', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);

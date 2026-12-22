@@ -35,16 +35,16 @@ test('tiles view: periods, relative mode and parent filter', async ({ page }) =>
     tile.querySelector('.tile-value')!.getBoundingClientRect().top - tile.getBoundingClientRect().top));
   expect(Math.max(...offsets) - Math.min(...offsets)).toBeLessThanOrEqual(1);
   const first = await page.locator('.theme-tile .tile-value').first().textContent();
-  await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '3月' }).click();
+  await page.getByRole('group', { name: '期間' }).getByRole('button', { name: '63日' }).click();
   await expect(page.locator('.theme-tile .tile-value').first()).not.toHaveText(first ?? '');
   // AI applications are fifth by 3-month return; both views share that ordering, separately from momentum.
   await expect(page.locator('.theme-tile').nth(4)).toContainText('AI應用軟體');
   const rank = page.locator('.theme-tile').nth(4).locator('.tile-rank');
-  await expect(rank).toHaveText('3月相對 #5');
-  await expect(rank).toHaveAttribute('title', '排序：3月相對報酬');
+  await expect(rank).toHaveText('63日相對 #5');
+  await expect(rank).toHaveAttribute('title', '排序：63日相對報酬');
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '絕對報酬' }).click();
-  await expect(rank).toHaveText('3月報酬 #5');
-  await expect(rank).toHaveAttribute('title', '排序：3月報酬');
+  await expect(rank).toHaveText('63日報酬 #5');
+  await expect(rank).toHaveAttribute('title', '排序：63日報酬');
   const tileName = await page.locator('.theme-tile .tile-name').first().innerText();
   await expect(page.locator('.themes-cards .card-title b').first()).toContainText(tileName);
   await page.getByRole('group', { name: '指標' }).getByRole('button', { name: '相對SPY' }).click();
@@ -211,7 +211,7 @@ test('the US theme header names its own data date and the SPY return-ratio rule'
   await expect(freshness.locator('time')).toHaveAttribute('datetime', source.asOf);
   await expect(page.locator('.themes-table button[title*="同期間相對報酬"]')).toHaveAttribute('title', /同期間相對報酬.*÷/);
   await page.getByText('這頁怎麼看？', { exact: true }).click();
-  await expect(page.getByText(/3 月相對強弱用同期間資產比值計算/)).toBeVisible();
+  await expect(page.getByText(/63 個交易日相對強弱用同期間資產比值計算/)).toBeVisible();
   const rotation = page.locator('details.theme-rotation');
   await rotation.locator(':scope > summary').click();
   await expect(rotation.locator('th[title*="同期間相對報酬"]')).toHaveAttribute('title', /÷.*21 個交易日/);
@@ -253,7 +253,10 @@ test('batch17 T2 reports relative return and accessible sorting for the selected
   await mockThemes(page);
   await page.goto('./?page=themes');
   const period = page.getByRole('group', { name: '期間' });
-  await period.getByRole('button', { name: '1月', exact: true }).click();
+  await period.getByRole('button', { name: '21日', exact: true }).click();
+  // Trading-day windows are not the calendar month of the world index page.
+  await expect(page.locator('.themes-legend')).toContainText('大盤 SPY 近 21 個交易日');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
   const list = page.getByRole('region', { name: '題材明細' });
   const sort = list.getByRole('combobox', { name: '排序' });
   await expect(sort).toHaveValue('current');
@@ -262,7 +265,7 @@ test('batch17 T2 reports relative return and accessible sorting for the selected
   const firstValue = await tile.locator('.tile-value').innerText();
   if (info.project.name === 'desktop-chromium') {
     const table = list.getByRole('table');
-    const col = table.getByRole('columnheader', { name: '1月相對SPY' });
+    const col = table.getByRole('columnheader', { name: '21 個交易日相對SPY' });
     await expect(col).toHaveAttribute('aria-sort', 'descending');
     const first = table.locator('tbody tr').first();
     await expect(first.getByRole('rowheader')).toContainText(firstName);
@@ -273,12 +276,12 @@ test('batch17 T2 reports relative return and accessible sorting for the selected
     await expect(first.getByRole('rowheader')).not.toContainText(firstName);
   } else {
     const cards = list.locator('.themes-cards .theme-card');
-    await expect(cards.first().locator('.card-rank')).toHaveText('1月相對 #1');
-    await expect(cards.first().locator('.card-foot')).toContainText(`1月相對SPY ${firstValue}`);
+    await expect(cards.first().locator('.card-rank')).toHaveText('21日相對 #1');
+    await expect(cards.first().locator('.card-foot')).toContainText(`21日相對SPY ${firstValue}`);
     await expect(cards.first().locator('.card-title b')).toHaveText(firstName);
   }
-  await period.getByRole('button', { name: '3月', exact: true }).click();
+  await period.getByRole('button', { name: '63日', exact: true }).click();
   await expect(sort).toHaveValue('current');
-  await expect(sort.locator('option[value=relative]')).toHaveText('3月相對SPY');
-  await expect(sort.getByRole('option', { name: '1月相對SPY', exact: true })).toHaveCount(0);
+  await expect(sort.locator('option[value=relative]')).toHaveText('63 個交易日相對SPY');
+  await expect(sort.getByRole('option', { name: '21 個交易日相對SPY', exact: true })).toHaveCount(0);
 });

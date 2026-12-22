@@ -973,9 +973,9 @@ export function App({
       live = false;
     };
   }, [symbolReady, fund, market.market, catalogSettled, symbol, headerPrice, priceDay, providerId]);
-  // A market valuation snapshot can contain an exchange P/E even without a
-  // price. Don't display that placeholder while the actual candle/quote loads.
-  const stockTtmReady = !!currentSeries?.bars.length && headerPrice !== null && priceDay !== null && !pendingStockClose;
+  // A market valuation snapshot can contain an exchange P/E even without a price. Wait for the header's own dated
+  // price, not for this timeframe's candles: a visitor has none on 5m/1H while the price above stays the same.
+  const stockTtmReady = headerPrice !== null && priceDay !== null && !pendingStockClose;
   const peFigures = providerId !== 'demo' && pe?.symbol === symbol && pe.price === headerPrice && pe.day === priceDay ? pe.figures : null;
   useEffect(() => {
     engine.current?.sync(

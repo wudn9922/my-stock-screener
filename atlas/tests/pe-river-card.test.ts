@@ -8,7 +8,7 @@ import { DAY_SECONDS, buildPeRiver, dateToSec, type PeRiverModel, type PriceBar 
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import { PeRiverPanel, type PriceLoad } from '../src/ui/financials/PeRiverCard';
 import { BAND_COLORS, buildRiverChartData } from '../src/ui/financials/peRiverChartData';
-import { coverageText, delayText, epsBasisText, excludedText, percentileText, premiumText, shortWarning, unavailableDetail } from '../src/ui/financials/peRiverText';
+import { coverageText, delayText, epsBasisText, excludedText, pendingText, percentileText, premiumText, shortWarning, unavailableDetail } from '../src/ui/financials/peRiverText';
 
 const fixture = (name: string) => {
   const result = parseFinancials(JSON.parse(readFileSync(resolve(import.meta.dirname, 'fixtures/financials', name), 'utf8')));
@@ -59,6 +59,15 @@ describe('PeRiverPanel states', () => {
         expect(html).toContain('未能以符合條件的連續四季 EPS 計算 TTM，改採年度 EPS');
       }
     }
+  });
+
+  it('says which newest quarter the river leaves out and why; silent when it is included', () => {
+    const last = us.quarterly.end.length - 1;
+    const epsQuality = us.quarterly.end.map((_, i) => i === last ? { epsDiluted: 'C', epsBasic: 'C' } : null);
+    const graded = render({ ...us, quarterly: { ...us.quarterly, epsQuality } }, ok(bars));
+    expect(graded).toContain(`最新一季（至 ${us.quarterly.end[last]}）尚未納入：EPS 品質待確認。`);
+    expect(render(us, ok(bars))).not.toContain('尚未納入');
+    expect(pendingText({ end: '2026-09-26', reason: 'quality' })).toBe('最新一季（至 2026-09-26）尚未納入：EPS 品質待確認。');
   });
 
   it('loading: a status placeholder, no numbers', () => {

@@ -12,13 +12,23 @@ import { reportUrl } from './loadReport';
 
 export const PERIODS = ['d1', 'w1', 'm1', 'm3', 'm6', 'ytd'] as const;
 export type PeriodKey = (typeof PERIODS)[number];
+/** Windows are counted in trading sessions (scripts/build_themes.py PERIOD_BARS), not calendar weeks or months. */
 export const PERIOD_LABELS: Record<PeriodKey, string> = {
   d1: '1日',
-  w1: '1週',
-  m1: '1月',
-  m3: '3月',
-  m6: '6月',
+  w1: '5日',
+  m1: '21日',
+  m3: '63日',
+  m6: '126日',
   ytd: 'YTD',
+};
+/** Spelled out where there is room: 「21 個交易日」. */
+export const PERIOD_LONG_LABELS: Record<PeriodKey, string> = {
+  d1: '1 個交易日',
+  w1: '5 個交易日',
+  m1: '21 個交易日',
+  m3: '63 個交易日',
+  m6: '126 個交易日',
+  ytd: '今年以來',
 };
 export type Returns = Record<PeriodKey, number | null>;
 

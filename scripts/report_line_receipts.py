@@ -15,6 +15,8 @@ REPLAY_WINDOW = timedelta(hours=24, minutes=-2)
 MAC_LENGTH = 32
 WORKFLOW_PATH = ".github/workflows/schedule.yml"
 EVENTS = ("schedule", "workflow_dispatch")
+UNVERIFIABLE = ("receipt was invalid or could not be bound to this LINE recipient; if LINE_ACCESS_TOKEN or the "
+                "recipient changed, the owner must run this workflow once with only line_receipt_seed")
 
 
 class ReceiptError(ValueError):
@@ -40,13 +42,13 @@ def seal(record, key):
     return PREFIX + payload + "." + mac
 
 
-def unseal(name, key):
+def unseal(name, key, *, verify=True):
     try:
         payload, tag = name.removeprefix(PREFIX).split(".")
         if not name.startswith(PREFIX) or not re.fullmatch(r"[\w-]{10,280}", payload, flags=re.ASCII):
             raise ValueError
         mac = hmac.digest(key, b"receipt\0" + payload.encode(), "sha256").hex()[:MAC_LENGTH]
-        if not hmac.compare_digest(tag, mac):
+        if verify and not hmac.compare_digest(tag, mac):
             raise ValueError
         result = json.loads(urlsafe_b64decode(payload + "=" * ((-len(payload)) % 4)))
         phase, run, attempt, day, dates, created, digest = result
@@ -71,8 +73,20 @@ def proof_steps(jobs):
                    and step.get("conclusion") == "success"]
 
 
-def read_history(fetch, *, repository, key, now, run_id, attempt):
-    """Return the last accepted receipt and the newest unresolved intent after it.
+def accepted_claim(name):
+    """An accepted receipt from an earlier key. Unproven: use it only to refuse or skip a send."""
+    try:
+        record = unseal(name, b"", verify=False)
+    except ReceiptError:
+        return None
+    return record if record[0] == "a" else None
+
+
+def read_history(fetch, *, repository, key, now, run_id, attempt, seeding=False):
+    """Return the last accepted receipt, the newest unresolved intent after it and superseded acceptances.
+
+    Receipts that do not verify (the LINE token or recipient changed) stop everything
+    except the owner's seed, until a seed under the current key is newer than all of them.
 
     Read exact attempts: a successful build/publish or a pre-v2 generic LINE step
     is not enough. Stop on missing, conflicting or unscoped new-format evidence.
@@ -80,6 +94,7 @@ def read_history(fetch, *, repository, key, now, run_id, attempt):
     cutoff = now - LOOKBACK
     start = cutoff.strftime("%Y-%m-%dT%H:%M:%SZ")
     seen, entries, observations = set(), {}, []
+    unverifiable, claims = [], []
     for offset, run in enumerate(paginate(fetch, "actions/workflows/schedule.yml/runs", "workflow_runs",
                                           verify_count=True, branch="main", created=f">={start}")):
         if offset >= 40:
@@ -102,9 +117,17 @@ def read_history(fetch, *, repository, key, now, run_id, attempt):
                     name = step.get("name") or ""
                     if not name.startswith(PREFIX):
                         continue
-                    record = unseal(name, key)
-                    phase, source_run, source_attempt, _day, _dates, timestamp, _digest = record
                     when = parse_timestamp(step["completed_at"])
+                    try:
+                        record = unseal(name, key)
+                    except ReceiptError:
+                        if when > now:
+                            raise ReceiptError("LINE receipt timing could not be verified") from None
+                        unverifiable.append(when)
+                        if claim := accepted_claim(name):
+                            claims.append(claim)
+                        continue
+                    phase, source_run, source_attempt, _day, _dates, timestamp, _digest = record
                     if timestamp > int(when.timestamp()) or when > now:
                         raise ReceiptError("LINE receipt timing could not be verified")
                     identity = (source_run, source_attempt)
@@ -123,6 +146,14 @@ def read_history(fetch, *, repository, key, now, run_id, attempt):
                     seen.add(ident)
                     entries[ident] = (when, record)
                     observations.append((when, record))
+    if unverifiable:
+        # Only evidence after the newest unverifiable receipt counts. Equal
+        # one-second step times cannot prove an order, so they do not count.
+        boundary = max(unverifiable)
+        claims.extend(record for when, record in observations if when <= boundary and record[0] == "a")
+        observations = [(when, record) for when, record in observations if when > boundary]
+        if not seeding and not any(record[0] == "s" for _, record in observations):
+            raise ReceiptError(UNVERIFIABLE)
     sent = []
     for when, record in observations:
         phase, source_run, source_attempt, *_ = record
@@ -151,4 +182,4 @@ def read_history(fetch, *, repository, key, now, run_id, attempt):
                   if record[0] == "i" and ("a", record[1], record[2]) not in seen
                   and (newest is None or order((when, record)) > order(newest))]
     pending = max(unresolved, key=order)[1] if unresolved else None
-    return (newest[1] if newest else None), pending
+    return (newest[1] if newest else None), pending, claims
