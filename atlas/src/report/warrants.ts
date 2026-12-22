@@ -49,8 +49,17 @@ export function warrantCompletedDay(now: number, calendar = marketCalendar): str
 
 /** A provider's release date is not the fetch time or proof of current listing coverage. */
 export function warrantMasterNeedsUpdate(asOf: { TWSE: string; TPEx: string }, now: number, calendar = marketCalendar): boolean {
-  const cutoff = warrantCompletedDay(now, calendar);
-  return cutoff != null && (asOf.TWSE < cutoff || asOf.TPEx < cutoff);
+  const today = warrantDate(now);
+  // The weekday 20:24 Taipei job normally sees the *previous calendar date*
+  // (including Sunday). Give the job its 45-minute build window before expecting it.
+  const endOfCheck = 20 * 60 + 24 + 45;
+  const eligible = calendar.recentSessions('TW', today, 4, new Set()).filter(day => {
+    const weekday = new Date(day).getUTCDay();
+    return weekday >= 1 && weekday <= 5 && (day < today || now >= marketDateTime(day, endOfCheck, taiwanProfile) * 1000);
+  }).at(-1);
+  if (!eligible) return false; // Don't invent a publication obligation outside the calendar.
+  const expected = new Date(Date.parse(eligible) - 86_400_000).toISOString().slice(0, 10);
+  return asOf.TWSE < expected || asOf.TPEx < expected;
 }
 
 export function warrantIssuerName(name: string | null): string {

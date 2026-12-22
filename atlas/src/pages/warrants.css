@@ -60,7 +60,8 @@
 /* Wide desktop: one line per warrant, so the same figure lines up down the page. */
 @media (min-width: 1280px) {
   .warrant-list {
-    --warrant-columns: minmax(200px, 2fr) repeat(2, minmax(80px, 1fr)) repeat(2, minmax(110px, 1fr)) repeat(2, minmax(84px, 1fr));
+    /* 184px keeps "可交易 247+ 天（含今日交易日）" on one line under the last trading date. */
+    --warrant-columns: minmax(200px, 2fr) repeat(2, minmax(80px, 1fr)) minmax(110px, 1fr) minmax(184px, 1fr) repeat(2, minmax(84px, 1fr));
     display: block;
     overflow: hidden;
     border: 1px solid var(--border);
@@ -69,10 +70,10 @@
   }
   .warrant-list[data-quotes] {
     --warrant-columns: minmax(180px, 2fr) repeat(2, minmax(56px, .7fr)) minmax(62px, .8fr) minmax(70px, .9fr) minmax(56px, .7fr)
-      minmax(84px, 1fr) minmax(106px, 1.2fr) minmax(66px, .8fr) minmax(72px, .9fr) minmax(82px, 1fr) minmax(60px, .8fr);
+      minmax(84px, 1fr) minmax(184px, 1.2fr) minmax(66px, .8fr) minmax(72px, .9fr) minmax(82px, 1fr) minmax(60px, .8fr);
   }
   .warrant-list:not(:has(.warrant-row)) { display: none; }
-  .warrant-columns, .warrant-row { display: grid; grid-template-columns: var(--warrant-columns); column-gap: 8px; align-items: center; }
+  .warrant-columns, .warrant-row { display: grid; grid-template-columns: var(--warrant-columns); column-gap: 6px; align-items: center; }
   .warrant-columns { padding: 8px 14px; background: var(--surface-2); color: var(--text-3); font-size: 12px; text-align: end; }
   .warrant-columns > :first-child { text-align: start; }
   .warrant-list > .warrant-row { min-height: 54px; padding: 7px 14px; border: 0; border-top: 1px solid var(--border); border-radius: 0; font-size: 13px; }

@@ -217,7 +217,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate, report }: P
     </section>
     {invalidDateRange || !current ? null : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
       <div className="warrant-summary">
-        <p className="muted warrant-source">交易所主檔出表日 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。{warrantMasterNeedsUpdate(file.asOf, now) && '主檔日期早於最近已收盤交易日，最新掛牌可能尚未納入。'} 週一至週五 20:24（台北時間）排程核對交易所主檔；交易所尚未出新檔或來源暫時無法取得時，保留上次公布版本。</p>
+        <p className="muted warrant-source">交易所主檔出表日 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。{warrantMasterNeedsUpdate(file.asOf, now) && '主檔日期早於最近一次排程通常可取得的版本，最新掛牌可能尚未納入。'} 週一至週五 20:24（台北時間）排程核對交易所主檔；交易所尚未出新檔或來源暫時無法取得時，保留上次公布版本。</p>
         <div className="warrant-result">
           {filtersPending ? <p role="status">確認篩選條件後再查詢報價…</p> : <>
             <p>符合 {filtered.length.toLocaleString()} 檔{capped ? (scan?.attempted === targets.length
