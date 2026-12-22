@@ -298,7 +298,7 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
         found = {}
     found.update(second[0] | second[3])
     feeds = []
-    for terms, extra in zip((LEGAL_QUERY_ZH, RIVAL_QUERY_ZH) if language else (LEGAL_QUERY_EN, RIVAL_QUERY_EN), second[1:3]):
+    for terms, extra in zip((LEGAL_QUERY_ZH, RIVAL_QUERY_ZH) if language else (LEGAL_QUERY_EN, RIVAL_QUERY_EN), second[1:3], strict=True):
         try:
             rows = news_feed(session, f'"{alias}" ({terms}) when:{days}d', language, alias, ticker, today, days)
         except (RssUnavailable, Invalid, requests.RequestException, ET.ParseError):
