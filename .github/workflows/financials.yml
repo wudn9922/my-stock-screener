@@ -105,6 +105,15 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/refresh_financials_us_rotation.py
 
+      # Yahoo 只給 EPS 的最新一季：用同一期 SEC 申報補空白金額；再依市值為全市場名單中沒有財報檔的公司建檔。
+      # 進度存在 financials/index.json 的 usSecCoverage，約 3 分鐘預算，SEC 拒絕時保留已寫入的檔案。
+      - name: Fill empty US quarter amounts and create missing US files from SEC
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/fill_us_sec_coverage.py
+
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
         id: growth
