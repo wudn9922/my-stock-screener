@@ -7,7 +7,7 @@ import { settleLayout } from './layout';
 const frames = (page: Page) => page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
 
 for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
-  test(`${symbol} on a phone: a two-row legend and a narrow axis in whole points; exact values stay in the text`, async ({ page, isMobile }, info) => {
+  test(`${symbol} on a phone: a two-row legend and a narrow axis in short points; exact values stay in the text`, async ({ page, isMobile }, info) => {
     test.skip(!isMobile, 'The compact index layout is for phones.');
     await page.setViewportSize({ width: 390, height: 844 });
     await indexCharts(page);
@@ -24,7 +24,7 @@ for (const symbol of ['^TWII', '^TWOII', '^GSPC']) {
     // The phone wording is only a wording: text and title keep every decimal.
     await expect(header.locator('.inspection-prices')).toHaveText(/O [\d,]+\.\d\d .*C [\d,]+\.\d\d/);
     await expect(header).toHaveAttribute('title', /O [\d,]+\.\d\d/);
-    if (symbol !== '^TWOII') await expect(header.locator('.inspection-token').last()).toHaveAttribute('data-short', /^C [\d,]+$/);
+    await expect(header.locator('.inspection-token').last()).toHaveAttribute('data-short', symbol === '^TWOII' ? /^C \d+\.\d$/ : /^C [\d,]+$/);
     expect(await legend.locator('.indicator-name').evaluateAll(names => names.map(name => name.getAttribute('data-short'))))
       .toEqual(expect.arrayContaining(symbol === '^GSPC' ? ['MA20', 'MA60', 'MA120'] : ['MA23', 'MA29', 'MA62']));
   });

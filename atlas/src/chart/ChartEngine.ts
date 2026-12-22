@@ -313,7 +313,10 @@ export class ChartEngine {
     this.candles.applyOptions({ priceFormat: {
       type: 'custom', base: 10 ** this.pricePrecision,
       // Checked while painting: the crosshair label must not widen a phone's index axis with cents.
-      formatter: (value: number) => this.wholePoints() ? formatPrice(value, 0) : (formatter ?? price.format)(value),
+      formatter: (value: number) => {
+        const digits = this.indexDigits();
+        return digits !== null ? formatPrice(value, digits) : (formatter ?? price.format)(value);
+      },
       tickmarksFormatter: (values: readonly number[]) => this.crosshairTicks.format(values, value => {
         // Suppress the whole tick, rather than painting over half its text.
         const y = this.compactScale() ? this.candles.priceToCoordinate(value) : null;
@@ -326,12 +329,15 @@ export class ChartEngine {
   private compactScale() {
     return !!this.compactPhone?.matches && (/\.TWO?$/.test(this.symbol) || isPublishedIndex(this.symbol));
   }
-  /** Index levels in the thousands read in whole points on a phone; cents only cost width. */
-  private wholePoints() {
-    return !!this.compactPhone?.matches && isPublishedIndex(this.symbol) && Math.abs(this.latestPrice ?? 0) >= 1000;
+  /** Decimals of an index level on a phone, where cents only cost width: 38,667 and 290.9.
+   * Null keeps the normal precision (^VIX 16.42, stocks, wider screens). */
+  private indexDigits(): number | null {
+    const level = Math.abs(this.latestPrice ?? 0);
+    return !this.compactPhone?.matches || level < 100 || !isPublishedIndex(this.symbol) ? null : level >= 1000 ? 0 : 1;
   }
   private axisPrice(price: number) {
-    return this.wholePoints() ? formatPrice(price, 0) : this.priceFormatter?.(price) ?? formatPrice(price, this.pricePrecision);
+    const digits = this.indexDigits();
+    return digits !== null ? formatPrice(price, digits) : this.priceFormatter?.(price) ?? formatPrice(price, this.pricePrecision);
   }
   private latestAxisY() {
     if (this.latestPrice === null) return null;
@@ -1318,13 +1324,14 @@ export class ChartEngine {
     const compact = !!this.compactPhone?.matches && !!this.header.closest('.chart-overlay');
     const year = compact && this.mapper ? calendarDate(Date.now() / 1000, this.mapper.market).slice(0,4) : '';
     const shownDate = compact ? inspectionDate(dateLabel, year) : dateLabel;
-    const whole = (value: number) => formatPrice(value, 0);
+    const digits = compact ? this.indexDigits() : null;
+    const points = (value: number) => formatPrice(value, digits ?? 2);
     renderInspectionHeader(this.header, shownDate, prices, move, note,
       [dateLabel, prices.join('   '), move, note].filter(Boolean).join(' · '),
-      compact && this.wholePoints() ? {
+      digits !== null ? {
         date: shownDate.replace(' 日K', ''),
-        prices: [`O ${whole(b.open)}`, `H ${whole(b.high)}`, `L ${whole(b.low)}`, `C ${whole(b.close)}`],
-        change: formatCandleChange(change, previous, Math.abs(change) < 10 ? price : whole),
+        prices: [`O ${points(b.open)}`, `H ${points(b.high)}`, `L ${points(b.low)}`, `C ${points(b.close)}`],
+        change: formatCandleChange(change, previous, Math.abs(change) < 10 ? price : points),
       } : undefined);
     this.header.style.color = change >= 0 ? this.upDown.up : this.upDown.down;
     this.renderLegend();
@@ -1364,9 +1371,10 @@ export class ChartEngine {
           : format === 'volume'
             ? compactVolume ? inspectionVolume(value, volumeSymbol, average) : formatMarketVolume(value, volumeSymbol, average && marketVolumeUnit(volumeSymbol) === '股' ? 0 : 3)
             : formatPrice(value, 2);
+      const digits = this.indexDigits();
       const short = hidden || value === null || !compactVolume ? null
         : format === 'volume' ? indexVolumeShort(value, volumeSymbol, average)
-        : this.wholePoints() ? formatPrice(value, 0) : null;
+        : digits !== null ? formatPrice(value, digits) : null;
       const measured = format === 'volume' && !hidden && value !== null;
       const observation = measured && auctionWithoutSize && !target.hasAttribute('data-volume-average');
       const unknownTaiwanIndex = format === 'volume' && !hidden && !target.hasAttribute('data-volume-average') && !!bar

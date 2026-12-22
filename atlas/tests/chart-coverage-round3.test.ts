@@ -11,10 +11,11 @@ const at = Date.parse('2026-12-21T01:00:00Z') / 1000;
 const engineFor = (symbol: string, latestPrice: number, phone = true) => Object.assign(Object.create(ChartEngine.prototype), {
   symbol, latestPrice, compactPhone: { matches: phone }, pricePrecision: 2 });
 
-it('gives index charts the narrow phone axis in whole points, with exact prices everywhere else', () => {
+it('gives index charts the narrow phone axis in short points, with exact prices everywhere else', () => {
   for (const [symbol, price, phone, compact, text] of [
     ['^TWII', 38_667.49, true, true, '38,667'],
     ['^GSPC', 6_900.55, true, true, '6,901'],
+    ['^TWOII', 290.92, true, true, '290.9'],
     ['^VIX', 16.42, true, true, '16.42'],
     ['^TWII', 38_667.49, false, false, '38,667.49'],
     ['2330.TW', 1_465, true, true, '1,465.00'],
