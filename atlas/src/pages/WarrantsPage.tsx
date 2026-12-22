@@ -6,7 +6,8 @@ import { marketCalendar } from '../market-data/MarketCalendar';
 import type { Quote } from '../market-data/MarketDataProvider';
 import type { PageProps } from './pageProps';
 import { SymbolSearch } from '../ui/SymbolSearch';
-import { currentWarrantQuotes, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, spreadPercent, underlyingPattern, warrantDate, warrantIssuerName, warrantMasterNeedsUpdate, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantBookSummary, warrantSpreadIsAbnormal, WARRANT_PAGE_SIZE, WARRANT_WIDE_SPREAD_PERCENT, type WarrantQuote, type WarrantSort } from '../report/warrants';
+import { currentWarrantQuotes, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, spreadPercent, underlyingPattern, warrantDate, warrantIssuerName, warrantCompletedDay, warrantMasterNeedsUpdate, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantBookSummary, warrantSpreadIsAbnormal, WARRANT_PAGE_SIZE, WARRANT_WIDE_SPREAD_PERCENT, type WarrantQuote, type WarrantSort } from '../report/warrants';
+import { warrantObservedPrice, warrantReportClose, type WarrantPrice } from '../report/warrantUnderlying';
 import { useWarrantQuotes } from './useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt, type WarrantListResult } from './warrantListState';
 import './warrants.css';
@@ -40,7 +41,7 @@ function ExpiryBound({ label, value, invalid, commit }: {
     onInput={e => read(e.currentTarget)} onChange={e => read(e.currentTarget)} onBlur={e => read(e.currentTarget)} /></label>;
 }
 
-export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps & { symbol?: string }) {
+export default function WarrantsPage({ symbol = '2330.TW', navigate, report }: PageProps & { symbol?: string }) {
   const active = usePageActive();
   const [loaded, setLoaded] = useState<WarrantListResult | null>(null);
   const [attempt, setAttempt] = useState(0);
@@ -115,20 +116,32 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   const includeToday = !!todaySession && now < todaySession.close * 1000;
   const priceLoaded = underlying?.symbol === symbol && underlying.context === context;
   const observed = priceLoaded ? underlying.quote : null;
-  const mostRecentSession = marketCalendar.recentSessions('TW', today, 3, new Set()).filter(day => {
-    const session = marketCalendar.sessionForDate('TW', day);
-    return session && now >= session.open * 1000;
-  }).at(-1) ?? today;
-  const quoteDay = observed && Number.isFinite(observed.asOf) ? warrantDate(observed.asOf * 1_000) : null;
-  const price = observed && observed.symbol === symbol && observed.cacheStatus !== 'stale' && observed.dataState !== 'simulated'
-    && quoteDay !== null && quoteDay >= mostRecentSession && quoteDay <= today
-    && observed.asOf * 1000 <= now && Number.isFinite(observed.price) && observed.price > 0 ? observed.price : null;
+  const completedDay = useMemo(() => warrantCompletedDay(Date.now()), [today, calendarDay, includeToday]);
+  const quoted = warrantObservedPrice(symbol, observed, now, completedDay);
+  const reportPrice = useMemo(() => report.status === 'ok' ? warrantReportClose(report.report, symbol, completedDay, Date.now()) : null,
+    [report, symbol, completedDay]);
+  const [archive, setArchive] = useState<{ symbol: string; day: string; price: WarrantPrice | null }>();
+  const archiveNeeded = !calendarPending && !!completedDay && !!file?.warrants.length && priceLoaded && !quoted && !reportPrice;
+  useEffect(() => {
+    if (!active || !archiveNeeded || !completedDay) return;
+    const controller = new AbortController();
+    void import('../app/dataSources').then(({ getWarrantArchivedClose }) => getWarrantArchivedClose(symbol, completedDay, controller.signal))
+      .catch(() => null).then(value => {
+        if (!controller.signal.aborted) setArchive({ symbol, day: completedDay,
+          price: value === null ? null : { price: value, day: completedDay, basis: 'archive-close' } });
+      });
+    return () => controller.abort();
+  }, [active, archiveNeeded, completedDay, symbol]);
+  const archiveLoaded = archive?.symbol === symbol && archive.day === completedDay;
+  const basis = quoted ?? reportPrice ?? (archiveLoaded ? archive.price : null);
+  const price = basis?.price ?? null;
   const candidateRows = useMemo(() => invalidDateRange ? [] : filterWarrants(file?.warrants ?? [], type, from, to, today),
     [file, type, from, to, today, invalidDateRange]);
   const { included: filtered, targets, days, confirmedMinimum, unknownDays, unknownStrike } = useMemo(() => warrantCandidates(calendarPending ? [] : candidateRows, {
     price, maxDistance: distance, minimum, today, includeToday,
   }), [candidateRows, price, distance, minimum, today, calendarPending, includeToday]);
-  const filtersPending = calendarPending || !priceLoaded;
+  // Resolve the underlying before a quote scan. A late report/quote must not trigger two private scans.
+  const filtersPending = calendarPending || !priceLoaded || (!basis && report.status === 'loading') || (archiveNeeded && !archiveLoaded);
   const key = useMemo(() => filtersPending ? '' : targets.map(row => row.symbol).join(','), [targets, filtersPending]);
   const scopeId = JSON.stringify([symbol, type, from, to, minimum, distance, today, key]);
   const { access, scan, until, refresh, cancel } = useWarrantQuotes(active && !invalidDateRange, key, scopeId);
@@ -156,6 +169,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
   const targetSymbols = useMemo(() => new Set(targets.map(row => row.symbol)), [targets]);
   return <div className="page warrants-page">
     <h2>權證清單與報價</h2>
+    {!invalidDateRange && !current && <p role="status">載入官方權證清單…</p>}
     <section className="card warrants-controls" aria-label="權證篩選">
       <p>標的：<b>{targetName ? `${targetName} ${displayTicker(symbol)}` : displayTicker(symbol)}</b></p>
       <SymbolSearch mode="dropdown" includeTaiwanFunds inputLabel="權證標的搜尋" inputPlaceholder="輸入台股代號或名稱" showShortcut={false} localSymbols={taiwanIndices} onSelect={result => {
@@ -165,9 +179,10 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
         navigate({ page: 'warrants', symbol: result.symbol });
       }} />
       {inputError && <p role="alert">{inputError}</p>}
-      <p className="muted">{!priceLoaded || calendarPending ? '正在確認標的價格與交易日曆…' : price === null
+      <p className="muted">{filtersPending ? '正在確認標的價格與交易日曆…' : !basis
         ? '暫無可核實的標的最新價，已停用價內外程度篩選。'
-        : `標的價 ${formatPrice(price, 2)} · 資料日 ${quoteDay}`}</p>
+        : basis.basis === 'quote' ? `標的價 ${formatPrice(basis.price, 2)} · 盤中報價 · 資料日 ${basis.day}`
+        : `標的價 ${formatPrice(basis.price, 2)} · 依 ${basis.day.slice(5).replace('-', '/')} 收盤價（${basis.basis === 'report-close' ? '日報' : basis.basis === 'archive-close' ? '日 K 封存' : '收盤報價'}） · 資料日 ${basis.day}`}</p>
       <div className="warrant-filters">
         <label>認購／認售<select value={type} onChange={event => { setType(event.target.value as typeof type); setOffset(0); }}>
           <option value="">全部</option><option value="call">認購</option><option value="put">認售</option>
@@ -200,30 +215,34 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
         <button type="button" className="ghost-button" onClick={() => { setFrom(''); setTo(''); setDateReset(n => n + 1); setOffset(0); }}>清除到期日</button>
       </>}
     </section>
-    {invalidDateRange ? null : !current ? <p role="status">載入官方權證清單…</p> : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
-      <p className="muted">交易所主檔出表日 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。{warrantMasterNeedsUpdate(file.asOf, now) && '主檔日期早於最近已收盤交易日，最新掛牌可能尚未納入。'}</p>
-      {filtersPending ? <p role="status">確認篩選條件後再查詢報價…</p> : <>
-        <p>符合 {filtered.length.toLocaleString()} 檔{capped ? (scan?.attempted === targets.length
-          ? `，已查前 ${targets.length} 檔` : `，最多查前 ${targets.length} 檔`) : ''}。</p>
-        {effectiveSpreadLimit !== null && <p className="muted">已確認雙邊掛價且價差率 ≤ {effectiveSpreadLimit}%：{quantity(ranked.length)} 檔。尚未查到可用報價的權證不列入。</p>}
-        {capped && <p className="muted">有限額時，優先查最接近價平、再按剩餘交易日較多的權證。未查不代表沒有掛牌或掛價。</p>}
-        {!calendarKnown && minimum > 0 && <p className="muted">暫無可核實的台灣交易日曆，已排除無法確認剩餘交易日的權證；可選「不限制」查看清單。</p>}
-        {calendarKnown && unknownDays > 0 && <p className="muted">{unknownDays.toLocaleString()} 檔無法確認符合剩餘交易日門檻，已排除。</p>}
-        {unknownStrike > 0 && <p className="muted">{unknownStrike.toLocaleString()} 檔缺履約價，未套入價內外篩選。</p>}
-      </>}
-      {key && <div className="warrant-coverage">
-        <div role="status">
-          {guest ? '登入後可查看買賣價與價差率。' : access.status === 'pending' ? '正在確認行情登入狀態…' : scan ? <>
-            <p>已查 {scan.attempted.toLocaleString()}／{targets.length.toLocaleString()} · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較 · 雙邊掛價 {twoSided.toLocaleString()} · 單邊 {oneSided.toLocaleString()}{abnormal > 0 && ` · 價差異常 ${abnormal.toLocaleString()}`}</p>
-            {rankingStatus && <p>{rankingStatus}</p>}
-            {scan.status === 'complete' && until !== undefined && now > until && <p>查詢已超過 60 秒，按「重新整理報價」更新。</p>}
-          </> : access.status === 'ready' ? '載入最佳買賣價…' : null}
-          {access.status === 'quota' && <p>{access.message ?? '目前無法查詢報價，請稍後重試。'}</p>}
+    {invalidDateRange || !current ? null : current.error ? <p role="alert">{current.error} <button type="button" onClick={() => setAttempt(value => nextWarrantListAttempt(value, attempt))}>重試</button></p> : !file ? <p>此標的沒有官方權證清單。</p> : <>
+      <div className="warrant-summary">
+        <p className="muted warrant-source">交易所主檔出表日 上市 {file.asOf.TWSE} · 上櫃 {file.asOf.TPEx}。{warrantMasterNeedsUpdate(file.asOf, now) && '主檔日期早於最近已收盤交易日，最新掛牌可能尚未納入。'} 週一至週五 20:24（台北時間）排程核對交易所主檔；交易所尚未出新檔或來源暫時無法取得時，保留上次公布版本。</p>
+        <div className="warrant-result">
+          {filtersPending ? <p role="status">確認篩選條件後再查詢報價…</p> : <>
+            <p>符合 {filtered.length.toLocaleString()} 檔{capped ? (scan?.attempted === targets.length
+              ? `，已查前 ${targets.length} 檔` : `，最多查前 ${targets.length} 檔`) : ''}。</p>
+            {effectiveSpreadLimit !== null && <p className="muted">已確認雙邊掛價且價差率 ≤ {effectiveSpreadLimit}%：{quantity(ranked.length)} 檔。尚未查到可用報價的權證不列入。</p>}
+            {capped && <p className="muted">有限額時，優先查最接近價平、再按剩餘交易日較多的權證。未查不代表沒有掛牌或掛價。</p>}
+            {!calendarKnown && minimum > 0 && <p className="muted">暫無可核實的台灣交易日曆，已排除無法確認剩餘交易日的權證；可選「不限制」查看清單。</p>}
+            {calendarKnown && unknownDays > 0 && <p className="muted">{unknownDays.toLocaleString()} 檔無法確認符合剩餘交易日門檻，已排除。</p>}
+            {unknownStrike > 0 && <p className="muted">{unknownStrike.toLocaleString()} 檔缺履約價，未套入價內外篩選。</p>}
+          </>}
+          {key && <div className="warrant-coverage">
+            <div role="status">
+              {guest ? '登入後可查看買賣價與價差率。' : access.status === 'pending' ? '正在確認行情登入狀態…' : scan ? <>
+                <p>已查 {scan.attempted.toLocaleString()}／{targets.length.toLocaleString()} · {scan.received.toLocaleString()} 檔有來源結果 · {comparable.toLocaleString()} 檔可比較 · 雙邊掛價 {twoSided.toLocaleString()} · 單邊 {oneSided.toLocaleString()}{abnormal > 0 && ` · 價差異常 ${abnormal.toLocaleString()}`}</p>
+                {rankingStatus && <p>{rankingStatus}</p>}
+                {scan.status === 'complete' && until !== undefined && now > until && <p>查詢已超過 60 秒，按「重新整理報價」更新。</p>}
+              </> : access.status === 'ready' ? '載入最佳買賣價…' : null}
+              {access.status === 'quota' && <p>{access.message ?? '目前無法查詢報價，請稍後重試。'}</p>}
+            </div>
+            {scan?.lastAsOf && <p className="muted">證交所 MIS · {snapshotTime != null ? `收盤快照 · 報價時間（台北）${timeText(snapshotTime)}` : scan.session === 'regular' ? '交易時段即時掛價' : '非交易時段／收盤快照未取得'} · 更新時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
+            {scan?.status === 'loading' && <button type="button" className="ghost-button" onClick={cancel}>取消查詢</button>}
+            {scan && scan.status !== 'loading' && <button type="button" className="ghost-button" disabled={access.status !== 'ready'} onClick={() => { setOffset(0); refresh(); }}>重新整理報價</button>}
+          </div>}
         </div>
-        {scan?.lastAsOf && <p className="muted">證交所 MIS · {snapshotTime != null ? `收盤快照 · 報價時間（台北）${timeText(snapshotTime)}` : scan.session === 'regular' ? '交易時段即時掛價' : '非交易時段／收盤快照未取得'} · 更新時間（台北）{timeText(scan.firstAsOf)}{scan.firstAsOf !== scan.lastAsOf ? ` 至 ${timeText(scan.lastAsOf)}` : ''}</p>}
-        {scan?.status === 'loading' && <button type="button" className="ghost-button" onClick={cancel}>取消查詢</button>}
-        {scan && scan.status !== 'loading' && <button type="button" className="ghost-button" disabled={access.status !== 'ready'} onClick={() => { setOffset(0); refresh(); }}>重新整理報價</button>}
-      </div>}
+      </div>
       <div className="warrant-paging">
         <button className="ghost-button" disabled={pageOffset === 0} onClick={() => setOffset(pageOffset - 1)}>上一頁</button>
         <span>{ranked.length ? pageOffset + 1 : 0} / {pages}</span>
@@ -231,7 +250,12 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
       </div>
       {!filtersPending && !rows.length && <p>{filtered.length > 0 && effectiveSpreadLimit !== null
         ? '目前沒有已取得的雙邊掛價符合價差率上限。' : '沒有符合條件的權證。'}</p>}
-      <div className="warrant-list" aria-label="權證清單">
+      <div className="warrant-list" aria-label="權證清單" data-quotes={guest ? undefined : ''}>
+        {/* Column names of the wide-screen table; each row keeps its own labels for smaller screens and screen readers. */}
+        {rows.length > 0 && <div className="warrant-columns" aria-hidden="true">
+          {['權證', ...(guest ? [] : ['最佳買價', '最佳賣價', '價差率']), '履約價', '行使比例', '到期日', '最後交易日', '價內外程度', '發行商',
+            ...(guest ? [] : ['買量／賣量', '買賣價差（元）'])].map(name => <span key={name}>{name}</span>)}
+        </div>}
         {rows.map(row => {
           const q = quotes[row.symbol];
           const book = q?.status === 'available' ? q : undefined;
@@ -252,7 +276,7 @@ export default function WarrantsPage({ symbol = '2330.TW', navigate }: PageProps
               <div><dt>價內外程度</dt><dd>{formatPercent(moneyness, 1)}</dd></div><div><dt>發行商</dt><dd>{warrantIssuerName(row.issuer)}</dd></div>{!guest && <div><dt>買量／賣量</dt><dd>{quantity(book?.bidSize)}／{quantity(book?.askSize)}</dd></div>}
               {quoteAccess && <div><dt>買賣價差（元）</dt><dd>{formatPrice(difference, 2)}</dd></div>}
             </dl>
-            {!q?.snapshot && <p className="muted">{guest ? '買賣報價需登入' : access.status === 'pending' ? '正在確認行情登入狀態' : q ? <>{q.status === 'source_unavailable' && q.reason ? failureText[q.reason] : statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : capped && !targetSymbols.has(row.symbol) ? '超出本輪查詢上限，未查報價' : '尚未取得報價'}</p>}
+            {!q?.snapshot && <p className={guest ? 'muted warrant-guest-note' : 'muted'}>{guest ? '買賣報價需登入' : access.status === 'pending' ? '正在確認行情登入狀態' : q ? <>{q.status === 'source_unavailable' && q.reason ? failureText[q.reason] : statusText[q.status]}{q.quoteTime != null && <> · {timeText(q.quoteTime)}</>}</> : capped && !targetSymbols.has(row.symbol) ? '超出本輪查詢上限，未查報價' : '尚未取得報價'}</p>}
           </article>;
         })}
       </div>

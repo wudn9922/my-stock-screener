@@ -5,7 +5,65 @@ import { validateWarrantQuotesRequest } from '../../supabase/functions/market-ch
 import { TwseMisClient } from '../../supabase/functions/market-chart/twse-mis';
 import { scanWarrants, type WarrantScan } from '../src/pages/useWarrantQuotes';
 import { currentWarrantList, nextWarrantListAttempt } from '../src/pages/warrantListState';
-import { currentWarrantQuotes, decodeWarrantQuoteBatch, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { currentWarrantQuotes, decodeWarrantQuoteBatch, filterWarrants, filterWarrantSpreads, loadWarrants, sortWarrants, spreadAmount, warrantQuoteScope, warrantCandidates, warrantMoneyness, warrantTradingDays, warrantSpreadIsAbnormal, warrantBookSummary, WARRANT_BATCH, WARRANT_GROUP_MAX, spreadPercent, warrantDate, warrantCompletedDay, warrantMasterNeedsUpdate, warrantIssuerName, warrantFileSchema, warrantQuotesSchema, type Warrant, type WarrantQuote } from '../src/report/warrants';
+import { warrantObservedPrice, warrantReportClose } from '../src/report/warrantUnderlying';
+import { reportSchema } from '../src/report/schema';
+import type { Quote } from '../src/market-data/MarketDataProvider';
+import { TWSE_MIS_SOURCE } from '../src/market-data/YahooNormalizer';
+
+describe('warrant underlying price evidence', () => {
+  const cutoff = '2026-12-21', today = '2026-12-22';
+  const now = Date.parse(today + 'T13:00:00+08:00'), close = Date.parse(cutoff + 'T13:30:00+08:00');
+  const row = { symbol: '2330.TW', asOf: cutoff, close: 110 };
+  const calendar = () => new MarketCalendarStore({ fetcher: async () => Response.json(calendarFixture) });
+  const report = (rows: object[], generatedAt = new Date(close).toISOString(), market = 'TW') => reportSchema.parse({
+    reportDate: today, generatedAt, groups: [{ key: 'g', market, items: rows }],
+  });
+  it('picks the last completed TW session on an open day, a holiday and a weekend; never guesses an uncovered day', async () => {
+    const c = calendar(); await c.ensure(now);
+    const last = (time: string) => warrantCompletedDay(Date.parse(time + '+08:00'), c);
+    expect(last('2026-12-22T13:29:59')).toBe(cutoff);
+    expect(last('2026-12-22T13:30:00')).toBe(today);
+    expect(last('2026-12-25T15:00:00')).toBe('2026-12-24');
+    expect(last('2026-12-26T15:00:00')).toBe('2026-12-24');
+    expect(warrantCompletedDay(now, new MarketCalendarStore())).toBeNull();
+  });
+  it('requires identical stock/date/exchange and an already published post-close report, not its header', async () => {
+    const c = calendar(); await c.ensure(now);
+    const select = (r: ReturnType<typeof report>) => warrantReportClose(r, row.symbol, cutoff, now, c);
+    expect(select(report([{ ...row, status: 'unmatched' }, row]))).toEqual({ price: 110, day: cutoff, basis: 'report-close' });
+    for (const bad of [{ symbol: '2330.TWO' }, { symbol: '2330' }, { asOf: today }, { asOf: '2026-12-18' },
+      { asOf: null }, { status: 'failed' }, { close: 0 }, { close: null }])
+      expect(select(report([{ ...row, ...bad }]))).toBeNull();
+    expect(select(report([row], undefined, 'US'))).toBeNull();
+    expect(select(report([row, { ...row, close: 115 }]))).toBeNull();
+    expect(select(report([row], new Date(close - 1).toISOString()))).toBeNull();
+    expect(select(report([row], new Date(now + 1).toISOString()))).toBeNull();
+    expect(select(report([row], cutoff + 'T17:00:00'))).toBeNull();
+  });
+  it('requires an observed print, and never promotes an old, simulated, pre-close or partial daily quote', async () => {
+    const c = calendar(); await c.ensure(now);
+    const q = (asOf: number): Quote => ({ symbol: row.symbol, price: 115, change: 5, changePercent: 4.55,
+      dataState: 'delayed', asOf, retrievedAt: now / 1000, regularSessionPrint: { price: 115, asOf } });
+    const pick = (value: Quote) => warrantObservedPrice(row.symbol, value, now, cutoff, c);
+    expect(pick(q(now / 1000 - 60))?.basis).toBe('quote');
+    expect(pick(q(close / 1000))?.basis).toBe('closing-print');
+    const mis = { ...q(now / 1000), dataState: 'live' as const, source: TWSE_MIS_SOURCE, regularSessionPrint: undefined };
+    expect(pick(mis)?.basis).toBe('quote');
+    expect(pick({ ...mis, source: 'unverified' })).toBeNull();
+    const end = Date.parse(today + 'T13:30:00+08:00');
+    expect(warrantObservedPrice(row.symbol, { ...q(end / 1000 - 60), retrievedAt: end / 1000 }, end + 1, today, c)).toBeNull();
+    const index = (minute: number) => warrantObservedPrice('^TWII', { ...mis, symbol: '^TWII', asOf: end / 1000 + minute * 60,
+      retrievedAt: end / 1000 + 3600 }, end + 3_600_000, today, c);
+    expect(index(3)).toEqual({ price: 115, day: today, basis: 'closing-print' });
+    expect(index(16)).toBeNull();
+    for (const value of [q(close / 1000 - 1), q(now / 1000 + 1), q(now / 1000 - 3600),
+      { ...q(now / 1000), cacheStatus: 'stale' as const }, { ...q(now / 1000), dataState: 'simulated' as const },
+      { ...q(now / 1000), symbol: '2330.TWO' }, { ...q(now / 1000), regularSessionPrint: undefined }])
+      expect(pick(value)).toBeNull();
+  });
+});
+
 const row = (code: string, type: 'call' | 'put' = 'call'): Warrant => ({ code, symbol: code + '.TW', name: code, type, strikePrice: 100, exerciseRatio: 0.01, expiryDate: '2027-01-10', lastTradingDate: '2027-01-08', issuer: 'Test', market: 'TWSE' });
 const quote = (bid: number | null, ask: number | null, status: WarrantQuote['status'] = 'available'): WarrantQuote => ({ status, bid, ask, quoteTime: 1, bidSize: 1, askSize: 1 });
 const bookFor = (symbol: string, book: WarrantQuote) => ({ [symbol]: book });

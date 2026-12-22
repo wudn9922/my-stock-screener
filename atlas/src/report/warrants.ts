@@ -39,13 +39,17 @@ function warrantDaysThrough(end: string, today: string, calendar: typeof marketC
     .filter(day => includeToday ? day >= today : day > today).length;
 }
 
-/** A provider's release date is not the fetch time or proof of current listing coverage. */
-export function warrantMasterNeedsUpdate(asOf: { TWSE: string; TPEx: string }, now: number, calendar = marketCalendar): boolean {
-  const today = warrantDate(now);
-  const cutoff = calendar.recentSessions('TW', today, 2, new Set()).filter(day => {
+/** The latest actually completed exchange session; holidays and unknown calendars aren't weekdays. */
+export function warrantCompletedDay(now: number, calendar = marketCalendar): string | null {
+  return calendar.recentSessions('TW', warrantDate(now), 2, new Set()).filter(day => {
     const session = calendar.sessionForDate('TW', day);
     return session && now >= session.close * 1000;
-  }).at(-1);
+  }).at(-1) ?? null;
+}
+
+/** A provider's release date is not the fetch time or proof of current listing coverage. */
+export function warrantMasterNeedsUpdate(asOf: { TWSE: string; TPEx: string }, now: number, calendar = marketCalendar): boolean {
+  const cutoff = warrantCompletedDay(now, calendar);
   return cutoff != null && (asOf.TWSE < cutoff || asOf.TPEx < cutoff);
 }
 

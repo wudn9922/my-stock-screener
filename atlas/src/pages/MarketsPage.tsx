@@ -22,10 +22,9 @@ import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { formatDateTime, formatPercent, formatPrice, maDistance, maValue, toneClass } from '../ui/format';
 import { serializeRoute } from '../app/routes';
 import type { BarResult } from '../market-data/MarketDataProvider';
-import { archivedIndexCardPrice } from './indexCardPrice';
+import { indexCardPrice } from './indexCardPrice';
 import { useLiveQuote } from '../ui/useLiveQuote';
-import { reportIndicatorDate, taiwanIndexObservation, usableTaiwanIndexQuote } from './taiwanIndexObservation';
-import { overseasIndexObservation } from './overseasIndexObservation';
+import { reportIndicatorDate } from './taiwanIndexObservation';
 import { marketIndexPeriods, useIndexMaParameters } from '../cloud/indexMaParameters';
 
 export const MARKET_META: Record<MarketKey, { name: string; flag: string }> = {
@@ -57,19 +56,15 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
   const live = useLiveQuote(reported.symbol);
   const [initialDaily, setInitialDaily] = useState<BarResult | null>(null);
   const indicatorDate = reportIndicatorDate(reported.symbol, reported.asOf);
-  const displayLive = indicatorDate ? usableTaiwanIndexQuote(reported.symbol, reported.asOf, live) : live;
   // The same index_configs MAs as the full index chart (report maList while loading or when the read fails).
   const maList = marketIndexPeriods(useIndexMaParameters(), reported.symbol, reported.maList);
-  const quoted = displayLive?.quote ? { ...reported, close: displayLive.quote.price, changePct: displayLive.quote.changePercent } : reported;
-  const archived = archivedIndexCardPrice(reported.symbol, reported.asOf, initialDaily, displayLive);
-  const index = { ...quoted, ...(archived && { close: archived.close, changePct: archived.changePct }), maList };
+  const { close, changePct, observation, day } = indexCardPrice(reported, initialDaily, live);
+  const index = { ...reported, close, changePct, maList };
   // Keep the report's trend/score independent. The numerical distance measures
   // the displayed price against the same published moving average.
   const position = singleMaPosition(index);
   const distanceHint = indicatorDate
     ? '乖離依卡片顯示價格重算；均線值、趨勢與評分來自日報。' : undefined;
-  const observation = archived?.observation ?? taiwanIndexObservation(reported.symbol, reported.asOf, displayLive)
-    ?? overseasIndexObservation(reported.symbol, reported.asOf, displayLive);
   const observationId = useId();
   const tone = toneClass(index.changePct);
   // Phone and tablet draw ▲/▼ plus the unsigned value; the signed text stays for the desktop card.
@@ -93,7 +88,7 @@ function IndexCard({ index: reported, onOpen }: { index: IndexStatus; onOpen: ()
         <div className={`index-card-quote ${tone}`}>
           <b>{formatPrice(index.close)}</b>
           <span className="index-card-change"><i className="index-card-sign">{changeSign}</i>{changeValue}</span>
-          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation">{observation}</small>}
+          {observation && <small id={observationId} className="index-card-live index-card-observation" data-testid="index-observation" title={day ? `資料日 ${day}` : undefined}>{observation}</small>}
         </div>
       </div>
       <TrendBadge trend={index.trend} label={index.trendLabel} />

@@ -35,7 +35,7 @@
 .sentiment-table tr > :first-child { width:24%; padding-inline-start:0; }
 .sentiment-table tr > :last-child { width:21%; padding-inline-end:0; text-align:end; }
 .sentiment-table tbody th { font-size:13px; }
-.sentiment-basis { display:block; margin-top:3px; font-size:12px; font-weight:400; }
+.sentiment-basis { display:block; margin-top:6px; font-size:12px; line-height:1.6; }
 .sentiment-count { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:13px; }
 .sentiment-bar {
   display:flex;
@@ -82,4 +82,44 @@
   .sentiment-sample-notes summary { min-height:44px; align-content:center; cursor:pointer; }
   .sentiment-sample-notes dt { font-weight:600; }
   .sentiment-sample-notes dd { margin:0 0 8px; }
+}
+
+/* Above phone width: name and sample count on one line, then the bar and its sample note across the card. */
+@media not all and (max-width:500px) {
+  .sentiment-table, .sentiment-table tbody { display:block; }
+  .sentiment-table thead {
+    position:absolute;
+    width:1px;
+    height:1px;
+    overflow:hidden;
+    clip-path:inset(50%);
+  }
+  .sentiment-table tbody tr {
+    display:grid;
+    grid-template-columns:minmax(0, 1fr) auto;
+    gap:8px 12px;
+    align-items:baseline;
+    padding:14px 0;
+    border-bottom:1px solid var(--border);
+  }
+  .sentiment-table tbody tr:first-child { padding-top:0; }
+  .sentiment-table tbody tr:last-child { padding-bottom:0; border-bottom:0; }
+  .sentiment-table tbody :is(th, td) { display:block; width:auto; padding:0; border:0; }
+  .sentiment-table tbody th { font-size:15px; }
+  .sentiment-table .sentiment-count { grid-area:1 / 2; color:var(--text-2); }
+  .sentiment-table .sentiment-distribution { grid-area:2 / 1 / auto / -1; min-width:0; }
+  .sentiment-bar { height:14px; }
+  .sentiment-proportions { gap:3px 14px; font-size:13px; }
+}
+@media (min-width:1100px) {
+  .sentiment-summary { display:grid; grid-template-columns:repeat(2, minmax(0, 1fr)); gap:0 24px; align-items:start; }
+  .sentiment-summary > * { grid-column:1 / -1; }
+  .sentiment-summary > .sentiment-editorial { grid-column:1; margin:0; }
+  .sentiment-editorial + .sentiment-summary-markets { grid-column:2; grid-template-columns:minmax(0, 1fr); }
+  .sentiment-highlights-list { display:block; columns:2; column-gap:24px; }
+  .sentiment-highlights-list > li { break-inside:avoid; }
+  .sentiment-method { columns:2; column-gap:24px; }
+  .sentiment-method h2 { column-span:all; }
+  .sentiment-method h3 { break-after:avoid; }
+  .sentiment-method li { break-inside:avoid; }
 }

@@ -73,6 +73,64 @@ class FullMarketBreakoutsTest(unittest.TestCase):
             self.assertEqual(list(market["windows"]), ["1m"])
             self.assertEqual(market["windows"]["1m"]["days"], 21)
 
+    def test_us_regime_reads_current_attempt_history_and_never_borrows_another_session(self):
+        root = Path(self.cache)
+        published, staged, out = root / "breadth-us-history.csv", root / "staged.csv", root / "breakouts.json"
+
+        def build(*extra):
+            with patch.object(full.bo, "MIN_EVALUATED", 1), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(full.main(["--cache-dir", self.cache, "--out", str(out),
+                                            "--breadth-dir", self.cache, *extra]), 0)
+            us = json.loads(out.read_text())["markets"]["us"]
+            self.assertEqual(us["asOf"], "2026-10-08")  # US fixture's trading session, not generatedAt
+            return us["currentRegime"]
+
+        # Neither an earlier nor a later reading may fill the missing trading session.
+        neighbours = "date,pct60\n2026-10-07,75\n2026-10-09,32.3\n"
+        published.write_text(neighbours)
+        staged.write_text(neighbours + "2026-10-08,31.4\n")
+        self.assertIsNone(build())
+        self.assertEqual(build("--us-breadth-history", str(staged)), "weak")
+        self.assertEqual(published.read_text(), neighbours)
+        # Without a successful stage, a published reading for the same session remains usable.
+        published.write_text(neighbours + "2026-10-08,65\n")
+        self.assertEqual(build(), "strong")
+        self.assertEqual(build("--us-breadth-history", str(staged)), "weak")
+
+    def test_late_canonical_row_only_repairs_latest_missing_label_without_recomputing_or_archiving(self):
+        root = Path(self.cache)
+        out, history = root / "breakouts.json", root / "breadth-us-history.csv"
+        args = ["--fill-missing-us-regime", "--out", str(out), "--breadth-dir", self.cache]
+        report = self.build()
+        report["markets"]["us"]["currentRegime"] = None
+        saved = json.dumps(report).encode()
+        out.write_bytes(saved)
+        archive = root / "breakouts-archive" / f"{report['asOf']}.json"
+        archive.parent.mkdir()
+        archive.write_bytes(saved)
+        # Both dates are present, neither is this report's US data day.
+        history.write_text("date,pct60\n2026-10-07,75\n2026-10-09,32.3\n")
+        with patch.object(full, "load_inputs", side_effect=AssertionError("should not load daily bars")), \
+                patch.object(full.bo, "MIN_EVALUATED", 1):
+            self.assertEqual(full.main(args), 0)
+            self.assertEqual(out.read_bytes(), saved)
+            history.write_text("date,pct60\n2026-10-08,31.4\n")
+            self.assertEqual(full.main(args), 0)
+            report["markets"]["us"]["currentRegime"] = "weak"
+            self.assertEqual(json.loads(out.read_text()), report)  # includes generatedAt, TW, cohorts and dates
+            repaired = out.read_bytes()
+            history.write_text("date,pct60\n2026-10-08,80\n")
+            self.assertEqual(full.main(args), 0)
+            self.assertEqual(out.read_bytes(), repaired)  # existing label isn't a repair target
+            us = report["markets"]["us"]
+            us.update(currentRegime=None, update={"status": "retained"})
+            retained = json.dumps(report).encode()
+            out.write_bytes(retained)
+            self.assertEqual(full.main(args), 0)
+            self.assertEqual(out.read_bytes(), retained)
+        self.assertEqual(archive.read_bytes(), saved)
+        self.assertFalse((root / "breakouts-history.json").exists())
+
     def test_missing_or_incomplete_history_does_not_shrink_the_listing(self):
         os.remove(full.uc.bars_path(self.cache, "MICRO"))
         self.state["symbols"]["LARGE"].pop("full")
