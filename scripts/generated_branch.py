@@ -157,6 +157,39 @@ def matches(path, patterns):
                ("**" in p or path.count("/") == p.count("/")) for p in patterns)
 
 
+# Full-market files that a single-stock page would otherwise download whole.
+STOCK_SLICES = {"tw-chips": "stocks", "tw-monthly-revenue": "items"}
+
+
+def write_stock_slices(report):
+    """Copy each full file into <name>/<3rd and 4th code digits>.json, every other field unchanged.
+
+    Only the assembled site holds these copies; the browser (atlas/src/report/stockSlice.ts) reads the
+    full file when they are missing, so an unreadable source never blocks a deployment.
+    """
+    count = 0
+    for name, field in STOCK_SLICES.items():
+        try:
+            document = json.loads((report / f"{name}.json").read_text(encoding="utf-8"))
+            groups = {}
+            for symbol, value in document[field].items():
+                if re.fullmatch(r"[0-9]{4,6}[A-Z]?\.(TW|TWO)", symbol):
+                    groups.setdefault(symbol[2:4], {})[symbol] = value
+            bodies = {digits: json.dumps({**document, field: stocks}, ensure_ascii=False, allow_nan=False,
+                                         separators=(",", ":")).encode()
+                      for digits, stocks in groups.items()}
+        except FileNotFoundError:
+            continue
+        except (ValueError, KeyError, TypeError, AttributeError) as error:
+            print(f"::warning::No per-stock slices for {name}.json: {type(error).__name__}")
+            continue
+        (report / name).mkdir(exist_ok=True)
+        for digits, body in bodies.items():
+            (report / name / f"{digits}.json").write_bytes(body)
+        count += len(bodies)
+    return count
+
+
 class Storage:
     def __init__(self, config=CONFIG):
         self.config = json.loads(Path(config).read_text())
@@ -530,10 +563,11 @@ class Storage:
             entries.update({p: e for p, e in overlay.items() if p.startswith("docs/")})
         dest.mkdir(parents=True)
         self.write_blobs(entries, dest, "docs/")
+        slices = write_stock_slices(dest / "report")
         size = sum(p.stat().st_size for p in dest.rglob("*") if p.is_file())
         if size >= 1_000_000_000:
             raise ValueError(f"Pages artifact {size} bytes exceeds the 1 GB limit")
-        report = f"Pages: {len(entries)} files, {size:,} bytes ({size / 2**20:.2f} MiB); limit 1,000,000,000 bytes"
+        report = f"Pages: {len(entries) + slices} files, {size:,} bytes ({size / 2**20:.2f} MiB); limit 1,000,000,000 bytes"
         print(report)
         if os.environ.get("GITHUB_STEP_SUMMARY"):
             with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:

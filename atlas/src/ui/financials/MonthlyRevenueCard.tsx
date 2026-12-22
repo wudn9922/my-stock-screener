@@ -5,7 +5,7 @@ import { BarChart } from './BarChart';
 
 export function MonthlyRevenueCard({ symbol }: { symbol: string }) {
   const [attempt, setAttempt] = useState(0);
-  const file = useMonthlyRevenue(true, attempt);
+  const file = useMonthlyRevenue(true, attempt, symbol);
   const [selected, setSelected] = useState<number | null>(null);
   const item = file?.items[symbol];
   const notice = monthlyRevenueCoverageNotice(file);
