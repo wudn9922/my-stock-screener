@@ -75,6 +75,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
+import revenue_consistency
 
 TIMESERIES_URL = (
     "https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}"
@@ -396,6 +397,11 @@ def parse_timeseries(payload, today, currency=None, market="US", *, explicit_uni
                     # Never mixed into a series of another currency (e.g. a USD conversion of a TWD statement)
                     if any(other_currency(kinds.get(kind) or {}, chosen) for kind in sources):
                         parsed["skipped"] += 1
+            # Yahoo stopped publishing TotalRevenue in December 2026. Its gross profit is that total less the cost of
+            # revenue, so the two lines give it back; OperatingRevenue leaves other income out and is not the same.
+            total = revenue_consistency.statement_total({"cost": row.get("costOfRevenue"), "gross": row.get("grossProfit")})
+            if row.get("revenue") is None and total is not None:
+                row["revenue"] = clean_value(total)
             # Share counts alone (e.g. every other point in a foreign currency) do not make a period
             if any(field != "dilutedShares" for field in row):
                 parsed[frequency][end] = row

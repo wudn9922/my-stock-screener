@@ -157,6 +157,24 @@ class ParseTest(unittest.TestCase):
         self.assertTrue(all("interestExpense" not in row for row in annual.values()))
         self.assertIn("interestExpense", quarterly["2025-03-29"])
 
+    def test_revenue_comes_back_from_cost_and_gross_profit_when_yahoo_omits_the_total(self):
+        # SKT 2026-09-30 as published since December 2026: TotalRevenue is empty, OperatingRevenue leaves income out.
+        def points(kind, values):
+            return {"meta": {"type": [kind]}, kind: [
+                {"asOfDate": end, "periodType": "3M", "currencyCode": "USD", "reportedValue": {"raw": value}}
+                for end, value in values.items()]}
+        payload = {"timeseries": {"result": [
+            {"meta": {"type": ["quarterlyTotalRevenue"]}},
+            points("quarterlyOperatingRevenue", {"2026-03-31": 145_742_000.0, "2026-06-30": 150_545_000.0}),
+            points("quarterlyCostOfRevenue", {"2026-03-31": 46_733_000.0, "2026-06-30": 45_473_000.0}),
+            points("quarterlyGrossProfit", {"2026-03-31": 103_684_000.0}),
+            points("quarterlyNetIncome", {"2026-03-31": 28_051_000.0, "2026-06-30": 32_984_000.0})]}}
+        quarterly = fin.parse_timeseries(payload, TODAY)["quarterly"]
+        self.assertEqual(quarterly["2026-03-31"]["revenue"], 150_417_000)
+        self.assertNotIn("revenue", quarterly["2026-06-30"])
+        payload["timeseries"]["result"][0] = points("quarterlyTotalRevenue", {"2026-03-31": 150_000_000.0})
+        self.assertEqual(fin.parse_timeseries(payload, TODAY)["quarterly"]["2026-03-31"]["revenue"], 150_000_000)
+
     def test_tw_currency_guard(self):
         parsed = fin.parse_timeseries(fixture("yahoo_tw_2330.json"), TODAY)
         self.assertEqual(parsed["currency"], "TWD")
