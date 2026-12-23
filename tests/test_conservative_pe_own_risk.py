@@ -177,9 +177,16 @@ class SoldBusinessTest(Base):
         self.write(**base, netIncome=[100e6, 100e6, 700e6, 100e6, 100e6], totalDebt=[1e9, 1e9, 1e9, 3e9, 3e9],
                    interestExpense=[10e6, 10e6, 10e6, 10e6, 60e6])
         row, = q.own_size_receipts(company(), TODAY, financials=self.folder)
-        # 150 more interest a year, at the 0.8 share kept after tax or its cap, falls on the 400 that remain.
-        self.assertEqual(row["number"], "75.0%")
+        # 150 more interest a year costs 120 after tax, 30 percent of the 400 that remain without the sale.
+        self.assertEqual(row["number"], "72.0%")
         self.assertIn("新增的利息付滿一年", row["excerpt"])
+
+    def test_a_year_that_earned_nothing_else_stops_at_the_cap(self):
+        self.write(pretaxIncome=[0] * 5, taxProvision=[0, 0, 0, 0, -1], netIncome=[0, 0, 100e6, 0, 0], totalDebt=[1e9, 1e9, 1e9, 3e9, 3e9],
+                   interestExpense=[10e6, 10e6, 10e6, 10e6, 60e6])
+        row, = q.sold_business_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual(row["cap"], .8)
+        self.assertIn("以八成為上限", row["excerpt"])
 
     def test_a_steady_gap_or_a_missing_quarter_is_no_sold_business(self):
         base = dict(pretaxIncome=[125e6] * 5)

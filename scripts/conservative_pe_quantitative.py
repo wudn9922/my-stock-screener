@@ -437,7 +437,7 @@ def sold_business_receipts(public, today, *, financials=None):
     text = [f"依公司截至 {end} 的季報計算（程式計算）：近四季淨利 {sum(net) / 1e6:,.0f} {unit}，其中 {amount / 1e6:,.0f} {unit}"
             f"（{gone * 100:.1f}%）是截至 {day} 那季來自繼續營業以外的一次性利益（通常是賣掉或分拆業務），不會每年都有"]
     raw, interest = gone, new_interest(public, financials)
-    if interest and (part := interest[0] / (1 - gone)) >= INTEREST_MIN_SHARE and part < 1:
+    if interest and gone < 1 and (part := interest[0] / (1 - gone)) >= INTEREST_MIN_SHARE and part < 1:
         raw = without_unusual(part, gone)
         text.append(f"最近一季利息費用 {interest[1] / 1e6:,.0f} {unit}，照這樣付一整年，會再讓其餘淨利少 {part * 100:.1f}%")
     share = round(min(SOLD_CAP, raw), 3)
@@ -560,7 +560,8 @@ def new_interest(public, financials=None):
     if debt[-1] < INTEREST_DEBT_GROWTH * debt[0] or interest[-1] < INTEREST_DEBT_GROWTH * interest[0] or extra <= 0:
         return None
     before_tax = sum(pretax[1:]) if None not in pretax[1:] else 0
-    kept = min(1.0, max(.6, sum(net[1:]) / before_tax)) if before_tax > 0 else .8
+    # Net income above pre-tax income holds a sale or a tax credit, and says nothing about the tax on interest.
+    kept = max(.6, sum(net[1:]) / before_tax) if before_tax >= sum(net[1:]) else .8
     return extra * kept / sum(net[1:]), interest[-1], interest[0], extra
 
 
