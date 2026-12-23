@@ -197,15 +197,13 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   expect(f.urls.some((url) => url.startsWith('https://api.mexc.com/'))).toBe(false);
 });
 
-test('connected futures load on reopen, refresh each minute and retain data/time on failure without touching spot', async ({
+test('connected futures load on reopen, one sync completes the total, and a failed refresh keeps data/time and spot', async ({
   page,
 }, info) => {
   const f = await setup(page);
   await enterKeys(page);
   await confirmCosts(page);
   f.setFutures(preciseFuturesResponses());
-  const previousDocuments = structuredClone(f.documents),
-    previousConnections = structuredClone(f.connections);
   let resume!: () => void;
   const gate = new Promise<void>((resolve) => {
     resume = resolve;
@@ -228,7 +226,13 @@ test('connected futures load on reopen, refresh each minute and retain data/time
   await expect(region).toContainText('-0.12 USDT');
   await expect(region).toContainText('+1.25 USDT');
   const reads = () => f.bodies.filter((b) => b.action === 'holdings.mexc.futures').length;
+  const syncs = () => f.bodies.filter((b) => b.action === 'holdings.mexc.sync').length;
+  const total = panel(page).getByRole('region', { name: '帳戶本金摘要' })
+    .locator('div').filter({ has: page.locator('dt', { hasText: '帳戶總值' }) }).locator('dd');
   expect(reads()).toBe(1);
+  // The connection was saved moments ago, so the exchange cooldown still holds the first sync back.
+  expect(syncs()).toBe(0);
+  await expect(total).toHaveText('—');
   const time = region.getByTestId('mexc-futures-time');
   const firstTime = (await time.textContent())!;
   await region.locator('header').evaluate((el) => el.scrollIntoView({ block: 'center' }));
@@ -237,17 +241,21 @@ test('connected futures load on reopen, refresh each minute and retain data/time
     path: info.outputPath('mexc-futures-auto-load.png'),
   });
   await tick(page, f, 61000);
-  await expect.poll(reads).toBe(2);
+  await expect.poll(syncs).toBe(1); // Well inside five minutes of the saved sync.
+  await expect(total).toContainText('USDT');
   await expect(time).not.toHaveText(firstTime);
   const successfulTime = (await time.textContent())!;
+  const previousDocuments = structuredClone(f.documents),
+    previousConnections = structuredClone(f.connections);
   f.setFutures({ ...preciseFuturesResponses(), [assetsPath]: null });
   await tick(page, f, 61000);
+  await expect.poll(reads).toBe(2);
   await expect(region).toContainText('合約資料暫時無法讀取，保留上次成功資料。');
   await expect(region).toContainText('-0.12 USDT');
   await expect(time).toHaveText(successfulTime);
   expect(f.documents).toEqual(previousDocuments);
   expect(f.connections).toEqual(previousConnections);
-  expect(f.bodies.filter((b) => b.action === 'holdings.mexc.sync')).toHaveLength(0);
+  expect(syncs()).toBe(1);
   await region.locator('header').evaluate((el) => el.scrollIntoView({ block: 'center' }));
   await page.clock.runFor(100);
   await page.screenshot({ path: info.outputPath('mexc-futures-retained.png') });
