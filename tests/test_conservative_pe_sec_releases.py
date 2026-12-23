@@ -72,6 +72,14 @@ class SecReleaseTests(unittest.TestCase):
         self.assertNotIn("99%", text)
         self.assertLessEqual(len(text), releases.EXCERPT_LIMIT)
 
+    def test_excerpt_leaves_out_file_names_contacts_and_accounting_notes(self):
+        story = "Example Corp reported net income of $389.3 million for the third quarter of 2026."
+        text = releases.excerpt("\n".join((
+            "a2026q3exampleearningsreleasee.htm", "EXAMPLE CORP Q3 2026 EXHIBIT 99.1", "From: Pat Example (media relations)",
+            "pat.example@example.com and others", "Sam Example (investment community)", "$ in millions, except per share data",
+            "Note: The metrics included within the outlook are non-GAAP financial measures.", story)))
+        self.assertEqual(text, story)
+
     def test_candidates_are_recent_earnings_filings_of_covered_us_symbols(self):
         data = radar({}, {"accession": "0000796343-26-000100", "date": "2026-11-01"},
                       {"symbol": "XYZ", "symbols": ["XYZ"], "items": ["5.02"]},
