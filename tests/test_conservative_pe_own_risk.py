@@ -265,7 +265,9 @@ class SameNameTest(unittest.TestCase):
         with patch.object(pe, "taiwan_names", return_value=frozenset({"中菲行", "長榮航", "台塑化"})):
             for alias, text, same in (("中菲", "中菲行第三季獲利創高", False), ("中菲", "中菲南海衝突升溫 股市震盪", False),
                                       ("中菲", "中菲電腦前三季 EPS 2.1 元", True), ("長榮", "長榮航訂單看增", False),
-                                      ("長榮", "長榮、長榮航 11 月營收出爐", True), ("東洋", "*ST東洋公告", False)):
+                                      ("長榮", "長榮、長榮航 11 月營收出爐", True), ("東洋", "*ST東洋公告", False),
+                                      ("新產", "松瑞藥財報／獲利增七成 新產線將帶動第4季營收", False), ("新產", "新產11月營收年減0.06%", True),
+                                      ("大成", "三大成長動能帶動營收", False), ("資通", "《資服股》資通助亞力ERP上雲", True)):
                 self.assertEqual(pe.names_taiwan_company(alias, text), same, text)
 
     def test_the_catalog_lists_the_longer_names(self):

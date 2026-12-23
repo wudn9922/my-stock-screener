@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_sec_discussion as discussion
 from scripts import conservative_pe_sec_legal as legal
 from scripts import conservative_pe_sec_releases as releases
 from tests.test_conservative_pe_sec_releases import BASELINE, NOW
@@ -185,6 +186,15 @@ class LegalFetchTests(unittest.TestCase):
         self.assertEqual((found["url"], found["form"]), (DOC + "#mdna", "10-Q"))
         self.assertEqual(found["excerpt"], "Net income decreased 24% to $80 million, primarily due to higher claims costs in our health segment.")
         self.pages[DOC] = NOTE.encode()
+
+    def test_good_news_gives_way_to_what_got_worse(self):
+        good = ["Net income increased 31% to $847 million, primarily driven by lower expenses across the group.",
+                "Depreciation and amortization expense decreased $12 million primarily due to lower amortization."]
+        bad = ["The increase in net income was partially offset by $18.6 million of higher depreciation expense due to new software.",
+               "Net income decreased 24% to $80 million, primarily due to higher claims costs in our health segment."]
+        self.assertEqual(discussion.discussion_excerpt("\n".join(good + bad), limit=240), "\n".join(bad))
+        lucky = "Net income increased 31% to $847 million, primarily driven by $104 million of lower catastrophes."
+        self.assertGreater(discussion.weight(lucky), discussion.weight(good[0]))
 
     def test_nothing_without_a_discussion(self):
         self.fetch()

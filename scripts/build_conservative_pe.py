@@ -507,12 +507,17 @@ def taiwan_names():
 
 
 COUNTRY_PAIR = re.compile(r"[中美日韓台菲印越泰英法德俄澳]{2}")
+# Ordinary words that hold a listed company's two-character name (新產 in 新產線, 大成 in 擴大成長).
+ORDINARY = re.compile(r"新產[線品能業]|數字(?:化|資產|貨幣|人民幣|經濟|轉型|金融|會|創)|創意(?:產業|設計|園區|十足|料理|思維|人才)|"
+                      r"資通(?:安全|安|訊)|進階(?:版|製程|封裝|功能|應用)|(?:工商|中國|旺旺中)時報|時報(?:導|記者|周刊)|"
+                      r"大成[長功本果]|[算電主全努]力成")
 DIPLOMACY = re.compile(r"南海|海警|海巡|外交|領海|仁愛礁|黃岩島|軍演|總統|兩國|雙邊|會談")
 
 
 def names_taiwan_company(alias, text):
     """Whether a Chinese text names this company, not a mainland share under special treatment (*ST東洋), a longer
-    listed name that starts the same (中菲行 for 中菲, 長榮航 for 長榮) or two countries (中菲南海)."""
+    listed name that starts the same (中菲行 for 中菲, 長榮航 for 長榮), an ordinary word or two countries (中菲南海)."""
+    text = ORDINARY.sub(" ", text)
     for longer in taiwan_names():
         if alias in longer and longer != alias:
             text = text.replace(longer, " ")
@@ -2307,7 +2312,8 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A news item with an excerpt is the company's own SEC filing: an earnings release, management's "
                   "discussion in its latest 10-Q or 10-K (its own reasons for what got worse: name the one that bears most on yearly "
-                  "earnings, with its figure), or the lawsuits and contingencies note (amounts, settlements, rulings, reserves); "
+                  "earnings, with its figure; for an insurer or lender, gains from unusually low catastrophes, claims or credit losses, or from "
+                  "released reserves, can fall away: name that with its figure), or the lawsuits and contingencies note (amounts, settlements, rulings, reserves); "
                   "read it before the headlines and cite its id like any news item. Input:\n" + delimiter)
     if any(row.get("snippet") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
