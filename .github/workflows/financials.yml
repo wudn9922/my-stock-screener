@@ -143,6 +143,11 @@ jobs:
         working-directory: atlas
         run: python -u scripts/build_growth.py
 
+      # 財報頁空白格的原因（來源沒有／等待／未確認）與半年報、年報公司：由 financials/index.json 離線整理成小檔給前端。
+      - name: Build the reasons for blank statement cells (offline)
+        if: ${{ !cancelled() && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' }}
+        run: python -u scripts/build_statement_gaps.py
+
       - name: Record financial consistency review without changing statements
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
         working-directory: atlas

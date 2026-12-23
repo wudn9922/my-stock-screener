@@ -4,7 +4,8 @@ import { ArrowLeftRight } from 'lucide-react';
 import { actualFiscalEnd, type FinancialHistory } from '../../fundamentals/FinancialHistory';
 import type { MetricResult } from '../../fundamentals/financialMetrics';
 import { RESTATED_EPS_HELP, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
-import { STATEMENT_TABS, statementRows, type StatementId } from '../../fundamentals/financialStatements';
+import { STATEMENT_TABS, statementRows, type StatementId, type StatementRow } from '../../fundamentals/financialStatements';
+import type { StatementGaps } from '../../report/statementGaps';
 import { formatDateTime } from '../format';
 import { FinancialNote } from './FinancialNote';
 import {
@@ -44,7 +45,36 @@ const writeShowYoy = (show: boolean) => {
 const adjustedTitle = (result: MetricResult): string | undefined =>
   result.basis === 'restated' || (result.comparable != null && result.comparable !== result.value) ? result.notes.join('；') : undefined;
 
-export function StatementTable({ history, view, epsBasis = 'restated', statement: controlledStatement, onStatement }: { history: FinancialHistory; view: FinancialsView; epsBasis?: EpsDisplayBasis; statement?: StatementId; onStatement?: (statement: StatementId) => void }) {
+/** Rows of the file itself: a figure calculated from them would only repeat the same reason. */
+const EXPLAINED_ROWS = new Set(['revenue', 'netIncome', 'eps', 'totalAssets', 'equity', 'operatingCashFlow']);
+
+/** The blanks of the table whose reason is known, rows with the same periods and reason together. */
+function gapLines(gaps: StatementGaps | null | undefined, rows: readonly StatementRow[], view: FinancialsView): { what: string; why: string }[] {
+  if (!gaps) return [];
+  const quarterly = view.kind === 'quarterly';
+  const ends = view.labels.map((label) => label.end);
+  const name = (end: string) => view.labels.find((label) => label.end === end)!.long;
+  const lines = gaps.holes(view.kind, ends).map((hole) => ({ what: `${name(hole.from)} 到 ${name(hole.to)} 之間缺${quarterly ? '季報' : '年報'}`, why: hole.text }));
+  if (quarterly && gaps.frequency) return [{ what: '單季數字', why: gaps.frequency }, ...lines];
+  const found = new Map<string, { labels: string[]; periods: string; why: string }>();
+  for (const row of rows) {
+    if (!EXPLAINED_ROWS.has(row.id)) continue;
+    const periods = new Map<string, string[]>();
+    row.results.forEach((result, index) => {
+      const why = result.value === null ? gaps.why(view.kind, result.reason, ends, index) : null;
+      if (why) periods.set(why, [...(periods.get(why) ?? []), view.labels[index]!.long]);
+    });
+    for (const [why, list] of periods) {
+      const text = list.length > 3 ? `${list[0]} 到 ${list.at(-1)}，共 ${list.length} ${quarterly ? '季' : '年'}` : list.join('、');
+      const entry = found.get(why + text) ?? { labels: [], periods: text, why };
+      entry.labels.push(row.label);
+      found.set(why + text, entry);
+    }
+  }
+  return [...lines, ...[...found.values()].map(({ labels, periods, why }) => ({ what: `${labels.join('、')}（${periods}）`, why }))];
+}
+
+export function StatementTable({ history, view, gaps, epsBasis = 'restated', statement: controlledStatement, onStatement }: { history: FinancialHistory; view: FinancialsView; gaps?: StatementGaps | null; epsBasis?: EpsDisplayBasis; statement?: StatementId; onStatement?: (statement: StatementId) => void }) {
   const [localStatement, setLocalStatement] = useState<StatementId>('income');
   const statement = controlledStatement ?? localStatement;
   const [showYoy, setShowYoy] = useState<boolean>(readShowYoy);
@@ -71,6 +101,7 @@ export function StatementTable({ history, view, epsBasis = 'restated', statement
   const order = series.end.map((_, index) => index).reverse();
   const quarterly = view.kind === 'quarterly';
   const rows = useMemo(() => statementRows(history, view.kind, statement, epsBasis), [history, view.kind, statement, epsBasis]);
+  const blanks = useMemo(() => gapLines(gaps, rows, view), [gaps, rows, view]);
   const title = STATEMENT_TABS.find((tab) => tab.id === statement)!.label;
   const periodTitle = (index: number) => (quarterly ? view.labels[index]!.long.replace('FY20', 'FY') : view.labels[index]!.long);
 
@@ -145,7 +176,7 @@ export function StatementTable({ history, view, epsBasis = 'restated', statement
                       <td
                         key={series.end[index]}
                         className={classes || undefined}
-                        title={value === null ? (result.reason ?? undefined) : derived ? `推算：${result.formula}` : adjustedTitle(result)}
+                        title={value === null ? (gaps?.why(view.kind, result.reason, series.end, index) ?? result.reason) : derived ? `推算：${result.formula}` : adjustedTitle(result)}
                       >
                         <span className="fin-cell-value">
                           {value === null ? '—' : formatNumber(value, digits)}
@@ -177,6 +208,11 @@ export function StatementTable({ history, view, epsBasis = 'restated', statement
           </tbody>
         </table>
       </div>
+      {blanks.length > 0 && (
+        <FinancialNote className="source-note fin-table-note fin-gap-note" label={`為什麼有空白（${blanks.length} 項）`}>
+          {blanks.map(({ what, why }) => <p key={what + why}>{what}：{why}。</p>)}
+        </FinancialNote>
+      )}
       <FinancialNote className="source-note fin-table-note" label="數字表說明"><p>
         數字表顯示所有已取得期別。最新期在最左側，向右捲動看較早期別。資本支出、股利、庫藏股以正數表示流出。「—」為無資料或不適用，滑鼠移上或長按可看原因。每格下方的小字為年增率（同期比較：季度對去年同季；年度對前一年），可用右上角「顯示年增率」關閉。
       </p></FinancialNote>
