@@ -72,6 +72,7 @@ CHAT_OVERHEAD_TOKENS = 128
 GROQ_DAILY_TOKENS = 200_000
 GROQ_MINUTE_TOKENS = 8_000
 PROVIDER_MAX_WAIT = 60
+OPENROUTER_BUSY_WAIT = 25
 GROQ_RECEIPTED_MIN_GAP = 2  # Without a complete minute receipt keep the configured 60s pacing.
 NEWS_INTERVAL = 2
 RUN_SECONDS = 45 * 60
@@ -1726,6 +1727,21 @@ def free_error_code(response):
             f"retry_after={safe_label(response.headers.get('Retry-After'))}")
 
 
+def openrouter_allowance_spent(response):
+    """True when a 429 says the account's free requests are used up, not that the model is briefly busy."""
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        error = None
+    error = error if isinstance(error, dict) else {}
+    meta = error.get("metadata")
+    inner = meta.get("headers") if isinstance(meta, dict) else None
+    left = response.headers.get("X-RateLimit-Remaining") or (
+        inner.get("X-RateLimit-Remaining") if isinstance(inner, dict) else None)
+    said = str(error.get("message"))
+    return "per-day" in said or (str(left) == "0" and "per-min" not in said)
+
+
 def zro_model_matches(actual):
     # The answer may name the model with Zro's 'zro/' prefix or a dated snapshot (e.g. -1214).
     return isinstance(actual, str) and re.fullmatch(r"(?:zro/)?deepseek-v4\.1-flash(?:-[0-9]{4,8})?", actual) is not None
@@ -2650,6 +2666,21 @@ class Providers:
                 factor = 2 ** min(3, self.rate_limit_streak[provider] - 1)
                 backoff = min(PROVIDER_COOLDOWN, row["min_interval_seconds"] * factor)
                 self.cooling[provider] = self.clock() + max(backoff, wait)
+                raise last_error
+            if reason == "http-429" and provider == AA_ROUTE:
+                # Free models are often briefly busy upstream (owner-run fills have their own waits).
+                # Only a spent request allowance ends the route for this run.
+                print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
+                if openrouter_allowance_spent(response):
+                    self.disabled.add(provider)
+                    raise last_error
+                busy = max(OPENROUTER_BUSY_WAIT * (attempt + 1), provider_wait or 0)
+                if attempt < 2 and not single_attempt and busy <= PROVIDER_MAX_WAIT \
+                        and self.deadline - self.clock() >= busy + minimum_budget \
+                        and provider_available(self.state, row, self.current(), prompt):
+                    delay = busy
+                    continue
+                self.cool_down(provider, symbol)
                 raise last_error
             if not retryable:
                 if reason != UNFINISHED_JSON or self.cut_streak[provider] >= CUT_LIMIT:

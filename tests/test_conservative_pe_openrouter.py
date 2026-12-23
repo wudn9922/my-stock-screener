@@ -153,6 +153,32 @@ class FreeProviderTests(unittest.TestCase):
         self.session.post.assert_called_once()
         self.assertEqual(m.provider_usage(provider.state, self.row, NOW)["attempts"], 1)
 
+    def test_busy_free_model_is_tried_again_and_only_a_spent_allowance_ends_the_route(self):
+        route = m.aa_openrouter_provider(MODEL, 50)
+        busy = response(429, payload={"error": {"code": 429, "message": "temporarily rate-limited upstream " + KEY}})
+        self.session.post.side_effect = [busy, busy, completion()]
+        provider = self.provider(**dict(route, daily_limit=5))
+        with redirect_stdout(StringIO()) as log:
+            self.assertEqual(provider.call(m.AA_ROUTE, "test")[1], MODEL)
+        self.assertNotIn(KEY, log.getvalue())
+        self.assertGreaterEqual(sum(call.args[0] for call in provider.sleep.call_args_list), 75)
+        self.assertEqual(m.provider_usage(provider.state, route, NOW)["attempts"], 3)
+
+        self.session.post.side_effect = [busy] * 3
+        provider = self.provider(**dict(route, daily_limit=9))
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(m.ProviderTransient, "http-429"):
+            provider.call(m.AA_ROUTE, "test", "V")
+        self.assertNotIn(m.AA_ROUTE, provider.disabled)
+        self.assertIn(m.AA_ROUTE, provider.cooling)
+
+        spent = {"error": {"code": 429, "message": "Rate limit exceeded: free-models-per-day",
+                           "metadata": {"headers": {"X-RateLimit-Remaining": "0"}}}}
+        self.session.post.side_effect = [response(429, payload=spent)]
+        provider = self.provider(**dict(route, daily_limit=9))
+        with redirect_stdout(StringIO()), self.assertRaisesRegex(m.ProviderTransient, "http-429"):
+            provider.call(m.AA_ROUTE, "test")
+        self.assertIn(m.AA_ROUTE, provider.disabled)
+
     def test_unverified_route_or_cost_stops_further_requests(self):
         for change in (dict(model=MODEL.removesuffix(":free")), dict(usage={}), dict(usage=None),
                        dict(usage={"cost": False}), dict(usage={"cost": 0.0001})):
