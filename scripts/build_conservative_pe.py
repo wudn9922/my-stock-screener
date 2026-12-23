@@ -935,6 +935,62 @@ def operating_segments(body, period_end, currency, *, cik=None):
     return SegmentParse({}, "no-segment-facts")
 
 
+PRODUCT_AXES = {"srt:ProductOrServiceAxis", "us-gaap:ProductOrServiceAxis"}
+REVENUE_CONCEPTS = ("us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax",
+                    "us-gaap:RevenueFromContractWithCustomerIncludingAssessedTax", "us-gaap:Revenues",
+                    "us-gaap:SalesRevenueNet")
+# Names that say nothing about what is sold, or that add several products up.
+NO_PRODUCT = re.compile(r"(?:Net )?(?:Products?|Services?|Goods|Sales|Revenues?)(?: (?:And|Net) (?:Services?|Products?|Other|Sales|Revenues?))?"
+                        r"|.*\b(?:Other|Total|Excluding|Miscellaneous|Eliminations?|Subtotal)\b.*", re.I)
+PRODUCT_ITEMS = 12
+
+
+def product_sales(body, period_end, currency):
+    """{"revenue": total, "products": {name: amount}} of the filing's fiscal year, or {} when it tags none."""
+    if not date(period_end):
+        return {}
+    tree = html.fromstring(body)
+    units = {u.get("id"): u[0].text_content().strip() for u in tree.iter("xbrli:unit")
+             if len(u) == 1 and u[0].tag == "xbrli:measure"}
+    contexts = {}
+    for context in tree.iter("xbrli:context"):
+        members = [(d.get("dimension"), d.text_content().strip()) for d in context.iter("xbrldi:explicitmember")]
+        start, end = xbrl_text(context, "xbrli:startdate"), xbrl_text(context, "xbrli:enddate")
+        if (len(members) > 1 or members and members[0][0] not in PRODUCT_AXES or next(context.iter("xbrldi:typedmember"), None) is not None
+                or end != period_end or not date(start)
+                or not 330 <= (dt.date.fromisoformat(end) - dt.date.fromisoformat(start)).days <= 400):
+            continue
+        contexts[context.get("id")] = members[0][1] if members else None
+    amounts = defaultdict(lambda: defaultdict(list))
+    for fact in tree.iter("ix:nonfraction"):
+        name, ref = fact.get("name", ""), fact.get("contextref")
+        if name in REVENUE_CONCEPTS and ref in contexts and units.get(fact.get("unitref")) == f"iso4217:{currency}":
+            if (value := xbrl_amount(fact)) is not None:
+                amounts[name][contexts[ref]].append(value)
+    totals = [value for name in REVENUE_CONCEPTS if (value := resolve_amount(amounts[name].pop(None, []) or [(Decimal(0), None)]))]
+    if not totals or max(totals) <= 0:
+        return {}
+    total, best = max(totals), {}
+    for rows in amounts.values():
+        products = {}
+        for member, observations in rows.items():
+            local = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", member.rpartition(":")[2].removesuffix("Member"))[:80].strip()
+            value = resolve_amount(observations)
+            if local and not NO_PRODUCT.fullmatch(local) and value is not None and 0 < value < total:
+                products[local] = float(value)
+        if sum(products.values()) > sum(best.values()):
+            best = products
+    ranked = sorted(best.items(), key=lambda item: (-item[1], item[0]))[:PRODUCT_ITEMS]
+    return {"revenue": float(total), "products": dict(ranked)} if ranked else {}
+
+
+def valid_product_sales(sales):
+    return (isinstance(sales, dict) and type(sales.get("revenue")) in (int, float) and isinstance(sales.get("products"), dict)
+            and 0 < len(sales["products"]) <= PRODUCT_ITEMS
+            and all(isinstance(name, str) and 0 < len(name) <= 80 and type(value) in (int, float)
+                    and 0 < value < sales["revenue"] for name, value in sales["products"].items()))
+
+
 def segment_row_facts(row):
     return row.get("alternativeFacts", row["facts"])
 
@@ -1028,6 +1084,17 @@ class SecSegments:
         return {"url": row["url"], "date": row["filed"], "periodEnd": row["periodEnd"],
                 "metric": row.get("metric", "operating-income"), "facts": dict(list(facts.items())[:10]),
                 "riskFactors": list(row.get("riskFactors", []))}
+
+
+    def products(self, public, today):
+        """The newest 10-K's sales by product, held to the same fiscal year as the report's own statements."""
+        row = self.row(public)
+        if not row or not valid_product_sales(row.get("productSales")):
+            return None
+        annual, end = (dt.date.fromisoformat(value) for value in (public["baseline"]["annualEnd"], row["periodEnd"]))
+        if abs((end - annual).days) > 7 or row["filed"] > today.isoformat() or (today - end).days > 540:
+            return None
+        return {"url": row["url"], "date": row["filed"], "periodEnd": row["periodEnd"], **row["productSales"]}
 
 
 def segment_coverage(companies, sec, today):
@@ -1251,6 +1318,10 @@ def validate_answer(raw, news, segments):
             or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", f'{answer["concern"]}\n{answer["evidence"]}', re.I)
             or (ratio is not None and ratio > quantitative.supported_cap(segment, citations))):
         ratio = None
+    if ratio is not None:
+        ratio = quantitative.product_ratio(ratio, citations, answer["concern"] + answer["evidence"])
+        if note := quantitative.partial_product_note(ratio, citations, answer["evidence"]):
+            answer["evidence"] = answer["evidence"].rstrip() + ("" if answer["evidence"].rstrip().endswith("。") else "。") + note
     if ratio is None and answer["affectedEarningsRatio"] is not None:
         repaired = past_year_estimate(answer, facts, segment)
         if repaired:
@@ -1860,7 +1931,17 @@ def reported_trend(symbol, financials=None):
                    # Capex growth matters only where capex is a real share of revenue.
                    capexYoY=growth(capex, old_capex) if capex is not None and capex >= revenue * .03 else None)
         rows.append({key: item for key, item in row.items() if item is not None})
-    return rows if rows and len(rows[0]) > 2 else None
+    if not rows or len(rows[0]) <= 2:
+        return None
+    # Profit that does not turn into cash, or debt that jumped; only where goods are sold (a bank's cash flow says little).
+    if value("costOfRevenue", -1) and rows[0]["end"] == ends[-1]:
+        cash, net = ([value(field, i) for i in range(-4, 0)] for field in ("operatingCashFlow", "netIncome"))
+        if None not in cash + net and sum(net) > 0 and sum(cash) < sum(net) * .7:
+            rows[0]["fourQuarterOperatingCashToNetIncome"] = f"{sum(cash) / sum(net) * 100:.0f}%"
+        debt, old = value("totalDebt", -1), value("totalDebt", -5)
+        if debt and old and old > 0 and debt > old * 1.3 and debt > sum(v or 0 for v in net):
+            rows[0]["totalDebtYoY"] = growth(debt, old)
+    return rows
 
 
 @lru_cache(maxsize=1)
@@ -1960,7 +2041,7 @@ def build_prompt(public, news, segments, row=None):
     if trend:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " company.reportedTrend is the company's own quarterly statements (latest, previous and "
-                  "year-ago quarter): weigh falling margins, shrinking net income (netIncomeYoY) or a capex surge (more depreciation) in the narrative; "
+                  "year-ago quarter): weigh falling margins, shrinking net income (netIncomeYoY), a capex surge (more depreciation), profit not turning into cash or jumping debt in the narrative; "
                   "it is reported context, not a quantitativeSource. Input:\n" + delimiter)
     if monthly:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
@@ -1996,6 +2077,28 @@ def build_prompt(public, news, segments, row=None):
                   "one; otherwise cite this one alone, use its number as the ratio, and say it is 公司過去壞年份的幅度. "
                   "If its excerpt first takes off 業外收益, say that too; the excerpt does not say what the income was. "
                   "Never add two sources. Input:\n" + delimiter)
+    if any(fact["kind"] == "margin-now" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A margin-now quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "the latest quarter's lower gross margin lasts a year. A margin that has just dropped this far is usually "
+                  "this company's biggest risk: unless the evidence shows a larger one, build the concern on it, give its "
+                  "supplied cause (raw material, price, product mix, exchange rate), say whether that cause is still there, "
+                  "and cite this source alone. Input:\n" + delimiter)
+    if any(fact["kind"] == "demand-drop" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A demand-drop quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "revenue drops while expenses stay. When your risk is fewer or later orders, a lost customer, tougher "
+                  "competition or weaker demand, cite it instead of earnings-history, use its number as the ratio, and write the "
+                  "chain in plain words: who buys less and why, 營收少多少, 淨利少多少. Say which reported figure (orders, "
+                  "backlog, monthly revenue, a customer's share) makes this company exposed. Input:\n" + delimiter)
+    if any(fact["kind"] == "product-loss" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A product-loss quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "that one product line is not sold at all. When the evidence threatens the product itself (side effects, "
+                  "recall, ban, patent loss, a replacement), the loss is its sales, not the lawsuit: cite it alone and use its "
+                  "number as the ratio. When the product only sells less, still cite its number with [Qn] as 完全停賣, then "
+                  "assume a part (its reported fall, else 三分之一), write the resulting percent and use that as the ratio. "
+                  "Skip it when your risk is not about one of these products. Input:\n" + delimiter)
     risks = list(getattr(news, "risks", []))
     announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}
                      for i, item in enumerate(getattr(news, "announcements", []))]
@@ -2010,7 +2113,10 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " Keep directions straight: revenue growing faster than expenses widens margins; a figure that "
                   "rose is not weakening; one soft month or quarter inside a rising year is not a trend; a lower share "
-                  "price or book value is not lower earnings. concern: at most two sentences and 120 characters, without "
+                  "price or book value is not lower earnings. Pick the risk that would hurt this company most, not the loudest "
+                  "headline. For orders, say whether orders already won or only future ones are at risk. A whole market "
+                  "collapsing (an AI bubble bursting, a recession) counts in the ratio only when the evidence shows demand already "
+                  "falling; otherwise at most name it in one sentence as 機率不高、未計入. concern: at most two sentences and 120 characters, without "
                   "the ratio. Input:\n" + delimiter)
     if any(row.get("excerpt") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
@@ -3276,6 +3382,8 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     # Two straight quarters of falling profit, carried one more quarter, comes first so it is never cut.
     # The company's own bad years follow: nearly every stock has them, so a size is seldom missing.
     facts = (quantitative.earnings_trend_receipts(public, current.date(), releases=releases)
+             + quantitative.margin_receipts(public, current.date())
+             + quantitative.demand_receipts(public, current.date())
              + quantitative.earnings_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
@@ -3337,6 +3445,12 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         position = len(releases)
         news = [*news[:position], row, *(item for item in news[position:] if item["url"] != row["url"])]
         news = news[:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
+    products = sec.products(public, current.date()) if isinstance(sec, SecSegments) else None
+    sized = quantitative.product_receipts(public, products, [f"{row.get('title', '')} {row.get('excerpt', '')} {row.get('snippet', '')}"
+                                                             for row in news])
+    # Ahead of the size of past bad years, which is only for a risk nothing else measures.
+    place = next((i for i, fact in enumerate(facts) if fact["kind"] in ("demand-drop", "earnings-history")), len(facts))
+    facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
     if not news and not measured(facts) and not filing_context:

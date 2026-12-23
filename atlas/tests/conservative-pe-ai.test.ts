@@ -196,6 +196,27 @@ describe('scenario PE', () => {
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...citation, kind: 'revenue-proxy' }] }).success).toBe(false);
   });
 
+  it('accepts a year at the latest lower margin and one product no longer sold, each only from its own source', () => {
+    const margin = { id: 'Q1', kind: 'margin-now', source: 'official-quarterly-margin',
+      url: 'https://mops.twse.com.tw/mops/web/t163sb04', date: '2026-09-30',
+      excerpt: '假設接下來一年毛利率都停在最近一季、營收不變，淨利約少 23.5%。', number: '23.5%', cap: .235, period: '2026Q3', corroborates: false };
+    const input = { ...sample, generatedAt: '2026-12-17T20:30:00Z', news: [], segment: null, scenarioEps: 7.65,
+      affectedEarningsRatio: .235, evidence: '假設毛利率回不去，淨利減少 23.5% [Q1]。', quantitativeCitations: [margin] };
+    expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.235);
+    expect(scenarioSchema.safeParse({ ...input, generatedAt: '2027-05-20T00:00:00Z' }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...margin, source: 'official-quarterly' }] }).success).toBe(false);
+    const demand = { ...margin, kind: 'demand-drop', source: 'official-quarterly-demand' };
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [demand] }).affectedEarningsRatio).toBe(.235);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...demand, source: margin.source }] }).success).toBe(false);
+    const product = { ...margin, kind: 'product-loss', source: 'official-product-sales', date: '2026-02-12', period: '2025FY',
+      url: 'https://www.sec.gov/Archives/edgar/data/1/000000000126000001/a.htm', number: '62.0%', cap: .62, excerpt: '完全停賣，淨利約少 62.0%。' };
+    const lost = { ...input, scenarioEps: 3.8, affectedEarningsRatio: .62, evidence: '假設完全停賣，淨利減少 62.0% [Q1]。',
+      quantitativeCitations: [product] };
+    expect(scenarioSchema.parse(lost).affectedEarningsRatio).toBe(.62);
+    expect(scenarioSchema.parse({ ...lost, affectedEarningsRatio: .31, scenarioEps: 6.9 }).affectedEarningsRatio).toBe(.31);
+    expect(scenarioSchema.safeParse({ ...lost, quantitativeCitations: [{ ...product, kind: 'product' }] }).success).toBe(false);
+  });
+
   it('rejects a legacy or new unlinked narrative and accepts an authoritative risk-only citation', () => {
     const base = { ...sample, news: [], segment: null, scenarioEps: null,
       affectedEarningsRatio: null, confidence: 'low', riskEvidence: 'An actual risk statement.' };

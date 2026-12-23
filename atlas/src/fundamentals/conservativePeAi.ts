@@ -107,8 +107,8 @@ const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).t
 
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history']),
-  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'article']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'demand-drop', 'product-loss']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-quarterly-demand', 'official-product-sales', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
@@ -131,23 +131,26 @@ function containsNumber(text: string, number: string): boolean {
 }
 
 // Computed from the company's own quarterly statements: two straight quarters of falling profit (only until the
-// next report is due), or how much its yearly profit fell in its own bad years (until a later statement replaces it).
-const COMPUTED_ROWS = {
-  'earnings-trend': { source: 'official-quarterly-trend', days: 135 },
-  'earnings-history': { source: 'official-quarterly-history', days: 200 },
-} as const;
-const COMPUTED_CAP = 0.5;
+// next report is due), how much its yearly profit fell in its own bad years (until a later statement replaces it),
+// a year at the latest quarter's lower gross margin, or one product of its latest 10-K no longer sold.
+const COMPUTED_ROWS: Partial<Record<QuantitativeCitation['kind'], { source: QuantitativeCitation['source']; days: number; cap: number }>> = {
+  'earnings-trend': { source: 'official-quarterly-trend', days: 135, cap: 0.5 },
+  'earnings-history': { source: 'official-quarterly-history', days: 200, cap: 0.5 },
+  'margin-now': { source: 'official-quarterly-margin', days: 135, cap: 0.5 },
+  'demand-drop': { source: 'official-quarterly-demand', days: 135, cap: 0.5 },
+  'product-loss': { source: 'official-product-sales', days: 540, cap: 0.9 },
+};
+const COMPUTED_SOURCES = new Set(Object.values(COMPUTED_ROWS).map(row => row.source));
 // Bad years read from annual statements ("2025FY") hold until the next annual statement is filed.
 const ANNUAL_HISTORY_DAYS = 460;
 
 function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookbackDays: number): boolean {
   const age = daysBetween(generatedDay, row.date);
-  const computed = row.kind === 'earnings-trend' || row.kind === 'earnings-history' ? COMPUTED_ROWS[row.kind] : null;
-  if (computed ? row.source !== computed.source
-    : row.source === 'official-quarterly-trend' || row.source === 'official-quarterly-history') return false;
+  const computed = COMPUTED_ROWS[row.kind];
+  if (computed ? row.source !== computed.source : COMPUTED_SOURCES.has(row.source)) return false;
   if (computed) {
     const days = row.kind === 'earnings-history' && row.period?.endsWith('FY') ? ANNUAL_HISTORY_DAYS : computed.days;
-    return age >= 0 && age <= days && row.cap <= COMPUTED_CAP
+    return age >= 0 && age <= days && row.cap <= computed.cap
       && !row.corroborates && containsNumber(row.excerpt, row.number);
   }
   return age >= 0 && age <= (row.source === 'article' ? lookbackDays

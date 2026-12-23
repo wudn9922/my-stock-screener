@@ -1077,7 +1077,7 @@ class SegmentBuilderTests(unittest.TestCase):
         builder = self.builder()
         from build_sec_radar import Cooldown, SourceError
         company = lambda end: dict(PUBLIC, baseline=dict(PUBLIC["baseline"], annualEnd=end))  # noqa: E731
-        same_year = cached_row(parser=m.SEGMENT_PARSER_VERSION, metric="operating-income", riskFactors=[],
+        same_year = cached_row(parser=m.SEGMENT_PARSER_VERSION, metric="operating-income", riskFactors=[], productSales={},
                                riskReason="risk-section-not-found")
         selected = {"SAME": company("2025-12-31"), "NEWYEAR": company("2026-12-31"), "NONE": company("2025-12-31"),
                     "2330.TW": dict(company("2026-12-31"), market="TW")}
