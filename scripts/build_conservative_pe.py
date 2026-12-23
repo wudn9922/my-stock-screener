@@ -223,7 +223,9 @@ def names_company(alias, ticker, text):
     named = r"(?<!\w)" + r"\W{0,3}".join(map(re.escape, words)) + r"(?!\w)"
     # A one- or two-letter ticker in brackets can be anything, such as (IT), so it needs its exchange.
     listed = r"\((?:(?i:nyse|nasdaq)\s*:\s*)" + ("?" if len(ticker) > 2 else "") + re.escape(ticker) + r"\)"
-    return bool(words and re.search(named, re.sub(r"['’]", "", text), re.I) or re.search(listed, text))
+    # NICE or MSCI, a name that is only its ticker, is written in capitals; "Nice number" is a word.
+    case = 0 if alias == ticker and alias.isupper() else re.I
+    return bool(words and re.search(named, re.sub(r"['’]", "", text), case) or re.search(listed, text))
 
 
 # Keep material business and analyst developments even when the headline also mentions price.
@@ -322,7 +324,8 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     alias = company_term(name) if language else news_term(name)
     if not alias or '"' in alias:
         raise Invalid("Public company name unavailable")
-    query = f'"{alias}" (股票 OR 財報 OR {ticker})' if language else f'"{alias}" (stock OR earnings OR {ticker})'
+    query = (f'"{alias}" (股票 OR 財報 OR {ticker})' if language
+             else f'"{alias}" (stock OR earnings OR {ticker if ticker != alias else "NASDAQ OR NYSE"})')
     # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
     # Either feed is enough; both together also give some headlines the article's own extract.
     second = [bing_rows(session, words, language, alias, ticker, today, days) for words in BING_QUERIES[language]]
@@ -1164,7 +1167,7 @@ def chosen_scenario(answer, facts):
     if type(ratio) not in (int, float):
         return None
     for row in facts:
-        if row["kind"] in ("earnings-trend", "margin-now", "demand-drop", "product-loss") and quantitative.public_url(row["url"]) \
+        if row["kind"] in ("earnings-trend", "margin-now", "demand-drop", "interest-cost", "product-loss") and quantitative.public_url(row["url"]) \
                 and abs(row["cap"] - ratio) <= .006:
             said = re.search(r"假設[^。；]*淨利約少 " + re.escape(row["number"]), row["excerpt"])
             if said:
@@ -2157,6 +2160,12 @@ def build_prompt(public, news, segments, row=None):
                   "competition or weaker demand, cite it instead of earnings-history, use its number as the ratio, and write the "
                   "chain in plain words: who buys less and why, 營收少多少, 淨利少多少. Say which reported figure (orders, "
                   "backlog, monthly revenue, a customer's share) makes this company exposed. Input:\n" + delimiter)
+    if any(fact["kind"] == "interest-cost" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " An interest-cost quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "the average rate on all debt rises one point. When your risk is debt, refinancing, interest rates or an "
+                  "acquisition paid with debt, cite it alone instead of earnings-history, use its number as the ratio, and say "
+                  "it is 借款利率上升 1 個百分點的假設. Input:\n" + delimiter)
     if any(fact["kind"] == "product-loss" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A product-loss quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -3471,7 +3480,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     facts = (quantitative.earnings_trend_receipts(public, current.date(), releases=releases)
              + quantitative.margin_receipts(public, current.date())
              + quantitative.demand_receipts(public, current.date())
-             + quantitative.earnings_history_receipts(public, current.date())
+             + quantitative.interest_and_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
     filing_context = (bool(tw.risk or tw.notices or releases or legal)
@@ -3536,7 +3545,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     sized = quantitative.product_receipts(public, products, [f"{row.get('title', '')} {row.get('excerpt', '')} {row.get('snippet', '')}"
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
-    place = next((i for i, fact in enumerate(facts) if fact["kind"] in ("demand-drop", "earnings-history")), len(facts))
+    place = next((i for i, fact in enumerate(facts) if fact["kind"] in ("demand-drop", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))

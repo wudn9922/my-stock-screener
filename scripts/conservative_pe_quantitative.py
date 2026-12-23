@@ -492,6 +492,48 @@ def earnings_history_receipts(public, today, *, financials=None):
                        period=f"{days[-1].year}FY" if yearly else f"{days[-1].year}Q{(days[-1].month - 1) // 3 + 1}")]
 
 
+INTEREST_SOURCE = "official-quarterly-debt"
+INTEREST_MIN_SHARE = 0.05  # below this, dearer debt is not this company's main risk
+INTEREST_MAX_SHARE = 0.5  # above this, net income is too thin for the sum to mean anything
+LENDER_LEVERAGE = 5  # with no cost of revenue, total assets above this many times equity mean a bank or insurer
+
+
+def interest_receipts(public, today, *, financials=None):
+    """One computed row for a company that owes a lot: a year of one more point of interest on all its debt."""
+    url = trend_url(public)
+    names = ("netIncome", "pretaxIncome", "totalDebt", "equity", "totalAssets", "costOfRevenue")
+    found = quarter_columns(public, names, financials)
+    if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    net, pretax, debt, equity, assets, cost = (column[1:] for column in found[1])
+    if None in net or sum(net) <= 0 or not debt[-1] or debt[-1] <= 0:
+        return []
+    # A lender earns more when rates rise, so the sum would be wrong for it.
+    if cost[-1] is None and (None in (equity[-1], assets[-1]) or equity[-1] <= 0 or assets[-1] > LENDER_LEVERAGE * equity[-1]):
+        return []
+    before_tax = sum(pretax) if None not in pretax else 0
+    kept = min(1.0, max(.6, sum(net) / before_tax)) if before_tax > 0 else .8
+    share = round(debt[-1] * .01 * kept / sum(net), 3)
+    if not INTEREST_MIN_SHARE <= share <= INTEREST_MAX_SHARE:
+        return []
+    number, end = f"{share * 100:.1f}%", found[0][-1]
+    unit = "百萬美元" if public["baseline"].get("currency") == "USD" else "百萬元"
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：總借款 {debt[-1] / 1e6:,.0f} {unit}，近四季淨利 {sum(net) / 1e6:,.0f} {unit}；"
+               f"假設全部借款的平均利率上升 1 個百分點，一年多付的利息扣稅後會讓淨利約少 {number}"
+               "。這是假設；固定利率的借款要到期重借才會變貴，所以實際會分幾年發生。")
+    return [source_row("interest-cost", INTEREST_SOURCE, url, end.isoformat(), excerpt, number, share,
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+
+
+def interest_and_history_receipts(public, today, *, financials=None):
+    """The debt row and the bad-years row; a bad-years row at its cap says nothing once the debt has its own size.
+
+    A landlord's yearly profit swings with property sales, so its bad years reach any cap."""
+    interest = interest_receipts(public, today, financials=financials)
+    history = earnings_history_receipts(public, today, financials=financials)
+    return interest + [row for row in history if not (interest and row["cap"] >= HISTORY_CAP)]
+
+
 MARGIN_SOURCE = "official-quarterly-margin"
 MARGIN_DROP = 0.02  # points of gross margin below the four quarters before it, and
 MARGIN_RELATIVE = 0.10  # at least a tenth of that average

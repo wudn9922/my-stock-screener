@@ -27,6 +27,8 @@ HEADLINES = [
     ("Gartner", "IT", "Rival information technology (IT) spending slows", False),
     ("Gartner", "IT", "Consultant (NYSE: IT) cuts outlook", True),
     ("Eaton", "ETN", "Eatonville sales rise", False),
+    ("NICE", "NICE", "Nice number: profit rises", False),
+    ("NICE", "NICE", "NICE cuts outlook", True),
 ]
 
 
