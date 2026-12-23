@@ -1,0 +1,31 @@
+name: tmp iOS crosshair probe
+on:
+  push:
+    branches: [claude/ios-crosshair-probe]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: atlas/package-lock.json
+      - working-directory: atlas
+        run: npm ci
+      - working-directory: atlas
+        env:
+          PLAYWRIGHT_PREFER_OFFICIAL_ARCHIVE: '1'
+        run: bash ../.github/scripts/install-playwright.sh webkit
+      - working-directory: atlas
+        run: |
+          python3 probe-patch.py
+          npx playwright test -c e2e-site/playwright.config.ts batch23-chart-legend.spec.ts -g "mexc" --project=iphone-webkit --repeat-each=12 --trace off || true
