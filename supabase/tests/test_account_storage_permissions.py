@@ -713,7 +713,14 @@ class HoldingsSqlTests(_PostgresFixture):
             self.assertEqual(legacy["account"][key], adjusted["account"][key])
         updated = self.action("setPrincipal", USER, dict(principal, principal="1100000"), 4)
         self.assertEqual(updated["document"]["accounts"][0]["account"]["principalOpening"], [["2330.TW", "500", "612.5"]])
-        cleared = self.action("setPrincipal", USER, dict(principal, principal=None), 5)
+        # The same text keeps the start; the same number written differently restarts it in one update.
+        same = self.action("setPrincipal", USER, dict(principal, principal="1100000"), 5)["document"]["accounts"][0]["account"]
+        self.assertEqual(same["principalSetAt"], updated["document"]["accounts"][0]["account"]["principalSetAt"])
+        time.sleep(0.005)
+        again = self.action("setPrincipal", USER, dict(principal, principal="1100000.0"), 6)["document"]["accounts"][0]["account"]
+        self.assertGreater(again["principalSetAt"], same["principalSetAt"])
+        self.assertEqual((again["principal"], again["principalOpening"]), ("1100000.0", [["2330.TW", "500", "612.5"]]))
+        cleared = self.action("setPrincipal", USER, dict(principal, principal=None), 7)
         self.assertNotIn("principalOpening", cleared["document"]["accounts"][0]["account"])
 
     def test_principal_edit_keeps_mexc_snapshot_revision_and_sync_preserves_principal(self):

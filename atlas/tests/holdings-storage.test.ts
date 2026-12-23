@@ -158,6 +158,26 @@ describe('holdings use the existing verified storage context', () => {
     expect(store.getSnapshot().document).toEqual(previous);
     expect(disk.size).toBe(0);
   });
+  it('restarts from the same cloud amount in one update and keeps the amount when that update is lost', async () => {
+    const { accessState } = await import('../src/auth/access');
+    h.userId = `U${'1'.repeat(32)}`;
+    h.mode = 'cloud';
+    await accessState.initialize();
+    const { holdingsStore } = await import('../src/holdings/store');
+    const store = holdingsStore(), sent = () => vi.mocked(fetch).mock.calls.map(([, init]) => JSON.parse(String(init!.body)))
+      .filter(body => body.action === 'holdings.setPrincipal').map(body => [body.principal, body.expectedRevision]);
+    for (const [saved, again] of [['300000', '300000.0'], ['300000.0', '300000'], ['1.5', '1.50'], ['1.50', '1.5']] as const) {
+      h.document = { version: 1, accounts: [{ account: { ...account, principal: saved }, holdings: [holding], revision: 7 }] };
+      await store.reload();
+      vi.mocked(fetch).mockClear();
+      h.failure = true;
+      await expect(store.setPrincipal(account.id, saved)).rejects.toThrow('無法確認');
+      h.failure = false;
+      expect(store.getSnapshot().document.accounts[0]!.account.principal).toBe(saved);
+      await store.setPrincipal(account.id, saved);
+      expect(sent()).toEqual([[again, 7], [again, 7]]); // Never null: nothing is cleared between two requests.
+    }
+  });
   it('blocks writes after a failed cloud load and preserves unreadable device data', async () => {
     const { accessState } = await import('../src/auth/access');
     h.userId = `U${'1'.repeat(32)}`;

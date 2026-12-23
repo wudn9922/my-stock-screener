@@ -3,7 +3,7 @@ import { canPersist, getStorageContextKey, userStorage } from '../auth/storage';
 import { holdingsContextApi } from './contextApi';
 import {
   emptyHoldings,
-  holdingDecimal, brokerOpeningCash,
+  decimalText, holdingDecimal, brokerOpeningCash,
   replaceAccount,
   validateHoldingsDocument,
   validateCashAdjustmentInput,
@@ -15,6 +15,14 @@ import {
 
 const KEY = 'holdings:v1';
 const inactiveSnapshot = { document: emptyHoldings(), error: '', loading: false };
+/** The database restarts the ledger only when the saved text of the amount differs. Writing the same
+ * number the other way (300000 and 300000.0) restarts it in that one update, so the amount is never
+ * cleared on the way and a lost request leaves the old start or the new one. */
+function sameAmountAnew(amount: string) {
+  const shortest = decimalText(amount);
+  const other = shortest !== amount ? shortest : amount.includes('.') ? amount + '0' : amount + '.0';
+  return holdingDecimal(other);
+}
 export class HoldingsStore {
   private readonly context = getStorageContextKey();
   private readonly mode = accessState.getSnapshot().storageMode;
@@ -89,14 +97,9 @@ export class HoldingsStore {
         entry.account.id === id ? { ...entry, account, revision: entry.revision + 1 } : entry,
       ),
     });
-    let expectedRevision: number | undefined = previous.revision;
-    // The server leaves the start alone when the amount is unchanged, so entering the same total
-    // again (to replace a start taken from broker cash) has to clear it first.
-    if (this.mode === 'cloud' && account.principal !== undefined && account.principal === previous.account.principal) {
-      const cleared = await this.send(next, 'holdings.setPrincipal', { accountId: id, principal: null, expectedRevision });
-      expectedRevision = cleared.accounts.find((entry) => entry.account.id === id)?.revision;
-    }
-    await this.write(next, 'holdings.setPrincipal', { accountId: id, principal, expectedRevision });
+    await this.write(next, 'holdings.setPrincipal', { accountId: id,
+      principal: principal !== null && principal === previous.account.principal ? sameAmountAnew(principal) : principal,
+      expectedRevision: previous.revision });
   }
   async initializeCash(id: string, cash: string, receiptId: string) {
     this.active();
@@ -147,19 +150,20 @@ export class HoldingsStore {
     this.set({ document: validateHoldingsDocument(document), error: '' });
   }
   private async write(next: HoldingsDocument, action: string, payload: Record<string, unknown>) {
-    this.set({ document: await this.send(next, action, payload), error: '' });
-  }
-  private async send(next: HoldingsDocument, action: string, payload: Record<string, unknown>): Promise<HoldingsDocument> {
     this.active();
     if (this.blocked || this.snapshot.loading || this.snapshot.error) throw new Error('請先成功載入持股，再進行修改。');
+    let document: HoldingsDocument;
     try {
-      if (this.mode === 'cloud') return validateHoldingsDocument(await holdingsContextApi(this.context, action, payload));
-      const document = validateHoldingsDocument(next);
-      userStorage.setItem(KEY, JSON.stringify(document));
-      return document;
+      if (this.mode === 'cloud')
+        document = validateHoldingsDocument(await holdingsContextApi(this.context, action, payload));
+      else {
+        document = validateHoldingsDocument(next);
+        userStorage.setItem(KEY, JSON.stringify(document));
+      }
     } catch {
       throw new Error('無法確認持股儲存結果，請重新載入確認後再試。');
     }
+    this.set({ document, error: '' });
   }
 }
 let current: { context: string; store: HoldingsStore } | undefined;

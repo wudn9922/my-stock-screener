@@ -1036,6 +1036,7 @@ for (const from of ['summary button', 'settings form'] as const) test('a total t
   let account: Record<string, unknown> = { id, name: '範例台股', kind: 'tw-broker', broker: 'sinopac', currency: 'TWD', principal: '300000',
     principalSetAt: started, principalOpening: lots, cashAdjustments: [{ id: '20000000-0000-4000-8000-000000000021', at: started, opening: true, amount: '22922.5', openingCash: '300000', note: '券商起始現金' }] };
   let revision = 2;
+  let lost = from === 'summary button';
   const writes: unknown[] = [];
   const envelope = (data: unknown) => ({ json: { ok: true, data } });
   const saved = () => ({ version: 1, accounts: [{ revision, account, holdings: [{ id: '30000000-0000-4000-8000-000000000021', accountId: id, symbol: '2330.TW', market: 'TW',
@@ -1046,6 +1047,7 @@ for (const from of ['summary button', 'settings form'] as const) test('a total t
     if (b.action === 'holdings.statement.status') return route.fulfill(envelope({ links: [{ accountId: id, broker: 'sinopac', market: 'TW', pending: 0 }], messages: [], unlinkedPending: 0 }));
     if (b.action === 'holdings.statement.cashLedger') return route.fulfill(envelope({ accounts: [{ accountId: id, revision, status: 'ready', trades: [] }] }));
     if (b.action === 'holdings.setPrincipal') {
+      if (lost) { lost = false; return route.abort(); }
       expect(b.expectedRevision).toBe(revision);
       writes.push(b.principal);
       // Like atlas_holdings_action: an unchanged amount keeps the old start.
@@ -1058,13 +1060,22 @@ for (const from of ['summary button', 'settings form'] as const) test('a total t
   }));
   const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
   await expect(summary.getByText('322,922.50 TWD', { exact: true })).toBeVisible(); // Cash and holdings counted twice.
-  if (from === 'summary button') await summary.getByRole('button', { name: '300,000.00 已包含持股，改成台股總資金' }).click();
+  if (from === 'summary button') {
+    const fix = summary.getByRole('button', { name: '300,000.00 已包含持股，改成台股總資金' });
+    await fix.click();
+    // The request never arrives: the saved amount and start stay, and the same button can be used again.
+    await expect(summary.getByRole('alert')).toContainText('未能確認修改');
+    await expect(summary.getByText('322,922.50 TWD', { exact: true })).toBeVisible();
+    expect(account).toMatchObject({ principal: '300000', principalSetAt: started });
+    await fix.click();
+  }
   else await panel(page).getByRole('button', { name: '儲存總資金', exact: true }).click();
   await expect(summary.getByText('300,000.00 TWD', { exact: true })).toBeVisible();
   await expect(summary.getByText('277,077.50 TWD', { exact: true })).toBeVisible();
   await expect(summary.getByText('0.00 TWD', { exact: true })).toBeVisible();
   await expect(summary.getByRole('button', { name: /已包含持股/ })).toHaveCount(0);
-  expect(writes).toEqual([null, '300000']);
+  expect(writes).toEqual(['300000.0']); // One update; the saved amount is never cleared first.
+  await expect(panel(page).getByRole('textbox', { name: '台股總資金（TWD）' })).toHaveValue('300000');
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
 });
 

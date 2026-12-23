@@ -1,6 +1,6 @@
 import { useRef, useState } from 'react';
 import { toneClass } from '../ui/format';
-import { formatAmount, holdingDecimal, brokerOpeningCash, validateCashAdjustmentInput, type CashAdjustment, type HoldingAccount } from './model';
+import { decimalText, formatAmount, holdingDecimal, brokerOpeningCash, validateCashAdjustmentInput, type CashAdjustment, type HoldingAccount } from './model';
 import { INCOME_NOTE, sharesCapital, type PrincipalMetrics } from './principal';
 
 const capitalName = (currency: string) => sharesCapital(currency) ? '台股總資金' : '本金';
@@ -45,7 +45,7 @@ function CashWasTotal({ amount, disabled, onConfirm }: { amount: string; disable
       setBusy(true); setError(false);
       try { await onConfirm(amount); } catch { setError(true); } finally { setBusy(false); }
     }}>{formatAmount(amount)} 已包含持股，改成台股總資金</button>
-    {error && <p role="alert" className="holdings-error">未能確認修改，請重新載入頁面；如果總資金變成空白，請到帳戶設定重新填寫。</p>}
+    {error && <p role="alert" className="holdings-error">未能確認修改，請重新載入頁面後核對。</p>}
   </div>;
 }
 
@@ -125,7 +125,8 @@ export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, disabl
   onAdjust: (value: Omit<CashAdjustment,'at'>) => Promise<void>;
 }) {
   const name = capitalName(account.currency), short = sharesCapital(account.currency) ? '總資金' : '本金';
-  const [value, setValue] = useState(account.principal ?? '');
+  const saved = account.principal === undefined ? '' : decimalText(account.principal);
+  const [value, setValue] = useState(saved);
   const [error, setError] = useState('');
   const [amount,setAmount] = useState('');
   const [note,setNote] = useState('');
@@ -169,7 +170,7 @@ export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, disabl
           onChange={(event) => { setValue(event.target.value); setError(''); }} />
       </label>
       <div className="holdings-toolbar">
-        <button type="submit" className="primary-button" disabled={disabled || (value.trim() === (account.principal ?? '') && !(linked && account.principal && (!account.principalOpening || startedFromCash(account))))}>儲存{short}</button>
+        <button type="submit" className="primary-button" disabled={disabled || (value.trim() === saved && !(linked && account.principal && (!account.principalOpening || startedFromCash(account))))}>儲存{short}</button>
         <button type="button" className="ghost-button" disabled={disabled || account.principal === undefined} onClick={() => void save(true)}>清除{short}</button>
       </div>
       {startedFromCash(account) && <p className="holdings-muted">
