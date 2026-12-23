@@ -133,6 +133,16 @@ class EvidenceRepairTests(unittest.TestCase):
                 busy = counts | {"attempted": 20, "written": 19}
                 self.assertEqual(m.analysis_outcome(busy), "bounded-followup" if expected else "failed")
 
+    def test_a_route_that_keeps_cutting_answers_is_left_out_of_the_rest_of_the_run(self):
+        cut = response(payload={"choices": [{"finish_reason": "length"}]})
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
+            provider = self.setup_case([cut, cut, model_answer("gemini", json.dumps(dict(ANSWER, riskEvidence=RISK)))])
+            counts = [self.exercise(symbol, provider, Path(directory)) for symbol in ("CUTA", "CUTB", "CUTC")]
+        self.assertEqual([len(count.get("bounded_followup", {})) for count in counts], [1, 1, 0])
+        self.assertEqual([("groq" in call.args[0]) for call in self.session.post.call_args_list], [True, True, False])
+        self.assertEqual(counts[2]["written"], 1)
+        self.assertIn("reason=answers-cut-at-output-limit", log.getvalue())
+
     def test_analysis_outcome_limits_deferred_stocks_not_requests_and_rejects_other_failures(self):
         counts = dict(attempted=45, failed=0, capacity_failed=0,
                       validation_skips={"UMBF": (MISMATCHES[1][1], MISMATCHES[0][1])})

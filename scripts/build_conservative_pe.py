@@ -2086,6 +2086,7 @@ def build_prompt(public, news, segments, row=None):
 
 # The model used up its output limit before finishing: nothing was written, a later run asks again.
 CUT_ANSWERS = {"incomplete:MAX_TOKENS", "incomplete:length"}
+CUT_LIMIT = 2
 
 
 def incomplete_reason(reason):
@@ -2112,6 +2113,7 @@ class Providers:
         self.latency = {}
         self.slow_flash = False
         self.disabled = set()
+        self.cut_streak = {}
         self.cooling = {}
         self.transient_streak = {}
         self.rate_limit_streak = Counter()
@@ -2616,6 +2618,7 @@ class Providers:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
                 call_options = {"single_attempt": True} if one_post else {}
                 raw, model = self.call(provider, prompt, public["symbol"], **call_options)
+                self.cut_streak.pop(provider, None)
             except StopRun:
                 if not errors:
                     raise
@@ -2629,6 +2632,11 @@ class Providers:
                 errors.append(error)
                 continue
             except ProviderInvalid as cut:
+                if str(cut) in CUT_ANSWERS:
+                    self.cut_streak[provider] = self.cut_streak.get(provider, 0) + 1
+                    if self.cut_streak[provider] >= CUT_LIMIT:
+                        self.disabled.add(provider)  # Too small for today's inputs: leave the other stocks to a later run.
+                        print(f"provider_stopped provider={provider} reason=answers-cut-at-output-limit", flush=True)
                 # Never mask an earlier non-capacity failure on the same stock.
                 if str(cut) in CUT_ANSWERS and noncapacity_requests() == before_noncapacity + 1:
                     raise BoundedEvidenceFailure(str(cut)) from None
