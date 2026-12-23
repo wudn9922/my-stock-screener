@@ -295,20 +295,20 @@ class PrivateFreePool(unittest.TestCase):
         return sorted(p.stem for p in out.glob("*.json")), (tmp / "outputs").read_text()
 
     def test_old_review_cannot_admit_new_production_report_prompt(self):
-        state = dict(m.empty_budget(NOW), used=45)
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
         with TemporaryDirectory() as folder:
             reports, _ = self.run_main(folder, state, selected_fixture_policy=False)
         self.assertEqual(reports, ["DONE"])
-        self.assertEqual(state["used"], 45)
+        self.assertEqual(state["used"], m.DAILY_LIMIT)
         self.session.post.assert_not_called()
         self.session.get.assert_not_called()
 
     def test_normal_crosses_45_only_for_verified_unpublished_gaps_and_stops_at_account_limit(self):
-        state = dict(m.empty_budget(NOW), used=44)
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT - 1)
         with TemporaryDirectory() as directory:
             reports, outputs = self.run_main(directory, state)
             self.assertEqual(reports, ["AAA", "BBB", "DONE"])
-            self.assertEqual(state["used"], 45)
+            self.assertEqual(state["used"], m.DAILY_LIMIT)
             self.assertEqual(state["providers"], {ROUTER: 2})
             self.assertEqual(self.session.post.call_count, 2)
             self.assertIn("publish_stress=true", outputs)
@@ -320,7 +320,7 @@ class PrivateFreePool(unittest.TestCase):
             self.assertEqual(self.session.post.call_count, 2)
 
     def test_daily_sweep_resumes_without_repeating_or_taking_extra_primary_slots(self):
-        state = dict(m.empty_budget(NOW), used=45)
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
         with TemporaryDirectory() as directory:
             self.session.get.return_value = quota(1)
             reports, outputs = self.run_main(directory, state, GITHUB_EVENT_NAME="schedule")
@@ -330,7 +330,7 @@ class PrivateFreePool(unittest.TestCase):
             reports, _ = self.run_main(directory, state)
             self.assertEqual(reports, ["AAA", "BBB", "DONE"])
             self.assertEqual(state["providers"], {ROUTER: 2})
-            self.assertEqual(state["used"], 45)
+            self.assertEqual(state["used"], m.DAILY_LIMIT)
             self.assertTrue(all("openrouter.ai" in c.args[0] for c in self.session.post.call_args_list))
             self.assertEqual(self.session.post.call_count, 2)
 
@@ -346,7 +346,7 @@ class PrivateFreePool(unittest.TestCase):
         return path
 
     def test_fill_first_then_upgrade_only_the_lower_proven_profile(self):
-        state = dict(m.empty_budget(NOW), used=45)
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
         with TemporaryDirectory() as folder:
             old = self.previous(folder)
             self.run_main(folder, state, ["TEST", "MISS"])
@@ -370,7 +370,7 @@ class PrivateFreePool(unittest.TestCase):
                 return company, NEWS, SEGMENTS
 
             with self.subTest(error=error), TemporaryDirectory() as directory:
-                state = dict(m.empty_budget(NOW), used=45)
+                state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
                 old = self.previous(directory)
                 before = old.read_bytes()
                 self.run_main(directory, state, ["TEST", "MISS"], evidence=evidence)
@@ -383,7 +383,7 @@ class PrivateFreePool(unittest.TestCase):
         for changes in (dict(modelEffort=None), dict(modelRevision="other"), dict(index=29.875),
                         dict(index=70), dict(provider="other"), dict(model="unknown"), {}):
             with TemporaryDirectory() as directory:
-                state = dict(m.empty_budget(NOW), used=45)
+                state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
                 old = self.previous(directory, **changes)
                 before = old.read_bytes()
                 self.run_main(directory, state, ["TEST"] if changes else ["TEST", "ALREADY"])
@@ -393,7 +393,7 @@ class PrivateFreePool(unittest.TestCase):
     def test_abstention_and_failed_validation_retain_previous_report_and_dedup_across_midnight(self):
         for changes in ({"affectedEarningsRatio": None, "segmentEvidence": None}, {"confidence": "bad schema"}):
             with TemporaryDirectory() as directory:
-                state = dict(m.empty_budget(NOW), used=45)
+                state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
                 old = self.previous(directory)
                 before = old.read_bytes()
                 value = receipt()
@@ -467,7 +467,7 @@ class PrivateFreePool(unittest.TestCase):
                 project.owner_window(self.owner_env(PROJECT_OBSERVATION=value), state, stamp, "normal")
 
     def test_owner_dispatch_main_writes_missing_reports_only_and_does_not_reuse_quota(self):
-        state = dict(m.empty_budget(NOW), used=45)
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
         direct = model_answer("gemini", json.dumps(ANSWER))
         direct.json.return_value["modelVersion"] = project.MODEL
         self.session.post.return_value = direct
@@ -481,7 +481,7 @@ class PrivateFreePool(unittest.TestCase):
             for expected in ("publish_reports=true", "publish_stress=true", "analysis_outcome=ok"):
                 self.assertIn(expected, outputs)
             self.assertEqual(state["providers"], {project.ID: 20})
-            self.assertEqual(state["used"], 45)
+            self.assertEqual(state["used"], m.DAILY_LIMIT)
             m.write_json(m.BUDGET, state)
             restored = m.budget_state(m.BUDGET, NOW)
             with self.assertRaises(ValueError):
@@ -509,7 +509,7 @@ class PrivateFreePool(unittest.TestCase):
             self.models.assert_not_called()
 
     def resume(self, used=1):
-        state = dict(m.empty_budget(NOW), used=45, providers={project.ID: used})
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT, providers={project.ID: used})
         state["attempted"]["DHI"] = state["day"]
         state["windows"]["GEMINI_API_KEY:" + project.MODEL] = dict(
             day="2026-11-26", used=used, attempts=used, tokens=14374 * used)
@@ -534,7 +534,7 @@ class PrivateFreePool(unittest.TestCase):
             first, retry = self.session.post.call_args_list[:2]
             self.assertEqual(first, retry)
             self.assertNotIn("DHI", json.dumps(first.kwargs["json"]))
-            self.assertEqual(state["used"], 45)
+            self.assertEqual(state["used"], m.DAILY_LIMIT)
             with self.assertRaises(ValueError):
                 self.run_main(directory, state, symbols, **env)
             self.session.get.assert_not_called()
@@ -612,13 +612,13 @@ class PrivateFreePool(unittest.TestCase):
                     dict(observedAt=STAMP+1), dict(pacificDay="2026-11-27"), dict(expires=STAMP+180),
                     dict(expires=STAMP+86400), dict(ledgerAttempts=1)):
             with self.subTest(bad=bad), TemporaryDirectory() as directory:
-                self.run_main(directory, dict(m.empty_budget(NOW), used=45),
+                self.run_main(directory, dict(m.empty_budget(NOW), used=m.DAILY_LIMIT),
                               CONSERVATIVE_PE_OPENROUTER_ENABLED="0", **self.project_env(**bad))
         self.session.post.assert_not_called()
 
     def test_project_one_remaining_attempt_ranked_first_then_other_confirmed_capacity(self):
         # One reviewed call even though another model still has an unrelated balance.
-        state = dict(m.empty_budget(NOW), used=45)
+        state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT)
         other = self.rows["gemini-flash"]
         state["windows"][m.quota_key(other)] = dict(day="2026-11-26", used=10, tokens=1000)
         direct = model_answer("gemini", json.dumps(ANSWER))
@@ -682,9 +682,9 @@ class PrivateFreePool(unittest.TestCase):
         for kwargs in (dict(CONSERVATIVE_PE_FREE_REVIEW=""), dict(CONSERVATIVE_PE_AI_LIMIT="1"),
                        dict(CONSERVATIVE_PE_OPENROUTER_ENABLED="0"), dict(CONSERVATIVE_PE_FREE_REVIEW="{")):
             with TemporaryDirectory() as directory:
-                self.run_main(directory, dict(m.empty_budget(NOW), used=45), **kwargs)
+                self.run_main(directory, dict(m.empty_budget(NOW), used=m.DAILY_LIMIT), **kwargs)
         with TemporaryDirectory() as directory:
-            state = dict(m.empty_budget(NOW), used=45, providers={ROUTER: 50})
+            state = dict(m.empty_budget(NOW), used=m.DAILY_LIMIT, providers={ROUTER: 50})
             self.run_main(directory, state)
             hint = {**ENV, "OPENROUTER_KEY_PRESENT": "1", "FREE_REVIEW_PRESENT": "1"}
             path = Path(directory) / "budget.json"

@@ -15,8 +15,8 @@ from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, configu
 class ThroughputTests(unittest.TestCase):
     def test_second_sweep_uses_reloaded_budget_then_stops(self):
         selected = {s: PUBLIC | {"symbol": s} for s in ("AAA", "BBB", "CCC")}
-        self.assertEqual(m.DAILY_LIMIT, 45)
-        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "46"}), 45)
+        self.assertEqual(m.DAILY_LIMIT, 200)
+        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "201"}), 200)
         env = {"CONSERVATIVE_PE_AI_LIMIT": "2"}
         with TemporaryDirectory() as directory:
             out = Path(directory)

@@ -50,7 +50,9 @@ FINANCIALS = ROOT / "docs/report/financials"
 MONTHLY_REVENUE = ROOT / "docs/report/tw-monthly-revenue.json"
 US_SEGMENTS = ROOT / "docs/report/fundamentals/us-segments.json"
 BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis", "adrRatio")
-DAILY_LIMIT = 45
+# Every route also stops at its own free quota (config/conservative-pe-providers.json), so no route can be
+# overrun; this total only bounds a day's work.
+DAILY_LIMIT = 200
 VALIDATION_SKIP_PERCENT = 20
 SLOW_FLASH_SECONDS = 100
 REFRESH_DAYS = 30  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
@@ -369,7 +371,38 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     risk = [group[i] for i in range(max(map(len, groups), default=0)) for group in groups if i < len(group)]
     risk = risk[:limit]
     rest = distinct([row for url, row in found.items() if url not in risky], risk)
-    return (risk + readable_first(rest))[:FIRST_NEWS_LIMIT if first else 8]
+    size = FIRST_NEWS_LIMIT if first else 8
+    if language and len(risk) + len(rest) > size:
+        # company.monthlyRevenue already holds every month's figure: other stories take the notices' places.
+        notices = sorted((row for row in rest if monthly_notice(row)), key=lambda row: row["date"], reverse=True)[2:]
+        ordered = readable_first([row for row in rest if row not in notices]) + notices
+    else:
+        ordered = readable_first(rest)
+    return add_extracts(session, (risk + ordered)[:size], language, alias, ticker, today, days)
+
+
+MONTHLY_NOTICE = re.compile(r"\d{1,2}\s*月(?:份|合併)*營收|[一二三四五六七八九十]+月營收|營收速報|營收公告|月營收(?:公告|快訊)")
+
+
+def monthly_notice(row):
+    """A headline that only repeats one month's revenue figure."""
+    return bool(MONTHLY_NOTICE.search(row["title"])) and not RISK_NEWS.search(row["title"])
+
+
+EXTRACT_SEARCHES = 4
+
+
+def add_extracts(session, rows, language, alias, ticker, today, days):
+    """Search a few bare headlines by their own title, for the extract that says what happened."""
+    bare = [row for row in rows if "snippet" not in row and not monthly_notice(row)][:EXTRACT_SEARCHES]
+    for row in bare:
+        words = " ".join(re.sub(r"[{}\"「」【】｜|／]", " ", row["title"]).split())[:80]
+        near = [other for other in bing_rows(session, words, language, alias, ticker, today, days).values()
+                if "snippet" in other and same_story(row["title"], other["title"])
+                and abs((dt.date.fromisoformat(other["date"]) - dt.date.fromisoformat(row["date"])).days) <= 3]
+        if near and all(near[0]["url"] != kept["url"] for kept in rows):
+            row.update(near[0])
+    return rows
 
 
 def spread_by_month(rows, today):
@@ -1791,6 +1824,7 @@ def reported_trend(symbol, financials=None):
                    # Services report almost no cost of revenue; their "gross margin" means nothing.
                    grossMargin=share(gross, revenue) if gross is not None and gross < revenue * .9 else None,
                    operatingMargin=share(value("operatingIncome", index), revenue),
+                   netIncomeYoY=growth(value("netIncome", index), value("netIncome", index - 4)),
                    capexToRevenue=share(capex, revenue),
                    # Capex growth matters only where capex is a real share of revenue.
                    capexYoY=growth(capex, old_capex) if capex is not None and capex >= revenue * .03 else None)
@@ -1868,7 +1902,7 @@ def build_prompt(public, news, segments, row=None):
     if trend:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " company.reportedTrend is the company's own quarterly statements (latest, previous and "
-                  "year-ago quarter): weigh falling margins or a capex surge (more depreciation) in the narrative; "
+                  "year-ago quarter): weigh falling margins, shrinking net income (netIncomeYoY) or a capex surge (more depreciation) in the narrative; "
                   "it is reported context, not a quantitativeSource. Input:\n" + delimiter)
     if monthly:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
