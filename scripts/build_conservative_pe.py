@@ -1083,6 +1083,31 @@ def citation_shape(refs):
     return ",".join(dict.fromkeys(kind(ref) for ref in refs[:20]))
 
 
+def past_year_estimate(answer, facts, segment):
+    """The analysis gave a loss share whose citation does not hold: use the size of the company's own bad years.
+
+    This is the size the prompt names for a risk no supplied figure measures. The rejected figure leaves the
+    text, and an answer that chose no estimate at all keeps none."""
+    from scripts import conservative_pe_quantitative as quantitative
+
+    row = next((fact for fact in facts if fact["kind"] == "earnings-history" and quantitative.public_url(fact["url"])), None)
+    if row is None:
+        return None
+    dropped = lambda sentence: (row["number"] in sentence  # noqa: E731
+                                or re.search(r"假設|情境|試算", sentence) and re.search(r"\d\s*[%％]|\[Q\d+\]", sentence))
+    kept = "".join(sentence for sentence in re.findall(r"[^。]+。?", answer["evidence"]) if not dropped(sentence))
+    if kept and not kept.endswith("。"):
+        kept += "。"
+    unusual = "先扣掉近四季可能不會再有的業外收益，再" if "業外收益" in row["excerpt"] else ""
+    said = f"假設{unusual}重演公司過去壞年份的幅度，年度淨利減少{row['number']}[{row['id']}]；這是歷史幅度，不代表已經發生。"
+    unmarked = lambda text: re.sub(r"\s*\[Q\d+\]", "", text)  # noqa: E731
+    answer["evidence"], answer["concern"] = unmarked(kept) + said, unmarked(answer["concern"])
+    print("quantitative_estimate=past-year-size", flush=True)
+    if segment is not None and row["cap"] > segment["maxRatio"] * quantitative.FILING_ONLY_MAX_SHARE:
+        segment = None
+    return row["cap"], [row], segment
+
+
 def validate_answer(raw, news, segments):
     from scripts import conservative_pe_quantitative as quantitative
 
@@ -1224,6 +1249,10 @@ def validate_answer(raw, news, segments):
             or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", f'{answer["concern"]}\n{answer["evidence"]}', re.I)
             or (ratio is not None and ratio > quantitative.supported_cap(segment, citations))):
         ratio = None
+    if ratio is None and answer["affectedEarningsRatio"] is not None:
+        repaired = past_year_estimate(answer, facts, segment)
+        if repaired:
+            ratio, citations, segment = repaired
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"
                   and any(row["corroborates"] for row in citations) else "low")
     validated = dict(concern=naturalize_scenario_narrative(answer["concern"]),
@@ -1885,7 +1914,7 @@ def build_prompt(public, news, segments, row=None):
               "answer that risk evidence is missing. evidence: 2 to 5 sentences of at most 60 characters a lay investor can follow: dated facts "
               "first (say 標題 when only a headline supports one), then the 假設; no input field names, null or English jargon. "
               "Clearly label hypothetical inputs (假設) and keep reported numbers distinct. Every quantified estimate must cite "
-              "a supplied quantitativeSources [Qn], its matching number and unit in its own evidence clause; {id,number} only in quantitativeEvidence. "
+              "a supplied quantitativeSources [Qn], its matching number and unit in its own evidence clause, like 12.3%[Q1]; {id,number} only in quantitativeEvidence. "
               "Separate citations with semicolons. Commas and exact same-currency unit conversions are allowed. "
               "Dates, ticker IDs and headlines cannot prove an amount. Cap by the lowest cited limit. "
               "Without separate verified adverse numeric news or official evidence, at most half of any cited "
@@ -3257,6 +3286,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
     if not news and not measured(facts) and not filing_context:
         raise NoEvidence("No recent public evidence")
+    facts = quantitative.without_small_revenue_dips(facts)
     print(f"evidence symbol={public['symbol']} window={window} headlines={sum(row.get('publisher') != 'SEC EDGAR' for row in news)} "
           f"sec_releases={len(releases)} legal_note={int(bool(legal))} facts={len(facts)} "
           f"segments={'yes' if isinstance(segments, dict) else 'no'}", flush=True)

@@ -133,6 +133,39 @@ class EarningsHistoryTest(unittest.TestCase):
                                      f"假設遇到壞年份，淨利減少 {fact['number']} [Q1]。", fact["cap"], None)
             self.assertEqual(valid, accepted, number)
 
+    def answer(self, evidence, ratio, number="8.0%", unusual=""):
+        fact = q.source_row("earnings-history", q.HISTORY_SOURCE, "https://mops.twse.com.tw/mops/web/t163sb04", END,
+                            f"依季報計算：{unusual}假設淨利減少 8.0%。這是歷史幅度。", "8.0%", .08, period="2026Q3")
+        news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="測試 接單")]
+        _, sources, _ = pe.build_prompt(dict(public(), companyName="測試", baseline=dict(
+            eps=10, basis="ttm", end=END, annualEnd="2025-12-31", currency="TWD", shareBasis="tw", adrRatio=None)),
+            q.EvidenceNews(news, [fact]), None)
+        return pe.validate_answer(json.dumps(dict(
+            concern="美國客戶拉貨放緩", evidence=evidence, affectedEarningsRatio=ratio, confidence="low", news=["N1"],
+            segmentEvidence=None, riskEvidence=None, quantitativeEvidence=[{"id": "Q1", "number": number}])), sources, None)
+
+    def test_an_estimate_with_a_broken_citation_uses_the_companys_own_bad_years(self):
+        facts = "12月標題：接單放緩。第3季營益率36.2%。"
+        for broken in ("Q1：公司過去壞年份的幅度為淨利減8.0%，非已發生。", "假設淨利少45.7%[Q1]。"):
+            with self.subTest(broken=broken):
+                result = self.answer(facts + broken, .08 if "8.0%" in broken else .457)
+                self.assertEqual((result["affectedEarningsRatio"], result["confidence"]), (.08, "low"))
+                self.assertEqual([row["id"] for row in result["quantitativeCitations"]], ["Q1"])
+                self.assertTrue(result["evidence"].startswith(facts + "假設重演公司過去壞年份的幅度，年度淨利減少8.0%[Q1]；"))
+                self.assertNotIn("45.7", result["evidence"])
+        self.assertIn("先扣掉近四季可能不會再有的業外收益", self.answer(facts, .08, unusual="業外收益較高，")["evidence"])
+        # An answer that chose no estimate keeps none, and a sound citation keeps its own words.
+        self.assertIsNone(self.answer(facts + "假設需求轉弱。", None)["affectedEarningsRatio"])
+        sound = facts + "假設重演壞年份，淨利減少8.0%[Q1]。"
+        self.assertEqual(self.answer(sound, .08)["evidence"], sound)
+
+    def test_a_revenue_dip_smaller_than_a_bad_year_is_not_offered_as_a_size(self):
+        row = lambda kind, source, cap: dict(kind=kind, source=source, cap=cap)  # noqa: E731
+        history, dip = row("earnings-history", q.HISTORY_SOURCE, .5), row("revenue-proxy", "official-monthly", .07)
+        plunge, article = row("revenue-proxy", "official-quarterly", .6), row("revenue-proxy", "article", .05)
+        self.assertEqual(q.without_small_revenue_dips([history, dip, plunge, article]), [history, plunge, article])
+        self.assertEqual(q.without_small_revenue_dips([dip]), [dip])
+
 
 if __name__ == "__main__":
     unittest.main()

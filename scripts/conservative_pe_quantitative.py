@@ -698,6 +698,15 @@ def earnings_charge_receipts(public, retrieved, today):
     return results
 
 
+def without_small_revenue_dips(facts):
+    """A revenue dip smaller than the company's own bad years is no size for a bad year: profit moves more than sales.
+
+    The dip itself stays visible as company.monthlyRevenue and company.reportedTrend."""
+    size = max((row["cap"] for row in facts if row["kind"] == "earnings-history"), default=0)
+    return [row for row in facts if not (row["kind"] == "revenue-proxy" and row["source"] in OFFICIAL_CORROBORATION
+                                         and row["cap"] < size)]
+
+
 def prompt_facts(news, segments):
     facts = []
     if segments and public_url(segments.get("url")) in OFFICIAL_HOSTS and iso_day(segments.get("date")):
