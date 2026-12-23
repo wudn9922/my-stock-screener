@@ -59,6 +59,20 @@ class MarginTest(Base):
         self.assertEqual(row["cap"], .5)
         self.assertIn("上限", row["excerpt"])
 
+    def test_a_us_company_without_gross_profit_uses_its_pre_tax_margin(self):
+        bare = dict(grossProfit=[None] * 5, pretaxIncome=[20, 20, 20, 20, 15])
+        self.write(**bare)
+        row, = self.receipts()
+        # 75 before tax becomes 60; 64 of net income keeps 85% of it.
+        self.assertEqual((row["kind"], row["number"]), ("margin-now", "20.0%"))
+        self.assertIn("稅前利益率 15.0%", row["excerpt"])
+        self.assertNotIn("毛利率", row["excerpt"])
+        # One quarter's huge charge is not a new normal, and Taiwan's history does not support this size.
+        self.write(**dict(bare, pretaxIncome=[20, 20, 20, 20, 5]))
+        self.assertEqual(self.receipts(), [])
+        self.write("1234.TW", **bare)
+        self.assertEqual(q.margin_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder), [])
+
 
 class DemandTest(Base):
     def receipts(self, today=TODAY, market="US", **baseline):
