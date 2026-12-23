@@ -21,6 +21,13 @@ const status = {
     dataDate: '2026-10-27', generatedAt: '2026-10-28T01:23:00Z', expectedDate: '2026-10-28', lagTradingDays: 0, reason: '資料日期正常' })),
   workflows: Array.from({ length: 5 }, (_, i) => ({ file: `job-${i}.yml`, name: `測試工作 ${i + 1}`, status: 'completed', conclusion: 'success',
     startedAt: '2026-10-28T00:00:00Z', updatedAt: '2026-10-28T01:00:00Z', url: `https://github.com/wudn9922/my-stock-screener/actions/runs/${i + 1}` })),
+  financialsAudit: { version: 1, checkedAt: '2026-10-28T10:00:00Z', lanes: ['us', 'foreign', 'tw'].map(id => ({
+    id, status: 'ok', checkedOn: '2026-10-28', total: 3904, warnings: [], stuck: [],
+    groups: { stuck: 0, queued: 2143, none: 312, complete: 1449 },
+    reasons: { stuck: [], queued: [['測試原因', 2143]], none: [['測試原因', 312]] },
+  })) },
+  archiveStaleUS: { observedAt: '2026-10-28T03:00:00Z', count: 20, signalOnly: 0, unknownIndex: 0, scanSessions: 21,
+    reasonCounts: { 'us-source-revision': 11, 'incomplete-history': 5, 'insufficient-budget': 3, unknown: 1 } },
 };
 
 for (const [device, width, height] of sizes) {
@@ -67,6 +74,15 @@ for (const [device, width, height] of sizes) {
     for (const list of [sources, jobs]) {
       if (width >= 1100) expect(await columns(list)).toBeGreaterThanOrEqual(2);
       else expect(await columns(list)).toBe(1);
+    }
+    if (width >= 1100) {
+      // A label that wraps must not push its number below the others.
+      const numbers = page.locator('.financials-audit-counts').first().locator('dd');
+      await expect(numbers).toHaveCount(4);
+      const tops = await numbers.evaluateAll(nodes => nodes.map(node => Math.round(node.getBoundingClientRect().top)));
+      expect(Math.max(...tops) - Math.min(...tops)).toBeLessThanOrEqual(1);
+      const line = await box(page.locator('.data-status-line').first());
+      expect(line.bottom - line.top).toBeGreaterThanOrEqual(36);
     }
     await sources.locator('summary').first().click();
     await expect(sources.locator('.data-status-reason').first()).toBeVisible();
