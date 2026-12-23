@@ -75,6 +75,40 @@ class MarginTest(Base):
         self.assertEqual(q.margin_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder), [])
 
 
+class InterestTest(Base):
+    def rows(self, today=TODAY, **values):
+        self.write(**dict(dict(totalDebt=[1000] * 5, equity=[500] * 5, totalAssets=[2000] * 5, costOfRevenue=[50] * 5), **values))
+        return q.interest_receipts(company(), today, financials=self.folder)
+
+    def test_one_more_point_on_all_debt_is_sized_after_tax(self):
+        row, = self.rows()
+        # One point on 1,000 is 10, of which 80% would have reached net income of 64.
+        self.assertEqual((row["kind"], row["source"], row["number"], row["cap"]),
+                         ("interest-cost", "official-quarterly-debt", "12.5%", .125))
+        self.assertTrue(q.contextual_number(row["excerpt"], "12.5%"))
+        prompt = pe.build_prompt(company(), q.EvidenceNews([], [row]), None)[0]
+        self.assertIn("An interest-cost quantitativeSource", prompt)
+        chosen = pe.chosen_scenario({"affectedEarningsRatio": .125}, [row])
+        self.assertEqual(chosen[0], row)
+
+    def test_nothing_for_little_debt_a_loss_a_lender_or_old_figures(self):
+        for case in (dict(totalDebt=[100] * 5), dict(totalDebt=[None] * 5), dict(totalDebt=[9000] * 5),
+                     dict(netIncome=[-1] * 5), dict(costOfRevenue=[None] * 5, totalAssets=[6000] * 5)):
+            self.assertEqual(self.rows(**case), [], case)
+        self.assertEqual(self.rows(today=date(2027, 3, 1)), [])
+        self.assertEqual(len(self.rows(costOfRevenue=[None] * 5)), 1)  # a landlord reports no cost of revenue
+
+    def test_bad_years_at_their_cap_give_way_to_the_debt(self):
+        self.rows()
+        for cap, kinds in ((.5, ["interest-cost"]), (.3, ["interest-cost", "earnings-history"])):
+            with patch.object(q, "earnings_history_receipts", return_value=[{"kind": "earnings-history", "cap": cap}]):
+                found = q.interest_and_history_receipts(company(), TODAY, financials=self.folder)
+            self.assertEqual([row["kind"] for row in found], kinds)
+        self.rows(totalDebt=[0] * 5)
+        with patch.object(q, "earnings_history_receipts", return_value=[{"kind": "earnings-history", "cap": .5}]):
+            self.assertEqual(len(q.interest_and_history_receipts(company(), TODAY, financials=self.folder)), 1)
+
+
 class DemandTest(Base):
     def receipts(self, today=TODAY, market="US", **baseline):
         symbol = "TEST" if market == "US" else "1234.TW"
