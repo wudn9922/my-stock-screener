@@ -16,7 +16,8 @@ import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { useLiveExtendedQuote } from '../ui/useLiveExtendedQuote';
 import { requestExtendedRefresh } from '../market-data/extendedQuotes';
-import { quoteStatus } from '../market-data/quoteStatus';
+import { quoteStatus, taiwanSessionQuoteLabel } from '../market-data/quoteStatus';
+import { referenceQuoteSource } from '../ui/referenceQuoteSource';
 import { isUsIndexDailyHeadline, newestIndexQuote, usIndexHeadlineStatus } from '../market-data/usIndexHeadline';
 import { pePaneTimeframe } from '../chart/PePaneData';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
@@ -1557,11 +1558,15 @@ export function App({
   const intradayCoverage = currentSeries && result && !asset && providerId !== 'demo'
     ? taiwanCandleCoverage(result, tf, market, clockNow / 1000, marketCalendar.session(market, clockNow)) : null;
   const showMarketLogin = loginRequired && !chartError;
+  const displayedTaiwanQuote = !asset && !taiwanHeadline && headerQuote
+    ? taiwanSessionQuoteLabel(symbol, headerQuote, clockNow) : null;
+  const referenceBadge = displayedTaiwanQuote?.badge === '收盤價' || displayedTaiwanQuote?.badge === '參考價'
+    ? displayedTaiwanQuote.badge : null;
   const closedQuoteLabel = !asset && !regularOpen && providerId !== 'demo'
     ? (staleStockClose || quoteStatus(symbol, taiwanHeadline?.tradeQuote ?? headerQuote, undefined, clockNow).includes('尚待收盤價') ? '最近報價' : '收盤價') : null;
-  const dataStateLabel = closedQuoteLabel ?? (providerId === 'demo' ? '模擬'
+  const dataStateLabel = closedQuoteLabel ?? referenceBadge ?? (providerId === 'demo' ? '模擬'
     : result?.dataState === 'live' ? '即時' : providerId === 'yahoo' ? '後端' : '延遲');
-  const compactQuoteState = closedQuoteLabel ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
+  const compactQuoteState = closedQuoteLabel ?? referenceBadge ?? (taiwanHeadline ? (taiwanHeadline.live ? '即時' : '延遲')
     : headerQuote?.dataState === 'live' ? '即時' : entryQuote?.quote ? '延遲' : dataStateLabel);
   const compactQuoteBadge = pendingStockClose ? <span role="status" data-testid="stock-close-pending">收盤資料更新中…</span>
     : showTaiwanQuoteLoading ? '報價載入中…'
@@ -1599,7 +1604,7 @@ export function App({
       ? '最後成交 ' + formatDateTime(inactiveTaiwan.lastTradedDay, false) : '歷史參考價'].join(' · ')
     : pendingStockClose ? null : staleStockClose && headerQuote
     ? `今日收盤尚未取得 · 舊報價 ${formatDateTime(headerQuote.asOf)}` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
-    ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : quoteStatus(symbol, publishedQuote, undefined, clockNow)
+    ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : displayedTaiwanQuote?.text ?? quoteStatus(symbol, publishedQuote, undefined, clockNow)
     : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null);
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
@@ -1618,6 +1623,10 @@ export function App({
       showExtendedQuote ? `收盤 ${date} ${time} 台北` : `${date} 收盤`);
   const stampLabelsClosingPrice = compactQuoteState === '收盤價' && !pendingStockClose && !showTaiwanQuoteLoading
     && compactIsClosed && compactLiveShort?.includes('收盤');
+  const referenceSource = currentSeries && result ? referenceQuoteSource(symbol, tf, result, clockNow) : null;
+  const sourceInfo = !currentSeries ? <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>
+    : referenceSource ? <div key="reference" className="data-source-slot"><div className="data-source" data-testid="source-label" title={referenceSource}>{referenceSource}</div></div>
+    : <div key="chart" ref={mountSourceLabel} className="data-source-slot" />;
   const compactHeader = (
     <header className="ws-header ws-header-compact" inert={inertBackground} aria-hidden={inertBackground}>
       <div className="ws-title-row">
@@ -1673,7 +1682,7 @@ export function App({
                 )}
                 <StockStatsMenu inline label="行情資料說明" testId="source-info-toggle" trigger="資料說明">
                   {(sourceOpen) => <div className="source-details">
-                    {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+                    {sourceInfo}
                     {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價')}</p>}
                     {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
                     {currentSeries && <div className="events-source">{eventsStatus}</div>}
@@ -1870,7 +1879,7 @@ export function App({
           )}
           <StockStatsMenu label="行情資料說明" testId="source-info-toggle" trigger={<Info size={16} />}>
             {open => <div className="source-details">
-              {currentSeries ? <div ref={mountSourceLabel} className="data-source-slot" /> : <p className="data-source" role="status">{loading ? '載入此圖表的行情資料…' : '此圖表尚無行情資料'}</p>}
+              {sourceInfo}
               {STATIC_HOSTING && <p className="static-hosting-note">{currentSeries && result?.realtime?.kind === 'fugle' ? '今日 K 棒使用富果即時行情，先前交易日使用 Yahoo。' : regularOpen ? staticHostingText : staticHostingText.replaceAll('延遲行情', '行情').replaceAll('延遲報價', '報價')}</p>}
               {providerId === 'demo' && <p className="demo-data-note">{demoDataText}</p>}
               {currentSeries && <div className="events-source">{eventsStatus}</div>}

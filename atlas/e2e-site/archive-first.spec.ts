@@ -5,6 +5,7 @@ import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { dailyBars, mockSite } from './mocks';
 import { archives } from './archive-fixture';
+import { openStockMenu } from '../e2e/site-helpers';
 
 const archiveRoot = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
@@ -31,6 +32,31 @@ async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
   });
   return requested;
 }
+
+test('a guest viewing 2851.TW during a TW session sees the 12/22 close, not a delayed quote fetched at 12:25', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-23T12:25:06+08:00'));
+  await mockSite(page); // deliberately no mockMarketLogin
+  await archives(page, ['2851.TW'], () => [42.30, 42.45].map((close, i) => ({
+    time: Date.parse(`2026-12-${21 + i}T01:00:00Z`) / 1000, open: close, high: close + 0.1,
+    low: close - 0.1, close, volume: 100_000,
+  })));
+  await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 401 }));
+  await page.goto('./?page=chart&symbol=2851.TW');
+  const quote = page.getByTestId('header-quote').filter({ visible: true });
+  await expect(quote.locator('b')).toHaveText('42.45');
+  await expect(quote).toContainText(/0\.15.*0\.35%/);
+  const header = page.locator('.ws-header').filter({ visible: true });
+  await expect(header.getByTestId('live-time')).toHaveText('昨收 12/22');
+  await expect(header).not.toContainText(/延遲報價|即時報價|更新於 12:25/);
+  await openStockMenu(page);
+  await page.getByTestId('source-info-toggle').click();
+  const source = page.getByTestId('source-label');
+  await expect(source).toBeVisible();
+  await expect(source).toContainText('昨收 12/22');
+  await expect(source).toContainText('GitHub 永久封存');
+  await expect(source).toContainText('最後 K 棒 2026/12/22');
+  await expect(source).not.toContainText(/最新|更新於 12:25/);
+});
 
 test('ZTS daily reloads a stale annual CSV without switching away from the archive', async ({ page }) => {
   const requests = await archived(page, 'ZTS', 2026);
