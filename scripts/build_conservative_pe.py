@@ -1032,7 +1032,9 @@ TEXT_LIMIT = 2000
 
 
 NEWS_ID = re.compile(r"\s*\[?N\d{1,2}\]?\s*")
-NEWS_MARK = re.compile(r"\s*[\[（(]\s*N\d{1,2}(?:\s*[,、，;；]\s*N\d{1,2})*\s*[\]）)]")
+NEWS_MARK = re.compile(r"\s*[\[（(]\s*N\d{1,2}(?:\s*[,、，;；]\s*N\d{1,2})*\s*[\]）)]"
+                       # A bare one alone after a semicolon, ；N5。
+                       r"|\s*[；;]\s*N\d{1,2}(?=\s*(?:[。；;]|$))")
 
 
 def citation_shape(refs):
@@ -1079,6 +1081,9 @@ def validate_answer(raw, news, segments):
         if isinstance(value, str) and ids:
             # A source id written in parentheses, 8.4%（Q1）, is the bracketed marker [Q1] the validators read.
             answer[field] = value = re.sub(r"[（(]\s*([Qq][0-9]+)\s*[）)]",
+                                           lambda m: f"[{m[1].upper()}]" if m[1].upper() in ids else m[0], value)
+            # So is one alone after a semicolon at the end of a sentence, 16.6%；Q3。
+            answer[field] = value = re.sub(r"\s*[；;]\s*([Qq][0-9]+)(?=\s*(?:[。；;]|$))",
                                            lambda m: f"[{m[1].upper()}]" if m[1].upper() in ids else m[0], value)
         if isinstance(value, str) and len(value.strip()) > TEXT_LIMIT:
             # Long-context routes can write past the limit: keep whole sentences up to it.
