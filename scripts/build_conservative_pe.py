@@ -899,7 +899,7 @@ def operating_segments(body, period_end, currency, *, cik=None):
         same_period = [(member, observations) for first, member, observations in segments if first == scope]
         if (single_possible and reportable.get(scope) == {1} and len(same_period) <= 1
                 and (not same_period or (resolve_amount(same_period[0][1]) or 0) > 0)):
-            text = f"single reportable segment; consolidated {label} {total:,.0f} {currency}"
+            text = f"{WHOLE_COMPANY}; consolidated {label} {total:,.0f} {currency}"
             return SegmentParse({text: 1.0}, "single-segment", metric)
         if not same_period:
             if segments:
@@ -1152,6 +1152,9 @@ def citation_shape(refs):
     return ",".join(dict.fromkeys(kind(ref) for ref in refs[:20]))
 
 
+WHOLE_COMPANY = "single reportable segment"
+
+
 def past_year_estimate(answer, facts, segment):
     """The analysis gave a loss share whose citation does not hold: use the size of the company's own bad years.
 
@@ -1314,6 +1317,8 @@ def validate_answer(raw, news, segments):
     # Every non-null ratio needs at least one valid cited [Qn] source row, and
     # without corroborating adverse evidence at most half of any cited exposure.
     if (not can_quantify or not citations
+            # A one-segment company's whole income says nothing about how much of it is at risk.
+            or all(row["excerpt"].startswith(WHOLE_COMPANY) for row in citations)
             # The hypothesis label may sit in either visible narrative field.
             or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", f'{answer["concern"]}\n{answer["evidence"]}', re.I)
             or (ratio is not None and ratio > quantitative.supported_cap(segment, citations))):

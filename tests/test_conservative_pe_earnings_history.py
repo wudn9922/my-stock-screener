@@ -159,6 +159,25 @@ class EarningsHistoryTest(unittest.TestCase):
         sound = facts + "假設重演壞年份，淨利減少8.0%[Q1]。"
         self.assertEqual(self.answer(sound, .08)["evidence"], sound)
 
+    def test_a_one_segment_companys_whole_income_is_not_a_size(self):
+        text = "single reportable segment; consolidated operating income 462,887,000 USD"
+        url = "https://www.sec.gov/Archives/edgar/data/1/000000000126000028/x-20260626.htm"
+        segments = dict(url=url, date="2026-08-18", periodEnd="2026-06-26", facts={text: 1.0}, riskFactors=[])
+        history = q.source_row("earnings-history", q.HISTORY_SOURCE, url, "2026-08-18",
+                               "依季報計算：假設淨利減少 8.0%。這是歷史幅度。", "8.0%", .08, period="2026Q3")
+        news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="Test orders")]
+        for facts, expected in (([history], .08), ([], None)):
+            company = dict(symbol="TEST", market="US", companyName="Test Inc.", baseline=dict(
+                eps=10, basis="ttm", end=END, annualEnd="2025-12-31", currency="USD", shareBasis="us-reported", adrRatio=None))
+            with patch.object(pe, "reported_trend", return_value=None):
+                _, sources, included = pe.build_prompt(company, q.EvidenceNews(news, facts), segments)
+            row, = (row for row in sources.quantitative if row["kind"] == "segment")
+            answer = dict(concern="主要客戶減少下單", evidence=f"營業利益462,887,000美元[{row['id']}]。假設客戶下單放緩，淨利下滑。",
+                          affectedEarningsRatio=.5, confidence="low", news=["N1"], segmentEvidence=None, riskEvidence=None,
+                          quantitativeEvidence=[{"id": row["id"], "number": row["number"]}])
+            result = pe.validate_answer(json.dumps(answer), sources, included)
+            self.assertEqual(result["affectedEarningsRatio"], expected)
+
     def test_a_revenue_dip_smaller_than_a_bad_year_is_not_offered_as_a_size(self):
         row = lambda kind, source, cap: dict(kind=kind, source=source, cap=cap)  # noqa: E731
         history, dip = row("earnings-history", q.HISTORY_SOURCE, .5), row("revenue-proxy", "official-monthly", .07)
