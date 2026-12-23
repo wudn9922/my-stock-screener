@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import sqlite3
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 import unittest
@@ -69,6 +70,14 @@ class ResumeTest(unittest.TestCase):
             self.assertEqual(main(["--cache", str(self.cache), "--universe", str(self.roster), "--report", str(self.report),
                                    "--github-output", str(self.out)]), 0)
         return cli, dict(line.split("=") for line in self.out.read_text().splitlines())
+
+    def test_health_imports_as_package_without_collectors_scripts_path(self):
+        # Isolate the console/MEXC package entry point. Other discovery modules add
+        # scripts/ to sys.path and can otherwise conceal a missing relative import.
+        repo = Path(__file__).resolve().parents[1]
+        subprocess.run([sys.executable, "-I", "-c",
+                        "import sys; sys.path.insert(0, sys.argv[1]); from scripts import build_data_status",
+                        str(repo)], check=True, cwd=self.root)
 
     def test_separate_runs_resume_next_accession_and_only_publish_verified_days(self):
         first, output = self.run_day(56, END)

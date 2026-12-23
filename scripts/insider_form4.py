@@ -11,7 +11,10 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP, localcontext
 import re
 from xml.etree import ElementTree as ET
 
-from sec_daily_index import index_lines
+if __package__:
+    from .sec_daily_index import index_lines
+else:
+    from sec_daily_index import index_lines
 
 
 class FormError(ValueError):
