@@ -111,6 +111,9 @@ quoted in a non-USD currency (`^N225`, `^FTSE`) are accepted as index points.
   shells; `BRK.B`/`BRK/B` → `BRK-B`. ADRs of operating companies (TSM, NVO, ASML) are included.
 - Excluded on purpose: ETFs/ETNs, warrants, preferreds, REIT beneficiary certificates and **TDRs**
   (Taiwan depositary receipts: few, thinly traded, EPS not comparable).
+- The same step refreshes the ETFs of `public/symbols/taiwan.json` (listed + OTC, used by chart search) from the
+  ETF sections of those ISIN pages; fallbacks: TWSE `t187ap47_L` / TPEx `tpex_mainboard_daily_close_quotes`, then
+  the previous ETFs of that market. A source with fewer than 90% of the previous ETFs is refused.
 - Expected size ≈ 8,000 rows (≈1,060 TWSE + ≈880 TPEx + ≈6,000 US) ≈ 330–380 KB (≈100–120 KB gzip).
 
 Client: `loadSymbolDirectory(signal?)` loads it once (falls back to the Taiwan catalog when the file is

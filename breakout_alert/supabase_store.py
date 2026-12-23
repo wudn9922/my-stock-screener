@@ -9,7 +9,11 @@ from breakout_alert.config import (
     get_supabase_service_key,
     get_supabase_user_id,
 )
-from breakout_alert.account_permissions import CloudStorageDenied, require_cloud_storage
+from breakout_alert.account_permissions import (
+    CloudStorageDenied,
+    CloudStorageUnavailable,
+    require_cloud_storage,
+)
 
 
 GROUP_NAME_TO_KEY = {
@@ -616,6 +620,9 @@ class SupabaseStore:
         try:
             rows = self.get_index_configs()
 
+        except CloudStorageUnavailable:
+            raise
+
         except Exception as exc:
             print(
                 "⚠️ 大盤指數設定載入失敗，"
@@ -692,11 +699,15 @@ class SupabaseStore:
         return configs
 
     def get_list_notification_settings(self):
-        """Per-list 均線／畫線 notification choices; missing or unreadable means "all lists".
+        """Per-list 均線／畫線 notification choices; no row or no table means "all lists".
 
-        A revoked cloud grant still raises CloudStorageDenied from _request.
+        Any other failed read returns UNAVAILABLE_SETTINGS: no list notifies this
+        round, because a muted list must not be switched on by an outage.
+        Account permission errors still propagate from _request.
         """
-        from breakout_alert.list_notifications import DEFAULT_SETTINGS, parse_ready_v2_settings, parse_settings
+        from breakout_alert.list_notifications import (
+            DEFAULT_SETTINGS, UNAVAILABLE_SETTINGS, parse_ready_v2_settings, parse_settings,
+        )
         self.unified_notification_lists = None
         params = {
             "select": "settings,line_user_id",
@@ -708,26 +719,38 @@ class SupabaseStore:
             if (isinstance(rows, list) and rows and isinstance(rows[0], dict)
                     and rows[0].get("line_user_id") == self.user_id):
                 return rows[0]
+            if not isinstance(rows, list):
+                raise RuntimeError("alert settings response must be a list")
             return {}
+
+        def unavailable(exc):
+            reason = getattr(exc, "status_code", None) or type(exc).__name__
+            print(f"⚠️ 清單通知設定暫時無法讀取，本次略過清單提醒並保留狀態：{reason}")
+            return UNAVAILABLE_SETTINGS
 
         if (os.environ.get("ATLAS_LIST_NOTIFICATIONS_V2_ENABLED") == "1"
                 and os.environ.get("ATLAS_WATCHLIST_SYNC_ENABLED") == "1"):
-            # Opt-in only. The field does not exist in Phase 1; any unsupported
-            # or unsuccessful optional read is followed by the proven V1 request.
+            # Opt-in only. The field (400) or table (404) does not exist in Phase 1:
+            # only that is followed by the proven V1 request. After an outage the
+            # V1 row could re-enable a stock that is muted in V2.
             try:
                 row = own_row(self._request("GET", "atlas_alert_settings", params={
                     **params, "select": "settings,line_user_id,updated_at,settings_v2",
                 }))
-            except SupabaseRequestError:
+            except (requests.RequestException, RuntimeError) as exc:
+                if getattr(exc, "status_code", None) not in (400, 404):
+                    return unavailable(exc)
                 print("ℹ️ 清單通知 v2 尚未就緒，沿用既有通知設定")
             else:
                 self.unified_notification_lists = parse_ready_v2_settings(row.get("settings_v2"), row.get("updated_at"))
                 return parse_settings(row.get("settings"))
         try:
             row = own_row(self._request("GET", "atlas_alert_settings", params=params))
-        except SupabaseRequestError as exc:
-            # Not deployed yet (PostgREST 404) or a transient error: keep today's alerts.
-            print(f"ℹ️ 清單通知設定無法讀取，沿用「所有清單都通知」：HTTP {exc.status_code}")
+        except (requests.RequestException, RuntimeError) as exc:
+            if getattr(exc, "status_code", None) != 404:
+                return unavailable(exc)
+            # PostgREST answers 404 for a table that is not deployed yet: keep today's alerts.
+            print("ℹ️ 清單通知設定尚未部署，沿用「所有清單都通知」")
             return DEFAULT_SETTINGS
         return parse_settings(row.get("settings"))
 
@@ -828,6 +851,8 @@ class SupabaseStore:
                 print(f"ℹ️ {unavailable_rules} 份規則清單缺有效的最近已收盤快照；保留其監控基準。")
             self.watchlists_loaded = complete
             return configs
+        except CloudStorageUnavailable:
+            raise
         except Exception as exc:
             self.watchlist_rows_complete = False
             print(f"⚠️ Atlas 清單設定未就緒，本次保留狀態並略過清單提醒：{type(exc).__name__}")

@@ -3,7 +3,7 @@ import { canPersist, getStorageContextKey, userStorage } from '../auth/storage';
 import { holdingsContextApi } from './contextApi';
 import {
   emptyHoldings,
-  holdingDecimal, brokerOpeningCash,
+  decimalText, holdingDecimal, brokerOpeningCash,
   replaceAccount,
   validateHoldingsDocument,
   validateCashAdjustmentInput,
@@ -15,6 +15,14 @@ import {
 
 const KEY = 'holdings:v1';
 const inactiveSnapshot = { document: emptyHoldings(), error: '', loading: false };
+/** The database restarts the ledger only when the saved text of the amount differs. Writing the same
+ * number the other way (300000 and 300000.0) restarts it in that one update, so the amount is never
+ * cleared on the way and a lost request leaves the old start or the new one. */
+function sameAmountAnew(amount: string) {
+  const shortest = decimalText(amount);
+  const other = shortest !== amount ? shortest : amount.includes('.') ? amount + '0' : amount + '.0';
+  return holdingDecimal(other);
+}
 export class HoldingsStore {
   private readonly context = getStorageContextKey();
   private readonly mode = accessState.getSnapshot().storageMode;
@@ -89,7 +97,12 @@ export class HoldingsStore {
         entry.account.id === id ? { ...entry, account, revision: entry.revision + 1 } : entry,
       ),
     });
-    await this.write(next, 'holdings.setPrincipal', { accountId: id, principal, expectedRevision: previous.revision });
+    const restart = principal !== null && principal === previous.account.principal;
+    await this.write(next, 'holdings.setPrincipal', { accountId: id,
+      principal: restart ? sameAmountAnew(principal) : principal, expectedRevision: previous.revision });
+    // The amount alone proves nothing here: only a new start shows that the restart was saved.
+    if (restart && this.mode === 'cloud' && this.snapshot.document.accounts.find(entry => entry.account.id === id)
+      ?.account.principalSetAt === previous.account.principalSetAt) throw new Error('總資金沒有重新起算，請重新載入後核對。');
   }
   async initializeCash(id: string, cash: string, receiptId: string) {
     this.active();

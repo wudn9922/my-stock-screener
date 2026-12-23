@@ -239,7 +239,8 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
     repo = env["GITHUB_REPOSITORY"]
     run, attempt = int(env["GITHUB_RUN_ID"]), int(env["GITHUB_RUN_ATTEMPT"])
     fetch = fetch or github_request(repo, env.get("GH_TOKEN"))
-    last, pending = read_history(fetch, repository=repo, key=key, now=now, run_id=run, attempt=attempt)
+    last, pending, claims = read_history(fetch, repository=repo, key=key, now=now, run_id=run, attempt=attempt,
+                                         seeding=bool(seed))
     if seed:
         if last or pending:
             raise ReceiptError("receipt migration cannot replace an existing LINE receipt or unresolved attempt")
@@ -249,6 +250,11 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
                             for d in match.groups()):
             raise ReceiptError("enter the recent, personally verified last LINE market dates as TW=YYYY-MM-DD,US=YYYY-MM-DD")
         dates = dict(zip(("TW", "US"), match.groups(), strict=True))
+        # Receipts from before a token change cannot prove a delivery, but they can stop a mistyped seed
+        # from sending the same sessions twice.
+        if any(dates.get(market, "9") < day for claim in claims for market, day in claim[4].items()):
+            raise ReceiptError("the entered dates are older than a LINE report already accepted before the token or "
+                               "recipient changed; enter the last LINE market dates actually received")
         return "seed", seal(["s", run, attempt, today.isoformat(), dates, int(now.timestamp()), ""], key)
 
     live = pending is not None and replayable(pending, now)
@@ -256,6 +262,9 @@ def prepare(env, *, now, resolve=None, fetch=None, report_path=REPORT_PATH):
     # sessions again outside its retry key. Otherwise compare with the last
     # receipt LINE accepted, never with what was merely published (Saturday).
     baseline = pending or last
+    if baseline and baseline[0] == "s" and any(claim[3] == delivery_day(env, now) for claim in claims):
+        # A daily report was already accepted today under the previous token or recipient.
+        return "already-accepted" if manual(env) else "skipped", ""
     if manual(env):
         if live:
             # Do not check whether the session is new, but never change which

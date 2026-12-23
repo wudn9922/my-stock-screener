@@ -304,7 +304,11 @@ jobs:
         timeout-minutes: 8
         run: |
           pip install -c requirements.txt -c requirements/market-workflows.txt --quiet exchange-calendars yfinance
-          python -u scripts/build_market_warnings.py --cache-dir .cache/universe-full --archive-dir .cache/kline-archive
+          args=()
+          if [ "${{ steps.archive_instrument_stage.outcome }}" = success ]; then
+            args+=(--staged-payload .cache/kline-combined-payload)
+          fi
+          python -u scripts/build_market_warnings.py --cache-dir .cache/universe-full --archive-dir .cache/kline-archive "${args[@]}"
 
       - id: notice_soft_07
         name: Build breakout achievement-rate warning
@@ -316,7 +320,7 @@ jobs:
           if [ "${{ steps.archive_instrument_stage.outcome }}" = success ]; then
             args+=(--staged-payload .cache/kline-combined-payload)
           fi
-          python -u scripts/build_breakout_warning.py --archive-dir .cache/kline-archive "${args[@]}"
+          python -u scripts/build_breakout_warning.py --archive-dir .cache/kline-archive --cache-dir .cache/universe-full "${args[@]}"
 
       - name: Publish owned outputs to generated and durable records to main
         id: publish_generated

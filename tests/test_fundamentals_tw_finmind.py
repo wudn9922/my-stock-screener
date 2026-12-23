@@ -329,6 +329,14 @@ class ConversionTest(unittest.TestCase):
         _, annual = fm.company_periods(single, {"rev": "quarter", "eps": "quarter", "ni": "quarter"})
         self.assertEqual((annual[0]["rev"], annual[0]["epsB"]), (500, 4.6))
 
+    def test_a_fourth_quarter_with_an_earlier_one_left_in_uses_the_official_year(self):
+        row = {"2025Q1": [100, 3.2, 257326, 0], "2025Q2": [100, 2.85, 228855, 0], "2025Q3": [100, 3.66, 293908, 0],
+               "2025Q4": [100, 7.77, 329723, 0]}
+        modes = {"rev": "quarter", "eps": "quarter", "ni": "quarter"}
+        for official, expected in (({2025: 13.82}, 4.11), ({}, 7.77), ({2025: 17.48}, 7.77)):
+            periods, _ = fm.company_periods(row, modes, official)
+            self.assertEqual(next(p["epsB"] for p in periods if p["fq"] == 4), expected)
+
     def test_negative_derived_revenue_and_mixed_kinds_give_nothing(self):
         row = {"2025Q1": [100, 1.0, 10, 0], "2025Q2": [90, 1.5, 15, 0], "2025Q3": [150, 2.0, 20, 1]}
         periods, _ = fm.company_periods(row, {"rev": "ytd", "eps": "ytd", "ni": "ytd"})

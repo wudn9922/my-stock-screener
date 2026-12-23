@@ -49,7 +49,7 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 |---|---|---|---|---|---|
 | [`breadth-calibration.yml`](../.github/workflows/breadth-calibration.yml) | Recalibrate US breadth signals | 定期資料更新 | cron `0 8 1 1,4,7,10 *`（每季首月 1 日 16:00）；手動 | 重新校準美股市場寬度訊號並檢查樣本與成交覆蓋。 | 是 |
 | [`ma-recommendations.yml`](../.github/workflows/ma-recommendations.yml) | MA Recommendations | 定期資料更新 | cron `17 7 2 * *`（每月 2 日 15:17）、`17 7 3 * *`（3 日同時段備援）；手動 | 分批重算股票的建議均線參數。 | 是 |
-| [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度快照。 | 是 |
+| [`margin-temperature.yml`](../.github/workflows/margin-temperature.yml) | TW Margin Temperature | 定期資料更新 | cron `30 14 * * 1-5`（週一～週五 22:30）；手動 | 更新台股融資溫度與散戶正二買超快照。 | 是 |
 | [`insider-buys-us.yml`](../.github/workflows/insider-buys-us.yml) | US SEC insider purchases | 定期資料更新 | cron `13 8 * * 2-6`（台灣二至六 16:13）；手動 | 台灣下午在 EDGAR 已完成前一美國工作日索引後，接續讀 Form 4；僅在 90 日窗完整時發布。 | 是 |
 | [`market-calendar.yml`](../.github/workflows/market-calendar.yml) | Market trading calendar | 定期資料更新 | cron `20 0 * * *`（每日 08:20）；手動 | 產生並發布未來台美股交易日曆。 | 是 |
 | [`market-extras.yml`](../.github/workflows/market-extras.yml) | IPO and extended quotes | 定期資料更新 | cron `41 1 * * 1-6`、`41 12 * * 1-6`、`41 13 * * 1-6`、`41 21 * * 1-6`、`41 22 * * 1-6`（週一～週六 09:41、20:41、21:41，週二～週日 05:41、06:41）；手動 | 在美股交易日更新 IPO 和盤前盤後報價快照。 | 是 |
@@ -73,7 +73,7 @@ Daily Stock Screener、Saturday US Screener、Atlas Research Terminal、Financia
 | [`cloud-run.yml`](../.github/workflows/cloud-run.yml) | Deploy Cloud Run (breakout alert) | 部署 | push `main` 的 `breakout_alert/**`、`Dockerfile.breakout`、`requirements.txt`、`.github/workflows/cloud-run.yml`；手動 | 建置並部署突破監控服務至 Cloud Run。 | 是 |
 | [`sinopac-sync.yml`](../.github/workflows/sinopac-sync.yml) | Deploy read-only SinoPac sync | 部署 | push `main` 的 `sinopac_sync/**`、`Dockerfile.sinopac-sync*`、`data/*.TW.csv`、`data/*.TWO.csv`、`scripts/build_market_calendar.py`、`.github/workflows/sinopac-sync.yml`；手動 | 建置並部署永豐唯讀持股同步服務至 Cloud Run。 | 是 |
 | [`statement-sync.yml`](../.github/workflows/statement-sync.yml) | Deploy statement sync | 部署 | push `main` 的 `statement_sync/**`、`Dockerfile.statement-sync*`、`.github/workflows/statement-sync.yml`；手動 | 建置並部署 Email 對帳單同步服務至 Cloud Run。 | 是 |
-| [`supabase-functions.yml`](../.github/workflows/supabase-functions.yml) | Deploy Supabase Edge Functions | 部署 | push `main` 的 `supabase/functions/market-chart/**`、`supabase/functions/user-settings/**`、`supabase/functions/_shared/**`、`supabase/functions/chart-drawings/**`、`supabase/functions/monitor-signals/**`、`.github/workflows/supabase-functions.yml`；手動 | 部署並檢查行情圖、使用者設定、畫線與監控訊號 Edge Functions；另把已設定的 `GEMINI_API_KEY`、`GROQ_API_KEY` 複製到 Supabase 供交易檢討使用（失敗不影響部署）。 | 是 |
+| [`supabase-functions.yml`](../.github/workflows/supabase-functions.yml) | Deploy Supabase Edge Functions | 部署 | push `main` 的 `supabase/functions/market-chart/**`、`supabase/functions/user-settings/**`、`supabase/functions/_shared/**`、`supabase/functions/chart-drawings/**`、`supabase/functions/monitor-signals/**`、`.github/workflows/supabase-functions.yml`；手動 | 部署並檢查行情圖、使用者設定、畫線與監控訊號 Edge Functions；另把已設定的 `GEMINI_API_KEY`、`GROQ_API_KEY` 複製到 Supabase 供交易檢討使用（失敗不影響部署）。`atlas_statement_sync.sql` 只在手動執行並勾選 `apply_statement_sync_sql` 時套用；推送若改到它只會顯示警告。 | 是 |
 
 ## PR 驗證
 
@@ -138,7 +138,7 @@ Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal�
 
 每日排程預設停用。啟用時須同時設 `CONSERVATIVE_PE_AI_ENABLED=1`、`CONSERVATIVE_PE_AI_FREE_TIER=1`。選股只讀 `docs/report/financials/*.json` 的所有檔名，由 W6 selector 決定適用性；超過 600 檔拒絕整次執行。W6 符合其中一項即適用（台美股相同）：最近 10～15 年 EPS 均為正且 ≥70% 年份成長或全在平均值 ±20% 內；或最近 5 年 EPS 均為正、期別連續且逐年成長。2026-12-16 實測 537 檔（台股 164、美股 373；5 年條件新增 123 檔）。美股名稱優先使用已發布的公開 NasdaqTrader 股票目錄（缺漏才用 SEC）；此工作不讀取私有持股或自選清單，也不持有任何 Supabase 金鑰（ADR-031）。每次 AI 請求只含一檔股票的公開名稱、代號、財報及來源。報告與生成分支均公開，股票不再適用時保留舊報告但前端不顯示。
 
-每日 UTC 最多**嘗試 45 檔**，不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
+每日 UTC 最多**嘗試 200 檔**（各家免費額度另有上限，通常先用完），不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
 
 提供者依 [設定檔](../config/conservative-pe-providers.json) 順序：**Groq Qwen → Gemini Hydrogen → Cloudflare Qwen → Gemini Flash**。12/2 實測 Groq 成功回應最快，Hydrogen 多數 503 很快回來，故兩者優先。Hydrogen timeout 為 60 秒；Flash 保留 180 秒，單次請求若曾超過 100 秒，後續只列最後的候選。Cloudflare 408 不重問同一檔，退還該次本地用量、冷卻並換下一個 provider。其他 5xx／連線／逾時照常有限重試、退還暫時失敗用量，重試耗盡冷卻 5 分鐘，連續 3 檔失敗才停用；429 等非暫時 HTTP 錯誤算用量且本輪停用。回答驗證失敗不重問。每個已嘗試的代號在 stdout 有一行 `stock_result`，列出 written／skipped／failed 及不含原始內容的原因。
 

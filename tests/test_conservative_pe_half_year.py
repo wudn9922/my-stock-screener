@@ -5,7 +5,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from xml.sax.saxutils import escape
 
 from scripts import build_conservative_pe as m
@@ -210,6 +210,41 @@ class SecHistoryTests(unittest.TestCase):
         self.assertEqual(releases.waiting_symbols(self.reports, self.financials, ["DONE", "2330.TW", "ZZZ"]),
                          ["DONE", "ABC"])
 
+    def test_releases_are_looked_up_in_the_order_reports_are_redone(self):
+        def report(symbol, written, ratio, reviewed=None):
+            (self.financials / f"{symbol}.json").write_text("{}")
+            (self.reports / f"{symbol}.json").write_text(json.dumps(
+                {"generatedAt": written, "affectedEarningsRatio": ratio} | ({"halfYearReviewedOn": reviewed} if reviewed else {})))
+        report("RATIO", "2026-12-01T00:00:00+00:00", .1)
+        # Reviewed, but without a ratio and before company figures could be cited: redone first.
+        report("BLANK", "2026-12-21T00:00:00+00:00", None, "2026-12-21")
+        (self.financials / "ZSEG.json").write_text("{}")
+        rows = Mock(rows={"ZSEG": {}})
+        with patch.object(m, "SecSegments", return_value=rows):
+            self.assertEqual(releases.waiting_symbols(self.reports, self.financials),
+                             ["BLANK", "RATIO", "ZSEG", "DONE", "ABC"])
+
+    def test_company_outside_the_radar_is_found_in_the_sec_financials_file(self):
+        self.radar.write_text(json.dumps({"events": [], "checkedSymbols": {}}))
+        us_sec = self.radar.with_name("us-sec.json")
+        us_sec.write_text(json.dumps({"fields": ["symbol", "cik"], "rows": [["ABC", int(CIK)]]}))
+        http = Mock(get=Mock(return_value=json.dumps({"cik": CIK, "filings": {"recent": {}}}).encode()))
+        releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),
+                       financials=self.financials, us_sec=us_sec)
+        http.get.assert_called_once_with(f"https://data.sec.gov/submissions/CIK{CIK}.json")
+        self.assertTrue(releases.history_read("ABC", self.cache))
+        self.assertEqual(releases.sec_ciks(us_sec.with_name("none.json")), {})
+
+    def test_history_is_looked_up_again_when_a_newer_quarter_is_due(self):
+        release = dict(accession=ACC, date="2026-10-28", url="https://www.sec.gov" + FOLDER + "abc-ex991.htm", body="x")
+        read_on = dt.date(2026, 11, 1)
+        self.assertTrue(releases.history_due("ABC", read_on, self.cache))
+        releases.keep(self.cache, "ABC", release, read_on, history_read_on=read_on.isoformat())
+        self.assertFalse(releases.history_due("ABC", dt.date(2026, 12, 20), self.cache))
+        self.assertTrue(releases.history_due("ABC", dt.date(2027, 1, 20), self.cache))
+        releases.keep(self.cache, "ABC", None, dt.date(2027, 1, 20), history_read_on="2027-01-20")
+        self.assertFalse(releases.history_due("ABC", dt.date(2027, 1, 25), self.cache))
+
     def test_earnings_filings_are_item_2_02_eight_ks_of_the_half_year(self):
         rows = releases.earnings_filings(self.submissions(), CIK, dt.date(2026, 12, 20))
         self.assertEqual([r["date"] for r in rows], ["2026-12-09", "2026-09-09"])
@@ -226,7 +261,7 @@ class SecHistoryTests(unittest.TestCase):
         pages["https://data.sec.gov/submissions/CIK0000000001.json"] = json.dumps({"cik": "1", "filings": {"recent": {
             "form": [], "accessionNumber": [], "filingDate": [], "primaryDocument": []}}}).encode()
         http = Mock(get=Mock(side_effect=lambda url: pages[url]))
-        self.assertEqual(releases.waiting_symbols(self.reports, self.financials), ["ABC"])
+        self.assertEqual(releases.waiting_symbols(self.reports, self.financials), ["DONE", "ABC"])
         kept = releases.fetch(self.cache, self.radar, self.reports, http=http, today=dt.date(2026, 12, 20),
                               financials=self.financials)
         self.assertEqual(kept, (2, 0))

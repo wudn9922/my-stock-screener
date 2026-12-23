@@ -205,6 +205,51 @@ test('tablet widths expose one-click chart fullscreen and a working exit', async
   }
 });
 
+for (const width of [375, 390]) {
+  test(`${width}px: full screen is one tap from the chart and its exit is never covered`, async ({ page, isMobile }, info) => {
+    test.skip(!isMobile, 'touch layout only');
+    // iPhone Safari has no element full screen: the chart covers the page instead.
+    await page.addInitScript(() => Object.defineProperty(document, 'fullscreenEnabled', { get: () => false }));
+    await page.setViewportSize({ width, height: 812 });
+    await signedOutChart(page);
+    await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+    await settleLayout(page);
+    const toolbar = page.locator('.chart-toolbar');
+    // Each control is whole and is what a finger at its centre would actually press.
+    const reachable = async (names: string[]) => {
+      for (const name of names) {
+        const button = toolbar.getByRole('button', { name, exact: true });
+        await expect(button, name).toBeInViewport({ ratio: 1 });
+        await expect.poll(() => button.evaluate(node => {
+          const box = node.getBoundingClientRect();
+          return node.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2));
+        }), name).toBe(true);
+      }
+    };
+    await reachable(['週期 1D', '週期 1W', '週期 1M', '週期 5m', '跳到日期', '管理指標', '繪圖工具', '全螢幕圖表']);
+    await toolbar.getByRole('button', { name: '全螢幕圖表', exact: true }).tap();
+    await expect(page.locator('.app-shell')).toHaveClass(/chart-focus/);
+    await settleLayout(page);
+    await reachable(['管理指標', '繪圖工具', '離開全螢幕']);
+    await page.screenshot({ path: info.outputPath(`pwa-fullscreen-${width}.png`) });
+    await toolbar.getByRole('button', { name: '離開全螢幕', exact: true }).tap();
+    await expect(page.locator('.app-shell')).not.toHaveClass(/chart-focus/);
+    await expect(page.locator('.site-tabbar')).toBeInViewport();
+    // Away from the latest candle the return button joins them without pushing any off.
+    await toolbar.getByRole('button', { name: '跳到日期', exact: true }).tap();
+    const dialog = page.getByRole('dialog', { name: '跳到日期' });
+    await dialog.getByLabel('圖表日期').fill('2025-08-12');
+    await dialog.getByRole('button', { name: '前往日期' }).tap();
+    await expect(dialog).toHaveCount(0);
+    await settleLayout(page);
+    await reachable(['回到最新 K 棒', '管理指標', '繪圖工具', '全螢幕圖表']);
+    await toolbar.getByRole('button', { name: '回到最新 K 棒', exact: true }).tap();
+    await expect(toolbar.getByRole('button', { name: '回到最新 K 棒', exact: true })).toBeHidden();
+    expect(await horizontalOverflow(page)).toBeLessThanOrEqual(0);
+  });
+}
+
 test('340px quarterly statements and cash flow explain horizontal scrolling and keep row labels fixed', async ({ page }) => {
   await page.setViewportSize({ width: 340, height: 740 });
   await mockSite(page);

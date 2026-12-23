@@ -9,9 +9,16 @@ import kline_integrity as kline
 import screener_config
 from chart_data import build_stock_data
 from scripts.report_run_status import record_skip
-from market_data import extract_yfinance_data, write_kline_csv
+from market_data import _extract_yfinance_data, extract_yfinance_data, write_kline_csv
 from screener_common import clean_ohlcv_dataframe, get_tw_stock_name, safe_float
-from screener_config import BACKFILL_MAX_PER_RUN, BACKFILL_MIN_ROWS, MAX_DAYS, REPORT_NON_TRADING_DATES
+from screener_config import (
+    BACKFILL_MAX_PER_RUN,
+    BACKFILL_MIN_ROWS,
+    MAX_DAYS,
+    REPORT_NON_TRADING_DATES,
+    SCAN_HISTORY_PERIOD,
+    UPDATE_BARS,
+)
 
 
 # =========================================================================
@@ -29,9 +36,21 @@ def _report_analysis_prices(ticker, frame):
     return analysis_prices(frame, REPORT_NON_TRADING_DATES.get(market, ()))
 
 
+def _register_scan_history(downloaded, tickers):
+    """保留整段下載結果供本次計算；CSV 仍只由通過驗證的列更新。"""
+    from report_metrics import register_history
+    for ticker in tickers:
+        path = os.path.join(screener_config.DATA_DIR, f"{ticker}.csv")
+        try:
+            register_history(path, _extract_yfinance_data(downloaded, ticker))
+        except Exception as exc:
+            register_history(path, None)
+            print(f"⚠️ {ticker} 計算用歷史解析失敗，改用原 CSV：{type(exc).__name__}: {exc}")
+
+
 def _scan_analysis_frames(tickers):
     """Read all freshly collected histories before identifying market-wide closures."""
-    from report_metrics import read_price_csv
+    from report_metrics import ANALYSIS_HISTORY, HISTORY_BASIS_REPLACED, read_price_csv
     from scripts.market_sessions import market_prices
     frames_by_market = {"TW": {}, "US": {}}
     requested_markets = set()
@@ -49,6 +68,12 @@ def _scan_analysis_frames(tickers):
                 frames_by_market[market][ticker] = frame
         except Exception as exc:
             print(f"⚠️ {ticker} 全市場篩選讀取失敗：{type(exc).__name__}: {exc}")
+    loaded = {symbol: frame for group in frames_by_market.values() for symbol, frame in group.items()}
+    replaced = sorted(symbol for symbol, frame in loaded.items() if frame.attrs.get(HISTORY_BASIS_REPLACED))
+    missing = sum(os.path.abspath(os.path.join(screener_config.DATA_DIR, f"{symbol}.csv")) not in ANALYSIS_HISTORY
+                  for symbol in loaded)
+    print(f"📐 計算用歷史：{len(loaded)} 檔，CSV 還原基準不一致而整段改用本次下載 {len(replaced)} 檔"
+          f"（{', '.join(replaced[:20])}），沒有下載歷史而沿用 CSV {missing} 檔")
     frames = {}
     for market in requested_markets:
         projected, excluded = market_prices(frames_by_market[market])
@@ -164,8 +189,10 @@ def collect_market_frames(tickers):
 
         downloaded = download_market_data(
             chunk,
-            "250d"
+            SCAN_HISTORY_PERIOD
         )
+        _register_scan_history(downloaded, chunk)
+        downloaded = downloaded.tail(MAX_DAYS)
 
         batch_frames = {}
 
@@ -273,11 +300,13 @@ def collect_market_frames(tickers):
             start:start + chunk_size
         ]
 
-        # 改抓 15 日資料，增加連假及 Yahoo 漏資料時的容錯空間
+        # 整段歷史只供計算；CSV 更新最近 15 日，增加連假及 Yahoo 漏資料時的容錯空間
         downloaded = download_market_data(
             chunk,
-            "15d"
+            SCAN_HISTORY_PERIOD
         )
+        _register_scan_history(downloaded, chunk)
+        downloaded = downloaded.tail(UPDATE_BARS)
 
         batch_frames = {}
         batch_latest_date = None

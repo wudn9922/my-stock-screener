@@ -63,7 +63,7 @@ export function historyPosition(p: Record<string, unknown>): MexcClosedPosition 
     partial,
   };
 }
-/** Read up to one anchored exchange page per sync; the database owns the continuation. */
+/** Read up to one exchange page per sync; the database owns the continuation. */
 export async function readHistoryPage(
   read: Read,
   page: number,
@@ -79,8 +79,10 @@ export async function readHistoryPage(
 ) {
   if (!Number.isSafeInteger(page) || page < 1 || !Number.isSafeInteger(end) || !end)
     throw new Error('Invalid history cursor');
+  // No time filter: MEXC refuses an end_time without a start_time (6003, at most 90 days). Pages are
+  // newest first, so a position closed during the scan only repeats a row; it never skips one.
   const data = await read('/api/v1/private/position/list/history_positions', 'futures-history', {
-    query: { page_num: String(page), page_size: '20', end_time: String(end) },
+    query: { page_num: String(page), page_size: '20' },
   });
   const history = pageData(data.data, page, 20);
   const byId = new Map<string, MexcClosedPosition>();

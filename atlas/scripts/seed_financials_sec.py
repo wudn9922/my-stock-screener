@@ -122,6 +122,7 @@ from sec_client import (
     parse_ticker_map, refusal_reason, resolve_user_agent,
 )
 from sec_merge import merge_into_document, read_index, reference_from_document, update_index, upgrade_document
+from sec_parent_income import with_parent_income
 from sec_parse import (
     ANNUAL_FORMS, CONCEPTS, FIELD_UNITS, FLOW_FIELDS, INSTANT_FIELDS, QUARTERLY_FORMS,
     SEC_ISSUES, SecResult, eps_inconsistent, extract_periods,
@@ -235,7 +236,7 @@ def seed_ticker(key, cik_map, client, out_dir, force, now, splits=None, foreign=
     if cik is None:
         return _outcome("no-cik")
     try:
-        facts = client.company_facts(cik)
+        facts = with_parent_income(client.company_facts(cik))
     except FetchError as error:
         return _outcome("fetch-error", str(error))
     if facts is None:
@@ -253,7 +254,7 @@ def seed_ticker(key, cik_map, client, out_dir, force, now, splits=None, foreign=
         # Request failures are what they are for the mapped CIK: FetchError → fetch-error, and
         # TooManyFailures stops the run (it propagates)
         try:
-            older = client.company_facts(old_cik)
+            older = with_parent_income(client.company_facts(old_cik))
         except FetchError as error:
             return _outcome("fetch-error", str(error))
         if older is not None:

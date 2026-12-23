@@ -419,7 +419,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         history={history}
         kind={effectiveKind}
         showQuarterly={showQuarterly}
-        futuHref={symbol && key && !isTaiwanSymbol ? `https://www.futunn.com/stock/${encodeURIComponent(symbol)}-US` : null}
+        futuSymbol={symbol && key && !isTaiwanSymbol ? symbol.replace(/^([A-Z]+)-([A-Z])$/, '$1.$2') : null}
         mode={mode}
         localSymbols={localSymbols}
         homeListing={homeListing}
@@ -448,7 +448,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           <StockDigestBanner symbol={symbol} />
         </div>}
         {body}
-        {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection symbol={symbol} /></>}
+        {symbol && showTwCompanyReports && <><MonthlyRevenueCard key={symbol} symbol={symbol} /><ChipsSection key={`chips-${symbol}`} symbol={symbol} /></>}
         {symbol && isChipsPageSymbol(symbol) && <><InstitutionPanel key={symbol} symbol={symbol}/><OfficialAlerts symbol={symbol}/></>}
         {symbol && key && !isTaiwanSymbol && <InsiderBuysCard key={`insiders-${symbol}`} symbol={symbol} />}
         {history && displayHistory && <PeerComparison key={`peers-${history.symbol}`} history={displayHistory} kind={effectiveKind} navigate={navigateWithView} />}

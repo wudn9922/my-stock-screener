@@ -28,6 +28,7 @@ from scripts.indicator_liquidity import coverage_universe  # noqa: E402
 from market_sessions import archive_primary, archive_official_days, market_prices, read_policy, POLICY_FILE  # noqa: E402
 
 MIN_LIST = {"TWSE": 800, "TPEx": 500, "US": 3000}
+EXCHANGES = {"tw": ("TWSE", "TPEx"), "us": ("US",)}
 MIN_COVERAGE = 0.9
 LIST_MAX_AGE_DAYS = 14
 LABELS = {
@@ -51,27 +52,31 @@ def params_meta():
     return params
 
 
+def current_listing(cache_dir, market, today):
+    """現行全市場名單；不足或過期時拒絕，不用部分名單取代。"""
+    lists = uc.read_json(os.path.join(cache_dir, "lists.json"), {}) or {}
+    listing, dates, sources = {}, [], []
+    for exchange in EXCHANGES[market]:
+        part = lists.get(exchange) or {}
+        items = part.get("items")
+        try:
+            age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(part["fetchedAt"][:10]).date()).days
+        except (KeyError, TypeError, ValueError):
+            age = LIST_MAX_AGE_DAYS + 1
+        if not isinstance(items, dict) or len(items) < MIN_LIST[exchange] or not 0 <= age <= LIST_MAX_AGE_DAYS:
+            raise ValueError(f"{exchange} 全市場名單不足或已過期；不使用部分股票名單取代")
+        listing.update(items)
+        dates.append(part["fetchedAt"][:10])
+        sources.append(str(part.get("source") or exchange))
+    return listing, dates, sources
+
+
 def load_inputs(cache_dir, today):
     """完整名單是分母；只讀取已完成冷啟動的股票，不以現有 CSV 檔名縮小名單。"""
-    lists = uc.read_json(os.path.join(cache_dir, "lists.json"), {}) or {}
     state = uc.load_state(cache_dir)
     inputs = {}
-    for key, exchanges in (("tw", ("TWSE", "TPEx")), ("us", ("US",))):
-        listing = {}
-        dates = []
-        sources = []
-        for exchange in exchanges:
-            part = lists.get(exchange) or {}
-            items = part.get("items")
-            try:
-                age = (datetime.fromisoformat(today).date() - datetime.fromisoformat(part["fetchedAt"][:10]).date()).days
-            except (KeyError, TypeError, ValueError):
-                age = LIST_MAX_AGE_DAYS + 1
-            if not isinstance(items, dict) or len(items) < MIN_LIST[exchange] or not 0 <= age <= LIST_MAX_AGE_DAYS:
-                raise ValueError(f"{exchange} 全市場名單不足或已過期；不使用部分股票名單取代")
-            listing.update(items)
-            dates.append(part["fetchedAt"][:10])
-            sources.append(str(part.get("source") or exchange))
+    for key in EXCHANGES:
+        listing, dates, sources = current_listing(cache_dir, key, today)
         frames = {}
         for symbol in sorted(listing):
             if not isinstance(symbol, str) or os.path.basename(symbol) != symbol or "\\" in symbol:

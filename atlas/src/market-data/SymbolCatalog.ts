@@ -75,7 +75,8 @@ let catalogRequest: Promise<SymbolCatalogEntry[]> | null = null;
 export function loadSymbolCatalog(signal?: AbortSignal): Promise<SymbolCatalogEntry[]> {
   if (!catalogRequest) {
     catalogRequest = fetch(`${import.meta.env.BASE_URL}symbols/taiwan.json`, {
-      cache: 'force-cache',
+      // Rebuilt with every deployment; `force-cache` kept new ETFs away from returning visitors.
+      cache: 'no-cache',
     })
       .then(async (response) => {
         if (!response.ok)
@@ -449,6 +450,30 @@ export async function searchChartSymbols(
     cached = next;
   }
   return searchSymbolDirectory(query, await cached.entries, limit);
+}
+
+/** The one stock or Taiwan fund a typed Chinese name means: an exact name, or the only match. */
+export async function symbolForName(name: string): Promise<string | null> {
+  const query = name.trim();
+  if (!CJK.test(query)) return null;
+  const matches = await searchChartSymbols(query);
+  const exact = matches.filter((entry) => entry.name.toUpperCase() === query.toUpperCase());
+  return exact.length === 1 ? exact[0]!.symbol : matches.length === 1 ? matches[0]!.symbol : null;
+}
+
+/**
+ * True only when the full-market directory proves that a symbol does not exist. It lists common shares, so it
+ * proves nothing about codes it omits on purpose: ETFs, TDRs (91xx), preferred shares, warrants, OTC-traded US
+ * tickers (up to five letters), and emerging-board stocks (.TWO). The fallback catalog never proves absence.
+ */
+export function isAbsentFromDirectory(symbol: string, directory: SymbolDirectory | null): boolean {
+  if (directory?.source !== 'directory') return false;
+  const code = /^([1-9][0-9]{3})\.(TWO?)$/.exec(symbol);
+  if (!code && !/^[A-Z]{6,}$/.test(symbol)) return false;
+  if (directory.entries.some((entry) => entry.symbol === symbol)) return false;
+  if (!code) return true;
+  if (code[1]!.startsWith('91')) return false;
+  return code[2] === 'TW' || directory.entries.some((entry) => entry.symbol === `${code[1]}.TW`);
 }
 
 /**

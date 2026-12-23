@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
 import * as lineVerifier from '../../supabase/functions/_shared/lineIdToken';
 import { LineHandoffError } from '../../supabase/functions/_shared/lineLoginHandoff';
+import { createMonitorHandler } from '../../supabase/functions/monitor-signals/handler';
 import { configuredBreakoutMonitor } from '../../supabase/functions/user-settings/breakoutLine';
 import { handleTradeReview } from '../../supabase/functions/user-settings/tradeReview';
 import * as storageAccess from '../../supabase/functions/_shared/storageAccess';
@@ -22,7 +23,7 @@ function fixture(endpoint: string, fetch: typeof globalThis.fetch) {
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...accountIdentity, ...deviceSession,
     ...lineVerifier,
-    ...storageAccess, configuredBreakoutMonitor, handleTradeReview,
+    ...storageAccess, configuredBreakoutMonitor, handleTradeReview, createMonitorHandler, AbortSignal,
     LineHandoffError,
     verifyLineIdTokenWith: (token: string, options: lineVerifier.LineVerifyOptions) =>
       lineVerifier.verifyLineIdTokenWith(token, { ...options, timeoutMs: 10 }),
@@ -40,6 +41,9 @@ function fixture(endpoint: string, fetch: typeof globalThis.fetch) {
             return query;
           },
           maybeSingle: async () => ({ data: null, error: null }),
+          gte: () => query,
+          order: () => query,
+          range: async () => ({ data: [], error: null }),
           limit: async () => {
             expect(table).toBe('chart_drawings');
             return { data: [], error: null };
@@ -57,12 +61,12 @@ function fixture(endpoint: string, fetch: typeof globalThis.fetch) {
     rpc,
     request: (idToken = ID_TOKEN) => serve(new Request('https://offline.invalid', {
       method: 'POST',
-      body: JSON.stringify({ idToken, action: endpoint === 'user-settings' ? 'access.get' : 'atlas.list' }),
+      body: JSON.stringify({ idToken, action: { 'user-settings': 'access.get', 'monitor-signals': 'list' }[endpoint] ?? 'atlas.list' }),
     })),
   };
 }
 
-describe.each(['user-settings', 'chart-drawings'])('%s LINE verification', (endpoint) => {
+describe.each(['user-settings', 'chart-drawings', 'monitor-signals'])('%s LINE verification', (endpoint) => {
   it('uses the verified user ID and disables redirects', async () => {
     const fetcher = vi.fn<typeof fetch>().mockResolvedValue(Response.json({ sub: USER }));
     const server = fixture(endpoint, fetcher);
@@ -70,6 +74,7 @@ describe.each(['user-settings', 'chart-drawings'])('%s LINE verification', (endp
     expect(response.status).toBe(200);
     const body = await response.json();
     if (endpoint === 'user-settings') expect(body.data.userId).toBe(USER);
+    else if (endpoint === 'monitor-signals') expect(body.data.signals).toEqual([]);
     else expect(body.records).toEqual([]);
     expect(server.accounts.length).toBeGreaterThan(0);
     expect(server.accounts.every((account) => account === USER)).toBe(true);
@@ -82,12 +87,14 @@ describe.each(['user-settings', 'chart-drawings'])('%s LINE verification', (endp
 
   it.each([
     [400, 401, 'Invalid LINE ID Token'],
+    [429, 503, '登入驗證服務暫時無法使用，請稍後再試。'],
     [500, 503, '登入驗證服務暫時無法使用，請稍後再試。'],
   ])('maps LINE HTTP %i to %i', async (upstream, status, error) => {
     const server = fixture(endpoint, async () => new Response('LINE error', { status: upstream }));
     const response = await server.request();
     expect(response.status).toBe(status);
-    expect(await response.json()).toEqual({ ok: false, error });
+    // The older endpoints keep the wording their clients already know.
+    expect(await response.json()).toEqual({ ok: false, error: status === 401 && endpoint === 'monitor-signals' ? '登入已失效，請重新登入。' : error });
     expect(server.accounts).toEqual([]);
   });
 

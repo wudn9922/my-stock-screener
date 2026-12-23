@@ -61,7 +61,7 @@ class TaiwanSourcesTest(unittest.TestCase):
         items = us.parse_tw_companies(fixture("t187ap03_L.json"), "TWSE", unknown)
         self.assertEqual(sorted(items), ["1101.TW", "2330.TW", "2881.TW", "4763.TW", "6666.TW"])
         self.assertEqual(items["2330.TW"], {
-            "name": "台積電", "exchange": "TWSE", "industry": "半導體業", "shares": 25932524521,
+            "name": "台積電", "exchange": "TWSE", "industry": "半導體業", "shares": 25932524521, "par": 10.0,
         })
         self.assertEqual(items["1101.TW"]["industry"], "水泥工業")
         self.assertEqual(items["4763.TW"]["industry"], "綠能環保")
@@ -606,6 +606,63 @@ def next_bar(data, day, close=None, reference=None):
     close = close if close is not None else last * 1.01
     return {"date": day, "open": close, "high": close * 1.01, "low": close * 0.99, "close": close,
             "volume": 2e6, "reference": reference if reference is not None else last}
+
+
+class PendingShareSwapTest(unittest.TestCase):
+    """7734.TWO：2026-12-16 公司基本資料由 28,000,000 股跳到 112,000,000 股，股價與集保都還沒換發。"""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.cache = os.path.join(tmp.name, "cache")
+        self.report = os.path.join(tmp.name, "report")
+        os.makedirs(self.report)
+        self.item = {"shares": 112_000_000, "par": 2.5}
+        self.publish(close=1665.0, custody=("2026-12-18", 28_000_000))
+
+    def publish(self, *, close, custody):
+        with open(os.path.join(self.report, "tw-chips.json"), "w", encoding="utf-8") as handle:
+            json.dump({"stocks": {"7734.TWO": {"largeHolders": [
+                {"date": "2026-10-08", "totalShares": 28_000_000}, {"date": custody[0], "totalShares": custody[1]}]}}}, handle)
+        with open(os.path.join(self.report, "universe.json"), "w", encoding="utf-8") as handle:
+            json.dump({"fields": ["symbol", "close"], "markets": {"TW": {"rows": [["7734.TWO", close]]}}}, handle)
+
+    def cap(self, close, item=None, symbol="7734.TWO"):
+        """One scheduled run: state comes from and returns to the cache."""
+        job = bu.Run(bu.parse_args(["--cache-dir", self.cache, "--report-dir", self.report]), now=NOW, log=lambda *_: None)
+        job.listing["TW"] = {symbol: {"industry": "半導體業", **(item or self.item)}}
+        value = job.profile("TW", symbol, close)[2]
+        job.save()
+        return value
+
+    def test_already_wrong_state_heals_and_converges_after_the_real_swap(self):
+        self.assertEqual(self.cap(1665.0), 46_620_000_000)  # published as 186,480,000,000
+        self.assertEqual(self.cap(1498.5), 41_958_000_000)  # a limit-down day is not a swap
+        self.assertEqual(self.cap(380.0), 42_560_000_000)  # new shares: 1/4 price x 112,000,000
+        self.publish(close=380.0, custody=("2026-12-18", 28_000_000))
+        self.assertEqual(self.cap(390.0), 43_680_000_000)  # weekly custody data still lags
+        self.publish(close=390.0, custody=("2027-01-08", 112_000_000))
+        self.assertEqual(self.cap(400.0), 44_800_000_000)
+        self.assertNotIn(bu.SHARES_HOLD, uc.load_state(self.cache)["symbols"]["7734.TWO"])
+
+    def test_first_sight_after_the_swap_uses_the_last_published_close(self):
+        self.assertEqual(self.cap(400.0), 44_800_000_000)
+
+    def test_official_split_event_confirms_the_swap(self):
+        event = {"7734.TWO": [{"effectiveDate": "2026-12-21", "priceFactor": 0.25}]}
+        with patch.object(bu.kline, "tw_price_factors", return_value=event):
+            self.assertEqual(self.cap(1665.0), 186_480_000_000)
+
+    def test_capital_increases_and_missing_evidence_keep_the_listed_shares(self):
+        private_placement = {"shares": 49_500_000, "par": 10.0}  # 8277.TWO: custody 39,500,000
+        self.assertIsNone(us.pending_split_multiple(49_500_000, 39_500_000, 10.0))
+        self.assertIsNone(us.pending_split_multiple(56_000_000, 28_000_000, 10.0))  # doubled by new capital
+        self.assertIsNone(us.pending_split_multiple(47_000_000, 28_000_000, None))
+        self.assertIsNone(us.pending_split_multiple(112_000_000, None, 2.5))
+        self.assertEqual(us.pending_split_multiple(118_659_260, 29_664_815, 2.5), 4)  # 6870.TWO
+        self.assertEqual(self.cap(10.0, private_placement), 495_000_000)
+        self.assertEqual(self.cap(100.0, self.item, symbol="2330.TW"), 11_200_000_000)
+        self.assertIsNone(self.cap(10.0, {"shares": None, "par": None}))
 
 
 class RecentCoverageQueueTest(unittest.TestCase):

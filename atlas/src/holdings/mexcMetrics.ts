@@ -1,4 +1,5 @@
 import type { MexcConnection } from './mexc';
+import type { SkippedValue } from '../../../supabase/functions/user-settings/mexcContract';
 import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
 import { Money, decimalText } from './model';
 export interface MexcRealized {
@@ -16,6 +17,8 @@ export interface ExchangeMetrics {
   spotAt?: string;
   futuresAt?: string;
   history?: MexcRealized;
+  /** Assets counted in (or missing from) the total although they are not listed as holdings. */
+  skipped?: SkippedValue;
 }
 export function exchangeMetrics(
   principal: string | undefined,
@@ -23,7 +26,9 @@ export function exchangeMetrics(
   futures: MexcFutures | undefined,
   opts: {
     failed?: boolean;
-    uncapturedSpot?: boolean;
+    /** Assets left out of the holdings; null until this page has synced once, which withholds the total. */
+    skippedAssets?: number | null;
+    skippedValue?: SkippedValue | null;
     spotFailed?: boolean;
     retained?: readonly string[];
     futuresAt?: string;
@@ -43,8 +48,10 @@ export function exchangeMetrics(
   if (opts.failed || opts.spotFailed || futures?.status !== 'ok') return result;
   const usdt = connection.balances.find((b) => b.asset === 'USDT');
   result.cash = decimalText(new Money(futures.account.available).plus(usdt?.quantity ?? 0));
-  if (opts.uncapturedSpot) return result;
-  let value = new Money(futures.account.equity);
+  // An asset whose name cannot be stored still has a price: count it instead of hiding the whole total.
+  if (opts.skippedAssets === null || (opts.skippedAssets && !opts.skippedValue)) return result;
+  const skipped = opts.skippedAssets ? opts.skippedValue! : undefined;
+  let value = new Money(futures.account.equity).plus(skipped?.usdt ?? 0);
   for (const b of connection.balances) {
     if (b.asset === 'USDT') {
       value = value.plus(b.quantity);
@@ -55,6 +62,7 @@ export function exchangeMetrics(
     value = value.plus(new Money(b.quantity).times(quote.price));
   }
   result.total = decimalText(value);
+  result.skipped = skipped;
   if (principal && new Money(principal).gt(0))
     result.percent = decimalText(value.minus(principal).div(principal).times(100));
   return result;

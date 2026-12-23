@@ -53,6 +53,8 @@ MAX_CHECK_AGE_DAYS = 30
 # Records of symbols no longer in any source are kept this long after their last check
 KEEP_UNLISTED_DAYS = 60
 TW_SUFFIXES = (".TW", ".TWO")
+SAME_QUARTER_DAYS = 15          # Yahoo labels 52/53-week quarters with a month end
+CENTS_TOLERANCE = 0.1           # diluted against basic, and a rounded cent
 
 
 def parse_day(value):
@@ -155,6 +157,33 @@ def merge_quarters(previous, new, keep=KEEP_QUARTERS):
             ]
     rows = [merged[key] for key in sorted(merged) if merged[key][1] is not None or merged[key][2] is not None]
     return rows[-keep:]
+
+
+def reported_eps(document):
+    """{quarter end: ([diluted, basic], from SEC)} of a USD financials file."""
+    if not isinstance(document, dict) or document.get("currency") != "USD":
+        return {}
+    section = document.get("quarterly") or {}
+    ends, values, sources = section.get("end") or [], section.get("values") or {}, section.get("src") or []
+    columns = [values.get(name) or [None] * len(ends) for name in ("epsDiluted", "epsBasic")]
+    return {end: ([diluted, basic], i < len(sources) and sources[i] == "sec")
+            for i, (end, diluted, basic) in enumerate(zip(ends, *columns, strict=False))}
+
+
+def correct_cents(record, reported):
+    """
+    The record with quarters Yahoo gives in cents put right (TTD 2025-06-30: 18.0 for a reported 0.18): an EPS 100
+    times both the diluted and the basic figure of the same quarter takes SEC's, or is dropped when the file's figure
+    is not SEC's. Stored records are checked every run, so an old wrong quarter does not survive the merge.
+    """
+    quarters, changed = [], False
+    for end, eps, revenue in record["q"]:
+        near = [entry for day, entry in reported.items() if abs((parse_day(day) - parse_day(end)).days) <= SAME_QUARTER_DAYS]
+        known = [value for value in near[0][0] if value] if len(near) == 1 else []
+        if eps and known and all(abs(eps / (value * 100) - 1) <= CENTS_TOLERANCE for value in known):
+            eps, changed = known[0] if near[0][1] else None, True
+        quarters.append([end, eps, revenue])
+    return build_growth_record(quarters, record.get("basis"), record.get("checkedAt")) if changed else record
 
 
 def year_ago_index(quarters, index):
@@ -281,9 +310,9 @@ def collect_symbols(report_dir, data_dir):
 # Refresh
 # ---------------------------------------------------------------------------------------------
 def run_refresh(symbols, previous_doc, fetch, now, budget_seconds,
-                delay=REQUEST_DELAY, sleep=time.sleep, clock=time.monotonic):
+                delay=REQUEST_DELAY, sleep=time.sleep, clock=time.monotonic, reported=None):
     """
-    fetch(symbol) → timeseries payload (raises on failure).
+    fetch(symbol) → timeseries payload (raises on failure). reported(symbol) → reported_eps() of its financials file.
     Returns (document, stats); stats["failed"] is True when consecutive failures stopped the run.
     """
     today = now.date()
@@ -351,6 +380,17 @@ def run_refresh(symbols, previous_doc, fetch, now, budget_seconds,
         misses.pop(symbol, None)
         updated += 1
 
+    corrected = []
+    for symbol, record in list(items.items()) if reported else ():
+        checked = correct_cents(record, reported(symbol))
+        if checked is None:
+            del items[symbol]
+        elif checked is not record:
+            items[symbol] = checked
+        else:
+            continue
+        corrected.append(symbol)
+
     document = {
         "version": 1,
         "market": "US",
@@ -370,6 +410,7 @@ def run_refresh(symbols, previous_doc, fetch, now, budget_seconds,
         "pending": len(pending),
         "requested": requested,
         "updated": updated,
+        "corrected": corrected,
         "records": len(items),
         "misses": len(misses),
         "stopped": stop_reason,
@@ -405,7 +446,9 @@ def main():
             },
         )
 
-    document, stats = run_refresh(symbols, read_json(out_path), fetch, now, budget)
+    financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or os.path.join(report_dir, "financials")
+    document, stats = run_refresh(symbols, read_json(out_path), fetch, now, budget, reported=lambda symbol: reported_eps(
+        read_json(os.path.join(financials_dir, f"{symbol}.json"))))
     stats["bytes"] = write_atomic(out_path, document)
     print({"market": "US", **stats})
     if stats["failed"]:

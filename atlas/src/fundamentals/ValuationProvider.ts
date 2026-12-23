@@ -20,6 +20,8 @@ export interface Valuation {
   epsAnnualRestated?: number;
   epsNote?: string;
   fiscalYear: number | null;
+  /** Source of the complete-year EPS when it differs from the exchange's daily valuation source. */
+  annualSource?: string;
   annualPeriodEnd?: string | null;
   /** Taiwan only: the exchange's own P/E on `asOf` (TTM basis). */
   exchangePeTtm: number | null;
@@ -77,6 +79,7 @@ const recordSchema = z.object({
   epsAnnualRestated: z.number().finite().optional(),
   epsNote: z.string().optional(),
   fiscalYear: z.number().int().nullable().optional(),
+  annualSource: z.string().trim().min(1).optional().catch(undefined),
   annualPeriodEnd: z.iso.date().nullable().optional(),
   exchangePeTtm: nullableNumber,
   asOf: z.string().nullable().optional(),
@@ -158,6 +161,7 @@ export class ValuationProvider {
       ...(record.epsAnnualRestated === undefined ? {} : { epsAnnualRestated: record.epsAnnualRestated }),
       ...(record.epsNote === undefined ? {} : { epsNote: record.epsNote }),
       fiscalYear: record.fiscalYear ?? null,
+      ...(record.annualSource ? { annualSource: record.annualSource } : {}),
       ...(record.annualPeriodEnd ? { annualPeriodEnd: record.annualPeriodEnd } : {}),
       exchangePeTtm: record.exchangePeTtm ?? null,
       asOf: record.asOf ?? null,

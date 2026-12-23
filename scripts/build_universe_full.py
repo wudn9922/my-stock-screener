@@ -75,6 +75,7 @@ PROFILE_MAX_AGE_DAYS = 45
 DEFAULT_BUDGET_SECONDS = 2400
 RETAINED_HISTORY_SECONDS = 30
 LEGACY_OHL_RECHECK_LIMIT = 12
+SHARES_HOLD = "sharesHold"  # state：股數已跳升、等待換發的股票
 REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
 TW_BATCH_FALLBACK_MIN = 51
@@ -321,14 +322,17 @@ def us_parts_missing(items):
 SEC_ISSUER_SCREEN = os.path.join("fundamentals", "us-market-progress.json")
 
 
-def load_sec_blank_checks(report_dir, log=print):
-    """SEC submissions SIC 6770 receipts; unreadable evidence adds no exclusion."""
+def load_sec_blank_checks(report_dir, log=print, operating=None):
+    """SEC submissions SIC 6770 receipts; unreadable evidence adds no exclusion. operating (set) collects the other SICs."""
     if not report_dir:
         return {}
     path = os.path.join(report_dir, SEC_ISSUER_SCREEN)
     try:
         with open(path, encoding="utf-8") as handle:
-            receipts = src.sec_blank_check_issuers(json.load(handle))
+            progress = json.load(handle)
+        receipts = src.sec_blank_check_issuers(progress)
+        if operating is not None:
+            operating |= src.sec_operating_symbols(progress)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         log(f"   SEC 空白支票（SIC 6770）收據不可用（{type(exc).__name__}）：不另外排除")
         return {}
@@ -337,7 +341,7 @@ def load_sec_blank_checks(report_dir, log=print):
 
 
 def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None,
-                 sec_blank_checks=None):
+                 sec_blank_checks=None, sec_operating=None):
     """NasdaqTrader → Nasdaq screener → 上次名單。回傳 (items, source, excluded counts)。"""
     excluded = {}
     nasdaq, error_a = fetch_text(NASDAQ_LISTED_URL)
@@ -346,7 +350,7 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, c
     if nasdaq is not None and other is not None:
         try:
             items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today,
-                                        sec_blank_checks=sec_blank_checks)
+                                        sec_blank_checks=sec_blank_checks, sec_operating=sec_operating)
         except src.SourceFormatError as exc:
             items, error_a = {}, str(exc)
 
@@ -474,6 +478,8 @@ class Run:
         self.snapshots = {}
         self.twse_lag = None
         self.twse_fallback = {}
+        self.tw_custody = None
+        self.tw_published_close = {}
         self.calendars = {}
         self.bench = {}
         self.us_profiles = {}
@@ -644,11 +650,13 @@ class Run:
 
         if "US" in self.markets:
             screener = self.load_us_profiles() or {}
+            sec_operating = set()
             items, source, excluded = load_us_list(
                 lambda url: self.fetch_text(url, label=url.rsplit("/", 1)[-1]),
                 lambda url: screener, self.lists_cache, self.today, self.log, self.warnings,
                 current_screener=screener,  # never the cached profiles fallback
-                sec_blank_checks=load_sec_blank_checks(getattr(self.args, "report_dir", None), self.log),
+                sec_blank_checks=load_sec_blank_checks(getattr(self.args, "report_dir", None), self.log, sec_operating),
+                sec_operating=sec_operating,
             )
 
             if source in ("nasdaqtrader", "nasdaq screener"):
@@ -1600,10 +1608,43 @@ class Run:
         self.save()
 
     # ---- 6. 輸出
+    def tw_shares(self, symbol, item, close):
+        """
+        已發行股數。面額變更登記後，公司基本資料的股數會比新股換發早好幾天跳升；換發前股價仍是舊面額，
+        直接相乘會讓市值膨脹數倍。集保總股數（獨立來源）仍是舊股數時沿用舊股數，直到股價反向變動、
+        官方分割事件生效或集保更新。集保每週才更新，所以換發日記在快取，不必等集保。
+        """
+        listed = item.get("shares")
+        if self.tw_custody is None:
+            document = uc.read_json(os.path.join(self.args.report_dir, "tw-chips.json"))
+            self.tw_custody = src.custody_shares(document)
+            published = report_metrics.read_universe_json(self.args.report_dir) or {}
+            fields = report_metrics.fields_of(published) if published else []
+            rows = ((published.get("markets") or {}).get("TW") or {}).get("rows") or []
+            self.tw_published_close = {row[0]: row[fields.index("close")] for row in rows} if "close" in fields else {}
+        custody_day, custody = self.tw_custody.get(symbol, (None, None))
+        multiple = src.pending_split_multiple(listed, custody, item.get("par"))
+        entry = self.entry(symbol)
+        if multiple is None or not close:
+            if multiple is None:
+                entry.pop(SHARES_HOLD, None)
+            return listed
+        hold = entry.get(SHARES_HOLD) or {}
+        before = hold.get("close") or self.tw_published_close.get(symbol)
+        effective = any(event["effectiveDate"] > custody_day and abs(event["priceFactor"] * multiple - 1) <= 0.02
+                        for event in kline.tw_price_factors().get(symbol, ()))
+        if hold.get("applied") or effective or (before and close * multiple ** 0.5 <= before):
+            entry[SHARES_HOLD] = {"applied": hold.get("applied") or self.today}
+            return listed
+        entry[SHARES_HOLD] = {"close": close}
+        self.log(f"台股股數待換發 {symbol}：公司基本資料 {listed:,}、集保 {custody_day} {custody:,}，"
+                 f"市值沿用 1/{multiple:g} 的舊股數")
+        return int(round(listed / multiple))
+
     def profile(self, market, symbol, close):
         if market == "TW":
             item = self.listing["TW"].get(symbol) or {}
-            shares = item.get("shares")
+            shares = self.tw_shares(symbol, item, close)
             return [None, item.get("industry"), int(round(shares * close)) if shares and close else None]
 
         profile = self.us_profiles.get(symbol) or {}
@@ -1958,6 +1999,9 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
 
         if entry is not None:
             built[market] = entry
+
+    if not args.offline:
+        job.save()  # the pending share-swap notes are written while building the TW rows
 
     ages = {}
     if getattr(args, "archive_dir", None) and not args.offline:

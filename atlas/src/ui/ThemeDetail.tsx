@@ -174,7 +174,7 @@ function ConstituentRow({
             ))}
           </div>
           <p className="constituent-facts">
-            收盤 {formatPrice(item.close)} · 3月相對 {benchmark} <b className={`num ${toneClass(item.rs3m)}`}>{formatPercent(item.rs3m, 1)}</b> ·{' '}
+            收盤 {formatPrice(item.close)} · {PERIOD_LABELS.m3}相對 {benchmark} <b className={`num ${toneClass(item.rs3m)}`}>{formatPercent(item.rs3m, 1)}</b> ·{' '}
             {item.aboveMa50 === null ? '50日線資料不足' : item.aboveMa50 ? '站上50日線' : '跌破50日線'}
           </p>
           <MiniChart symbol={item.symbol} height={180} showVolume />
@@ -295,7 +295,7 @@ export function ThemeDetail({
                 <button type="button" className="etf-link" onClick={() => openChart({ symbol: theme.etf!.symbol })}>
                   {theme.etf.symbol}
                 </button>
-                <span>（把這個主題的股票包成一檔基金）近 3 月</span>
+                <span>（把這個主題的股票包成一檔基金）近 63 個交易日</span>
                 <b className={`num ${toneClass(theme.etf.returns.m3)}`}>{formatPercent(theme.etf.returns.m3, 1)}</b>
               </p>
             )}
@@ -308,7 +308,7 @@ export function ThemeDetail({
               <small>{breadthLabel(theme.breadth50)}</small>
             </span>
             <span>
-              中位數（3月） <b className={`num ${toneClass(theme.median.m3)}`}>{formatPercent(theme.median.m3, 1)}</b>
+              中位數（63日） <b className={`num ${toneClass(theme.median.m3)}`}>{formatPercent(theme.median.m3, 1)}</b>
               <small>不受單一股票影響</small>
             </span>
           </div>

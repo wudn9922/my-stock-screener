@@ -8,7 +8,7 @@ import {
   formatPoints,
   isForeignStale,
   isHoldersStale,
-  loadTwChips,
+  loadStockChips,
   monthDay,
   sparkline,
   type ChipSource,
@@ -143,13 +143,13 @@ export function ChipsSection({ symbol }: { symbol: string }) {
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
-    void loadTwChips(attempt > 0).then((next) => {
+    void loadStockChips(symbol, attempt > 0).then((next) => {
       if (active) setResult(next);
     });
     return () => {
       active = false;
     };
-  }, [attempt]);
+  }, [symbol, attempt]);
 
   const chips = result?.status === 'ok' ? chipsForSymbol(result.data, symbol) : null;
   const reserve = result === null || !!(chips?.foreign || chips?.holders);

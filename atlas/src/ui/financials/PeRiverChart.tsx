@@ -2,6 +2,7 @@ import { palette } from '../../app/palette';
 import { useEffect, useRef } from 'react';
 import { ColorType, CrosshairMode, LineSeries, LineStyle, PriceScaleMode, createChart, type MouseEventParams, type Time } from 'lightweight-charts';
 import { formatMultiple } from '../../fundamentals/peRiver';
+import { keepRangeOnResize } from '../keepRangeOnResize';
 import { PRICE_COLOR, type RiverChartData } from './peRiverChartData';
 
 const timeKey = (time: Time | undefined): string | null => {
@@ -71,7 +72,8 @@ export default function PeRiverChart({ data, ariaLabel }: { data: RiverChartData
       title: '',
     });
     price.setData(dataRef.current.price);
-    chart.timeScale().fitContent();
+    const view = keepRangeOnResize(chart);
+    view.show(() => chart.timeScale().fitContent());
 
     const move = (param: MouseEventParams) => {
       const node = readoutRef.current;
@@ -87,6 +89,7 @@ export default function PeRiverChart({ data, ariaLabel }: { data: RiverChartData
     };
     chart.subscribeCrosshairMove(move);
     return () => {
+      view.stop();
       chart.unsubscribeCrosshairMove(move);
       chart.remove();
     };

@@ -1,5 +1,7 @@
 # 每週股市情緒：最新報告格式
 
+> **封存（2026/12/22）**：每週股市情緒專案已結束，Atlas 不再顯示本頁或自動讀取資料。以下是原有格式與舊發布流程，僅供查閱，不應重新啟動排程或覆寫封存資料。
+
 排程接通後，只覆寫 main 的 `docs/sentiment/sentiment-latest.json` 這一檔。不要新增歷週檔案或寫入 `docs/atlas`、`docs/report`、`generated`。程式 PR 不提交實際週報；試跑範例留在 `src/report/fixtures/sentiment.sample.json`。在 `atlas/` 裝好相依套件後，用 Node.js 22 驗證待發布檔：
 
 ```sh

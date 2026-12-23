@@ -177,6 +177,16 @@ export async function getWarrantArchivedClose(symbol: string, day: string, signa
     && row && !row.noTrade && calendarDate(row.time, profile) === day && Number.isFinite(row.close) && row.close > 0 ? row.close : null;
 }
 
+/** Last completed close in the public archive, for a header without a live quote. Shares the chart's
+ * archive files (at most two years) and never asks a private provider. */
+export async function getArchivedClose(symbol: string, signal?: AbortSignal): Promise<{ day: string; close: number; changePercent: number | null } | null> {
+  const result = await klineArchive().getDaily(symbol, sixMonthRange(), signal);
+  // A flat no-trade row repeats an older price; it is not that day's close.
+  const [last, previous] = (result?.bars ?? []).filter(bar => !bar.noTrade && bar.close > 0).slice(-2).reverse();
+  return last ? { day: calendarDate(last.time, getMarketProfile(symbol)), close: last.close,
+    changePercent: previous ? (last.close / previous.close - 1) * 100 : null } : null;
+}
+
 /** A current underlier print, not the quote derived from the permanent daily archive. */
 export function getUnarchivedQuote(symbol: string, signal: AbortSignal) {
   legacyDailyProvider ??= createScreenerMarketProvider({ archive: false });

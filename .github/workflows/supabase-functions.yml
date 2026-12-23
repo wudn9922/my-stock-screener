@@ -75,6 +75,21 @@ jobs:
             "https://api.supabase.com/v1/projects/${SUPABASE_PROJECT_REF}/database/query"
           echo "atlas_statement_sync.sql applied"
 
+      - name: Warn when statement sync SQL still needs applying
+        if: steps.token.outputs.available == 'true' && github.event_name == 'push'
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          file=supabase/manual/atlas_statement_sync.sql
+          how='請手動執行本 workflow 並勾選 apply_statement_sync_sql'
+          # The checkout holds one commit only, so read the commit before this push. Never block the deployment.
+          if ! timeout 60 git fetch --quiet --no-tags --depth=1 origin "${BEFORE}"; then
+            echo "::warning::無法確認 ${file} 這次是否有變更；若有，${how}"
+          elif ! git diff --quiet "${BEFORE}" HEAD -- "${file}"; then
+            echo "::warning::${file} 有變更但尚未套用到資料庫；${how}"
+          fi
+
       - name: Copy AI keys for the trade review
         # Optional: without these secrets 交易檢討 still shows its statistics. A failed or slow copy only warns,
         # so it never blocks the deployment below.

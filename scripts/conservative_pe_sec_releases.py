@@ -3,8 +3,8 @@
 `fetch` runs in the workflow before analysis: it reads the restored 8-K radar, picks recent
 earnings filings of US companies that already have a conservative PE report, and keeps each
 filing's Exhibit 99.1 text once per accession (two EDGAR requests per filing, shared cooldown,
-declared SEC contact only). It also reads the EDGAR submissions list of US stocks still waiting
-for their first, half-year analysis, once per stock, for the earnings releases of that half year, and keeps the litigation paragraphs of each US stock's
+declared SEC contact only). It also reads the EDGAR submissions list of US stocks for the earnings
+releases of the last half year, those the analysis redoes next first, once a quarter per stock, and keeps the litigation paragraphs of each US stock's
 newest 10-Q or 10-K (see conservative_pe_sec_legal), refreshed when a newer quarterly filing exists. A stock
 outside the segment file has the risk-factor headings of its newest 10-K read the same way.
 `load` and `load_legal` are offline and gives the analysis the newest releases within its window. SEC filings are
@@ -27,11 +27,14 @@ from scripts import conservative_pe_sec_legal as legal_note
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache/conservative-pe/sec-releases"
 RADAR = ROOT / "docs/report/research/sec-radar.json"
+US_SEC = ROOT / "docs/report/fundamentals/us-sec.json"
 REPORTS = ROOT / "docs/report/conservative-pe"
 WINDOW_DAYS = 30
 HALF_YEAR_DAYS = 183
 KEEP_DAYS = 200
 HISTORY_SYMBOLS = 40
+HISTORY_RECHECK_DAYS = 80  # a newer quarterly release is due about every quarter
+HISTORY_RECHECK_GAP = 14
 FINANCIALS = ROOT / "docs/report/financials"
 BODY_LIMIT = 12_000
 EXCERPT_LIMIT = 2_000  # long enough for the guidance table's narrative, not only the headline
@@ -214,6 +217,15 @@ def read_cache(cache, symbol):
     return [row for row in read_document(cache, symbol).get("releases", []) if valid_release(row)]
 
 
+def history_due(symbol, today, cache=CACHE):
+    """Never looked up, or no release newer than about a quarter: the radar does not follow every company."""
+    read_on = iso_day(read_document(cache, symbol).get("historyReadOn"))
+    if read_on is None:
+        return True
+    newest = max((iso_day(row["date"]) for row in read_cache(cache, symbol)), default=read_on)
+    return (today - newest).days >= HISTORY_RECHECK_DAYS and (today - read_on).days >= HISTORY_RECHECK_GAP
+
+
 def history_read(symbol, cache=CACHE):
     """Whether this stock's half year of earnings releases has been looked up on EDGAR."""
     return iso_day(read_document(cache, symbol).get("historyReadOn")) is not None
@@ -336,23 +348,36 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
 
 
 def waiting_symbols(reports=REPORTS, financials=FINANCIALS, focus=()):
-    """US stocks without a half-year analysis: named stocks, no report, then the oldest reports."""
+    """US stocks in the order their releases are looked up: named stocks, reports the analysis redoes next
+    (without a ratio first, then the oldest), withdrawn or new stocks, reports already reviewed, then the rest."""
+    from scripts.build_conservative_pe import SecSegments, half_year_reviewed
     named = [symbol for symbol in focus if SYMBOL.fullmatch(symbol) and not symbol.endswith((".TW", ".TWO"))
              and (Path(financials) / (symbol + ".json")).is_file()]
-    missing, dated = [], []
+    segments = SecSegments().rows
+    dated, returning, reviewed, others = [], [], [], []
     for path in sorted(Path(financials).glob("*.json")):
         symbol = path.stem
         if not SYMBOL.fullmatch(symbol) or symbol.endswith((".TW", ".TWO")) or symbol in named:
             continue
-        report = Path(reports) / path.name
         try:
-            old = json.loads(report.read_text(encoding="utf-8"))
+            old = json.loads((Path(reports) / path.name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            missing.append(symbol)
+            # Most stocks without a report never qualify for one; those with segment evidence did.
+            (returning if symbol in segments else others).append((symbol,))
             continue
-        if not isinstance(old, dict) or iso_day(old.get("halfYearReviewedOn")) is None:
-            dated.append((str(old.get("generatedAt", "")) if isinstance(old, dict) else "", symbol))
-    return named + missing + [symbol for _, symbol in sorted(dated)]
+        old = old if isinstance(old, dict) else {}
+        key = (old.get("affectedEarningsRatio") is not None, str(old.get("generatedAt", "")), symbol)
+        (reviewed if half_year_reviewed(old) else dated).append(key)
+    return named + [row[-1] for group in (dated, returning, reviewed, others) for row in sorted(group)]
+
+
+def sec_ciks(path):
+    """CIKs of the SEC financials file; the radar follows fewer companies."""
+    from scripts.build_us_segments import cik_map
+    try:
+        return {symbol: str(cik).zfill(10) for symbol, cik in cik_map(json.loads(Path(path).read_text())).items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def known_ciks(radar):
@@ -456,7 +481,7 @@ def outside_segments(symbols):
 
 
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False):
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
 
     focus_only: read nothing but the named stocks (a manual comparison that needs their filings now)."""
@@ -470,9 +495,9 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}]
     todo = [row for row in [*todo, *unread_releases(cache, sorted(covered_symbols), today)]
             if not focus_only or row["symbol"] in focus][:limit]
-    ciks = known_ciks(radar_data)
+    ciks = sec_ciks(us_sec or US_SEC) | known_ciks(radar_data)
     order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
-    waiting = [symbol for symbol in order if not history_read(symbol, cache)][:history]
+    waiting = [symbol for symbol in order if history_due(symbol, today, cache)][:history]
     # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
     covered = [path.stem for path in sorted(Path(financials).glob("*.json"))
                if SYMBOL.fullmatch(path.stem) and not path.stem.endswith((".TW", ".TWO"))

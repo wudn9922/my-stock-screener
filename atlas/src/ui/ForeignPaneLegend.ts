@@ -1,6 +1,8 @@
 import type { CanvasRenderingTarget2D } from 'fancy-canvas';
 import type { IPanePrimitive, IPanePrimitivePaneView, IPrimitivePaneRenderer, PaneAttachedParameter } from 'lightweight-charts';
 import { palette } from '../app/palette';
+import { compactAxisCount } from './format';
+import { isCompactForeignFlow } from './mobileForeignFlow';
 import { AXIS_FONT_FAMILY, axisFontSize } from '../chart/AxisAppearance';
 
 export type LegendPart = { text: string; color: string; date?: string; isDataDate?: boolean };
@@ -24,7 +26,8 @@ export function datedFlow(point?: { date: string; value: number }) {
 }
 
 /** Axis labels for series already plotted in lots. */
-export const lotAxisFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) => plain.format(Math.round(value) || 0) };
+export const lotAxisFormat = { type: 'custom' as const, minMove: 1, formatter: (value: number) =>
+  isCompactForeignFlow() ? compactAxisCount(Math.round(value) || 0) : plain.format(Math.round(value) || 0) };
 
 /** A legend drawn inside the foreign pane, so the amount under the crosshair is visible on a
  * phone without a DOM row that could reflow the chart. `onText` mirrors it for assistive tech. */

@@ -13,11 +13,15 @@ import time
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
+from revenue_consistency import repair_document
+import eps_sign
 from sec_client import FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import resolve_user_agent
 import sec_history_heal as history
 from sec_merge import read_index
+from sec_parent_income import mixed, with_parent_income
 from sec_quarter_append import append_quarters
+import split_follow
 from us_history_freshness import domestic_quarter_stale, quarter_observation
 
 MARKET_SEC_GAP = 0.4            # at most 2.5 requests/s (SEC allows 10)
@@ -32,6 +36,9 @@ FALLBACK_FACTS = 60
 SMALL_SHARE = 0.25              # slots by waiting time instead of market cap, so small companies also move
 RETRY_SHARE = 0.2               # slots for files a previous check could not prove
 SAVE_EVERY = 50
+SPLIT_QUESTIONS = 25            # Yahoo charts per run for files whose share count jumps by a split ratio
+SPLIT_RECHECK_DAYS = 30
+GAP_QUESTIONS = 60              # ... and for files whose market value says the share count changed since the newest report
 MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
@@ -39,6 +46,87 @@ HELD = fin.SEC_MARKET_HELD_KEY
 STATUS = fin.SEC_MARKET_STATUS_KEY
 GAPS = fin.SEC_GAPS_KEY
 PAYLOAD_ERRORS = (AttributeError, TypeError, ValueError, KeyError, IndexError, OverflowError)
+
+
+def follow_splits(docs, out, index, splits, caps, today, stop, clock, stated=None):
+    """Restate files on two share bases: by the split events they hold, then by asking Yahoo, largest companies first.
+    stated: {key: valuation/us.json entry}, Yahoo's EPS of the last year. → symbols restated"""
+    asked, stated = index.setdefault(fin.SPLIT_CHECKS_KEY, {}), stated or {}
+    restated = []
+
+    def store(key, moved):
+        history.coverage().regrade(moved, set())
+        write_atomic(str(out / f"{key}.json"), moved)
+        docs[key] = moved
+        restated.append(key)
+        print(f"{key}: periods before the split of {moved['split']['events'][-1][0]} restated")
+
+    for key, doc in docs.items():
+        if key in stated and (moved := split_follow.by_year(doc, stated[key])):
+            store(key, moved)
+    if splits is None:
+        return restated
+    waiting = [key for key, doc in docs.items() if split_follow.unexplained(doc) or split_follow.whole_dispute(doc, stated.get(key))]
+    asked = index[fin.SPLIT_CHECKS_KEY] = {key: asked[key] for key in waiting if key in asked}
+    due = [key for key in waiting if not (last := fin.parse_day(asked.get(key))) or (today - last).days >= SPLIT_RECHECK_DAYS]
+    for key in sorted(due, key=lambda key: (key in asked, -caps.get(key, 0)))[:SPLIT_QUESTIONS]:
+        if clock() >= stop:
+            break
+        try:
+            events = fin.parse_splits(splits.fetch_chart(key))
+            moved = split_follow.follow(docs[key], events) or split_follow.by_year(docs[key], stated.get(key), events)
+        except Exception as error:  # noqa: BLE001 - without Yahoo's events the file waits for the next run
+            print(f"{key}: split events not available ({type(error).__name__})")
+            if splits.failed:
+                break
+            continue
+        asked[key] = today.isoformat()
+        if moved:
+            store(key, moved)
+    return restated
+
+
+def stated_years(report):
+    """{key: entry} of the US valuation file: each company's last annual EPS as Yahoo states it."""
+    doc = read_json(report.parent / "atlas/valuation/us.json")
+    items = doc.get("items") if isinstance(doc, dict) else None
+    return {fin.financials_key(key): entry for key, entry in items.items()} if isinstance(items, dict) else {}
+
+
+def carry_splits(docs, out, index, splits, values, today, stop, clock):
+    """Move files over splits newer than their newest report, largest companies first. → symbols moved"""
+    stored = index.get(fin.SHARE_GAPS_KEY)
+    asked = {key: entry for key, entry in (stored if isinstance(stored, dict) else {}).items()
+             if isinstance(entry, list) and len(entry) == 2 and fin.parse_day(entry[0]) and (fin.finite_number(entry[1]) or 0) > 0}
+    index[fin.SHARE_GAPS_KEY] = asked
+    moved, due = [], []
+    for key, doc in docs.items() if splits is not None else ():
+        cap, price = values.get(key, (0, None))
+        gap, before = split_follow.share_gap(doc, cap, price), asked.get(key, (None, None))
+        fresh = split_follow.worth_asking(gap, before[1])
+        if fresh or before[0] and split_follow.worth_asking(gap, None) and (
+                today - fin.parse_day(before[0])).days >= SPLIT_RECHECK_DAYS:
+            due.append((not fresh, -cap, key, gap, before[1] if fresh else None))
+    for _, _, key, gap, before in sorted(due, key=lambda entry: entry[:3])[:GAP_QUESTIONS]:
+        if clock() >= stop:
+            break
+        try:
+            carried = split_follow.carry(docs[key], fin.parse_splits(splits.fetch_chart(key)), gap, before)
+        except Exception as error:  # noqa: BLE001 - without Yahoo's events the file waits for the next run
+            print(f"{key}: split events not available ({type(error).__name__})")
+            if splits.failed:
+                break
+            continue
+        if carried is None:
+            asked[key] = [today.isoformat(), round(gap, 4)]
+            continue
+        asked.pop(key, None)
+        history.coverage().regrade(carried, set())
+        write_atomic(str(out / f"{key}.json"), carried)
+        docs[key] = carried
+        moved.append(key)
+        print(f"{key}: every period restated for the split of {carried['split']['carried']}, newer than its last report")
+    return moved
 
 
 def cohort(report, today):
@@ -63,20 +151,47 @@ def frame_quarters(report, today):
             for row in rows if isinstance(row.get("symbol"), str)}
 
 
-def market_caps(report):
+def market_values(report):
+    """{key: (market value or 0, price or None)} of the US list."""
     doc = read_json(report / "universe.json") or {}
     fields = doc.get("fields") or []
     if "marketCap" not in fields or "symbol" not in fields:
         return {}
     at, name = fields.index("marketCap"), fields.index("symbol")
-    return {fin.financials_key(row[name]): fin.finite_number(row[at]) or 0
+    price = fields.index("close") if "close" in fields else None
+    return {fin.financials_key(row[name]): (fin.finite_number(row[at]) or 0, None if price is None else fin.finite_number(row[price]))
             for row in ((doc.get("markets") or {}).get("US") or {}).get("rows") or []
-            if isinstance(row, list) and len(row) > max(at, name)}
+            if isinstance(row, list) and len(row) > max(at, name, price or 0)}
 
 
-def order_behind(behind, retry):
+def market_caps(report):
+    return {key: cap for key, (cap, _) in market_values(report).items()}
+
+
+def scenario_keys(report):
+    """US stocks with a published conservative P/E scenario."""
+    stress = read_json(report / "conservative-pe-stress.json")
+    rows = stress.get("rows") if isinstance(stress, dict) else None
+    return {path.stem for path in (report / "conservative-pe").glob("*.json")} | set(rows if isinstance(rows, dict) else ())
+
+
+def scenario_candidate(document):
+    """Ten years of positive EPS, or five rising ones: about the rule of conservativePe.ts assessEligibility. A missing
+    quarter withdraws the scenario (scripts/build_conservative_pe.py), so the published list alone would forget it."""
+    values = document["annual"]["values"]
+    pairs = list(zip(*(values.get(name) or [None] * len(document["annual"]["end"]) for name in ("epsDiluted", "epsBasic")),
+                     strict=False))[-10:]
+    eps = [diluted if diluted is not None else basic for diluted, basic in pairs]
+    if len(eps) < 5 or any(value is None or value <= 0 for value in eps[-5:]):
+        return False
+    return (all(old < new for old, new in zip(eps[-5:], eps[-4:], strict=False))
+            or len(eps) == 10 and all(value is not None and value > 0 for value in eps))
+
+
+def order_behind(behind, retry, first=frozenset()):
     """
-    Files behind SEC, mostly the largest companies first with a share by waiting time, and a share of retries.
+    Files behind SEC: the stocks in `first`, then mostly the largest companies with a share by waiting time, and a
+    share of retries.
     behind / retry: [(market cap, last attempt, stored quarter end, key)] → keys.
     """
     def mixed(entries):
@@ -84,7 +199,8 @@ def order_behind(behind, retry):
         waiting = [entry[-1] for entry in sorted(entries, key=lambda entry: entry[1:])]
         return list(dict.fromkeys(fin.interleave(large, waiting, SMALL_SHARE)))
 
-    return fin.interleave(mixed(behind), mixed(retry), RETRY_SHARE)
+    urgent = [entry[-1] for entry in sorted([*behind, *retry], key=lambda entry: (-entry[0], entry[-1])) if entry[-1] in first]
+    return list(dict.fromkeys([*urgent, *fin.interleave(mixed(behind), mixed(retry), RETRY_SHARE)]))
 
 
 def gap_items(index):
@@ -124,16 +240,35 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
     state, index = read_index(out)
     if not keys or state != "ok":
         return stats
-    frames, caps = frame_quarters(report, today), market_caps(report)
+    frames, values = frame_quarters(report, today), market_values(report)
+    caps = {key: cap for key, (cap, _) in values.items()}
     behind, retry, fallback, incomplete = [], [], [], []
     docs, open_gaps, known_gaps = {}, {}, gap_items(index)
     items = index["items"]
-    unreadable = 0
+    unreadable, listed = 0, set(keys)
+    stored = index.get(fin.PARENT_INCOME_KEY)
+    income_checked = index[fin.PARENT_INCOME_KEY] = {key: day for key, day in (stored if isinstance(stored, dict) else {}).items()
+                                                    if key in listed}
     for key in keys:
         status, doc = fin.load_document(out / f"{key}.json", key)
         if status != "ok":
             unreadable += 1
             continue
+        if corrected := repair_document(doc, today.isoformat()):
+            # Before anything is compared with SEC: a revenue in the wrong scale would block the newest quarter.
+            history.coverage().regrade(corrected, set())
+            write_atomic(str(out / f"{key}.json"), corrected)
+            doc = corrected
+            if key in items:
+                items[key].update(fin.index_item(doc, items[key].get("checkedAt"), items[key].get("lastListed")))
+            stats["revenueCorrected"] = stats.get("revenueCorrected", 0) + 1
+            print(f"{key}: revenue corrected from the file's own statements")
+        if corrected := eps_sign.repair_document(doc, today.isoformat()):
+            history.coverage().regrade(corrected, set())
+            write_atomic(str(out / f"{key}.json"), corrected)
+            doc = corrected
+            stats["lossSignCorrected"] = stats.get("lossSignCorrected", 0) + 1
+            print(f"{key}: losses per share filed without their minus sign corrected")
         docs[key] = doc
         item = items.setdefault(key, fin.index_item(doc))
         end, _ = quarter_observation(doc)
@@ -146,7 +281,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
             if open_gaps.get(key):
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
-        if history.due(doc, known_gaps.get(key), today):
+        if history.due(doc, known_gaps.get(key), today) or mixed(doc) and key not in income_checked:
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None
@@ -168,7 +303,12 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
                 and (last is None or waited >= (CURRENT_RECHECK_DAYS if filed and not pending_annual_date
                                                 else RECHECK_DAYS))):
             fallback.append((bool(filed), last or datetime.min.date(), not stale, key))
-    queue, rest = order_behind(behind, retry), [entry[-1] for entry in sorted(fallback)]
+    if restated := follow_splits(docs, out, index, splits, caps, today, stop, clock, stated_years(report)):
+        stats["splitRestated"] = len(set(restated))
+    if carried := carry_splits(docs, out, index, splits, values, today, stop, clock):
+        stats["splitCarried"] = len(carried)
+    first = scenario_keys(report) | {entry[-1] for entry in (*behind, *retry) if scenario_candidate(docs[entry[-1]])}
+    queue, rest = order_behind(behind, retry, first), [entry[-1] for entry in sorted(fallback)]
     gapped = [entry[-1] for entry in sorted(incomplete)]
     stats.update(due=len(behind) + len(retry) + len(fallback), behind=len(behind) + len(retry), annualReceipts=0,
                  gapsDue=len(gapped), healed=0)
@@ -200,6 +340,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
                 updated, reason = append_quarters(docs[key], key, cik, facts, now)
             except PAYLOAD_ERRORS:
                 updated, reason = None, "invalid-facts"
+        income_checked[key] = today.isoformat()
         known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
         open_gaps[key] = history.gaps(updated or docs[key])
         item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
@@ -242,7 +383,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
             cik = ciks[key]
             done.update(siblings[cik])
             try:
-                facts = client.company_facts(cik)
+                facts = with_parent_income(client.company_facts(cik))
             except FetchError as exc:
                 unreached += 1
                 if exc.status in (403, 429) or unreached > MAX_UNREACHED:

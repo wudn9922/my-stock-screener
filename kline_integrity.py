@@ -225,11 +225,42 @@ def tw_price_factors(path=None):
     return _tw_price_factors(str(path), path.stat().st_mtime_ns if path.exists() else None)
 
 
+TW_OUTLIER_DATES = "twTransientOutlierDates"
+TW_NEW_LISTING_SESSIONS = 5  # no daily price limit yet
+TW_NEW_LISTING_MAX_ROWS = 200  # a longer file starts at a cache boundary, not at the listing
+
+
+def tw_transient_outliers(closes):
+    """Positions on a foreign price basis: a split-sized jump that fully reverses within ten rows.
+
+    A 10% daily limit cannot produce either edge. Real splits, capital reductions and
+    resumptions keep the new level, so they never match; an unreversed jump stays untouched.
+    """
+    values = pd.to_numeric(pd.Series(closes), errors="coerce").tolist()
+    if not any(a > 0 and b > 0 and max(a, b) / min(a, b) >= 1.8 for a, b in zip(values, values[1:], strict=False)):
+        return []
+    first = TW_NEW_LISTING_SESSIONS + 1 if len(values) <= TW_NEW_LISTING_MAX_ROWS else 1
+    runs = [*transient_scale_bounds(values), *scale_run_bounds(values)]
+    return sorted({i for start, end in runs if start >= first for i in range(start, end + 1)})
+
+
 def tw_adjusted_analysis(frame, symbol, path=None):
     """Analysis-only OHLCV view; raw overlap checks and archive writers never call it."""
     if (not tw_split_basis.SYMBOL.fullmatch(symbol) or frame is None or frame.empty
             or not set(FIELDS).issubset(frame.columns)):
         return frame
+    view = _tw_split_adjusted(frame, symbol, path)
+    outliers = tw_transient_outliers(view["Close"])
+    if not outliers:
+        return view
+    # Same effect as a quarantined bar: absent from highs, lows, averages and returns, kept in every file.
+    days = tuple(str(view.index[i])[:10] for i in outliers)
+    view = view.drop(index=view.index[outliers])
+    view.attrs[TW_OUTLIER_DATES] = days
+    return view
+
+
+def _tw_split_adjusted(frame, symbol, path):
     factors = tw_price_factors(path).get(symbol)
     if not factors:
         return frame

@@ -121,3 +121,15 @@ export const MEXC_ERRORS = {
   conflict: '持股或 MEXC 連線已更新，請重新載入後再操作。',
   service: '無法確認 MEXC 操作結果，請重新載入持股確認。',
 } as const;
+
+/** Worth in USDT of the assets left out of the holdings, and how many of them MEXC has no price for. */
+export interface SkippedValue { usdt: string; unpriced: number }
+/** null: an older server that does not report it, so the account total stays unknown. */
+export function validateSkippedValue(value: unknown, count: number): SkippedValue | null {
+  if (value === undefined) return null;
+  const row = value as Partial<SkippedValue> | null;
+  if (!row || typeof row !== 'object' || typeof row.usdt !== 'string' || !/^\d{1,20}(?:\.\d{1,18})?$/.test(row.usdt)
+      || !Number.isSafeInteger(row.unpriced) || row.unpriced! < 0 || row.unpriced! > count)
+    throw new Error('MEXC 回應格式不正確。');
+  return { usdt: row.usdt, unpriced: row.unpriced! };
+}

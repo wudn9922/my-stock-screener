@@ -75,6 +75,7 @@ from collections import Counter
 from datetime import date, datetime, timedelta, timezone
 
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
+import revenue_consistency
 
 TIMESERIES_URL = (
     "https://query1.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}"
@@ -115,6 +116,9 @@ SEC_MARKET_HELD_REASONS = (
 # Gaps inside a file that SEC's data could not close (sec_history_heal.py), and what each code means for the reader:
 # {"version": 1, "items": {KEY: {"on": day of the check, "gaps": {code: [targets]}}}}, targets as sec_history_heal.gaps
 SEC_GAPS_KEY = "usSecGaps"
+PARENT_INCOME_KEY = "usParentIncome"    # {KEY: day SEC was asked for the shareholders' net income} (sec_parent_income.py)
+SHARE_GAPS_KEY = "usShareGaps"          # {KEY: [day Yahoo was asked, today's share count / the filed one]} (split_follow.carry)
+SPLIT_CHECKS_KEY = "usSplitChecks"      # {KEY: day Yahoo was asked about a split-sized share jump} (split_follow.py)
 SEC_GAPS_NONE = (           # SEC has no such figure: settled
     "no-concept", "components-only", "not-reported", "q4-eps-underivable", "not-derivable", "no-filed-period",
     "calendar-change", "year-recast", "no-company-facts",
@@ -393,6 +397,11 @@ def parse_timeseries(payload, today, currency=None, market="US", *, explicit_uni
                     # Never mixed into a series of another currency (e.g. a USD conversion of a TWD statement)
                     if any(other_currency(kinds.get(kind) or {}, chosen) for kind in sources):
                         parsed["skipped"] += 1
+            # Yahoo stopped publishing TotalRevenue in December 2026. Its gross profit is that total less the cost of
+            # revenue, so the two lines give it back; OperatingRevenue leaves other income out and is not the same.
+            total = revenue_consistency.statement_total({"cost": row.get("costOfRevenue"), "gross": row.get("grossProfit")})
+            if row.get("revenue") is None and total is not None:
+                row["revenue"] = clean_value(total)
             # Share counts alone (e.g. every other point in a foreign currency) do not make a period
             if any(field != "dilutedShares" for field in row):
                 parsed[frequency][end] = row
@@ -1335,6 +1344,7 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
             anchors.append(anchor)
             if item.get("src") == "sec" or end != item["end"]:
                 confirmed.append(anchor)
+    unconfirmed = {anchor[0] for anchor in anchors if anchor not in confirmed}
     anchors = sorted(confirmed if prefer_sec and confirmed else anchors)
 
     transition_end = parse_day(transition["end"]) if prefer_sec and transition else None
@@ -1379,6 +1389,10 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
             months_before = month_index(effective_annual) - month_index(effective_quarter)
             quarter_steps = 0 if months_before <= 0 else max(1, round(months_before / 3))
             fq = max(1, 4 - quarter_steps)
+            if quarter_steps >= 4 and quarter_day in unconfirmed:
+                # The year this quarter closes is on file, only not from SEC. It is that year's Q4,
+                # not a second Q1 of the year that follows.
+                fy, fq = fy - 1, 4
         elif quarter_day > anchors[0][0]:
             # No annual end owns this quarter within 371 days, but an earlier annual does.
             # Continue the nearest prior fiscal calendar forward rather than rounding a short
@@ -1723,7 +1737,9 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
         "fyEndMonth": end_month or 12,
         "annual": write_section(annual, stored["extras"]["annual"], False),
         "quarterly": write_section(quarterly, stored["extras"]["quarterly"], True),
-        "split": {"adjusted": adjusted, "events": events},
+        # The stored rows stay on the basis after a split no report carries yet (split_follow.carry).
+        "split": {"adjusted": adjusted, "events": events, **(
+            {"carried": day} if adjusted and (day := ((previous or {}).get("split") or {}).get("carried")) else {})},
         "quality": grade,
     }
     for name, value in stored["other"].items():
@@ -2405,6 +2421,9 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         **({SEC_MARKET_ROTATION_KEY: market_rotation} if market_rotation else {}),
         **({SEC_NEW_FILES_KEY: coverage} if isinstance(coverage, dict) else {}),
         **({SEC_GAPS_KEY: index[SEC_GAPS_KEY]} if isinstance(index.get(SEC_GAPS_KEY), dict) else {}),
+        **({SPLIT_CHECKS_KEY: index[SPLIT_CHECKS_KEY]} if isinstance(index.get(SPLIT_CHECKS_KEY), dict) else {}),
+        **({SHARE_GAPS_KEY: index[SHARE_GAPS_KEY]} if isinstance(index.get(SHARE_GAPS_KEY), dict) else {}),
+        **({PARENT_INCOME_KEY: index[PARENT_INCOME_KEY]} if isinstance(index.get(PARENT_INCOME_KEY), dict) else {}),
         **({FOREIGN_COVERAGE_KEY: index[FOREIGN_COVERAGE_KEY]}
            if isinstance(index.get(FOREIGN_COVERAGE_KEY), dict) else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}

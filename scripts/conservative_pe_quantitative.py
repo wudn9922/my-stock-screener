@@ -5,6 +5,7 @@ from pathlib import Path
 import json
 import math
 import re
+import statistics
 import unicodedata
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -330,6 +331,14 @@ HISTORY_SOURCE = "official-quarterly-history"
 HISTORY_YEARS = 10
 HISTORY_MIN_YEARS = 5
 HISTORY_MARGIN_YEARS = 5
+# Non-operating income (pre-tax minus operating) well above the company's own five-year norm: land or stake sales,
+# currency gains, settlements. Taken off before the bad year when it is 10%+ of net income. Backtest: at 10%+ the
+# plain size was too mild (26-50% worse), and taking it off lowered the pinball loss in both markets and eras;
+# below 10% it changed nothing. Companies without an operating income line (most banks) get no such step.
+UNUSUAL_MIN = 0.10
+UNUSUAL_MAX = 0.9
+UNUSUAL_NORM = (20, 4)  # quarter ends 20 to 4 back: five years, leaving out the four quarters being judged
+UNUSUAL_MIN_NORM = 8
 HISTORY_YEAR_MAX_AGE_DAYS = 460  # the next annual statement is filed up to three months after its year ends
 
 
@@ -376,6 +385,29 @@ def history_downside(days, net, revenue):
     return share, own, margin_change, now, low, len(changes)
 
 
+def unusual_gain(days, net, pretax, operating):
+    """After-tax share of the last four quarters' net income from unusually high non-operating income, or 0."""
+    i = len(days) - 1
+    if pretax is None or operating is None:
+        return 0.0
+    outside = trailing_sums(days, [a - b if a is not None and b is not None else None
+                                   for a, b in zip(pretax, operating, strict=True)])
+    profit, before_tax = trailing_sums(days, net), trailing_sums(days, pretax)
+    if i < 0 or outside[i] is None or not profit[i] or not before_tax[i] or profit[i] <= 0 or before_tax[i] <= 0:
+        return 0.0
+    first, last = UNUSUAL_NORM
+    norm = [value for value in outside[max(0, i - first):max(0, i - last + 1)] if value is not None]
+    if len(norm) < UNUSUAL_MIN_NORM:
+        return 0.0
+    share = (outside[i] - statistics.median(norm)) * min(1.0, profit[i] / before_tax[i]) / profit[i]
+    return min(UNUSUAL_MAX, share) if share >= UNUSUAL_MIN else 0.0
+
+
+def without_unusual(share, unusual):
+    """The bad year applied to what is left once the unusual gain is gone."""
+    return 1 - (1 - share) * (1 - unusual)
+
+
 def annual_downside(days, net, revenue):
     """history_downside() on fiscal years, for a company whose quarters can't be added up."""
     i = len(days) - 1
@@ -412,33 +444,35 @@ def earnings_history_receipts(public, today, *, financials=None):
         return []
 
     def table(name):
-        """(days, net income, revenue) with unusable numbers as None, or None."""
+        """(days, net income, revenue, pre-tax, operating) with unusable numbers as None, or None."""
         part = data.get(name) if isinstance(data, dict) else None
         ends, values = (part.get("end"), part.get("values")) if isinstance(part, dict) else (None, None)
         if not isinstance(ends, list) or not ends or not isinstance(values, dict):
             return None
         columns = [[v if type(v) in (int, float) and math.isfinite(v) else None for v in raw]
                    if isinstance(raw := values.get(key), list) and len(raw) == len(ends) else None
-                   for key in ("netIncome", "revenue")]
+                   for key in ("netIncome", "revenue", "pretaxIncome", "operatingIncome")]
         days = [iso_day(v) if isinstance(v, str) else None for v in ends]
         return (days, *columns) if columns[0] is not None and days[-1] is not None else None
 
-    found, yearly = None, False
+    found, yearly, unusual = None, False, 0.0
     if quarters := table("quarterly"):
-        days, net, revenue = quarters
+        days, net, revenue, pretax, operating = quarters
         latest = trailing_sums(days, net)[-1]
         if latest is not None and latest <= 0:
             return []  # already losing money: last year's profit says nothing about today
         if (baseline.get("basis") == "ttm" and days[-1].isoformat() == baseline["end"]
                 and 0 <= (today - days[-1]).days <= HISTORY_MAX_AGE_DAYS):
             found = history_downside(days, net, revenue)
+            unusual = unusual_gain(days, net, pretax, operating) if found else 0.0
     if found is None and (years := table("annual")):
-        days, net, revenue = years
+        days, net, revenue = years[:3]
         if days[-1].isoformat() <= baseline["end"] and 0 <= (today - days[-1]).days <= HISTORY_YEAR_MAX_AGE_DAYS:
             found, yearly = annual_downside(days, net, revenue), True
     if found is None:
         return []
     raw, own, margin_change, now, low, count = found
+    ordinary, raw = raw, without_unusual(raw, unusual)
     share = round(min(HISTORY_CAP, raw), 3)
     number = f"{share * 100:.1f}%"
     text = [f"依公司截至 {days[-1]} 的{'年報' if yearly else '季報'}計算（程式計算）：{count} 次"
@@ -448,11 +482,256 @@ def earnings_history_receipts(public, today, *, financials=None):
         text.append(f"目前淨利率 {now * 100:.1f}%"
                     + (f"，若回到近五年偏低的 {low * 100:.1f}%，淨利約少 {-margin_change * 100:.1f}%" if margin_change < -0.0005
                        else "已在近五年偏低的水準"))
-    text.append(f"合併後以全市場經驗微調，壞年份假設淨利減少 {number}"
+    if unusual:
+        text.append(f"近四季業外收益比過去五年的常態高，多出的部分稅後約占淨利 {unusual * 100:.1f}%，未必會再發生，先扣掉，"
+                    f"其餘淨利再以壞年份減少 {ordinary * 100:.1f}% 估算")
+    text.append(("兩步合計，" if unusual else "合併後以全市場經驗微調，壞年份") + f"假設淨利減少 {number}"
                 + ("（以五成為上限，實際可能更差）" if raw > HISTORY_CAP else "（回測中約四次有一次實際更差）"))
     return [source_row("earnings-history", HISTORY_SOURCE, url, days[-1].isoformat(),
                        "；".join(text) + "。這是歷史幅度，不代表風險已經發生。", number, share,
                        period=f"{days[-1].year}FY" if yearly else f"{days[-1].year}Q{(days[-1].month - 1) // 3 + 1}")]
+
+
+INTEREST_SOURCE = "official-quarterly-debt"
+INTEREST_MIN_SHARE = 0.05  # below this, dearer debt is not this company's main risk
+INTEREST_MAX_SHARE = 0.5  # above this, net income is too thin for the sum to mean anything
+LENDER_LEVERAGE = 5  # with no cost of revenue, total assets above this many times equity mean a bank or insurer
+
+
+def interest_receipts(public, today, *, financials=None):
+    """One computed row for a company that owes a lot: a year of one more point of interest on all its debt."""
+    url = trend_url(public)
+    names = ("netIncome", "pretaxIncome", "totalDebt", "equity", "totalAssets", "costOfRevenue")
+    found = quarter_columns(public, names, financials)
+    if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    net, pretax, debt, equity, assets, cost = (column[1:] for column in found[1])
+    if None in net or sum(net) <= 0 or not debt[-1] or debt[-1] <= 0:
+        return []
+    # A lender earns more when rates rise, so the sum would be wrong for it.
+    if cost[-1] is None and (None in (equity[-1], assets[-1]) or equity[-1] <= 0 or assets[-1] > LENDER_LEVERAGE * equity[-1]):
+        return []
+    before_tax = sum(pretax) if None not in pretax else 0
+    kept = min(1.0, max(.6, sum(net) / before_tax)) if before_tax > 0 else .8
+    share = round(debt[-1] * .01 * kept / sum(net), 3)
+    if not INTEREST_MIN_SHARE <= share <= INTEREST_MAX_SHARE:
+        return []
+    number, end = f"{share * 100:.1f}%", found[0][-1]
+    unit = "百萬美元" if public["baseline"].get("currency") == "USD" else "百萬元"
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：總借款 {debt[-1] / 1e6:,.0f} {unit}，近四季淨利 {sum(net) / 1e6:,.0f} {unit}；"
+               f"假設全部借款的平均利率上升 1 個百分點，一年多付的利息扣稅後會讓淨利約少 {number}"
+               "。這是假設；固定利率的借款要到期重借才會變貴，所以實際會分幾年發生。")
+    return [source_row("interest-cost", INTEREST_SOURCE, url, end.isoformat(), excerpt, number, share,
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+
+
+def interest_and_history_receipts(public, today, *, financials=None):
+    """The debt row and the bad-years row; a bad-years row at its cap says nothing once the debt has its own size.
+
+    A landlord's yearly profit swings with property sales, so its bad years reach any cap."""
+    interest = interest_receipts(public, today, financials=financials)
+    history = earnings_history_receipts(public, today, financials=financials)
+    return interest + [row for row in history if not (interest and row["cap"] >= HISTORY_CAP)]
+
+
+MARGIN_SOURCE = "official-quarterly-margin"
+MARGIN_DROP = 0.02  # points of gross margin below the four quarters before it, and
+MARGIN_RELATIVE = 0.10  # at least a tenth of that average
+MARGIN_MIN_SHARE = 0.03
+# Banks, insurers and landlords report no gross profit; a bigger pre-tax fall is mostly a one-off charge.
+PRETAX_MARGIN_MAX_SHARE = 0.35
+# Backtest on the project's own quarterly statements (2010-2026, about 8,000 Taiwan and 3,000 US drops like this):
+# the next quarter was still below the old average 72-80% of the time, and one year on, net income had fallen
+# further than this size in about 40% of the cases where the size was between 20% and 50%.
+DEMAND_SOURCE = "official-quarterly-demand"
+# The worst fifth of yearly revenue changes over all stocks: the size used unless the company's own bad years are worse.
+DEMAND_MARKET = {"TW": 0.13, "US": 0.05}
+DEMAND_MAX = 0.3
+DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to mean anything
+# Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
+# (revenue fall x gross profit / pre-tax income), in both markets and at every size.
+PRODUCT_SOURCE = "official-product-sales"
+PRODUCT_LINE_MAX = .65
+PRODUCT_COMMON_WORDS = {"products", "product", "services", "service", "revenue", "revenues", "sales", "other", "fees", "with"}
+PRODUCT_CAP = 0.9
+PRODUCT_MIN_SHARE = 0.03
+PRODUCT_ROWS = 3
+# Only a threat to the product itself justifies counting more than half of its sales as gone.
+PRODUCT_THREAT = re.compile(r"停賣|停售|下架|下市|撤回|撤銷|召回|回收|禁售|禁止|禁令|停用|副作用|不良反應|安全|專利|學名藥|獨家權|"
+                            r"取代|停產|終止|recall|withdraw|side effect|safety|patent|generic", re.I)
+
+
+PRODUCT_WHOLE = re.compile(r"(?:完全|全部|全面|整個)(?:停賣|停售|消失)")  # the size the prompt asks for, not a threat
+PRODUCT_SOLD = re.compile(r"(?:出售|售出|賣掉|賣給|剝離|切割)[^。；]{0,30}(?:業務|事業|部門|子公司|產品線)|"
+                          r"(?:業務|事業|部門|子公司|產品線)[^。；]{0,12}(?:出售|售出|賣掉|賣給|剝離)|divest", re.I)
+
+
+def quarter_columns(public, names, financials=None):
+    """(quarter ends, one list per name) when the last quarter is the report's own TTM baseline, else None."""
+    baseline = public.get("baseline") or {}
+    try:
+        data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
+                          .read_text(encoding="utf-8"))
+        ends, values = data["quarterly"]["end"], data["quarterly"]["values"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if (baseline.get("basis") != "ttm" or not isinstance(ends, list) or len(ends) < 5 or ends[-1] != baseline.get("end")
+            or not isinstance(values, dict)):
+        return None
+    days = [iso_day(v) if isinstance(v, str) else None for v in ends[-5:]]
+    if None in days or not all(80 <= (b - a).days <= 100 for a, b in zip(days, days[1:], strict=False)):
+        return None
+
+    def column(name):
+        raw = values.get(name)
+        raw = raw[-5:] if isinstance(raw, list) and len(raw) == len(ends) else [None] * 5
+        return [v if type(v) in (int, float) and math.isfinite(v) else None for v in raw]
+
+    columns = {name: column(name) for name in names}
+    if None in columns.get("grossProfit", ()) and None not in (parts := column("revenue") + column("costOfRevenue")):
+        columns["grossProfit"] = [r - c for r, c in zip(parts[:5], parts[5:], strict=True)]
+    return days, list(columns.values())
+
+
+def margin_receipts(public, today, *, financials=None):
+    """One computed row when the latest margin fell well below its own recent level: a year at that margin.
+
+    Gross margin, or for a US company that reports no gross profit its pre-tax margin."""
+    url = trend_url(public)
+    found = quarter_columns(public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
+    if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    days, (revenue, gross, net, pretax) = found
+    whole = gross == [None] * 5 and public.get("market") == "US"
+    if whole:
+        gross = pretax
+    if None in revenue + gross + net or min(revenue) <= 0:
+        return []
+    margins = [g / r for g, r in zip(gross, revenue, strict=True)]
+    before, latest = sum(margins[:4]) / 4, margins[4]
+    profit = sum(net[1:])
+    # Services report almost no cost of revenue; their "gross margin" means nothing.
+    if (max(margins) >= .9 or before <= 0 or before - latest < max(MARGIN_DROP, MARGIN_RELATIVE * before)
+            or latest >= margins[0] or profit <= 0):
+        return []
+    before_tax = sum(pretax[1:]) if None not in pretax[1:] else 0
+    kept = min(1.0, max(.6, profit / before_tax)) if before_tax > 0 else .8
+    raw = (sum(gross[1:]) - latest * sum(revenue[1:])) * kept / profit
+    share = round(min(HISTORY_CAP, raw), 3)
+    if share < MARGIN_MIN_SHARE or whole and raw > PRETAX_MARGIN_MAX_SHARE:
+        return []
+    number, end = f"{share * 100:.1f}%", days[-1]
+    name = "稅前利益率" if whole else "毛利率"
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：最近一季{name} {latest * 100:.1f}%，前四季平均 {before * 100:.1f}%，"
+               f"去年同季 {margins[0] * 100:.1f}%；假設接下來一年{name}都停在最近一季、營收不變，淨利約少 {number}"
+               + ("（以五成為上限）" if raw > HISTORY_CAP else "")
+               + f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。")
+    return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+
+
+def demand_receipts(public, today, *, financials=None):
+    """One computed row: a year of lower revenue at today's gross margin, with expenses that stay."""
+    url = trend_url(public)
+    found = quarter_columns(public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
+    if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    revenue, gross, net, pretax = (column[1:] for column in found[1])
+    if None in revenue + gross + net + pretax or min(revenue) <= 0 or min(sum(gross), sum(net), sum(pretax)) <= 0:
+        return []
+    # Services report almost no cost of revenue; most of their costs would shrink too.
+    leverage = sum(gross) / sum(pretax)
+    if sum(gross) >= .9 * sum(revenue) or not 1 <= leverage <= DEMAND_LEVERAGE_MAX:
+        return []
+    data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8"))
+    ends, sales = data["quarterly"]["end"], data["quarterly"]["values"]["revenue"]
+    days = [iso_day(v) if isinstance(v, str) else None for v in ends]
+    yearly = trailing_sums(days, [v if type(v) in (int, float) and math.isfinite(v) else None for v in sales])
+    changes = [yearly[j] / yearly[j - 4] - 1 for j in range(max(4, len(days) - HISTORY_QUARTERS), len(days))
+               if yearly[j] is not None and yearly[j - 4] is not None and yearly[j - 4] > 0
+               and 350 < (days[j] - days[j - 4]).days < 380]
+    own = -low_fifth(changes) if len(changes) >= HISTORY_MIN else 0
+    market = DEMAND_MARKET["TW" if public.get("market") == "TW" else "US"]
+    fall = round(min(DEMAND_MAX, max(own, market)), 3)
+    raw = fall * leverage
+    share = round(min(HISTORY_CAP, raw), 3)
+    number, end = f"{share * 100:.1f}%", found[0][-1]
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利是稅前淨利的 {leverage:.1f} 倍，費用省不下來時，"
+               f"營收每少 1%，淨利約少 {leverage:.1f}%；假設年營收少 {fall * 100:.1f}%"
+               + ("（公司自己較差年度的減幅）" if own >= market else "（全市場較差年度的減幅）")
+               + f"、毛利率不變，淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "")
+               + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。這是假設，不代表營收已經下滑。")
+    return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+
+
+def product_receipts(public, sales, texts, *, financials=None):
+    """Up to three products of the latest 10-K, each sized as if it were not sold at all.
+
+    A product's share of sales times the last four quarters' gross profit, over pre-tax income: the share of net
+    income that goes with it, before any cost the company could save. The products most news items talk about come
+    first. A line above PRODUCT_LINE_MAX of sales is most of the company, not one product (Zoetis's pet medicines)."""
+    found = quarter_columns(public, ("grossProfit", "pretaxIncome", "netIncome", "revenue"), financials)
+    if not sales or found is None or public["baseline"].get("currency") != "USD":
+        return []
+    gross, pretax, net, revenue = (column[1:] for column in found[1])
+    if None in gross + pretax + net + revenue or min(sum(pretax), sum(net), sum(gross)) <= 0 or sum(gross) > sum(revenue):
+        return []
+    texts = [text.casefold() for text in texts]
+    rows = []
+    for label, amount in sales["products"].items():
+        words = {word for word in re.findall(r"[a-z]{4,}", label.casefold())} - PRODUCT_COMMON_WORDS
+        part = amount / sales["revenue"]
+        if part > PRODUCT_LINE_MAX:
+            continue
+        raw = part * sum(gross) / sum(pretax)
+        share = round(min(PRODUCT_CAP, raw), 3)
+        if share < PRODUCT_MIN_SHARE:
+            continue
+        number, end = f"{share * 100:.1f}%", sales["periodEnd"]
+        excerpt = (f"依公司 {end[:4]} 年度 10-K 與近四季季報計算（程式計算）：{label} 全年營收 {amount / 1e6:,.0f} 百萬美元，"
+                   f"占公司營收 {part * 100:.1f}%；假設這一項完全停賣、其他不變，少掉的毛利會讓淨利約少 {number}"
+                   + ("（以九成為上限）" if raw > PRODUCT_CAP else "") + "，未計入可省下的費用；只少賣一部分就按比例縮小。")
+        talked = re.compile(rf"\b(?:{'|'.join(sorted(word.rstrip('s') for word in words))})s?\b") if words else None
+        rows.append((sum(bool(talked.search(text)) for text in texts) if talked else 0, amount,
+                     source_row("product-loss", PRODUCT_SOURCE, sales["url"], sales["date"], excerpt, number, share,
+                                period=f"{end[:4]}FY")))
+    rows.sort(key=lambda row: (-row[0], -row[1]))
+    return [row for _, _, row in rows[:PRODUCT_ROWS]]
+
+
+def product_sold(row, narrative):
+    """The product's share of sales when the company is selling that business: its costs leave with it."""
+    part = re.search(r"占公司營收 (\d+(?:\.\d+)?)%", row["excerpt"])
+    if part is None or not PRODUCT_SOLD.search(narrative) or PRODUCT_THREAT.search(PRODUCT_WHOLE.sub("", narrative)):
+        return None
+    return round(min(row["cap"], float(part[1]) / 100), 3)
+
+
+def product_ratio(ratio, citations, narrative):
+    """The whole product counts only when the answer names a threat to the product itself; otherwise at most half."""
+    row = next((row for row in citations if row["kind"] == "product-loss"), None)
+    if row is None or ratio is None:
+        return ratio
+    if (sold := product_sold(row, narrative)) is not None:
+        return min(ratio, sold)
+    if PRODUCT_THREAT.search(PRODUCT_WHOLE.sub("", narrative)):
+        return ratio
+    return min(ratio, round(row["cap"] / 2, 3))
+
+
+def partial_product_note(ratio, citations, evidence, concern=""):
+    """One sentence with the counted share, when the text only shows the size of losing the whole product."""
+    row = next((row for row in citations if row["kind"] == "product-loss"), None)
+    if row is None or ratio is None or ratio >= row["cap"] - .0005:
+        return ""
+    # 占營收 9.8% is a share of sales, not the loss.
+    if any(abs(float(value) - ratio * 100) < .06 and not re.search(r"占[^。；，、]{0,8}$", evidence[:at])
+           for value, at in ((m[1], m.start()) for m in re.finditer(r"(\d+(?:\.\d+)?)\s*[%％]", evidence))):
+        return ""
+    if product_sold(row, concern + evidence) == ratio:
+        return f"出售後這項業務的費用也會一起離開，所以只假設它的獲利率和全公司一樣，年度淨利約少 {ratio * 100:.1f}%。"
+    return f"這裡只假設流失其中約 {ratio / row['cap'] * 100:.0f}%，年度淨利約少 {ratio * 100:.1f}%。"
 
 
 def taiwan_receipts(public, current, *, report=ROOT):
@@ -661,6 +940,15 @@ def earnings_charge_receipts(public, retrieved, today):
     return results
 
 
+def without_small_revenue_dips(facts):
+    """A revenue dip smaller than the company's own bad years is no size for a bad year: profit moves more than sales.
+
+    The dip itself stays visible as company.monthlyRevenue and company.reportedTrend."""
+    size = max((row["cap"] for row in facts if row["kind"] == "earnings-history"), default=0)
+    return [row for row in facts if not (row["kind"] == "revenue-proxy" and row["source"] in OFFICIAL_CORROBORATION
+                                         and row["cap"] < size)]
+
+
 def prompt_facts(news, segments):
     facts = []
     if segments and public_url(segments.get("url")) in OFFICIAL_HOSTS and iso_day(segments.get("date")):
@@ -671,7 +959,9 @@ def prompt_facts(news, segments):
                                         excerpt, amount[1], share, period=segments.get("periodEnd")))
     # Give product/customer evidence space even when many SEC segments exist.
     supplied = list(getattr(news, "quantitative", ()))
-    combined = [*facts[:3], *supplied, *facts[3:]]
+    # A product's own loss says more than a segment's share of profit, so it goes ahead of all but one segment.
+    first = 1 if any(row["kind"] == "product-loss" for row in supplied) else 3
+    combined = [*facts[:first], *supplied, *facts[first:]]
     seen, distinct = set(), []
     for row in combined:
         identity = (row["kind"], row["url"], row["date"], row["excerpt"])

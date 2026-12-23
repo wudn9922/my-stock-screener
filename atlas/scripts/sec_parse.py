@@ -3,13 +3,15 @@
 import math
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import NamedTuple
 
 from build_financials import (
     FIELDS, PER_SHARE_FIELDS, SAME_PERIOD_DAYS, adr_eps_factor, clean_value, eps_inconsistent,
     finite_number, parse_day, period, q4_eps, read_sections, share_basis,
 )
+import eps_sign
+import revenue_consistency
 
 # Yahoo labels 52/53-week year ends with month-end dates (AAPL: SEC 2022-09-24, Yahoo 2022-09-30), up to
 # ~7 days away from the SEC period end. Stored periods within this window of a SEC period are the same
@@ -1489,6 +1491,64 @@ def extract_periods(companyfacts, reference=None, prefer_latest_filing=False, cu
     return result
 
 
+def _reconcile_revenue(facts, result, order):
+    """
+    Revenue against the other lines of the same statements, after every field is chosen. A quarter filed in thousands
+    next to a cost + gross profit in dollars (PLXS 2025-06-28: 960,751) takes their scale. A year whose revenue is
+    below its gross profit, or more than YEAR_GAP under its four quarters, holds one line item (PFSI 2024: 26,868,000
+    of 1,593,731,000): another revenue concept filed for that year is used when it equals the quarters or
+    cost + gross profit, otherwise the year has no revenue. Kept as filed: a revenue its own cost + gross profit
+    confirm, one with another filed version equal to the quarters (a recast year), and one above its quarters (the
+    quarters are then the line item).
+    """
+    def row(item, frequency):
+        used = result.period_concepts[(frequency, item["end"])]
+        values = item["values"]
+        return {"item": item, "used": used, "end": date.fromisoformat(item["end"]), "rev": values.get("revenue"),
+                "cost": values.get("costOfRevenue"), "gross": values.get("grossProfit")}
+
+    quarterly = {q["end"]: q for q in (row(item, "quarterly") for item in result.quarterly)}
+    rescaled = set()
+    for day, quarter in quarterly.items():
+        if (total := revenue_consistency.scaled_revenue(quarter)) is not None:
+            quarter["rev"] = quarter["item"]["values"]["revenue"] = clean_value(total)
+            rescaled.add(day)
+    for year in (row(item, "annual") for item in result.annual):
+        end, revenue = year["end"], year["rev"]
+        if revenue is None:
+            continue
+        fact = next((found for concept in year["used"]["revenue"] if (found := _annual_flow(facts, concept, end))), None)
+        previous = facts.previous_quarter(end)
+        ends = facts.chain(previous, fact.start) if fact is not None and previous is not None else None
+        quarters = [quarterly.get(day) for day in [*ends, end]] if ends is not None and len(ends) == 3 else [None]
+        if None not in quarters and rescaled & set(ends):
+            rest = revenue - sum(q["rev"] or 0 for q in quarters[:3])
+            if revenue_consistency.close(rest, revenue_consistency.statement_total(quarters[3]), revenue_consistency.EXACT):
+                quarters[3]["rev"] = quarters[3]["item"]["values"]["revenue"] = clean_value(rest)
+        summed = None if None in quarters or any(q["rev"] is None for q in quarters) else sum(q["rev"] for q in quarters)
+        total = revenue_consistency.statement_total(year)
+        if revenue_consistency.close(revenue, total, revenue_consistency.SAME_TOTAL):
+            continue
+        below = year["gross"] is not None and year["gross"] > revenue
+        under = summed is not None and revenue < (1 - revenue_consistency.YEAR_GAP) * summed
+        if under and not below and any(
+                revenue_consistency.close(version.value, summed, CROSS_CHECK_TOLERANCE)
+                for concept in year["used"]["revenue"]
+                for version in facts.annual_versions.get(concept, {}).get(end, [])):
+            continue
+        if not (below or under):
+            continue
+        other = next(((concept, found.value) for concept in order if (found := _annual_flow(facts, concept, end))
+                      and found.value > revenue and any(
+                          revenue_consistency.close(found.value, witness, revenue_consistency.SAME_TOTAL)
+                          for witness in (summed, total))), None)
+        if other is not None:
+            year["used"]["revenue"], year["item"]["values"]["revenue"] = [other[0]], clean_value(other[1])
+        else:
+            del year["used"]["revenue"], year["item"]["values"]["revenue"]
+            facts.dropped["revenue"] += 1
+
+
 def _extract_periods(companyfacts, reference=None):
     """
     SEC companyfacts payload → SecResult (pure, deterministic; see the module docstring for the
@@ -1526,6 +1586,9 @@ def _extract_periods(companyfacts, reference=None):
         result.quarterly.append(item)
         result.period_concepts[("quarterly", item["end"])] = used
         result.period_issues[("quarterly", item["end"])] = issues
+    _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
+                                       if concept not in ARBITER_ONLY_CONCEPTS])
+    eps_sign.correct_loss_signs(result.annual, result.quarterly)
     # Partial debt balances next to full ones (_suspect_debt): null
     for frequency, items in (("annual", result.annual), ("quarterly", result.quarterly)):
         series = [(item["end"], item["values"]["totalDebt"], result.period_concepts[(frequency, item["end"])]["totalDebt"])

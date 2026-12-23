@@ -1,5 +1,5 @@
 /**
- * Verify LINE ID tokens for market-chart, user-settings and chart-drawings. Callers can distinguish
+ * Verify LINE ID tokens for market-chart, user-settings, chart-drawings and monitor-signals. Callers can distinguish
  * a rejected token (401) from an unavailable verifier (503) through DeviceSessionError.
  */
 import { DeviceSessionError } from './deviceSession.ts';
@@ -38,7 +38,8 @@ export async function verifyLineIdTokenWith(idToken: string, options: LineVerify
   } catch {
     throw unavailable();
   }
-  if (response.status >= 500) throw unavailable();
+  // A rate limit says nothing about the token, so it must not sign the user out.
+  if (response.status === 429 || response.status >= 500) throw unavailable();
   if (!response.ok) throw new LineIdTokenError(401, '登入已失效，請重新登入。', 'Invalid LINE ID Token');
   const identity = await response.json().catch((error: unknown) => {
     if (signal.aborted || !(error instanceof SyntaxError)) throw unavailable();

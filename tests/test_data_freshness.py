@@ -653,6 +653,7 @@ class DedupeRecoveryTest(unittest.TestCase):
         data = sources('2026-11-02')
         by_path = {path: data[name] for name, (_, path, _) in health.DATASETS.items()}
         by_path['docs/report/market-calendar.json'] = calendar()
+        by_path['docs/report/data-status.json'] = None
         by_path['docs/report/breadth.json'] = None  # Older fixture does not expose typed coverage.
         by_path['docs/report/upcoming-events.json'] = {'version': 1, 'events': [], 'generatedAt': '2026-11-05T10:00:00Z'}
         by_path['docs/report/upcoming-events-status.json'] = {'version': 1, 'status': 'updated',

@@ -1,5 +1,6 @@
 import { chartDayLabel, chartMonthLabel, indexSeriesHue } from '../ui/marketPresentation';
 import { palette } from '../app/palette';
+import { keepRangeOnResize, type RangeKeeper } from '../ui/keepRangeOnResize';
 import { PageFooterNote } from '../ui/PageFooterNote';
 import { chartList } from '../app/listContext';
 import { serializeRoute } from '../app/routes';
@@ -30,6 +31,7 @@ import {
   WINDOWS,
   actualReturnRange,
   mapWithConcurrency,
+  overlayRange,
   performanceRow,
   rebase,
   repeatedDailyCandle,
@@ -93,6 +95,7 @@ function OverlayChart({
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const viewRef = useRef<RangeKeeper | null>(null);
   const seriesRef = useRef(new Map<string, ISeriesApi<'Line'>>());
   const firstDateRef = useRef(0);
   const hoverRef = useRef(onHover);
@@ -126,6 +129,7 @@ function OverlayChart({
       },
     });
     chartRef.current = chart;
+    const view = viewRef.current = keepRangeOnResize(chart);
     const series = seriesRef.current;
     const move = (param: MouseEventParams) => {
       if (!param.time || !param.point) {
@@ -141,6 +145,8 @@ function OverlayChart({
     };
     chart.subscribeCrosshairMove(move);
     return () => {
+      view.stop();
+      viewRef.current = null;
       chart.unsubscribeCrosshairMove(move);
       chart.remove();
       chartRef.current = null;
@@ -184,7 +190,9 @@ function OverlayChart({
     // Room for the full first month label and the right crosshair; no synthetic bars.
     if (times.size) {
       firstDateRef.current = Math.min(...times);
-      chart.timeScale().setVisibleLogicalRange({ from: -Math.ceil(times.size * .16), to: times.size - 1 + Math.ceil(times.size * .06) });
+      const timeScale = chart.timeScale();
+      viewRef.current?.show(() => timeScale.setVisibleLogicalRange(
+        overlayRange(times.size, timeScale.width() || (hostRef.current?.clientWidth ?? 0))));
     }
   }, [indices, loads, visible, window]);
   return <div ref={hostRef} className="overlay-chart" role="img" aria-label="世界指數相對表現走勢圖（起點為 0%）" />;

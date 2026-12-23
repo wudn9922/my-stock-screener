@@ -4,6 +4,7 @@ import type { StrategyResult } from '../strategy/types';
 import { palette } from '../app/palette';
 import { marketTimeFormatter, marketTimeOptions } from '../chart/MarketTimeLabels';
 import type { MarketProfile } from '../market-data/MarketProfile';
+import { keepRangeOnResize } from './keepRangeOnResize';
 
 const money = new Intl.NumberFormat('zh-TW', { maximumFractionDigits: 2 });
 export function EquityChart({ result, market }: { result: StrategyResult; market: MarketProfile }) {
@@ -17,6 +18,10 @@ export function EquityChart({ result, market }: { result: StrategyResult; market
     const chart = createChart(host.current, {
       autoSize: true,
       layout: { background: { type: ColorType.Solid, color: 'transparent' }, textColor: palette.text },
+      crosshair: {
+        vertLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+        horzLine: { color: palette.crosshair, labelBackgroundColor: palette.label },
+      },
       grid: { vertLines: { visible: false }, horzLines: { color: '#879ab322' } },
       timeScale: { ...timeOptions.timeScale, minBarSpacing: 0.01 },
       localization: { ...timeOptions.localization, timeFormatter: timeLabel },
@@ -53,15 +58,24 @@ export function EquityChart({ result, market }: { result: StrategyResult; market
     chart.subscribeClick((e) => {
       if (e.logical != null) show(Math.round(e.logical));
     });
-    chart.timeScale().fitContent();
-    return () => chart.remove();
+    // Pressing and holding (or hovering) reads that day; without a cursor it is the last one again.
+    chart.subscribeCrosshairMove((e) => {
+      const reading = !!e.point && e.logical != null;
+      show(reading ? Math.max(0, Math.min(result.equity.length, Math.round(e.logical!))) : result.equity.length);
+    });
+    const view = keepRangeOnResize(chart);
+    view.show(() => chart.timeScale().fitContent());
+    return () => {
+      view.stop();
+      chart.remove();
+    };
   }, [result, market]);
   return (
     <section>
       <h3>資金曲線</h3>
       <span style={{ color: palette.accent }}>━ 策略</span> <span style={{ color: palette.warn }}>━ 買進持有</span>
       <div ref={host} role="img" aria-label="策略與買進持有資金曲線" style={{ height: 160 }} />
-      <output ref={legend} className="small" aria-live="polite" />
+      <output ref={legend} className="small" aria-live="off" />
     </section>
   );
 }

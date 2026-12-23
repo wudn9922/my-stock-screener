@@ -14,6 +14,7 @@ COOLDOWN_FLOOR_SECONDS = 1800
 
 def identified_agent(agent):
     """Require a printable, declared EDGAR contact; never return it in errors."""
+    agent = agent.strip() if isinstance(agent, str) else ""  # a pasted repository secret often ends with a newline
     if (not agent or any(not 32 <= ord(ch) <= 126 for ch in agent)
             or not re.search(r"[^\s@]+@[^\s@]+\.[^\s@]+", agent)):
         raise ValueError("SEC_USER_AGENT must include a contact email on one printable line")

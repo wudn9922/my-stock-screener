@@ -385,7 +385,7 @@ test("chip status rows show independent dates, retained data and weekly age; old
     await row.locator("summary").click();
     await expect(row.getByText(/舊版籌碼快照未提供各來源日期及狀態/)).toBeVisible();
   }
-  expect(requested.some(url => /\/report\/tw-chips\.json/.test(url))).toBe(false);
+  expect(requested.some(url => /\/report\/tw-chips[./]/.test(url))).toBe(false);
 });
 
 

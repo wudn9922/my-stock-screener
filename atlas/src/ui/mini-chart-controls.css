@@ -1,6 +1,29 @@
 .mini-chart-interactive .mini-chart-canvas {
   top: 36px;
 }
+/* The candle under the cursor, over the top of the plot like the full chart's legend. */
+.mini-chart-readout {
+  position: absolute;
+  z-index: 3;
+  top: 38px;
+  left: 2px;
+  max-width: calc(100% - 52px);
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--bg) 78%, transparent);
+  color: var(--text-2);
+  font: 11px/15px var(--font-ui);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.2px;
+  pointer-events: none;
+}
+.mini-chart-readout:empty {
+  display: none;
+}
+.mini-chart-readout > span {
+  margin-right: 3px;
+  white-space: nowrap;
+}
 .mini-chart-controls {
   height: 36px;
   display: flex;

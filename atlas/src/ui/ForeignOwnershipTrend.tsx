@@ -7,7 +7,7 @@ import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
 import { formatLots, lotAxisFormat, toLots, type ForeignPaneLegend } from './ForeignPaneLegend';
-import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadTwChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
+import { chipsForSymbol, foreignShareChipsForSymbol, isForeignStale, loadStockChips, type ForeignShareChips, type TwChipsLoadResult } from '../report/twChips';
 
 const title = '外資及陸資總持股（張）';
 const lineColor = palette.accent;
@@ -60,9 +60,9 @@ export default function ForeignOwnershipTrend(props: Props) {
   const [report, setReport] = useState<TwChipsLoadResult>();
   useEffect(() => {
     let active = true;
-    void loadTwChips().then(result => { if (active) setReport(result); });
+    void loadStockChips(symbol).then(result => { if (active) setReport(result); });
     return () => { active = false; };
-  }, []);
+  }, [symbol]);
   const holding = useMemo(() => {
     if (report?.status !== 'ok') return null;
     const shares = foreignShareChipsForSymbol(report.data, symbol);
@@ -116,6 +116,23 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
     });
     return () => { lines.forEach(line => chart.removeSeries(line)); };
   }, [chart, histogram, enabled, segments, listed, compact, narrow]);
+  // A phone's price axis is only as wide as its labels. Keep the width it had when the line is
+  // hidden or shown, so the candles stay where they are; another stock starts afresh.
+  const heldAxis = useRef<{ width: number; before: number } | null>(null);
+  const holdAxisWidth = () => {
+    if (!compact) return;
+    const width = chart.priceScale('right').width(), { minimumWidth } = chart.options().rightPriceScale;
+    heldAxis.current ??= { width, before: minimumWidth };
+    heldAxis.current.width = Math.max(width, minimumWidth);
+    chart.applyOptions({ rightPriceScale: { minimumWidth: heldAxis.current.width } });
+  };
+  useLayoutEffect(() => () => {
+    const held = heldAxis.current;
+    heldAxis.current = null;
+    // Leave a width that the page has set since (a rotated phone) alone.
+    if (held && chart.options().rightPriceScale.minimumWidth === held.width)
+      chart.applyOptions({ rightPriceScale: { minimumWidth: held.before } });
+  }, [chart, symbol, compact]);
   useLayoutEffect(() => {
     if (!enabled || !canPlot) return;
     const byTime = new Map(points.map(point => [Number(point.time), point]));
@@ -153,7 +170,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
           }} /> : <span>{latest}</span>}
       </span>
       {canPlot ? <>{' '}<button type="button" className="ghost-button foreign-holding-toggle" aria-pressed={active} title="藍線用總持股張數的獨立刻度"
-        onClick={() => setEnabled(value => !value)}>
+        onClick={() => { holdAxisWidth(); setEnabled(value => !value); }}>
         總持股趨勢
       </button></>
       : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}

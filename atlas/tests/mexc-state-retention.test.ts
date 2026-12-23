@@ -58,6 +58,33 @@ describe('account-specific MEXC invalid-key state', () => {
   });
 });
 
+describe('spot refresh of an account outside the selected panel', () => {
+  it('syncs a reopened page at once, then keeps five minutes between syncs', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-05T12:00:40Z') }); // 40 seconds after the saved sync.
+    try {
+      const store = new MexcStore(), syncs = () => h.api.mock.calls.filter(call => call[1] === 'holdings.mexc.sync').length;
+      h.api.mockResolvedValue(state);
+      await store.load();
+      h.api.mockRejectedValue(new Error(MEXC_ERRORS.source));
+      await store.refreshSpot(accountId);
+      expect(syncs()).toBe(1);
+      vi.setSystemTime(Date.parse('2026-11-05T12:04:00Z'));
+      await store.refreshSpot(accountId); // A failed attempt is not repeated every minute.
+      expect(syncs()).toBe(1);
+      vi.setSystemTime(Date.parse('2026-11-05T12:05:41Z'));
+      h.api.mockResolvedValue({ ...state, connections: [{ ...state.connections[0]!, syncedAt: '2026-11-05T12:05:41Z' }],
+        document: { version: 1, accounts: [] } });
+      await store.refreshSpot(accountId);
+      expect(syncs()).toBe(2);
+      vi.setSystemTime(Date.parse('2026-11-05T12:10:00Z'));
+      await store.refreshSpot(accountId);
+      expect(syncs()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('transient account-specific skipped asset notice', () => {
   it('handles connect, metadata reload, apply and sync without persisting the skipped count', async () => {
     const document = { version: 1, accounts: [] };
@@ -119,6 +146,21 @@ describe('transient account-specific skipped asset notice', () => {
 });
 
 describe('transient skipped asset names', () => {
+  it('keeps the value of skipped assets with the count and rejects a malformed one', async () => {
+    const document = { version: 1, accounts: [] };
+    h.api.mockResolvedValue({ ...state, document, skippedAssets: 2, skippedValue: { usdt: '12.5', unpriced: 1 } });
+    const store = new MexcStore();
+    await store.call('sync', { accountId });
+    expect(store.getSnapshot().accountSkippedValues).toEqual({ [accountId]: { usdt: '12.5', unpriced: 1 } });
+    // An older server does not report it.
+    h.api.mockResolvedValue({ ...state, document, skippedAssets: 2 });
+    await store.call('sync', { accountId });
+    expect(store.getSnapshot().accountSkippedValues[accountId]).toBeNull();
+    for (const skippedValue of [null, { usdt: '-1', unpriced: 0 }, { usdt: '1', unpriced: 3 }, { usdt: 1, unpriced: 0 }]) {
+      h.api.mockResolvedValue({ ...state, document, skippedAssets: 2, skippedValue });
+      await expect(store.call('sync', { accountId })).rejects.toThrow(MEXC_ERRORS.service);
+    }
+  });
   it('keeps validated names per account in RAM, retains them on apply/load and clears them on disconnect', async () => {
     const document = { version: 1, accounts: [] };
     h.api.mockResolvedValue({ ...state, document, skippedAssets: 2, skippedAssetNames: ['XXX-Y', 'usde'] });

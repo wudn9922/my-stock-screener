@@ -7,7 +7,8 @@ import { yahooChart } from './mocks';
 
 /** Batch 23 (TradingView feel):
  * A. the legend is always on the price pane, latest candle when idle;
- * B. the crosshair exists only while a finger is held (desktop: while hovering);
+ * B. a long press shows the crosshair, lifting leaves it, dragging moves it and a
+ *    tap puts it away (desktop: it follows the mouse);
  * C. the legend never covers the candle it describes;
  * plus complete, separated, never-ellipsized values at 390px. */
 const scenarios = [
@@ -52,7 +53,7 @@ async function legendText(legend: Locator) {
 }
 
 for (const [market, name, url] of scenarios) {
-  test('B23 ' + market + ' ' + name + ': legend always shown, crosshair only while held, released back to latest', async ({ page, isMobile, browserName }, info) => {
+  test('B23 ' + market + ' ' + name + ': legend always shown, a held crosshair stays until a tap puts it away', async ({ page, isMobile, browserName }, info) => {
     await page.setViewportSize(isMobile ? { width: 390, height: 844 } : { width: 1440, height: 900 });
     await chartExamples(page);
     await page.goto('./' + url);
@@ -140,6 +141,9 @@ for (const [market, name, url] of scenarios) {
     const plot = base.plot, mid = plot.y + plot.height * .43, start = { x: plot.x + plot.width * .45, y: mid };
     await send('touchStart', [point(start, 1)]);
     for (const dx of [32, 43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    // Rest before lifting: a fling keeps scrolling by however fast the runner sent these moves, and with
+    // only 100 MEXC candles it could leave the one pressed below too near the right edge to drag.
+    await page.waitForTimeout(150);
     await send('touchEnd', [], [point({ ...start, x: start.x + 60 }, 1)]);
     await idle();
     await expect(host).toHaveAttribute('data-cursor-flashes', '0');
@@ -166,11 +170,44 @@ for (const [market, name, url] of scenarios) {
     await send('touchMove', [point({ ...press, x: press.x + 28 }, 1)]); await frames(page);
     await holding(press.x + 28);
     await expect(header).not.toHaveText(held!);
-    // Lifting the finger hides the crosshair; the legend returns to the latest candle.
+    if (market === 'mexc') {
+      // WebKit replays a mouse move at the last tap after a redraw; a resting finger keeps the crosshair.
+      await page.waitForTimeout(600);
+      await page.mouse.move(p.x, p.y); await frames(page);
+      await holding(press.x + 28);
+    }
+    // Lifting the finger leaves the crosshair and its candle's values in place.
+    const read = await header.textContent();
     await send('touchEnd', [], [point({ ...press, x: press.x + 28 }, 1)]);
-    await idle();
-    await expect(header).toHaveText(latest);
+    await frames(page);
+    await holding(press.x + 28);
+    await expect(header).toHaveText(read!);
     await shot('released');
+    // One finger anywhere on the plot drags it by the distance the finger moves, without panning.
+    // Compare columns, not wick tops: the chart draws whichever series is under the crosshair on top.
+    const still = (await candlePaint(page)).bars.map(b => b.x);
+    const grip = { x: plot.x + plot.width * .75, y: plot.y + plot.height * .6 };
+    await send('touchStart', [point(grip, 1)]);
+    for (const dx of [-12, -28]) await send('touchMove', [point({ ...grip, x: grip.x + dx }, 1)]);
+    await frames(page);
+    await holding(press.x);
+    await expect(header).toHaveText(held!);
+    await send('touchEnd', [], [point({ ...grip, x: grip.x - 28 }, 1)]);
+    await frames(page);
+    await holding(press.x);
+    // The series drawn on top can hide or reveal a single column; the smallest pan moves dozens.
+    const after = (await candlePaint(page)).bars.map(b => b.x);
+    const moved = [...still.filter(x => !after.includes(x)), ...after.filter(x => !still.includes(x))];
+    expect(moved.length, 'columns moved: ' + moved.join(', ')).toBeLessThanOrEqual(2);
+    // A tap elsewhere puts it away; the legend returns to the latest candle.
+    const tapAway = async () => {
+      await send('touchStart', [point(grip, 1)]);
+      await send('touchEnd', [], [point(grip, 1)]);
+      await idle();
+      await expect(header).toHaveText(latest);
+    };
+    await tapAway();
+    await shot('dismissed');
 
     // C. Holding the highest visible candle moves the legend off its wicks.
     const now = await candlePaint(page), high = now.bars.reduce((a, b) => b.top < a.top ? b : a), h = centre(high);
@@ -183,9 +220,9 @@ for (const [market, name, url] of scenarios) {
     expect((await legendText(legend)).bad).toEqual([]);
     await shot('holding-highest');
     await send('touchEnd', [], [point(h, 1)]);
-    await idle();
+    await tapAway();
 
-    // The very next swipe still pans: release did not leave the chart in tracking mode.
+    // The very next swipe still pans: the cursor did not leave the chart in tracking mode.
     const atRest = (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)]);
     await send('touchStart', [point(start, 1)]);
     for (const dx of [-34, -49, -67, -85]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);

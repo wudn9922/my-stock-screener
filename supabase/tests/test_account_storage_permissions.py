@@ -713,7 +713,14 @@ class HoldingsSqlTests(_PostgresFixture):
             self.assertEqual(legacy["account"][key], adjusted["account"][key])
         updated = self.action("setPrincipal", USER, dict(principal, principal="1100000"), 4)
         self.assertEqual(updated["document"]["accounts"][0]["account"]["principalOpening"], [["2330.TW", "500", "612.5"]])
-        cleared = self.action("setPrincipal", USER, dict(principal, principal=None), 5)
+        # The same text keeps the start; the same number written differently restarts it in one update.
+        same = self.action("setPrincipal", USER, dict(principal, principal="1100000"), 5)["document"]["accounts"][0]["account"]
+        self.assertEqual(same["principalSetAt"], updated["document"]["accounts"][0]["account"]["principalSetAt"])
+        time.sleep(0.005)
+        again = self.action("setPrincipal", USER, dict(principal, principal="1100000.0"), 6)["document"]["accounts"][0]["account"]
+        self.assertGreater(again["principalSetAt"], same["principalSetAt"])
+        self.assertEqual((again["principal"], again["principalOpening"]), ("1100000.0", [["2330.TW", "500", "612.5"]]))
+        cleared = self.action("setPrincipal", USER, dict(principal, principal=None), 7)
         self.assertNotIn("principalOpening", cleared["document"]["accounts"][0]["account"])
 
     def test_principal_edit_keeps_mexc_snapshot_revision_and_sync_preserves_principal(self):
@@ -1057,6 +1064,43 @@ class StableAlertClaimsTests(_PostgresFixture):
                 "'public.atlas_stable_alert_claim(text,uuid,text,timestamptz,uuid,text)','EXECUTE');"), "f")
             self.assertEqual(self.run_sql(f"select has_table_privilege('{role}',"
                 "'atlas_private.stable_alert_claims','SELECT,INSERT,UPDATE,DELETE');"), "f")
+
+
+    def test_repeated_claim_by_the_owning_attempt_is_idempotent_and_nobody_elses_is(self):
+        migrations = MIGRATION.parent.parent / "migrations"
+        original, = migrations.glob("*_stable_alert_claim.sql")
+        idempotent, = migrations.glob("*_stable_alert_claim_idempotent.sql")
+        self.run_sql(original.read_text())
+        self.run_sql("truncate atlas_private.stable_alert_claims;")
+        self.grant("cloud", USER)
+        self.grant("cloud", OTHER)
+        event = "5a0c1f0e-4b0f-5d43-9f1c-0b9d3f1f7a11"
+        mine, theirs = "11111111-1111-4111-8111-111111111111", "22222222-2222-4222-8222-222222222222"
+        day = "date_trunc('day', statement_timestamp())"
+
+        def ask(attempt, *, account=USER, scope="monitor", operation="claim", start=day):
+            return self.run_sql("set role service_role; select public.atlas_stable_alert_claim("
+                                f"'{account}','{event}','{scope}',{start},'{attempt}','{operation}');").splitlines()[-1]
+
+        self.assertEqual([ask(mine), ask(mine)], ["t", "f"])  # the deployed function
+        # Before the migration the owner recovers a lost reply by releasing its own row.
+        self.assertEqual([ask(theirs, operation="release"), ask(mine, operation="release"), ask(mine)], ["f", "t", "t"])
+        self.run_sql(idempotent.read_text())
+        self.run_sql(idempotent.read_text())
+        self.assertEqual([ask(mine), ask(mine), ask(theirs), ask(mine)], ["t", "t", "f", "t"])
+        self.assertEqual(ask(mine, start=f"{day} - interval '1 day'"), "f")
+        self.assertEqual([ask(theirs, scope="edge"), ask(mine, scope="edge")], ["t", "f"])
+        self.assertEqual([ask(theirs, account=OTHER), ask(mine, account=OTHER)], ["t", "f"])
+        self.assertEqual(self.run_sql("select count(*) from atlas_private.stable_alert_claims;"), "3")
+        self.assertEqual([ask(mine, operation="release"), ask(mine, operation="release")], ["t", "f"])
+        self.assertEqual([ask(theirs), ask(mine)], ["t", "f"])
+        self.grant("none", USER)
+        self.assertEqual(ask(theirs), "f")  # a revoked grant also stops the owning attempt
+        self.assertEqual(self.run_sql("select string_agg(r, ',' order by r) from unnest(array['anon','authenticated',"
+            "'service_role']) r where has_function_privilege(r,"
+            "'public.atlas_stable_alert_claim(text,uuid,text,timestamptz,uuid,text)','EXECUTE');"), "service_role")
+        self.assertEqual(self.run_sql("select prosecdef::text || ' ' || array_to_string(proconfig, ',') from pg_proc "
+            "where proname='atlas_stable_alert_claim';"), 'false search_path=""')
 
 
 class PublicApiPrivilegesTests(_PostgresFixture):

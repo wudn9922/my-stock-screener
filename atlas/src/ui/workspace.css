@@ -2529,9 +2529,11 @@
   .app-shell:not(.chart-focus) > .chart-toolbar > .chart-toolbar-right { display: none; }
   .chart-toolbar-right .icon-button { width: 44px; height: 44px; }
 }
-@media (min-width: 768px) and (max-width: 1099px) {
+@media (min-width: 375px) and (max-width: 1099px) {
   .app-shell:not(.chart-focus) > .chart-toolbar > .chart-toolbar-right { display: flex; }
   .app-shell:not(.chart-focus) > .chart-toolbar > .chart-toolbar-right > :not(.focus-toggle) { display: none; }
+  /* Narrower phones have no room for the toolbar button and keep it in the ⋯ menu. */
+  .ws-more-list .ws-more-fullscreen { display: none; }
 }
 @media (max-width: 767px) {
   .chart-toolbar .timeframe-buttons button { padding: 0 8px; }
@@ -2544,6 +2546,16 @@
     padding-bottom: 4px;
   }
   .app-shell.chart-focus > .chart-toolbar > .timeframe-buttons { flex: 1 0 100%; }
+  /* The way out says so, instead of being one more icon. */
+  .app-shell.chart-focus .chart-toolbar-right .focus-toggle {
+    width: auto;
+    gap: 4px;
+    padding: 0 10px;
+    border: 1px solid var(--accent);
+    border-radius: 10px;
+    color: var(--accent);
+  }
+  .app-shell.chart-focus .chart-toolbar-right .focus-toggle::after { content: '離開'; font-size: 13px; }
 }
 /* 分享個股連結 inside the desktop 行情資料說明 menu (phone/tablet share from the header icon). */
 .source-details .ws-share-link {
@@ -2679,7 +2691,7 @@
   .chart-stage:has([data-testid="pe-history-pane"]) .chart-host #tv-attr-logo,
   .chart-host[data-compact-volume-pane] #tv-attr-logo {
     left: auto !important;
-    right: -58px;
+    right: -39px;
     bottom: -20px;
   }
 }
@@ -2764,13 +2776,32 @@
     font: 11px/15px var(--font-ui);
     font-variant-numeric: tabular-nums;
   }
-  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { gap: 0 8px; }
-  /* Taiwan intraday: date and time lengthen the price row, so the values follow
-     it on the same row (still wrapping as whole items) to stay two rows high. */
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] { display: block; padding-block: 0; line-height: 12px; }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] .ohlc-header:not([hidden]) { display: inline; margin-right: 8px; }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] .indicator-chips { display: inline; }
-  .chart-plot-frame > .chart-overlay[data-tw-intraday] :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip) { margin-right: 8px; vertical-align: top; }
+  /* Phones print one running text: prices, change, averages and volume follow each
+     other and wrap only between whole items, so nothing starts a row of its own.
+     Slightly tighter tracking keeps a usual stock with two averages in two rows. */
+  .chart-plot-frame > .chart-overlay { --legend-line: 14px; display: block; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px; }
+  .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden]) { display: inline; margin-right: 6px; }
+  .chart-plot-frame > .chart-overlay .inspection-token { margin-right: 4px; }
+  /* Without a break here Chromium moves the change down together with the first average. */
+  .chart-plot-frame > .chart-overlay .ohlc-header:not([hidden])::after { content: '\200B'; }
+  .chart-plot-frame > .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) { display: inline; }
+  .chart-plot-frame > .chart-overlay :is(.indicator-chip, .default-ma-chip, .legacy-volume-chip, .mexc-inspect-volume, .mexc-inspect-ma > span) {
+    margin-right: 6px; gap: 3px; vertical-align: top;
+  }
+  .chart-plot-frame > .chart-overlay .indicator-average { gap: 3px; margin-left: 2px; }
+  .chart-plot-frame > .chart-overlay[data-tw-intraday] { --legend-line: 12px; padding-block: 0; }
+  /* 「量 203 張 均 346 張」: the long names stay in the DOM and in each value's title. */
+  /* An empty font sits on the middle of its line: without line-height 0 it would make the row taller. */
+  .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label]) { font-size: 0; line-height: 0; }
+  .chart-plot-frame > .chart-overlay :is([data-indicator-volume-label='short'], [data-average-label])::after { content: '量'; font-size: 11px; line-height: var(--legend-line); }
+  .chart-plot-frame > .chart-overlay [data-average-label]::after { content: '均'; }
+  /* A phone wording of an exact text (index levels, their volume, 「MA20」): see setPhoneText. */
+  .chart-plot-frame > .chart-overlay [data-short] { font-size: 0; line-height: 0; letter-spacing: 0; word-spacing: 0; }
+  .chart-plot-frame > .chart-overlay [data-short]::after {
+    content: attr(data-short); font-size: 11px; line-height: var(--legend-line); letter-spacing: -.2px; word-spacing: -1px;
+  }
+  /* Only when all four prices are whole numbers (see renderInspectionHeader). */
+  .chart-plot-frame > .chart-overlay .inspection-cents { display: none; }
 }
 
 .chart-overlay :is(.indicator-chips, .mexc-inspect-studies) > [data-inspection-folded], .chart-overlay .inspection-more[hidden] { display: none; }

@@ -14,7 +14,7 @@ on:
         options: [normal, probe, comparison]
         default: normal
       symbols:
-        description: 'Normal delivery only: up to 10 stock codes redone first, e.g. ZTS,MMS,2330,2308. Uses the same daily limit.'
+        description: 'Normal mode only: up to 10 stock codes redone first, e.g. ZTS,MMS,2330,2308. Uses the same daily limit.'
         type: string
         default: ''
       confirm_project:
@@ -228,8 +228,9 @@ jobs:
           restore-keys: conservative-pe-sec-releases-v1-
       - name: Read recent SEC earnings releases (8-K Exhibit 99.1)
         if: inputs.mode != 'probe'
-        # Optional context, bounded to 40 recent filings plus the half-year lists of 40 stocks still waiting for
-        # their first analysis, and the lawsuits/contingencies note of up to 40 stocks' newest 10-Q or 10-K a run,
+        # Optional context, bounded to 40 recent filings plus the half-year lists of 40 stocks, those redone next first
+        # (looked up again when a newer quarter is due), and the lawsuits/contingencies note of up to 40 stocks'
+        # newest 10-Q or 10-K a run,
         # and the risk-factor headings of up to 40 10-Ks of stocks outside the segment file;
         # a cooldown or missing contact never fails the job.
         env:
@@ -288,6 +289,16 @@ jobs:
       - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
         if: steps.budget.outputs.analyze != 'false'
         working-directory: atlas
+      - name: Read new 10-Ks for stocks whose segment evidence is missing or a year old
+        id: segments
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
+        # Optional context: what is not read within the limit, or during an EDGAR cooldown, waits for the next run.
+        env:
+          SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: |
+          python -u scripts/build_us_segments.py --due --budget 240 --selector /tmp/conservative-pe-selector.mjs \
+            || echo "Some 10-K segment evidence was not read this run."
       - name: Restore public evidence cooldown
         if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
@@ -318,7 +329,7 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_API_TOKEN || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}
           ANALYSIS_MODE: ${{ inputs.mode || 'normal' }}
-          CONSERVATIVE_PE_FOCUS: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'normal' && inputs.delivery && inputs.symbols || '' }}
+          CONSERVATIVE_PE_FOCUS: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'normal' && inputs.symbols || '' }}
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
           CONSERVATIVE_PE_AI_ENABLED: ${{ vars.CONSERVATIVE_PE_AI_ENABLED }}
           CONSERVATIVE_PE_AI_FREE_TIER: ${{ vars.CONSERVATIVE_PE_AI_FREE_TIER }}
@@ -328,6 +339,9 @@ jobs:
         with:
           path: .cache/conservative-pe-input-holds.json
           key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish new 10-K segment evidence
+        if: always() && !cancelled() && steps.segments.outputs.changed == 'true'
+        run: python scripts/generated_branch.py publish usSegments
       - name: Publish completed reports even after a partial failure
         id: reports
         if: always() && !cancelled() && inputs.mode != 'probe' && steps.analyze.outputs.publish_reports == 'true'
@@ -353,7 +367,7 @@ jobs:
             ok) ;;
             validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred (at most 20%); see job summary for symbols, reasons and any capacity failures." ;;
             capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 402, HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
-            bounded-followup) echo "::warning::Valid outputs published. At most two known evidence failures (at most 10%) need follow-up; see the named records in the job summary." ;;
+            bounded-followup) echo "::warning::Valid outputs published. At most two known small failures (evidence mismatch or an answer cut at the output limit, at most 10%) need follow-up; see the named records in the job summary." ;;
             news-outage) echo "::warning::The public news search was temporarily unavailable; the named stocks keep their published report and are read again by the next sweep." ;;
             *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac
@@ -362,7 +376,8 @@ jobs:
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "verify", "comparison", "refresh"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    # A manual run of named stocks is watched by whoever started it; it stays red here without a LINE message.
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && !(inputs.symbols && !inputs.delivery) && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read

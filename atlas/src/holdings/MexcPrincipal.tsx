@@ -40,6 +40,12 @@ export function MexcPrincipal({ metrics: m, spotError }: { metrics: ExchangeMetr
           {!m.history.complete ? '（歷史尚未讀完，或未能核對未平倉部位的已實現損益）' : ''}。
         </p>
       )}
+      {m.skipped && m.skipped.usdt !== '0' && (
+        <p className="holdings-muted">總值已含沒有列在持股的資產，約 {amount(m.skipped.usdt)}。</p>
+      )}
+      {!!m.skipped?.unpriced && (
+        <p className="holdings-muted">有 {m.skipped.unpriced} 種資產在 MEXC 沒有 USDT 報價，未計入總值。</p>
+      )}
       {spotError && <p role="status">現貨同步：{spotError}</p>}
       {m.history?.error && <p role="status">合約歷史：{m.history.error}</p>}
       {m.total === null && <p className="holdings-muted">現貨報價或合約權益尚未完整，不用零補值。</p>}

@@ -152,7 +152,7 @@ class Benchmark(unittest.TestCase):
         self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
         row = self.run_cli("--provider", "gemini-hydrogen", "--effort", "xhigh", "--profile", "configured", "--live")[0]
         config = self.http.post.call_args.kwargs["json"]["generationConfig"]
-        self.assertEqual((config["thinkingConfig"]["thinkingLevel"], config["maxOutputTokens"]), ("XHIGH", 8192))
+        self.assertEqual((config["thinkingConfig"]["thinkingLevel"], config["maxOutputTokens"]), ("XHIGH", 16000))
         self.assertEqual(row["status"], "incomplete:MAX_TOKENS")
         self.assertIsNone(row["reasoningTokens"])
         self.http.post.reset_mock()
@@ -219,11 +219,11 @@ class Benchmark(unittest.TestCase):
         self.session.assert_not_called()
 
     def test_targeted_rerun_preserves_configured_timeout_and_free_counter(self):
-        args = ("--live", "--effort", "high", "--profile", "configured", "--output-cap", "12000")
+        args = ("--live", "--effort", "high", "--profile", "configured", "--output-cap", "16384")
         self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
         row = self.run_cli(*args, "--provider", "gemini-hydrogen", "--rerun-reason", "MAX_TOKENS")[0]
-        self.assertEqual((row["cap"], row["timeout"], row["capSignal"]), (12000, 180, "MAX_TOKENS"))
-        self.assertEqual(self.http.post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 12000)
+        self.assertEqual((row["cap"], row["timeout"], row["capSignal"]), (16384, 180, "MAX_TOKENS"))
+        self.assertEqual(self.http.post.call_args.kwargs["json"]["generationConfig"]["maxOutputTokens"], 16384)
         self.http.get.side_effect = [auth(0), catalog("high")]
         row = self.run_cli(*args, "--provider", bench.ROUTER, "--rerun-reason", "length")[-1]
         self.assertEqual(row["status"], "free-budget")
@@ -331,8 +331,9 @@ class Benchmark(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaises(SystemExit):
                     self.run_cli(*args, *change)
         self.session.assert_not_called()
-        state = pe.empty_budget(pe.now())
-        state["providers"]["gemini-hydrogen"] = 17
+        moment, row = pe.now(), next(r for r in pe.load_providers() if r["id"] == "gemini-hydrogen")
+        state = pe.empty_budget(moment)
+        state["windows"][pe.quota_key(row)] = dict(day=pe.quota_day(row, moment), used=17, tokens=1)
         self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
         with patch.object(pe, "budget_state", return_value=state):
             rows = self.run_cli(*args)

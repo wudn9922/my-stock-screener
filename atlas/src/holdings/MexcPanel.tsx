@@ -93,14 +93,16 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
         Date.now() - lastAttempt.current < 300000
       )
         return;
-      if (Date.now() - Date.parse(connection.syncedAt) < 300000 && !staleRevision) return;
+      // Until this page has synced once the account total is withheld, so a recent saved sync is not enough.
+      if (account.id in store.getSnapshot().accountSkippedAssets &&
+        Date.now() - Date.parse(connection.syncedAt) < 300000 && !staleRevision) return;
       lastAttempt.current = Date.now();
       void store.call('sync', { accountId: account.id }).catch(() => {
         /* Safe status remains visible; no automatic rapid retry. */
       });
     };
     sync();
-    const timer = setInterval(sync, 300000);
+    const timer = setInterval(sync, 60000); // The guards above keep successful syncs five minutes apart.
     window.addEventListener('focus', sync);
     document.addEventListener('visibilitychange', sync);
     return () => {

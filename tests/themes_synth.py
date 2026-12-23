@@ -179,18 +179,31 @@ def synthetic_prices(
     return prices
 
 
+RENAMED = {"ECHO": "SATS"}  # current ticker -> ticker the sample was first drawn under
+RETIRED = {"space": ("IRDM",)}  # delisted constituents, by theme
+
+
 def us_fixture_payload():
     """The US sample payload; tests compare it with the committed fixture byte for byte."""
     import build_themes
 
     config = build_themes.default_config()
     drop = {"CRCL", "HBM", "MP", "USAR", "UUUU", "LAC", "GLXY"}
+    # Prices are drawn in ticker order: draw under the retired tickers too, so replacing one
+    # ticker changes its own theme in the sample instead of every number the UI specs read.
+    draw = {**config, "themes": [
+        {**theme, "tickers": [(RENAMED.get(symbol, symbol), name, note) for symbol, name, note in theme["tickers"]]
+                             + [(symbol, symbol, "retired") for symbol in RETIRED.get(theme["key"], ())]}
+        for theme in config["themes"]
+    ]}
     prices = synthetic_prices(
-        config,
+        draw,
         drop=drop,
         stale={"AAOI"},
         new_listings={"FLY": 60, "SNDK": 180, "ALAB": 200},
     )
+    for symbol, former in RENAMED.items():
+        prices[symbol] = prices.pop(former)
     return build_themes.build_payload(prices, config, datetime(2026, 10, 9, 22, 30, tzinfo=timezone.utc))
 
 

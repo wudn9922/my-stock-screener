@@ -10,9 +10,11 @@ ROOT = Path(__file__).resolve().parents[1]
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 
 import build_universe_full as bu
+import kline_integrity as kline
 import report_metrics as rm
 import universe_cache as uc
 import us_universe_quality as quality
+from build_breadth import load_daily_bars
 
 ASOF = "2026-12-03"
 NOW = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
@@ -150,6 +152,53 @@ class UniverseQualityTest(unittest.TestCase):
         records.append({"symbol": "BAD", "changePct": 200, "asOf": ASOF, "metrics": {"rsScore": 500}})
         self.assertEqual(quality.guard(records, rm.assign_rs_rank, rm.RS_SCORE_FIELD), {"BAD": "changePct"})
         self.assertEqual(records[9]["metrics"]["rsRank"], 95)
+
+
+class TaiwanTransientScaleTest(unittest.TestCase):
+    """7780.TW: four raw bars before a 1:10 split stayed at the old price inside an adjusted history."""
+
+    REAL = [("2025-12-30", 17.3, 17.2), ("2025-12-31", 18.4, 17.95), ("2026-01-02", 190.0, 189.5),
+            ("2026-01-05", 192.0, 179.0), ("2026-01-06", 182.0, 181.5), ("2026-01-07", 183.5, 181.5),
+            ("2026-01-08", 18.65, 18.5), ("2026-01-19", 20.35, 20.35)]
+
+    def csv(self, folder, rows, symbol="7780.TW"):
+        path = Path(folder) / f"{symbol}.csv"
+        path.write_text("Date,Open,High,Low,Close,Volume\n" + "".join(
+            f"{day},{close},{high},{close},{close},1000\n" for day, high, close in rows))
+        return path
+
+    def test_reversed_excursion_leaves_highs_and_returns_but_not_the_file(self):
+        before = [(f"{day:%Y-%m-%d}", 17.0, 17.0) for day in pd.bdate_range(end="2025-12-29", periods=10)]
+        with TemporaryDirectory() as tmp:
+            path = self.csv(tmp, before + self.REAL)
+            text = path.read_text()
+            frame = rm.read_price_csv(str(path))
+            self.assertEqual(path.read_text(), text)
+            self.assertEqual(frame.attrs[kline.TW_OUTLIER_DATES],
+                             ("2026-01-02", "2026-01-05", "2026-01-06", "2026-01-07"))
+            metrics = rm.compute_stock_metrics(frame, market="TW")
+            self.assertEqual(metrics["hi52"], 20.35)
+            self.assertEqual(metrics["fromHi52"], 0)
+            bars = load_daily_bars(str(path), ("Close", "High", "Low"))
+            self.assertEqual(bars["High"].max(), 20.35)
+            self.assertEqual(len(uc.read_bars(str(path))), len(before + self.REAL))  # cache and archive rows stay
+            # The US view has no Taiwan price limit and keeps its own quality gate.
+            self.assertEqual(rm.read_price_csv(str(self.csv(tmp, before + self.REAL, "SPIKE")))["High"].max(), 192.0)
+
+    def test_legitimate_jumps_are_kept(self):
+        flat = [17.0] * 12
+        cases = {
+            "bar basis lowered to a third (6669.TW 2026-06-12)": (
+                [4900.0] * 7 + [1616.67, 1495.42, 1489.31, 4937.02, 4985.61], [7, 8, 9]),
+            "split that stays": (flat + [1.7] * 12, []),
+            "capital reduction resuming at a new level": (flat + [34.0] * 12, []),
+            "latest bar not yet reversed": (flat + [170.0], []),
+            "daily-limit run and full reversal": ([100, 110, 121, 133, 146, 131, 118, 106, 100], []),
+            "emerging-board volatility (7772.TWO)": ([161.5, 298.0, 285.0, 260.0, 228.5, 201.0], []),
+            "first five sessions have no limit": ([20.0, 65.0, 21.0, 21.0, 21.0, 21.0, 21.0], []),
+        }
+        for label, (closes, expected) in cases.items():
+            self.assertEqual(kline.tw_transient_outliers(closes), expected, label)
 
 
 if __name__ == "__main__":

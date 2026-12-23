@@ -1,5 +1,7 @@
 """Owner-run manual fill on OrcaRouter / Zro free models (Tencent HY4 Preview, DeepSeek V4.1 Flash).
 
+compare can also ask OpenRouter's zero-price ':free' models, to test one before it writes any report.
+
 compare: for a few Qwen-made reports (oldest first), ask every chosen route for
 the same stock and save each answer, the existing Qwen report and the prompt
 under --out for a blind side-by-side review. Nothing is published.
@@ -23,6 +25,7 @@ import time
 import requests
 
 from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_catalog as catalog
 from scripts import conservative_pe_ember_fill as ember
 from scripts import conservative_pe_replacement as policy
 from scripts import conservative_pe_sec_releases as sec_releases
@@ -37,6 +40,14 @@ ROUTES = {
     "orca-v41": (pe.ORCA_SECRET, "deepseek/deepseek-v4.1-flash-free"),
     "zro-v41": (pe.ZRO_SECRET, pe.ZRO_MODEL),
 }
+OPENROUTER_SECRET = "OPENROUTER_API_KEY"
+# compare only: not in the route registry, so none of these can publish a report. All share one 50-a-day allowance.
+COMPARE_ROUTES = {
+    "or-nemotron": (OPENROUTER_SECRET, "nvidia/nemotron-3-ultra-550b-a55b:free"),
+    "or-particle": (OPENROUTER_SECRET, "particle-ai/particle-1:free"),
+    "or-flint": (OPENROUTER_SECRET, "recursive/flint-v1.1:free"),
+}
+KNOWN = ROUTES | COMPARE_ROUTES
 # Owner's choice (2026-12-15): max reasoning, up to 300 s per answer. 16000 tokens cut off a Max answer on
 # half a year of evidence (2026-12-21), so the cap covering reasoning and output is doubled.
 MAX_OUTPUT_TOKENS = 32000
@@ -49,7 +60,31 @@ RSS_STOP = 3  # an hourly run must not walk every stock against a news feed that
 MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one long answer.
 
 
+def openrouter_free(names, read=catalog.read_catalog):
+    """{route: whether its free endpoint has a JSON mode} for the names listed at exactly zero price now."""
+    wanted = {COMPARE_ROUTES[name][1]: name for name in names if name in COMPARE_ROUTES}
+    if not wanted:
+        return {}
+    try:
+        rows = read()[1]
+    except catalog.Unavailable:
+        rows = []
+    ready = {}
+    for row in rows:
+        name = wanted.get(row.get("id")) if isinstance(row, dict) else None
+        prices = row.get("pricing") if name else None
+        if (isinstance(prices, dict) and {"prompt", "completion"} <= prices.keys()
+                and all(_zero_catalog_price(value) for key, value in prices.items() if key != "discount")):
+            ready[name] = "response_format" in (row.get("supported_parameters") or ())
+    for name in wanted.values():
+        print(f"openrouter_free route={name} listed={str(name in ready).lower()} "
+              f"json_mode={str(ready.get(name, False)).lower()}", flush=True)
+    return ready
+
+
 def route_effort(name, book=None):
+    if name in COMPARE_ROUTES:
+        return "model default"
     if name != ORCA_1214_ROUTE:
         return REASONING_EFFORT
     entry = (book if book is not None else policy.load()).routes.get(name)
@@ -99,16 +134,22 @@ def require_pinned_1214_free(session):
 
 
 def route_row(name, daily_limit, *, book=None):
+    if name in COMPARE_ROUTES:
+        return dict(pe.aa_openrouter_provider(COMPARE_ROUTES[name][1], daily_limit),
+                    max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS)
     secret, model = ROUTES[name]
     row = pe.aa_orcarouter_provider(model, daily_limit) if secret == pe.ORCA_SECRET else pe.aa_zro_provider(daily_limit)
     return dict(row, max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS,
                 reasoning_effort=route_effort(name, book))
 
 
-def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, **options):
-    secret = ROUTES[name][0]
+def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, json_mode=True, **options):
+    secret = KNOWN[name][0]
+    row = route_row(name, daily_limit, book=book)
+    if not json_mode:
+        row["json_mode"] = False
     return pe.Providers(session, {secret: env[secret]}, state=pe.empty_budget(current()),
-                        config=[route_row(name, daily_limit, book=book)], deadline=deadline, current=current, **options)
+                        config=[row], deadline=deadline, current=current, **options)
 
 
 def upstream_wait(providers, route, fallback):
@@ -300,11 +341,12 @@ def main(argv=None):
     evidence_only = names == [EVIDENCE_ONLY] and args.mode == "compare"
     if evidence_only:
         names = []  # no model request: the stocks' inputs and SEC cache summaries only
-    elif env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(name not in ROUTES for name in names):
+    elif env.get("FREE_FILL_CONFIRMED") != "1" or not names or any(
+            name not in (KNOWN if args.mode == "compare" else ROUTES) for name in names):
         raise pe.Invalid("Owner confirmation and a known route required")
     if env.get("FREE_FILL_CONFIRMED") != "1":
         raise pe.Invalid("Owner confirmation and a known route required")
-    if len(set(names)) != len(names) or any(not env.get(ROUTES[name][0], "").strip() for name in names):
+    if len(set(names)) != len(names) or any(not env.get(KNOWN[name][0], "").strip() for name in names):
         raise pe.Invalid("Owner confirmation and a known route required")
     if args.mode == "fill" and len(names) != 1:
         raise pe.Invalid("Fill uses exactly one route")
@@ -341,12 +383,17 @@ def main(argv=None):
             _, step = ember.registry_route(book, ORCA_1214_ROUTE, ROUTES[ORCA_1214_ROUTE][1],
                                           route_effort(ORCA_1214_ROUTE, book), current)
             pinned_lower = step[0] if step else None
-        factories = {name: make_providers(session, env, name, args.count, deadline, book=book) for name in names}
+        listed = openrouter_free(names)
+        names = [name for name in names if name in ROUTES or name in listed]
+        if not names and not evidence_only:
+            raise pe.Invalid("No chosen free model is listed at zero price")
+        factories = {name: make_providers(session, env, name, args.count, deadline, book=book,
+                                          json_mode=listed.get(name, True)) for name in names}
         out = Path(args.out)
         rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count,
                        pinned_lower=pinned_lower, window=window)
         content = ("## Conservative PE free-model comparison (nothing published)\n"
-                   f"Routes: {', '.join(f'{n} = {ROUTES[n][1]} ({route_effort(n, book)})' for n in names)} | "
+                   f"Routes: {', '.join(f'{n} = {KNOWN[n][1]} ({route_effort(n, book)})' for n in names)} | "
                    f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s | evidence: {window} days\n\n"
                    "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
         content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
@@ -407,7 +454,8 @@ if __name__ == "__main__":
         safe = str(error) in ("Owner confirmation and a known route required", "Fill uses exactly one route",
                               "Request counts out of range", "Invalid AA snapshot", "Invalid route registry",
                               "Route registry does not match the pinned route", "Free period of this route has ended",
-                              "Invalid scheduled free fill", "Exact OrcaRouter 1214 zero-price catalog unavailable")
+                              "Invalid scheduled free fill", "No chosen free model is listed at zero price",
+                              "Exact OrcaRouter 1214 zero-price catalog unavailable")
         raise SystemExit(f"Free fill stopped: {error if safe else 'unavailable'}") from None
     except (pe.Transient, requests.RequestException, ValueError, OSError, subprocess.SubprocessError):
         raise SystemExit("Free fill stopped: unavailable; no sensitive error details logged") from None

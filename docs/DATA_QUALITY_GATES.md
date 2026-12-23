@@ -83,6 +83,7 @@
 | `docs/report/kline-corrections.json` | schedule.yml / research-data.yml / universe-full.yml；scripts/generated_branch.py:228-294；kline_integrity.py / scripts/kline_journal.py | P | 永久修補紀錄/併發合併，不是普通快照；不得用筆數比例允許刪歷史。 |
 | `docs/report/market-warnings-log.csv` | universe-full.yml:235-257 → scripts/build_market_warnings.py:365-369；scripts/generated_branch.py:228-237 | P | 先驗 payload 才 append，publisher 拒絕既有 forward observations 變更；workflow verify-against HEAD。 |
 | `docs/report/margin-temperature.json` | margin-temperature.yml:28-48 → scripts/margin_temperature.py:102-125,158-178,186-278,285-319 | P | 不在 generated owners，直接 commit main；TWSE schema/OHLC/融資合理性、兩資料同日一致、不完整日拒絕、追補最多40平日、無 rows 拒絕。 |
+| `docs/report/retail-leverage.json` | margin-temperature.yml → scripts/retail_leverage.py | P | 不在 generated owners，直接 commit main；三份 TWSE 回傳日期與欄位須相符、交易日須與加權指數完全一致、四檔 ETF 缺股數或規模不合理即拒絕；只有今日可尚未公布，追補最多 40 個交易日。 |
 | `data/*.csv、data/world/*.csv、kline-archive` | schedule.yml / research-data.yml / universe-full.yml / kline-archive 系列；scripts/generated_branch.py:228-243；research_candles.py:121-154；scripts/kline_archive.py、kline_integrity.py | P | 永久 K 線 records/archive，不是可覆蓋 derived JSON；完整日期/價格/稽核/closure evidence、不得刪留存日期；非本輪改動。 |
 | `docs/.nojekyll；tests/fixtures/rates/*.json、atlas/tests/fixtures/rates/*.json` | atlas.yml:221-225；refresh-us-rates.yml:57-65；.github/generated-paths.json records | D | Pages 配置與測試 fixture，不是上游網站資料快照；不另套市場門檻。 |
 

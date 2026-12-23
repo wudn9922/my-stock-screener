@@ -2,6 +2,7 @@
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -73,6 +74,27 @@ class ExpansionTests(_ArchiveCase):
             official.assert_called_once()
             result = daily.refresh(self.archive, self.cache, now=NOW, selected={'^TWOII': metadata('^TWOII')}, sleep=lambda _: None)
             self.assertEqual(result['appended'], 1)
+
+    def test_indices_are_read_first_and_the_quality_copy_is_written_once(self):
+        order = []
+        class Net:
+            def connect_yahoo(self): pass
+            def chart(self, symbol, range_):
+                order.append(symbol)
+                raise ValueError('synthetic')
+            def quote(self, symbols): return {}
+        selected = {s: metadata(s) for s in ('AAAU', 'SPY', '^GSPC')}
+        with patch.object(bu.Run, 'connect_yahoo', return_value=True), patch.object(bu.Run, 'quote_bars', return_value={}):
+            daily.refresh(self.archive, self.cache, now=NOW, net=Net(), selected=selected, sleep=lambda _: None)
+        self.assertEqual(order, ['^GSPC', 'SPY', 'AAAU'])
+        with patch.object(daily.integrity, 'write_log', wraps=daily.integrity.write_log) as write, daily.disposable_quality_log(self.cache):
+            write.reset_mock()  # the starting copy
+            for symbol in ('SPY', 'QQQ'):
+                daily.integrity.log_event(symbol, '2026-11-04', 'rejected', reason='synthetic')
+            self.assertEqual(write.call_count, 0)
+        self.assertEqual(write.call_count, 1)
+        saved = json.loads((self.cache / 'quality.json').read_text())
+        self.assertEqual({e['symbol'] for e in saved['events'] if e['reason'] == 'synthetic'}, {'SPY', 'QQQ'})
 
     def test_daily_command_line_gives_the_yahoo_reader_a_real_network(self):
         argv = ['refresh_archive_instruments.py', '--archive-dir', str(self.archive), '--cache-dir', str(self.cache)]
