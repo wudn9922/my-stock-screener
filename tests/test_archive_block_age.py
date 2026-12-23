@@ -106,6 +106,20 @@ class SessionAgeTests(TestCase):
         self.assertIn("1 檔起始時間不明", incomplete["reason"])
         self.assertNotEqual(build_data_status.archive_hold_health({}, {}, at)["status"], "ok")
 
+    def test_incident_snapshot_is_the_same_health_row_the_public_site_accepts(self):
+        # Only public hold diagnostics from generated 1c679fd27eab; not a fresh online call.
+        incident = json.loads((Path(__file__).parent / "fixtures/archive-holds-20261223.json").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "docs/report"
+            report.mkdir(parents=True)
+            (report / "universe.json").write_text(json.dumps(incident["universe"]))
+            built = build_data_status.build(directory, now=datetime.fromisoformat(incident["checkedAt"]))
+        row = next(s for s in built["sources"] if s["id"] == "archive-holds")
+        self.assertEqual(row, incident["expectedRow"])
+        self.assertEqual(row["status"], "late")
+        self.assertEqual([(k, v["count"], v["maxKnownSessions"]) for k, v in row["markets"].items()],
+                         [("TW", 41, 12), ("US", 387, 13)])
+
     def test_health_row_replays_preupgrade_same_run_but_rejects_unrelated_observations(self):
         at = instant("2026-12-23T10:25:00")
         legacy = {"version": 1, "observedAt": age.stamp(at), "thresholdSessions": 3,

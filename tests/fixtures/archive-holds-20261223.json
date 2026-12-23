@@ -1,0 +1,181 @@
+{
+  "generatedRef": "1c679fd27eab",
+  "checkedAt": "2026-12-23T10:25:31.997187+00:00",
+  "universe": {
+    "markets": {
+      "TW": {
+        "scope": "full",
+        "archiveAdjustmentBlocks": {
+          "version": 1,
+          "observedAt": "2026-12-23T09:48:56.706527+00:00",
+          "count": 41,
+          "reasonCounts": {
+            "incomplete-history": 8,
+            "inconsistent-history": 33
+          },
+          "samples": [
+            {
+              "symbol": "1259.TWO",
+              "reason": "inconsistent-history"
+            },
+            {
+              "symbol": "2035.TWO",
+              "reason": "incomplete-history"
+            },
+            {
+              "symbol": "2073.TWO",
+              "reason": "incomplete-history"
+            },
+            {
+              "symbol": "2752.TWO",
+              "reason": "inconsistent-history"
+            },
+            {
+              "symbol": "2754.TWO",
+              "reason": "inconsistent-history"
+            }
+          ]
+        },
+        "archiveBlockAge": {
+          "version": 1,
+          "observedAt": "2026-12-23T09:59:32+00:00",
+          "thresholdSessions": 3,
+          "overdueCount": 34,
+          "unknownAgeCount": 0,
+          "samples": [
+            {
+              "symbol": "4304.TWO",
+              "blockedSince": "2026-12-07T09:39:04+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "5276.TWO",
+              "blockedSince": "2026-12-07T09:39:05+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "5345.TWO",
+              "blockedSince": "2026-12-07T09:39:06+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "6198.TWO",
+              "blockedSince": "2026-12-07T09:39:07+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "4413.TWO",
+              "blockedSince": "2026-12-08T09:42:27+00:00",
+              "overdueSessions": 11,
+              "reason": "awaiting-safe-archive-adjustment"
+            }
+          ]
+        }
+      },
+      "US": {
+        "scope": "full",
+        "archiveAdjustmentBlocks": {
+          "version": 1,
+          "observedAt": "2026-12-23T09:48:56.706527+00:00",
+          "count": 387,
+          "reasonCounts": {
+            "incomplete-history": 14,
+            "us-source-revision": 373
+          },
+          "samples": [
+            {
+              "symbol": "ABLV",
+              "reason": "us-source-revision"
+            },
+            {
+              "symbol": "ACTU",
+              "reason": "us-source-revision"
+            },
+            {
+              "symbol": "ACXP",
+              "reason": "us-source-revision"
+            },
+            {
+              "symbol": "ADBT",
+              "reason": "us-source-revision"
+            },
+            {
+              "symbol": "ADSE",
+              "reason": "us-source-revision"
+            }
+          ]
+        },
+        "archiveBlockAge": {
+          "version": 1,
+          "observedAt": "2026-12-23T09:59:32+00:00",
+          "thresholdSessions": 3,
+          "overdueCount": 250,
+          "unknownAgeCount": 0,
+          "samples": [
+            {
+              "symbol": "INTZ",
+              "blockedSince": "2026-12-04T17:38:41+00:00",
+              "overdueSessions": 13,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "USBC",
+              "blockedSince": "2026-12-04T17:36:05+00:00",
+              "overdueSessions": 13,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "ADSE",
+              "blockedSince": "2026-12-05T08:49:57+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "AGCC",
+              "blockedSince": "2026-12-05T08:50:01+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            },
+            {
+              "symbol": "AGXI",
+              "blockedSince": "2026-12-05T08:50:04+00:00",
+              "overdueSessions": 12,
+              "reason": "awaiting-safe-archive-adjustment"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "expectedRow": {
+    "id": "archive-holds",
+    "name": "K 線暫停更新",
+    "market": "全球",
+    "path": "universe.json",
+    "type": "archive-holds",
+    "dataDate": null,
+    "generatedAt": "2026-12-23T09:59:32+00:00",
+    "expectedDate": null,
+    "lagTradingDays": null,
+    "status": "late",
+    "markets": {
+      "TW": {
+        "count": 41,
+        "maxKnownSessions": 12,
+        "unknownAgeCount": 0,
+        "observedAt": "2026-12-23T09:59:32+00:00"
+      },
+      "US": {
+        "count": 387,
+        "maxKnownSessions": 13,
+        "unknownAgeCount": 0,
+        "observedAt": "2026-12-23T09:59:32+00:00"
+      }
+    },
+    "reason": "台股 41 檔（已知最久 12 個交易日）；美股 387 檔（已知最久 13 個交易日）。依封存查核當時已收盤的交易日計算，不代表停牌或下市。"
+  }
+}
