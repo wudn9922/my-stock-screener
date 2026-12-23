@@ -114,6 +114,12 @@ class RiskNewsTests(unittest.TestCase):
         result = m.news_items(session, "2330.TW", "TW", "台積電", TODAY)
         self.assertEqual([row["title"] for row in result], ["三星2奈米追趕台積電", "英特爾18A挑戰台積電", "台積電11月營收創新高"])
 
+    def test_mainland_share_of_the_same_name_is_not_the_company(self):
+        session = feeds([("東洋第三季營收年增8%", TODAY - dt.timedelta(days=3)),
+                         ("*ST東洋營收大減 股票停牌", TODAY - dt.timedelta(days=4))], [])
+        result = m.news_items(session, "4105.TWO", "TW", "東洋", TODAY)
+        self.assertEqual([row["title"] for row in result], ["東洋第三季營收年增8%"])
+
     def test_risk_search_failure_keeps_the_general_news(self):
         def answer(url, params, **kwargs):
             if "lawsuit" in params["q"]:
