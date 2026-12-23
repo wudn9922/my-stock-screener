@@ -72,6 +72,8 @@ PERIODIC = ("10-K", "10-KT", "10-Q", *ANNUAL_FOREIGN)
 # Filed by registered investment companies and BDCs only (13F managers also file N-PX: not evidence)
 FUND_FORMS = {"N-CSR", "N-CSRS", "N-CEN", "NPORT-P", "N-2", "N-2ASR", "N-54A", "N-Q", "N-30D", "40-17G"}
 FUND_FORM_DAYS = 3 * 366
+# With SEC's nightly archive on disk only the filing list of a company still costs a request
+ARCHIVE_LIMITS = {"cells": {"max_facts": 1000, "budget": 180}, "files": {"max_checks": 120, "budget": 240}}
 LEGAL_WORDS = {
     "inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "llc", "lp", "sa", "nv", "ag",
     "ab", "se", "spa", "asa", "oyj", "sab", "cv", "the", "new", "and", "trust", "holding", "holdings", "group",
@@ -514,7 +516,9 @@ if __name__ == "__main__":
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     # An HTTP refusal stops the run rather than retrying the same service.
     sec = SecClient(sec_client.resolve_user_agent({"SEC_USER_AGENT": agent}), backoff=(), stop_on_forbidden=True,
-                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
+                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP)),
+                    archive=sec_client.facts_archive(os.environ)) if agent else None
     # Yahoo is only asked for split events; its patient reconnects would outlast this step's budget
     checker = sec_client.SplitChecker(sleep=lambda period: time.sleep(min(period, 5)))
-    print("SEC coverage:", json.dumps(run(report_dir, out_dir, datetime.now(timezone.utc), sec, splits=checker)))
+    print("SEC coverage:", json.dumps(run(report_dir, out_dir, datetime.now(timezone.utc), sec, splits=checker,
+                                             **(ARCHIVE_LIMITS if sec and sec.archive else {}))))

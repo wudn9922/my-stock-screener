@@ -609,7 +609,8 @@ def run_fill(report, out, now, client, clock=time.monotonic, max_facts=MAX_FILL_
 
 if __name__ == "__main__":
     if os.environ.get("SEC_USER_AGENT", "").strip():
-        client = sec_client.SecClient(sec_client.resolve_user_agent(os.environ), backoff=(), stop_on_forbidden=True)
+        client = sec_client.SecClient(sec_client.resolve_user_agent(os.environ), backoff=(), stop_on_forbidden=True,
+                                      archive=sec_client.facts_archive(os.environ))
         report = Path(os.environ.get("ATLAS_REPORT_DIR", "../docs/report"))
         out = Path(os.environ.get("ATLAS_FINANCIALS_DIR", report / "financials"))
         now = datetime.now(timezone.utc)

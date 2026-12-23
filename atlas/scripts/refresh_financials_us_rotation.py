@@ -15,8 +15,8 @@ from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
 from revenue_consistency import repair_document
 import eps_sign
-from sec_client import FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
-from sec_client import resolve_user_agent
+from sec_client import FactsArchive, FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
+from sec_client import facts_archive, resolve_user_agent
 import sec_history_heal as history
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
@@ -27,6 +27,9 @@ from us_history_freshness import domestic_quarter_stale, quarter_observation
 MARKET_SEC_GAP = 0.4            # at most 2.5 requests/s (SEC allows 10)
 MAX_FACTS = 400                 # about 6 minutes at 0.85 s per company
 BUDGET_SECONDS = 480
+# With SEC's nightly archive on disk a company costs no request, only about 0.3 s of reading
+ARCHIVE_FACTS = 6000
+ARCHIVE_BUDGET_SECONDS = 1500
 RECHECK_DAYS = 7
 FRESH_INVENTORY_DAYS = 7
 FRAMES_DAYS = 7                 # us-sec.json older than this proves nothing about newer quarters
@@ -232,8 +235,11 @@ def history_changed(before, after):
     return False
 
 
-def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, splits=None):
-    stop = clock() + BUDGET_SECONDS
+def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=None):
+    bulk = isinstance(getattr(client, "archive", None), FactsArchive)
+    stop = clock() + (ARCHIVE_BUDGET_SECONDS if bulk else BUDGET_SECONDS)
+    if max_facts is None:
+        max_facts = ARCHIVE_FACTS if bulk else MAX_FACTS
     today = now.date()
     keys = cohort(report, today)
     stats = {"listed": len(keys), "due": 0, "requested": 0, "updated": 0, "available": 0, "held": 0, "status": "unchecked"}
@@ -369,7 +375,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=MAX_FACTS, spl
             if not ciks.get(key):
                 known_gaps[key] = history.gap_entry(docs[key], dict.fromkeys(open_gaps[key], "no-sec-ticker"), today)
         rest = [key for key in rest if ciks.get(key)]
-        queue = [key for key in queue if ciks.get(key)] + (rest if frames is None else rest[:FALLBACK_FACTS])
+        queue = [key for key in queue if ciks.get(key)] + (rest if frames is None or bulk else rest[:FALLBACK_FACTS])
         queue = list(dict.fromkeys([*queue, *(key for key in gapped if ciks.get(key))]))
         siblings = {}
         for key in queue:
@@ -411,7 +417,8 @@ if __name__ == "__main__":
             raise ValueError("SEC_USER_AGENT must include a contact email")
     # An HTTP refusal stops the run rather than retrying the same service.
     client = SecClient(agent, backoff=(), stop_on_forbidden=True,
-                       sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
+                       sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP)),
+                       archive=facts_archive(os.environ)) if agent else None
     splits = SplitChecker(sleep=lambda period: time.sleep(min(period, 5)))
     print("SEC full-market financial history:",
           json.dumps(run(report, out, datetime.now(timezone.utc), client, splits=splits)))
