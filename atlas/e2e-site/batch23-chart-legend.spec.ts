@@ -141,6 +141,9 @@ for (const [market, name, url] of scenarios) {
     const plot = base.plot, mid = plot.y + plot.height * .43, start = { x: plot.x + plot.width * .45, y: mid };
     await send('touchStart', [point(start, 1)]);
     for (const dx of [32, 43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    // Rest before lifting: a fling keeps scrolling by however fast the runner sent these moves, and with
+    // only 100 MEXC candles it could leave the one pressed below too near the right edge to drag.
+    await page.waitForTimeout(150);
     await send('touchEnd', [], [point({ ...start, x: start.x + 60 }, 1)]);
     await idle();
     await expect(host).toHaveAttribute('data-cursor-flashes', '0');
