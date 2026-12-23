@@ -172,6 +172,24 @@ class LegalFetchTests(unittest.TestCase):
         other_year = dict(public, baseline=dict(BASELINE, annualEnd="2024-12-31"))
         self.assertIsNone(releases.load_risks(other_year, TODAY, cache=self.cache))
 
+    def test_management_s_own_reasons_are_kept_beside_the_note(self):
+        part = ("<p>Item 2. Management's Discussion and Analysis of Financial Condition</p>"
+                "<p>Net income decreased 24% to $80 million, primarily due to higher claims costs in our health segment.</p>"
+                "<p>Cash used in operating activities decreased $30 million due to working capital.</p>"
+                "<p>Revenue increased 9% driven by new hospitals and a better mix of services across our regions.</p>"
+                "<p>Item 3. Quantitative and Qualitative Disclosures About Market Risk</p>"
+                "<p>Net income would be lower by $5 million due to a one point move in rates.</p>")
+        self.pages[DOC] = NOTE.replace("</body>", part + "</body>").encode() if "</body>" in NOTE else (NOTE + part).encode()
+        self.fetch()
+        found = releases.load_discussion({"symbol": "UHS", "market": "US"}, TODAY, cache=self.cache)
+        self.assertEqual((found["url"], found["form"]), (DOC + "#mdna", "10-Q"))
+        self.assertEqual(found["excerpt"], "Net income decreased 24% to $80 million, primarily due to higher claims costs in our health segment.")
+        self.pages[DOC] = NOTE.encode()
+
+    def test_nothing_without_a_discussion(self):
+        self.fetch()
+        self.assertIsNone(releases.load_discussion({"symbol": "UHS", "market": "US"}, TODAY, cache=self.cache))
+
     def test_note_comes_right_after_releases_and_is_cited_like_news(self):
         self.fetch()
         public = dict(symbol="UHS", market="US", companyName="Universal Health Services", baseline=BASELINE)
