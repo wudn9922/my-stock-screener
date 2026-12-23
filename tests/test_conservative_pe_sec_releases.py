@@ -43,6 +43,7 @@ class SecReleaseTests(unittest.TestCase):
             (self.reports / f"{name}.json").write_text("{}")
         self.radar = self.root / "radar.json"
         self.enterContext(patch.dict(releases.ADR_CIKS, clear=True))  # ADR 6-Ks have their own test
+        self.enterContext(patch.object(releases, "US_SEC", self.root / "us-sec.json"))  # not the restored file
 
     def http(self):
         pages = {"https://www.sec.gov" + FOLDER + ACC + "-index.htm": INDEX.encode(),
