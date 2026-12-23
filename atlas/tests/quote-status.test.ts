@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
-import { chartQuoteStatus, quoteStatus } from '../src/market-data/quoteStatus';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import calendar from './fixtures/market-calendar.json';
+import { MarketCalendarStore, marketCalendar } from '../src/market-data/MarketCalendar';
+import { chartQuoteStatus, quoteStatus, staleDailyBarStatus } from '../src/market-data/quoteStatus';
 import { inRegularSession } from '../src/market-data/LiveQuotes';
 import { getMarketProfile } from '../src/market-data/MarketProfile';
 import type { BarResult, Quote } from '../src/market-data/MarketDataProvider';
@@ -100,5 +102,38 @@ describe('daily source details while Taiwan stocks are trading', () => {
     expect(referenceQuoteSource(quote.symbol, '5m', history, now)).toBeNull();
     expect(referenceQuoteSource('AAPL', '1D', history, now)).toBeNull();
     expect(referenceQuoteSource('^TWII', '1D', history, now)).toBeNull();
+  });
+});
+
+describe('last daily archive age in completed exchange sessions', () => {
+  afterEach(() => { vi.restoreAllMocks(); });
+  async function verifiedCalendar(now: number) {
+    const store = new MarketCalendarStore({ url: 'https://example.test/calendar', fetcher: async () => Response.json(calendar) });
+    await store.ensure(now);
+    vi.spyOn(marketCalendar, 'recentSessions').mockImplementation(store.recentSessions.bind(store));
+    vi.spyOn(marketCalendar, 'sessionForDate').mockImplementation(store.sessionForDate.bind(store));
+  }
+  it('warns even if an old archive date falls outside the available calendar, using exchange-local candle dates', async () => {
+    const now = ms('2026-12-23T10:00:00Z');
+    await verifiedCalendar(now);
+    for (const [symbol, day, date] of [['4304.TWO', '2026-12-04', '12/04'], ['INTZ', '2026-11-04', '11/04']] as const) {
+      const print = ms(day + (symbol === 'INTZ' ? 'T21:00:00Z' : 'T05:30:00Z')) / 1000;
+      const status = chartQuoteStatus(symbol, { source: 'GitHub 永久封存', dataState: 'delayed', asOf: print }, now, now);
+      expect(status).toContain('資料停在 ' + date);
+      expect(status).not.toContain('已收盤');
+    }
+    expect(staleDailyBarStatus('INTZ', '2020-01-02', now)).toContain('資料停在 01/02');
+    expect(staleDailyBarStatus('^GSPC', '2026-11-04', now)).toBeNull();
+  });
+  it('does not count Thanksgiving, the weekend, or the in-progress US session as completed', async () => {
+    const earlyClose = ms('2026-11-27T18:00:00Z');
+    await verifiedCalendar(earlyClose);
+    expect(staleDailyBarStatus('INTZ', '2026-11-20', earlyClose - 1)).toBeNull();
+    expect(staleDailyBarStatus('INTZ', '2026-11-20', earlyClose)).toContain('資料停在 11/20');
+    const fifth = ms('2026-11-30T22:00:00Z');
+    expect(staleDailyBarStatus('INTZ', '2026-11-20', fifth)).toContain('資料停在 11/20');
+    expect(staleDailyBarStatus('INTZ', '2026-11-24', fifth)).toBeNull();
+    expect(staleDailyBarStatus('INTZ', '2026-11-20', earlyClose, ['2026-11-24'])).toBeNull();
+    expect(staleDailyBarStatus('4304.TWO', '2026-11-20', ms('2035-01-01T22:00:00Z'))).toBeNull();
   });
 });

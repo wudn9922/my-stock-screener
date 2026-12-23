@@ -31,7 +31,7 @@ def parsed_stamp(value):
         return None
 
 
-def overdue_entries(entries, market, now, closed_dates=()):
+def overdue_entries(entries, market, now, closed_dates=(), *, threshold=THRESHOLD_SESSIONS):
     """Count completed exchange sessions strictly after the first observed failure."""
     valid, unknown = [], 0
     for symbol, entry in entries.items():
@@ -65,17 +65,19 @@ def overdue_entries(entries, market, now, closed_dates=()):
             unknown += len(valid)
             valid = []
     overdue = [(len(closes) - bisect_right(closes, started), symbol, started) for symbol, started in valid]
-    overdue = sorted((item for item in overdue if item[0] > THRESHOLD_SESSIONS),
+    overdue = sorted((item for item in overdue if item[0] > threshold),
                      key=lambda item: (-item[0], item[1]))
     return overdue, unknown
 
 
 def measure(entries, market, now, closed_dates=()):
-    overdue, unknown = overdue_entries(entries, market, now, closed_dates)
+    aged, unknown = overdue_entries(entries, market, now, closed_dates, threshold=-1)
+    overdue = [item for item in aged if item[0] > THRESHOLD_SESSIONS]
     samples = [{"symbol": symbol, "blockedSince": stamp(started), "overdueSessions": age, "reason": REASON}
                for age, symbol, started in overdue if SYMBOL.fullmatch(symbol)][:SAMPLE_LIMIT]
     return {"version": 1, "observedAt": stamp(now), "thresholdSessions": THRESHOLD_SESSIONS,
-            "overdueCount": len(overdue), "unknownAgeCount": unknown, "samples": samples}
+            "overdueCount": len(overdue), "unknownAgeCount": unknown, "samples": samples,
+            "heldCount": len(aged) + unknown, "maxKnownSessions": aged[0][0] if aged else None, "overFiveSessions": sum(a > 5 for a, _, _ in aged)}
 
 
 def validated(markets, market):
@@ -103,7 +105,18 @@ def validated(markets, market):
             samples.append({"symbol": symbol, "overdueSessions": elapsed, "blockedSince": stamp(started), "reason": REASON})
         if len(samples) >= SAMPLE_LIMIT:
             break
-    return {"version": 1, "observedAt": stamp(observed), "samples": samples, **{key: age[key] for key in keys}}
+    metrics = {}
+    maximum, five = age.get("maxKnownSessions"), age.get("overFiveSessions")
+    if (type(five) is int and 0 <= five <= age["overdueCount"] and (
+            (maximum is None and not age["overdueCount"]) or
+            (type(maximum) is int and maximum >= 0 and (maximum > 5) == bool(five)
+             and (maximum > age["thresholdSessions"]) == bool(age["overdueCount"])
+             and all(s["overdueSessions"] <= maximum for s in samples)))):
+        total = age.get("heldCount")
+        if type(total) is int and age["overdueCount"] + age["unknownAgeCount"] <= total <= 1_000_000 and (
+                maximum is None) == (total == age["unknownAgeCount"]):
+            metrics.update(heldCount=total, maxKnownSessions=maximum, overFiveSessions=five)
+    return {"version": 1, "observedAt": stamp(observed), "samples": samples, **{key: age[key] for key in keys}, **metrics}
 
 
 def markdown(ages):
