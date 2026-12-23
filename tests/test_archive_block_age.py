@@ -268,3 +268,25 @@ class BlockRecoveryTests(_ArchiveCase):
         job.entry("AAPL")["archiveFullReviewAttemptedAt"] = "2026-12-18T22:00:00Z"
         job.entry("MSFT")["retryAfter"] = "2026-12-24"
         self.assertEqual(job.plan(), [("INTZ", "full", "adjusted"), ("AAPL", "full", "adjusted")])
+
+    def test_long_held_without_retained_prefix_never_claims_recovery(self):
+        now = instant("2026-12-18T22:00:00")
+        job = self.job(now)
+        job.entry("AAPL").update(held(instant("2026-12-03T22:00:00")))
+        with patch.object(job, "fetch_chart", return_value=frame([row("2026-12-18")])):
+            job.execute(job.plan())
+        self.assertTrue(job.entry("AAPL")["archiveAdjustmentBlocked"])
+        self.assertEqual(job.entry("AAPL")["archiveAdjustmentBlockReason"], "archive-unusable")
+
+    def test_current_verified_archive_tip_does_not_require_an_invented_next_session(self):
+        now = instant("2026-12-19T22:00:00")  # Saturday: Friday is the latest real daily candle.
+        prefix = [row("2026-12-17"), row("2026-12-18")]
+        self.seed(rows=prefix)
+        self.cache_rows("AAPL", prefix, now=now)
+        job = self.job(now)
+        job.entry("AAPL").update(held(instant("2026-12-03T22:00:00")))
+        with patch.object(job, "fetch_chart", return_value=frame(prefix)) as fetch:
+            job.execute(job.plan())
+        self.assertEqual(fetch.call_count, 2)
+        self.assertNotIn("archiveAdjustmentBlocked", job.entry("AAPL"))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), prefix)

@@ -1222,8 +1222,11 @@ class Run:
             # but cannot turn a source-revision retry into an archive rewrite.
             entry[us_revision.RECOVERY] = True
 
+        long_held = symbol in getattr(self, "long_held", ())
         retained = archive.symbol_rows(self.args.archive_dir, symbol)
         if not retained:
+            if long_held:
+                raise AdjustmentHold("archive-unusable", "No retained prefix for long-held recovery")
             if recovering_revision:
                 raise AdjustmentHold("archive-unusable", "No retained prefix for a source-revision recovery")
             return frame, None  # nothing permanent to rewrite
@@ -1245,7 +1248,6 @@ class Run:
             return error
 
         fresh = observed(frame)
-        long_held = symbol in getattr(self, "long_held", ())
         if archived.keys() - fresh.keys() or long_held:
             if self.time_left() < RETAINED_HISTORY_SECONDS:
                 raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
@@ -1300,8 +1302,8 @@ class Run:
             last = sessions.latest_completed_session(market, self.now, settle_minutes=15)
             required = {d for d in sessions.exchange_sessions(market, min(tip, last), last)
                         if tip < d <= last and d not in closed}
-            if not required or not required <= fresh.keys():
-                raise diagnosed("incomplete-history", "Long-held retry lacks newer completed daily sessions", archived, fresh)
+            if tip > last or not required <= fresh.keys():
+                raise diagnosed("incomplete-history", "Long-held retry lacks completed daily sessions", archived, fresh)
 
         # Never reuse the old receipt's close or infer a split multiple. Read the original
         # close from permanent history and the replacement from the actual transport.

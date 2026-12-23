@@ -1,4 +1,4 @@
-import marketCalendarFixture from '../tests/fixtures/market-calendar.json';
+import { readFileSync } from 'node:fs';
 import { settleLayout } from './layout';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { mockMarketLogin } from './account-fixture';
@@ -8,6 +8,7 @@ import { dailyBars, mockSite } from './mocks';
 import { archives } from './archive-fixture';
 import { openStockMenu } from '../e2e/site-helpers';
 
+const marketCalendarFixture = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
 const archiveRoot = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
   await mockMarketLogin(page); // market-chart (live quotes, Yahoo fallback) needs a LINE login
