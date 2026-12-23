@@ -519,6 +519,11 @@ PRODUCT_THREAT = re.compile(r"停賣|停售|下架|下市|撤回|撤銷|召回|�
                             r"取代|停產|終止|recall|withdraw|side effect|safety|patent|generic", re.I)
 
 
+PRODUCT_WHOLE = re.compile(r"(?:完全|全部|全面|整個)(?:停賣|停售|消失)")  # the size the prompt asks for, not a threat
+PRODUCT_SOLD = re.compile(r"(?:出售|售出|賣掉|賣給|剝離|切割)[^。；]{0,30}(?:業務|事業|部門|子公司|產品線)|"
+                          r"(?:業務|事業|部門|子公司|產品線)[^。；]{0,12}(?:出售|售出|賣掉|賣給|剝離)|divest", re.I)
+
+
 def quarter_columns(public, names, financials=None):
     """(quarter ends, one list per name) when the last quarter is the report's own TTM baseline, else None."""
     baseline = public.get("baseline") or {}
@@ -653,21 +658,37 @@ def product_receipts(public, sales, texts, *, financials=None):
     return [row for _, _, row in rows[:PRODUCT_ROWS]]
 
 
+def product_sold(row, narrative):
+    """The product's share of sales when the company is selling that business: its costs leave with it."""
+    part = re.search(r"占公司營收 (\d+(?:\.\d+)?)%", row["excerpt"])
+    if part is None or not PRODUCT_SOLD.search(narrative) or PRODUCT_THREAT.search(PRODUCT_WHOLE.sub("", narrative)):
+        return None
+    return round(min(row["cap"], float(part[1]) / 100), 3)
+
+
 def product_ratio(ratio, citations, narrative):
     """The whole product counts only when the answer names a threat to the product itself; otherwise at most half."""
     row = next((row for row in citations if row["kind"] == "product-loss"), None)
-    if row is None or ratio is None or PRODUCT_THREAT.search(narrative):
+    if row is None or ratio is None:
+        return ratio
+    if (sold := product_sold(row, narrative)) is not None:
+        return min(ratio, sold)
+    if PRODUCT_THREAT.search(PRODUCT_WHOLE.sub("", narrative)):
         return ratio
     return min(ratio, round(row["cap"] / 2, 3))
 
 
-def partial_product_note(ratio, citations, evidence):
+def partial_product_note(ratio, citations, evidence, concern=""):
     """One sentence with the counted share, when the text only shows the size of losing the whole product."""
     row = next((row for row in citations if row["kind"] == "product-loss"), None)
     if row is None or ratio is None or ratio >= row["cap"] - .0005:
         return ""
-    if any(abs(float(value) - ratio * 100) < .06 for value in re.findall(r"(\d+(?:\.\d+)?)\s*[%％]", evidence)):
+    # 占營收 9.8% is a share of sales, not the loss.
+    if any(abs(float(value) - ratio * 100) < .06 and not re.search(r"占[^。；，、]{0,8}$", evidence[:at])
+           for value, at in ((m[1], m.start()) for m in re.finditer(r"(\d+(?:\.\d+)?)\s*[%％]", evidence))):
         return ""
+    if product_sold(row, concern + evidence) == ratio:
+        return f"出售後這項業務的費用也會一起離開，所以只假設它的獲利率和全公司一樣，年度淨利約少 {ratio * 100:.1f}%。"
     return f"這裡只假設流失其中約 {ratio / row['cap'] * 100:.0f}%，年度淨利約少 {ratio * 100:.1f}%。"
 
 

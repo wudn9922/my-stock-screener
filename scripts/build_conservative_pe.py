@@ -1218,7 +1218,9 @@ def validate_answer(raw, news, segments):
     if not isinstance(answer, dict) or not fields <= answer.keys():
         print(f"schema_shape missing={'+'.join(sorted(fields - answer.keys())) if isinstance(answer, dict) else type(answer).__name__}",
               flush=True)
-        raise ProviderInvalid("validation:schema")
+        # An otherwise whole answer that left out a key gets one more try; anything else is not an answer.
+        raise ProviderInvalid("validation:missing-field" if isinstance(answer, dict) and len(fields - answer.keys()) <= 2
+                              and (answer.get("concern") or answer.get("evidence")) else "validation:schema")
     facts = (news.quantitative if isinstance(news, quantitative.EvidenceNews)
              else quantitative.prompt_facts(news, segments))
     ids = {row["id"] for row in facts}
@@ -1344,14 +1346,14 @@ def validate_answer(raw, news, segments):
             or not re.search(r"假設|情境|若|假如|試算|\b(?:if|assum\w*)\b", f'{answer["concern"]}\n{answer["evidence"]}', re.I)
             or (ratio is not None and ratio > quantitative.supported_cap(segment, citations))):
         ratio = None
-    if ratio is not None:
-        ratio = quantitative.product_ratio(ratio, citations, answer["concern"] + answer["evidence"])
-        if note := quantitative.partial_product_note(ratio, citations, answer["evidence"]):
-            answer["evidence"] = answer["evidence"].rstrip() + ("" if answer["evidence"].rstrip().endswith("。") else "。") + note
     if ratio is None and answer["affectedEarningsRatio"] is not None:
         repaired = past_year_estimate(answer, facts, segment)
         if repaired:
             ratio, citations, segment = repaired
+    if ratio is not None:
+        ratio = quantitative.product_ratio(ratio, citations, answer["concern"] + answer["evidence"])
+        if note := quantitative.partial_product_note(ratio, citations, answer["evidence"], answer["concern"]):
+            answer["evidence"] = answer["evidence"].rstrip() + ("" if answer["evidence"].rstrip().endswith("。") else "。") + note
     confidence = ("medium" if ratio is not None and answer["confidence"] != "low"
                   and any(row["corroborates"] for row in citations) else "low")
     validated = dict(concern=naturalize_scenario_narrative(answer["concern"]),
@@ -1919,10 +1921,12 @@ def refund_provider(state, row, reserved_at, publish):
 # including each URL/date pair, without requiring a larger free-token budget.
 NEWS_COPY_RULE = "news: only ids of input items you used, never links."
 RISK_COPY_RULE = "Copy a full supplied riskFactors entry verbatim if it supports the concern."
+KEYS_RULE = "JSON only: concern, evidence,"
 SOURCE_COPY_RULE = "Use at least one clickable supplied news id, sourced original filing risk, or valid quantitative citation."
 EVIDENCE_REPAIR = {
     "validation:citation-not-in-input": (NEWS_COPY_RULE, "Retry: news holds input ids only, like [\"N1\"]."),
     "validation:risk-not-in-input": (RISK_COPY_RULE, "Retry: copy a full supplied riskFactors entry or use null."),
+    "validation:missing-field": (KEYS_RULE, "Every key: concern, evidence,"),
     "validation:missing-clickable-source": (SOURCE_COPY_RULE, "Retry: cite a supplied news id, exact filed risk, or valid [Qn]; never invent a source."),
 }
 
@@ -1995,6 +1999,19 @@ def monthly_snapshot(path, modified):
     return data["items"] if data.get("unit") == "TWD" else {}
 
 
+def yearly_net_income(symbol, financials=None):
+    """The last four quarters' net income in millions: the scale an announced amount is read against."""
+    try:
+        data = json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8"))
+        rows = data["quarterly"]["values"]["netIncome"][-4:]
+        currency = data["currency"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if len(rows) != 4 or not all(type(v) in (int, float) for v in rows) or sum(rows) <= 0 or currency not in ("TWD", "USD"):
+        return None
+    return f"{currency} {sum(rows) / 1e6:,.0f} million"
+
+
 def monthly_revenue(symbol, today, path=None):
     """Year-over-year change of a Taiwan stock's last six official monthly revenues, and of this year so far."""
     path = Path(path or MONTHLY_REVENUE)
@@ -2053,6 +2070,9 @@ def build_prompt(public, news, segments, row=None):
     trend = reported_trend(public["symbol"])
     if trend:
         company["reportedTrend"] = trend
+    yearly = yearly_net_income(public["symbol"])
+    if yearly:
+        company["lastFourQuartersNetIncome"] = yearly
     monthly = monthly_revenue(public["symbol"], now().date()) if public["market"] == "TW" else None
     if monthly:
         company["monthlyRevenue"] = monthly
@@ -2077,7 +2097,7 @@ def build_prompt(public, news, segments, row=None):
               "Customer share is additionally capped at 15%; company revenue or an operating event is a proxy capped at 10%. "
               "A numeric recent full-text adverse event must be cited for medium confidence; otherwise use low. "
               "Prefer a cited hypothetical ratio to null. Otherwise use null, but keep the narrative; no EPS or PE. "
-              "JSON only: concern, evidence, affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
+              f"{KEYS_RULE} affectedEarningsRatio (0..1 or null), confidence (low/medium/high), "
               "news (array of news ids such as \"N1\"), segmentEvidence (exact facts key or null), "
               "riskEvidence (exact full riskFactors entry or null), quantitativeEvidence (array of {id,number}, or []). "
               f"{NEWS_COPY_RULE} {RISK_COPY_RULE} {SOURCE_COPY_RULE} "
@@ -2144,7 +2164,8 @@ def build_prompt(public, news, segments, row=None):
                   "recall, ban, patent loss, a replacement), the loss is its sales, not the lawsuit: cite it alone and use its "
                   "number as the ratio. When the product only sells less, still cite its number with [Qn] as 完全停賣, then "
                   "assume a part (its reported fall, else 三分之一), write the resulting percent and use that as the ratio. "
-                  "Skip it when your risk is not about one of these products. Input:\n" + delimiter)
+                  "When the company is selling that business to someone, its costs leave with it and cash comes in, so it is rarely "
+                  "the biggest risk; look for a larger one first. Skip it when your risk is not about one of these products. Input:\n" + delimiter)
     risks = list(getattr(news, "risks", []))
     announcements = [{k: v for k, v in item.items() if k != "receiptOrigin"} | {"id": f"A{i + 1}"}
                      for i, item in enumerate(getattr(news, "announcements", []))]
@@ -2160,7 +2181,10 @@ def build_prompt(public, news, segments, row=None):
         prompt = (prefix + " Keep directions straight: revenue growing faster than expenses widens margins; a figure that "
                   "rose is not weakening; one soft month or quarter inside a rising year is not a trend; a lower share "
                   "price or book value is not lower earnings. Pick the risk that would hurt this company most, not the loudest "
-                  "headline. For orders, say whether orders already won or only future ones are at risk. A whole market "
+                  "headline. Start from what the newest quarter or release already shows going wrong: when the latest netIncomeYoY is down "
+                  "10%+, name what pulled it down and assume that cause lasts. A price war, rival or lost customer nobody "
+                  "reported is not a risk to build on. A capital increase, loan or contract is a risk only when its amount is "
+                  "large next to company.lastFourQuartersNetIncome. Quote the newest earnings release, not an older one. For orders, say whether orders already won or only future ones are at risk. A whole market "
                   "collapsing (an AI bubble bursting, a recession) counts in the ratio only when the evidence shows demand already "
                   "falling; otherwise at most name it in one sentence as 機率不高、未計入. concern: at most two sentences and 120 characters, without "
                   "the ratio. Input:\n" + delimiter)
