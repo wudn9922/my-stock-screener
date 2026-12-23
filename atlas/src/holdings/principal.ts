@@ -190,7 +190,7 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
         || !p.q.eq(item.quantity) || p.c.div(p.q).minus(item.averageCost).abs().gt('0.000000000000000001');
     })) return withUnverifiedBasis;
     return { status: eligible.length ? 'verified' : 'waiting-trades', since, cash: knownCash, capital,
-      realized: eligible.length || account.cashAdjustments?.some(a => a.opening && a.at === since) ? decimalText(realized) : null };
+      realized: decimalText(realized) };
   } catch { return blank('unavailable'); }
 }
 
