@@ -165,6 +165,16 @@ class AuditTests(unittest.TestCase):
         self.assertEqual(lanes["us"]["total"] + lanes["foreign"]["total"] + result["unquoted"]["US"], 16)
         self.assertEqual({lane["status"] for lane in (lanes["us"], lanes["foreign"])}, {"ok"})
 
+    def test_half_yearly_and_yearly_reporters_miss_no_quarters(self):
+        half = abroad("HALF", quarters=["2025-06-30", "2025-12-31", "2026-06-30"])
+        for name in ("revenue", "netIncome", "epsBasic", "epsDiluted", "operatingCashFlow"):
+            half["quarterly"]["values"][name] = [None] * 3
+        self.universe(["HALF", "YEAR"])
+        self.files(half, abroad("YEAR", quarters=[]))
+        self.index(foreign_files={"HALF": {"freq": "semiannual", "state": "ok"}, "YEAR": {"freq": "annual", "state": "ok"}})
+        _, lanes = self.run_audit()
+        self.assertEqual(lanes["foreign"]["groups"], {"stuck": 0, "queued": 0, "none": 0, "complete": 2})
+
     def test_foreign_states(self):
         gap = [without(abroad(key), "annual", "2024-12-31", "equity") for key in ("WAIT", "DONE", "PERS", "HIDE")]
         self.files(*gap)

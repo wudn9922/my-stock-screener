@@ -1727,3 +1727,34 @@ test('latest SEC 10-Q supplement distinguishes an unfilled quarterly cash flow f
   await cash.locator(':scope > summary').click();
   await expect(cash.locator('.fin-headline .fin-period')).toHaveText('FY2027 Q2');
 });
+
+test('a blank US statement cell has its reason one tap away, and a missing reason file changes nothing', async ({ page }, info) => {
+  const aapl = JSON.parse(fixtures.AAPL!) as { quarterly: { end: string[]; values: Record<string, (number | null)[]> } };
+  aapl.quarterly.values.revenue = aapl.quarterly.end.map(() => null);
+  aapl.quarterly.values.netIncome![aapl.quarterly.end.length - 1] = null;
+  const half = { ...JSON.parse(fixtures.AAPL!), symbol: 'NVO' } as typeof aapl;
+  for (const field of ['revenue', 'netIncome', 'epsBasic', 'epsDiluted', 'grossProfit', 'costOfRevenue', 'operatingCashFlow'])
+    half.quarterly.values[field] = half.quarterly.end.map(() => null);
+  await mockFinancials(page, {}, { AAPL: JSON.stringify(aapl), NVO: JSON.stringify(half) });
+  let ready = true;
+  await page.route('**/report/statement-gaps.json', (route) => ready ? route.fulfill({ json: {
+    version: 1, asOf: '2026-12-22',
+    texts: { a: '銀行只申報細項，沒有總營收', b: '等 SEC 更新', c: 'SEC 只有這家公司的半年報數字，沒有單季' },
+    companies: { AAPL: { gaps: { a: ['q:*:revenue'], b: [`q:${aapl.quarterly.end.at(-1)}:netIncome`] } }, NVO: { freq: 'c' } },
+  } }) : route.fulfill({ status: 404 }));
+  await page.goto('./?page=financials&symbol=AAPL&view=table');
+  const note = page.locator('.fin-gap-note');
+  await note.locator('summary').click();
+  await expect(note).toContainText('為什麼有空白（2 項）');
+  await expect(note).toContainText('銀行只申報細項，沒有總營收。');
+  await expect(note).toContainText('等 SEC 更新。');
+  await note.scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath('gap-note.png') });
+  await page.goto('./?page=financials&symbol=NVO');
+  await expect(page.locator('.fin-quarter')).toContainText('SEC 只有這家公司的半年報數字，沒有單季。');
+  await page.screenshot({ path: info.outputPath('gap-half.png') });
+  ready = false;
+  await page.goto('./?page=financials&symbol=AAPL&view=table');
+  await expect(page.locator('.fin-table')).toBeVisible();
+  await expect(note).toHaveCount(0);
+});
