@@ -26,7 +26,7 @@ const FIELD_OF_REASON: Record<string, string> = {
 };
 
 export interface StatementGaps {
-  /** 「這家公司半年報一次，沒有單季資料」; null for a quarterly reporter. */
+  /** 「SEC 只有這家公司的半年報數字，沒有單季」; null for a quarterly reporter. */
   frequency: string | null;
   /** Reason of a metric that is blank at `ends[index]`, or null when nobody knows one. */
   why(kind: PeriodKind, reason: string | undefined, ends: readonly string[], index: number): string | null;

@@ -40,9 +40,10 @@ TEXTS = {
     HELD: UNCONFIRMED,
     **dict.fromkeys(("currency-unconfirmed", "currency-ready", "currency-short-history"), "公司疑似換了財報幣別，還不能確認"),
     **dict.fromkeys(("quarters-exceed-year", "quarter-annual-mismatch"), "各季加總和全年對不起來，還不能確認"),
-    "semiannual": "這家公司半年報一次，沒有單季資料",
-    SEMIANNUAL_PART: "這家公司半年報一次，單季資料不完整",
-    "annual": "這家公司只交年報，沒有單季資料",
+    # What SEC holds, not what the company does: VIPS and GMAB publish quarters in releases without data SEC can read.
+    "semiannual": "SEC 只有這家公司的半年報數字，沒有單季",
+    SEMIANNUAL_PART: "SEC 只有這家公司的半年報數字，單季不完整",
+    "annual": "SEC 只有這家公司的年報數字，沒有單季",
 }
 
 

@@ -1739,7 +1739,7 @@ test('a blank US statement cell has its reason one tap away, and a missing reaso
   let ready = true;
   await page.route('**/report/statement-gaps.json', (route) => ready ? route.fulfill({ json: {
     version: 1, asOf: '2026-12-22',
-    texts: { a: '銀行只申報細項，沒有總營收', b: '等 SEC 更新', c: '這家公司半年報一次，沒有單季資料' },
+    texts: { a: '銀行只申報細項，沒有總營收', b: '等 SEC 更新', c: 'SEC 只有這家公司的半年報數字，沒有單季' },
     companies: { AAPL: { gaps: { a: ['q:*:revenue'], b: [`q:${aapl.quarterly.end.at(-1)}:netIncome`] } }, NVO: { freq: 'c' } },
   } }) : route.fulfill({ status: 404 }));
   await page.goto('./?page=financials&symbol=AAPL&view=table');
@@ -1751,7 +1751,7 @@ test('a blank US statement cell has its reason one tap away, and a missing reaso
   await note.scrollIntoViewIfNeeded();
   await page.screenshot({ path: info.outputPath('gap-note.png') });
   await page.goto('./?page=financials&symbol=NVO');
-  await expect(page.locator('.fin-quarter')).toContainText('這家公司半年報一次，沒有單季資料。');
+  await expect(page.locator('.fin-quarter')).toContainText('SEC 只有這家公司的半年報數字，沒有單季。');
   await page.screenshot({ path: info.outputPath('gap-half.png') });
   ready = false;
   await page.goto('./?page=financials&symbol=AAPL&view=table');

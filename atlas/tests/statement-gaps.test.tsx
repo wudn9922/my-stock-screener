@@ -22,7 +22,7 @@ const ends = history().quarterly.end;
 const last = ends.at(-1)!;
 const file = (entry: object) => parseStatementGaps({
   version: 1, asOf: '2026-12-22', companies: { AAPL: entry },
-  texts: { none: '那一期的報表沒有列這個數字', wait: '等 SEC 更新', half: '這家公司半年報一次，沒有單季資料' },
+  texts: { none: '那一期的報表沒有列這個數字', wait: '等 SEC 更新', half: 'SEC 只有這家公司的半年報數字，沒有單季' },
 });
 const gapsOf = (entry: object) => statementGapsFor(file(entry), 'AAPL');
 const text = (html: string) => html.replace(/<[^>]+>/g, '');
@@ -75,8 +75,8 @@ describe('statement gaps', () => {
     const gaps = gapsOf({ freq: 'half' });
     const view = explainView(buildView(data, 'quarterly'), gaps);
     const strip = text(renderToStaticMarkup(<QuarterStrip history={data} quarterly={view} gaps={gaps} />));
-    expect(strip.split('這家公司半年報一次，沒有單季資料。')).toHaveLength(2);
-    expect(text(renderToStaticMarkup(<StatementTable history={data} view={view} gaps={gaps} />))).toContain('為什麼有空白（1 項）單季數字：這家公司半年報一次，沒有單季資料。');
+    expect(strip.split('SEC 只有這家公司的半年報數字，沒有單季。')).toHaveLength(2);
+    expect(text(renderToStaticMarkup(<StatementTable history={data} view={view} gaps={gaps} />))).toContain('為什麼有空白（1 項）單季數字：SEC 只有這家公司的半年報數字，沒有單季。');
   });
 
   it('changes nothing without the file', () => {
