@@ -198,8 +198,13 @@ function metrics(
     ? linked.reduce((sum,state)=>sum.plus(state.ledger.realized!),ZERO()) : null;
   const waiting = accounts.some((account) => pending.has(account.id));
   const missingPrincipal = accounts.some((account) => account.principal === undefined);
+  // With a cash ledger the capital is what the account held at its start: broker cash plus the cost
+  // of the positions. The typed amount alone would turn every position into profit once the
+  // confirmed cash differs from it. The start's own adjustment is exactly that difference, and a
+  // later adjustment is money moved in or out, not a gain.
   const principal = missingPrincipal || !accounts.length ? null
-    : accounts.reduce((sum, account) => sum.plus(account.principal!), new Money(0));
+    : states.reduce((sum,{account,ledger}) => sum.plus(account.principal!)
+      .plus(ledger.status==='unlinked' || ledger.cash===null ? 0 : adjustmentSum(account,account.principalSetAt)), ZERO());
   const cost = visible.reduce((sum, row) => sum.plus(row.result.cost), new Money(0));
   const incomplete = waiting || visible.some((row) => row.result.value === null || row.result.profit === null);
   const value = incomplete ? null : visible.reduce((sum, row) => sum.plus(row.result.value!), new Money(0));
@@ -225,7 +230,7 @@ function metrics(
     ledgerStatus,
     ledgerSince: linked.length===1 ? linked[0]!.ledger.since : null,
     pendingOpening: linked.length===1 ? linked[0]!.ledger.pendingOpening : undefined,
-    percent: principal === null || total === null ? null : decimalText(total.minus(principal).div(principal).times(100)),
+    percent: principal === null || principal.lte(0) || total === null ? null : decimalText(total.minus(principal).div(principal).times(100)),
     weight: value === null || total === null || total.isZero() ? null : decimalText(value.div(total).times(100)),
     costPercent: profit === null || cost.isZero() ? null : decimalText(profit.div(cost).times(100)),
     belowCost: cash !== null && cash.isNegative(),

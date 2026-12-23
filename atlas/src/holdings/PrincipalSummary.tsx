@@ -48,8 +48,8 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
       {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。本金報酬率依帳戶總值與本金計算，未連結帳戶依可見現貨估值。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
-        }</time> 台北。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
-        {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率＝（帳戶總值－本金）÷ 本金；現金調整不是已實現損益。</p>
+        }</time> 台北。本金＝起算時的現金＋持股成本；之後的現金調整視為存入或提出，同步增減本金。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
+        {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率＝（帳戶總值－本金）÷ 本金。</p>
           : <p className="holdings-muted">{metrics.ledgerStatus==='loading' ? '正在核對對帳單現金帳…'
             : metrics.ledgerStatus==='basis' ? '還沒有券商現金餘額作為起點，因此現金與帳戶總值顯示「—」。輸入一次即可開始記帳。'
             : metrics.ledgerStatus==='waiting-trades' ? '起算後尚無已套用的成交。'
@@ -136,6 +136,8 @@ export function PrincipalSettings({ account, disabled, onSave, onAdjust }: {
         <button type="submit" className="primary-button" disabled={disabled || value.trim() === (account.principal ?? '')}>儲存本金</button>
         <button type="button" className="ghost-button" disabled={disabled || account.principal === undefined} onClick={() => void save(true)}>清除本金</button>
       </div>
+      {account.cashAdjustments?.some(item => item.opening && item.at === account.principalSetAt) && <p className="holdings-muted">
+        已填券商現金，目前以「起算時的現金＋持股成本」作為本金。在這裡改存新的本金會重新起算，現金改為本金減去持股成本。</p>}
       {error && <p role="alert" className="holdings-error">{error}</p>}
     </form>
     {account.principal && <form className="holdings-principal-settings" aria-label="調整現金"
