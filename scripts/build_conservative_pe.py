@@ -2041,7 +2041,7 @@ def net_income_move(symbol, financials=None):
     clear = old["netIncome"] * .03
     business = "本業的營業利益其實增加" if change["operatingIncome"] > clear and change["netIncome"] < 0 else (
         "本業的營業利益其實減少" if change["operatingIncome"] < -clear and change["netIncome"] > 0 else "")
-    return (f"{end[-1]} 這一季淨利 {amount(new['netIncome'])}，比去年同季{part('', change['netIncome'])}："
+    return (f"{end[-1]} 這一季{'淨利' if new['netIncome'] >= 0 else '虧損'} {amount(new['netIncome'])}，淨利比去年同季{part('', change['netIncome'])}："
             + "、".join(parts) + (f"；{business}" if business else "") + "。")
 
 
