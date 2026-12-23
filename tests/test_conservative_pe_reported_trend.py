@@ -44,6 +44,20 @@ class ReportedTrend(unittest.TestCase):
         self.write("BAD", {"quarterly": {"end": ENDS[:3], "values": {}}})
         self.assertIsNone(pe.reported_trend("BAD", self.root))
 
+    def test_the_lines_that_moved_net_income_are_named(self):
+        def file(symbol, currency="TWD", **latest):
+            old = dict(grossProfit=10e8, operatingIncome=5e8, pretaxIncome=7e8, netIncome=6e8)
+            self.write(symbol, statements(**{key: [old[key]] * 5 + [latest.get(key, old[key])] for key in old}) | {"currency": currency})
+            return pe.net_income_move(symbol, self.root)
+
+        self.assertEqual(file("A.TW", grossProfit=11.2e8, operatingIncome=5.8e8, pretaxIncome=6.2e8, netIncome=5.2e8),
+                         "2026-09-30 這一季淨利 5.20 億元，比去年同季少 8,000 萬元：毛利多 1.20 億元、營業費用多 4,000 萬元、"
+                         "業外收支淨額少 1.60 億元；本業的營業利益其實增加。")
+        self.assertIn("淨利 9.00 億美元，比去年同季多 3.00 億美元：毛利多 3.00 億美元。",
+                      file("B", "USD", grossProfit=13e8, operatingIncome=8e8, pretaxIncome=10e8, netIncome=9e8))
+        self.assertIsNone(file("C", "JPY", netIncome=9e8))
+        self.assertIsNone(pe.net_income_move("NONE", self.root))
+
     def test_trend_goes_to_the_prompt_as_reported_context(self):
         self.write("1234.TW", statements(revenue=[100, 100, 110, 120, 130, 131], operatingIncome=[15] * 6))
         public = dict(symbol="1234.TW", market="TW", companyName="Example", baseline=BASELINE)

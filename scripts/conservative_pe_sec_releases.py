@@ -572,6 +572,10 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     return kept, skipped
 
 
+# File names, contacts, units and accounting notes ahead of the story: they crowd out what the company reports.
+FURNITURE = re.compile(r"^\S+\.html?$|\S@\S|\bexhibit 99|^\(?(?:\$|dollars|amounts|unaudited)[^.]*\b(?:millions|thousands|except)\b[^.]*$|"
+                       r"^(?:from|contacts?|media|investors?|source|for immediate release)\b[^.]{0,80}$|"
+                       r"^note: .*\b(?:non-gaap|metrics)\b|\((?:media|investors?|investment community)\)$", re.I)
 # A release opens with its good news; what fell or cost more stands in the segment paragraphs below.
 WEAK = re.compile(r"\b(?:decreas\w*|declin\w*|fell|lower|dropp\w*|down|offset by|net loss|unfavorable|softness|weak\w*|headwinds?|"
                   r"(?:higher|increas\w*|elevated)(?: \w+){0,3} (?:costs?|expenses?|claims?|losses|catastrophes?|tariffs?|provisions?))\b", re.I)
@@ -598,7 +602,7 @@ def excerpt(body, limit=EXCERPT_LIMIT):
                 break
             continue
         letters = sum(ch.isalpha() for ch in line)
-        if len(line) < 25 or letters < len(line) * .55:
+        if len(line) < 25 or letters < len(line) * .55 or FURNITURE.search(line):
             continue  # table rows, page furniture, single words
         lines.append(line)
 

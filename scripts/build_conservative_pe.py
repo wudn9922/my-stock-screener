@@ -2001,6 +2001,50 @@ def reported_trend(symbol, financials=None):
     return rows
 
 
+def net_income_move(symbol, financials=None):
+    """One sentence on which lines moved the latest quarter's net income against a year earlier; small parts are left out."""
+    try:
+        data = json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8"))
+        end, values, currency = data["quarterly"]["end"], data["quarterly"]["values"], data["currency"]
+        old, new = ({key: values[key][index] for key in ("operatingIncome", "pretaxIncome", "netIncome")} for index in (-5, -1))
+        gross = [values["grossProfit"][index] for index in (-5, -1)] if values.get("grossProfit") else [None, None]
+        aligned = (all(len(values[key]) == len(end) for key in old)
+                   and 350 <= (dt.date.fromisoformat(end[-1]) - dt.date.fromisoformat(end[-5])).days <= 380)
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    if (not aligned or currency not in ("TWD", "USD") or not all(type(v) in (int, float) for v in [*old.values(), *new.values()])
+            or old["netIncome"] <= 0):
+        return None
+    unit = "元" if currency == "TWD" else "美元"
+
+    def amount(value):
+        size = abs(value) / 1e8
+        return f"{size:.1f} 億{unit}" if size >= 10 else f"{size:.2f} 億{unit}" if size >= 1 else f"{size * 1e4:,.0f} 萬{unit}"
+
+    def part(label, value):
+        return f"{label}{'多' if value > 0 else '少'} {amount(value)}"
+
+    change = {key: new[key] - old[key] for key in old}
+    outside = change["pretaxIncome"] - change["operatingIncome"]
+    rest = change["netIncome"] - change["pretaxIncome"]
+    floor = min(old["netIncome"] * .03, max(abs(change["netIncome"]) * .25, old["netIncome"] * .005))  # smaller moves are not a cause
+    parts = []
+    if all(type(v) in (int, float) for v in gross):
+        spending = (gross[1] - gross[0]) - change["operatingIncome"]
+        parts += [("毛利", gross[1] - gross[0]), ("營業費用", spending)]
+    else:
+        parts.append(("營業利益", change["operatingIncome"]))
+    parts += [("業外收支淨額", outside), ("稅和少數股東等其他扣除", -rest)]
+    parts = [part(label, value) for label, value in parts if abs(value) >= floor]
+    if not parts or abs(change["netIncome"]) < 1:
+        return None
+    clear = old["netIncome"] * .03
+    business = "本業的營業利益其實增加" if change["operatingIncome"] > clear and change["netIncome"] < 0 else (
+        "本業的營業利益其實減少" if change["operatingIncome"] < -clear and change["netIncome"] > 0 else "")
+    return (f"{end[-1]} 這一季淨利 {amount(new['netIncome'])}，比去年同季{part('', change['netIncome'])}："
+            + "、".join(parts) + (f"；{business}" if business else "") + "。")
+
+
 @lru_cache(maxsize=1)
 def monthly_snapshot(path, modified):
     data = json.loads(path.read_text(encoding="utf-8"))
@@ -2213,9 +2257,18 @@ def build_prompt(public, news, segments, row=None):
              else FIRST_PROMPT_BYTES if window > REFRESH_DAYS and (row is None or row["secret"] != "CLOUDFLARE_API_TOKEN")
              else MAX_PROMPT_BYTES)
     evidence = dict(company=company, news=[dict(row) for row in news], segments=included, quantitativeSources=verified)
+    move = net_income_move(public["symbol"]) if limit > MAX_PROMPT_BYTES else None
+    if move:
+        company["netIncomeMove"] = move
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " company.netIncomeMove is worked out by the program from the statements: which lines moved the "
+                  "latest quarter's net income against a year earlier. Use it to say in plain words what pulled earnings down or "
+                  "held them up (毛利, 費用, 業外, 稅) instead of writing that the cause is unknown; when 業外 or tax moved it, do not "
+                  "blame the business. Context, not a quantitativeSource. Input:\n" + delimiter)
     if limit > MAX_PROMPT_BYTES:  # The smallest free tiers have no room for this.
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix + " Keep directions straight: revenue growing faster than expenses widens margins; a figure that "
+        prompt = (prefix + " Keep directions straight: revenue growing faster than expenses widens margins; a margin is falling only when it is "
+                  "below the year-ago quarter's, so give both; a business line that is a small part of revenue is not the main risk; a figure that "
                   "rose is not weakening; one soft month or quarter inside a rising year is not a trend; a lower share "
                   "price or book value is not lower earnings. Pick the risk that would hurt this company most, not the loudest "
                   "headline. Start from what the newest quarter or release already shows going wrong: when the latest netIncomeYoY is down "
