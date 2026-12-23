@@ -1,0 +1,10 @@
+{
+  "concern": "獲利高度倚賴主力藥INGREZZA；假設競爭藥或學名藥搶走病患、壓低價格，高毛利收入減少而研發與行銷費用仍在，稅後淨利下滑。",
+  "evidence": "第3季INGREZZA銷售8.01億美元，總營收約11億美元。第3季營收年增41.2%，但淨利年減1.4%。10-Q載明Zydus申請INGREZZA顆粒劑型學名藥，公司已提告。假設競爭加劇使主力藥量價轉弱，獲利將受壓。公司過去壞年份的幅度，假設淨利減少34.2%[Q2]。",
+  "affectedEarningsRatio": 0.342,
+  "confidence": "low",
+  "news": ["N1", "N3"],
+  "segmentEvidence": null,
+  "riskEvidence": "We face intense competition, and if we are unable to compete effectively, the demand for our products may be reduced.",
+  "quantitativeEvidence": [{"id": "Q2", "number": "34.2%"}]
+}

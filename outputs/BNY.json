@@ -1,0 +1,10 @@
+{
+  "concern": "獲利倚賴客戶交易活動與資產服務收入成長；假設市場轉冷、存款流出，收入下滑而費用仍高，稅後淨利將減少。",
+  "evidence": "第3季總營收57億美元、年增12%，費用35億美元、年增8%。平均存款3110億美元，較上季減少1%。普通股淨利16.08億美元，較上季減少5%。假設市場活動降溫，手續費與利息收入轉弱，利潤率收窄。公司過去壞年份的幅度，假設淨利減少19.4%[Q1]。",
+  "affectedEarningsRatio": 0.194,
+  "confidence": "low",
+  "news": ["N1"],
+  "segmentEvidence": null,
+  "riskEvidence": null,
+  "quantitativeEvidence": [{"id": "Q1", "number": "19.4%"}]
+}

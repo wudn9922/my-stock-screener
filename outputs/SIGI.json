@@ -1,0 +1,10 @@
+{
+  "concern": "商業保險保費持續縮減、漲價幅度放慢；假設理賠成本或天災損失上升快過保費，承保利潤轉弱，稅後淨利減少。",
+  "evidence": "第3季淨承保保費年減7%，標準商業險減少8%。續保漲價第3季平均5.6%，第2季為6.5%。第3季綜合成本率96.8%，越接近100%承保利潤越薄。假設理賠與天災成本升高，投資收益難以完全彌補。公司過去壞年份的幅度，假設淨利減少30.2%[Q4]。",
+  "affectedEarningsRatio": 0.302,
+  "confidence": "low",
+  "news": ["N1", "N2"],
+  "segmentEvidence": null,
+  "riskEvidence": "Markets for insurance products and services are highly competitive and subject to rapid technological advancement, and we may struggle to compete effectively.",
+  "quantitativeEvidence": [{"id": "Q4", "number": "30.2%"}]
+}

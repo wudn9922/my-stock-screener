@@ -1,0 +1,10 @@
+{
+  "concern": "近期高成長倚賴AI基礎建設與資安代理訂單；假設客戶拉貨降溫、低毛利產品比重升高，毛利減少並拖累稅後淨利。",
+  "evidence": "11月營收39.82億元，年增120.02%，成長動能仍強。第3季毛利率10.6%，低於第2季12.8%與去年同期12.0%。假設AI訂單放緩且代理價格競爭加劇，薄利會更薄。公司過去壞年份的幅度，假設淨利減少8.0%[Q1]。",
+  "affectedEarningsRatio": 0.08,
+  "confidence": "low",
+  "news": ["N3", "N6"],
+  "segmentEvidence": null,
+  "riskEvidence": null,
+  "quantitativeEvidence": [{"id": "Q1", "number": "8.0%"}]
+}

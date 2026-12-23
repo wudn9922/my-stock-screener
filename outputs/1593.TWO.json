@@ -1,0 +1,10 @@
+{
+  "concern": "營收成長若像11月一樣轉為衰退，加上業外收益不再重現、淨利率回落，稅後淨利可能明顯減少。",
+  "evidence": "11月營收1.21億元，年減7.19%，但前11月仍年增約13%。第3季營業利益率10.5%，淨利年增115.1%。假設接單轉弱且業外收益消退，固定費用會壓低獲利。公司過去壞年份的幅度，假設淨利減少50.0%[Q1]。此估算先扣掉偏高的業外收益，來源未說明其內容。",
+  "affectedEarningsRatio": 0.5,
+  "confidence": "low",
+  "news": ["N1"],
+  "segmentEvidence": null,
+  "riskEvidence": null,
+  "quantitativeEvidence": [{"id": "Q1", "number": "50.0%"}]
+}

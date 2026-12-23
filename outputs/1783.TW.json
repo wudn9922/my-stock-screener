@@ -1,0 +1,10 @@
+{
+  "concern": "目前高獲利倚賴美國市場出貨成長；假設美國客戶拉貨放緩，營收與偏高的毛利率下滑，稅後淨利將減少。",
+  "evidence": "6月29日標題稱美國營收占比衝至44%，Naso A啟動出貨。第3季毛利率71.9%、營業利益率36.2%，均明顯偏高。7、8月營收小幅年減，9至11月恢復年增。假設美國訂單轉弱，固定費用攤提變差，利潤率回落。公司過去壞年份的幅度，假設淨利減少22.9%[Q1]。",
+  "affectedEarningsRatio": 0.229,
+  "confidence": "low",
+  "news": ["N3"],
+  "segmentEvidence": null,
+  "riskEvidence": null,
+  "quantitativeEvidence": [{"id": "Q1", "number": "22.9%"}]
+}
