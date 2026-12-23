@@ -143,13 +143,15 @@ def refresh_priority(symbol, company, rows):
         return (1, row["filed"], symbol)
     if row.get("parser", 1) < pe.SEGMENT_PARSER_VERSION and not pe.usable_segment_facts(row):
         return (2, row["filed"], symbol)
-    return (3, row["filed"], symbol)
+    if "productSales" not in row:  # read before sales by product were kept
+        return (3, row["filed"], symbol)
+    return (4, row["filed"], symbol)
 
 
 def due(selected, rows):
-    """US stocks whose filing row is missing, unreadable or from another fiscal year than their statements."""
+    """US stocks whose filing row is missing, unreadable, from another fiscal year, or without sales by product."""
     return {symbol: company for symbol, company in selected.items()
-            if company["market"] == "US" and refresh_priority(symbol, company, rows)[0] < 2}
+            if company["market"] == "US" and refresh_priority(symbol, company, rows)[0] in (0, 1, 3)}
 
 
 def refresh(selected, ciks, path, client, current):
@@ -171,6 +173,7 @@ def refresh(selected, ciks, path, client, current):
                     continue
                 old = rows.get(symbol)
                 if (pe.valid_segment_row(old) and old["cik"] == cik and old["accession"] == row["accession"]
+                        and "productSales" in old
                         and (old.get("parser") == pe.SEGMENT_PARSER_VERSION
                              or old.get("parser") == 3 and pe.usable_segment_facts(old))):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
@@ -187,6 +190,10 @@ def refresh(selected, ciks, path, client, current):
                 if result.reason is not None:
                     row["reason"] = result.reason
                 try:
+                    row["productSales"] = pe.product_sales(body, row["periodEnd"], company["baseline"]["currency"])
+                except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
+                    row["productSales"] = {}
+                try:
                     risks, risk_reason = pe.risk_factors(body)
                 except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
                     risks, risk_reason = [], "risk-parse-error"
@@ -197,7 +204,7 @@ def refresh(selected, ciks, path, client, current):
                     raise pe.Invalid("invalid parsed filing")
                 rows[symbol] = row
                 changed = True
-                print(f"{symbol}: {len(result.facts)} segment facts"
+                print(f"{symbol}: {len(result.facts)} segment facts, {len(row['productSales'].get('products', {}))} products"
                       + (f" ({result.reason})" if result.reason else ""), flush=True)
             except (pe.Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError) as error:
                 print(f"WARNING {symbol}: failed ({type(error).__name__}); previous cache kept", flush=True)
@@ -228,7 +235,7 @@ def refresh_due(selector, budget, out):
     from build_sec_radar import SecHttp
     current = pe.now()
     selected = due(pe.select_public(selector, current), read_existing(out))
-    print(f"US stocks whose 10-K evidence is missing or from another year: {len(selected)}", flush=True)
+    print(f"US stocks whose 10-K evidence is missing, from another year or without product sales: {len(selected)}", flush=True)
     if not selected:
         return 0
     ciks = cik_map(json.loads(US_SEC.read_text(encoding="utf-8")))
