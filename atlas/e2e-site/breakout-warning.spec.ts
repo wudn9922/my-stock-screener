@@ -274,7 +274,8 @@ test('TW breakout card shows the retail leveraged ETF line without opening the d
   const card = page.getByTestId('breakout-warning-card');
   const line = card.locator('.bw-retail');
   await expect(line.locator('summary')).toContainText('散戶正二買超：過熱 · 近兩年 P97');
-  expect((await line.locator('summary').boundingBox())!.height).toBeGreaterThanOrEqual(44);
+  // WebKit reports the 44px row as 43.99998 because of its fractional page offset.
+  expect(Math.round((await line.locator('summary').boundingBox())!.height * 100) / 100).toBeGreaterThanOrEqual(44);
   await line.locator('summary').click();
   await expect(line).toContainText('過去 13 次過熱');
   await expect(line.getByText('不是買進或賣出訊號')).toBeVisible();
