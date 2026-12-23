@@ -546,6 +546,9 @@ PRETAX_MARGIN_MAX_SHARE = 0.35
 DEMAND_SOURCE = "official-quarterly-demand"
 # The worst fifth of yearly revenue changes over all stocks: the size used unless the company's own bad years are worse.
 DEMAND_MARKET = {"TW": 0.13, "US": 0.05}
+# A Taiwan company whose own worse years barely shrank: the worst fifth of its next years (2010-2026, about 25,000
+# quarters) fell about 8% (own fall under 3%) or 11% (3 to 8%), not the market's 13%.
+DEMAND_STEADY_TW = ((0.03, 0.08), (0.08, 0.11))
 DEMAND_MAX = 0.3
 DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to mean anything
 # Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
@@ -660,7 +663,10 @@ def demand_receipts(public, today, *, financials=None):
                if yearly[j] is not None and yearly[j - 4] is not None and yearly[j - 4] > 0
                and 350 < (days[j] - days[j - 4]).days < 380]
     own = -low_fifth([change for change, _ in changes]) if len(changes) >= HISTORY_MIN else 0
-    market = DEMAND_MARKET["TW" if public.get("market") == "TW" else "US"]
+    taiwan = public.get("market") == "TW"
+    market = DEMAND_MARKET["TW" if taiwan else "US"]
+    steady = taiwan and len(changes) >= HISTORY_MIN and next((size for limit, size in DEMAND_STEADY_TW if own < limit), None)
+    market = steady or market
     fall = round(min(DEMAND_MAX, max(own, market)), 3)
     raw = fall * leverage
     share = round(min(HISTORY_CAP, raw), 3)
@@ -669,7 +675,7 @@ def demand_receipts(public, today, *, financials=None):
     once = "" if last is None else f"，最近一次是截至 {quarter_label(days[last])}的一年，少 {(1 - yearly[last] / yearly[last - 4]) * 100:.1f}%"
     excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利是稅前淨利的 {leverage:.1f} 倍，費用省不下來時，"
                f"營收每少 1%，淨利約少 {leverage:.1f}%；假設年營收少 {fall * 100:.1f}%"
-               + (f"（公司自己較差年度的減幅{once}）" if own >= market else "（全市場較差年度的減幅）")
+               + (f"（公司自己較差年度的減幅{once}）" if own >= market else "（公司營收很少衰退，用同類公司較差年度的減幅）" if steady else "（全市場較差年度的減幅）")
                + f"、毛利率不變，淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "")
                + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。這是假設，不代表營收已經下滑。")
     return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
@@ -730,13 +736,19 @@ def margin_year_receipts(public, today, *, financials=None):
     # Above half, profit is too thin for the sum to mean anything.
     if drop <= 0 or drop >= margins[-1] or not MARGIN_MIN_SHARE <= raw <= HISTORY_CAP:
         return []
+    # A company that earned more in those same years (contract makers and utilities that pass costs on) is not hurt by
+    # a lower margin: its net income then fell 0.9 times this size in Taiwan, against 2.4 times for the others.
+    bad = [net[j] / net[j - 4] - 1 for change, j in changes if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
+    if bad and statistics.median(bad) >= 0:
+        return []
     share = round(raw, 3)
     number, end = f"{share * 100:.1f}%", days[-1]
     last = max(j for change, j in changes if change <= -drop)
     excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利率 {margins[-1] * 100:.1f}%；"
                f"過去 {len(changes)} 次「近四季毛利率和前一年相比」中，最差的五分之一少 {drop * 100:.1f} 個百分點以上，"
                f"最近一次是截至 {quarter_label(days[last])}，由 {margins[last - 4] * 100:.1f}% 降到 {margins[last] * 100:.1f}%；"
-               f"假設再發生一次、營收不變，淨利約少 {number}"
+               + (f"公司在那些時候淨利的中位數實際年減 {-statistics.median(bad) * 100:.1f}%；" if bad else "")
+               + f"假設再發生一次、營收不變，淨利約少 {number}"
                "。回測中，毛利率一年內真的少這麼多的約有兩成；發生時，淨利實際跌幅的中位數是這個算法的 1.5 倍以上。"
                "這是假設，不代表毛利率已經下滑。")
     return [source_row("margin-year", MARGIN_YEAR_SOURCE, url, end.isoformat(), excerpt, number, share,
