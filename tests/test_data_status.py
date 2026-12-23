@@ -401,6 +401,11 @@ class DataStatusTests(unittest.TestCase):
         self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
         row = evaluate(source, {"asOf": "2026-10-26", "generatedAt": "2026-10-28T09:00:00Z"}, now("2026-10-28T12:00:00Z"))
         self.assertEqual((row["status"], row["lagTradingDays"]), ("ok", 1))
+        # 08:43 in Taipei: the runs that bring the 21st, which FRED posted hours ago, have not started
+        row = evaluate(source, {"asOf": "2026-12-18", "generatedAt": "2026-12-22T09:37:34Z"}, now("2026-12-23T00:43:58Z"))
+        self.assertEqual((row["status"], row["lagTradingDays"]), ("ok", 1))
+        row = evaluate(source, {"asOf": "2026-12-18", "generatedAt": "2026-12-22T09:37:34Z"}, now("2026-12-23T10:35:00Z"))
+        self.assertEqual((row["status"], row["lagTradingDays"]), ("late", 2))
 
     def test_insider_missing_is_not_evidence_of_zero_purchases(self):
         at = now("2026-12-16T12:00:00Z")
