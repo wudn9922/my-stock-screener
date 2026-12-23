@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_sec_discussion as discussion
 from scripts import conservative_pe_sec_legal as legal
 from scripts import conservative_pe_sec_releases as releases
 from tests.test_conservative_pe_sec_releases import BASELINE, NOW
@@ -186,6 +187,15 @@ class LegalFetchTests(unittest.TestCase):
         self.assertEqual(found["excerpt"], "Net income decreased 24% to $80 million, primarily due to higher claims costs in our health segment.")
         self.pages[DOC] = NOTE.encode()
 
+    def test_good_news_gives_way_to_what_got_worse(self):
+        good = ["Net income increased 31% to $847 million, primarily driven by lower expenses across the group.",
+                "Depreciation and amortization expense decreased $12 million primarily due to lower amortization."]
+        bad = ["The increase in net income was partially offset by $18.6 million of higher depreciation expense due to new software.",
+               "Net income decreased 24% to $80 million, primarily due to higher claims costs in our health segment."]
+        self.assertEqual(discussion.discussion_excerpt("\n".join(good + bad), limit=240), "\n".join(bad))
+        lucky = "Net income increased 31% to $847 million, primarily driven by $104 million of lower catastrophes."
+        self.assertGreater(discussion.weight(lucky), discussion.weight(good[0]))
+
     def test_nothing_without_a_discussion(self):
         self.fetch()
         self.assertIsNone(releases.load_discussion({"symbol": "UHS", "market": "US"}, TODAY, cache=self.cache))
@@ -216,6 +226,17 @@ class LegalFetchTests(unittest.TestCase):
         self.assertEqual(saved[0]["url"], DOC)
         self.assertNotIn("excerpt", saved[0])
 
+
+class SoldBusinessLineTest(unittest.TestCase):
+    def test_only_a_total_revenue_fall_caused_by_a_sold_business_is_named(self):
+        from scripts.conservative_pe_sec_discussion import sold_business_line
+        sold = ("Consolidated revenue decreased for the quarter primarily driven by a decrease due to the Versant Separation and "
+                "the sale of our Sky operations in Germany, partially offset by growth in parks.")
+        self.assertEqual(sold_business_line("Costs were flat.\n" + sold), sold)
+        for other in ("Segment revenue decreased due to the sale of our food business.",
+                      "Net sales decreased due to lower volumes, partially offset by the net impact of acquisitions and divestitures.",
+                      "Revenue decreased due to lower sale of products.", ""):
+            self.assertIsNone(sold_business_line(other))
 
 if __name__ == "__main__":
     unittest.main()

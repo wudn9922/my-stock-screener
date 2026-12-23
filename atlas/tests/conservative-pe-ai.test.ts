@@ -213,6 +213,13 @@ describe('scenario PE', () => {
       expect(scenarioSchema.parse({ ...input, quantitativeCitations: [row] }).affectedEarningsRatio).toBe(.235);
       expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...row, source: margin.source }] }).success).toBe(false);
     }
+    // A gain from a business it sold can be more than half of a year's profit.
+    const sold = { ...margin, kind: 'other-income', source: 'official-quarterly-other-income', number: '62.0%', cap: .62,
+      excerpt: '假設一次性利益不再發生，淨利約少 62.0%。' };
+    const without = { ...input, scenarioEps: 3.8, affectedEarningsRatio: .62, evidence: '假設一次性利益不再發生，淨利減少 62.0% [Q1]。',
+      quantitativeCitations: [sold] };
+    expect(scenarioSchema.parse(without).affectedEarningsRatio).toBe(.62);
+    expect(scenarioSchema.safeParse({ ...without, quantitativeCitations: [{ ...sold, number: '85.0%', cap: .85 }] }).success).toBe(false);
     const interest = { ...margin, kind: 'interest-cost', source: 'official-quarterly-debt' };
     expect(scenarioSchema.parse({ ...input, quantitativeCitations: [interest] }).affectedEarningsRatio).toBe(.235);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...interest, source: margin.source }] }).success).toBe(false);
