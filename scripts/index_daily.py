@@ -130,13 +130,26 @@ def _read_archive(root, symbol, period, now):
     return frame.loc[frame.index >= start]
 
 
+def _add_archived_tail(frame, symbol, archived):
+    """Sessions after Yahoo's last valid bar, when the archive agrees with that bar."""
+    last = frame.index[_valid(frame)][-1]
+    archived = archived.loc[_valid(archived)]
+    tail = archived.loc[archived.index > last]
+    if tail.empty or last not in archived.index or abs(archived.Close[last] / frame.Close[last] - 1) > .001:
+        return frame, None
+    # An index quote can carry a placeholder 0; that is an unknown volume, not a quiet day.
+    tail = tail.assign(Volume=tail.Volume.where(tail.Volume > 0))
+    return pd.concat([frame.loc[~frame.index.isin(tail.index)], tail]).sort_index(), str(tail.index[0].date())
+
+
 def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT_ARCHIVE,
-                     as_of=None, download=None, sleep=None, log=print):
+                     as_of=None, archive_tail=False, download=None, sleep=None, log=print):
     """One batch, at most two retries per bad symbol, then that symbol's archive.
 
     Explicit 429/RateLimited errors use the existing 30/60 second cooldowns.
     Persistent limiting stops further Yahoo calls, like the universe collector.
     Per-symbol errors are returned so callers can isolate markets or fail closed.
+    archive_tail adds archived sessions that Yahoo still returns empty after the close.
     """
     if download is None:
         import yfinance as yf
@@ -192,6 +205,14 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
             log(f'Index daily {symbol}: 使用 kline-archive 備援，{count} 根，截至 {frame.index[-1].date()}（Yahoo：{reason}）')
         else:
             source = 'yahoo'
+            if archive_tail:
+                try:
+                    archived = completed_bars(_read_archive(archive_dir, symbol, period, now), symbol, now)
+                    frame, tail_from = _add_archived_tail(frame, symbol, archived)
+                    if tail_from:
+                        log(f'Index daily {symbol}: Yahoo 缺 {tail_from} 起的日線，改用 kline-archive')
+                except (OSError, ValueError, TypeError, KeyError, IndexError):
+                    pass  # Yahoo's own bars stay usable without the archive.
         result[symbol] = frame
         result.sources[symbol] = dict(source=source, lastDate=str(frame.index[_valid(frame)][-1].date()), validBars=count,
                                       attempts=attempts, priceBasis='split-adjusted', dividendAdjusted=False,

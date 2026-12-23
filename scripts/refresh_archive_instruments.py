@@ -35,7 +35,10 @@ def disposable_quality_log(cache):
     integrity.LOG_PATH = quality_path
     integrity._load_log.cache_clear()
     try:
-        yield
+        # One rejected bar otherwise rewrites the whole journal copy (seconds each), and the
+        # request budget runs out before most instruments are read.
+        with integrity.batched_journal():
+            yield
     finally:
         integrity.LOG_PATH = previous_path
         integrity._load_log.cache_clear()
@@ -98,7 +101,10 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
         yahoo_ready = not any(s != '^TWOII' for s in selected) or job.connect_yahoo()
         if not yahoo_ready: warnings.append('Yahoo unavailable; keep accepted cache and archive')
         quotes = job.quote_bars(yahoo_symbols, 'Archive ETFs/indices') if yahoo_symbols and yahoo_ready else {}
-        ordered = sorted(selected, key=lambda s: (state['symbols'].get(s, {}).get('lastAttemptAt', ''), s))
+        # Every market report needs the indices; a short budget may only delay other ETFs.
+        major = set(instruments.configuration()['majorUsEtfs'])
+        ordered = sorted(selected, key=lambda s: (0 if instruments.is_index(s) else 1 if s in major else 2,
+                                                  state['symbols'].get(s, {}).get('lastAttemptAt', ''), s))
         for index, symbol in enumerate(ordered, 1):
             if job.time_left() < 30: break
             entry = uc.entry_of(state, symbol)
