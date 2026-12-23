@@ -9,7 +9,7 @@ export interface CashReconciliation {
   status: CashLedgerState;
   cash: string | null;
   realized: string | null;
-  /** Cash at the start plus the cost of what was held then, moved only by later cash adjustments. */
+  /** Cash at the start plus the cost of what was held then, moved only by later deposits and withdrawals. */
   capital: string | null;
   since: string | null;
   pendingOpening?:CashLedgerTrade[];
@@ -18,6 +18,8 @@ const ZERO = () => new Money(0);
 const dayInMarket = (value: string, currency: HoldingCurrency) => new Date(value).toLocaleString('sv-SE', {
   timeZone: currency === 'USD' ? 'America/New_York' : 'Asia/Taipei', hourCycle: 'h23',
 });
+/** Saved in the note of an adjustment the owner marks as income or cost, so storage keeps its shape. */
+export const INCOME_NOTE = '損益：';
 function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string) {
   const cutoff = since ? Date.parse(since) : -Infinity;
   return (account.cashAdjustments ?? []).reduce((sum, item) =>
@@ -107,7 +109,10 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
     let cash = !origin ? new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since))
       : origin.openingCash !== undefined ? new Money(origin.openingCash).plus(adjustmentSum(account,since,origin.id))
       : new Money(account.principal).minus(lotsCost(savedLots)).plus(adjustmentSum(account,since));
-    const capital = decimalText(cash.plus(openingCost));
+    // Dividends, interest and fees belong to the return; any other adjustment is money moved in or out.
+    const income = (account.cashAdjustments ?? []).reduce((sum,item) =>
+      !item.opening && item.note.startsWith(INCOME_NOTE) && Date.parse(item.at) > when ? sum.plus(item.amount) : sum, ZERO());
+    const capital = decimalText(cash.plus(openingCost).minus(income));
     for (const t of eligible) if(!alreadyInOpeningCash.has(t.id)) cash = t.side === 'buy' ? cash.minus(t.amount) : cash.plus(t.amount);
     const knownCash = decimalText(cash);
     const withUnverifiedBasis: CashReconciliation = { status:'unreconciled', since, cash:knownCash, realized:null, capital };

@@ -943,9 +943,14 @@ test('F4 reconciled cash and negative adjustment fit desktop, iPad and phone', a
   await expect(principal).toContainText('20,000.00 TWD');
   const adjust=panel(page).getByRole('form',{name:'調整現金'});
   await adjust.getByLabel('現金調整（TWD）').fill('-500');
-  await adjust.getByLabel('現金調整備註').fill('手動匯出');
+  await adjust.getByLabel('現金調整備註').fill('帳戶管理費');
+  await adjust.getByLabel('這筆錢是').selectOption('income');
   await adjust.getByRole('button',{name:'調整現金'}).click();
   await expect(principal).toContainText('1,019,500.00 TWD');
+  // A fee is a cost, not a withdrawal: the capital stays and the return falls.
+  await expect(principal).toContainText('1,000,000.00 TWD');
+  await expect(principal).toContainText('1.95%');
+  expect(cashAdjustments[0]!.note).toBe('損益：帳戶管理費');
   for(const [width,height] of [[1440,900],[1194,834],[834,1194],[390,844]] as const){
     await page.setViewportSize({width,height});
     await settleLayout(page);

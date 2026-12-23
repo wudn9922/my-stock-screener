@@ -916,7 +916,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       )}
       {selected && (
         <section className="console-card" aria-label="帳戶設定">
-          <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account}
+          <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account} linked={cashLedgers.has(selected.account.id)}
             disabled={blocked || editing || creating || connecting || mexcSnapshot.loading}
             onAdjust={async (adjustment) => {
               setBusy(true);

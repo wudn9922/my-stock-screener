@@ -106,6 +106,10 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     const deposit={...opened,cashAdjustments:[...opened.cashAdjustments!,{id:other,at:'2026-12-21T03:00:00.000Z',amount:'150000',note:'存入'}]};
     expect(accountPrincipal(deposit,rows(holding('1000')),new Set(),source()))
       .toMatchObject({principal:'400000',cash:'300000',total:'420000',percent:'5'});
+    // A dividend is income: cash rises, capital does not.
+    const dividend={...opened,cashAdjustments:[...opened.cashAdjustments!,{id:other,at:'2026-12-21T03:00:00.000Z',amount:'5000',note:'損益：台積電股息'}]};
+    expect(accountPrincipal(dividend,rows(holding('1000')),new Set(),source()))
+      .toMatchObject({principal:'250000',cash:'155000',total:'275000',percent:'10'});
     const emptied={...opened,cashAdjustments:[...opened.cashAdjustments!,{id:other,at:'2026-12-21T03:00:00.000Z',amount:'-250000',note:'提出'}]};
     expect(accountPrincipal(emptied,rows(holding('1000')),new Set(),source())).toMatchObject({principal:'0',percent:null});
   });
