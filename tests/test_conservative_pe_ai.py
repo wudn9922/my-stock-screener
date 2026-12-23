@@ -353,12 +353,15 @@ class ScenarioTests(unittest.TestCase):
             ({"segmentEvidence": private}, "segment-not-in-input"),
         ):
             cases.append(("groq", model_answer("groq", json.dumps(dict(ANSWER, **change))), "validation:" + reason))
+        kept = {key: value for key, value in ANSWER.items() if key != "concern"}
+        cases.append(("groq", model_answer("groq", json.dumps(kept)), "validation:missing-field"))
         for family, outcome, reason in cases:
             for mode in ("probe", "normal"):
                 with self.subTest(family=family, reason=reason, mode=mode):
                     session = Mock()
                     attempts = 3 if reason in ("http-503", "timeout", "connection") else 1
-                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source"):
+                    if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source",
+                                                        "validation:missing-field"):
                         attempts = 2  # One corrective request; a twice-invalid answer stays a hard failure.
                     session.post.side_effect = [outcome] * attempts
                     config = [row for row in m.load_providers() if row["id"] ==

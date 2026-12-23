@@ -28,7 +28,8 @@ class Base(unittest.TestCase):
 
     def write(self, symbol="TEST", ends=ENDS, **values):
         values = dict(dict(revenue=[100] * 5, grossProfit=[50] * 5, netIncome=[16] * 5, pretaxIncome=[20] * 5), **values)
-        Path(self.folder, f"{symbol}.json").write_text(json.dumps({"quarterly": {"end": list(ends), "values": values}}))
+        Path(self.folder, f"{symbol}.json").write_text(json.dumps(
+            {"currency": "USD", "quarterly": {"end": list(ends), "values": values}}))
 
 
 class MarginTest(Base):
@@ -166,6 +167,15 @@ class ProductTest(Base):
         said = "假設流失三分之一，完全沒有銷售會少25.0%[Q1]；淨利少8.3%。"
         self.assertEqual(self.answer("對手降價搶走止痛針訂單", said, .083)["evidence"], said)
 
+    def test_a_business_being_sold_takes_its_costs_with_it(self):
+        sold = self.answer("公司宣布出售止痛針業務，之後不再貢獻營收", "該業務占10%，假設完全停賣，淨利少25.0%[Q1]。", .25)
+        self.assertEqual(sold["affectedEarningsRatio"], .1)  # its share of sales, not its whole gross profit
+        self.assertTrue(sold["evidence"].endswith("所以只假設它的獲利率和全公司一樣，年度淨利約少 10.0%。"))
+        rival = self.answer("對手降價搶走訂單，情境是", "假設完全停賣，淨利減少25.0%[Q1]。", .25)
+        self.assertEqual(rival["affectedEarningsRatio"], .125)  # naming the size asked for is not a threat
+        banned = self.answer("止痛針恐遭召回，公司也考慮出售該業務", "假設完全停賣，淨利減少25.0%[Q1]。", .25)
+        self.assertEqual(banned["affectedEarningsRatio"], .25)
+
 
 class ProductSalesParserTest(unittest.TestCase):
     revenue = "us-gaap:RevenueFromContractWithCustomerExcludingAssessedTax"
@@ -208,6 +218,13 @@ class CashContextTest(Base):
         self.write(**base, operatingCashFlow=[16] * 5, totalDebt=[50] * 5)
         latest = pe.reported_trend("TEST", self.folder)[0]
         self.assertFalse({"fourQuarterOperatingCashToNetIncome", "totalDebtYoY"} & latest.keys())
+
+    def test_a_year_of_net_income_sets_the_scale_for_announced_amounts(self):
+        self.write(netIncome=[1e6, 2e6, 3e6, 4e6, 5e6])
+        self.assertEqual(pe.yearly_net_income("TEST", self.folder), "USD 14 million")
+        self.write(netIncome=[1e6, None, 3e6, 4e6, 5e6])
+        self.assertIsNone(pe.yearly_net_income("TEST", self.folder))
+        self.assertIsNone(pe.yearly_net_income("NONE", self.folder))
 
 
 if __name__ == "__main__":
