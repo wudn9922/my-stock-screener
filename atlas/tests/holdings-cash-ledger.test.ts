@@ -113,6 +113,16 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     const emptied={...opened,cashAdjustments:[...opened.cashAdjustments!,{id:other,at:'2026-12-21T03:00:00.000Z',amount:'-250000',note:'提出'}]};
     expect(accountPrincipal(emptied,rows(holding('1000')),new Set(),source())).toMatchObject({principal:'0',percent:null});
   });
+  it('restarts from the typed total when cash was entered with the stock already in it',()=>{
+    // 250,000 of total funds was typed as cash, on top of stock that cost 100,000.
+    const wrong:HoldingAccount={...account,principal:'100000',principalOpening:[['2330.TW','1000','100']],
+      cashAdjustments:[{id:noteId,at:when,amount:'250000',note:'券商起始現金',opening:true,openingCash:'250000'}]};
+    expect(accountPrincipal(wrong,rows(holding('1000')),new Set(),source())).toMatchObject({principal:'350000',cash:'250000'});
+    // Saving that total as the principal starts over; the earlier cash entry no longer counts.
+    const later='2026-12-23T04:30:00.000Z', fixed:HoldingAccount={...wrong,principal:'250000',principalSetAt:later};
+    expect(accountPrincipal(fixed,rows(holding('1000')),new Set(),source()))
+      .toMatchObject({principal:'250000',cash:'150000',total:'270000',percent:'8'});
+  });
   it('keeps a fill booked after the start but made before it out of the profit',()=>{
     const opened:HoldingAccount={...account,principal:'100000',principalOpening:[],
       cashAdjustments:[{id:noteId,at:when,amount:'50000',note:'券商起始現金',opening:true,openingCash:'150000'}]};

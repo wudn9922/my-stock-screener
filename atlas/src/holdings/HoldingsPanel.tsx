@@ -35,7 +35,7 @@ import { PositionHistory } from './PositionHistory';
 import { MexcPrincipal } from './MexcPrincipal';
 import { exchangeMetrics } from './mexcMetrics';
 import { HoldingsTotals } from './HoldingsTotals';
-import { accountPrincipal, principalByCurrency } from './principal';
+import { accountPrincipal, principalByCurrency, sharedCapital, sharesCapital } from './principal';
 import { useOwnedCashLedgers } from './useOwnedCashLedgers';
 import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './PrincipalSummary';
 import { retainQuotes, retainRates } from './quoteRetention';
@@ -264,6 +264,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       ];
     }),
   );
+  const shared = sharedCapital(document.accounts);
   const principalGroups = principalByCurrency(
     document.accounts.map((entry) => entry.account).filter((a) => !exchangeAccounts.has(a.id)),
     all,
@@ -424,8 +425,9 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       {shownAccounts.map((entry) => {
         const accountRows = rowsOf(entry.account.id);
         const accountHidden = hiddenRows.filter((row) => row.holding.accountId === entry.account.id);
-        const principal = accountPrincipal(entry.account, accountRows, pendingAccounts,
-          cashLedgers.get(entry.account.id), evaluated);
+        // Shared Taiwan capital covers every Taiwan position, so it is only correct against all of them.
+        const principal = entry === shared?.owner ? principalGroups.get(entry.account.currency)
+          : accountPrincipal(entry.account, accountRows, pendingAccounts, cashLedgers.get(entry.account.id), evaluated);
         const exchange = exchangeAccounts.get(entry.account.id);
         return (
           <section
@@ -919,7 +921,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       )}
       {selected && (
         <section className="console-card" aria-label="帳戶設定">
-          <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account} linked={cashLedgers.has(selected.account.id)}
+          <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account}
+            sharedFrom={shared?.sharing.includes(selected) ? shared.owner.account.name : undefined}
+            alsoSet={sharesCapital(selected.account.currency) && selected.account.principal !== undefined
+              && document.accounts.some(({ account }) => account.id !== selected.account.id && sharesCapital(account.currency) && account.principal !== undefined)}
+            linked={cashLedgers.has(selected.account.id)}
             disabled={blocked || editing || creating || connecting || mexcSnapshot.loading}
             onAdjust={async (adjustment) => {
               setBusy(true);
