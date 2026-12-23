@@ -208,6 +208,11 @@ describe('scenario PE', () => {
     const demand = { ...margin, kind: 'demand-drop', source: 'official-quarterly-demand' };
     expect(scenarioSchema.parse({ ...input, quantitativeCitations: [demand] }).affectedEarningsRatio).toBe(.235);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...demand, source: margin.source }] }).success).toBe(false);
+    for (const [kind, source] of [['margin-year', 'official-quarterly-margin-year'], ['other-income', 'official-quarterly-other-income']]) {
+      const row = { ...margin, kind, source };
+      expect(scenarioSchema.parse({ ...input, quantitativeCitations: [row] }).affectedEarningsRatio).toBe(.235);
+      expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...row, source: margin.source }] }).success).toBe(false);
+    }
     const interest = { ...margin, kind: 'interest-cost', source: 'official-quarterly-debt' };
     expect(scenarioSchema.parse({ ...input, quantitativeCitations: [interest] }).affectedEarningsRatio).toBe(.235);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...interest, source: margin.source }] }).success).toBe(false);

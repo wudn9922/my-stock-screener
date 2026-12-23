@@ -387,7 +387,8 @@ def main(argv=None):
         names = [name for name in names if name in ROUTES or name in listed]
         if not names and not evidence_only:
             raise pe.Invalid("No chosen free model is listed at zero price")
-        factories = {name: make_providers(session, env, name, args.count, deadline, book=book,
+        # Room for one rewrite per stock, the same as the daily analysis asks for.
+        factories = {name: make_providers(session, env, name, args.count * 2, deadline, book=book, polish=True,
                                           json_mode=listed.get(name, True)) for name in names}
         out = Path(args.out)
         rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count,
