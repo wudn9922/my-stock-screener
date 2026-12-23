@@ -261,3 +261,26 @@ test('[P10-READER] retained warning explains the actual data day; a fresh warnin
   await expect(card.locator('time[datetime="2026-12-21"]').filter({ visible: true })).toBeVisible();
   await expect(message).toHaveCount(0);
 });
+
+test('TW breakout card shows the retail leveraged ETF line without opening the detail; US does not', async ({ page }) => {
+  await mockSite(page);
+  const market = payload.markets.us;
+  await page.route('**/my-stock-screener/report/breakout-warning.json', route => route.fulfill({ json: { ...payload, markets: { tw: market, us: market } } }));
+  await page.route('**/my-stock-screener/report/retail-leverage.json', route => route.fulfill({ json: {
+    version: 1, asOf: '2026-12-22', params: { sumDays: 20, percentileWindow: 504, hotPercentile: 95, horizonDays: 40, drawdown: .07 },
+    latest: { date: '2026-12-22', netBuy: 57_000_000_000, pct: 97.2, hot: true, hotDays: 3 },
+    stats: { episodes: 13, hits: 7, baseHitRate: .2056, list: [] } } }));
+  await page.goto('./?page=markets&market=tw');
+  const card = page.getByTestId('breakout-warning-card');
+  const line = card.locator('.bw-retail');
+  await expect(line.locator('summary')).toContainText('散戶正二買超：過熱 · 近兩年 P97');
+  // WebKit reports the 44px row as 43.99998 because of its fractional page offset.
+  expect(Math.round((await line.locator('summary').boundingBox())!.height * 100) / 100).toBeGreaterThanOrEqual(44);
+  await line.locator('summary').click();
+  await expect(line).toContainText('過去 13 次過熱');
+  await expect(line.getByText('不是買進或賣出訊號')).toBeVisible();
+  expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+  await page.goto('./?page=markets&market=us');
+  await expect(card).toHaveAttribute('data-ready', '');
+  await expect(line).toHaveCount(0);
+});
