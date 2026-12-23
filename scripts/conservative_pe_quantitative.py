@@ -461,7 +461,7 @@ def earnings_history_receipts(public, today, *, financials=None):
         latest = trailing_sums(days, net)[-1]
         if latest is not None and latest <= 0:
             return []  # already losing money: last year's profit says nothing about today
-        if (baseline.get("basis") == "ttm" and days[-1].isoformat() == baseline["end"]
+        if (newest_quarters(baseline, days[-1].isoformat())
                 and 0 <= (today - days[-1]).days <= HISTORY_MAX_AGE_DAYS):
             found = history_downside(days, net, revenue)
             unusual = unusual_gain(days, net, pretax, operating) if found else 0.0
@@ -549,6 +549,10 @@ DEMAND_MARKET = {"TW": 0.13, "US": 0.05}
 # A Taiwan company whose own worse years barely shrank: the worst fifth of its next years (2010-2026, about 25,000
 # quarters) fell about 8% (own fall under 3%) or 11% (3 to 8%), not the market's 13%.
 DEMAND_STEADY_TW = ((0.03, 0.08), (0.08, 0.11))
+# When the newest quarter is already below a year earlier, the worst fifth of next years (2010-2026, about 37,000
+# Taiwan and 48,000 US quarters) depends on that fall far more than on the company's own past.
+DEMAND_FALLING = {"TW": ((0.3, 0.3), (0.2, 0.2), (0.1, 0.15), (0.05, 0.11)), "US": ((0.3, 0.3), (0.2, 0.2), (0.1, 0.14), (0.05, 0.09))}
+DEMAND_FALLING_LEVERAGE = 4  # costs that visibly shrink with revenue (Comcast's programming) make a larger sum mean nothing
 DEMAND_MAX = 0.3
 DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to mean anything
 # Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
@@ -574,8 +578,19 @@ def with_tax(pretax, net, tax):
     return [p if p is not None else None if None in (n, t) else n + t for p, n, t in zip(pretax, net, tax, strict=True)]
 
 
+def newest_quarters(baseline, end):
+    """The statements' last quarter is the baseline's own, or newer than a baseline that is still last year's report.
+
+    A size is a share of net income, so a share of the last four quarters also holds for last year's earnings."""
+    if not isinstance(end, str) or not isinstance(baseline.get("end"), str):
+        return False
+    if baseline.get("basis") == "ttm":
+        return end == baseline["end"]
+    return baseline.get("basis") == "annual" and 0 < (date.fromisoformat(end) - date.fromisoformat(baseline["end"])).days < 366
+
+
 def quarter_columns(public, names, financials=None):
-    """(quarter ends, one list per name) when the last quarter is the report's own TTM baseline, else None."""
+    """(quarter ends, one list per name) of the last five quarters when they fit the report's baseline, else None."""
     baseline = public.get("baseline") or {}
     try:
         data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
@@ -583,8 +598,7 @@ def quarter_columns(public, names, financials=None):
         ends, values = data["quarterly"]["end"], data["quarterly"]["values"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if (baseline.get("basis") != "ttm" or not isinstance(ends, list) or len(ends) < 5 or ends[-1] != baseline.get("end")
-            or not isinstance(values, dict)):
+    if not isinstance(ends, list) or len(ends) < 5 or not isinstance(values, dict) or not newest_quarters(baseline, ends[-1]):
         return None
     days = [iso_day(v) if isinstance(v, str) else None for v in ends[-5:]]
     # Costco and other 52-week retailers close quarters of 12, 12, 12 and 16 weeks; four of them are still one year.
@@ -667,7 +681,12 @@ def demand_receipts(public, today, *, financials=None):
     market = DEMAND_MARKET["TW" if taiwan else "US"]
     steady = taiwan and len(changes) >= HISTORY_MIN and next((size for limit, size in DEMAND_STEADY_TW if own < limit), None)
     market = steady or market
-    fall = round(min(DEMAND_MAX, max(own, market)), 3)
+    year_ago, newest = found[1][0][0], revenue[-1]
+    now = 1 - newest / year_ago if year_ago and year_ago > 0 else 0
+    falling = 0 if leverage > DEMAND_FALLING_LEVERAGE else next(
+        (size for limit, size in DEMAND_FALLING["TW" if taiwan else "US"] if now >= limit), 0)
+    falling = falling if falling > max(own, market) else 0
+    fall = round(min(DEMAND_MAX, max(own, market, falling)), 3)
     raw = fall * leverage
     share = round(min(HISTORY_CAP, raw), 3)
     number, end = f"{share * 100:.1f}%", found[0][-1]
@@ -675,9 +694,11 @@ def demand_receipts(public, today, *, financials=None):
     once = "" if last is None else f"，最近一次是截至 {quarter_label(days[last])}的一年，少 {(1 - yearly[last] / yearly[last - 4]) * 100:.1f}%"
     excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利是稅前淨利的 {leverage:.1f} 倍，費用省不下來時，"
                f"營收每少 1%，淨利約少 {leverage:.1f}%；假設年營收少 {fall * 100:.1f}%"
-               + (f"（公司自己較差年度的減幅{once}）" if own >= market else "（公司營收很少衰退，用同類公司較差年度的減幅）" if steady else "（全市場較差年度的減幅）")
+               + (f"（最近一季營收已比去年同季少 {now * 100:.1f}%，這是過去同樣正在下滑的公司下一年較差的減幅）" if falling
+                  else f"（公司自己較差年度的減幅{once}）" if own >= market else "（公司營收很少衰退，用同類公司較差年度的減幅）" if steady else "（全市場較差年度的減幅）")
                + f"、毛利率不變，淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "")
-               + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。這是假設，不代表營收已經下滑。")
+               + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。"
+               + ("這是假設。" if falling else "這是假設，不代表營收已經下滑。"))
     return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
@@ -781,9 +802,46 @@ def other_income_receipts(public, today, *, financials=None):
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
 
+OPERATING_MIN_SHARE = 0.03
+
+
+def operating_receipts(public, today, *, financials=None):
+    """One computed row when a large charge outside the business hides the last four quarters: the business alone.
+
+    A company whose last four quarters are a loss keeps last year's earnings as its baseline (Fiserv after a goodwill
+    write-down), so no other size fits: how much less the business itself earned than in that year does."""
+    url, baseline = trend_url(public), public.get("baseline") or {}
+    if url is None or baseline.get("basis") != "annual":
+        return []
+    found = quarter_columns(public, ("netIncome", "operatingIncome", "pretaxIncome"), financials)
+    if found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    net, operating, pretax = (column[1:] for column in found[1])
+    if None in net + operating + pretax or sum(net) > 0 or min(operating) <= 0:
+        return []
+    days, (yearly,) = quarter_history(public, ("operatingIncome",), financials)
+    then = next((value for day, value in zip(days, yearly, strict=True) if day and day.isoformat() == baseline.get("end")), None)
+    if not then or then <= 0:
+        return []
+    raw, end = 1 - sum(operating) / then, found[0][-1]
+    share = round(min(HISTORY_CAP, raw), 3)
+    if share < OPERATING_MIN_SHARE:
+        return []
+    number = f"{share * 100:.1f}%"
+    unit = "百萬美元" if baseline.get("currency") == "USD" else "百萬元"
+    outside, i = min((p - o, i) for i, (p, o) in enumerate(zip(pretax, operating, strict=True)))
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季營業利益 {sum(operating) / 1e6:,.0f} {unit}，比基準的 {baseline['end']} 年度 "
+               f"{then / 1e6:,.0f} {unit}少 {raw * 100:.1f}%；近四季淨利是虧損，因為截至 {found[0][i + 1]} 那季業外損失 {-outside / 1e6:,.0f} {unit}"
+               f"（季報沒有細分，未算進幅度）；假設本業維持近四季的水準、其他不變，淨利約少 {number}"
+               + ("（以五成為上限）" if raw > HISTORY_CAP else "") + "。")
+    return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+
+
 def own_size_receipts(public, today, *, financials=None):
     """The computed sizes of one company's own risks, the most specific first."""
-    margin = margin_receipts(public, today, financials=financials)
+    margin = (operating_receipts(public, today, financials=financials)
+              or margin_receipts(public, today, financials=financials))
     return [*margin, *([] if margin else margin_year_receipts(public, today, financials=financials)),
             *demand_receipts(public, today, financials=financials), *other_income_receipts(public, today, financials=financials)]
 

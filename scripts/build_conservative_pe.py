@@ -47,6 +47,7 @@ UTC = dt.timezone.utc
 SYMBOL = re.compile(r"^(?:[0-9]{4,6}[A-Z]?\.(?:TW|TWO)|[A-Z][A-Z0-9-]{0,14})$")
 CONFIG = ROOT / "config/conservative-pe-providers.json"
 FINANCIALS = ROOT / "docs/report/financials"
+TAIWAN_CATALOG = ROOT / "atlas/public/symbols/taiwan.json"
 MONTHLY_REVENUE = ROOT / "docs/report/tw-monthly-revenue.json"
 US_SEGMENTS = ROOT / "docs/report/fundamentals/us-segments.json"
 BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis", "adrRatio")
@@ -470,7 +471,7 @@ def bing_feed(session, query, language, alias, ticker, today, days):
         if not row:
             continue
         text = " ".join(re.sub(r"<[^>]+>", " ", item.findtext("description", "")).split())
-        if alias in text if language else names_company(alias, ticker, text):  # otherwise it is the site's own boilerplate
+        if names_taiwan_company(alias, text) if language else names_company(alias, ticker, text):  # otherwise it is the site's own boilerplate
             row["snippet"] = text[:SNIPPET_CHARS[language]]
         found.setdefault(url, row)
     return found
@@ -494,6 +495,31 @@ def rss_rows(response):
     return root.findall("./channel/item")
 
 
+@lru_cache(maxsize=1)
+def taiwan_names():
+    """Names of listed Taiwan companies, without the marks an exchange adds (-KY, *, -創)."""
+    try:
+        rows = json.loads(TAIWAN_CATALOG.read_text(encoding="utf-8"))["entries"]
+        names = {re.sub(r"\*?-(?:KY|DR|創)$|\*$", "", row["name"].strip()) for row in rows if row["kind"] == "stock"}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return frozenset()
+    return frozenset(name for name in names if len(name) >= 3 and not name.endswith("股"))
+
+
+COUNTRY_PAIR = re.compile(r"[中美日韓台菲印越泰英法德俄澳]{2}")
+DIPLOMACY = re.compile(r"南海|海警|海巡|外交|領海|仁愛礁|黃岩島|軍演|總統|兩國|雙邊|會談")
+
+
+def names_taiwan_company(alias, text):
+    """Whether a Chinese text names this company, not a mainland share under special treatment (*ST東洋), a longer
+    listed name that starts the same (中菲行 for 中菲, 長榮航 for 長榮) or two countries (中菲南海)."""
+    for longer in taiwan_names():
+        if alias in longer and longer != alias:
+            text = text.replace(longer, " ")
+    return (alias in text and not re.search(r"ST\s?" + re.escape(alias), text)
+            and not (COUNTRY_PAIR.fullmatch(alias) and DIPLOMACY.search(text)))
+
+
 def headline_row(url, title, source, published, language, alias, ticker, today, days):
     """The row for a dated headline about this company's business, or None."""
     try:
@@ -503,9 +529,7 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
     if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
-    # "*ST東洋" is a mainland share under special treatment, not the Taiwan company of that name.
-    matches = (alias in title and not re.search(r"ST\s?" + re.escape(alias), title) if language
-               else names_company(alias, ticker, title))
+    matches = names_taiwan_company(alias, title) if language else names_company(alias, ticker, title)
     finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
         r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
     if not (matches and (finance or SUBSTANTIVE_NEWS.search(title) or RISK_NEWS.search(title)) and 0 <= (today - day).days <= days):
@@ -2209,7 +2233,8 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-now quantitativeSource is computed by the program: how much yearly net earnings fall if "
                   "the latest quarter's lower margin lasts a year (毛利率, or 稅前利益率 for a bank, insurer or landlord; use the "
-                  "excerpt's own name for it). A margin that has just dropped this far is usually "
+                  "excerpt's own name for it); when its excerpt compares 營業利益 with last year's, the net loss holds a large 業外 charge "
+                  "that is not in the size: say in one sentence how large it was and, if the evidence says so, what it was. A margin that has just dropped this far is usually "
                   "this company's biggest risk: unless the evidence shows a larger one, build the concern on it, give its "
                   "supplied cause (raw material, price, product mix, exchange rate, credit losses, claims, interest cost), say whether that cause is still there, "
                   "and cite this source alone. Input:\n" + delimiter)
@@ -2263,8 +2288,8 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " company.netIncomeMove is worked out by the program from the statements: which lines moved the "
                   "latest quarter's net income against a year earlier. Use it to say in plain words what pulled earnings down or "
-                  "held them up (毛利, 費用, 業外, 稅) instead of writing that the cause is unknown; when 業外 or tax moved it, do not "
-                  "blame the business. Context, not a quantitativeSource. Input:\n" + delimiter)
+                  "held them up (毛利, 費用, 業外, 稅) instead of writing that the cause is unknown; when 業外 or tax moved it, "
+                  "write that in evidence and do not blame the business. Context, not a quantitativeSource. Input:\n" + delimiter)
     if limit > MAX_PROMPT_BYTES:  # The smallest free tiers have no room for this.
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " Keep directions straight: revenue growing faster than expenses widens margins; a margin is falling only when it is "
@@ -2280,8 +2305,9 @@ def build_prompt(public, news, segments, row=None):
                   "the ratio. Input:\n" + delimiter)
     if any(row.get("excerpt") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix + " A news item with an excerpt is the company's own SEC filing: an earnings release, or the "
-                  "lawsuits and contingencies note of its latest 10-Q or 10-K (amounts, settlements, rulings, reserves); "
+        prompt = (prefix + " A news item with an excerpt is the company's own SEC filing: an earnings release, management's "
+                  "discussion in its latest 10-Q or 10-K (its own reasons for what got worse: name the one that bears most on yearly "
+                  "earnings, with its figure), or the lawsuits and contingencies note (amounts, settlements, rulings, reserves); "
                   "read it before the headlines and cite its id like any news item. Input:\n" + delimiter)
     if any(row.get("snippet") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
@@ -3635,6 +3661,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     tw = tw_mops.load_evidence(public, current, days=max(window, tw_mops.REFRESH_TENORS))
     releases = sec_releases.load(public, current.date(), days=window, limit=2 if window > REFRESH_DAYS else 1)
     legal = sec_releases.load_legal(public, current.date())
+    why = sec_releases.load_discussion(public, current.date())
     # Trusted dated official receipts take precedence by source category.
     # Reviewed issuer fallbacks remain distinct for categories not found.
     primary_kinds = {fact["kind"] for fact in tw.facts}
@@ -3651,7 +3678,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
              + quantitative.interest_and_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
-    filing_context = (bool(tw.risk or tw.notices or releases or legal)
+    filing_context = (bool(tw.risk or tw.notices or releases or legal or why)
                       or isinstance(segments, dict) and bool(segments.get("riskFactors")))
     unavailable = None
 
@@ -3709,6 +3736,11 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         position = len(releases)
         news = [*news[:position], row, *(item for item in news[position:] if item["url"] != row["url"])]
         news = news[:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
+    if why:
+        # Management's own reasons for what got worse in the quarter, right after its earnings releases.
+        row = dict(url=why["url"], date=why["date"], publisher="SEC EDGAR", excerpt=why["excerpt"],
+                   title=f"{name} management's discussion of the quarter ({why['form']})"[:300])
+        news = [*news[:len(releases)], row, *news[len(releases):]][:FIRST_NEWS_LIMIT if window > REFRESH_DAYS else 8]
     products = sec.products(public, current.date()) if isinstance(sec, SecSegments) else None
     sized = quantitative.product_receipts(public, products, [f"{row.get('title', '')} {row.get('excerpt', '')} {row.get('snippet', '')}"
                                                              for row in news])
@@ -3722,7 +3754,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
         raise NoEvidence("No recent public evidence")
     facts = quantitative.without_small_revenue_dips(facts)
     print(f"evidence symbol={public['symbol']} window={window} headlines={sum(row.get('publisher') != 'SEC EDGAR' for row in news)} "
-          f"sec_releases={len(releases)} legal_note={int(bool(legal))} facts={len(facts)} "
+          f"sec_releases={len(releases)} legal_note={int(bool(legal))} discussion={int(bool(why))} facts={len(facts)} "
           f"segments={'yes' if isinstance(segments, dict) else 'no'}", flush=True)
     return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
                                             announcement_coverage=tw.coverage_days if public["market"] == "TW" else None,
