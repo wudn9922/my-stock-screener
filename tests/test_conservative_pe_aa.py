@@ -393,7 +393,7 @@ class MainTests(unittest.TestCase):
             path = Path(directory) / "summary"
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                    "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test",
-                   "CONSERVATIVE_PE_AA_OPENROUTER_KEY": KEY}
+                   "CONSERVATIVE_PE_AA_OPENROUTER_KEY": KEY, "OPENROUTER_API_KEY": ""}  # the workflow sets it empty
             with (patch.dict(os.environ, env, clear=True),
                   patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
                   patch.object(m, "public_symbols", return_value=["AAA", "BBB"]),

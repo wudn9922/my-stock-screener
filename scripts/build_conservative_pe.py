@@ -3890,7 +3890,7 @@ def main():
             except catalog.Unavailable:
                 free_picks = []
             left = aa.openrouter_free_left(session, free_key) if free_picks else None
-            if left is not None and left[0] > 0 and env.get("OPENROUTER_API_KEY", free_key).strip() == free_key:
+            if left is not None and left[0] > 0 and (env.get("OPENROUTER_API_KEY") or free_key).strip() == free_key:
                 env["OPENROUTER_API_KEY"] = free_key
                 limit = min(50, state["providers"].get(AA_ROUTE, 0) + left[0])
                 providers.add_route(aa_openrouter_provider(free_picks[0][1], limit))
