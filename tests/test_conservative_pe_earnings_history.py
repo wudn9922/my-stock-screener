@@ -159,6 +159,33 @@ class EarningsHistoryTest(unittest.TestCase):
         sound = facts + "假設重演壞年份，淨利減少8.0%[Q1]。"
         self.assertEqual(self.answer(sound, .08)["evidence"], sound)
 
+    def test_a_broken_citation_of_a_supplied_scenario_keeps_that_scenario(self):
+        url = "https://mops.twse.com.tw/mops/web/t163sb04"
+        history = q.source_row("earnings-history", q.HISTORY_SOURCE, url, END,
+                               "依季報計算：假設淨利減少 8.0%。這是歷史幅度。", "8.0%", .08, period="2026Q3")
+        margin = q.source_row("margin-now", "official-quarterly-margin", url, END,
+                              "依季報計算：最近一季毛利率 10.6%；假設接下來一年毛利率都停在最近一季、營收不變，淨利約少 24.0%。回測。",
+                              "24.0%", .24, period="2026Q3")
+        news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="測試 接單")]
+        with patch.object(pe, "reported_trend", return_value=None):
+            _, sources, _ = pe.build_prompt(dict(public(), companyName="測試", baseline=dict(
+                eps=10, basis="ttm", end=END, annualEnd="2025-12-31", currency="TWD", shareBasis="tw", adrRatio=None)),
+                q.EvidenceNews(news, [margin, history]), None)
+        ids = {row["kind"]: row["id"] for row in sources.quantitative}
+        for ratio, kind in ((.24, "margin-now"), (.3, "earnings-history")):
+            with self.subTest(ratio=ratio):
+                result = pe.validate_answer(json.dumps(dict(
+                    concern="毛利率下滑，若持續一年淨利約少24%", evidence="第3季毛利率10.6%。", affectedEarningsRatio=ratio,
+                    confidence="low", news=["N1"], segmentEvidence=None, riskEvidence=None,
+                    quantitativeEvidence=[{"id": ids["margin-now"], "number": "24.0%"}])), sources, None)
+                self.assertEqual([row["id"] for row in result["quantitativeCitations"]], [ids[kind]])
+                self.assertEqual(result["affectedEarningsRatio"], {"margin-now": .24, "earnings-history": .08}[kind])
+        self.assertIn(f"假設接下來一年毛利率都停在最近一季、營收不變，淨利約少 24.0%[{ids['margin-now']}]；這是假設",
+                      pe.validate_answer(json.dumps(dict(
+                          concern="毛利率下滑", evidence="第3季毛利率10.6%。", affectedEarningsRatio=.24, confidence="low",
+                          news=["N1"], segmentEvidence=None, riskEvidence=None, quantitativeEvidence=[])),
+                          sources, None)["evidence"])
+
     def test_a_one_segment_companys_whole_income_is_not_a_size(self):
         text = "single reportable segment; consolidated operating income 462,887,000 USD"
         url = "https://www.sec.gov/Archives/edgar/data/1/000000000126000028/x-20260626.htm"

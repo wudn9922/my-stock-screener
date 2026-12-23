@@ -177,6 +177,8 @@ def provider_scores(ranking, rows):
     scores = {}
     for key, row in rows.items():
         value = ranking.score(row["model"], provider_effort(row))
+        if value is None:
+            value = TESTED_FREE.get(row["model"])
         if value is not None:
             scores[key] = value
     return scores
@@ -227,8 +229,14 @@ def report_score(ranking, report, rows):
     return None
 
 
+# AA does not rate these. Scored against the same rubric on 2026-12-23, Particle 1 averaged about 78 on 8 stocks
+# and DeepSeek V4.1 Flash 1214 (AA 36) about 71 on 6 of them. The number is our placement on the AA scale: just above DeepSeek, by less
+# than MIN_GAIN, so it never rewrites a DeepSeek report on score alone.
+TESTED_FREE = {"particle-ai/particle-1:free": 38.0}
+
+
 def free_openrouter_models(ranking, catalog_rows):
-    """Zero-price ':free' OpenRouter models that AA rates, best first: [(score, id)]."""
+    """Zero-price ':free' OpenRouter models that AA rates or we tested, best first: [(score, id)]."""
     picks = []
     for row in catalog_rows:
         if not isinstance(row, dict):
@@ -241,6 +249,8 @@ def free_openrouter_models(ranking, catalog_rows):
                 or any(str(v) not in ("0", "0.0") for k, v in pricing.items() if k not in ("discount",))):
             continue
         score = ranking.score(model)
+        if score is None:
+            score = TESTED_FREE.get(model)
         if score is not None:
             picks.append((score, model))
     return sorted(picks, key=lambda item: (-item[0], item[1]))
