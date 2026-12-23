@@ -9,6 +9,7 @@ it did in the last week is an alert, and "since" lets the watchdog tell about it
 from __future__ import annotations
 
 from datetime import timedelta, timezone
+import json
 import math
 from pathlib import Path
 import sys
@@ -19,6 +20,9 @@ import build_financials_tw_finmind as statements  # noqa: E402
 import build_fundamentals_tw as tw  # noqa: E402
 from build_valuation_us import finite_number, read_json  # noqa: E402
 
+# US ADSs of 10-K filers: the file is per ordinary share, Yahoo and the quote per ADS (the site converts, usAds.ts)
+ADS_SHARES = {symbol: entry["shares"] for symbol, entry in json.loads(
+    (Path(__file__).resolve().parents[1] / "config/us-ads-ratios.json").read_text(encoding="utf-8"))["ratios"].items()}
 TAIPEI = timezone(timedelta(hours=8))
 YEARS = 3                       # newest years compared
 MAX_LISTED = 10
@@ -91,7 +95,7 @@ def newest_shares(quarterly):
     return None
 
 
-def american(document, record, market_cap, price):
+def american(document, record, market_cap, price, per_ads=1):
     annual, quarterly = Rows(document, "annual"), Rows(document, "quarterly")
     result = {name: [False, None] for name in CHECKS if name.startswith("us-")}
 
@@ -113,12 +117,12 @@ def american(document, record, market_cap, price):
     stated, end = finite_number(record.get("epsAnnual")), record.get("annualPeriodEnd")
     if stated is not None and end in annual.ends:
         i = annual.ends.index(end)
-        ours = [value for value in (annual.value("epsDiluted", i), annual.value("epsBasic", i)) if value is not None]
+        ours = [value * per_ads for value in (annual.value("epsDiluted", i), annual.value("epsBasic", i)) if value is not None]
         if ours:
             note("us-annual-eps", all(off(value, stated, 0.05, 0.05) for value in ours) and f"{end}：{stated:g}，財報 {ours[0]:g}")
     shares = newest_shares(quarterly)
     if shares and market_cap and price:
-        gap = market_cap / price / shares
+        gap = market_cap / price / shares * per_ads
         note("us-shares", abs(math.log(gap)) > math.log(1.35) and f"市值 ÷ 股價是財報股數的 {gap:.3g} 倍")
     return {name: tuple(pair) for name, pair in result.items()}
 
@@ -146,7 +150,8 @@ def compare(report):
             if market == "TW":
                 found = taiwan(document, official.get(symbol.split(".")[0]) or {})
             elif document.get("currency") == "USD" and not fin.foreign_filer(document):
-                found = american(document, valuation.get(symbol), finite_number(cap), finite_number(price))
+                found = american(document, valuation.get(symbol), finite_number(cap), finite_number(price),
+                                 ADS_SHARES.get(symbol, 1))
             else:
                 continue            # filed in another currency or per ordinary share: nothing to compare one to one
             for name, (compared, text) in found.items():

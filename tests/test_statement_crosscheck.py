@@ -86,6 +86,13 @@ class CompareTests(unittest.TestCase):
         self.official = {"1101": {"2025Q4": [1, 1, 1, cross.tw.FLAG_OPENAPI]}}                   # preliminary figures
         self.assertEqual({name: tuple(value) for name, value in self.found().items()}, {name: (0, []) for name in cross.CHECKS})
 
+    def test_an_ads_of_a_10k_filer_is_compared_per_ads(self):
+        beone = document(income=286.933e6, parts=(71.73e6,) * 4, eps=0.19, shares=1_525e6)       # 1 ADS = 13 shares
+        self.add("ONC", beone, cap=52_500e6, price=447.76, eps=2.47)
+        self.add("OTHER", beone, cap=52_500e6, price=447.76, eps=2.47)
+        found = self.found()
+        self.assertEqual([[row[1] for row in found[name][1]] for name in ("us-annual-eps", "us-shares")], [["OTHER"], ["OTHER"]])
+
     def test_rounding_and_one_missing_quarter_are_no_difference(self):
         self.add("ROUND", document(income=4_001e6, eps=4.0), eps=4.04)
         gap = document(income=9_000e6)

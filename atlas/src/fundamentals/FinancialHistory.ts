@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { reportUrl } from '../report/loadReport';
 import { INDEX_SYMBOL_REGEX, TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
+import { onAdsBasis } from './usAds';
 
 /**
  * Per-symbol statement history (`report/financials/<KEY>.json`, written by atlas/scripts/build_financials.py
@@ -570,7 +571,7 @@ const historySchema = z
         markHistoricalStatement(history, raw.annual, 'annual');
       }
     }
-    return history;
+    return onAdsBasis(history);
   });
 
 /**
