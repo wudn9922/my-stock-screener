@@ -144,6 +144,22 @@ class StoredFileTests(unittest.TestCase):
                          [976_122 * K, 980_170 * K, 1_018_308 * K, 1_058_366 * K,
                           1_069_852 * K, 1_163_757 * K, 1_304_778 * K, 1_426_570 * K])
 
+    def test_yahoo_periods_without_a_total_take_the_sum_of_their_lines(self):
+        rows = [("2025-12-31", 2025, 4, None, 50, 110), ("2026-03-31", 2026, 1, None, 47, None), ("2026-06-30", 2026, 2, 156, 45, 111)]
+        doc = {**document([], rows), "source": "Yahoo Finance fundamentals-timeseries"}
+        del doc["quarterly"]["src"], doc["annual"]["values"]["revenue"]
+        fixed = consistency.repair_document(doc, "2026-12-23")
+        self.assertEqual(fixed["quarterly"]["values"]["revenue"], [160, None, 156])
+        self.assertEqual(fixed["quality"]["revisions"], [])
+        self.assertIsNone(consistency.repair_document(fixed, "2026-12-24"))
+        # A stored file whose every period lacked it has no revenue column at all.
+        del doc["quarterly"]["values"]["revenue"]
+        self.assertEqual(consistency.repair_document(doc, "2026-12-23")["quarterly"]["values"]["revenue"], [160, None, 156])
+        # SEC's gross profit can leave revenue out: only the period Yahoo gave is filled.
+        mixed = {**document([], rows[:1] + [("2026-06-30", 2026, 2, None, 45, 111)]), "source": "SEC EDGAR companyfacts + Yahoo Finance"}
+        mixed["quarterly"]["src"] = ["sec", "yahoo"]
+        self.assertEqual(consistency.repair_document(mixed, "2026-12-23")["quarterly"]["values"]["revenue"], [None, 156])
+
     def test_nothing_is_written_without_proof_or_outside_the_us(self):
         unproven = document([("2024-12-31", 2024, None, 100, 700, 300), ("2025-12-31", 2025, None, 1100, 750, 350)])
         self.assertIsNone(consistency.repair_document(unproven, "2026-12-22"))
