@@ -34,6 +34,10 @@ function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string) 
     item.id!==exclude && (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
 }
 
+/** Principal plus money moved in or out since it was set, for accounts whose value the exchange reports itself. */
+export const adjustedPrincipal = (account: HoldingAccount) => account.principal === undefined ? undefined
+  : decimalText(new Money(account.principal).plus(adjustmentSum(account, account.principalSetAt)));
+
 type Lots = Map<string, { q: InstanceType<typeof Money>; c: InstanceType<typeof Money> }>;
 /** Fills that happened before the start but were booked after it: the starting cash already has them,
  * the saved opening lots do not. Buys go first; a sale the lots cannot cover changes nothing. */

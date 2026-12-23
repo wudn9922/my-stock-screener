@@ -75,7 +75,9 @@ export class MexcStore {
       this.snapshot.loading ||
       this.snapshot.accountErrors[accountId] === MEXC_ERRORS.credentials ||
       Date.now() < Date.parse(this.snapshot.state.retryAt ?? '') ||
-      Date.now() - Math.max(Date.parse(c.syncedAt), this.spotAttempts.get(accountId) ?? -Infinity) < 300000
+      Date.now() - (this.spotAttempts.get(accountId) ?? -Infinity) < 300000 ||
+      // A reopened page has no total until its own first sync, however recent the saved one is.
+      (accountId in this.snapshot.accountSkippedAssets && Date.now() - Date.parse(c.syncedAt) < 300000)
     )
       return;
     this.spotAttempts.set(accountId, Date.now());

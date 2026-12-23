@@ -790,7 +790,7 @@ export async function handleMexc(
     } catch {
       throw new MexcError('authorization', 403);
     }
-    const row = await database(db, owner, 'finish', {
+    const finished = await database(db, owner, 'finish', {
       purpose: operation,
       accountId,
       requestId,
@@ -800,6 +800,7 @@ export async function handleMexc(
       balances,
       quotes,
     });
+    const row = await confirmUsdt(db, owner, accountId, finished);
     return {
       ...publicState(row),
       document: validateHoldingsDocument(row.document),
@@ -826,6 +827,33 @@ export async function handleMexc(
     throw new MexcError('source', 502);
   } finally {
     clearTimeout(timeout);
+  }
+}
+/** One USDT costs one USDT: a balance that only grew in USDT must not wait for a typed cost. */
+async function confirmUsdt(db: Database, owner: string, accountId: string, row: Record<string, unknown>) {
+  const connection = publicState(row).connections.find((entry) => entry.accountId === accountId);
+  const account = validateHoldingsDocument(row.document).accounts.find((entry) => entry.account.id === accountId);
+  if (!connection?.needsReview || connection.holdingRevision !== account?.revision) return row;
+  const units = (text: string) => {
+    const [whole, part = ''] = text.split('.');
+    return BigInt(whole + part.padEnd(18, '0'));
+  };
+  const costs: Record<string, string> = {};
+  for (const balance of connection.balances) {
+    const held = account.holdings.find((holding) => holding.symbol === balance.symbol);
+    if (balance.asset === 'USDT') costs.USDT = '1';
+    else if (held && units(balance.quantity) <= units(held.quantity)) costs[balance.asset] = held.averageCost;
+    else return row; // A coin that grew still needs the cost its owner paid.
+  }
+  try {
+    return await database(db, owner, 'apply', {
+      accountId,
+      snapshotId: connection.snapshotId,
+      expectedRevision: connection.holdingRevision,
+      costs,
+    });
+  } catch {
+    return row; // The synced balance stands and still offers the manual confirmation.
   }
 }
 function publicState(row: Record<string, unknown>) {

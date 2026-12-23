@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { HoldingAccount, Holding } from '../src/holdings/model';
+import type { HoldingAccount, Holding, HoldingsDocument } from '../src/holdings/model';
 
 const h = vi.hoisted(() => ({
   userId: null as string | null,
@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   valid: true,
   document: { version: 1, accounts: [] } as unknown,
   failure: false,
+  restart: '',
   calls: [] as string[],
 }));
 vi.mock('../src/app/HostingMode', () => ({ SCREENER_HOSTING: true, storageName: (key: string) => `${key}-screener` }));
@@ -41,6 +42,7 @@ beforeEach(() => {
   h.mode = 'none';
   h.valid = true;
   h.failure = false;
+  h.restart = '';
   h.calls = [];
   h.document = { version: 1, accounts: [] };
   disk = new Map();
@@ -67,6 +69,11 @@ beforeEach(() => {
         return new Response(JSON.stringify({ ok: false, error: 'PRIVATE server detail' }), { status: 503 });
       if (body.action === 'holdings.replaceAccount')
         h.document = { version: 1, accounts: [{ account: body.account, holdings: body.holdings, revision: 1 }] };
+      if (body.action === 'holdings.setPrincipal' && h.restart) {
+        const [entry] = (h.document as HoldingsDocument).accounts;
+        h.document = { version: 1, accounts: [{ ...entry!, revision: entry!.revision + 1,
+          account: { ...entry!.account, principal: body.principal, principalSetAt: h.restart } }] };
+      }
       return new Response(JSON.stringify({ ok: true, data: h.document }));
     }),
   );
@@ -174,8 +181,12 @@ describe('holdings use the existing verified storage context', () => {
       await expect(store.setPrincipal(account.id, saved)).rejects.toThrow('無法確認');
       h.failure = false;
       expect(store.getSnapshot().document.accounts[0]!.account.principal).toBe(saved);
+      // A server that stores the amount without starting over must not be reported as done.
+      h.restart = '';
+      await expect(store.setPrincipal(account.id, saved)).rejects.toThrow('沒有重新起算');
+      h.restart = '2026-12-23T07:00:00.000Z';
       await store.setPrincipal(account.id, saved);
-      expect(sent()).toEqual([[again, 7], [again, 7]]); // Never null: nothing is cleared between two requests.
+      expect(sent()).toEqual([[again, 7], [again, 7], [again, 7]]); // Never null: nothing is cleared between two requests.
     }
   });
   it('blocks writes after a failed cloud load and preserves unreadable device data', async () => {

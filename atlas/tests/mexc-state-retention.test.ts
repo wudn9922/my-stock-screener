@@ -58,6 +58,33 @@ describe('account-specific MEXC invalid-key state', () => {
   });
 });
 
+describe('spot refresh of an account outside the selected panel', () => {
+  it('syncs a reopened page at once, then keeps five minutes between syncs', async () => {
+    vi.useFakeTimers({ now: Date.parse('2026-11-05T12:00:40Z') }); // 40 seconds after the saved sync.
+    try {
+      const store = new MexcStore(), syncs = () => h.api.mock.calls.filter(call => call[1] === 'holdings.mexc.sync').length;
+      h.api.mockResolvedValue(state);
+      await store.load();
+      h.api.mockRejectedValue(new Error(MEXC_ERRORS.source));
+      await store.refreshSpot(accountId);
+      expect(syncs()).toBe(1);
+      vi.setSystemTime(Date.parse('2026-11-05T12:04:00Z'));
+      await store.refreshSpot(accountId); // A failed attempt is not repeated every minute.
+      expect(syncs()).toBe(1);
+      vi.setSystemTime(Date.parse('2026-11-05T12:05:41Z'));
+      h.api.mockResolvedValue({ ...state, connections: [{ ...state.connections[0]!, syncedAt: '2026-11-05T12:05:41Z' }],
+        document: { version: 1, accounts: [] } });
+      await store.refreshSpot(accountId);
+      expect(syncs()).toBe(2);
+      vi.setSystemTime(Date.parse('2026-11-05T12:10:00Z'));
+      await store.refreshSpot(accountId);
+      expect(syncs()).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('transient account-specific skipped asset notice', () => {
   it('handles connect, metadata reload, apply and sync without persisting the skipped count', async () => {
     const document = { version: 1, accounts: [] };
