@@ -1,0 +1,11 @@
+{
+  "note": "US-listed ADSs of companies that file 10-K/10-Q: SEC EPS is per ordinary share, the quote is per ADS. shares = ordinary shares per ADS; perAdsBelow = rows with fewer diluted shares than this were filed per ADS (Zai Lab before its 2022 ten-for-one). Checked daily against Yahoo's annual EPS by scripts/statement_crosscheck.py.",
+  "ratios": {
+    "AMRN": { "shares": 20 },
+    "DBVT": { "shares": 5 },
+    "MREO": { "shares": 5 },
+    "ONC": { "shares": 13 },
+    "SLN": { "shares": 3 },
+    "ZLAB": { "shares": 10, "perAdsBelow": 200000000 }
+  }
+}
