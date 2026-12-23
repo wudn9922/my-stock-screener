@@ -100,6 +100,15 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(aa.free_openrouter_models(ranking(), rows),
                          [(52, "meta/muse-ember-1.1:free"), (30, "qwen/qwen3.8-27b:free")])
 
+    def test_a_model_we_tested_is_picked_and_ordered_without_an_aa_score(self):
+        tested = "particle-ai/particle-1:free"
+        free = {"prompt": "0", "completion": "0"}
+        rows = [{"id": "qwen/qwen3.8-27b:free", "pricing": free}, {"id": tested, "pricing": free}]
+        self.assertEqual(aa.free_openrouter_models(ranking(), rows)[0], (aa.TESTED_FREE[tested], tested))
+        self.assertEqual(aa.free_openrouter_models(ranking(), [{"id": tested, "pricing": free | {"completion": "0.1"}}]), [])
+        row = m.aa_openrouter_provider(tested, 50)
+        m.check_openrouter(row)
+        self.assertEqual(aa.provider_scores(ranking(), {m.AA_ROUTE: row}), {m.AA_ROUTE: aa.TESTED_FREE[tested]})
 
     def test_free_orcarouter_models_require_free_ids_and_zero_prices(self):
         self.assertEqual(aa.normalize("z-ai/glm-5.3-flash-free"), "glm-5-3-flash")

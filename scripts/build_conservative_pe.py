@@ -1460,10 +1460,10 @@ FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}:fre
 
 
 def aa_openrouter_provider(model, daily_limit):
-    """Daily route on the best AA-rated zero-price OpenRouter model (e.g. a time-limited offer)."""
+    """Daily route on the best zero-price OpenRouter model that AA rates or we tested."""
     return dict(id=AA_ROUTE, type="openai-compatible", secret="OPENROUTER_API_KEY",
-                base_url="https://openrouter.ai/api/v1", model=model, max_output_tokens=8192,
-                timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=4,
+                base_url="https://openrouter.ai/api/v1", model=model, max_output_tokens=32000,
+                timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=4,
                 counts_failed_requests=True, free_fallbacks=True)
 
 
