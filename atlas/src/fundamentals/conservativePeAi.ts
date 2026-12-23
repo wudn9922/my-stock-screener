@@ -107,8 +107,8 @@ const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).t
 
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'product-loss']),
-  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-product-sales', 'article']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'demand-drop', 'product-loss']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-quarterly-demand', 'official-product-sales', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
@@ -137,6 +137,7 @@ const COMPUTED_ROWS: Partial<Record<QuantitativeCitation['kind'], { source: Quan
   'earnings-trend': { source: 'official-quarterly-trend', days: 135, cap: 0.5 },
   'earnings-history': { source: 'official-quarterly-history', days: 200, cap: 0.5 },
   'margin-now': { source: 'official-quarterly-margin', days: 135, cap: 0.5 },
+  'demand-drop': { source: 'official-quarterly-demand', days: 135, cap: 0.5 },
   'product-loss': { source: 'official-product-sales', days: 540, cap: 0.9 },
 };
 const COMPUTED_SOURCES = new Set(Object.values(COMPUTED_ROWS).map(row => row.source));

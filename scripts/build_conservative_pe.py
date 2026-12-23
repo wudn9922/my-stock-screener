@@ -2082,6 +2082,13 @@ def build_prompt(public, news, segments, row=None):
                   "this company's biggest risk: unless the evidence shows a larger one, build the concern on it, give its "
                   "supplied cause (raw material, price, product mix, exchange rate), say whether that cause is still there, "
                   "and cite this source alone. Input:\n" + delimiter)
+    if any(fact["kind"] == "demand-drop" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A demand-drop quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "revenue drops while expenses stay. When your risk is fewer or later orders, a lost customer, tougher "
+                  "competition or weaker demand, cite it instead of earnings-history, use its number as the ratio, and write the "
+                  "chain in plain words: who buys less and why, 營收少多少, 淨利少多少. Say which reported figure (orders, "
+                  "backlog, monthly revenue, a customer's share) makes this company exposed. Input:\n" + delimiter)
     if any(fact["kind"] == "product-loss" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A product-loss quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -3367,6 +3374,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     # The company's own bad years follow: nearly every stock has them, so a size is seldom missing.
     facts = (quantitative.earnings_trend_receipts(public, current.date(), releases=releases)
              + quantitative.margin_receipts(public, current.date())
+             + quantitative.demand_receipts(public, current.date())
              + quantitative.earnings_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
@@ -3432,7 +3440,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     sized = quantitative.product_receipts(public, products, [f"{row.get('title', '')} {row.get('excerpt', '')} {row.get('snippet', '')}"
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
-    place = next((i for i, fact in enumerate(facts) if fact["kind"] == "earnings-history"), len(facts))
+    place = next((i for i, fact in enumerate(facts) if fact["kind"] in ("demand-drop", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))

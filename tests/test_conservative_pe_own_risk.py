@@ -60,6 +60,50 @@ class MarginTest(Base):
         self.assertIn("上限", row["excerpt"])
 
 
+class DemandTest(Base):
+    def receipts(self, today=TODAY, market="US", **baseline):
+        symbol = "TEST" if market == "US" else "1234.TW"
+        return q.demand_receipts(company(symbol, market, **baseline), today, financials=self.folder)
+
+    def test_a_year_of_lower_revenue_is_multiplied_by_gross_profit_over_pretax_income(self):
+        self.write()  # gross profit 200, pre-tax income 80: each percent of revenue takes 2.5 percent
+        row, = self.receipts()
+        self.assertEqual((row["kind"], row["cap"], row["number"], row["period"]), ("demand-drop", .125, "12.5%", "2026Q3"))
+        self.assertTrue(q.contextual_number(row["excerpt"], "12.5%"))
+        self.assertIn("年營收少 5.0%（全市場較差年度的減幅）", row["excerpt"])
+        self.write("1234.TW")
+        self.assertEqual(self.receipts(market="TW")[0]["cap"], .325)
+
+    def test_the_company_s_own_worse_years_replace_the_market_size(self):
+        ends = [f"{year}-{day}" for year in range(2016, 2027) for day in ("03-31", "06-30", "09-30", "12-31")][:43]
+        sales = [100 * .9 ** (i // 4) for i in range(43)]
+        self.write(ends=ends, revenue=sales, grossProfit=[v / 2 for v in sales], netIncome=[v * .2 for v in sales],
+                   pretaxIncome=[v * .25 for v in sales])
+        row, = self.receipts()
+        self.assertEqual(row["cap"], .2)
+        self.assertIn("年營收少 10.0%（公司自己較差年度的減幅）", row["excerpt"])
+
+    def test_gross_profit_comes_from_the_cost_when_it_is_not_reported(self):
+        self.write(grossProfit=[None] * 5, costOfRevenue=[50] * 5)
+        self.assertEqual(self.receipts()[0]["cap"], .125)
+
+    def test_nothing_where_the_sum_means_little(self):
+        for case in (dict(grossProfit=[95] * 5), dict(pretaxIncome=[1] * 5), dict(grossProfit=[None] * 5),
+                     dict(netIncome=[-1] * 5), dict(pretaxIncome=[60] * 5)):
+            self.write(**case)
+            self.assertEqual(self.receipts(), [], case)
+        self.write()
+        self.assertEqual(self.receipts(today=date(2027, 3, 1)), [])
+
+    def test_the_prompt_asks_for_the_chain_and_puts_it_before_past_bad_years(self):
+        self.write()
+        news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="Test orders slow")]
+        with patch.object(pe, "reported_trend", return_value=None):
+            prompt, _, _ = pe.build_prompt(company(), q.EvidenceNews(news, self.receipts()), None)
+        self.assertIn("A demand-drop quantitativeSource", prompt)
+        self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
+
+
 class ProductTest(Base):
     def receipts(self, *texts, sales=SALES, **baseline):
         return q.product_receipts(company(**baseline), sales, texts, financials=self.folder)

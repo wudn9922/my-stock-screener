@@ -205,6 +205,9 @@ describe('scenario PE', () => {
     expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.235);
     expect(scenarioSchema.safeParse({ ...input, generatedAt: '2027-05-20T00:00:00Z' }).success).toBe(false);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...margin, source: 'official-quarterly' }] }).success).toBe(false);
+    const demand = { ...margin, kind: 'demand-drop', source: 'official-quarterly-demand' };
+    expect(scenarioSchema.parse({ ...input, quantitativeCitations: [demand] }).affectedEarningsRatio).toBe(.235);
+    expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...demand, source: margin.source }] }).success).toBe(false);
     const product = { ...margin, kind: 'product-loss', source: 'official-product-sales', date: '2026-02-12', period: '2025FY',
       url: 'https://www.sec.gov/Archives/edgar/data/1/000000000126000001/a.htm', number: '62.0%', cap: .62, excerpt: '完全停賣，淨利約少 62.0%。' };
     const lost = { ...input, scenarioEps: 3.8, affectedEarningsRatio: .62, evidence: '假設完全停賣，淨利減少 62.0% [Q1]。',

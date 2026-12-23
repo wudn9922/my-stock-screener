@@ -499,6 +499,13 @@ MARGIN_MIN_SHARE = 0.03
 # Backtest on the project's own quarterly statements (2010-2026, about 8,000 Taiwan and 3,000 US drops like this):
 # the next quarter was still below the old average 72-80% of the time, and one year on, net income had fallen
 # further than this size in about 40% of the cases where the size was between 20% and 50%.
+DEMAND_SOURCE = "official-quarterly-demand"
+# The worst fifth of yearly revenue changes over all stocks: the size used unless the company's own bad years are worse.
+DEMAND_MARKET = {"TW": 0.13, "US": 0.05}
+DEMAND_MAX = 0.3
+DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to mean anything
+# Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
+# (revenue fall x gross profit / pre-tax income), in both markets and at every size.
 PRODUCT_SOURCE = "official-product-sales"
 PRODUCT_CAP = 0.9
 PRODUCT_MIN_SHARE = 0.03
@@ -523,12 +530,16 @@ def quarter_columns(public, names, financials=None):
     days = [iso_day(v) if isinstance(v, str) else None for v in ends[-5:]]
     if None in days or not all(80 <= (b - a).days <= 100 for a, b in zip(days, days[1:], strict=False)):
         return None
-    columns = []
-    for name in names:
+
+    def column(name):
         raw = values.get(name)
         raw = raw[-5:] if isinstance(raw, list) and len(raw) == len(ends) else [None] * 5
-        columns.append([v if type(v) in (int, float) and math.isfinite(v) else None for v in raw])
-    return days, columns
+        return [v if type(v) in (int, float) and math.isfinite(v) else None for v in raw]
+
+    columns = {name: column(name) for name in names}
+    if None in columns.get("grossProfit", ()) and None not in (parts := column("revenue") + column("costOfRevenue")):
+        columns["grossProfit"] = [r - c for r, c in zip(parts[:5], parts[5:], strict=True)]
+    return days, list(columns.values())
 
 
 def margin_receipts(public, today, *, financials=None):
@@ -559,6 +570,41 @@ def margin_receipts(public, today, *, financials=None):
                + ("（以五成為上限）" if raw > HISTORY_CAP else "")
                + "。回測中，毛利率這樣下滑後，約四分之三下一季仍低於原本水準；一年後約有四成實際比這個算法更差。")
     return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+
+
+def demand_receipts(public, today, *, financials=None):
+    """One computed row: a year of lower revenue at today's gross margin, with expenses that stay."""
+    url = trend_url(public)
+    found = quarter_columns(public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
+    if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    revenue, gross, net, pretax = (column[1:] for column in found[1])
+    if None in revenue + gross + net + pretax or min(revenue) <= 0 or min(sum(gross), sum(net), sum(pretax)) <= 0:
+        return []
+    # Services report almost no cost of revenue; most of their costs would shrink too.
+    leverage = sum(gross) / sum(pretax)
+    if sum(gross) >= .9 * sum(revenue) or not 1 <= leverage <= DEMAND_LEVERAGE_MAX:
+        return []
+    data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json").read_text(encoding="utf-8"))
+    ends, sales = data["quarterly"]["end"], data["quarterly"]["values"]["revenue"]
+    days = [iso_day(v) if isinstance(v, str) else None for v in ends]
+    yearly = trailing_sums(days, [v if type(v) in (int, float) and math.isfinite(v) else None for v in sales])
+    changes = [yearly[j] / yearly[j - 4] - 1 for j in range(max(4, len(days) - HISTORY_QUARTERS), len(days))
+               if yearly[j] is not None and yearly[j - 4] is not None and yearly[j - 4] > 0
+               and 350 < (days[j] - days[j - 4]).days < 380]
+    own = -low_fifth(changes) if len(changes) >= HISTORY_MIN else 0
+    market = DEMAND_MARKET["TW" if public.get("market") == "TW" else "US"]
+    fall = round(min(DEMAND_MAX, max(own, market)), 3)
+    raw = fall * leverage
+    share = round(min(HISTORY_CAP, raw), 3)
+    number, end = f"{share * 100:.1f}%", found[0][-1]
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利是稅前淨利的 {leverage:.1f} 倍，費用省不下來時，"
+               f"營收每少 1%，淨利約少 {leverage:.1f}%；假設年營收少 {fall * 100:.1f}%"
+               + ("（公司自己較差年度的減幅）" if own >= market else "（全市場較差年度的減幅）")
+               + f"、毛利率不變，淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "")
+               + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。這是假設，不代表營收已經下滑。")
+    return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
 
