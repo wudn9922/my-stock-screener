@@ -164,7 +164,8 @@ class OwnYearTest(Base):
         return q.own_size_receipts(company(**baseline), today, financials=self.folder)
 
     def test_the_company_s_own_bad_year_for_its_margin_happens_again(self):
-        self.long([40 if i // 4 % 2 else 50 for i in range(43)])  # 40% and 50% take turns every year
+        low = [bool(i // 4 % 2) for i in range(43)]  # 40% and 50% take turns every year
+        self.long([40 if v else 50 for v in low], netIncome=[10 if v else 18 for v in low])
         row = next(row for row in self.rows() if row["kind"] == "margin-year")
         # Five points on revenue of 400 is 20; four fifths of it would have reached net income of 64.
         self.assertEqual((row["number"], row["source"], row["period"]), ("25.0%", "official-quarterly-margin-year", "2026Q3"))
@@ -172,6 +173,17 @@ class OwnYearTest(Base):
         self.assertIn("最差的五分之一少 5.0 個百分點以上", row["excerpt"])
         self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": .25}, [row])[0], row)
         self.assertIn("A margin-year quantitativeSource", pe.build_prompt(company(), q.EvidenceNews([], [row]), None)[0])
+
+    def test_a_company_that_earned_more_in_its_low_margin_years_gets_no_margin_size(self):
+        low = [bool(i // 4 % 2) for i in range(43)]
+        self.long([40 if v else 50 for v in low], netIncome=[18 if v else 10 for v in low])
+        self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])
+
+    def test_a_steady_taiwan_company_gets_a_smaller_revenue_fall(self):
+        self.write("1234.TW", ends=self.ENDS, revenue=[100] * 43, grossProfit=[50] * 43, netIncome=[16] * 43, pretaxIncome=[20] * 43)
+        row, = q.demand_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder)
+        self.assertEqual(row["cap"], .2)
+        self.assertIn("年營收少 8.0%（公司營收很少衰退，用同類公司較差年度的減幅）", row["excerpt"])
 
     def test_no_margin_year_when_the_margin_never_fell_or_fell_just_now_or_history_is_short(self):
         self.long([50] * 43)
