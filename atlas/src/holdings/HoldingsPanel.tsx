@@ -252,7 +252,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           exchangeMetrics(account.principal, c, mexcSnapshot.accountFutures[c.accountId], {
             failed: mexcSnapshot.futuresErrors[c.accountId],
             spotFailed: !!mexcSnapshot.accountErrors[c.accountId],
-            uncapturedSpot: mexcSnapshot.accountSkippedAssets[c.accountId] !== 0,
+            skippedAssets: mexcSnapshot.accountSkippedAssets[c.accountId] ?? null,
+            skippedValue: mexcSnapshot.accountSkippedValues[c.accountId],
             retained: mexcSnapshot.accountRetainedQuotes[c.accountId],
             futuresAt: mexcSnapshot.futuresUpdatedAt[c.accountId],
             history: mexcSnapshot.accountHistory[c.accountId],

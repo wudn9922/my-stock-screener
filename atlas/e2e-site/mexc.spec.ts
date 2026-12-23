@@ -495,6 +495,22 @@ test('unsupported names are shown to the user on connect and automatic sync whil
   await privateStorage(page);
 });
 
+test('assets that cannot be listed no longer hide the account total', async ({ page }) => {
+  const f = await setup(page);
+  f.setFutures(documentedFuturesResponses());
+  f.setBalances([
+    { asset: 'bTc', free: '0.1', locked: '0' },
+    { asset: 'BTC', free: '0.1', locked: '0' },
+    { asset: 'PRIVATE-ASSET', free: '7', locked: '0' },
+  ]);
+  await enterKeys(page);
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await expect(summary).toContainText('總值已含沒有列在持股的資產，約 6,500.00 USDT。');
+  await expect(summary).toContainText('有 1 種資產在 MEXC 沒有 USDT 報價，未計入總值。');
+  await expect(summary.locator('dt:text-is("帳戶總值") + dd')).toContainText('USDT');
+  await privateStorage(page);
+});
+
 test('an all-skipped snapshot connects successfully and displays the warning with an empty portfolio', async ({
   page,
 }) => {
