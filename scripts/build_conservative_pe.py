@@ -105,7 +105,7 @@ class ProviderInvalid(Invalid):
 
 
 class BoundedEvidenceFailure(ProviderInvalid):
-    """Known input mismatch whose one allowed repair hit confirmed capacity."""
+    """A known small defect: a repair that hit confirmed capacity, or an answer cut at the output limit."""
 
 
 class UnresolvedEvidence(ProviderInvalid):
@@ -1936,6 +1936,10 @@ def build_prompt(public, news, segments, row=None):
                                                 announcement_coverage=coverage, window=window), included
 
 
+# The model used up its output limit before finishing: nothing was written, a later run asks again.
+CUT_ANSWERS = {"incomplete:MAX_TOKENS", "incomplete:length"}
+
+
 def incomplete_reason(reason):
     # Only documented enum names can enter summaries, never arbitrary response text.
     known = ("STOP", "MAX_TOKENS", "SAFETY", "RECITATION", "LANGUAGE", "OTHER",
@@ -2476,6 +2480,11 @@ class Providers:
             except (Transient, Skipped) as error:
                 errors.append(error)
                 continue
+            except ProviderInvalid as cut:
+                # Never mask an earlier non-capacity failure on the same stock.
+                if str(cut) in CUT_ANSWERS and noncapacity_requests() == before_noncapacity + 1:
+                    raise BoundedEvidenceFailure(str(cut)) from None
+                raise
             try:
                 answer = self.validate(provider, raw, sources, included, public["symbol"])
             except ProviderInvalid as original:
@@ -3364,7 +3373,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 else:
                     state["attempted"][symbol] = last_attempt
                 publish(state)
-            elif isinstance(error, BoundedEvidenceFailure) and str(error) in EVIDENCE_REPAIR:
+            elif isinstance(error, BoundedEvidenceFailure) and (str(error) in EVIDENCE_REPAIR or str(error) in CUT_ANSWERS):
                 # Finite known rejection only. Schema, receipts, unauthorized
                 # routes, no provider and file/publication failures remain hard.
                 counts.setdefault("bounded_followup", {})[symbol] = reason

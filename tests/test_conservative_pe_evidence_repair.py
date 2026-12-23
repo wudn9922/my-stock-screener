@@ -119,6 +119,20 @@ class EvidenceRepairTests(unittest.TestCase):
                     self.assertEqual(provider.used, {"groq-qwen": 1 + expected})
                     self.assertIn(f"eligible=1, posted={expected}, validated=0, unresolved=1", m.provider_failure_summary(provider))
 
+    def test_an_answer_cut_at_the_output_limit_is_a_small_defect_unless_a_hard_failure_came_first(self):
+        cut = response(payload={"choices": [{"finish_reason": "length"}]})
+        for outcomes, expected in (([cut], {"CUT": "incomplete:length"}), ([response(401), cut], {})):
+            with self.subTest(expected=expected), TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+                provider = self.setup_case(outcomes)
+                if len(outcomes) > 1:  # the hard failure is the other provider's, asked first
+                    provider.rows = dict(reversed(provider.rows.items()))
+                counts = self.exercise("CUT", provider, Path(directory))
+                self.assertEqual(counts["failed"], 1)
+                self.assertEqual(counts.get("bounded_followup", {}), expected)
+                self.assertFalse(list(Path(directory).glob("*.json")))
+                busy = counts | {"attempted": 20, "written": 19}
+                self.assertEqual(m.analysis_outcome(busy), "bounded-followup" if expected else "failed")
+
     def test_analysis_outcome_limits_deferred_stocks_not_requests_and_rejects_other_failures(self):
         counts = dict(attempted=45, failed=0, capacity_failed=0,
                       validation_skips={"UMBF": (MISMATCHES[1][1], MISMATCHES[0][1])})

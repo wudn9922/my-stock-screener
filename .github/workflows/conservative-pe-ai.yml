@@ -228,8 +228,9 @@ jobs:
           restore-keys: conservative-pe-sec-releases-v1-
       - name: Read recent SEC earnings releases (8-K Exhibit 99.1)
         if: inputs.mode != 'probe'
-        # Optional context, bounded to 40 recent filings plus the half-year lists of 40 stocks still waiting for
-        # their first analysis, and the lawsuits/contingencies note of up to 40 stocks' newest 10-Q or 10-K a run,
+        # Optional context, bounded to 40 recent filings plus the half-year lists of 40 stocks, those redone next first
+        # (looked up again when a newer quarter is due), and the lawsuits/contingencies note of up to 40 stocks'
+        # newest 10-Q or 10-K a run,
         # and the risk-factor headings of up to 40 10-Ks of stocks outside the segment file;
         # a cooldown or missing contact never fails the job.
         env:
@@ -366,7 +367,7 @@ jobs:
             ok) ;;
             validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred (at most 20%); see job summary for symbols, reasons and any capacity failures." ;;
             capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 402, HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
-            bounded-followup) echo "::warning::Valid outputs published. At most two known evidence failures (at most 10%) need follow-up; see the named records in the job summary." ;;
+            bounded-followup) echo "::warning::Valid outputs published. At most two known small failures (evidence mismatch or an answer cut at the output limit, at most 10%) need follow-up; see the named records in the job summary." ;;
             news-outage) echo "::warning::The public news search was temporarily unavailable; the named stocks keep their published report and are read again by the next sweep." ;;
             *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac
