@@ -1155,14 +1155,33 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-def past_year_estimate(answer, facts, segment):
-    """The analysis gave a loss share whose citation does not hold: use the size of the company's own bad years.
+def chosen_scenario(answer, facts):
+    """(row, its own assumption) for the one supplied scenario whose loss the answer chose, or None."""
+    from scripts import conservative_pe_quantitative as quantitative
 
-    This is the size the prompt names for a risk no supplied figure measures. The rejected figure leaves the
+    ratio, found = answer["affectedEarningsRatio"], []
+    if type(ratio) not in (int, float):
+        return None
+    for row in facts:
+        if row["kind"] in ("earnings-trend", "margin-now", "demand-drop", "product-loss") and quantitative.public_url(row["url"]) \
+                and abs(row["cap"] - ratio) <= .006:
+            said = re.search(r"假設[^。；]*淨利約少 " + re.escape(row["number"]), row["excerpt"])
+            if said:
+                found.append((row, said[0]))
+    return found[0] if len(found) == 1 else None
+
+
+def past_year_estimate(answer, facts, segment):
+    """The analysis gave a loss share whose citation does not hold: cite the supplied scenario it matches,
+    else use the size of the company's own bad years.
+
+    The latter is the size the prompt names for a risk no supplied figure measures. The rejected figure leaves the
     text, and an answer that chose no estimate at all keeps none."""
     from scripts import conservative_pe_quantitative as quantitative
 
-    row = next((fact for fact in facts if fact["kind"] == "earnings-history" and quantitative.public_url(fact["url"])), None)
+    scenario = chosen_scenario(answer, facts)
+    row = scenario[0] if scenario else next(
+        (fact for fact in facts if fact["kind"] == "earnings-history" and quantitative.public_url(fact["url"])), None)
     if row is None:
         return None
     dropped = lambda sentence: (row["number"] in sentence  # noqa: E731
@@ -1171,10 +1190,11 @@ def past_year_estimate(answer, facts, segment):
     if kept and not kept.endswith("。"):
         kept += "。"
     unusual = "先扣掉近四季可能不會再有的業外收益，再" if "業外收益" in row["excerpt"] else ""
-    said = f"假設{unusual}重演公司過去壞年份的幅度，年度淨利減少{row['number']}[{row['id']}]；這是歷史幅度，不代表已經發生。"
+    said = (f"{scenario[1]}[{row['id']}]；這是假設，不代表已經發生。" if scenario else
+            f"假設{unusual}重演公司過去壞年份的幅度，年度淨利減少{row['number']}[{row['id']}]；這是歷史幅度，不代表已經發生。")
     unmarked = lambda text: re.sub(r"\s*\[Q\d+\]", "", text)  # noqa: E731
     answer["evidence"], answer["concern"] = unmarked(kept) + said, unmarked(answer["concern"])
-    print("quantitative_estimate=past-year-size", flush=True)
+    print("quantitative_estimate=" + ("matching-scenario" if scenario else "past-year-size"), flush=True)
     if segment is not None and row["cap"] > segment["maxRatio"] * quantitative.FILING_ONLY_MAX_SHARE:
         segment = None
     return row["cap"], [row], segment
