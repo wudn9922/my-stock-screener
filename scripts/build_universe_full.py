@@ -1119,8 +1119,13 @@ class Run:
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
-                closed = () if market in ('CN', 'AU') else self.closed_dates(market)
-                observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                if instruments.INDEX_METADATA.get(symbol, {}).get('bucket') == 'global' and market not in ('CN', 'AU'):
+                    from scripts.recent_daily_sessions import completed_recent_frame, completed_sessions, foreign_index_exchange
+                    days = completed_sessions(foreign_index_exchange(symbol), self.now, settle_minutes=30)
+                    observed = sessions.analysis_prices(completed_recent_frame(checked, days), ())
+                else:
+                    closed = () if market in ('CN', 'AU') else self.closed_dates(market)
+                    observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
                 if us_revision.ATTR in raw.attrs:
                     observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
                 if retry_packet is not None:

@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import time
 
+import pandas as pd
+
 import build_universe_full as bu
 import kline_archive as archive
 import kline_instruments as instruments
@@ -19,6 +21,23 @@ import kline_integrity as integrity
 import universe_cache as uc
 import archive_tpex_index
 import market_sessions as sessions
+from scripts.recent_daily_sessions import CALENDARS, completed_sessions, foreign_index_exchange
+from scripts.themes_us import BENCHMARK, THEMES
+
+THEME_REFS = {BENCHMARK} | {t['etf'] for t in THEMES if t.get('etf')}
+
+
+def benchmark_quote_gap(symbol, last, quote_day, now):
+    """A stale v7 batch quote must not short-circuit the existing budgeted native-chart fallback."""
+    exchange = CALENDARS.get(symbol) or ('XNYS' if symbol in THEME_REFS else None)
+    if not exchange or not last or not quote_day:
+        return False
+    sessions = completed_sessions(exchange, now, settle_minutes=30).strftime('%Y-%m-%d').tolist()
+    # Keep the no-op for a current archive (including weekends). Do not admit a quote
+    # that leaps over an interior session just because snapshot_action saw a weekday.
+    return last < sessions[-1] and (quote_day != sessions[-1] or
+                                    any(last < day < quote_day for day in sessions))
+
 
 
 @contextmanager
@@ -119,7 +138,9 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                 if symbol != '^TWOII' and not yahoo_ready:
                     counts['failed'] += 1
                     continue
-                if bar and not old.empty and bar['date'] <= entry.get('last', ''):
+                retry_gap = bool(bar and not old.empty and
+                                 benchmark_quote_gap(symbol, entry.get('last'), bar.get('date'), now))
+                if bar and not retry_gap and not old.empty and bar['date'] <= entry.get('last', ''):
                     counts['unchanged'] += 1
                     continue
                 frame = None
@@ -127,7 +148,10 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     start = old.index[-1].date() if not old.empty else now.date().replace(year=now.year-2, day=1)
                     fresh = archive_tpex_index.history(start, now, job.net, time_left=job.time_left, sleep=sleep)
                     frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
-                if bar and not old.empty and uc.is_complete(entry) and uc.session_done(bar['date'], market, now):
+                foreign = foreign_index_exchange(symbol)
+                quote_closed = bar and (pd.Timestamp(bar['date']) in completed_sessions(foreign, now, settle_minutes=30)
+                                        if foreign else uc.session_done(bar['date'], market, now))
+                if quote_closed and not retry_gap and not old.empty and uc.is_complete(entry):
                     bar = {**bar, 'reference': bar.get('previousClose')}
                     action, row = uc.snapshot_action(entry, bar, uc.TradingCalendar([]), market)
                     if action == 'append' and row and not integrity.violation(dict(zip(uc.PRICE_COLUMNS, row[1:], strict=False))):
@@ -140,12 +164,26 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     counts['charts'] += 1
                     if fresh.empty:
                         raise ValueError('no data from source: no valid completed sessions')
-                    frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
+                    if retry_gap:
+                        # Never replace accepted rows in a gap repair or cross a still-missing date.
+                        # Only a chart that agrees on the last archived close may extend it.
+                        last = old.index[-1]
+                        if last not in fresh.index or abs(fresh.loc[last, 'Close'] / old.loc[last, 'Close'] - 1) > .001:
+                            raise ValueError('native chart cannot verify the existing close')
+                        tail = fresh.loc[fresh.index > last]
+                        exchange = CALENDARS.get(symbol, 'XNYS')
+                        expected = completed_sessions(exchange, now, settle_minutes=30)
+                        expected = expected[expected > last]
+                        if tail.empty or not expected.isin(tail.index).all():
+                            raise ValueError('native chart is still missing completed sessions')
+                        frame = uc.merge_incremental(old, uc._volume_source_frame(tail))
+                    else:
+                        frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
                 if frame.empty:
                     raise ValueError('no data from source: no valid completed sessions')
                 if initial_shanghai and not instruments.has_shanghai_seed_history(frame.index, now):
                     raise ValueError('Shanghai initial history does not cover the 1Y and YTD references')
-                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if market in ('CN', 'AU') else job.closed_dates(market))
+                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if foreign or market in ('CN', 'AU') else job.closed_dates(market))
                 uc.record_frame(state, symbol, frame, now.date().isoformat(), full=not uc.is_complete(entry), verified=True)
                 counts['appended'] += 1
             except Exception as exc:

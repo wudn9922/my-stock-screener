@@ -112,6 +112,27 @@ jobs:
           pip install -r requirements.txt -c requirements/market-workflows.txt playwright
           playwright install firefox
 
+      - name: Select only report index and theme ETF archive inputs
+        id: report_archive
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          {
+            echo 'paths<<ARCHIVE_INPUTS'
+            python -m scripts.recent_daily_sessions
+            echo 'ARCHIVE_INPUTS'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Read current and previous year benchmark archive (optional)
+        if: steps.guard.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: kline-archive
+          path: .cache/kline-archive
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ steps.report_archive.outputs.paths }}
+
       - name: Check Python Syntax
         if: steps.guard.outputs.skip != 'true'
         run: python -m py_compile main.py dify_report.py news_screenshots.py trending_stocks.py us_rates_report.py dify_client.py report_line_messages.py dify_config.py

@@ -220,6 +220,26 @@ class ExpansionTests(_ArchiveCase):
             next_plan = bf.backfill(self.archive, self.cache, next_payload, years=5, budget=60, markets='US', now=NOW, listing=listing, calendar_years=True, max_symbols=1, sleep=lambda _: None)
             self.assertEqual([x['symbol'] for x in next_plan['symbols']], ['MSFT'])
 
+    def test_stale_batch_quote_does_not_prevent_verified_native_chart_append(self):
+        symbol = '^GSPC'
+        ka.put_symbol(self.archive, symbol, [row('2026-12-21')])
+        ka.update_manifest(self.archive)
+        now = datetime(2026, 12, 23, 9, 40, tzinfo=timezone.utc)
+        # The vendor quote is the same date as the archive, even though the next session already closed.
+        stale = {symbol: {'date': '2026-12-21'}}
+        native = frame([row('2026-12-21'), row('2026-12-22', close=102)])
+        with patch.object(bu.Run, 'connect_yahoo', return_value=True), \
+             patch.object(bu.Run, 'quote_bars', return_value=stale), \
+             patch.object(bu.Run, 'fetch_chart', return_value=native) as chart:
+            result = daily.refresh(self.archive, self.cache, selected={symbol: metadata(symbol)},
+                                   now=now, sleep=lambda _: None)
+        self.assertEqual((result['charts'], result['appended'], result['failed']), (1, 1, 0))
+        chart.assert_called_once_with(symbol, '1mo', completed_market='US')
+        daily.stage(self.archive, self.cache, self.payload, now=now)
+        ka.apply_operations(self.archive, self.payload, now=now)
+        rows = ka.symbol_rows(self.archive, symbol)
+        self.assertEqual([(r[0], float(r[4])) for r in rows], [('2026-12-21', 100.), ('2026-12-22', 102.)])
+
     def test_daily_batch_appends_etf_tw_index_global_without_changing_stock_cache_or_main_log(self):
         selected = {s: metadata(s) for s in ['SPY', '^TWII', '^N225']}
         for symbol in selected: ka.put_symbol(self.archive, symbol, [row('2026-11-03')])

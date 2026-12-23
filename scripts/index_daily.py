@@ -98,7 +98,7 @@ def _rate_limited(exc):
             or getattr(getattr(exc, 'response', None), 'status_code', None) == 429)
 
 
-def _read_archive(root, symbol, period, now):
+def read_verified_archive(root, symbol, period, now):
     root = Path(root)
     archive.market_of(symbol)  # same canonical symbol/path safety as the writer
     relative = url_path(symbol)
@@ -128,6 +128,10 @@ def _read_archive(root, symbol, period, now):
     frame = pd.DataFrame(rows, columns=['Date', *PRICES, 'Volume']).set_index('Date')
     frame.index = pd.to_datetime(frame.index)
     return frame.loc[frame.index >= start]
+
+
+# Compatibility for older callers; both routes run the exact same digest/row checks.
+_read_archive = read_verified_archive
 
 
 def _add_archived_tail(frame, symbol, archived):
@@ -193,7 +197,7 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
         if error is not None:
             stop_yahoo |= _rate_limited(error)
             try:
-                frame = completed_bars(_read_archive(archive_dir, symbol, period, now), symbol, now)
+                frame = completed_bars(read_verified_archive(archive_dir, symbol, period, now), symbol, now)
                 if as_of is not None:
                     frame = frame.loc[:pd.Timestamp(as_of)]
                 count = _require_complete(frame, min_bars, as_of)
@@ -207,7 +211,7 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
             source = 'yahoo'
             if archive_tail:
                 try:
-                    archived = completed_bars(_read_archive(archive_dir, symbol, period, now), symbol, now)
+                    archived = completed_bars(read_verified_archive(archive_dir, symbol, period, now), symbol, now)
                     frame, tail_from = _add_archived_tail(frame, symbol, archived)
                     if tail_from:
                         log(f'Index daily {symbol}: Yahoo 缺 {tail_from} 起的日線，改用 kline-archive')
