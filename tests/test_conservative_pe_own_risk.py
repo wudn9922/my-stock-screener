@@ -144,6 +144,17 @@ class DemandTest(Base):
         self.write()
         self.assertEqual(self.receipts(today=date(2027, 3, 1)), [])
 
+    def test_revenue_already_falling_takes_the_size_of_falling_companies(self):
+        self.write("1234.TW", grossProfit=[30] * 5, revenue=[120, 100, 100, 100, 100])  # 16.7% below a year ago
+        row, = self.receipts(market="TW")
+        self.assertEqual(row["cap"], .225)
+        self.assertIn("年營收少 15.0%（最近一季營收已比去年同季少 16.7%", row["excerpt"])
+        self.assertNotIn("不代表營收已經下滑", row["excerpt"])
+        self.write("1234.TW", grossProfit=[90] * 5, revenue=[120, 100, 100, 100, 100])  # costs that move with revenue
+        self.assertEqual(self.receipts(market="TW"), [])
+        self.write("1234.TW", grossProfit=[30] * 5, revenue=[103, 100, 100, 100, 100])
+        self.assertIn("不代表營收已經下滑", self.receipts(market="TW")[0]["excerpt"])
+
     def test_the_prompt_asks_for_the_chain_and_puts_it_before_past_bad_years(self):
         self.write()
         news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="Test orders slow")]
@@ -151,6 +162,31 @@ class DemandTest(Base):
             prompt, _, _ = pe.build_prompt(company(), q.EvidenceNews(news, self.receipts()), None)
         self.assertIn("A demand-drop quantitativeSource", prompt)
         self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
+
+
+class LastYearBaselineTest(Base):
+    """A baseline that is still last year's report, with newer quarters on file."""
+    YEARS = ["2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
+
+    def receipts(self, today=TODAY):
+        return q.own_size_receipts(company(basis="annual", end="2025-12-31"), today, financials=self.folder)
+
+    def test_newer_quarters_of_the_following_year_still_give_sizes(self):
+        self.write(grossProfit=[50] * 4 + [40])
+        self.assertIn("margin-now", [row["kind"] for row in self.receipts()])
+        self.assertFalse(q.newest_quarters({"basis": "annual", "end": "2024-12-31"}, ENDS[-1]))
+        self.assertFalse(q.newest_quarters({"basis": "annual", "end": ENDS[-1]}, ENDS[-1]))
+        self.assertFalse(q.newest_quarters({"basis": "ttm", "end": "2026-06-30"}, ENDS[-1]))
+
+    def test_a_large_charge_outside_the_business_leaves_the_business_as_the_size(self):
+        self.write(ends=self.YEARS, revenue=[400e6] * 8, grossProfit=[200e6] * 8, operatingIncome=[100e6] * 5 + [80e6] * 2 + [60e6],
+                   pretaxIncome=[90e6] * 7 + [-900e6], netIncome=[70e6] * 7 + [-800e6])
+        row = self.receipts()[0]
+        self.assertEqual((row["kind"], row["cap"], row["number"], row["period"]), ("margin-now", .2, "20.0%", "2026Q3"))
+        self.assertIn("截至 2026-09-30 那季業外損失 960 百萬美元", row["excerpt"])
+        self.write(ends=self.YEARS, revenue=[400e6] * 8, grossProfit=[200e6] * 8, operatingIncome=[100e6] * 7 + [-60e6],
+                   pretaxIncome=[90e6] * 7 + [-900e6], netIncome=[70e6] * 7 + [-800e6])
+        self.assertEqual(self.receipts(), [])  # the business itself loses money
 
 
 class OwnYearTest(Base):
@@ -222,6 +258,18 @@ class OwnYearTest(Base):
                      dict(operatingIncome=[15] * 5, grossProfit=[None] * 5)):
             self.write(**case)
             self.assertNotIn("other-income", [row["kind"] for row in self.rows()], case)
+
+
+class SameNameTest(unittest.TestCase):
+    def test_longer_listed_names_and_two_countries_are_not_this_company(self):
+        with patch.object(pe, "taiwan_names", return_value=frozenset({"中菲行", "長榮航", "台塑化"})):
+            for alias, text, same in (("中菲", "中菲行第三季獲利創高", False), ("中菲", "中菲南海衝突升溫 股市震盪", False),
+                                      ("中菲", "中菲電腦前三季 EPS 2.1 元", True), ("長榮", "長榮航訂單看增", False),
+                                      ("長榮", "長榮、長榮航 11 月營收出爐", True), ("東洋", "*ST東洋公告", False)):
+                self.assertEqual(pe.names_taiwan_company(alias, text), same, text)
+
+    def test_the_catalog_lists_the_longer_names(self):
+        self.assertIn("中菲行", pe.taiwan_names())
 
 
 class DraftTest(unittest.TestCase):

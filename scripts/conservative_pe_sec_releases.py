@@ -7,7 +7,7 @@ declared SEC contact only). It also reads the EDGAR submissions list of US stock
 releases of the last half year, those the analysis redoes next first, once a quarter per stock, and keeps the litigation paragraphs of each US stock's
 newest 10-Q or 10-K (see conservative_pe_sec_legal), refreshed when a newer quarterly filing exists. A stock
 outside the segment file has the risk-factor headings of its newest 10-K read the same way.
-`load` and `load_legal` are offline and gives the analysis the newest releases within its window. SEC filings are
+`load`, `load_legal` and `load_discussion` are offline and gives the analysis the newest releases within its window. SEC filings are
 public records; the text is kept only as model input, never published.
 """
 
@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import sys
 
+from scripts import conservative_pe_sec_discussion as discussion
 from scripts import conservative_pe_sec_legal as legal_note
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -44,7 +45,7 @@ LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
 RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
-LEGAL_READER = 2  # the whole note (was cut at 12,000 characters): notes kept by an older reader are read again
+LEGAL_READER = 3  # 3: also keeps why the quarter changed (Management's Discussion); filings kept by an older reader are read again
 READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 # Taiwan stocks whose ADR issuer files its quarterly results release with the SEC on Form 6-K.
@@ -245,7 +246,8 @@ def valid_legal(row):
     return (isinstance(row, dict) and isinstance(row.get("accession"), str) and ACCESSION.fullmatch(row["accession"])
             and row.get("form") in legal_note.FORMS and iso_day(row.get("date")) is not None
             and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
-            and isinstance(row.get("body"), str) and len(row["body"]) <= legal_note.BODY_LIMIT)
+            and isinstance(row.get("body"), str) and len(row["body"]) <= legal_note.BODY_LIMIT
+            and isinstance(row.get("discussion", ""), str) and len(row.get("discussion", "")) <= discussion.BODY_LIMIT)
 
 
 def legal_due(cache, symbol, today):
@@ -269,9 +271,10 @@ def read_legal(http, cache, symbol, submissions, cik, today):
                           and document.get("legalReader", 1) >= LEGAL_READER):
         keep(cache, symbol, None, today, legal_checked_on=today.isoformat())
         return False
-    body = legal_note.legal_text(http.get(filing["url"]))
+    page = http.get(filing["url"])
     # A filing without litigation paragraphs is remembered too, so it is not read again.
-    keep(cache, symbol, None, today, legal=dict(filing, body=body), legal_checked_on=today.isoformat())
+    keep(cache, symbol, None, today, legal=dict(filing, body=legal_note.legal_text(page), discussion=discussion.discussion_text(page)),
+         legal_checked_on=today.isoformat())
     return True
 
 
@@ -576,10 +579,7 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
 FURNITURE = re.compile(r"^\S+\.html?$|\S@\S|\bexhibit 99|^\(?(?:\$|dollars|amounts|unaudited)[^.]*\b(?:millions|thousands|except)\b[^.]*$|"
                        r"^(?:from|contacts?|media|investors?|source|for immediate release)\b[^.]{0,80}$|"
                        r"^note: .*\b(?:non-gaap|metrics)\b|\((?:media|investors?|investment community)\)$", re.I)
-# A release opens with its good news; what fell or cost more stands in the segment paragraphs below.
-WEAK = re.compile(r"\b(?:decreas\w*|declin\w*|fell|lower|dropp\w*|down|offset by|net loss|unfavorable|softness|weak\w*|headwinds?|"
-                  r"(?:higher|increas\w*|elevated)(?: \w+){0,3} (?:costs?|expenses?|claims?|losses|catastrophes?|tariffs?|provisions?))\b", re.I)
-WEAK_FIGURE = re.compile(r"\d(?:\.\d+)?\s?(?:%|points|bps|basis points|million|billion)", re.I)
+# A release opens with its good news; what fell or cost more (WEAK) stands in the segment paragraphs below.
 
 
 def weak_sentences(lines, limit):
@@ -587,7 +587,7 @@ def weak_sentences(lines, limit):
     kept, size = [], 0
     for line in lines:
         for sentence in re.split(r"(?<=[.;])\s+(?=[A-Z•])", line):
-            if 25 <= len(sentence) <= 350 and size + len(sentence) + 1 <= limit and WEAK.search(sentence) and WEAK_FIGURE.search(sentence):
+            if 25 <= len(sentence) <= 350 and size + len(sentence) + 1 <= limit and discussion.WEAK.search(sentence) and discussion.WEAK_FIGURE.search(sentence):
                 kept.append(sentence)
                 size += len(sentence) + 1
     return kept
@@ -646,6 +646,17 @@ def load_legal(public, today, *, cache=CACHE):
             or not (text := legal_note.legal_excerpt(row["body"]))):
         return None
     return dict(url=row["url"], date=row["date"], form=row["form"], body=row["body"], excerpt=text)
+
+
+def load_discussion(public, today, *, cache=CACHE):
+    """What got worse and why, from Management's Discussion of the stock's newest 10-Q/10-K, offline, or None."""
+    if public.get("market") != "US":
+        return None
+    row = read_document(cache, public.get("symbol")).get("legal")
+    if (not valid_legal(row) or not row.get("discussion")
+            or not 0 <= (today - iso_day(row["date"])).days <= legal_note.KEEP_DAYS):
+        return None
+    return dict(url=row["url"] + "#mdna", date=row["date"], form=row["form"], excerpt=discussion.discussion_excerpt(row["discussion"]))
 
 
 def load_risks(public, today, *, cache=CACHE):
