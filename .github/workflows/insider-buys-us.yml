@@ -78,6 +78,9 @@ jobs:
         with:
           path: .cache/sec-insiders-v1.sqlite3
           key: sec-insiders-v1-${{ runner.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Publish collection progress without replacing the US insider report
+        if: ${{ !cancelled() && steps.collect.outputs.progress == 'true' && steps.collect.outputs.publishable != 'true' }}
+        run: python scripts/generated_branch.py publish insiderBuysUs --exclude-path docs/report/insider-buys-us.json
       - name: Publish only the US insider report
         if: steps.collect.outputs.publishable == 'true'
         id: publish

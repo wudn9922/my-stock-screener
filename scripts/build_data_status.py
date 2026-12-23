@@ -21,11 +21,13 @@ import exchange_calendars as xcals
 if __package__:
     from . import (artifact_outcomes, data_status_history, financials_audit, ma_selector_health, market_holds, monthly_revenue_outcome,
                    statement_crosscheck, workflow_cadence, workflow_delivery_status)
+    from .insider_collection import PROGRESS as INSIDER_PROGRESS, collection_note
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
     from .signal_outcome_coverage import MAX_VERIFICATION_SHARE
     from .universe_eligibility_policy import STALE_TRADING_DAYS
 else:
+    from insider_collection import PROGRESS as INSIDER_PROGRESS, collection_note
     import artifact_outcomes
     import data_status_history
     import financials_audit
@@ -984,6 +986,17 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         insider["reason"] += "部分 Form 4 申報尚未取得；未列出不代表沒有買進。"
         if insider["status"] == "ok":
             insider["status"] = "late"
+    if insider:
+        try:
+            progress = json.loads((Path(root) / "docs/report" / INSIDER_PROGRESS).read_text())
+        except (OSError, ValueError):
+            progress = None
+        note = collection_note(progress, insider_report if isinstance(insider_report, dict) else None,
+                               now.astimezone(data_status_history.TAIPEI).date())
+        if note:
+            insider["reason"] += note
+            if insider["status"] == "ok":
+                insider["status"] = "late"
     skipped = insider_report.get("permanentlySkipped404") if isinstance(insider_report, dict) else None
     if insider and isinstance(skipped, list) and skipped:
         insider["reason"] += f"有 {len(skipped)} 份 Form 4 申報超過 7 天仍回傳 404，已永久略過；未列出不代表沒有買進。"
