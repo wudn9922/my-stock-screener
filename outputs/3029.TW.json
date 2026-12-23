@@ -1,0 +1,10 @@
+{
+  "concern": "第三季毛利率降到10.6%，低於去年同季的12.0%，營收大增掩住了利潤變薄；降幅原因資料未提供。",
+  "evidence": "2026年9月季報：毛利率10.6%，低於去年同季的12.0%，營收年增47.3%。假設這個毛利率撐一年、營收不變，淨利約少24.0%[Q1]，此為假設。近四季營業現金流約為淨利的負2%，獲利還沒有變成現金。負債年增1042%，原因與金額未提供；季報也未說明毛利下降的原因。",
+  "affectedEarningsRatio": 0.24,
+  "confidence": "low",
+  "news": [],
+  "segmentEvidence": null,
+  "riskEvidence": null,
+  "quantitativeEvidence": [{"id": "Q1", "number": "24.0%"}]
+}

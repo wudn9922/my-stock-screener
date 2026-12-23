@@ -1,0 +1,10 @@
+{
+  "concern": "2026年第三季簽單保費年減7%、標準商業險年減8%，若保單續少、加價放緩，承保利潤會直接縮水。",
+  "evidence": "2026年10月22日第三季財報：簽單保費年減7%，標準商業險年減8%。2026年7月第二季財報：簽單保費年減5%，商業險續保加價由8.9%降到6.5%。假設保費持續縮水，淨利約少30.2%[Q4]，這是公司過去壞年份的幅度，此為假設。第三季靠投資收入年增16%撐住獲利，承保變差時，這塊的緩衝有限。",
+  "affectedEarningsRatio": 0.302,
+  "confidence": "medium",
+  "news": ["N1", "N2"],
+  "segmentEvidence": "Standard Commercial Lines: 64,586,000 USD pre-tax income; consolidated pre-tax income 589,597,000 USD",
+  "riskEvidence": "Markets for insurance products and services are highly competitive and subject to rapid technological advancement, and we may struggle to compete effectively.",
+  "quantitativeEvidence": [{"id": "Q4", "number": "30.2%"}]
+}
