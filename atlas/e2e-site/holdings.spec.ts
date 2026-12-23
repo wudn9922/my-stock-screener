@@ -943,9 +943,14 @@ test('F4 reconciled cash and negative adjustment fit desktop, iPad and phone', a
   await expect(principal).toContainText('20,000.00 TWD');
   const adjust=panel(page).getByRole('form',{name:'調整現金'});
   await adjust.getByLabel('現金調整（TWD）').fill('-500');
-  await adjust.getByLabel('現金調整備註').fill('手動匯出');
+  await adjust.getByLabel('現金調整備註').fill('帳戶管理費');
+  await adjust.getByLabel('這筆錢是').selectOption('income');
   await adjust.getByRole('button',{name:'調整現金'}).click();
   await expect(principal).toContainText('1,019,500.00 TWD');
+  // A fee is a cost, not a withdrawal: the capital stays and the return falls.
+  await expect(principal).toContainText('1,000,000.00 TWD');
+  await expect(principal).toContainText('1.95%');
+  expect(cashAdjustments[0]!.note).toBe('損益：帳戶管理費');
   for(const [width,height] of [[1440,900],[1194,834],[834,1194],[390,844]] as const){
     await page.setViewportSize({width,height});
     await settleLayout(page);
@@ -1001,8 +1006,8 @@ test('B21 broker opening cash and last active week through the holdings page', a
   await expect(p).not.toContainText('固定起算點');
   await p.getByLabel('輸入券商目前的現金餘額（TWD）').fill('1023000');
   await p.getByRole('button',{name:'設定現金起點'}).click();
-  await expect(p.getByText('1,023,000.00 TWD',{exact:true})).toHaveCount(2);
-  await expect(p).toContainText('2.30%');await expect(p).toContainText('0.00 TWD');expect(attempts).toBe(1);
+  await expect(p.getByText('1,023,000.00 TWD',{exact:true})).toHaveCount(3);
+  await expect(p).toContainText('0.00%');await expect(p).toContainText('0.00 TWD');expect(attempts).toBe(1);
   await expect(panel(page).getByRole('button',{name:/停止並清除庫存歷史/})).toBeVisible();
   await panel(page).getByText('持倉歷史與每週回顧',{exact:true}).click();
   await expect(panel(page).getByLabel('查看日期')).toHaveValue(old);
@@ -1018,6 +1023,7 @@ test('B21 broker opening cash and last active week through the holdings page', a
   await expect(verify.getByRole('button',{name:'尚未計入起始現金',exact:true})).toHaveCount(1);
   await verify.getByRole('button',{name:'尚未計入起始現金',exact:true}).click();
   await expect(p.getByText('1,023,130.00 TWD',{exact:true})).toHaveCount(2);
+  await expect(p.getByText('1,023,100.00 TWD',{exact:true})).toHaveCount(1);
   await expect(p.getByText('30.00 TWD',{exact:true})).toBeVisible();
   expect(included).toEqual({'sinopac:TW:buy':true,'sinopac:TW:sell':false});
   await expect(verify).toHaveCount(0);

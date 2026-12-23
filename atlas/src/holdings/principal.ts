@@ -9,6 +9,8 @@ export interface CashReconciliation {
   status: CashLedgerState;
   cash: string | null;
   realized: string | null;
+  /** Cash at the start plus the cost of what was held then, moved only by later deposits and withdrawals. */
+  capital: string | null;
   since: string | null;
   pendingOpening?:CashLedgerTrade[];
 }
@@ -16,11 +18,29 @@ const ZERO = () => new Money(0);
 const dayInMarket = (value: string, currency: HoldingCurrency) => new Date(value).toLocaleString('sv-SE', {
   timeZone: currency === 'USD' ? 'America/New_York' : 'Asia/Taipei', hourCycle: 'h23',
 });
+/** Saved in the note of an adjustment the owner marks as income or cost, so storage keeps its shape. */
+export const INCOME_NOTE = '損益：';
 function adjustmentSum(account: HoldingAccount, since?: string,exclude?:string) {
   const cutoff = since ? Date.parse(since) : -Infinity;
   return (account.cashAdjustments ?? []).reduce((sum, item) =>
     item.id!==exclude && (Date.parse(item.at) > cutoff || item.opening && Date.parse(item.at) === cutoff) ? sum.plus(item.amount) : sum, ZERO());
 }
+
+type Lots = Map<string, { q: InstanceType<typeof Money>; c: InstanceType<typeof Money> }>;
+/** Fills that happened before the start but were booked after it: the starting cash already has them,
+ * the saved opening lots do not. Buys go first; a sale the lots cannot cover changes nothing. */
+function withEarlierFills(lots: Lots, trades: readonly CashLedgerTrade[]): Lots {
+  const result: Lots = new Map(lots);
+  for (const side of ['buy','sell'] as const) for (const t of trades) {
+    if (t.side !== side) continue;
+    const held = result.get(t.symbol) ?? { q:ZERO(), c:ZERO() }, units = new Money(t.quantity);
+    if (side === 'buy') result.set(t.symbol,{ q:held.q.plus(units), c:held.c.plus(t.amount) });
+    else if (held.q.eq(units)) result.delete(t.symbol);
+    else if (held.q.gt(units)) result.set(t.symbol,{ q:held.q.minus(units), c:held.c.minus(held.c.times(units).div(held.q)) });
+  }
+  return result;
+}
+const lotsCost = (lots: Lots) => [...lots.values()].reduce((sum,{c}) => sum.plus(c),ZERO());
 
 /** A verified path need not be unique; every reported fill must be reachable
  * from the actual opening book, with balanced entries and exits ending at zero. */
@@ -49,9 +69,9 @@ function reconciledClosingFills(trades: readonly CashLedgerTrade[], opening: Ins
 }
 
 export function reconcileCashLedger(account: HoldingAccount, holdings: readonly Holding[], source?: CashLedgerSource): CashReconciliation {
-  if (!source) return { status: 'unlinked', cash: null, realized: null, since: null };
+  if (!source) return { status: 'unlinked', cash: null, realized: null, capital: null, since: null };
   const since = account.principalSetAt ?? null;
-  const blank = (status: CashLedgerState): CashReconciliation => ({ status, since, cash: null, realized: null });
+  const blank = (status: CashLedgerState): CashReconciliation => ({ status, since, cash: null, realized: null, capital: null });
   if (source.status !== 'ready' || source.accountId !== account.id)
     return blank(source.status === 'loading' ? 'loading' : 'unavailable');
   const opening = account.principalOpening;
@@ -80,16 +100,25 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
     const alreadyInOpeningCash=new Set(ambiguous.filter(t=>t.openingCashIncluded).map(t=>t.id));
     const eligible = sorted.filter(t => Date.parse(t.appliedAt) > when
       && t.tradeDate >= cutoffDay);
-    const openingCost = opening.reduce((sum,[,q,avg]) => sum.plus(new Money(q).times(avg)),ZERO());
-    const origin=account.cashAdjustments?.find(i=>i.opening&&i.at===since&&i.openingCash!==undefined);
-    let cash = origin ? new Money(origin.openingCash!).plus(adjustmentSum(account,since,origin.id))
-      : new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since));
+    const savedLots: Lots = new Map(opening.map(([symbol,q,avg]) => [symbol, { q:new Money(q), c:new Money(q).times(avg) }]));
+    const lateLots = withEarlierFills(savedLots,sorted.filter(t=>Date.parse(t.appliedAt)>when && t.tradeDate<cutoffDay));
+    const openingCost = lotsCost(withEarlierFills(lateLots,ambiguous.filter(t=>t.openingCashIncluded)));
+    const origin=account.cashAdjustments?.find(i=>i.opening&&i.at===since);
+    // Confirmed broker cash stands as entered. Without it only the typed capital is known, and
+    // the cash is whatever the positions held at the start leave of it.
+    let cash = !origin ? new Money(account.principal).minus(openingCost).plus(adjustmentSum(account,since))
+      : origin.openingCash !== undefined ? new Money(origin.openingCash).plus(adjustmentSum(account,since,origin.id))
+      : new Money(account.principal).minus(lotsCost(savedLots)).plus(adjustmentSum(account,since));
+    // Dividends, interest and fees belong to the return; any other adjustment is money moved in or out.
+    const income = (account.cashAdjustments ?? []).reduce((sum,item) =>
+      !item.opening && item.note.startsWith(INCOME_NOTE) && Date.parse(item.at) > when ? sum.plus(item.amount) : sum, ZERO());
+    const capital = decimalText(cash.plus(openingCost).minus(income));
     for (const t of eligible) if(!alreadyInOpeningCash.has(t.id)) cash = t.side === 'buy' ? cash.minus(t.amount) : cash.plus(t.amount);
     const knownCash = decimalText(cash);
-    const withUnverifiedBasis: CashReconciliation = { status:'unreconciled', since, cash:knownCash, realized:null };
+    const withUnverifiedBasis: CashReconciliation = { status:'unreconciled', since, cash:knownCash, realized:null, capital };
     // A verified cash flow doesn't prove cost basis. Manually changed inventory
     // or an ambiguous within-day order is never interpreted as a transaction.
-    const positions = new Map(opening.map(([symbol,q,avg]) => [symbol, { q:new Money(q), c:new Money(q).times(avg) }]));
+    const positions: Lots = new Map([...lateLots].map(([symbol,lot]) => [symbol,{...lot}]));
     if (opening.some(([, ,avg]) => new Money(avg).isZero())) return withUnverifiedBasis;
     const byDay = new Map<string,CashLedgerTrade[]>();
     for (const t of eligible) {
@@ -152,7 +181,7 @@ export function reconcileCashLedger(account: HoldingAccount, holdings: readonly 
       return !p || item.market !== accountMarket(account) || item.costCurrency !== account.currency
         || !p.q.eq(item.quantity) || p.c.div(p.q).minus(item.averageCost).abs().gt('0.000000000000000001');
     })) return withUnverifiedBasis;
-    return { status: eligible.length ? 'verified' : 'waiting-trades', since, cash: knownCash,
+    return { status: eligible.length ? 'verified' : 'waiting-trades', since, cash: knownCash, capital,
       realized: eligible.length || account.cashAdjustments?.some(a => a.opening && a.at === since) ? decimalText(realized) : null };
   } catch { return blank('unavailable'); }
 }
@@ -198,8 +227,10 @@ function metrics(
     ? linked.reduce((sum,state)=>sum.plus(state.ledger.realized!),ZERO()) : null;
   const waiting = accounts.some((account) => pending.has(account.id));
   const missingPrincipal = accounts.some((account) => account.principal === undefined);
+  // With a cash ledger the capital is broker cash plus the cost of the positions at its start. The
+  // typed amount alone would turn every position into profit once the confirmed cash differs from it.
   const principal = missingPrincipal || !accounts.length ? null
-    : accounts.reduce((sum, account) => sum.plus(account.principal!), new Money(0));
+    : states.reduce((sum,{account,ledger}) => sum.plus(ledger.capital ?? account.principal!), ZERO());
   const cost = visible.reduce((sum, row) => sum.plus(row.result.cost), new Money(0));
   const incomplete = waiting || visible.some((row) => row.result.value === null || row.result.profit === null);
   const value = incomplete ? null : visible.reduce((sum, row) => sum.plus(row.result.value!), new Money(0));
@@ -225,7 +256,7 @@ function metrics(
     ledgerStatus,
     ledgerSince: linked.length===1 ? linked[0]!.ledger.since : null,
     pendingOpening: linked.length===1 ? linked[0]!.ledger.pendingOpening : undefined,
-    percent: principal === null || total === null ? null : decimalText(total.minus(principal).div(principal).times(100)),
+    percent: principal === null || principal.lte(0) || total === null ? null : decimalText(total.minus(principal).div(principal).times(100)),
     weight: value === null || total === null || total.isZero() ? null : decimalText(value.div(total).times(100)),
     costPercent: profit === null || cost.isZero() ? null : decimalText(profit.div(cost).times(100)),
     belowCost: cash !== null && cash.isNegative(),

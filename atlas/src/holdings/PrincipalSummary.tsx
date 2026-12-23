@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { toneClass } from '../ui/format';
 import { formatAmount, holdingDecimal, brokerOpeningCash, validateCashAdjustmentInput, type CashAdjustment, type HoldingAccount } from './model';
-import type { PrincipalMetrics } from './principal';
+import { INCOME_NOTE, type PrincipalMetrics } from './principal';
 
 function percent(value: string | null) {
   return value === null ? '—' : formatAmount(value) + '%';
@@ -25,6 +25,7 @@ function OpeningCash({currency,disabled,initialize}: {
   }}>
     <label>輸入券商目前的現金餘額（{currency}）<input inputMode="decimal" value={cash} disabled={disabled || busy}
       onChange={event=>{setCash(event.target.value);receipt.current=null;setError('');}} /></label>
+    <p className="holdings-muted">有還沒交割的成交時，請先扣掉買進、加上賣出的金額；持股已經包含這些成交。</p>
     <button className="primary-button" disabled={disabled || busy || !cash.trim()}>設定現金起點</button>
     {error && <p role="alert">{error}</p>}
   </form>;
@@ -48,8 +49,8 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
       {metrics.ledgerStatus==='unlinked' ? <p className="holdings-muted">未連結對帳單，賣出獲利不會計入，可用調整現金補上。本金報酬率依帳戶總值與本金計算，未連結帳戶依可見現貨估值。</p> : <>
         {metrics.ledgerSince && <p className="holdings-muted">現金帳起算：<time dateTime={metrics.ledgerSince}>{
           new Date(metrics.ledgerSince).toLocaleString('zh-TW',{timeZone:'Asia/Taipei',hour12:false})
-        }</time> 台北。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
-        {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率＝（帳戶總值－本金）÷ 本金；現金調整不是已實現損益。</p>
+        }</time> 台北。本金＝起算時的現金＋持股成本；之後調整現金時選「存入或提出」會同步增減本金，選「股息、利息或費用」則算進報酬。只計入起算後已套用的交易；起算當日若只有交易日期，可在下方核對是否已含在起始餘額。</p>}
+        {metrics.ledgerStatus==='verified' ? <p className="holdings-muted">本金報酬率＝（帳戶總值－本金）÷ 本金。</p>
           : <p className="holdings-muted">{metrics.ledgerStatus==='loading' ? '正在核對對帳單現金帳…'
             : metrics.ledgerStatus==='basis' ? '還沒有券商現金餘額作為起點，因此現金與帳戶總值顯示「—」。輸入一次即可開始記帳。'
             : metrics.ledgerStatus==='waiting-trades' ? '起算後尚無已套用的成交。'
@@ -86,8 +87,10 @@ export function PrincipalGroupSummary({ currency, metrics }: { currency: string;
   );
 }
 
-export function PrincipalSettings({ account, disabled, onSave, onAdjust }: {
+export function PrincipalSettings({ account, linked, disabled, onSave, onAdjust }: {
   account: HoldingAccount;
+  /** This account keeps a cash ledger, so an adjustment is either capital or part of the return. */
+  linked: boolean;
   disabled: boolean;
   onSave: (value: string | null) => Promise<void>;
   onAdjust: (value: Omit<CashAdjustment,'at'>) => Promise<void>;
@@ -96,6 +99,7 @@ export function PrincipalSettings({ account, disabled, onSave, onAdjust }: {
   const [error, setError] = useState('');
   const [amount,setAmount] = useState('');
   const [note,setNote] = useState('');
+  const [income,setIncome] = useState(false);
   const [adjustError,setAdjustError] = useState('');
   const adjusting = useRef(false);
   const retry = useRef<Omit<CashAdjustment,'at'> | null>(null);
@@ -104,13 +108,14 @@ export function PrincipalSettings({ account, disabled, onSave, onAdjust }: {
     adjusting.current=true;
     setAdjustError('');
     try {
-      const value = validateCashAdjustmentInput({ id: retry.current?.id ?? crypto.randomUUID(), amount:amount.trim(), note });
+      const value = validateCashAdjustmentInput({ id: retry.current?.id ?? crypto.randomUUID(), amount:amount.trim(),
+        note: note.trim() && linked && income ? INCOME_NOTE + note.trim() : note });
       retry.current=value;
       try {
         await onAdjust(value);
         setAmount(''); setNote(''); retry.current=null;
       } catch { setAdjustError('無法確認現金調整。請重新載入核對後重試。'); }
-    } catch { setAdjustError('請填寫非零的正負金額及備註。備註最多 80 字。'); }
+    } catch { setAdjustError('請填寫非零的正負金額及備註。備註最多 77 字。'); }
     finally { adjusting.current=false; }
   };
   const save = async (clear = false) => {
@@ -136,6 +141,8 @@ export function PrincipalSettings({ account, disabled, onSave, onAdjust }: {
         <button type="submit" className="primary-button" disabled={disabled || value.trim() === (account.principal ?? '')}>儲存本金</button>
         <button type="button" className="ghost-button" disabled={disabled || account.principal === undefined} onClick={() => void save(true)}>清除本金</button>
       </div>
+      {account.cashAdjustments?.some(item => item.opening && item.at === account.principalSetAt) && <p className="holdings-muted">
+        已填券商現金，目前以「起算時的現金＋持股成本」作為本金。在這裡改存新的本金會重新起算，現金改為本金減去持股成本。</p>}
       {error && <p role="alert" className="holdings-error">{error}</p>}
     </form>
     {account.principal && <form className="holdings-principal-settings" aria-label="調整現金"
@@ -144,8 +151,14 @@ export function PrincipalSettings({ account, disabled, onSave, onAdjust }: {
         <input inputMode="decimal" value={amount} disabled={disabled} placeholder="例如 −500 或 500"
           onChange={event=>{setAmount(event.target.value);retry.current=null;setAdjustError('');}} />
       </label>
+      {linked && <label>這筆錢是
+        <select value={income ? 'income' : 'capital'} disabled={disabled} onChange={event=>{setIncome(event.target.value==='income');retry.current=null;setAdjustError('');}}>
+          <option value="capital">存入或提出</option>
+          <option value="income">股息、利息或費用</option>
+        </select>
+      </label>}
       <label>現金調整備註
-        <input value={note} maxLength={80} disabled={disabled}
+        <input value={note} maxLength={80 - INCOME_NOTE.length} disabled={disabled}
           onChange={event=>{setNote(event.target.value);retry.current=null;setAdjustError('');}} />
       </label>
       <div className="holdings-toolbar">
