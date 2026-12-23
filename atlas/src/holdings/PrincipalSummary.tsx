@@ -112,7 +112,7 @@ export function PrincipalGroupSummary({ currency, metrics }: { currency: string;
   );
 }
 
-export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, disabled, onSave, onAdjust }: {
+export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, exchange, disabled, onSave, onAdjust }: {
   account: HoldingAccount;
   /** Another account already holds the amount this one draws on. */
   sharedFrom?: string;
@@ -120,6 +120,8 @@ export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, disabl
   alsoSet?: boolean;
   /** This account keeps a cash ledger, so an adjustment is either capital or part of the return. */
   linked: boolean;
+  /** The exchange reports the value itself, so an adjustment only moves the principal. */
+  exchange?: boolean;
   disabled: boolean;
   onSave: (value: string | null) => Promise<void>;
   onAdjust: (value: Omit<CashAdjustment,'at'>) => Promise<void>;
@@ -190,6 +192,7 @@ export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, disabl
           <option value="income">股息、利息或費用</option>
         </select>
       </label>}
+      {exchange && <p className="holdings-muted">存入填正數、提出填負數，會加進本金一起算報酬率。手續費和資金費已反映在帳戶總值，不用填。</p>}
       <label>現金調整備註
         <input value={note} maxLength={80 - INCOME_NOTE.length} disabled={disabled}
           onChange={event=>{setNote(event.target.value);retry.current=null;setAdjustError('');}} />

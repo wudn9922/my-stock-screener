@@ -35,7 +35,7 @@ import { PositionHistory } from './PositionHistory';
 import { MexcPrincipal } from './MexcPrincipal';
 import { exchangeMetrics } from './mexcMetrics';
 import { HoldingsTotals } from './HoldingsTotals';
-import { accountPrincipal, principalByCurrency, sharedCapital, sharesCapital } from './principal';
+import { accountPrincipal, adjustedPrincipal, principalByCurrency, sharedCapital, sharesCapital } from './principal';
 import { useOwnedCashLedgers } from './useOwnedCashLedgers';
 import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './PrincipalSummary';
 import { retainQuotes, retainRates } from './quoteRetention';
@@ -251,7 +251,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       return [
         [
           c.accountId,
-          exchangeMetrics(account.principal, c, mexcSnapshot.accountFutures[c.accountId], {
+          exchangeMetrics(adjustedPrincipal(account), c, mexcSnapshot.accountFutures[c.accountId], {
             failed: mexcSnapshot.futuresErrors[c.accountId],
             spotFailed: !!mexcSnapshot.accountErrors[c.accountId],
             skippedAssets: mexcSnapshot.accountSkippedAssets[c.accountId] ?? null,
@@ -931,6 +931,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             alsoSet={sharesCapital(selected.account.currency) && selected.account.principal !== undefined
               && document.accounts.some(({ account }) => account.id !== selected.account.id && sharesCapital(account.currency) && account.principal !== undefined)}
             linked={cashLedgers.has(selected.account.id)}
+            exchange={exchangeAccounts.has(selected.account.id)}
             disabled={blocked || editing || creating || connecting || mexcSnapshot.loading}
             onAdjust={async (adjustment) => {
               setBusy(true);

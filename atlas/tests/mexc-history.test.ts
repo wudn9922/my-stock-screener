@@ -1,3 +1,4 @@
+import { adjustedPrincipal } from '../src/holdings/principal';
 import { expect, describe, it } from 'vitest';
 import {
   createMexcFixture,
@@ -203,6 +204,14 @@ it('cash and total use the two exchange wallets, even when spot cost review rema
       history: { realized: '7', complete: true, syncedAt: c.syncedAt },
     }),
   ).toMatchObject({ cash: '165', total: '310', percent: '55', realized: '7' });
+  // Money moved in or out after the principal was set is principal, not return.
+  const at = (amount: string, day: string) => ({ id: '1', note: '存入', amount, at: `2026-12-${day}T00:00:00.000Z` });
+  const account = { id: '1', name: 'MEXC', kind: 'crypto-exchange', broker: 'mexc', currency: 'USDT', principal: '200',
+    principalSetAt: '2026-12-10T00:00:00.000Z', cashAdjustments: [at('99', '09'), at('60', '11'), at('-10', '12')] } as const;
+  expect(adjustedPrincipal({ ...account, cashAdjustments: [...account.cashAdjustments] })).toBe('250');
+  expect(adjustedPrincipal({ ...account, cashAdjustments: undefined, principal: undefined })).toBeUndefined();
+  expect(exchangeMetrics(adjustedPrincipal({ ...account, cashAdjustments: [...account.cashAdjustments] }), c, f))
+    .toMatchObject({ principal: '250', total: '310', percent: '24' });
   // One asset whose name cannot be stored: counted at its price instead of hiding the total.
   expect(exchangeMetrics('200', c, f, { skippedAssets: 2, skippedValue: { usdt: '10', unpriced: 1 } }))
     .toMatchObject({ total: '320', percent: '60', skipped: { usdt: '10', unpriced: 1 } });

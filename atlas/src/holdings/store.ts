@@ -97,9 +97,12 @@ export class HoldingsStore {
         entry.account.id === id ? { ...entry, account, revision: entry.revision + 1 } : entry,
       ),
     });
+    const restart = principal !== null && principal === previous.account.principal;
     await this.write(next, 'holdings.setPrincipal', { accountId: id,
-      principal: principal !== null && principal === previous.account.principal ? sameAmountAnew(principal) : principal,
-      expectedRevision: previous.revision });
+      principal: restart ? sameAmountAnew(principal) : principal, expectedRevision: previous.revision });
+    // The amount alone proves nothing here: only a new start shows that the restart was saved.
+    if (restart && this.mode === 'cloud' && this.snapshot.document.accounts.find(entry => entry.account.id === id)
+      ?.account.principalSetAt === previous.account.principalSetAt) throw new Error('總資金沒有重新起算，請重新載入後核對。');
   }
   async initializeCash(id: string, cash: string, receiptId: string) {
     this.active();
