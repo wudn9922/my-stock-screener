@@ -164,6 +164,44 @@ class DemandTest(Base):
         self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
 
 
+class SoldBusinessTest(Base):
+    def test_a_year_holding_a_sold_business_gets_one_size_without_that_gain(self):
+        base = dict(revenue=[400e6] * 5, grossProfit=[200e6] * 5, pretaxIncome=[125e6] * 5, taxProvision=[25e6] * 5)
+        self.write(**base, netIncome=[100e6, 100e6, 700e6, 100e6, 100e6])
+        row, = q.own_size_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual((row["kind"], row["number"], row["cap"]), ("other-income", "60.0%", .6))
+        self.assertIn("近四季淨利 1,000 百萬美元，其中 600 百萬美元（60.0%）是截至 2026-03-31 那季", row["excerpt"])
+        self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": .6}, [row])[0], row)
+        self.assertEqual(q.interest_and_history_receipts(company(), TODAY, financials=self.folder), [])
+
+        self.write(**base, netIncome=[100e6, 100e6, 700e6, 100e6, 100e6], totalDebt=[1e9, 1e9, 1e9, 3e9, 3e9],
+                   interestExpense=[10e6, 10e6, 10e6, 10e6, 60e6])
+        row, = q.own_size_receipts(company(), TODAY, financials=self.folder)
+        # 150 more interest a year, at the 0.8 share kept after tax or its cap, falls on the 400 that remain.
+        self.assertEqual(row["number"], "75.0%")
+        self.assertIn("新增的利息付滿一年", row["excerpt"])
+
+    def test_a_steady_gap_or_a_missing_quarter_is_no_sold_business(self):
+        base = dict(pretaxIncome=[125e6] * 5)
+        self.write(**base, taxProvision=[25e6] * 5, netIncome=[160e6] * 5)
+        self.assertIsNone(q.sold_business(company(), TODAY, self.folder))
+        self.write(**base, taxProvision=[25e6] * 4 + [None], netIncome=[100e6, 100e6, 700e6, 100e6, 100e6])
+        self.assertIsNone(q.sold_business(company(), TODAY, self.folder))
+
+
+class NewInterestTest(Base):
+    def test_debt_already_borrowed_is_sized_by_its_own_interest(self):
+        values = dict(revenue=[400e6] * 5, costOfRevenue=[200e6] * 5, netIncome=[80e6] * 5, pretaxIncome=[100e6] * 5,
+                      interestExpense=[10e6] * 4 + [30e6], totalDebt=[1e9] * 3 + [3e9] * 2)
+        self.write(**values)
+        row, = q.interest_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual((row["kind"], row["number"]), ("interest-cost", "15.0%"))
+        self.assertIn("照最近一季付利息，比近四季多付 60 百萬美元", row["excerpt"])
+        self.write(**dict(values, totalDebt=[3e9] * 5))  # more interest without more debt: back to one point on the debt
+        row, = q.interest_receipts(company(), TODAY, financials=self.folder)
+        self.assertNotIn("照最近一季付利息", row["excerpt"])
+
+
 class LastYearBaselineTest(Base):
     """A baseline that is still last year's report, with newer quarters on file."""
     YEARS = ["2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
@@ -214,6 +252,16 @@ class OwnYearTest(Base):
         low = [bool(i // 4 % 2) for i in range(43)]
         self.long([40 if v else 50 for v in low], netIncome=[18 if v else 10 for v in low])
         self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])
+
+    def test_newer_monthly_revenue_or_a_sold_business_decides_whether_revenue_is_falling(self):
+        self.write("1234.TW", revenue=[100, 100, 100, 100, 85])
+        size = lambda **kw: q.demand_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder, **kw)[0]  # noqa: E731
+        self.assertIn("最近一季營收已比去年同季少 15.0%", size()["excerpt"])
+        self.assertIn("最近三個月營收平均已比去年同期少 24.0%",
+                      size(months={"2026-09": "-16.7%", "2026-10": "-25.9%", "2026-11": "-29.4%"})["excerpt"])
+        self.assertNotIn("已比去年", size(months={"2026-09": "+10.4%", "2026-10": "+9.4%", "2026-11": "+2.5%"})["excerpt"])
+        self.assertNotIn("已比去年", size(divested=True)["excerpt"])
+        self.assertIsNone(q.recent_months({"2026-07": "1%", "2026-08": "1%", "2026-09": "1%"}, date(2026, 9, 30)))
 
     def test_a_steady_taiwan_company_gets_a_smaller_revenue_fall(self):
         self.write("1234.TW", ends=self.ENDS, revenue=[100] * 43, grossProfit=[50] * 43, netIncome=[16] * 43, pretaxIncome=[20] * 43)

@@ -227,5 +227,16 @@ class LegalFetchTests(unittest.TestCase):
         self.assertNotIn("excerpt", saved[0])
 
 
+class SoldBusinessLineTest(unittest.TestCase):
+    def test_only_a_total_revenue_fall_caused_by_a_sold_business_is_named(self):
+        from scripts.conservative_pe_sec_discussion import sold_business_line
+        sold = ("Consolidated revenue decreased for the quarter primarily driven by a decrease due to the Versant Separation and "
+                "the sale of our Sky operations in Germany, partially offset by growth in parks.")
+        self.assertEqual(sold_business_line("Costs were flat.\n" + sold), sold)
+        for other in ("Segment revenue decreased due to the sale of our food business.",
+                      "Net sales decreased due to lower volumes, partially offset by the net impact of acquisitions and divestitures.",
+                      "Revenue decreased due to lower sale of products.", ""):
+            self.assertIsNone(sold_business_line(other))
+
 if __name__ == "__main__":
     unittest.main()

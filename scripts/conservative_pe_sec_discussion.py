@@ -36,6 +36,10 @@ GOOD = re.compile(r"\b(?:net income|net earnings|income|earnings|EBITDA|revenues
 LUCK = re.compile(r"\b(?:lower|favorable|decreas\w*|releases?)\b[^.;]{0,60}\b(?:catastrophes?|claims?|losses|loss experience|reserves?|"
                   r"prior[- ](?:period|year)[^.;]{0,20} development|provision)\b", re.I)
 LONGER = re.compile(r"\b(?:six|nine|twelve) months\b|\byear[- ]to[- ]date\b", re.I)
+REVENUE_FELL = re.compile(r"^(?:(?!segment)[^.;]){0,90}\b(?:revenues?|net sales|sales)\b(?:(?!segment)[^.;]){0,60}\b(?:decreas\w*|declin\w*|fell|lower)\b|"
+                          r"^(?:(?!segment)[^.;]){0,60}\b(?:decrease|decline) in (?:(?!segment)[\w ]){0,40}\b(?:revenues?|net sales|sales)\b", re.I)
+SOLD_BUSINESS = re.compile(r"\b(?:separation|spin[- ]?off|spun[- ]off|divest(?:ed|itures?|ing)|dispositions?|deconsolidation|"
+                           r"sale of (?:our |the |its |a )?(?:[\w&'’-]+ ){0,6}?(?:business(?:es)?|operations|segment|division|subsidiar\w+))\b", re.I)
 START = re.compile(r"^(?:part\s+i+\W*)?(?:item\s*[27]\s*[.:—–-]*\s*)?management[’'`]?s? discussion and analysis\b", re.I)
 END = re.compile(r"^(?:item\s*(?:3|7a)\s*[.:—–-]*\s*)?quantitative and qualitative disclosures? about market risk|"
                  r"^item\s*4\s*[.:—–-]*\s*controls and procedures", re.I)
@@ -79,6 +83,19 @@ def discussion_text(document):
     sentences = [sentence for sentence in dict.fromkeys(sentences) if 50 <= len(sentence) <= 500
                  and WEAK.search(sentence) and CAUSE.search(sentence) and weight(sentence) > 0]
     return heaviest(sentences, BODY_LIMIT)
+
+
+def sold_business_line(text):
+    """The company's own sentence that total revenue fell because a business was sold or spun off, or None.
+
+    Comcast's revenue fell 6.1% after separating Versant and selling Sky Germany; customers had not left."""
+    for sentence in re.split(r"\n|(?<=[.;])\s+(?=[A-Z•(])", text or ""):
+        reasons = re.split(r"offset by", sentence, maxsplit=1, flags=re.I)[0]
+        reasons = re.sub(r"acquisitions and (?:divestitures|dispositions)", "", reasons, flags=re.I)
+        fell = REVENUE_FELL.search(reasons)
+        if fell and CAUSE.search(reasons, fell.end()) and SOLD_BUSINESS.search(reasons, fell.end()):
+            return " ".join(sentence.split())[:400]
+    return None
 
 
 def discussion_excerpt(body, limit=EXCERPT_LIMIT):

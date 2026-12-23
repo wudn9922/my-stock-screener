@@ -133,13 +133,13 @@ function containsNumber(text: string, number: string): boolean {
 // Computed from the company's own quarterly statements: two straight quarters of falling profit (only until the
 // next report is due), how much its yearly profit fell in its own bad years (until a later statement replaces it),
 // a year at the latest quarter's lower gross margin, its own bad year for that margin once more, no income from outside the
-// business, one more point of interest on all its debt, or one product of its latest 10-K no longer sold.
+// business (or no gain from a business it sold), one more point of interest on all its debt, or one product of its latest 10-K no longer sold.
 const COMPUTED_ROWS: Partial<Record<QuantitativeCitation['kind'], { source: QuantitativeCitation['source']; days: number; cap: number }>> = {
   'earnings-trend': { source: 'official-quarterly-trend', days: 135, cap: 0.5 },
   'earnings-history': { source: 'official-quarterly-history', days: 200, cap: 0.5 },
   'margin-now': { source: 'official-quarterly-margin', days: 135, cap: 0.5 },
   'margin-year': { source: 'official-quarterly-margin-year', days: 135, cap: 0.5 },
-  'other-income': { source: 'official-quarterly-other-income', days: 135, cap: 0.5 },
+  'other-income': { source: 'official-quarterly-other-income', days: 135, cap: 0.8 },
   'demand-drop': { source: 'official-quarterly-demand', days: 135, cap: 0.5 },
   'interest-cost': { source: 'official-quarterly-debt', days: 135, cap: 0.5 },
   'product-loss': { source: 'official-product-sales', days: 540, cap: 0.9 },
