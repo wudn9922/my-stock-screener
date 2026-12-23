@@ -2089,9 +2089,10 @@ def build_prompt(public, news, segments, row=None):
     if any(fact["kind"] == "margin-now" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-now quantitativeSource is computed by the program: how much yearly net earnings fall if "
-                  "the latest quarter's lower gross margin lasts a year. A margin that has just dropped this far is usually "
+                  "the latest quarter's lower margin lasts a year (毛利率, or 稅前利益率 for a bank, insurer or landlord; use the "
+                  "excerpt's own name for it). A margin that has just dropped this far is usually "
                   "this company's biggest risk: unless the evidence shows a larger one, build the concern on it, give its "
-                  "supplied cause (raw material, price, product mix, exchange rate), say whether that cause is still there, "
+                  "supplied cause (raw material, price, product mix, exchange rate, credit losses, claims, interest cost), say whether that cause is still there, "
                   "and cite this source alone. Input:\n" + delimiter)
     if any(fact["kind"] == "demand-drop" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)

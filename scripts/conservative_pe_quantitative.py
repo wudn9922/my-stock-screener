@@ -496,6 +496,8 @@ MARGIN_SOURCE = "official-quarterly-margin"
 MARGIN_DROP = 0.02  # points of gross margin below the four quarters before it, and
 MARGIN_RELATIVE = 0.10  # at least a tenth of that average
 MARGIN_MIN_SHARE = 0.03
+# Banks, insurers and landlords report no gross profit; a bigger pre-tax fall is mostly a one-off charge.
+PRETAX_MARGIN_MAX_SHARE = 0.35
 # Backtest on the project's own quarterly statements (2010-2026, about 8,000 Taiwan and 3,000 US drops like this):
 # the next quarter was still below the old average 72-80% of the time, and one year on, net income had fallen
 # further than this size in about 40% of the cases where the size was between 20% and 50%.
@@ -545,12 +547,17 @@ def quarter_columns(public, names, financials=None):
 
 
 def margin_receipts(public, today, *, financials=None):
-    """One computed row when the latest gross margin fell well below its own recent level: a year at that margin."""
+    """One computed row when the latest margin fell well below its own recent level: a year at that margin.
+
+    Gross margin, or for a US company that reports no gross profit its pre-tax margin."""
     url = trend_url(public)
     found = quarter_columns(public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
     if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
         return []
     days, (revenue, gross, net, pretax) = found
+    whole = gross == [None] * 5 and public.get("market") == "US"
+    if whole:
+        gross = pretax
     if None in revenue + gross + net or min(revenue) <= 0:
         return []
     margins = [g / r for g, r in zip(gross, revenue, strict=True)]
@@ -564,13 +571,14 @@ def margin_receipts(public, today, *, financials=None):
     kept = min(1.0, max(.6, profit / before_tax)) if before_tax > 0 else .8
     raw = (sum(gross[1:]) - latest * sum(revenue[1:])) * kept / profit
     share = round(min(HISTORY_CAP, raw), 3)
-    if share < MARGIN_MIN_SHARE:
+    if share < MARGIN_MIN_SHARE or whole and raw > PRETAX_MARGIN_MAX_SHARE:
         return []
     number, end = f"{share * 100:.1f}%", days[-1]
-    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：最近一季毛利率 {latest * 100:.1f}%，前四季平均 {before * 100:.1f}%，"
-               f"去年同季 {margins[0] * 100:.1f}%；假設接下來一年毛利率都停在最近一季、營收不變，淨利約少 {number}"
+    name = "稅前利益率" if whole else "毛利率"
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：最近一季{name} {latest * 100:.1f}%，前四季平均 {before * 100:.1f}%，"
+               f"去年同季 {margins[0] * 100:.1f}%；假設接下來一年{name}都停在最近一季、營收不變，淨利約少 {number}"
                + ("（以五成為上限）" if raw > HISTORY_CAP else "")
-               + "。回測中，毛利率這樣下滑後，約四分之三下一季仍低於原本水準；一年後約有四成實際比這個算法更差。")
+               + f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。")
     return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
