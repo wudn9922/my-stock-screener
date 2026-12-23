@@ -111,12 +111,19 @@ class ProductTest(Base):
     def test_products_the_evidence_mentions_come_first_and_lose_their_gross_profit(self):
         self.write()
         rows = self.receipts("Pain injection safety letter", "dermatology rivals")
-        self.assertEqual([row["excerpt"].split("）：")[1].split(" 全年")[0] for row in rows], ["Dermatology", "Vaccines", "Diagnostics"])
+        self.assertEqual([row["excerpt"].split("）：")[1].split(" 全年")[0] for row in rows], ["Dermatology", "Pain And Sedation", "Vaccines"])
         rows = self.receipts("Sedation")
         self.assertIn("Pain And Sedation", rows[0]["excerpt"])
         # A tenth of sales takes 20 of 200 gross profit, over 80 of pre-tax income.
         self.assertEqual((rows[0]["number"], rows[0]["cap"], rows[0]["period"]), ("25.0%", .25, "2025FY"))
         self.assertTrue(q.contextual_number(rows[0]["excerpt"], "25.0%"))
+
+    def test_the_most_talked_about_product_leads_and_a_whole_company_line_is_left_out(self):
+        self.write()
+        sales = dict(SALES, products=SALES["products"] | {"Companion Animal": 7e8})
+        rows = self.receipts("vaccine and companion animal sales", "pain injection", "pain relief", "painted vaccines", sales=sales)
+        self.assertEqual([row["excerpt"].split("）：")[1].split(" 全年")[0] for row in rows],
+                         ["Vaccines", "Pain And Sedation", "Diagnostics"])
 
     def test_nothing_without_sales_profit_or_dollars(self):
         self.write()
