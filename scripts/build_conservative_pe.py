@@ -2667,8 +2667,9 @@ class Providers:
                 backoff = min(PROVIDER_COOLDOWN, row["min_interval_seconds"] * factor)
                 self.cooling[provider] = self.clock() + max(backoff, wait)
                 raise last_error
-            if reason == "http-429" and row["secret"] == "OPENROUTER_API_KEY":
-                # Free models are often briefly busy upstream. Only a spent request allowance ends the route for this run.
+            if reason == "http-429" and provider == AA_ROUTE:
+                # Free models are often briefly busy upstream (owner-run fills have their own waits).
+                # Only a spent request allowance ends the route for this run.
                 print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
                 if openrouter_allowance_spent(response):
                     self.disabled.add(provider)
