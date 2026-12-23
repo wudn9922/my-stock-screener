@@ -25,6 +25,7 @@ function OpeningCash({currency,disabled,initialize}: {
   }}>
     <label>輸入券商目前的現金餘額（{currency}）<input inputMode="decimal" value={cash} disabled={disabled || busy}
       onChange={event=>{setCash(event.target.value);receipt.current=null;setError('');}} /></label>
+    <p className="holdings-muted">有還沒交割的成交時，請先扣掉買進、加上賣出的金額；持股已經包含這些成交。</p>
     <button className="primary-button" disabled={disabled || busy || !cash.trim()}>設定現金起點</button>
     {error && <p role="alert">{error}</p>}
   </form>;

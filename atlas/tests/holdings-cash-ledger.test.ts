@@ -109,8 +109,31 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     const emptied={...opened,cashAdjustments:[...opened.cashAdjustments!,{id:other,at:'2026-12-21T03:00:00.000Z',amount:'-250000',note:'提出'}]};
     expect(accountPrincipal(emptied,rows(holding('1000')),new Set(),source())).toMatchObject({principal:'0',percent:null});
   });
+  it('keeps a fill booked after the start but made before it out of the profit',()=>{
+    const opened:HoldingAccount={...account,principal:'100000',principalOpening:[],
+      cashAdjustments:[{id:noteId,at:when,amount:'50000',note:'券商起始現金',opening:true,openingCash:'150000'}]};
+    const sameDay=trade({tradeDate:'2026-12-17',appliedAt:'2026-12-18T06:00:00Z',before:'0',after:'1000'});
+    const expected={principal:'250000',cash:'150000',total:'270000',percent:'8'};
+    // Bought earlier on the starting day; the owner confirms the cash already shows it.
+    expect(accountPrincipal(opened,rows(holding('1000')),new Set(),source({...sameDay,openingCashIncluded:true})))
+      .toMatchObject({...expected,ledgerStatus:'verified',realized:'0'});
+    // Not in that cash yet: it is an ordinary purchase out of it.
+    expect(accountPrincipal(opened,rows(holding('1000')),new Set(),source({...sameDay,openingCashIncluded:false})))
+      .toMatchObject({principal:'150000',cash:'50000',total:'170000'});
+    // Bought on an earlier day, booked late.
+    expect(accountPrincipal(opened,rows(holding('1000')),new Set(),source({...sameDay,tradeDate:'2026-12-16'})))
+      .toMatchObject({...expected,ledgerStatus:'waiting-trades'});
+    // The same for a sale: the stock and its cost had already left.
+    const sold={...opened,principalOpening:[['2330.TW','1000','100']] as [string,string,string][]};
+    expect(accountPrincipal(sold,rows(holding('500')),new Set(),source(sell({tradeDate:'2026-12-16',quantity:'500',amount:'60000'}))))
+      .toMatchObject({principal:'200000',cash:'150000',total:'210000',percent:'5'});
+    // With only a typed principal the purchase came out of it.
+    expect(accountPrincipal({...account,principal:'250000'},rows(holding('1000')),new Set(),source({...sameDay,tradeDate:'2026-12-16'})))
+      .toMatchObject(expected);
+  });
   it('resolves date-only opening-day ambiguity once without double-counting broker cash or realized profit',()=>{
-    const a={...account,principalOpening:[['2330.TW','1000','100']] as [string,string,string][]};
+    const a={...account,principalOpening:[['2330.TW','1000','100']] as [string,string,string][],
+      cashAdjustments:[{id:noteId,at:when,amount:'0',note:'券商起始現金',opening:true as const,openingCash:'900000'}]};
     const s=sell({tradeDate:'2026-12-17',appliedAt:'2026-12-17T08:00:00Z',before:'1000',after:'0'});
     expect(reconcileCashLedger(a,[],source(s))).toMatchObject({cash:null,pendingOpening:[{id:s.id}]});
     expect(reconcileCashLedger(a,[],source({...s,openingCashIncluded:true}))).toMatchObject({status:'verified',cash:'900000',realized:'0'});

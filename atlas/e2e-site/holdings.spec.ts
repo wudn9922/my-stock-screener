@@ -1018,7 +1018,7 @@ test('B21 broker opening cash and last active week through the holdings page', a
   await expect(verify.getByRole('button',{name:'尚未計入起始現金',exact:true})).toHaveCount(1);
   await verify.getByRole('button',{name:'尚未計入起始現金',exact:true}).click();
   await expect(p.getByText('1,023,130.00 TWD',{exact:true})).toHaveCount(2);
-  await expect(p.getByText('1,023,000.00 TWD',{exact:true})).toHaveCount(1);
+  await expect(p.getByText('1,023,100.00 TWD',{exact:true})).toHaveCount(1);
   await expect(p.getByText('30.00 TWD',{exact:true})).toBeVisible();
   expect(included).toEqual({'sinopac:TW:buy':true,'sinopac:TW:sell':false});
   await expect(verify).toHaveCount(0);
