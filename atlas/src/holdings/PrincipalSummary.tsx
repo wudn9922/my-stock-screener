@@ -33,10 +33,28 @@ function OpeningCash({currency,disabled,initialize}: {
     {error && <p role="alert">{error}</p>}
   </form>;
 }
-export function PrincipalSummary({ account, metrics, initialize, confirmBoundary, disabled=false }: { account: HoldingAccount; metrics: PrincipalMetrics;
+/** The confirmed broker cash the current start was taken from, if any. */
+const startedFromCash = (account: HoldingAccount) => account.cashAdjustments?.find(item => item.opening && item.at === account.principalSetAt);
+
+/** The amount typed as cash was really the whole Taiwan fund: restart from it, so cash is what the holdings leave. */
+function CashWasTotal({ amount, disabled, onConfirm }: { amount: string; disabled: boolean; onConfirm: (total: string) => Promise<void> }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState(false);
+  return <div className="holdings-toolbar">
+    <p className="holdings-muted">你填的現金是 {formatAmount(amount)}，持股成本是另外加上去的。如果這個數字已經包含持股，按一下就會改正，現金會變成總資金減去持股成本。</p>
+    <button type="button" className="primary-button" disabled={disabled || busy} onClick={async () => {
+      setBusy(true); setError(false);
+      try { await onConfirm(amount); } catch { setError(true); } finally { setBusy(false); }
+    }}>{formatAmount(amount)} 已包含持股，改成台股總資金</button>
+    {error && <p role="alert" className="holdings-error">未能確認修改，請重新載入頁面；如果總資金變成空白，請到帳戶設定重新填寫。</p>}
+  </div>;
+}
+
+export function PrincipalSummary({ account, metrics, initialize, confirmBoundary, setTotal, disabled=false }: { account: HoldingAccount; metrics: PrincipalMetrics;
+  setTotal?:(total:string)=>Promise<void>;
   confirmBoundary?:(tradeId:string,since:string,included:boolean)=>Promise<void>; initialize?:(cash:string,id:string)=>Promise<void>; disabled?:boolean }) {
   const [confirming,setConfirming]=useState(false),[confirmError,setConfirmError]=useState(false);
   const name = capitalName(account.currency), rate = returnName(account.currency);
+  const typedCash = sharesCapital(account.currency) ? startedFromCash(account)?.openingCash : undefined;
   const money = (value: string | null) => value === null ? '—' : formatAmount(value) + ' ' + account.currency;
   return (
     <section className="holdings-principal-summary" aria-label="帳戶本金摘要">
@@ -48,6 +66,7 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
         <div><dt>{rate}</dt><dd className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</dd></div>
         <div><dt>持股比重</dt><dd>{percent(metrics.weight)}</dd></div>
       </dl>
+      {setTotal && typedCash && Number(typedCash) > 0 && <CashWasTotal amount={typedCash} disabled={disabled} onConfirm={setTotal} />}
       {metrics.belowCost && <p role="note" className="holdings-error">{metrics.ledgerStatus==='unlinked'?`${name}小於持股成本`:'券商現金餘額為負，帳戶總值已反映此金額。'}</p>}
       {metrics.incomplete && <p className="holdings-muted">持股估值尚未完整，暫不計算{rate}。</p>}
       {metrics.sharing > 0 && <p className="holdings-muted">已包含共用這筆資金的其他 {metrics.sharing} 個台股帳戶；那些帳戶的賣出獲利不會自動計入，可在這個帳戶用調整現金補上。</p>}
@@ -150,10 +169,10 @@ export function PrincipalSettings({ account, sharedFrom, alsoSet, linked, disabl
           onChange={(event) => { setValue(event.target.value); setError(''); }} />
       </label>
       <div className="holdings-toolbar">
-        <button type="submit" className="primary-button" disabled={disabled || (value.trim() === (account.principal ?? '') && !(linked && account.principal && !account.principalOpening))}>儲存{short}</button>
+        <button type="submit" className="primary-button" disabled={disabled || (value.trim() === (account.principal ?? '') && !(linked && account.principal && (!account.principalOpening || startedFromCash(account))))}>儲存{short}</button>
         <button type="button" className="ghost-button" disabled={disabled || account.principal === undefined} onClick={() => void save(true)}>清除{short}</button>
       </div>
-      {account.cashAdjustments?.some(item => item.opening && item.at === account.principalSetAt) && <p className="holdings-muted">
+      {startedFromCash(account) && <p className="holdings-muted">
         已填券商現金，目前以「起算時的現金＋持股成本」作為{name}。在這裡改存新的{name}會重新起算，現金改為{name}減去持股成本。</p>}
       {alsoSet && <p role="note" className="holdings-error">其他台股帳戶也填了總資金，目前會相加。要共用同一筆，請只留一個帳戶，其他的按「清除總資金」。</p>}
       {error && <p role="alert" className="holdings-error">{error}</p>}

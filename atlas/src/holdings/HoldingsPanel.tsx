@@ -440,7 +440,12 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             </h3>
             {!exchange && principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
               confirmBoundary={(ref,since,included)=>store.confirmCashBoundary(entry.account.id,ref,since,included)}
-              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />}
+              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)}
+              setTotal={async (total) => {
+                setBusy(true);
+                try { await store.setPrincipal(entry.account.id, total); setMessage('已改用台股總資金計算。'); }
+                finally { setBusy(false); }
+              }} />}
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel

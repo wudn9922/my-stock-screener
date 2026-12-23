@@ -1029,6 +1029,45 @@ test('B21 broker opening cash and last active week through the holdings page', a
   await expect(verify).toHaveCount(0);
 });
 
+for (const from of ['summary button', 'settings form'] as const) test('a total typed as broker cash is corrected from the ' + from, async ({ page }) => {
+  await installLineAccount(page);
+  const id = '10000000-0000-4000-8000-000000000021', started = '2026-12-22T13:08:41.000Z', reset = '2026-12-23T07:00:00.000Z';
+  const lots = [['2330.TW', '250', '91.69']]; // 22,922.50 held.
+  let account: Record<string, unknown> = { id, name: '範例台股', kind: 'tw-broker', broker: 'sinopac', currency: 'TWD', principal: '300000',
+    principalSetAt: started, principalOpening: lots, cashAdjustments: [{ id: '20000000-0000-4000-8000-000000000021', at: started, opening: true, amount: '22922.5', openingCash: '300000', note: '券商起始現金' }] };
+  let revision = 2;
+  const writes: unknown[] = [];
+  const envelope = (data: unknown) => ({ json: { ok: true, data } });
+  const saved = () => ({ version: 1, accounts: [{ revision, account, holdings: [{ id: '30000000-0000-4000-8000-000000000021', accountId: id, symbol: '2330.TW', market: 'TW',
+    quantity: '250', averageCost: '91.69', costCurrency: 'TWD', source: 'import', updatedAt: started }] }] });
+  await open(page, () => page.route('**/functions/v1/user-settings', route => {
+    const b = route.request().postDataJSON();
+    if (b.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud', true) });
+    if (b.action === 'holdings.statement.status') return route.fulfill(envelope({ links: [{ accountId: id, broker: 'sinopac', market: 'TW', pending: 0 }], messages: [], unlinkedPending: 0 }));
+    if (b.action === 'holdings.statement.cashLedger') return route.fulfill(envelope({ accounts: [{ accountId: id, revision, status: 'ready', trades: [] }] }));
+    if (b.action === 'holdings.setPrincipal') {
+      expect(b.expectedRevision).toBe(revision);
+      writes.push(b.principal);
+      // Like atlas_holdings_action: an unchanged amount keeps the old start.
+      if ((account.principal ?? null) !== b.principal) {
+        account = { ...account, principal: undefined, principalOpening: undefined, principalSetAt: reset, ...(b.principal === null ? {} : { principal: b.principal, principalOpening: lots }) };
+      }
+      revision++;
+    }
+    return route.fulfill(envelope(b.action === 'holdings.list' || b.action === 'holdings.setPrincipal' ? saved() : []));
+  }));
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await expect(summary.getByText('322,922.50 TWD', { exact: true })).toBeVisible(); // Cash and holdings counted twice.
+  if (from === 'summary button') await summary.getByRole('button', { name: '300,000.00 已包含持股，改成台股總資金' }).click();
+  else await panel(page).getByRole('button', { name: '儲存總資金', exact: true }).click();
+  await expect(summary.getByText('300,000.00 TWD', { exact: true })).toBeVisible();
+  await expect(summary.getByText('277,077.50 TWD', { exact: true })).toBeVisible();
+  await expect(summary.getByText('0.00 TWD', { exact: true })).toBeVisible();
+  await expect(summary.getByRole('button', { name: /已包含持股/ })).toHaveCount(0);
+  expect(writes).toEqual([null, '300000']);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
+});
+
 test('B21 disconnected MEXC closure history pages separately and falls back to its latest confirmed Taipei trading week', async({page})=>{
   await installLineAccount(page);
   const id='10000000-0000-4000-8000-000000000001',week='2025-10-06';

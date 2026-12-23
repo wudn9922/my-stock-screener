@@ -121,7 +121,7 @@ describe('F4 accounting, no market-value-only fallback',()=>{
     // Saving that total as the principal starts over; the earlier cash entry no longer counts.
     const later='2026-12-23T04:30:00.000Z', fixed:HoldingAccount={...wrong,principal:'250000',principalSetAt:later};
     expect(accountPrincipal(fixed,rows(holding('1000')),new Set(),source()))
-      .toMatchObject({principal:'250000',cash:'150000',total:'270000',percent:'8'});
+      .toMatchObject({principal:'250000',cash:'150000',total:'270000',percent:'8',realized:'0'}); // Nothing sold since.
   });
   it('keeps a fill booked after the start but made before it out of the profit',()=>{
     const opened:HoldingAccount={...account,principal:'100000',principalOpening:[],
