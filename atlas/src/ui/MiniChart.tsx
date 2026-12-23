@@ -27,6 +27,7 @@ import { indicatorColors } from '../indicators/IndicatorRegistry';
 import { previewMovingAverages } from '../app/defaultMovingAverage';
 import './mini-chart-controls.css';
 import { attachMiniChartReadout } from './miniChartReadout';
+import { keepRangeOnResize, type RangeKeeper } from './keepRangeOnResize';
 import { miniChartStart } from './miniChartRange';
 import { useChartHistoryLoad } from '../market-data/useChartHistoryLoad';
 import { usePageActive } from '../app/pageActivity';
@@ -123,6 +124,7 @@ export function MiniChart({
   const [attempt, setAttempt] = useState(0);
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
+  const keeperRef = useRef<RangeKeeper | null>(null);
   const viewRef = useRef<{ symbol: string; range: LogicalRange | null } | null>(null);
   const countRef = useRef<HTMLOutputElement>(null);
   const readoutRef = useRef<HTMLDivElement>(null);
@@ -287,13 +289,14 @@ export function MiniChart({
       drawnRef.current = source;
     };
     const source = barsRef.current ?? bars;
+    const keeper = keeperRef.current = keepRangeOnResize(chart);
     paint(source);
     paintRef.current = (next) => {
       const previous = drawnRef.current ?? bars;
       const range = chart.timeScale().getVisibleLogicalRange();
       const shift = (interactive ? next.length - previous.length : 0);
       paint(next);
-      if (range) chart.timeScale().setVisibleLogicalRange({ from: range.from + shift, to: range.to + shift });
+      if (range) keeper.move({ from: range.from + shift, to: range.to + shift });
     };
     // Press and hold (or hover) reads a candle; the cursor stays until the next tap.
     const detachReadout = interactive && readoutRef.current ? attachMiniChartReadout({
@@ -302,11 +305,12 @@ export function MiniChart({
     }) : undefined;
     const scale = chart.timeScale();
     let rangeFrame = 0;
-    const showRange = (range: LogicalRange | null) => {
+    const showRange = () => {
       cancelAnimationFrame(rangeFrame);
       rangeFrame = requestAnimationFrame(() => {
         // Native pan/pinch updates the readout without React or persistence on
         // pointer movement. The range remains owned by Lightweight Charts.
+        const range = scale.getVisibleLogicalRange();
         if (countRef.current && range)
           countRef.current.value = String(Math.min(barsRef.current?.length ?? bars.length, Math.round(range.to - range.from + 1)));
       });
@@ -314,11 +318,15 @@ export function MiniChart({
     if (interactive) {
       scale.subscribeVisibleLogicalRangeChange(showRange);
       const view = viewRef.current?.symbol === symbol ? viewRef.current.range : null;
-      scale.setVisibleLogicalRange(view && view.to < source.length + 10 ? view : { from: miniChartStart(source, initialMonths), to: source.length - 1 });
-    } else scale.fitContent();
+      keeper.move(view && view.to < source.length + 10 ? view : { from: miniChartStart(source, initialMonths), to: source.length - 1 });
+      // A chart that already fits every candle reports no range change of its own.
+      showRange();
+    } else keeper.show(() => scale.fitContent());
     return () => {
       viewRef.current = { symbol, range: scale.getVisibleLogicalRange() };
       detachReadout?.();
+      keeper.stop();
+      keeperRef.current = null;
       cancelAnimationFrame(rangeFrame);
       scale.unsubscribeVisibleLogicalRangeChange(showRange);
       chartRef.current = null;
@@ -330,7 +338,7 @@ export function MiniChart({
   useEffect(() => {
     if (displayMonths === undefined || !bars?.length) return;
     const current = barsRef.current ?? bars;
-    chartRef.current?.timeScale().setVisibleLogicalRange({ from: miniChartStart(current, displayMonths), to: current.length - 1 });
+    keeperRef.current?.move({ from: miniChartStart(current, displayMonths), to: current.length - 1 });
   }, [bars, displayMonths, symbol]);
   const zoom = (factor: number) => {
     const scale = chartRef.current?.timeScale();
@@ -339,7 +347,7 @@ export function MiniChart({
     if (!range || !scale || !current?.length) return;
     const count = Math.min(current.length, Math.max(20, Math.round((range.to - range.from + 1) * factor)));
     const from = Math.max(0, Math.min(current.length - count, (range.from + range.to + 1 - count) / 2));
-    scale.setVisibleLogicalRange({ from, to: from + count - 1 });
+    keeperRef.current?.move({ from, to: from + count - 1 });
   };
   return (
     <div ref={ref} className={`mini-chart${interactive ? ' mini-chart-interactive' : ''}`} style={{ height: `var(--mini-chart-height, ${height}px)` }} data-status={status} data-ma-periods={maKey} role={ariaLabel ? "group" : undefined} aria-label={ariaLabel} title={sourceNote}>
@@ -349,7 +357,7 @@ export function MiniChart({
         <button type="button" aria-label="放大圖表" title="放大（顯示較少 K 線）" disabled={status !== 'ready'} onClick={() => zoom(2 / 3)}>＋</button>
         <button type="button" disabled={status !== 'ready'} onClick={() => {
           const current = barsRef.current;
-          if (current?.length) chartRef.current?.timeScale().setVisibleLogicalRange({ from: miniChartStart(current, displayMonths ?? initialMonths), to: current.length - 1 });
+          if (current?.length) keeperRef.current?.move({ from: miniChartStart(current, displayMonths ?? initialMonths), to: current.length - 1 });
         }}>重設</button>
         <output ref={countRef} aria-label="顯示 K 線根數">—</output><span>根</span>
       </div>}
