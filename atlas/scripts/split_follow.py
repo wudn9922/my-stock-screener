@@ -8,6 +8,9 @@ the same and stays as filed. The restatement is the repository's own split step 
 A split after the newest report is on no period yet, so no share count jumps (SNDK 8-for-1 on 2026-11-20: EPS of four
 quarters 126.8 next to a price of 91.85). There the market value is the witness: value / price is today's share count,
 and when a split Yahoo reports explains how far that is from the newest filed count, carry() moves every period.
+
+Where shares were also issued, no count is close enough to follow (CUE 1-for-30: 2025 stays at -0.28 a share next to
+quarters on the new basis). There the witness is the year's EPS as Yahoo restates it (-8.40): by_year().
 """
 from copy import deepcopy
 import math
@@ -24,6 +27,8 @@ PER_SHARE = ("epsDiluted", "epsBasic")
 GAP = math.log(1.35)            # today's share count this far from the filed one is worth a question to Yahoo
 MOVED = math.log(1.25)          # ... and worth another one when it moved this much since
 RECENT_ROWS = 2                 # the newest filed count is in one of the last two quarters
+WITNESS_MATCH = 0.01            # Yahoo's EPS of the year against the filed one over the split ratio
+WITNESS_MIN_EPS = 0.05          # cents: a smaller EPS is too coarse to show a ratio
 
 
 def split_sized_steps(document):
@@ -165,6 +170,147 @@ def scaled(document, events, factor):
         for fact in fields.values():
             fact.update(value=round(fact["value"] / factor, 4) + 0.0,
                         splitFactor=fin.clean_ratio((fact.get("splitFactor") or 1) * factor))
+    codes = {*(result["quality"].get("issues") or []), "split-adjusted"}
+    result["quality"]["issues"] = [code for code in fin.ISSUES if code in codes] + [
+        code for code in document["quality"].get("issues") or [] if code not in fin.ISSUES]
+    return result
+
+
+def implied_count(values):
+    """The share count of one period, filed or implied by its EPS, else None."""
+    if values.get("dilutedShares"):
+        return values["dilutedShares"]
+    income, eps = values.get("netIncome"), values.get("epsDiluted") if values.get("epsDiluted") is not None else values.get("epsBasic")
+    return income / eps if eps and income and eps * income > 0 and abs(eps) >= sec_merge.IMPLIED_MIN_EPS else None
+
+
+def disputed_year(document, record):
+    """(row index, filed EPS / Yahoo's) of the year whose EPS Yahoo states on another basis, else None.
+    record: the stock's entry in valuation/us.json."""
+    if document.get("market") != "US" or document.get("currency") != "USD" or fin.foreign_filer(document) or document.get("adrRatio"):
+        return None
+    if not isinstance(record, dict) or record.get("annualSource"):      # copied from this file: no second opinion
+        return None
+    block, stated = document.get("annual") or {}, fin.finite_number(record.get("epsAnnual"))
+    if not stated or record.get("annualPeriodEnd") not in (block.get("end") or []):
+        return None
+    i = block["end"].index(record["annualPeriodEnd"])
+    filed = [column[i] for name in PER_SHARE if (column := (block.get("values") or {}).get(name)) and column[i]]
+    if (block.get("src") or [None] * (i + 1))[i] != "sec" or not filed:
+        return None
+    ratios = [eps / stated for eps in filed if abs(eps) >= WITNESS_MIN_EPS]
+    if not ratios or min(ratios) <= 0 or any(abs(ratio - 1) <= RATIO_MATCH for ratio in ratios):
+        return None
+    return i, ratios
+
+
+def whole_dispute(document, record):
+    """Yahoo's EPS of the year is a usual split ratio away from the filed one: worth asking for its split events."""
+    disputed = disputed_year(document, record)
+    return disputed is not None and any(abs(size / whole - 1) <= WITNESS_MATCH for ratio in disputed[1]
+                                        for size in (ratio, 1 / ratio) for whole in RATIOS)
+
+
+def year_split(document, record, fetched=None):
+    """→ (row index of the year, split events, those its EPS misses) or None: Yahoo's EPS of the year is the filed one
+    over the ratio of splits after that year or, once Yahoo was asked (fetched), of a split-sized step in the filed
+    share counts its events do not explain."""
+    disputed = disputed_year(document, record)
+    if disputed is None:
+        return None
+    i, ratios = disputed
+    end = document["annual"]["end"][i]
+    newest = max(document["annual"]["end"][-1:] + ((document.get("quarterly") or {}).get("end") or [])[-1:])
+
+    def explains(factor):
+        return any(abs(ratio / factor - 1) <= WITNESS_MATCH for ratio in ratios)
+
+    events = fin.merge_events((document.get("split") or {}).get("events") or [], fetched or [])
+    after = [[day, ratio] for day, ratio in events if day > end and max(ratio, 1 / ratio) >= fin.MIN_SPLIT_RATIO]
+    # Yahoo's figure may be older than the last of them
+    for first in range(len(after)):
+        for last in range(first, len(after)):
+            if explains(math.prod(ratio for _, ratio in after[first:last + 1])):
+                # ... and a later split no report carries yet is carry()'s
+                return i, events, after[first:last + 1] + [event for event in after[last + 1:] if event[0] <= newest]
+    for _, step in unexplained(document) if fetched is not None else ():    # HON: Yahoo lists 0.9535
+        counts = dict(zip(document["quarterly"]["end"], document["quarterly"]["values"].get("dilutedShares") or [], strict=False))
+        older = max((day for day in counts if day < step and counts[day]), default=None)
+        if not older or older < end or not counts.get(step):
+            continue
+        size = counts[step] / counts[older]
+        whole = min((ratio for value in RATIOS for ratio in (value, 1 / value)), key=lambda ratio: abs(math.log(size / ratio)))
+        if abs(size / whole - 1) <= RATIO_MATCH and explains(whole):
+            event = [step, fin.clean_ratio(whole)]
+            return i, fin.merge_events(events, [event]), [event]
+    return None
+
+
+def missed_factors(document, index, missed):
+    """
+    {(kind, row index): product of the split ratios its figures miss}, 1 left out. Outward from the year (which misses
+    all of them), each row is on the basis that keeps its share count closest to its neighbour's: a filing after the
+    first of two splits misses the second only, rows Yahoo or SEC restated miss none. A count that fits no basis ends
+    the walk in that direction.
+    """
+    rows = sorted(((end, kind, i) for kind in ("annual", "quarterly") for i, end in enumerate((document.get(kind) or {}).get("end") or [])),
+                  key=lambda row: (row[0], row[1] == "quarterly"))
+    room = min(abs(math.log(ratio)) for _, ratio in missed) / 2
+
+    def cells(row):
+        return {name: column[row[2]] for name, column in document[row[1]]["values"].items() if row[2] < len(column)}
+
+    start = rows.index((document["annual"]["end"][index], "annual", index))
+    full = math.prod(ratio for _, ratio in missed)
+    factors = {rows[start]: full}
+    for step in (-1, 1):
+        count, at = implied_count(cells(rows[start])), start + step
+        known, factor = count and count * full, full
+        while 0 <= at < len(rows):
+            row, at = rows[at], at + step
+            if (document[row[1]].get("src") or [])[row[2]:row[2] + 1] != ["sec"]:
+                continue                                    # Yahoo's rows are on today's basis
+            after = [ratio for day, ratio in missed if day > row[0]]
+            options = [math.prod(after[i:]) for i in range(len(after) + 1)]
+            count = implied_count(cells(row))
+            if count and known:
+                factor = min(options, key=lambda option: abs(math.log(count * option / known)))
+                if factor != 1 and abs(math.log(count * factor / known)) >= room:
+                    break
+                known = count * factor
+            elif factor not in options:                     # no count (a fourth quarter): as the row next to it
+                factor = options[0]
+            factors[row] = factor
+    return {row[1:]: factor for row, factor in factors.items() if factor != 1}
+
+
+def by_year(document, record, fetched=None):
+    """→ the file with the year Yahoo restated, and every row that misses the same splits, on today's share basis;
+    None when nothing proves it."""
+    found = year_split(document, record, fetched)
+    if found is None:
+        return None
+    index, events, missed = found
+    result = deepcopy(document)
+    factors = missed_factors(document, index, missed)
+    for (kind, i), factor in factors.items():
+        block = result[kind]["values"]
+        if (block.get("dilutedShares") or [None] * (i + 1))[i]:
+            block["dilutedShares"][i] = fin.clean_value(block["dilutedShares"][i] * factor)
+        for name in PER_SHARE:
+            old = (block.get(name) or [None] * (i + 1))[i]
+            if old is None:
+                continue
+            block[name][i] = round(old / factor, 4) + 0.0
+            fact = (((result.get("secQ4EpsFacts") or {}).get(result[kind]["end"][i]) or {}).get(name)
+                    if kind == "quarterly" else None)
+            if fact:
+                fact.update(value=round(fact["value"] / factor, 4) + 0.0,
+                            splitFactor=fin.clean_ratio((fact.get("splitFactor") or 1) * factor))
+    result["split"] = {**(document.get("split") or {}), "events": events, "adjusted": True}
+    quarters = result["quarterly"].get("end") or []
+    if quarters and missed[0][0] > quarters[-1] and ("quarterly", len(quarters) - 1) in factors:
+        result["split"]["carried"] = missed[-1][0]          # the newest report has moved too, as in carry()
     codes = {*(result["quality"].get("issues") or []), "split-adjusted"}
     result["quality"]["issues"] = [code for code in fin.ISSUES if code in codes] + [
         code for code in document["quality"].get("issues") or [] if code not in fin.ISSUES]

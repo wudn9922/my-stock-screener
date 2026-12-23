@@ -113,6 +113,121 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.run_once(docs, None, {}), ([], {}))
 
 
+def stated(eps, end="2025-12-31", **more):
+    return {"epsAnnual": eps, "annualPeriodEnd": end, "source": "Yahoo Finance", **more}
+
+
+def hon():
+    """Honeywell: 1-for-2 with the spin-off of 2026-06-29, which Yahoo lists as 1907:2000. SEC and Yahoo figures."""
+    document = history("HON")
+    document["annual"] = section(["2023-12-31", "2024-12-31", "2025-12-31"], [8.47, 8.71, 7.36],
+                                 [668_200_000, 655_300_000, 642_800_000], [5_658_000_000, 5_705_000_000, 4_729_000_000])
+    document["quarterly"] = section(
+        ENDS, [2.22, 4.90, 2.86, -0.18, 1.29, 17.83, 2.08],
+        [651_700_000, 320_500_000, 638_800_000, None, 638_400_000, 318_600_000, 319_200_000],
+        [1_449_000_000, 1_570_000_000, 1_825_000_000, -115_000_000, 821_000_000, 5_682_000_000, 664_000_000],
+        fq=[1, 2, 3, 4, 1, 2, 3], derived=[None] * 3 + [1] + [None] * 3)
+    document["quarterly"]["src"][-1] = "yahoo"
+    document["split"] = {"adjusted": False, "events": [["1997-09-16", 2]]}
+    return document
+
+
+def irla():
+    """IRIDEX-like small company: 1-for-10 and 1-for-20 in one year, shares issued all along (published figures)."""
+    document = history("IRLA")
+    document["annual"] = section(["2024-12-31", "2025-12-31"], [-262.0, -1.68], [130_000, 30_000_000], [-34_000_000, -50_400_000])
+    document["quarterly"] = section(
+        ["2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30"], [-68.4, -0.25, None, 2.88, -12.31],
+        [220_000, 54_000_000, None, 9_200_000, 6_130_000], [-15_000_000, -13_500_000, -9_000_000, 26_500_000, -75_500_000],
+        fq=[2, 3, 4, 1, 2], derived=[None, None, 1, None, None])
+    document["split"] = {"adjusted": True, "events": [["2026-04-13", 0.1], ["2026-06-30", 0.05]]}
+    return document
+
+
+class YearTests(unittest.TestCase):
+    """The year's EPS as Yahoo restates it proves a split where issued shares or Yahoo's own ratio hide it."""
+
+    def test_a_ratio_yahoo_lists_with_the_spin_off_in_it_comes_from_the_filed_counts(self):
+        document, record, fetched = hon(), stated(14.72), [["1997-09-16", 2], ["2026-06-29", 0.9535]]
+        original = deepcopy(document)
+        self.assertIsNone(split_follow.follow(document, fetched))
+        self.assertIsNone(split_follow.by_year(document, record))           # Yahoo's events come first
+        moved = split_follow.by_year(document, record, fetched)
+        self.assertEqual(moved["annual"]["values"]["epsDiluted"], [16.94, 17.42, 14.72])
+        self.assertEqual(moved["quarterly"]["values"]["epsDiluted"], [4.44, 4.90, 5.72, -0.36, 2.58, 17.83, 2.08])
+        self.assertEqual(moved["quarterly"]["values"]["dilutedShares"],
+                         [325_850_000, 320_500_000, 319_400_000, None, 319_200_000, 318_600_000, 319_200_000])
+        self.assertEqual(moved["split"], {"adjusted": True, "events": [["1997-09-16", 2], ["2026-06-29", 0.9535], ["2026-06-30", 0.5]]})
+        self.assertIn("split-adjusted", moved["quality"]["issues"])
+        self.assertEqual(document, original)
+        self.assertEqual(split_follow.unexplained(moved), [])
+        self.assertIsNone(split_follow.by_year(moved, record, fetched))
+
+    def test_only_the_rows_that_miss_the_split_move(self):
+        document = history("CVNA")
+        document["annual"] = section(["2023-12-31", "2024-12-31", "2025-12-31"], [0.75, 0.318, 8.45],
+                                     [200_578_000, 661_030_000, 224_277_000], [450_000_000, 210_000_000, 1_407_000_000])
+        document["quarterly"] = section(["2025-09-30", "2025-12-31", "2026-03-31"], [0.206, 0.844, 0.338], [731_370_000, None, 740_425_000],
+                                        [151_000_000, 857_000_000, 250_000_000], fq=[3, 4, 1], derived=[None, 1, None])
+        document["split"] = {"adjusted": True, "events": [["2026-05-08", 5]]}
+        moved = split_follow.by_year(document, stated(1.69))
+        self.assertEqual(moved["annual"]["values"]["epsDiluted"], [0.15, 0.318, 1.69])
+        self.assertEqual(moved["quarterly"], document["quarterly"])
+
+    def test_a_report_between_two_splits_misses_the_second_only(self):
+        moved = split_follow.by_year(irla(), stated(-336.0))
+        self.assertEqual(moved["annual"]["values"]["epsDiluted"], [-262.0, -336.0])
+        self.assertEqual(moved["quarterly"]["values"]["epsDiluted"], [-68.4, -50.0, None, 57.6, -12.31])
+        self.assertEqual(moved["quarterly"]["values"]["dilutedShares"], [220_000, 270_000, None, 460_000, 6_130_000])
+
+    def test_a_split_newer_than_every_report_moves_the_whole_file_once(self):
+        document = history("NFE")
+        document["annual"] = section(["2024-12-31", "2025-12-31"], [-1.26, -6.63], [218_622_419, 278_474_487], [-244_537_000, -1_831_953_000])
+        document["quarterly"] = section(["2025-12-31", "2026-03-31", "2026-06-30"], [-3.03, -1.4, -1.3], [None, 285_702_846, 285_607_906],
+                                        [-862_000_000, -400_604_000, -372_955_000], fq=[4, 1, 2], derived=[1, None, None])
+        document["secQ4EpsFacts"] = {"2025-12-31": {"epsDiluted": {"value": -3.03}}}
+        document["split"] = {"adjusted": False, "events": [["2026-09-14", 0.02]]}
+        moved = split_follow.by_year(document, stated(-331.5))
+        self.assertEqual(moved["annual"]["values"]["epsDiluted"], [-63.0, -331.5])
+        self.assertEqual(moved["quarterly"]["values"]["epsDiluted"], [-151.5, -70.0, -65.0])
+        self.assertEqual(moved["split"]["carried"], "2026-09-14")
+        self.assertEqual(moved["secQ4EpsFacts"]["2025-12-31"]["epsDiluted"], {"value": -151.5, "splitFactor": 0.02})
+        # carry() finds nothing left to do: the count of the newest report is today's
+        self.assertIsNone(split_follow.carry(moved, [["2026-09-14", 0.02]], 1.1))
+
+    def test_nothing_moves_without_an_exact_independent_witness(self):
+        ads = history("ONC")
+        ads["annual"] = section(["2024-12-31", "2025-12-31"], [-0.47, 0.19], [1_370_000_000, 1_500_000_000], [-644_786_000, 286_933_000])
+        ads["split"] = {"adjusted": False, "events": []}
+        for reason, document, record, events in (
+                ("one share in thirteen is an ADS, not a split", ads, stated(2.47), []),
+                ("copied from this file", irla(), stated(-336.0, annualSource="SEC EDGAR"), None),
+                ("another year", irla(), stated(-336.0, "2026-12-31"), None), ("the other direction", irla(), stated(-0.0084), None),
+                ("near a ratio only", irla(), stated(-320.0), None), ("opposite sign", irla(), stated(336.0), None),
+                ("no record", irla(), None, None), ("already restated", irla(), stated(-1.68), None),
+                ("EPS per ADR", {**irla(), "adrRatio": {"epsFactor": 2}}, stated(-336.0), None),
+                ("Taiwan", {**irla(), "market": "TW"}, stated(-336.0), None), ("no split-sized step", rusha(), stated(1.6352), [])):
+            with self.subTest(reason):
+                self.assertIsNone(split_follow.by_year(document, record, events))
+
+    def test_the_daily_run_uses_the_stored_events_first_and_asks_yahoo_about_the_rest(self):
+        docs = {"IRLA": irla(), "HON": hon(), "STEADY": history("STEADY")}
+        splits = Mock(failed=None)
+        splits.fetch_chart.return_value = chart(("2026-06-29", 1907, 2000))
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            (root / "report").mkdir()
+            (root / "atlas/valuation").mkdir(parents=True)
+            self.assertEqual(rotation.stated_years(root / "report"), {})
+            (root / "atlas/valuation/us.json").write_text(json.dumps({"items": {"IRLA": stated(-336.0), "HON": stated(14.72)}}))
+            years = rotation.stated_years(root / "report")
+            names = rotation.follow_splits(docs, root / "report", {}, splits, {}, TODAY, 1, lambda: 0, years)
+            self.assertEqual(json.loads((root / "report/HON.json").read_text())["annual"]["values"]["epsDiluted"][-1], 14.72)
+            offline = rotation.follow_splits({"IRLA": irla(), "HON": hon()}, root / "report", {}, None, {}, TODAY, 1, lambda: 0, years)
+        self.assertEqual((names, offline), (["IRLA", "HON"], ["IRLA"]))
+        self.assertEqual([call.args for call in splits.fetch_chart.call_args_list], [("HON",)])
+
+
 def sndk(symbol="SNDK"):
     """The published file (SEC and Yahoo figures) one month after the 8-for-1 split of 2026-11-20."""
     document = history(symbol)
