@@ -14,6 +14,7 @@ import {
   validateMexcState,
   type MexcBalance,
   type MexcQuote,
+  type SkippedValue,
 } from './mexcContract.ts';
 import { readHistoryPage } from './mexcHistory.ts';
 import {
@@ -159,11 +160,13 @@ function units(text: string): bigint {
 function fromUnits(value: bigint): string {
   return `${value / scale}.${String(value % scale).padStart(18, '0')}`.replace(/\.?0+$/, '');
 }
+/** Server memory only: used once to price what cannot be stored as a holding, then dropped. */
+interface SkippedAsset { asset: string; quantity: string }
 export function parseMexcBalances(
   value: unknown,
   status: number | null = null,
   diagnosticValue: unknown = value,
-): { balances: MexcBalance[]; skippedAssets: number; skippedAssetNames: string[] } {
+): { balances: MexcBalance[]; skippedAssets: number; skippedAssetNames: string[]; skipped: SkippedAsset[] } {
   try {
     return balancesFrom(value);
   } catch (error) {
@@ -180,6 +183,7 @@ function balancesFrom(value: unknown): {
   balances: MexcBalance[];
   skippedAssets: number;
   skippedAssetNames: string[];
+  skipped: SkippedAsset[];
 } {
   const row = holdingsObject(value);
   if (row.accountType !== 'SPOT' || !Array.isArray(row.balances) || row.balances.length > 10000)
@@ -189,6 +193,7 @@ function balancesFrom(value: unknown): {
   const reasons = { 'asset-invalid': 0, 'asset-duplicate': 0 };
   const classes = new Set<string>();
   const skippedNames = new Set<string>();
+  const skipped: SkippedAsset[] = [];
   for (const raw of row.balances) {
     const item = holdingsObject(raw);
     const free = mexcDecimal(item.free),
@@ -204,6 +209,7 @@ function balancesFrom(value: unknown): {
     const invalid = !assetPattern.test(asset);
     if (invalid || seen.has(asset)) {
       reasons[invalid ? 'asset-invalid' : 'asset-duplicate']++;
+      skipped.push({ asset: typeof item.asset === 'string' ? item.asset : '', quantity });
       if (typeof item.asset === 'string' && skippedNames.size < SKIPPED_ASSET_NAME_LIMIT) {
         const name = skippedAssetName(item.asset);
         if (name.trim()) skippedNames.add(name);
@@ -245,6 +251,7 @@ function balancesFrom(value: unknown): {
     skippedAssets,
     // Names go only to this user's connect/sync response; the log line above stays count/class only.
     skippedAssetNames: [...skippedNames],
+    skipped,
   };
 }
 export function assertReadOnlyKey(
@@ -546,6 +553,27 @@ function parseQuotes(value: unknown, balances: MexcBalance[], now: number): Reco
     };
   return quotes;
 }
+/** Values the skipped assets from the same ticker list, so one odd name does not hide the account total. */
+export function skippedValue(value: unknown, skipped: readonly SkippedAsset[]): SkippedValue {
+  const prices = new Map<string, string>();
+  if (skipped.length && Array.isArray(value)) {
+    const wanted = new Set(skipped.flatMap(({ asset }) => [asset, asset.toUpperCase()]).filter(Boolean).map((asset) => asset + 'USDT'));
+    for (const item of value) {
+      if (typeof item?.symbol !== 'string' || !wanted.has(item.symbol) || prices.has(item.symbol)) continue;
+      try {
+        const price = mexcDecimal(item.price);
+        if (price !== '0') prices.set(item.symbol, price);
+      } catch { /* One unreadable price leaves that asset unpriced. */ }
+    }
+  }
+  let total = 0n, unpriced = 0;
+  for (const { asset, quantity } of skipped) {
+    const price = asset.toUpperCase() === 'USDT' ? '1' : prices.get(asset + 'USDT') ?? prices.get(asset.toUpperCase() + 'USDT');
+    if (price) total += units(quantity) * units(price) / scale;
+    else unpriced++;
+  }
+  return { usdt: fromUnits(total), unpriced };
+}
 /** Global requireCloudStorage MUST precede this function; authorize rechecks after upstream I/O. */
 export async function handleMexc(
   db: Database,
@@ -743,7 +771,7 @@ export async function handleMexc(
     const info = await readMexc('/api/v3/apiKeyInfo', fetcher, controller.signal, now(), auth);
     assertReadOnlyKey(info.value, auth.apiKey, info.status, info.diagnosticValue);
     const accountResponse = await readMexc('/api/v3/account', fetcher, controller.signal, now(), auth);
-    const { balances, skippedAssets, skippedAssetNames } = parseMexcBalances(
+    const { balances, skippedAssets, skippedAssetNames, skipped } = parseMexcBalances(
       accountResponse.value,
       accountResponse.status,
       accountResponse.diagnosticValue,
@@ -777,6 +805,7 @@ export async function handleMexc(
       document: validateHoldingsDocument(row.document),
       skippedAssets,
       skippedAssetNames,
+      skippedValue: skippedValue(ticker.value, skipped),
       futures,
       futuresFetchedAt: new Date(now()).toISOString(),
     };

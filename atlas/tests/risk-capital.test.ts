@@ -59,6 +59,10 @@ describe('MEXC capital in USD', () => {
     expect(mexcCapital(mexc, ready, rates)).toMatchObject({ status: 'estimated', amount: '990', cash: '495', note: expect.stringMatching(/0\.9900 USD.*12\/21\s14:05/) });
     expect(mexcCapital(mexc, { ...ready, skippedAssets: undefined }, rates)).toMatchObject({ amount: '990', note: expect.stringContaining('不支援的幣種未計入') });
   });
+  it('counts priced assets the holdings cannot list and names the ones without a price', () => {
+    expect(mexcCapital(mexc, { ...ready, skippedAssets: 2, skippedValue: { usdt: '100', unpriced: 1 } }, rates))
+      .toMatchObject({ status: 'estimated', amount: '1089', note: expect.stringContaining('1 種資產沒有報價、未計入') });
+  });
   it.each([[[]], [[rates[0]!]], [[rates[1]!]]])('never assumes 1:1 when a rate is missing', available => {
     expect(mexcCapital(mexc, ready, available)).toMatchObject({ status: 'unusable', amount: null, note: expect.stringContaining('匯率') });
   });

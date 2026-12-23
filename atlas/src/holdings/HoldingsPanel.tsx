@@ -168,16 +168,18 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   const symbols = [...new Set(document.accounts.flatMap((entry) => entry.holdings.map((h) => h.symbol)))]
     .sort()
     .join(',');
+  // Contract equity is converted with the same rates, even when nothing is held in spot.
+  const needsRates = mexcSnapshot.state.connections.length > 0;
   useEffect(() => {
     const controller = new AbortController();
-    if (!symbols) {
+    if (!symbols && !needsRates) {
       setQuoteBook({ quotes: {}, retained: [] });
       setRates([]);
       setQuotesBusy(false);
       return;
     }
     setQuotesBusy(true);
-    void loadHoldingQuotes(symbols.split(','), controller.signal)
+    void loadHoldingQuotes(symbols ? symbols.split(',') : [], controller.signal)
       .then((result) => {
         if (!controller.signal.aborted) {
           setQuoteBook((previous) => retainQuotes(previous.quotes, result.quotes));
@@ -191,7 +193,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         if (!controller.signal.aborted) setQuotesBusy(false);
       });
     return () => controller.abort();
-  }, [symbols]);
+  }, [symbols, needsRates]);
   const validDiscount = /^(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?)$/.test(discount);
   const costs = {
     enabled: net && validDiscount,
@@ -252,7 +254,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           exchangeMetrics(account.principal, c, mexcSnapshot.accountFutures[c.accountId], {
             failed: mexcSnapshot.futuresErrors[c.accountId],
             spotFailed: !!mexcSnapshot.accountErrors[c.accountId],
-            uncapturedSpot: mexcSnapshot.accountSkippedAssets[c.accountId] !== 0,
+            skippedAssets: mexcSnapshot.accountSkippedAssets[c.accountId] ?? null,
+            skippedValue: mexcSnapshot.accountSkippedValues[c.accountId],
             retained: mexcSnapshot.accountRetainedQuotes[c.accountId],
             futuresAt: mexcSnapshot.futuresUpdatedAt[c.accountId],
             history: mexcSnapshot.accountHistory[c.accountId],

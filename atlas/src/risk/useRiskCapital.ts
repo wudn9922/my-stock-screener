@@ -83,6 +83,7 @@ export function useRiskCapital(market: RiskMarket, enabled: boolean): RiskCapita
       futuresFailed: exchange?.futuresErrors[id],
       spotFailed: !!exchange?.accountErrors[id],
       skippedAssets: exchange?.accountSkippedAssets[id],
+      skippedValue: exchange?.accountSkippedValues[id],
       retainedQuotes: exchange?.accountRetainedQuotes[id],
     }, rates);
   });

@@ -495,6 +495,43 @@ test('unsupported names are shown to the user on connect and automatic sync whil
   await privateStorage(page);
 });
 
+test('assets that cannot be listed no longer hide the account total', async ({ page }) => {
+  const f = await setup(page);
+  f.setFutures(documentedFuturesResponses());
+  f.setBalances([
+    { asset: 'bTc', free: '0.1', locked: '0' },
+    { asset: 'BTC', free: '0.1', locked: '0' },
+    { asset: 'PRIVATE-ASSET', free: '7', locked: '0' },
+  ]);
+  await enterKeys(page);
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await expect(summary).toContainText('總值已含沒有列在持股的資產，約 6,500.00 USDT。');
+  await expect(summary).toContainText('有 1 種資產在 MEXC 沒有 USDT 報價，未計入總值。');
+  await expect(summary.locator('dt:text-is("帳戶總值") + dd')).toContainText('USDT');
+  await privateStorage(page);
+});
+
+test('a contract-only account is converted with the exchange rates', async ({ page }) => {
+  const f = await setup(page);
+  await page.route('**/report/research/world-assets.json', (route) => {
+    const body = JSON.parse(researchFixtureBody('world-assets.json').toString());
+    const asset = { ...body.series[Object.keys(body.series)[0]!], status: 'ok', asOf: '2026-10-27', quoteCurrency: 'TWD' };
+    body.series = {
+      usdtwd: { ...asset, symbol: 'USDTWD', baseCurrency: 'USD', latest: 32 },
+      usdttwd: { ...asset, symbol: 'USDTTWD', baseCurrency: 'USDT', latest: 31.68 },
+    };
+    return route.fulfill({ json: body });
+  });
+  f.setFutures(documentedFuturesResponses());
+  f.setBalances([]);
+  await enterKeys(page);
+  await expect(mexc(page)).toContainText('已連線');
+  const totals = panel(page).getByRole('region', { name: '持股總計', exact: true });
+  await expect(totals).toContainText('換算基準：1 USDT＝0.990000 USD');
+  await expect(totals.locator('[aria-label="USDT 分列總計"]')).toHaveCount(0);
+  await expect(panel(page).getByText('讀取報價中，保留上次數值…')).toHaveCount(0);
+});
+
 test('an all-skipped snapshot connects successfully and displays the warning with an empty portfolio', async ({
   page,
 }) => {
