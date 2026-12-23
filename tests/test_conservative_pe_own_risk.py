@@ -184,6 +184,22 @@ class OwnYearTest(Base):
         self.assertEqual([row["kind"] for row in self.rows()], ["demand-drop"])
         self.assertEqual(self.rows(today=date(2027, 3, 1)), [])
 
+    def test_pre_tax_income_a_company_does_not_tag_is_net_income_plus_tax(self):
+        self.write()
+        tagged = [row["number"] for row in self.rows()]
+        self.write(pretaxIncome=[None] * 5, taxProvision=[4] * 5)
+        self.assertEqual([row["number"] for row in self.rows()], tagged)
+        self.assertTrue(tagged)
+        self.write(pretaxIncome=[None] * 5)
+        self.assertEqual(self.rows(), [])
+
+    def test_four_quarters_of_12_and_16_weeks_are_a_year_and_a_missing_quarter_is_not(self):
+        ends = ["2025-08-31", "2025-11-23", "2026-02-15", "2026-05-10", "2026-08-30"]
+        self.write(ends=ends)
+        self.assertTrue(self.rows(end=ends[-1]))
+        self.write(ends=["2025-05-11", *ends[1:]])
+        self.assertEqual(self.rows(end=ends[-1]), [])
+
     def test_income_from_outside_the_business_is_sized_as_all_of_it_gone(self):
         self.write(operatingIncome=[15] * 5)
         row = next(row for row in self.rows() if row["kind"] == "other-income")

@@ -566,6 +566,11 @@ PRODUCT_SOLD = re.compile(r"(?:出售|售出|賣掉|賣給|剝離|切割)[^。�
                           r"(?:業務|事業|部門|子公司|產品線)[^。；]{0,12}(?:出售|售出|賣掉|賣給|剝離)|divest", re.I)
 
 
+def with_tax(pretax, net, tax):
+    """Pre-tax income, from net income plus the tax provision where a company does not tag it (Costco's 10-Q)."""
+    return [p if p is not None else None if None in (n, t) else n + t for p, n, t in zip(pretax, net, tax, strict=True)]
+
+
 def quarter_columns(public, names, financials=None):
     """(quarter ends, one list per name) when the last quarter is the report's own TTM baseline, else None."""
     baseline = public.get("baseline") or {}
@@ -579,7 +584,9 @@ def quarter_columns(public, names, financials=None):
             or not isinstance(values, dict)):
         return None
     days = [iso_day(v) if isinstance(v, str) else None for v in ends[-5:]]
-    if None in days or not all(80 <= (b - a).days <= 100 for a, b in zip(days, days[1:], strict=False)):
+    # Costco and other 52-week retailers close quarters of 12, 12, 12 and 16 weeks; four of them are still one year.
+    if (None in days or not all(80 <= (b - a).days <= 120 for a, b in zip(days, days[1:], strict=False))
+            or not 350 <= (days[-1] - days[0]).days <= 380):
         return None
 
     def column(name):
@@ -590,6 +597,8 @@ def quarter_columns(public, names, financials=None):
     columns = {name: column(name) for name in names}
     if None in columns.get("grossProfit", ()) and None not in (parts := column("revenue") + column("costOfRevenue")):
         columns["grossProfit"] = [r - c for r, c in zip(parts[:5], parts[5:], strict=True)]
+    if "pretaxIncome" in columns:
+        columns["pretaxIncome"] = with_tax(columns["pretaxIncome"], column("netIncome"), column("taxProvision"))
     return days, list(columns.values())
 
 
@@ -690,6 +699,8 @@ def quarter_history(public, names, financials=None):
     if "grossProfit" in columns:
         columns["grossProfit"] = [g if g is not None else None if None in (r, c) else r - c for g, r, c in
                                   zip(columns["grossProfit"], column("revenue"), column("costOfRevenue"), strict=True)]
+    if "pretaxIncome" in columns:
+        columns["pretaxIncome"] = with_tax(columns["pretaxIncome"], column("netIncome"), column("taxProvision"))
     return days, [trailing_sums(days, columns[name]) for name in names]
 
 
