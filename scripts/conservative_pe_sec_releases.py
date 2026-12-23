@@ -371,7 +371,7 @@ def waiting_symbols(reports=REPORTS, financials=FINANCIALS, focus=()):
     return named + [row[-1] for group in (dated, returning, reviewed, others) for row in sorted(group)]
 
 
-def sec_ciks(path=US_SEC):
+def sec_ciks(path):
     """CIKs of the SEC financials file; the radar follows fewer companies."""
     from scripts.build_us_segments import cik_map
     try:
@@ -481,7 +481,7 @@ def outside_segments(symbols):
 
 
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=US_SEC):
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
 
     focus_only: read nothing but the named stocks (a manual comparison that needs their filings now)."""
@@ -495,7 +495,7 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}]
     todo = [row for row in [*todo, *unread_releases(cache, sorted(covered_symbols), today)]
             if not focus_only or row["symbol"] in focus][:limit]
-    ciks = sec_ciks(us_sec) | known_ciks(radar_data)
+    ciks = sec_ciks(us_sec or US_SEC) | known_ciks(radar_data)
     order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
     waiting = [symbol for symbol in order if history_due(symbol, today, cache)][:history]
     # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
