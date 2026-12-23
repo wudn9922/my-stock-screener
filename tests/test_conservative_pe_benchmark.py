@@ -331,8 +331,9 @@ class Benchmark(unittest.TestCase):
                 with self.subTest(change=change), self.assertRaises(SystemExit):
                     self.run_cli(*args, *change)
         self.session.assert_not_called()
-        state = pe.empty_budget(pe.now())
-        state["providers"]["gemini-hydrogen"] = 17
+        moment, row = pe.now(), next(r for r in pe.load_providers() if r["id"] == "gemini-hydrogen")
+        state = pe.empty_budget(moment)
+        state["windows"][pe.quota_key(row)] = dict(day=pe.quota_day(row, moment), used=17, tokens=1)
         self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
         with patch.object(pe, "budget_state", return_value=state):
             rows = self.run_cli(*args)

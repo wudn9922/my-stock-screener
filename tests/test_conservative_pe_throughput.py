@@ -41,6 +41,8 @@ class ThroughputTests(unittest.TestCase):
             self.assertEqual(m.analysis_outcome(dict(attempted=0, failed=0)), "ok")
             state["used"] = 0
             state["providers"] = {row["id"]: row["daily_limit"] for row in m.load_providers()}
+            state["windows"] = {m.quota_key(row): dict(day=m.quota_day(row, NOW), used=row["daily_limit"], tokens=1)
+                                for row in m.load_providers()}
             m.write_json(path, state)
             self.assertFalse(m.followup_has_budget(path, NOW, env))
 

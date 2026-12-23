@@ -88,6 +88,8 @@ class FreeProviderTests(unittest.TestCase):
             path = Path(directory) / "budget.json"
             state = m.empty_budget(NOW)
             state["providers"] = {row["id"]: row["daily_limit"] for row in m.load_providers()}
+            state["windows"] = {m.quota_key(row): dict(day=m.quota_day(row, NOW), used=row["daily_limit"], tokens=1)
+                                for row in m.load_providers()}
             m.write_json(path, state)
             hint = {FLAG: "1", "OPENROUTER_KEY_PRESENT": "1"}
             self.assertFalse(m.followup_has_budget(path, NOW, {FLAG: "1"}))

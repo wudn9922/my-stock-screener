@@ -1465,12 +1465,12 @@ def aa_openrouter_provider(model, daily_limit):
 def check_aa_openrouter(row):
     # Only a ':free' id, zero max_price routing (set in call) and the
     # usage.cost == 0 receipt check; never a paid model or fallback.
-    if (row.keys() != AA_ROUTE_FIELDS or row["type"] != "openai-compatible" or row["secret"] != "OPENROUTER_API_KEY"
+    if (row.keys() - {"json_mode"} != AA_ROUTE_FIELDS or row.get("json_mode", False) is not False or row["type"] != "openai-compatible" or row["secret"] != "OPENROUTER_API_KEY"
             or row["base_url"] != "https://openrouter.ai/api/v1" or not isinstance(row["model"], str)
             or not FREE_MODEL.fullmatch(row["model"]) or ".." in row["model"]
             or row["counts_failed_requests"] is not True or row["free_fallbacks"] is not True):
         raise Invalid("Invalid AA free route")
-    for name, low, high in (("max_output_tokens", 1, 16384), ("timeout_seconds", 10, 180),
+    for name, low, high in (("max_output_tokens", 1, 32000), ("timeout_seconds", 10, 300),
                             ("daily_limit", 1, 50), ("min_interval_seconds", 4, 120)):
         if type(row[name]) is not int or not low <= row[name] <= high:
             raise Invalid("Invalid AA free route")
@@ -1831,7 +1831,10 @@ def provider_available(state, row, current, prompt=None):
         if hold and dt.datetime.fromisoformat(hold["until"]) > current:
             return False
     usage = provider_usage(state, row, current)
-    if state["providers"].get(row["id"], 0) >= row["daily_limit"] or usage["used"] >= row["daily_limit"]:
+    # Google resets free requests at midnight Pacific (08:00 or 07:00 UTC), so only that window counts for
+    # Gemini; the UTC count would keep a fresh quota unused until the next UTC day.
+    today = usage["used"] if row["type"] == "gemini" else state["providers"].get(row["id"], 0)
+    if today >= row["daily_limit"] or usage["used"] >= row["daily_limit"]:
         return False
     # Gross attempts never refund: an HTTP error does not prove upstream usage
     # was zero. Read pre-attempts ledgers conservatively using their known usage.
@@ -1883,14 +1886,15 @@ EVIDENCE_REPAIR = {
 }
 
 
-# The daily AA routes (OrcaRouter, Zro, Gemini AA) read long inputs, so headlines and the SEC
-# lawsuit note are not cut to fit the 9000-byte budget the small free tiers need.
+# The daily AA routes (OrcaRouter, Zro, OpenRouter) and Gemini (250,000 free tokens a minute) read long
+# inputs, so headlines and the SEC lawsuit note are not cut to fit the 9000-byte budget the small free tiers need.
 LONG_PROMPT_BYTES = 32000
+LONG_GEMINI = (GEMINI_AA_ROUTE, "gemini-hydrogen", "gemini-flash")
 
 
 def long_context(row):
-    return (row is not None and (row.get("secret") in (ORCA_SECRET, ZRO_SECRET)
-                                 or row.get("id") == GEMINI_AA_ROUTE and row.get("type") == "gemini"))
+    return (row is not None and (row.get("secret") in (ORCA_SECRET, ZRO_SECRET) or row.get("id") == AA_ROUTE
+                                 or row.get("id") in LONG_GEMINI and row.get("type") == "gemini"))
 
 
 def reported_trend(symbol, financials=None):
@@ -2423,6 +2427,8 @@ class Providers:
             body = {"model": model, "messages": [{"role": "user", "content": prompt}],
                     "response_format": {"type": "json_object"}}
             if row["secret"] == "OPENROUTER_API_KEY":
+                if row.get("json_mode") is False:  # The endpoint has no JSON mode; the prompt still asks for JSON.
+                    del body["response_format"]
                 body["max_tokens"] = row["max_output_tokens"]
                 body["provider"] = {"allow_fallbacks": row.get("free_fallbacks") is True, "require_parameters": True,
                                     "max_price": {"prompt": 0, "completion": 0, "request": 0}}

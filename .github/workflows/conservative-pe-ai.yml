@@ -376,7 +376,8 @@ jobs:
         run: echo 'Scheduled delivery publication was verified.'
   notify-system-failure:
     needs: ["delivery-slot", "verify", "comparison", "refresh"]
-    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
+    # A manual run of named stocks is watched by whoever started it; it stays red here without a LINE message.
+    if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && !(inputs.symbols && !inputs.delivery) && (failure() || cancelled()) }}
     permissions:
       contents: read
       actions: read
