@@ -125,8 +125,8 @@ class ScenarioTests(unittest.TestCase):
         session, publish = Mock(), Mock()
         state = m.empty_budget(NOW)
         provider = self.provider(session, state=state, publish=publish)
-        state["providers"]["gemini-hydrogen"] = provider.rows["gemini-hydrogen"]["daily_limit"]
-        state["providers"]["gemini-flash"] = provider.rows["gemini-flash"]["daily_limit"]
+        for row in (provider.rows["gemini-hydrogen"], provider.rows["gemini-flash"]):
+            state["windows"][m.quota_key(row)] = dict(day=m.quota_day(row, NOW), used=row["daily_limit"], tokens=1)
 
         def post(*args, **kwargs):
             self.assertGreater(state["providers"]["groq-qwen"], 0)
@@ -145,6 +145,27 @@ class ScenarioTests(unittest.TestCase):
         session.post.side_effect = dispatch
         self.assertEqual(provider.analyze(PUBLIC, NEWS, SEGMENTS)["provider"], "cloudflare-qwen")
         self.assertEqual(state["providers"]["groq-qwen"], 1)
+
+    def test_gemini_quota_reopens_at_pacific_midnight_not_the_next_utc_day(self):
+        row, groq = configured("gemini-hydrogen")[0], configured("groq-qwen")[0]
+        before = dt.datetime(2026, 12, 23, 7, 59, tzinfo=dt.UTC)  # 23:59 the day before in California
+        after = before + dt.timedelta(minutes=1)
+        state = m.empty_budget(before)
+        for each in (row, groq):
+            state["providers"][each["id"]] = each["daily_limit"]
+            state["windows"][m.quota_key(each)] = dict(day=m.quota_day(each, before), used=each["daily_limit"], tokens=1)
+        self.assertFalse(m.provider_available(state, row, before))
+        self.assertTrue(m.provider_available(state, row, after))
+        self.assertFalse(m.provider_available(state, groq, after))
+        for _ in range(row["daily_limit"]):
+            m.reserve_provider(state, row, after, "public", Mock())
+        self.assertFalse(m.provider_available(state, row, after))
+
+    def test_every_gemini_and_openrouter_route_reads_the_long_input(self):
+        for row in (*configured("gemini-hydrogen", "gemini-flash"), m.aa_openrouter_provider("vendor/model:free", 5)):
+            self.assertTrue(m.long_context(row), row["id"])
+        for row in configured("groq-qwen", "cloudflare-qwen"):
+            self.assertFalse(m.long_context(row), row["id"])
 
     def test_market_narrative_translates_internal_tokens_without_rewriting_citations(self):
         raw = ANSWER | {"evidence": "（segments 為 null）參考 riskFactors，故將 affectedEarningsRatio 設為 null。"}
@@ -180,7 +201,7 @@ class ScenarioTests(unittest.TestCase):
         self.assertNotIn("PRIVATE", message)
         self.assertNotIn("test-secret", message)
         self.assertEqual(json.loads(message.split("Input:\n", 1)[1])["company"]["baseline"]["eps"], 10)
-        self.assertLessEqual(len(message.encode()), m.MAX_PROMPT_BYTES)
+        self.assertLessEqual(len(message.encode()), m.LONG_PROMPT_BYTES)
 
     def test_thirty_day_cache_and_calculated_eps(self):
         with TemporaryDirectory() as directory:
@@ -279,7 +300,8 @@ class ScenarioTests(unittest.TestCase):
         self.assertEqual(session.post.call_count, 4)
         bodies = [c.kwargs["json"] for c in session.post.call_args_list]
         prompts = [b["contents"][0]["parts"][0]["text"] if "contents" in b else b["messages"][0]["content"] for b in bodies]
-        self.assertEqual(len(set(prompts)), 1)
+        long = {p for b, p in zip(bodies, prompts, strict=True) if "contents" in b}  # Gemini reads the long input.
+        self.assertEqual((len(long), len(set(prompts) - long)), (1, 1))
         self.assertEqual(sum(provider.used.values()), 4)
 
     def test_probe_symbols_are_balanced_sorted_and_backfilled(self):
