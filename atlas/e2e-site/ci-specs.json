@@ -127,6 +127,10 @@
       "projects": ["desktop-chromium", "iphone-webkit"],
       "reason": "Check issuer identity and retained-report recovery in the actual financials view on desktop and iPhone."
     },
+    "screener-me-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the screener, data status and account tabs per width."
+    },
     "watchlist-me-layout.spec.ts": {
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the watchlist and account pages per width."

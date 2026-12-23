@@ -149,10 +149,13 @@
 }
 .site-data-footer { flex: none; margin: 16px; min-width: 0; }
 .site-data-footer > .console-card { margin-bottom: 12px; }
-/* Desktop: the cards at the page bottom share the page column's edges (.page); stock pages keep their own. */
+/* Desktop: the cards at the page bottom share the page column's edges (.page); the K-line chart page keeps its own. */
 @media (min-width: 1100px) {
   .site:not(.on-chart, .on-financial-stock) .site-data-footer { box-sizing: border-box; width: 100%; max-width: 1360px; margin-inline: auto; padding-inline: 24px; }
   .site:not(.on-chart, .on-financial-stock) .site-data-footer > .data-health { margin-inline: 0; }
+  .site.on-financial-stock .site-data-footer { box-sizing: border-box; width: 100%; max-width: 1280px; margin-inline: auto; padding-inline: 24px; }
+  .site.on-financial-stock .site-data-footer > .data-health { margin-inline: 0; }
+  .site.on-chart:has(.app-shell.stock-view-open) .site-data-footer > .data-health { margin-inline: 0; }
 }
 .screener-rows {
   position: relative;

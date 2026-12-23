@@ -114,3 +114,17 @@
      the space up to its action dock when the comparison button is shown. */
   .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; }
 }
+
+/* The lines about the list's range: one after another on phones, sharing rows where there is width. */
+.screener-notes { display: contents; }
+@media (min-width: 601px) {
+  .screener-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
+  .screener-notes:not(:has(> :not(.is-in-head))) { display: none; }
+  .screener-notes > :is(.screener-meta, .screener-date-notice, .screener-note) { margin: 0; min-width: 0; max-width: 100%; }
+  .screener-notes > .screener-note.open { flex: 1 1 100%; }
+  /* These lines start at the same edge as the toolbar and the list. */
+  .screener-page :is(.screener-scope, .screener-result-scope) { padding-inline: 0; }
+  /* The list keeps room for its scrollbar; the header keeps the same room, so its labels stay over the numbers. */
+  .screener-body > :is(.screener-head, .screener-list) { scrollbar-gutter: stable; }
+  .screener-body > .screener-head { overflow: hidden; }
+}
