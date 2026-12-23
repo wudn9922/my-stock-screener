@@ -40,6 +40,10 @@ NOTICE_CSV = {"TW": "https://mopsfin.twse.com.tw/opendata/t187ap04_L.csv",
               "TWO": "https://mopsfin.twse.com.tw/opendata/t187ap04_O.csv"}
 NOTICE_ORIGINS = {"official-api": NOTICE_OPEN_API, "operator-attested-csv": NOTICE_CSV}
 NOTICE_FIELDS = {"公司代號", "發言日期", "發言時間", "主旨", "說明"}
+# The TPEx API names some columns in English where the listed-market file uses Chinese.
+NOTICE_ALIASES = {"SecuritiesCompanyCode": "公司代號"}
+# Our own fixed wording and public column names only, never announcement text or addresses.
+SAFE_REASON = re.compile(r"[\w ,()/|-]{1,300}")
 TENORS = 183  # daily lists kept for a stock's first, half-year analysis
 REFRESH_TENORS = 90  # announcements read by later refreshes
 ANNUAL_ID = ("version", "symbol", "source", "url", "periodEnd", "date", "sha256")
@@ -351,6 +355,14 @@ def official_notice_source(venue):
             "license": LICENSE}
 
 
+def notice_columns(row):
+    """The documented column names, or None when the row is not a rectangular, unambiguous record."""
+    if not isinstance(row, dict) or not all(isinstance(key, str) for key in row):
+        return None
+    named = {NOTICE_ALIASES.get(key.strip(), key.strip()): value for key, value in row.items()}
+    return named if len(named) == len(row) else None
+
+
 def receipt_timestamp(row):
     if not (pub := safe_date(row.get("發言日期"))):
         return None
@@ -444,11 +456,12 @@ def ingest_notice_rows(cache, venue, raw, day, rows, *, origin):
         raise ValueError("invalid official announcement rows")
     cleaned = []
     for row in rows:
-        if not isinstance(row, dict) or not all(isinstance(key, str) for key in row):
+        normalized = notice_columns(row)
+        if normalized is None:
             raise ValueError("official announcement row is not rectangular")
-        normalized = {key.strip(): val for key, val in row.items()}
-        if len(normalized) != len(row) or not NOTICE_FIELDS <= normalized.keys():
-            raise ValueError("missing or ambiguous official announcement column")
+        if not NOTICE_FIELDS <= normalized.keys():
+            names = "|".join(re.sub(r"\W", "", key)[:24] for key in list(normalized)[:10])
+            raise ValueError(f"missing official announcement column, has {names}")
         cleaned.append(normalized)
     stamped = [(row, receipt_timestamp(row)) for row in cleaned]
     # An empty or wrong-day download is not positive proof of coverage.
@@ -520,18 +533,27 @@ def download_latest_notices(cache, venue, *, get=None, now=None):
     if get is None:
         return with_session(lambda session_get: download_latest_notices(cache, venue, get=session_get, now=now))
     raw, rows = read_open_api(venue, get)
-    stamps = ({receipt_timestamp({str(k).strip(): v for k, v in row.items()}) if isinstance(row, dict) else None
-               for row in rows} if isinstance(rows, list) and rows else {None})
-    days = {stamp.date() for stamp in stamps if stamp}
-    if None in stamps or len(days) != 1:
-        raise ValueError("missing or inconsistent announcement date")
-    day = days.pop()
-    if day > now.date() or (day == now.date() and now.hour < 22) or not 0 <= (now.date() - day).days < TENORS:
+    by_day = {}
+    for row in rows if isinstance(rows, list) else ():
+        named = notice_columns(row)
+        if named is None or not NOTICE_FIELDS <= named.keys():
+            by_day = {}
+            break
+        stamp = receipt_timestamp(named)
+        if stamp is None:
+            raise ValueError("missing or inconsistent announcement date")
+        by_day.setdefault(stamp.date(), []).append(row)
+    origin = {"kind": "official-api", "url": NOTICE_OPEN_API[venue]}
+    if not by_day:  # reports exactly what is wrong with the list
+        return ingest_notice_rows(cache, venue, raw, now.date(), rows, origin=origin)
+    if max(by_day) > now.date():
         return None
-    if (cache / "daily" / venue / f"{day}.json").exists():
-        return False
-    return ingest_notice_rows(cache, venue, raw, day, rows,
-                              origin={"kind": "official-api", "url": NOTICE_OPEN_API[venue]})
+    # A list can carry late announcements of the evening before; each belongs to its own finished day.
+    finished = [day for day in sorted(by_day) if (day < now.date() or now.hour >= 22) and (now.date() - day).days < TENORS]
+    if not finished:
+        return None
+    new = [day for day in finished if not (cache / "daily" / venue / f"{day}.json").exists()]
+    return any([ingest_notice_rows(cache, venue, raw, day, by_day[day], origin=origin) for day in new])
 
 
 def valid_notice(row, venue, day):
@@ -708,7 +730,8 @@ def main():
             stored = ingest_notices(opts.cache, opts.market, opts.csv, opts.day, source_url=opts.csv_source)
     except (OSError, UnicodeError, ValueError, requests.RequestException, subprocess.SubprocessError) as error:
         # Do not print input documents, endpoint details or arbitrary exception text.
-        cli.exit(1, f"official receipt not written: {type(error).__name__}\n")
+        reason = f" ({error})" if type(error) is ValueError and SAFE_REASON.fullmatch(str(error)) else ""
+        cli.exit(1, f"official receipt not written: {type(error).__name__}{reason}\n")
     print("cached" if stored else "existing receipt kept")
 
 

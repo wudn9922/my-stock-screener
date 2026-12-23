@@ -327,10 +327,34 @@ class TaiwanEvidenceTests(unittest.TestCase):
         # Friday's list read on Saturday morning is a finished day.
         self.assertTrue(mops.download_latest_notices(self.cache, "TWO", get=request,
                                                      now=afternoon + dt.timedelta(days=1)))
-        mixed = rows + [rows[0] | {"發言日期": "1151217"}]
-        response.iter_content.return_value = [json.dumps(mixed).encode()]
+        # Late announcements of the evening before belong to their own day; today's wait for the late read.
+        response.iter_content.return_value = [json.dumps([rows[0] | {"發言日期": "1151221"}, rows[0] | {"發言日期": "1151220"}]).encode()]
+        monday = dt.datetime(2026, 12, 21, 11, 17, tzinfo=mops.TAIPEI)
+        self.assertTrue(mops.download_latest_notices(self.cache, "TW", get=request, now=monday))
+        self.assertTrue((self.cache / "daily" / "TW" / "2026-12-20.json").exists())
+        self.assertFalse((self.cache / "daily" / "TW" / "2026-12-21.json").exists())
+        self.assertTrue(mops.download_latest_notices(self.cache, "TW", get=request, now=monday.replace(hour=23)))
+        self.assertFalse(mops.download_latest_notices(self.cache, "TW", get=request, now=monday.replace(hour=23)))
+        response.iter_content.return_value = [json.dumps([rows[0] | {"發言日期": ""}]).encode()]
         with self.assertRaisesRegex(ValueError, "inconsistent"):
-            mops.download_latest_notices(self.cache, "TW", get=request, now=late + dt.timedelta(days=1))
+            mops.download_latest_notices(self.cache, "TW", get=request, now=monday)
+
+    def test_tpex_list_names_the_company_code_in_english(self):
+        row = {"Date": "1151218", "發言日期": "1151217", "發言時間": "163000", "SecuritiesCompanyCode": "6138",
+               "CompanyName": "測試", "主旨": "公司營運重大揭露", "說明": "5.發生緣由:市場訂單減少。"}
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.status_code = 200
+        response.headers = {"Content-Type": "application/json"}
+        response.iter_content.return_value = [json.dumps([row]).encode()]
+        now = dt.datetime(2026, 12, 18, 11, 17, tzinfo=mops.TAIPEI)
+        self.assertTrue(mops.download_latest_notices(self.cache, "TWO", get=Mock(return_value=response), now=now))
+        stored = json.loads((self.cache / "daily" / "TWO" / "2026-12-17.json").read_text())
+        self.assertEqual(stored["rows"][0]["symbol"], "6138.TWO")
+        response.iter_content.return_value = [json.dumps([{"Code": "6138", "Subject": "x"}]).encode()]
+        with self.assertRaisesRegex(ValueError, "has Code|Subject") as caught:
+            mops.download_latest_notices(self.cache, "TWO", get=Mock(return_value=response), now=now)
+        self.assertRegex(str(caught.exception), mops.SAFE_REASON)
 
     def test_no_rss_required_exact_official_quotes_retained_numeric_admission_still_bounded(self):
         self.authorize_short_fixture()

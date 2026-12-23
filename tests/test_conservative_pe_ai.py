@@ -214,7 +214,7 @@ class ScenarioTests(unittest.TestCase):
             m.write_json(path, dict(next_state, used=-1))
             with self.assertRaises(m.Invalid):
                 m.budget_state(path, next_day)
-        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "99"}), m.DAILY_LIMIT)
+        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "999"}), m.DAILY_LIMIT)
         self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "12"}), 12)
 
     def test_priorities_and_no_report_rotation(self):
