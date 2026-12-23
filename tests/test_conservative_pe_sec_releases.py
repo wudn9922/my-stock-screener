@@ -63,6 +63,15 @@ class SecReleaseTests(unittest.TestCase):
         self.assertNotIn("forward-looking", text.lower())
         self.assertLessEqual(len(releases.excerpt("Example Corp sales fell sharply. " * 200)), releases.EXCERPT_LIMIT)
 
+    def test_excerpt_keeps_what_got_worse_further_down_the_release(self):
+        good = "\n".join(f"Example Corp opened store number {n} and thanked its team members for the record result." for n in range(40))
+        weak = "Segment earnings decreased 12% to $80 million due to higher freight costs and softer demand."
+        text = releases.excerpt(good + "\n" + weak + "\nForward-looking statements\nSales fell 99% in a made-up case.")
+        self.assertTrue(text.startswith("Example Corp opened store number 0"))
+        self.assertTrue(text.endswith(weak))
+        self.assertNotIn("99%", text)
+        self.assertLessEqual(len(text), releases.EXCERPT_LIMIT)
+
     def test_candidates_are_recent_earnings_filings_of_covered_us_symbols(self):
         data = radar({}, {"accession": "0000796343-26-000100", "date": "2026-11-01"},
                       {"symbol": "XYZ", "symbols": ["XYZ"], "items": ["5.02"]},

@@ -503,7 +503,9 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
     if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
-    matches = alias in title if language else names_company(alias, ticker, title)
+    # "*ST東洋" is a mainland share under special treatment, not the Taiwan company of that name.
+    matches = (alias in title and not re.search(r"ST\s?" + re.escape(alias), title) if language
+               else names_company(alias, ticker, title))
     finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
         r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
     if not (matches and (finance or SUBSTANTIVE_NEWS.search(title) or RISK_NEWS.search(title)) and 0 <= (today - day).days <= days):

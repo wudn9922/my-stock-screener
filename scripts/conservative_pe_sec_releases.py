@@ -36,6 +36,7 @@ HISTORY_SYMBOLS = 40
 HISTORY_RECHECK_DAYS = 80  # a newer quarterly release is due about every quarter
 HISTORY_RECHECK_GAP = 14
 FINANCIALS = ROOT / "docs/report/financials"
+EXCERPT_WEAK = 700  # of the excerpt, kept for what got worse further down the release
 BODY_LIMIT = 12_000
 EXCERPT_LIMIT = 2_000  # long enough for the guidance table's narrative, not only the headline
 LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
@@ -571,24 +572,51 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     return kept, skipped
 
 
-def excerpt(body, limit=EXCERPT_LIMIT):
-    """Headline, summary and management narrative; stops before boilerplate and statement tables."""
+# A release opens with its good news; what fell or cost more stands in the segment paragraphs below.
+WEAK = re.compile(r"\b(?:decreas\w*|declin\w*|fell|lower|dropp\w*|down|offset by|net loss|unfavorable|softness|weak\w*|headwinds?|"
+                  r"(?:higher|increas\w*|elevated)(?: \w+){0,3} (?:costs?|expenses?|claims?|losses|catastrophes?|tariffs?|provisions?))\b", re.I)
+WEAK_FIGURE = re.compile(r"\d(?:\.\d+)?\s?(?:%|points|bps|basis points|million|billion)", re.I)
+
+
+def weak_sentences(lines, limit):
+    """Whole sentences with a figure about what got worse, in the release's own order."""
     kept, size = [], 0
+    for line in lines:
+        for sentence in re.split(r"(?<=[.;])\s+(?=[A-Z•])", line):
+            if 25 <= len(sentence) <= 350 and size + len(sentence) + 1 <= limit and WEAK.search(sentence) and WEAK_FIGURE.search(sentence):
+                kept.append(sentence)
+                size += len(sentence) + 1
+    return kept
+
+
+def excerpt(body, limit=EXCERPT_LIMIT):
+    """Headline, summary and management narrative, then what got worse; stops before boilerplate and statement tables."""
+    lines = []
     for line in body.split("\n"):
         if STOP.match(line):
-            if kept:
+            if lines:
                 break
             continue
         letters = sum(ch.isalpha() for ch in line)
         if len(line) < 25 or letters < len(line) * .55:
             continue  # table rows, page furniture, single words
-        if size + len(line) + 1 > limit:
-            if not kept:
-                kept.append(line[:limit].rstrip())
-            break
-        kept.append(line)
-        size += len(line) + 1
-    return "\n".join(kept)
+        lines.append(line)
+
+    def head(room):
+        count = size = 0
+        while count < len(lines) and size + len(lines[count]) + 1 <= room:
+            size += len(lines[count]) + 1
+            count += 1
+        return count, size
+
+    count, _ = head(limit)
+    if lines and not count:
+        return lines[0][:limit].rstrip()
+    if count < len(lines) and weak_sentences(lines[count:], EXCERPT_WEAK):
+        short, size = head(limit - EXCERPT_WEAK)
+        if short:
+            return "\n".join([*lines[:short], *weak_sentences(lines[short:], limit - size - 1)])
+    return "\n".join(lines[:count])
 
 
 def load(public, today, *, cache=CACHE, days=WINDOW_DAYS, limit=1):
