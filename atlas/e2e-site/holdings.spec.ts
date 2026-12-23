@@ -429,21 +429,21 @@ test('W3 principal setting validates, persists across import and correction, and
   await paste(page, '代號,股數,平均成本\n2330,1000,800');
   await save(page);
   const principal = panel(page).getByRole('region', { name: '帳戶本金摘要' });
-  const input = panel(page).getByRole('textbox', { name: '本金（TWD）' });
-  const submit = panel(page).getByRole('button', { name: '儲存本金', exact: true });
+  const input = panel(page).getByRole('textbox', { name: '台股總資金（TWD）' });
+  const submit = panel(page).getByRole('button', { name: '儲存總資金', exact: true });
   await expect(principal).toHaveCount(0);
   await input.fill('0');
   await submit.click();
   await expect(panel(page).getByRole('form', { name: '本金設定' }).getByRole('alert')).toBeVisible();
   await input.fill('500000');
   await submit.click();
-  await expect(principal).toContainText('本金小於持股成本');
+  await expect(principal).toContainText('台股總資金小於持股成本');
   await expect(principal).toContainText('-300,000.00');
   await input.fill('1000000');
   await submit.click();
   await expect(principal).toContainText('200,000.00');
-  await expect(principal).not.toContainText('本金小於持股成本');
-  await expect(principal).toContainText('本金報酬率依帳戶總值與本金計算');
+  await expect(principal).not.toContainText('台股總資金小於持股成本');
+  await expect(principal).toContainText('總資金報酬率依帳戶總值與台股總資金計算');
   await panel(page).getByRole('button', { name: '匯入持股', exact: true }).click();
   await paste(page, '代號,股數,平均成本\n2330,500,800');
   await save(page);
@@ -457,7 +457,7 @@ test('W3 principal setting validates, persists across import and correction, and
   await expect(input).toHaveValue('1000000');
   await expect(principal).toContainText('600,000.00');
   await layout(page);
-  await panel(page).getByRole('button', { name: '清除本金', exact: true }).click();
+  await panel(page).getByRole('button', { name: '清除總資金', exact: true }).click();
   await expect(principal).toHaveCount(0);
   await expect(input).toHaveValue('');
   await page.reload();
@@ -1004,7 +1004,7 @@ test('B21 broker opening cash and last active week through the holdings page', a
   const p=panel(page).getByRole('region',{name:'帳戶本金摘要'});
   await expect(p).toContainText('輸入一次即可開始記帳');
   await expect(p).not.toContainText('固定起算點');
-  await p.getByLabel('輸入券商目前的現金餘額（TWD）').fill('1023000');
+  await p.getByLabel('輸入券商目前的現金餘額（TWD，不含持股）').fill('1023000');
   await p.getByRole('button',{name:'設定現金起點'}).click();
   await expect(p.getByText('1,023,000.00 TWD',{exact:true})).toHaveCount(3);
   await expect(p).toContainText('0.00%');await expect(p).toContainText('0.00 TWD');expect(attempts).toBe(1);
@@ -1225,4 +1225,31 @@ test('trade review shows swing statistics first and sends only anonymous numbers
   await expect(ai.getByRole('button',{name:'AI 檢討',exact:true})).toBeVisible();
   await expect(ai).not.toContainText('進場當天先寫下停損價');
   expect(sent).toHaveLength(2);
+});
+
+test('one Taiwan amount is shared by every Taiwan account', async ({ page }) => {
+  await installLineAccount(page);
+  const accounts = [['10000000-0000-4000-8000-000000000011', '甲台股', 'sinopac', '1000'], ['10000000-0000-4000-8000-000000000012', '乙台股', 'kgi', '500']] as const;
+  let principal: string | null = null, revision = 1;
+  const document = () => ({ version: 1, accounts: accounts.map(([id, name, broker, quantity], i) => ({ revision: i ? 1 : revision,
+    account: { id, name, kind: 'tw-broker', broker, currency: 'TWD', ...(!i && principal ? { principal, principalSetAt: '2026-12-22T03:00:00.000Z' } : {}) },
+    holdings: [{ id: id.replace(/^1/, '2'), accountId: id, symbol: '2330.TW', market: 'TW', quantity, averageCost: '100', costCurrency: 'TWD', source: 'import', updatedAt: '2026-12-22T03:00:00.000Z' }] })) });
+  await open(page, () => page.route('**/functions/v1/user-settings', route => {
+    const body = route.request().postDataJSON();
+    if (body.action === 'access.get') return route.fulfill({ json: accessEnvelope(undefined, 'cloud', true) });
+    if (body.action === 'holdings.setPrincipal') { principal = body.principal; revision++; }
+    return route.fulfill({ json: { ok: true, data: body.action === 'holdings.list' || body.action === 'holdings.setPrincipal' ? document()
+      : body.action === 'holdings.statement.status' ? { links: [], messages: [], unlinkedPending: 0 } : [] } });
+  }));
+  const picker = panel(page).getByRole('combobox', { name: '持股帳戶' });
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await picker.selectOption({ label: '甲台股 · TWD' });
+  await panel(page).getByRole('textbox', { name: '台股總資金（TWD）' }).fill('250000');
+  await panel(page).getByRole('button', { name: '儲存總資金', exact: true }).click();
+  await expect(summary).toContainText('250,000.00 TWD');
+  await expect(summary).toContainText('100,000.00 TWD'); // 250,000 less the cost held in both accounts.
+  await expect(summary).toContainText('其他 1 個台股帳戶');
+  await picker.selectOption({ label: '乙台股 · TWD' });
+  await expect(panel(page)).toContainText('已填在「甲台股」，這裡不用再填');
+  await expect(panel(page).getByRole('button', { name: '儲存總資金', exact: true })).toHaveCount(0);
 });

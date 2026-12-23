@@ -79,7 +79,9 @@ MIN_REMAINING = 180  # Do not start another stock late in the analysis window.
 MIN_REQUEST_SECONDS = 10
 REQUEST_CLEANUP_SECONDS = 15  # Preserve the buffer before the analysis deadline.
 # http-524 is Cloudflare's origin timeout in front of a provider (e.g. Zro): a provider timeout.
-CAPACITY_ERRORS = frozenset({"http-402", "http-429", "http-503", "http-524", "timeout"})
+# Groq answers 400 when the model's JSON was not finished; the stock goes to the next provider.
+UNFINISHED_JSON = "unfinished-json"
+CAPACITY_ERRORS = frozenset({"http-402", "http-429", "http-503", "http-524", "timeout", UNFINISHED_JSON})
 PROVIDER_DAY_HOLD_SECONDS = 60 * 60
 MINOR_FAILURE_LIMIT = 2
 MINOR_FAILURE_PERCENT = 10
@@ -1397,7 +1399,7 @@ def groq_rate_headers(headers, current, secret):
 
 def upstream_request_error(error):
     return isinstance(error, ProviderTransient) and bool(
-        re.fullmatch(r"http-(?:5[0-9]{2}|429|408|402)|timeout|connection", str(error)))
+        re.fullmatch(r"http-(?:5[0-9]{2}|429|408|402)|timeout|connection|" + UNFINISHED_JSON, str(error)))
 
 
 def load_providers(path=CONFIG, *, env=None):
@@ -2532,6 +2534,12 @@ class Providers:
                             self.orca_1214_final_rate_limit.add(provider)
                         if hint is not None:
                             self.retry_hint[provider] = max(hint, self.retry_hint[provider] or 0)
+                if response.status_code == 400 and row["secret"] == "GROQ_API_KEY":
+                    code = free_error_code(response)
+                    print(f"provider_error provider={provider} {code}", flush=True)
+                    if code.startswith("code=json_validate_failed "):
+                        reason = UNFINISHED_JSON
+                        self.cut_streak[provider] = self.cut_streak.get(provider, 0) + 1
                 retryable = 500 <= response.status_code <= 599 or (
                     response.status_code == 408 and row["secret"] == "CLOUDFLARE_API_TOKEN")
                 if retryable:
@@ -2612,7 +2620,8 @@ class Providers:
                 self.cooling[provider] = self.clock() + max(backoff, wait)
                 raise last_error
             if not retryable:
-                self.disabled.add(provider)
+                if reason != UNFINISHED_JSON or self.cut_streak[provider] >= CUT_LIMIT:
+                    self.disabled.add(provider)
                 raise last_error
             transient_failures += 1
             refund_provider(self.state, row, reserved_at, self.publish)

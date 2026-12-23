@@ -26,6 +26,11 @@ describe('broker account capital by ledger state', () => {
     // A price from an old source is still a price, but no longer "verified".
     expect(brokerCapital(entry({}, '500'), ledger([trade]), new Map([['2330.TW', { ...quote, dated: true }]]))).toMatchObject({ status: 'estimated', amount: '1015000', note: expect.stringContaining('較早的收盤價') });
   });
+  it('values every Taiwan account against the shared capital', () => {
+    const kgi: HoldingAccountState = { ...entry({ id: 'kgi', broker: 'kgi', principal: undefined }), revision: 1 };
+    expect(brokerCapital(entry({}, '500'), ledger([trade]), quotes, [kgi]))
+      .toMatchObject({ status: 'estimated', amount: '1025000', cash: '860000', note: expect.stringContaining('共用總資金的 1 個台股帳戶') });
+  });
   it.each([
     ['waiting-trades', entry(), ledger(), '還沒有成交紀錄', '1010000', '900000'],
     ['unreconciled with known cash', entry({}, '700'), ledger([trade]), '待核對', '1037000', '960000'],
