@@ -5,6 +5,7 @@ import { canPersist } from '../auth/storage';
 import { mexcStore } from '../holdings/mexc';
 import type { FxRate, HoldingQuote, HoldingsDocument } from '../holdings/model';
 import { holdingCloseQuote, loadHoldingQuotes } from '../holdings/quotes';
+import { sharedCapital } from '../holdings/principal';
 import { holdingsStore } from '../holdings/store';
 import { useOwnedCashLedgers } from '../holdings/useOwnedCashLedgers';
 import { brokerCapital, capitalAccounts, mexcCapital, withCombined, type CapitalOption, type RiskMarket } from './riskCapital';
@@ -31,7 +32,9 @@ export function useRiskCapital(market: RiskMarket, enabled: boolean): RiskCapita
   const ledger = useOwnedCashLedgers(document, Boolean(document));
   const accounts = useMemo(() => capitalAccounts(document?.accounts ?? noAccounts, market), [document, market]);
 
-  const symbols = [...new Set(accounts.filter(a => a.account.broker !== 'mexc' && a.account.principal !== undefined)
+  const shared = useMemo(() => sharedCapital(accounts), [accounts]);
+
+  const symbols = [...new Set(accounts.filter(a => a.account.broker !== 'mexc' && (a.account.principal !== undefined || shared?.sharing.includes(a)))
     .flatMap(a => a.holdings.map(h => h.symbol)))].sort().join(',');
   const [closes, setCloses] = useState<{ symbols: string; quotes: Map<string, HoldingQuote & { dated?: boolean }> } | null>(null);
   useEffect(() => {
@@ -72,9 +75,9 @@ export function useRiskCapital(market: RiskMarket, enabled: boolean): RiskCapita
     if (mexc && mexcReady) for (const id of mexcIds.split(',')) void mexc.loadFutures(id);
   }, [mexc, mexcReady, mexcIds]);
 
-  const options = accounts.map(entry => {
+  const options = accounts.filter(entry => !shared?.sharing.includes(entry)).map(entry => {
     const { id, broker } = entry.account;
-    if (broker !== 'mexc') return brokerCapital(entry, ledger.get(id), quotes);
+    if (broker !== 'mexc') return brokerCapital(entry, ledger.get(id), quotes, entry === shared?.owner ? shared.sharing : []);
     return mexcCapital(entry, {
       loading: !mexcReady,
       failed: !!exchange?.error && !exchange.state.connections.length,

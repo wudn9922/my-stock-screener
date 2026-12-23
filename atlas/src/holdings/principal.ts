@@ -1,9 +1,17 @@
 import {
   Money, accountMarket, decimalText,
-  type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount, type HoldingCurrency, type HoldingValue,
+  type CashLedgerSource, type CashLedgerTrade, type Holding, type HoldingAccount, type HoldingAccountState, type HoldingCurrency, type HoldingValue,
 } from './model';
 
 type Row = { holding: Holding; result: HoldingValue };
+/** Taiwan accounts draw on one fund: the amount is entered once and every other TWD account shares it. */
+export const sharesCapital = (currency: string) => currency === 'TWD';
+/** The one Taiwan account holding the shared amount and the ones drawing on it; null when nothing is shared. */
+export function sharedCapital(accounts: readonly HoldingAccountState[]) {
+  const taiwan = accounts.filter(({ account }) => sharesCapital(account.currency));
+  const owners = taiwan.filter(({ account }) => account.principal !== undefined);
+  return owners.length === 1 && taiwan.length > 1 ? { owner: owners[0]!, sharing: taiwan.filter(entry => entry !== owners[0]) } : null;
+}
 export type CashLedgerState = 'unlinked' | 'loading' | 'unavailable' | 'basis' | 'waiting-trades' | 'unreconciled' | 'verified';
 export interface CashReconciliation {
   status: CashLedgerState;
@@ -203,6 +211,8 @@ export interface PrincipalMetrics {
   costPercent: string | null;
   belowCost: boolean;
   missingPrincipal: boolean;
+  /** Accounts drawing on capital entered in another account; only the cost of what they hold is known. */
+  sharing: number;
   incomplete: boolean;
 }
 
@@ -218,7 +228,8 @@ function metrics(
     ...completeRows.filter(row => ids.has(row.holding.accountId) && ledgers.has(row.holding.accountId)),
   ];
   const states = accounts.map(account => ({account, ledger:reconcileCashLedger(
-    account, completeRows.filter(row => row.holding.accountId===account.id).map(row => row.holding), ledgers.get(account.id),
+    account, completeRows.filter(row => row.holding.accountId===account.id).map(row => row.holding),
+    account.principal === undefined ? undefined : ledgers.get(account.id),
   )}));
   const linked = states.filter(state=>state.ledger.status!=='unlinked');
   const ledgerStatus = linked.find(state=>state.ledger.status!=='verified')?.ledger.status
@@ -226,18 +237,20 @@ function metrics(
   const realized = linked.length && linked.every(state=>state.ledger.realized!==null)
     ? linked.reduce((sum,state)=>sum.plus(state.ledger.realized!),ZERO()) : null;
   const waiting = accounts.some((account) => pending.has(account.id));
-  const missingPrincipal = accounts.some((account) => account.principal === undefined);
+  const without = accounts.filter((account) => account.principal === undefined).length;
+  const sharing = without < accounts.length && accounts.every((account) => sharesCapital(account.currency)) ? without : 0;
+  const missingPrincipal = without > sharing;
   // With a cash ledger the capital is broker cash plus the cost of the positions at its start. The
   // typed amount alone would turn every position into profit once the confirmed cash differs from it.
   const principal = missingPrincipal || !accounts.length ? null
-    : states.reduce((sum,{account,ledger}) => sum.plus(ledger.capital ?? account.principal!), ZERO());
+    : states.reduce((sum,{account,ledger}) => sum.plus(ledger.capital ?? account.principal ?? 0), ZERO());
   const cost = visible.reduce((sum, row) => sum.plus(row.result.cost), new Money(0));
   const incomplete = waiting || visible.some((row) => row.result.value === null || row.result.profit === null);
   const value = incomplete ? null : visible.reduce((sum, row) => sum.plus(row.result.value!), new Money(0));
   const profit = incomplete ? null : visible.reduce((sum, row) => sum.plus(row.result.profit!), new Money(0));
   const cash = principal === null || waiting || linked.some(state=>state.ledger.cash===null) ? null
     : states.reduce((sum,{account,ledger}) => sum.plus(ledger.status==='unlinked'
-      ? new Money(account.principal!).minus(visible.filter(row=>row.holding.accountId===account.id)
+      ? new Money(account.principal ?? 0).minus(visible.filter(row=>row.holding.accountId===account.id)
         .reduce((costSum,row)=>costSum.plus(row.result.cost),ZERO())).plus(adjustmentSum(account,account.principalSetAt))
       : ledger.cash!),ZERO());
   // Unknown realised basis does not change a known cash balance or market value.
@@ -261,6 +274,7 @@ function metrics(
     costPercent: profit === null || cost.isZero() ? null : decimalText(profit.div(cost).times(100)),
     belowCost: cash !== null && cash.isNegative(),
     missingPrincipal,
+    sharing,
     incomplete,
   };
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { accountPrincipal, principalByCurrency } from '../src/holdings/principal';
+import { accountPrincipal, principalByCurrency, sharedCapital } from '../src/holdings/principal';
 import { emptyHoldings, replaceAccount, validateHoldingAccount, valueHolding, type Holding, type HoldingAccount } from '../src/holdings/model';
 import { emptyVisibility, hiddenReason } from '../src/holdings/visibility';
 
@@ -28,7 +28,19 @@ describe('principal on evaluated visible holdings', () => {
     const groups = principalByCurrency([account, empty, usd], [row()]);
     expect(groups.get('TWD')).toMatchObject({ principal: '3000', cash: '2000', total: '4000', percent: '33.333333333333333333' });
     expect(groups.get('USD')).toMatchObject({ principal: '1000', cash: '1000', total: '1000', percent: '0' });
-    expect(principalByCurrency([account, { ...empty, principal: undefined }], [row()]).get('TWD')).toMatchObject({ principal: null, percent: null, costPercent: '100', missingPrincipal: true });
+    expect(principalByCurrency([usd, { ...usd, id: empty.id, principal: undefined }], []).get('USD')).toMatchObject({ principal: null, percent: null, missingPrincipal: true, sharing: 0 });
+  });
+  it('counts one Taiwan amount for every Taiwan account', () => {
+    const other: HoldingAccount = { ...empty, principal: undefined };
+    const theirs = row({ ...position, accountId: other.id, quantity: '5' });
+    // 2,000 in total: 1,000 and 500 of it became stock now worth twice as much.
+    expect(principalByCurrency([account, other], [row(), theirs]).get('TWD'))
+      .toMatchObject({ principal: '2000', cash: '500', total: '3500', percent: '75', missingPrincipal: false, sharing: 1 });
+    expect(principalByCurrency([other], [theirs]).get('TWD')).toMatchObject({ principal: null, percent: null, costPercent: '100', missingPrincipal: true });
+    const entries = [account, other].map(a => ({ account: a, holdings: [], revision: 1 }));
+    expect(sharedCapital(entries)).toEqual({ owner: entries[0], sharing: [entries[1]] });
+    expect(sharedCapital([entries[0]!])).toBeNull();
+    expect(sharedCapital([entries[0]!, { ...entries[1]!, account: empty }])).toBeNull();
   });
   it('does not invent returns from missing quotes or pending broker review', () => {
     expect(accountPrincipal(account, [{ holding: position, result: valueHolding(position, undefined) }])).toMatchObject({ cash: '1000', total: null, percent: null, incomplete: true });
