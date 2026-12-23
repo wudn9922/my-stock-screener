@@ -507,6 +507,8 @@ DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to
 # Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
 # (revenue fall x gross profit / pre-tax income), in both markets and at every size.
 PRODUCT_SOURCE = "official-product-sales"
+PRODUCT_LINE_MAX = .65
+PRODUCT_COMMON_WORDS = {"products", "product", "services", "service", "revenue", "revenues", "sales", "other", "fees", "with"}
 PRODUCT_CAP = 0.9
 PRODUCT_MIN_SHARE = 0.03
 PRODUCT_ROWS = 3
@@ -612,18 +614,21 @@ def product_receipts(public, sales, texts, *, financials=None):
     """Up to three products of the latest 10-K, each sized as if it were not sold at all.
 
     A product's share of sales times the last four quarters' gross profit, over pre-tax income: the share of net
-    income that goes with it, before any cost the company could save. Products the evidence talks about come first."""
+    income that goes with it, before any cost the company could save. The products most news items talk about come
+    first. A line above PRODUCT_LINE_MAX of sales is most of the company, not one product (Zoetis's pet medicines)."""
     found = quarter_columns(public, ("grossProfit", "pretaxIncome", "netIncome", "revenue"), financials)
     if not sales or found is None or public["baseline"].get("currency") != "USD":
         return []
     gross, pretax, net, revenue = (column[1:] for column in found[1])
     if None in gross + pretax + net + revenue or min(sum(pretax), sum(net), sum(gross)) <= 0 or sum(gross) > sum(revenue):
         return []
-    text = " ".join(texts).casefold()
+    texts = [text.casefold() for text in texts]
     rows = []
     for label, amount in sales["products"].items():
-        words = {word for word in re.findall(r"[a-z]{5,}", label.casefold())} - {"products", "product", "services", "service"}
+        words = {word for word in re.findall(r"[a-z]{4,}", label.casefold())} - PRODUCT_COMMON_WORDS
         part = amount / sales["revenue"]
+        if part > PRODUCT_LINE_MAX:
+            continue
         raw = part * sum(gross) / sum(pretax)
         share = round(min(PRODUCT_CAP, raw), 3)
         if share < PRODUCT_MIN_SHARE:
@@ -632,10 +637,11 @@ def product_receipts(public, sales, texts, *, financials=None):
         excerpt = (f"依公司 {end[:4]} 年度 10-K 與近四季季報計算（程式計算）：{label} 全年營收 {amount / 1e6:,.0f} 百萬美元，"
                    f"占公司營收 {part * 100:.1f}%；假設這一項完全停賣、其他不變，少掉的毛利會讓淨利約少 {number}"
                    + ("（以九成為上限）" if raw > PRODUCT_CAP else "") + "，未計入可省下的費用；只少賣一部分就按比例縮小。")
-        rows.append((any(word in text for word in words), amount,
+        talked = re.compile(rf"\b(?:{'|'.join(sorted(word.rstrip('s') for word in words))})s?\b") if words else None
+        rows.append((sum(bool(talked.search(text)) for text in texts) if talked else 0, amount,
                      source_row("product-loss", PRODUCT_SOURCE, sales["url"], sales["date"], excerpt, number, share,
                                 period=f"{end[:4]}FY")))
-    rows.sort(key=lambda row: (not row[0], -row[1]))
+    rows.sort(key=lambda row: (-row[0], -row[1]))
     return [row for _, _, row in rows[:PRODUCT_ROWS]]
 
 
