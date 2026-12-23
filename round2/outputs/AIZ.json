@@ -1,0 +1,10 @@
+{
+  "concern": "2026年第三季淨利年增僅2.8%，遠低於第二季的26.9%；若手機保障業務的手機銷量下滑，獲利會再放緩。",
+  "evidence": "2026年11月3日公布的第三季財報：淨利年增2.8%，營收年增9.2%。2026年8月4日第二季財報，淨利年增26.9%，成長明顯放緩，但仍在增加。手機保障業務若手機銷量或價值下降，承保與保費就會變少，淨利跟著少。假設淨利減幅用公司過去壞年份的31.4%[Q1]，這是假設，不代表已經發生。不過公司2026年11月3日上調全年展望，年初至今獲利有兩位數成長（標題）。若手機保障業務的銷量與價值維持穩定，這個風險就不會發生。",
+  "affectedEarningsRatio": 0.314,
+  "confidence": "low",
+  "news": ["N1", "N2"],
+  "segmentEvidence": null,
+  "riskEvidence": "Our mobile business is subject to the risk of declines in the value and availability of mobile devices, and to regulatory compliance and other risks",
+  "quantitativeEvidence": [{"id": "Q1", "number": "31.4%"}]
+}

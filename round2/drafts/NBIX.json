@@ -1,0 +1,10 @@
+{
+  "concern": "2025年起仿製藥業者挑戰主力藥INGREZZA專利，若訴訟失利、仿製品上市，銷量下滑會直接壓低稅後淨利。",
+  "evidence": "2026年11月2日財報新聞稿：第三季營收11億美元，年增41%，淨利年減1.4%。季報訴訟附註寫，2025年3月起Zydus申請仿製INGREZZA SPRINKLE，公司同年4月提告。2026年9月起，Alvogen申請仿製VYKAT XR，公司2026年10月已提告。仿製品若上市，INGREZZA（第三季銷售8.01億美元）銷量會下滑，營收跟著少，稅後淨利會直接縮水。假設仿製品搶走銷量、淨利減幅用公司過去壞年份的34.2%[Q2]，此為假設。不過官方預估INGREZZA 2026年全年銷售上調到29億至29.25億美元（新聞稿）。若專利訴訟勝出、仿製品延後上市，這個風險就不會發生。",
+  "affectedEarningsRatio": 0.342,
+  "confidence": "low",
+  "news": ["N1", "N3"],
+  "segmentEvidence": null,
+  "riskEvidence": "We face intense competition, and if we are unable to compete effectively, the demand for our products may be reduced.",
+  "quantitativeEvidence": [{"id": "Q2", "number": "34.2%"}]
+}

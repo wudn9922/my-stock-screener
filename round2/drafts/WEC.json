@@ -1,0 +1,10 @@
+{
+  "concern": "第三季獲利主要靠天氣比平常暖，若天氣回歸正常、用電量減少，營收少了，稅後淨利會跟著縮水。",
+  "evidence": "2026年10月29日財報新聞稿說，第三季淨利3.893億美元，主要靠天氣比平常暖。同份新聞稿寫，第三季用電量年增3.3%，但扣除天氣後只增0.4%。用電量若回到正常天氣水準，售電收入會減少，淨利就跟著變少。假設年營收少5%、費用不變，淨利約少11.2%[Q2]，此為假設，不代表已經發生。不過2026年7月29日第二季財報說，扣除天氣後用電仍增1.2%，並重申全年獲利目標。若扣除天氣後的用電量持續成長，這個風險就不會發生。",
+  "affectedEarningsRatio": 0.112,
+  "confidence": "low",
+  "news": ["N1", "N2"],
+  "segmentEvidence": null,
+  "riskEvidence": "Our operations are subject to the effects of global climate change.",
+  "quantitativeEvidence": [{"id": "Q2", "number": "11.2%"}]
+}
