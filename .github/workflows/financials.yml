@@ -52,9 +52,9 @@ jobs:
           ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
            (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
     runs-on: ubuntu-latest
-    # 各步驟時間上限合計約 28 分（Yahoo 600 秒、SEC EPS 90＋150 秒、全市場輪替 480 秒、補缺 195 秒、外國發行人 150 秒），
-    # 另加連線重試、還原與發布約 8 分。
-    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && 60 || 40 }}
+    # 各步驟時間上限合計約 59 分（Yahoo 600 秒、SEC 整包下載 420 秒、SEC EPS 90＋150 秒、全市場輪替 1500 秒、補缺 420 秒、
+    # 外國發行人 360 秒），另加連線重試、還原與發布約 8 分。平日多半只有當天新申報的公司，約 15 分鐘。
+    timeout-minutes: 75
     steps:
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -81,6 +81,15 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/build_financials.py
 
+      # SEC 每晚把所有公司的財報數據打包成一個檔（約 1.4 GB）：抓一次，後面的 SEC 步驟就不必一家一家問。
+      # 抓不到、太舊或不完整時只發警告，後面的步驟照舊逐家詢問（每次最多約 400 家）。
+      - name: Download SEC's nightly file of every company's statements
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '') }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/download_sec_facts.py "$RUNNER_TEMP/companyfacts.zip"
+
       # 美股 SEC EPS 空格：每日接在 Yahoo 更新後跑；手動觸發（不填 q4_fill）也會跑。
       # 只補「兩種 EPS 都空、SEC 直接申報且各版本一致、與淨利÷股數差 3% 內」的格子，不新增期別、不改任何已有值。
       # 手動勾 sec_fill_all：不限檔數，一次跑完整個佇列（約 40 分鐘預算）。
@@ -100,7 +109,7 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u atlas/scripts/fill_financial_q4.py --target "$Q4_TARGET"
 
-      # 只補缺的季度：SEC 已有新季的公司優先（市值大者先，保留名額給小公司與重試），每次最多 400 家，約一週多補完落後。
+      # 只補缺的季度：SEC 已有新季的公司優先（市值大者先，保留名額給小公司與重試），有 SEC 整包檔時一次補完，沒有時每次最多 400 家。
       - name: Rotate through full-market US SEC statements
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas
@@ -110,7 +119,7 @@ jobs:
         run: python -u scripts/refresh_financials_us_rotation.py
 
       # Yahoo 只給 EPS 的最新一季：用同一期 SEC 申報補空白金額；再依市值為全市場名單中沒有財報檔的公司建檔。
-      # 進度存在 financials/index.json 的 usSecCoverage，約 3 分鐘預算，SEC 拒絕時保留已寫入的檔案。
+      # 進度存在 financials/index.json 的 usSecCoverage，約 3～7 分鐘預算，SEC 拒絕時保留已寫入的檔案。
       - name: Fill empty US quarter amounts and create missing US files from SEC
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas
@@ -119,7 +128,7 @@ jobs:
         run: python -u scripts/fill_us_sec_coverage.py
 
       # 外國發行人（20-F／40-F／6-K）：判斷季報／半年報／年報頻率，用 SEC 補空格與新期別；換申報幣別只比對 SEC 與 Yahoo 並標記，不改已存數字。
-      # 進度與「來源沒有／等待／需人工」分類存在 financials/index.json 的 foreignCoverage，約 150 秒預算。
+      # 進度與「來源沒有／等待／需人工」分類存在 financials/index.json 的 foreignCoverage，約 150～360 秒預算。
       - name: Refresh foreign issuers' statements and classify their gaps
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas

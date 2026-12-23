@@ -276,6 +276,14 @@ class MarketRotationTests(unittest.TestCase):
                 report, out, sec = self.market(tmp, companies, as_of=as_of)
                 self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], requested)
 
+    def test_the_nightly_archive_lifts_the_company_limits(self):
+        companies = {f"CASE{i}": (f"{i + 1:010d}", 1, "2026-07-31") for i in range(5)}
+        for archive, requested in ((None, 2), (Mock(spec=rotation.FactsArchive), 5)):
+            with self.subTest(archive=archive), TemporaryDirectory() as tmp, patch.object(rotation, "MAX_FACTS", 2):
+                report, out, sec = self.market(tmp, companies)
+                sec.archive = archive
+                self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], requested)
+
     def test_share_classes_of_one_issuer_use_one_request(self):
         with TemporaryDirectory() as tmp:
             report, out, sec = self.market(tmp, {"HEI": ("0000000005", 9, END), "OTHER": ("0000000006", 8, END),
