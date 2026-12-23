@@ -26,6 +26,13 @@
 .bw-episodes th:first-child, .bw-episodes td:first-child { text-align: left; }
 .bw-episodes tr[data-hit='true'] td:nth-child(4) { color: var(--down); }
 .bw-notes { border-top: 1px solid var(--border); margin-top: 12px; }
+.bw-retail { border-top: 1px solid var(--border); margin: 12px 0 0; padding-top: 4px; font-size: 13px; color: var(--text-2); }
+.bw-retail summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; cursor: pointer; }
+.bw-retail summary b { color: var(--text); }
+.bw-retail[data-state='hot'] summary b { color: var(--warn); }
+.bw-retail summary time { font-size: 12px; color: var(--text-3); }
+.bw-retail p { margin: 0 0 8px; font-size: 12px; line-height: 1.6; color: var(--text-3); overflow-wrap: anywhere; }
+p.bw-retail { padding: 12px 0; }
 @media (max-width: 420px) { .breakout-warning-card { padding: 12px; } }
 
 /* Phone and tablet: one-line summary like the 多頭末期警示 card; tapping opens the detail. */
@@ -44,6 +51,7 @@
   .bw-summary-count { flex: none; white-space: nowrap; }
   .bw-summary-count b { font: 600 22px/1.2 var(--font-num); }
   .bw-summary-count small { color: var(--text-2); font-size: 12px; font-weight: 400; }
+  .bw-retail { margin: 0 16px; padding-top: 0; }
   .bw-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: 16px; }
   .bw-detail { padding: 0 16px 16px; border-top: 1px solid var(--border); }
   .bw-detail > .bw-score { margin-top: 12px; }
