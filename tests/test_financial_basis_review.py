@@ -194,7 +194,8 @@ class BasisReviewTests(unittest.TestCase):
     def test_review_installs_in_existing_index_without_touching_statements(self):
         doc = inputs("6901.TW", "TW", None, -100, -20)
         with TemporaryDirectory() as folder:
-            root = Path(folder)
+            root = Path(folder) / "financials"
+            root.mkdir()
             (root / "index.json").write_text('{"version":1,"items":{},"usSecMarketRotation":{"status":"checked"}}')
             stmt = root / "6901.TW.json"
             stmt.write_text(json.dumps(doc))

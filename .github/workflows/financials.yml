@@ -51,6 +51,8 @@ jobs:
       ${{ !cancelled() &&
           ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
            (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
+    env:
+      ATLAS_BASIS_FACTS_DIR: ../.cache/financial-basis-facts
     runs-on: ubuntu-latest
     # 各步驟時間上限合計約 28 分（Yahoo 600 秒、SEC EPS 90＋150 秒、全市場輪替 480 秒、補缺 195 秒、外國發行人 150 秒），
     # 另加連線重試、還原與發布約 8 分。
@@ -149,6 +151,7 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git add -A docs/report/financials
+          [ ! -d docs/report/audits/financials ] || git add -f docs/report/audits/financials/basis-review{,-symbols}.json
           [ -f docs/report/growth.json ] && git add docs/report/growth.json
           git commit -m "Auto-update financial statement history" || { echo "No changes to commit"; exit 0; }
           # 每日報告與 Atlas workflow 也會推送到 main，失敗時重新 rebase 後重試

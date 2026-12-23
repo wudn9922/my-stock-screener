@@ -52,6 +52,8 @@ docs/report/**/*.tmp
 /docs/report/jp-rates.json
 /docs/report/yield-band-params.json
 /docs/report/growth.json
+/docs/report/audits/financials/basis-review.json
+/docs/report/audits/financials/basis-review-symbols.json
 /docs/report/fundamentals/tw.json
 /docs/report/fundamentals/us-sec.json
 /docs/report/fundamentals/us-segments.json

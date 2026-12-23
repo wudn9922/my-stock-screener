@@ -994,8 +994,14 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
         counts = (basis.get("counts") or {}).get("annual") or {}
         ratio, held = (counts.get(key, 0) for key in ("epsRatioReview", "heldForComparison"))
         if all(type(n) is int and n >= 0 for n in (ratio, held)):
+            audit = (basis.get("reconciliation") or {}).get("annual") or {}
+            done, pending = audit.get("reconciled"), audit.get("pending")
+            proven = (audit.get("flagged") == ratio and type(done) is int and type(pending) is int
+                      and min(done, pending) >= 0 and done + pending == ratio)
+            detail = (f"已依申報欄位核對 {done:,} 筆，尚有 {pending:,} 筆待核對" if proven
+                      else "列待核對")
             basis_row["reason"] += (f"年度資料有 {held:,} 筆不採為比較基準，"
-                                    f"{ratio:,} 筆稀釋 EPS 與淨利換算值差逾兩倍，列待核對；原報表未改寫。")
+                                    f"{ratio:,} 筆稀釋 EPS 與淨利換算值差逾兩倍，{detail}；原報表未改寫。")
     warning = by_id.get("breakout-warning-us")
     archive_us = by_id.get("archive-us")
     if warning and warning["status"] in ("late", "stale") and archive_us and archive_us["status"] != "missing":
