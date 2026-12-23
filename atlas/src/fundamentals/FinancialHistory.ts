@@ -145,7 +145,8 @@ export interface FinancialHistory {
   fyEndMonth: number | null;
   annual: FinancialSeries;
   quarterly: FinancialSeries;
-  split: { adjusted: boolean; events: { date: string; ratio: number }[] };
+  /** carried: every period is already on the share basis after the splits through this day (split_follow.py). */
+  split: { adjusted: boolean; events: { date: string; ratio: number }[]; carried?: string };
   /** Taiwan stock dividend (配股) events; null when the file has no such block (adjusted EPS stays unavailable). */
   stockDividends: StockDividendEvent[] | null;
   /** Taiwan capital reductions (減資); null when the file has no such block (nothing is restated for them). */
@@ -545,6 +546,7 @@ const historySchema = z
           const ratio = finiteOrNull(pair[1]);
           return date && ratio !== null && ratio > 0 ? [{ date, ratio }] : [];
         }),
+        ...(split.adjusted === true && validDate(split.carried) ? { carried: validDate(split.carried)! } : {}),
       },
       stockDividends: parseStockDividends(raw.stockDividends),
       capitalReductions: parseCapitalReductions(raw.capitalReductions),

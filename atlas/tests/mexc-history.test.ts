@@ -254,9 +254,10 @@ it('resumes 7-day slices of long-held positions and resets an obsolete cursor wh
     start_time: String(end - 21 * day + 1),
     end_time: String(end - 14 * day),
   });
-  expect(queries.filter((p) => p.path === historyPath).map((q) => q.query.start_time)).toEqual([
-    undefined,
-    undefined,
+  // A one-sided range counts as more than 90 days: MEXC answers 6003 and nothing is ever synced.
+  expect(queries.filter((p) => p.path === historyPath).map((q) => q.query)).toEqual([
+    { page_num: '2', page_size: '20' },
+    { page_num: '1', page_size: '20' },
   ]);
   updated = true;
   queries.length = 0;

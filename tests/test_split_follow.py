@@ -113,5 +113,123 @@ class RotationTests(unittest.TestCase):
         self.assertEqual(self.run_once(docs, None, {}), ([], {}))
 
 
+def sndk(symbol="SNDK"):
+    """The published file (SEC and Yahoo figures) one month after the 8-for-1 split of 2026-11-20."""
+    document = history(symbol)
+    document["annual"] = section(["2025-06-27", "2026-07-03"], [-11.32, 73.76], [145_000_000, 155_000_000],
+                                 [-1_641_000_000, 11_433_000_000])
+    document["quarterly"] = section(
+        ["2025-10-03", "2026-01-02", "2026-04-03", "2026-07-03", "2026-09-30"], [0.75, 5.15, 23.03, 44.83, 52.6],
+        [149_000_000, 156_000_000, 157_000_000, None, 154_000_000],
+        [112_000_000, 803_000_000, 3_615_000_000, 6_903_000_000, 8_101_000_000], fq=[1, 2, 3, 4, 1], derived=[None] * 3 + [1, None])
+    document["secQ4EpsFacts"] = {"2026-07-03": {"epsDiluted": {"value": 44.83}}}
+    document["split"] = {"adjusted": False, "events": []}
+    return document
+
+
+SNDK_VALUE = (117_623_621_237, 91.85)
+SNDK_SPLIT = [["2026-11-20", 8]]
+
+
+class CarryTests(unittest.TestCase):
+    def test_a_split_after_the_newest_report_moves_every_period(self):
+        document = sndk()
+        original, gap = deepcopy(document), split_follow.share_gap(document, *SNDK_VALUE)
+        self.assertAlmostEqual(gap, 8.316, 3)
+        moved = split_follow.carry(document, SNDK_SPLIT, gap)
+        self.assertEqual(moved["quarterly"]["values"]["epsDiluted"], [0.0938, 0.6438, 2.8788, 5.6037, 6.575])
+        self.assertEqual(moved["annual"]["values"]["epsDiluted"], [-1.415, 9.22])
+        self.assertEqual(moved["quarterly"]["values"]["dilutedShares"][2:], [1_256_000_000, None, 1_232_000_000])
+        self.assertEqual(moved["quarterly"]["values"]["netIncome"], document["quarterly"]["values"]["netIncome"])
+        self.assertEqual(moved["secQ4EpsFacts"]["2026-07-03"]["epsDiluted"], {"value": 5.6037, "splitFactor": 8})
+        self.assertEqual(moved["split"], {"adjusted": True, "events": SNDK_SPLIT, "carried": "2026-11-20"})
+        self.assertIn("split-adjusted", moved["quality"]["issues"])
+        self.assertEqual(document, original)
+        after = split_follow.share_gap(moved, *SNDK_VALUE)
+        self.assertFalse(split_follow.worth_asking(after, None))
+        self.assertIsNone(split_follow.carry(moved, SNDK_SPLIT, after))
+
+    def test_shares_issued_since_are_allowed_next_to_a_large_ratio_only(self):
+        for gap, ratio, expected in ((0.0317, 1 / 30, True), (0.0905, 0.05, True), (0.03, 0.125, False), (2.6, 2, False), (1.98, 2, True)):
+            with self.subTest(gap=gap, ratio=ratio):
+                self.assertEqual(split_follow.carry(sndk(), [["2026-11-20", ratio]], gap) is not None, expected)
+
+    def test_a_gap_no_newer_split_explains_stays_as_filed(self):
+        for reason, events, gap in (("a merger or a second share class", [], 8.3), ("another ratio", [["2026-11-20", 3]], 8.3),
+                                    ("the split is older than the report", [["2026-09-15", 8]], 8.3),
+                                    ("the report already carries it", SNDK_SPLIT, 1.04)):
+            with self.subTest(reason):
+                self.assertIsNone(split_follow.carry(sndk(), events, gap))
+
+    def test_a_newest_quarter_that_comes_back_on_the_old_basis_moves_alone(self):
+        moved = split_follow.carry(sndk(), SNDK_SPLIT, 8.316)
+        mixed = deepcopy(moved)
+        mixed["quarterly"]["values"]["epsDiluted"][-1], mixed["quarterly"]["values"]["dilutedShares"][-1] = 52.6, 154_000_000
+        again = split_follow.carry(mixed, SNDK_SPLIT, split_follow.share_gap(mixed, *SNDK_VALUE))
+        for kind in ("annual", "quarterly"):
+            self.assertEqual(again[kind]["values"], moved[kind]["values"])
+        self.assertEqual(again["split"], moved["split"])
+
+    def test_the_last_of_several_splits_can_be_the_one_missing(self):
+        moved = split_follow.carry(sndk(), [["2026-10-20", 0.1], ["2026-12-07", 0.2]], 0.21)
+        self.assertEqual(moved["quarterly"]["values"]["epsDiluted"][-1], 263)
+
+    def test_a_lasting_gap_is_measured_from_where_it_was(self):
+        """Two share classes: the market value counts twice the filed shares, before and after a 2-for-1 split."""
+        self.assertFalse(split_follow.worth_asking(2.05, 2.0))
+        self.assertTrue(split_follow.worth_asking(4.0, 2.0))
+        self.assertIsNone(split_follow.carry(sndk(), [["2026-11-20", 2]], 4.0))
+        self.assertIsNotNone(split_follow.carry(sndk(), [["2026-11-20", 2]], 4.0, 2.0))
+
+    def test_the_gap_needs_a_domestic_file_with_a_recent_count(self):
+        implied, unknown = sndk(), sndk()
+        implied["quarterly"]["values"]["dilutedShares"] = [None] * 5
+        self.assertAlmostEqual(split_follow.share_gap(implied, *SNDK_VALUE), 8.315, 3)
+        unknown["quarterly"]["values"].update(dilutedShares=[149_000_000, 156_000_000, 157_000_000, None, None], epsDiluted=[None] * 5)
+        for reason, document, value in (("no count", unknown, SNDK_VALUE), ("no price", sndk(), (SNDK_VALUE[0], None)),
+                                        ("no market value", sndk(), (0, 91.85)), ("Taiwan", {**sndk(), "market": "TW"}, SNDK_VALUE),
+                                        ("foreign filer", {**sndk(), "foreignReporter": True}, SNDK_VALUE)):
+            with self.subTest(reason):
+                self.assertIsNone(split_follow.share_gap(document, *value))
+
+
+class CarryRotationTests(unittest.TestCase):
+    def run_once(self, docs, splits, index, values, today=TODAY):
+        with TemporaryDirectory() as folder:
+            names = rotation.carry_splits(docs, Path(folder), index, splits, values, today, 1, lambda: 0)
+            return names, {path.stem: json.loads(path.read_text()) for path in Path(folder).iterdir()}
+
+    def test_a_moved_file_is_written_once_and_a_lasting_gap_is_asked_again_when_it_moves_or_after_a_month(self):
+        docs, index = {"SNDK": sndk(), "CLASSES": sndk("CLASSES"), "STEADY": history("STEADY")}, {}
+        splits = Mock(failed=None)
+        splits.fetch_chart.side_effect = lambda key: chart(("2026-11-20", 8, 1)) if key == "SNDK" else chart()
+        values = {"SNDK": SNDK_VALUE, "CLASSES": (30_800_000_000, 100)}
+        names, files = self.run_once(docs, splits, index, values)
+        self.assertEqual((names, list(files)), (["SNDK"], ["SNDK"]))
+        self.assertEqual(files["SNDK"]["quarterly"]["values"]["epsDiluted"][-1], 6.575)
+        self.assertEqual(index[rotation.fin.SHARE_GAPS_KEY], {"CLASSES": ["2026-12-22", 2.0]})
+        for today, value, calls in ((date(2026, 12, 23), 100, 2), (date(2026, 12, 24), 50, 3), (date(2027, 1, 10), 50, 3),
+                                    (date(2027, 1, 23), 50, 4)):
+            self.run_once(docs, splits, index, {**values, "CLASSES": (30_800_000_000, value)}, today)
+            self.assertEqual(splits.fetch_chart.call_count, calls, today)
+
+    def test_new_questions_come_first_by_market_value_and_are_capped(self):
+        docs = {f"S{i}": sndk(f"S{i}") for i in range(rotation.GAP_QUESTIONS + 5)}
+        values = {key: (30_800_000_000 + i, 100) for i, key in enumerate(docs)}
+        last = f"S{rotation.GAP_QUESTIONS + 4}"
+        splits = Mock(failed=None)
+        splits.fetch_chart.return_value = chart()
+        index = {rotation.fin.SHARE_GAPS_KEY: {last: ["2026-11-01", 2.0], "GONE": "damaged"}}
+        self.run_once(docs, splits, index, values)
+        asked = [call.args[0] for call in splits.fetch_chart.call_args_list]
+        self.assertEqual((asked[0], len(asked), last in asked), (f"S{rotation.GAP_QUESTIONS + 3}", rotation.GAP_QUESTIONS, False))
+        down = Mock(failed="Yahoo connection failed")
+        down.fetch_chart.side_effect = OSError("down")
+        index = {}
+        self.assertEqual(self.run_once(docs, down, index, values), ([], {}))
+        self.assertEqual((down.fetch_chart.call_count, index[rotation.fin.SHARE_GAPS_KEY]), (1, {}))
+        self.assertEqual(self.run_once(docs, None, {}, values), ([], {}))
+
+
 if __name__ == "__main__":
     unittest.main()

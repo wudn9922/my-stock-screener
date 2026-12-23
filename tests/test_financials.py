@@ -507,6 +507,14 @@ class SplitTest(unittest.TestCase):
                          restated["DilutedAverageShares"])
         self.assertTrue(document["split"]["adjusted"])
 
+    def test_a_split_carried_before_any_report_stays_marked(self):
+        """split_follow.carry moved every stored row; a Yahoo answer without a newer period must not forget that."""
+        carried = copy.deepcopy(self.before)
+        carried["split"] = {"adjusted": True, "events": [["2026-06-10", 10]], "carried": "2026-06-10"}
+        document, _ = build(fixture("yahoo_split_before.json"), "SPLT", previous=carried, fetch_splits=self.chart())
+        self.assertEqual(document["split"], carried["split"])
+        self.assertNotIn("carried", self.before["split"])
+
     def test_no_chart_request_without_a_share_jump(self):
         document, info = build(fixture("yahoo_tw_2330.json"), "2330.TW", fetch_splits=self.chart())
         self.assertEqual(self.chart_calls, 0)

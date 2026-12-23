@@ -20,7 +20,7 @@ import exchange_calendars as xcals
 
 if __package__:
     from . import (artifact_outcomes, data_status_history, financials_audit, ma_selector_health, market_holds, monthly_revenue_outcome,
-                   workflow_cadence, workflow_delivery_status)
+                   statement_crosscheck, workflow_cadence, workflow_delivery_status)
     from . import research_freshness as research
     from . import scheduled_workflow_guard as guard
     from .signal_outcome_coverage import MAX_VERIFICATION_SHARE
@@ -34,6 +34,7 @@ else:
     import monthly_revenue_outcome
     import research_freshness as research
     import scheduled_workflow_guard as guard
+    import statement_crosscheck
     import workflow_cadence
     import workflow_delivery_status
     from signal_outcome_coverage import MAX_VERIFICATION_SHARE
@@ -784,12 +785,17 @@ def held_inputs(universe, report_dir, now):
     return diagnostics, checkpoints
 
 
-def statement_audit(report, now):
-    """financials_audit for this moment; its history lives in the data-status.json being replaced."""
+def previous_status(report):
+    """The data-status.json being replaced: the audits keep their history in it."""
     try:
         previous = json.loads((report / "data-status.json").read_text())
     except (OSError, ValueError):
-        previous = None
+        return {}
+    return previous if isinstance(previous, dict) else {}
+
+
+def statement_audit(report, now, previous):
+    """financials_audit for this moment."""
     rotation = next(source for source in SOURCES if source.id == "us-sec-market-rotation")
     # fundamentals.yml starts at 19:37 UTC on the day of the 05:30 UTC close.
     sources = {"tw": replace(rotation, calendar="XTAI", publish_minutes=18 * 60)}
@@ -798,8 +804,7 @@ def statement_audit(report, now):
         source = sources.get(lane, rotation)
         return lag_days(source, day, expected_date(source, now))
 
-    return financials_audit.audit(report, now, sessions_behind,
-                                  previous.get("financialsAudit") if isinstance(previous, dict) else None)
+    return financials_audit.audit(report, now, sessions_behind, previous.get("financialsAudit"))
 
 
 def upcoming_warning(report, now):
@@ -1003,7 +1008,9 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     universe = loaded.get("universe.json", (None, None))[0]
     result["archiveStaleUS"] = market_holds.stale_us_observation(universe, now)
     result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
-    result["financialsAudit"] = statement_audit(Path(root) / "docs/report", now)
+    report, previous = Path(root) / "docs/report", previous_status(Path(root) / "docs/report")
+    result["financialsAudit"] = statement_audit(report, now, previous)
+    result["statementCrossCheck"] = statement_crosscheck.check(report, now, previous.get("statementCrossCheck"))
     return result
 
 

@@ -53,7 +53,8 @@ export function verifiedStockPeEps(history: FinancialHistory, priceDay: string, 
       (!sec && grade?.epsDilutedSource !== 'SEC 8-K EX-99.1') ? null
       : { end, eps, fiscalYear: year!, quarter: q!, label: sec ? 'SEC' : 'SEC 8-K' };
   });
-  if (!quarters.every(p => p !== null) || history.split.events.some(event => event.date > first.end && event.date <= priceDay)) return null;
+  if (!quarters.every(p => p !== null) || history.split.events.some(event =>
+    event.date > first.end && event.date <= priceDay && event.date > (history.split.carried ?? ''))) return null;
   const sum = Math.round(quarters.reduce((n, p) => n + p.eps, 0) * 1e4) / 1e4;
   const details = quarters.map(p => `${p.end} $${p.eps.toFixed(2)}`).join('、');
   // Verified SEC year-end anchors can differ from the vendor's month-end key.

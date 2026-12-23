@@ -73,6 +73,7 @@ import sys
 import time
 from collections import Counter
 from datetime import date, datetime, timezone
+from itertools import combinations
 
 import build_fundamentals_tw as tw
 import build_growth as growth
@@ -581,6 +582,7 @@ def field_views(quarters_of_year, at, mode):
 
 
 SHARE_STABLE_MAX = 0.02  # Q1..Q3 implied share counts within 2% of each other: their EPS sum is the full-year EPS
+Q4_EPS_ROUNDING = 0.06
 
 
 def official_annual_eps(official):
@@ -608,6 +610,28 @@ def stable_share_count(eps_q, ni_q):
     return max(shares) / min(shares) - 1 < SHARE_STABLE_MAX
 
 
+def fourth_quarter_eps(eps, income, annual_eps):
+    """
+    The Q4 EPS when the published one still contains quarters FinMind did not subtract from the full year (3583 2025Q4:
+    7.77 = 13.82 - Q1 - Q2, with Q3's 3.66 left in), else None. eps / income: {1..4: single quarter}. Proof: the excess
+    over annual - Q1..Q3 is the sum of one or more of those quarters, and the quarter's share of the year's net income
+    gives annual - Q1..Q3 and not the published figure. A share count that moved in the year fails it.
+    """
+    quarters = (1, 2, 3, 4)
+    if annual_eps is None or any(values.get(q) is None for values in (eps, income) for q in quarters):
+        return None
+    total = sum(income[q] for q in quarters)
+    if not total:
+        return None
+    value, by_income = annual_eps - sum(eps[q] for q in (1, 2, 3)), income[4] / total * annual_eps
+    left_in = {round(sum(part), 4) for size in (1, 2, 3) for part in combinations([eps[q] for q in (1, 2, 3)], size)}
+    if (abs(value - by_income) > max(Q4_EPS_ROUNDING, 0.15 * abs(by_income))
+            or abs(eps[4] - by_income) <= max(0.1, 0.2 * abs(by_income))
+            or not any(abs(part) > 0.05 and abs(eps[4] - value - part) <= 0.02 for part in left_in)):
+        return None
+    return round(value, 4) + 0.0
+
+
 def company_periods(row, modes, official_annual=None):
     """{season: [rev, eps, ni, kind]} as published → (quarterly periods, annual periods) for yoy_series.
 
@@ -621,6 +645,8 @@ def company_periods(row, modes, official_annual=None):
         rev_q, rev_y = field_views(entries, 0, modes["rev"])
         eps_q, eps_y = field_views(entries, 1, modes["eps"])
         ni_q, ni_y = field_views(entries, 2, modes["ni"])
+        if modes["eps"] == "quarter" and (fourth := fourth_quarter_eps(eps_q, ni_q, official_annual.get(year))) is not None:
+            eps_q[4] = fourth
         for quarter in sorted(entries):
             eps = eps_q.get(quarter)
             derived_eps = modes["eps"] == "ytd" or (modes["eps"] == "q4annual" and quarter == 4)
