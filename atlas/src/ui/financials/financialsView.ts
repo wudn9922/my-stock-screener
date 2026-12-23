@@ -27,6 +27,7 @@ import {
   comparableValues,
 } from '../../fundamentals/financialMetrics';
 import { restatedEpsLabel, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
+import type { StatementGaps } from '../../report/statementGaps';
 import { toneClass } from '../format';
 
 /**
@@ -250,6 +251,7 @@ export interface StripCell {
   change: ChipText;
   /** Why the value is missing (tooltip). */
   reason: string | null;
+  why?: string;
 }
 
 export interface QuarterStrip {
@@ -272,9 +274,24 @@ export function quarterStrip(view: FinancialsView, currency: string, index = lat
       unit: value === null ? '' : unitText(data.unit, currency, scale),
       change: index === null ? { text: '年增 —', tone: 'flat' } : stripChangeText(data.changes[index] ?? null),
       reason: value === null ? (index === null ? (view.labels.length ? '這檔股票沒有可用的季度主要數字' : '這檔股票沒有季度資料') : (data.results[index]?.reason ?? '沒有資料')) : null,
+      why: index === null ? undefined : data.results[index]?.why,
     };
   });
   return { index, period: index === null ? null : (view.labels[index]?.long ?? null), cells };
+}
+
+/** Adds why the source has no such figure to each blank metric: 「缺營收：銀行只申報細項，沒有總營收」. */
+export function explainView(view: FinancialsView, gaps: StatementGaps | null): FinancialsView {
+  if (!gaps) return view;
+  const ends = view.labels.map((label) => label.end);
+  const metrics = Object.fromEntries(Object.entries(view.metrics).map(([id, data]) => [id, {
+    ...data,
+    results: data.results.map((result, index) => {
+      const why = result.value === null ? gaps.why(view.kind, result.reason, ends, index) : null;
+      return why ? { ...result, why, reason: `${result.reason}：${why}` } : result;
+    }),
+  }])) as Record<MetricId, MetricView>;
+  return { ...view, metrics };
 }
 
 /** Share the same EPS-only fallback between the strip and quarterly key metrics. */
