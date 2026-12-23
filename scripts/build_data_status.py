@@ -98,7 +98,8 @@ SOURCES = (
     Source("breakout-warning-us", "美股突破達成率警示", "US", "breakout-warning.json", "markets.us.asOf",
            calendar="XNYS", publish_minutes=0),
     Source("themes-tw", "台股題材", "TW", "themes-tw.json", "asOf", publish_minutes=TW_PIPELINE_MINUTES),
-    Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 1, 3, calendar="XNYS", publish_minutes=0),
+    # FRED posts a session's yields after the next close; the site reads them in the runs of the following UTC morning
+    Source("rates", "利率（FRED）", "全球", "rates.json", "asOf", 1, 3, calendar="XNYS", publish_minutes=12 * 60),
     Source("jp-band", "日債殖利率帶（月度擬合）", "全球", "jp-rates.json", "monthlyFit.asOf",
            26, 32, "monthly", "XTKS", source_status_field="monthlyFit.status"),
     *(Source("index-" + key, label, "全球", "latest.json", f"worldIndices.{symbol}.asOf",
