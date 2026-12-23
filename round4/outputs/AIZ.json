@@ -1,0 +1,10 @@
+{
+"concern": "全球住房的有利準備金釋出比去年少 5,200 萬美元，第三季淨利年增只剩 2.8%，若這個差距延續，全年獲利會縮水。",
+"evidence": "AIZ 第三季財報顯示，淨利年增只剩 2.8%，第二季還有 26.9%。11 月 3 日的新聞稿說，全球住房的有利前期準備金比去年少 5,200 萬美元。這筆有利準備金少了，等於利潤少了同樣的金額，稅後淨利就跟著縮水。假設這一年淨利率從 7.8% 回到近五年偏低的 4.6%；依公司過去壞年份的幅度，淨利約少 31.4%[Q1]。不過前九個月淨利年增 31%，第三季理賠頻率低，若這個有利情況延續，這個風險就不會發生。",
+"affectedEarningsRatio": 0.314,
+"confidence": "medium",
+"news": ["N1", "N3"],
+"segmentEvidence": null,
+"riskEvidence": "We may be unable to accurately predict and price for claims and other costs, which could reduce our profitability.",
+"quantitativeEvidence": [{"id": "Q1", "number": "31.4%"}]
+}

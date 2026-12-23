@@ -1,0 +1,10 @@
+{
+"concern": "Fiserv（FISV）第三季毛利率與營業利益率都大幅下滑，人事與轉型費用推高成本，若這些成本延續，全年本業獲利會持續縮水。",
+"evidence": "Fiserv 11 月 3 日的財報新聞稿顯示，第三季營業利益率 16.5%，去年同期 27.3%。11 月 4 日的 10-Q 說，第三季人事與專業費用推高費用率約 6.7 個百分點，轉型計畫再加約 2.8 個百分點。營收沒有成長，費用卻上升，毛利與營業利益都變少，扣掉的錢直接壓低淨利。假設這一年本業維持近四季水準，依營業利益計算，淨利約少 29.9%[Q3]，但不含第三季的業外損失 66.58 億美元（季報沒有細分）。不過管理層 11 月 3 日重申今年展望，並把節省目標從 5 億美元提高到 10 億美元；若節省如期落實，這個風險就不會發生。",
+"affectedEarningsRatio": 0.299,
+"confidence": "medium",
+"news": ["N1", "N3"],
+"segmentEvidence": null,
+"riskEvidence": "The One Fiserv action plan may not generate the benefits that we anticipate.",
+"quantitativeEvidence": [{"id": "Q3", "number": "29.9%"}]
+}

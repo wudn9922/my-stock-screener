@@ -1,0 +1,10 @@
+{
+"concern": "ORLY 第三季獲利含有 3,900 萬美元關稅退款，若自行維修的車主來店次數續減，營收成長放慢，淨利就會被壓低。",
+"evidence": "ORLY 10 月 28 日的財報新聞稿說，第三季可比店面銷售年增 7.2%，但淨利只年增 8.2%。同一份新聞稿說，第三季含有 3,900 萬美元關稅退款的好處，未必每季都有。11 月 6 日的季報說，自行維修的車主來店次數減少，店面費用照付，營收少的部分直接壓低淨利。假設明年營收少 5.0%、毛利率不變，依近四季毛利為稅前淨利 2.8 倍，淨利約少 14.1%[Q2]。不過季報也說，專業客戶來店次數增加、客單價提高，若這個趨勢持續，這個風險就不會發生。",
+"affectedEarningsRatio": 0.141,
+"confidence": "low",
+"news": ["N1", "N3"],
+"segmentEvidence": null,
+"riskEvidence": "Our business is sensitive to global, national, and regional economic and weather conditions and natural disasters that could impact our costs and sales.",
+"quantitativeEvidence": [{"id": "Q2", "number": "14.1%"}]
+}

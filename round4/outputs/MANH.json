@@ -1,0 +1,10 @@
+{
+"concern": "MANH 的維護費收入正在減少，雲端訂閱要分期認列，若新訂單放緩，營收下滑會慢慢反映到淨利，全年獲利會受拖累。",
+"evidence": "MANH 10 月 30 日的 10-Q 顯示，第三季營收年增 11.0%，但營業利益率 26.5%，去年同期 27.5%。同一份 10-Q 說，九個月的軟體授權收入少 440 萬美元，主因去年有一筆大合約。授權與維護收入少，人事與研發費用照付，毛利少的部分直接扣在淨利上。假設明年營收少 5.0%、毛利率不變，依近四季毛利為稅前淨利 2.2 倍，淨利約少 11.2%[Q2]。不過 7 月 28 日的第二季新聞稿說，雲端收入年增 26%，合約待交付金額年增 23%；若新訂單持續，這個風險就不會發生。",
+"affectedEarningsRatio": 0.112,
+"confidence": "medium",
+"news": ["N1", "N2"],
+"segmentEvidence": null,
+"riskEvidence": "Because we recognize revenue from our cloud subscriptions over the term of the subscription, downturns or upturns in new business may not be immediately reflected in our results of operations.",
+"quantitativeEvidence": [{"id": "Q2", "number": "11.2%"}]
+}

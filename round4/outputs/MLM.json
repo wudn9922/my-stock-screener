@@ -1,0 +1,10 @@
+{
+"concern": "MLM 為收購 Lhoist 北美業務借了約 70 億美元新債，若利率維持高檔，利息負擔會一年一年拖累淨利。",
+"evidence": "MLM 11 月 4 日的財報新聞稿顯示，第三季淨利年減 38.2%，本業營業利益其實增加。11 月 4 日的 10-Q 說，8 月為收購 Lhoist 北美業務借了 55 億美元債券與 15 億美元定期貸款，利息費用因此增加。借款變多，利息就多付，扣稅後淨利會直接變少，而且每年都會發生。假設全部借款（約 132.5 億美元）的平均利率上升 1 個百分點，一年多付的利息扣稅後，淨利約少 5.8%[Q5]。不過第三季營收年增 28.3%，本業營業利益增加，若收購的業務利潤跟上，這個風險就不會發生。",
+"affectedEarningsRatio": 0.058,
+"confidence": "medium",
+"news": ["N1", "N3"],
+"segmentEvidence": null,
+"riskEvidence": "Sustained high or rising interest may reduce construction demand, increase our financing costs, and adversely affect our results of operations and financial condition.",
+"quantitativeEvidence": [{"id": "Q5", "number": "5.8%"}]
+}
