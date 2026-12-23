@@ -18,6 +18,7 @@ import refresh_sec_eps_gaps as eps_gaps
 from refresh_sec_eps_gaps import EPS, eligible
 from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
 import sec_bank_revenue as bank
+import sec_line_totals as line_totals
 import sec_merge
 import sec_parent_income
 import sec_parse
@@ -49,7 +50,9 @@ CODE_OF = {"filing-unverified": "unproven", "q4-unreconciled": "year-recast", "r
 RECHECK_DAYS = {**dict.fromkeys(fin.SEC_GAPS_PENDING, 14), **dict.fromkeys(fin.SEC_GAPS_HELD, 30),
                 **dict.fromkeys(fin.SEC_GAPS_NONE, 180)}
 NEW_GAP_DAYS = 7
-REVENUE_RULES = 2               # raised when a new rule can fill revenue: a gap checked under an older one is asked again
+# {entry field: (version, cells)}: raised when a new rule can fill these cells, so that a gap checked under an older one
+# is asked again
+RULES = {"revenueRules": (2, ("revenue",)), "lineRules": (1, line_totals.FIELDS)}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -83,6 +86,12 @@ def gaps(document):
     return found
 
 
+def rules_of(targets):
+    """{entry field: version} of the rules that concern the empty cells among the targets."""
+    empty = {target.rpartition(":")[2] for target in targets}
+    return {rule: version for rule, (version, names) in RULES.items() if empty & set(names)}
+
+
 def due(document, entry, today):
     """The file has gaps that were never checked, or not since their code allows a new look."""
     targets = gaps(document)
@@ -91,7 +100,7 @@ def due(document, entry, today):
     checked = fin.parse_day((entry or {}).get("on"))
     if not checked or checked > today:
         return True
-    if entry.get("revenueRules") != REVENUE_RULES and any(target.endswith(":revenue") for target in targets):
+    if any(entry.get(rule) != version for rule, version in rules_of(targets).items()):
         return True
     known = {target: code for code, items in entry["gaps"].items() for target in items}
     wait = min(NEW_GAP_DAYS if target not in known else RECHECK_DAYS.get(known[target], NEW_GAP_DAYS)
@@ -105,9 +114,8 @@ def gap_entry(document, codes, today):
     for target in gaps(document):
         if target in codes:
             grouped.setdefault(codes[target], []).append(target)
-    entry = {"on": today.isoformat(), "gaps": dict(sorted(grouped.items()))}
-    return {**entry, "revenueRules": REVENUE_RULES} if any(
-        target.endswith(":revenue") for items in grouped.values() for target in items) else entry
+    return {"on": today.isoformat(), "gaps": dict(sorted(grouped.items())),
+            **rules_of([target for items in grouped.values() for target in items])}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -630,7 +638,8 @@ def continues(view, kind, i, name):
         return name not in CORE
     agreed = 0
     for side in (range(i - 1, max(-1, i - 1 - NEAR_ROWS), -1), range(i + 1, min(len(rows), i + 1 + NEAR_ROWS))):
-        j = next((j for j in side if stored[j]["values"].get(name) is not None), None)
+        j = next((j for j in side if stored[j]["values"].get(name) is not None
+                  and name not in (stored[j]["extra"].get(line_totals.COLUMN) or {})), None)
         end = actual_end(rows[j]) if j is not None else None
         value = view.sec[kind][end]["values"].get(name) if end in view.sec[kind] else None
         if value is None:
@@ -835,10 +844,13 @@ def restated(document, view, now):
         ends = document[kind]["end"]
         if updated[kind]["end"] != ends:
             return None
+        added = [set(cell or ()) for cell in document[kind].get(line_totals.COLUMN) or [None] * len(ends)]
         for name, column in document[kind]["values"].items():
             after = updated[kind]["values"].get(name) or [None] * len(ends)
+            # A total added up here is in no SEC column: it is added up again from the new version
             if any(old is not None and old != new and (kind, end, name, new) not in audited
-                   for end, old, new in zip(ends, column, after, strict=True)):
+                   and not (new is None and name in own)
+                   for end, old, new, own in zip(ends, column, after, added, strict=True)):
                 return None         # the merge would change a figure no restatement explains
     return updated
 
@@ -921,10 +933,11 @@ def heal(document, key, cik, facts, now, splits=None):
     issues |= found
     lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed)
     document = lone or document
+    totals = line_totals.fill(document, View(document, parsed, facts, checked), today, coverage().PROTECTED)
     fourth = fill_fourth_eps(document, View(document, parsed, facts, checked))
     if fourth:
         issues.add(fin.Q4_ISSUE)
-    if healed or filled or lone or fourth:
+    if healed or filled or lone or totals or fourth:
         coverage().regrade(document, issues)
         if not kept(base, document):
             raise ValueError(f"{key}: healing would change a stored value")

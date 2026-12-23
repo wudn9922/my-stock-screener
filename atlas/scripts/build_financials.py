@@ -1087,6 +1087,7 @@ Q4_EPS_SOURCE = "sec"           # only SEC periods take a derived Q4 EPS (and on
 # Per-period column: the us-gaap concept of an epsBasic that sec_merge.fill_lp_unit_eps filled from a partnership's
 # per-unit net income (never a piece of a derived Q4: fill_q4_eps leaves such a field alone)
 EPS_BASIC_CONCEPT = "epsBasicConcept"
+LINE_TOTALS = "lineTotals"      # {field: "tag" or "tag+tag"} of a period, see sec_line_totals.py
 Q4_ISSUE = "q4-derived"
 DERIVED_COLUMN = "derived"      # per-period quarterly column: 1 when a value of the period was subtracted
 EPS_TOLERANCE = 0.15            # |EPS − net income / diluted shares| / |EPS| above this: the EPS disagrees with its figures

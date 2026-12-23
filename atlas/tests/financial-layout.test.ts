@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { parseFinancials, parseSeries, type FinancialHistory } from '../src/fundamentals/FinancialHistory';
 import { METRIC_GROUPS, METRICS } from '../src/fundamentals/financialMetrics';
 import {
+  addedUpNote,
   bankRevenueNote,
   buildView,
   cardSummaryLine,
@@ -235,6 +236,20 @@ describe('当季财报 strip', () => {
     expect(bankRevenueNote(data, 'annual')).toBeNull();
     expect(parseSeries({ end: ['2025-12-31', '2026-03-31'], revenueConcept: ['InterestIncomeExpenseNet+NoninterestIncome', null], values: {} },
       'quarterly').bankRevenue).toEqual([true, false]);
+  });
+
+  it('says when an EPS was added up from continuing and discontinued operations', () => {
+    const data = history([], quarters());
+    const strip = () => renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
+    const note = 'EPS＝持續營業＋停業部門（公司分兩筆申報，由本站相加）';
+    expect(strip()).not.toContain(note);
+    data.quarterly.addedEps = data.quarterly.end.map((_, i, all) => i === all.length - 1);
+    expect(strip()).toContain(note);
+    expect(renderToStaticMarkup(createElement(StatementTable, { history: data, view: buildView(data, 'quarterly') }))).toContain(note);
+    expect(addedUpNote(data, 'quarterly', 0)).toBeNull();
+    expect(addedUpNote(data, 'annual')).toBeNull();
+    expect(parseSeries({ end: ['2025-09-30', '2025-12-31', '2026-03-31'], values: {},
+      lineTotals: [{ epsDiluted: 'A+B' }, { epsDiluted: 'A', operatingCashFlow: 'C+D' }, null] }, 'quarterly').addedEps).toEqual([true, false, false]);
   });
 
   it('recognizes gross margin as not applicable when all quarters lack gross profit, even without a sector flag', () => {

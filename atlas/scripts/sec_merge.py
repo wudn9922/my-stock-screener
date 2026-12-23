@@ -5,7 +5,7 @@ import os
 from datetime import timezone
 
 from build_financials import (
-    EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
+    EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, LINE_TOTALS, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
     SAME_PERIOD_DAYS, SEC_CHECKED_KEY, SEC_FOREIGN_ISSUES, SOURCE_MIXED, VERSION,
     adjust_splits, adr_eps_factor, assign_fiscal_labels, carry_sec_market_checkpoint,
     clean_value, days_between, dedupe,
@@ -123,6 +123,7 @@ def _merge_section(old, new, frequency, today_iso):
             if target["end"] != end:
                 renamed[target["end"]] = end
         extra.pop(bank.COLUMN, None)
+        extra.pop(LINE_TOTALS, None)     # added up again by sec_history_heal where SEC still has no total
         extra.update(item["extra"])
         values = dict(item["values"])
         # A bank's computed revenue fills a gap, it never replaces a stored revenue of another definition
