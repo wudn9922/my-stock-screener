@@ -488,7 +488,14 @@ def ingest_notice_rows(cache, venue, raw, day, rows, *, origin):
 
 
 def read_open_api(venue, get):
-    with get(NOTICE_OPEN_API[venue], stream=True, timeout=(5, 10), allow_redirects=False) as response:
+    try:
+        return read_open_api_once(venue, get)
+    except (requests.Timeout, requests.ConnectionError):
+        return read_open_api_once(venue, get)  # TPEx is slow at times; one more try, then the next run.
+
+
+def read_open_api_once(venue, get):
+    with get(NOTICE_OPEN_API[venue], stream=True, timeout=(5, 30), allow_redirects=False) as response:
         if response.status_code != 200:
             raise ValueError(f"live OpenData receipt unavailable (HTTP {response.status_code})")
         mime = response.headers.get("Content-Type", "").lower().split(";", 1)[0].strip()

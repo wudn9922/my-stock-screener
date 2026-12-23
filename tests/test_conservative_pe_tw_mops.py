@@ -286,7 +286,7 @@ class TaiwanEvidenceTests(unittest.TestCase):
         request = Mock(return_value=response)
         self.assertTrue(mops.download_daily_notices(self.cache, "TWO", day, get=request, today=NOW.date()))
         request.assert_called_once_with("https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap04_O", stream=True,
-                                        timeout=(5, 10), allow_redirects=False)
+                                        timeout=(5, 30), allow_redirects=False)
         self.assertFalse(mops.download_daily_notices(self.cache, "TWO", day, get=request, today=NOW.date()))
         self.assertEqual(request.call_count, 1)
         self.assertEqual(mops.load_evidence(PUBLIC, NOW, cache=self.cache).coverage_days, 0)
@@ -348,7 +348,9 @@ class TaiwanEvidenceTests(unittest.TestCase):
         response.headers = {"Content-Type": "application/json"}
         response.iter_content.return_value = [json.dumps([row]).encode()]
         now = dt.datetime(2026, 12, 18, 11, 17, tzinfo=mops.TAIPEI)
-        self.assertTrue(mops.download_latest_notices(self.cache, "TWO", get=Mock(return_value=response), now=now))
+        slow = Mock(side_effect=[mops.requests.ReadTimeout("slow"), response])  # one slow answer is asked again
+        self.assertTrue(mops.download_latest_notices(self.cache, "TWO", get=slow, now=now))
+        self.assertEqual(slow.call_count, 2)
         stored = json.loads((self.cache / "daily" / "TWO" / "2026-12-17.json").read_text())
         self.assertEqual(stored["rows"][0]["symbol"], "6138.TWO")
         response.iter_content.return_value = [json.dumps([{"Code": "6138", "Subject": "x"}]).encode()]
