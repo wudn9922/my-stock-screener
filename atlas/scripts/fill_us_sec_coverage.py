@@ -33,6 +33,8 @@ import sec_client
 from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures
 import sec_ifrs
 from sec_parent_income import with_parent_income
+import sec_bank_revenue as bank
+from sec_bank_revenue import with_bank_revenue
 from sec_merge import YAHOO_MATCH_DAYS, YAHOO_QUARTER_MATCH_DAYS, read_index, reference_from_document
 import sec_parse
 import seed_financials_sec as seeder
@@ -116,8 +118,8 @@ def contradiction(target, row, fourth):
     amounts = 0
     for name in ("revenue", "netIncome", "equity", "totalAssets"):
         ours, theirs = pair(name)
-        if ours is None or theirs is None:
-            continue
+        if ours is None or theirs is None or name == "revenue" and (bank.computed(target) or bank.computed(row)):
+            continue            # a bank's computed revenue is no filed figure and identifies nothing
         if fin.relative_change(ours, theirs) > fin.RESTATE_TOLERANCE:
             return f"{name} differs"
         amounts += name in ("revenue", "netIncome")
@@ -185,7 +187,9 @@ def fill_cells(document, key, cik, facts, now):
             reasons.append(f"{kind}: {conflict}")
             continue
         names = [name for name in MONEY if row["values"].get(name) is not None
-                 and target["values"].get(name) is None and same_scope(name, stored[kind][-5:-1], rows, kind)]
+                 and target["values"].get(name) is None and (
+                     bank.fits(kind, stored, len(stored[kind]) - 1, parsed.bank_revenue) if name == "revenue" and bank.computed(row)
+                     else same_scope(name, stored[kind][-5:-1], rows, kind))]
         if not names:
             reasons.append(f"{kind}: no comparable value")
             continue
@@ -197,6 +201,8 @@ def fill_cells(document, key, cik, facts, now):
         for name in names:
             series["values"].setdefault(name, [None] * count)[-1] = row["values"][name]
             concepts.setdefault(name, set()).update(parsed.period_concepts[kind, row["end"]].get(name, []))
+        if "revenue" in names and bank.computed(row):
+            put(bank.COLUMN, bank.CONCEPT)
         if target["src"] != "sec":
             put("fieldSrc", {**(target["extra"].get("fieldSrc") or {}), **dict.fromkeys(names, "sec")})
         if not target["extra"].get("secEnd"):
@@ -267,7 +273,7 @@ def run_cells(out, index, state, listed, now, client, clock, max_facts=MAX_CELL_
             continue
         stats["requested"] += 1
         try:
-            facts = with_parent_income(client.company_facts(cik))
+            facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
         except FetchError:
             checks[key] = {"checkedOn": today.isoformat(), "outcome": FETCH_ERROR}
             raise
@@ -415,7 +421,7 @@ def check_listing(key, cik, listing, client, now, splits):
         return None, reason, None
     if not any(form in PERIODIC for form, _, _ in filings(submissions)):
         return None, "no-periodic-filing", None
-    facts = with_parent_income(client.company_facts(cik))
+    facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
     if facts is not None:
         if str(facts.get("cik")).zfill(10) != cik:
             return None, "issuer-unverified", None

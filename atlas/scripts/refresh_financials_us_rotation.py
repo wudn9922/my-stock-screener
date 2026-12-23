@@ -17,6 +17,7 @@ from revenue_consistency import repair_document
 import eps_sign
 from sec_client import FactsArchive, FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import facts_archive, resolve_user_agent
+from sec_bank_revenue import with_bank_revenue
 import sec_history_heal as history
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
@@ -389,7 +390,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             cik = ciks[key]
             done.update(siblings[cik])
             try:
-                facts = with_parent_income(client.company_facts(cik))
+                facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
             except FetchError as exc:
                 unreached += 1
                 if exc.status in (403, 429) or unreached > MAX_UNREACHED:
