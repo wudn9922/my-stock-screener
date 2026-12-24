@@ -33,6 +33,7 @@ records finished tickers so the next run continues where this one stopped.
 import argparse
 import copy
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -82,12 +83,18 @@ REQUEST_INTERVAL = 0.2     # seconds between SEC requests
 RETRIES = 3
 DASHES = ("", "-", "--", "—", "–")
 GENERIC_REASON = "no table shows this quarter's net income"     # the from_filing text; a test pins it
+OTHER_ROW_REASON = "the EPS row is not the GAAP total"
 NO_FILING_REASON = "no 8-K with Item 2.02 in the window"         # find_quarter when no candidate filing exists
 
 NI_RE = re.compile(r"net\s*(\(loss\)\s*|loss\s*)?(income|earnings)|net\s+loss")
 # non-GAAP and adjusted rows sit next to the GAAP rows in most releases and must never be picked
 NON_GAAP = ("non-gaap", "non gaap", "nongaap", "adjusted", "excluding", "pro forma")
 NET_ROW_RE = re.compile(r"\bnet\b.*\b(income|loss|earnings|profit)")     # year_table: its two figures prove the row
+# year_table, year_across: per-share lines of a statement, also below a heading ("Diluted earnings per common share:")
+PER_SHARE_RE = re.compile(r"\bper (?:[a-z]+ ){0,3}(?:share|unit)\b|\bearnings per\b|\beps\b")
+DILUTED_RE = re.compile(r"\b(?:diluted|dilutive|assuming (?:full )?dilution|with dilution)\b")
+PER_SHARE_AVOID = ("weighted", "shares", "average", "continuing", "discontinued", "dividend", "distribution", "book value",
+                   "funds from", "ffo", "ebitda", "core", "operating", "tangible") + NON_GAAP
 NI_AVOID = ("per share", "noncontrolling", "non-controlling", "minority", "continuing", "discontinued",
             "before", "comprehensive") + NON_GAAP
 EPS_AVOID = ("weighted", "shares", "number of", "average", "continuing") + NON_GAAP   # total EPS, like the net income row
@@ -603,6 +610,97 @@ def same_year_eps(value, eps):
     return value is not None and eps is not None and abs(value - eps) <= max(YEAR_EPS_SLACK, YEAR_EPS_SLACK_RELATIVE * abs(eps))
 
 
+def other_per_share(label):
+    return any(word in label for word in PER_SHARE_AVOID)
+
+
+def eps_lines(table):
+    """[(kinds, label, values)] of the total GAAP EPS rows; a row below a per-share heading has the heading's words too."""
+    lines, section, kind = [], None, ""
+    for cells in table:
+        label, values = row_of(cells)
+        if not label:
+            continue
+        low = label.lower()
+        avoid = other_per_share(low)
+        if all(value is None for value in values):
+            if PER_SHARE_RE.search(low):
+                section, kind = None if avoid else low.rstrip(" :"), ""
+            elif section and re.fullmatch(r"(basic|diluted|basic and diluted)[\s:]*", low):
+                kind = low.rstrip(" :")
+            else:
+                section = None
+            continue
+        if any(word in low for word in ("weighted", "shares")) or any(value is not None and abs(value) >= 1000 for value in values):
+            section = None
+            continue
+        if avoid:
+            continue
+        own = "basic" in low or DILUTED_RE.search(low)
+        if PER_SHARE_RE.search(low):
+            words = low
+        elif section and (own or NET_ROW_RE.search(low)):
+            words = f"{section}: {kind} {low}"
+        else:
+            continue
+        named = low if own else words
+        kinds = {name for name, found in (("basic", "basic" in named), ("diluted", DILUTED_RE.search(named))) if found}
+        if kinds:
+            lines.append((kinds, " ".join(words.split()), values))
+    return lines
+
+
+def net_lines(table):
+    """[(label, [(value, decimals)])] of the net income rows, whichever they are: the stored figures pick the right one."""
+    lines = ((label.lower(), pairs) for label, pairs in map(cells_with_decimals, table) if label)
+    return [(label, pairs) for label, pairs in lines
+            if NET_ROW_RE.search(label) and not PER_SHARE_RE.search(label) and not any(word in label for word in NON_GAAP)]
+
+
+def _at_scales(pairs, target):
+    return [(column, scale) for column, pair in enumerate(pairs) for scale in strict_scales(*pair, target)]
+
+
+def _proven(hits):
+    """hits: [(EPS, basic, shares, label, net label, net income, scale)] that the year proved → one result, or why there is none."""
+    values = {hit[0] for hit in hits}
+    if len(values) > 1:
+        return None, "tables disagree on diluted EPS"
+    eps = values.pop()
+    if not eps:
+        return None, "EPS is empty in the matched column" if eps is None else "EPS is zero"
+    if (eps > 0) != (hits[0][5] > 0):
+        return None, "EPS sign differs from net income"
+    basics = {hit[1] for hit in hits} - {None}
+    _, _, shares, label, net_label, net, scale = next((hit for hit in hits if hit[2]), hits[0])
+    return {"epsDiluted": eps, "epsBasic": basics.pop() if len(basics) == 1 else None, "dilutedShares": shares, "scale": scale,
+            "net": net, "netLabel": net_label, "epsLabel": label, "proof": "year"}, None
+
+
+def _shares_at(table, column, width, target, eps):
+    """The diluted shares of the column that give the EPS with the net income (any unit), or None."""
+    heading = ""
+    for cells in table if eps else ():
+        label, values = row_of(cells)
+        low = (label or "").lower()
+        if label and all(value is None for value in values):
+            heading = low
+        elif DILUTED_RE.search(low) and not PER_SHARE_RE.search(low) and len(values) == width and values[column] and any(
+                word in f"{heading} {low}" for word in ("weighted", "shares")):
+            for scale in SCALES:
+                if abs(target / (values[column] * scale) - eps) <= max(SHARES_TOLERANCE * abs(eps), EPS_FLOOR):
+                    return values[column] * scale
+    return None
+
+
+def _basic_at(lines, column, year_lines, year_column, year_eps):
+    """The basic EPS whose row (the same label in both tables) has the stored basic EPS of the year."""
+    found = {values[column] for kinds, label, values in lines if "basic" in kinds and column < len(values)
+             and any(name == label and (lines is not year_lines or other is values) and year_column < len(other)
+                     and same_year_eps(other[year_column], year_eps) for kind, name, other in year_lines if "basic" in kind)}
+    return found.pop() if len(found) == 1 else None
+
+
 def year_table(table, target, year):
     """
     One table that proves itself → (result dict, None), (None, reason) or (None, None) when it does not: one net income
@@ -611,37 +709,47 @@ def year_table(table, target, year):
     which quarter, which rows, which share class and that they are GAAP, so neither the header nor the share count has to:
     a count that does not fit (preferred dividends, another unit) is left out, and so is another class's basic EPS.
     """
-    rows, found = _labelled_rows(table), {}
-    income, eps_of_year, basic_of_year = year
-    diluted = [(label, values) for label, values in rows if is_eps(label, "diluted")]
-    for cells in table if diluted else ():
-        net_label, pairs = cells_with_decimals(cells)
-        if not net_label or not NET_ROW_RE.search(net_label.lower()) or any(
-                word in net_label.lower() for word in ("per share", "per common share", "per diluted share", *NON_GAAP)):
-            continue
-        for j, (net, decimals) in enumerate(pairs):
-            for scale in strict_scales(net, decimals, target):
-                for k, pair in enumerate(pairs):
-                    if k == j or scale not in strict_scales(*pair, income):
-                        continue
-                    for label, values in diluted:
-                        if len(values) == len(pairs) and same_year_eps(values[k], eps_of_year):
-                            found.setdefault((j, values[j]), (k, scale, net * scale, net_label.lower(), label, len(pairs)))
-    if not found:
-        return None, None
-    if len(found) > 1:
-        return None, "tables disagree on diluted EPS"
-    ((j, eps), (k, scale, net, net_label, label, width)), = found.items()
-    if not eps:
-        return None, "EPS is empty in the matched column" if eps is None else "EPS is zero"
-    if (eps > 0) != (net > 0):
-        return None, "EPS sign differs from net income"
-    basic = next((values[j] for name, values in rows if is_eps(name, "basic") and len(values) == width
-                  and same_year_eps(values[k], basic_of_year)), None)
-    shares = next((values[j] * scale for name, values in rows if is_diluted_shares(name) and len(values) == width
-                   and values[j] and abs(net / (values[j] * scale) - eps) <= max(SHARES_TOLERANCE * abs(eps), EPS_FLOOR)), None)
-    return {"epsDiluted": eps, "epsBasic": basic, "dilutedShares": shares, "scale": scale, "net": net,
-            "netLabel": net_label, "epsLabel": label, "proof": "year"}, None
+    lines, hits = eps_lines(table), []
+    for net_label, pairs in net_lines(table) if lines else ():
+        for (j, scale), (k, other) in itertools.product(_at_scales(pairs, target), _at_scales(pairs, year[0])):
+            hits += [(values[j], _basic_at(lines, j, lines, k, year[2]), _shares_at(table, j, len(pairs), target, values[j]),
+                      label, net_label, pairs[j][0] * scale, scale) for kinds, label, values in lines if "diluted" in kinds
+                     and j != k and scale == other and len(values) == len(pairs) and same_year_eps(values[k], year[1])]
+    return _proven(hits) if hits else (None, None)
+
+
+def year_across(tables, target, year):
+    """
+    The same proof when one exhibit has it in two tables → like year_table:
+    - the net income rows and the EPS rows are apart, with the same columns: the diluted shares of the EPS table must also
+      give the EPS with the net income, which confirms the column, or
+    - the quarter and the full year are apart: both tables have the same net income and EPS labels.
+    """
+    read, hits = [(table, net_lines(table), eps_lines(table)) for table in tables], []
+    for table, nets, lines in read:
+        for net_label, pairs in nets:
+            quarter = _at_scales(pairs, target)
+            if not quarter:
+                continue
+            for (j, scale), (k, other) in itertools.product(quarter, _at_scales(pairs, year[0])):
+                for apart, _, others in read:
+                    for kinds, label, values in others if apart is not table and j != k and scale == other else ():
+                        if "diluted" in kinds and len(values) == len(pairs) and same_year_eps(values[k], year[1]):
+                            shares = _shares_at(apart, j, len(pairs), target, values[j])
+                            if shares:
+                                hits.append((values[j], _basic_at(others, j, others, k, year[2]), shares, label, net_label,
+                                             pairs[j][0] * scale, scale))
+            for full, full_nets, full_lines in read if lines else ():
+                for full_label, full_pairs in full_nets if full is not table else ():
+                    for (j, scale), (k, other) in itertools.product(quarter, _at_scales(full_pairs, year[0])):
+                        if full_label != net_label or scale != other:
+                            continue
+                        proven = {label for kinds, label, values in full_lines if "diluted" in kinds
+                                  and len(values) == len(full_pairs) and same_year_eps(values[k], year[1])}
+                        hits += [(values[j], _basic_at(lines, j, full_lines, k, year[2]), _shares_at(table, j, len(pairs), target, values[j]),
+                                  label, net_label, pairs[j][0] * scale, scale) for kinds, label, values in lines
+                                 if "diluted" in kinds and label in proven and len(values) == len(pairs)]
+    return _proven(hits) if hits else (None, None)
 
 
 def cells_with_decimals(cells):
@@ -1049,6 +1157,8 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact
             result, why = year_table(table, target, year) if year else (None, None)
             if result is None and why is None:
                 result, why = table_eps(table, target, end, annual=annual, preceding=tuple(reversed(recent)))
+                if year and result and not any("diluted" in kinds and result["epsDiluted"] in values for kinds, _, values in eps_lines(table)):
+                    result, why = None, OTHER_ROW_REASON        # table_eps does not look at what the heading above it says
             if result is not None:
                 found.append(dict(result, accession=accession, url=url, confirmedEx991=name in confirmed_ex99_1))
             elif why:
@@ -1067,6 +1177,12 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact
             previous = table
             if table_is_nonempty(table):
                 recent = (recent + [table])[-3:]
+        if year and not any(item.get("proof") for item in found):
+            result, why = year_across(tables, target, year)
+            if result is not None:
+                found.append(dict(result, accession=accession, url=url, confirmedEx991=name in confirmed_ex99_1))
+            elif why:
+                reason = why
     if not found:
         if exact_ex991:
             if not downloaded:

@@ -35,13 +35,14 @@ BUDGET_SECONDS = 600
 JOB_SECONDS = 60 * 60           # of the job's 75 minutes: the steps after this one need the rest
 SAVE_EVERY = 25
 WAIT_DAYS, RETRY_DAYS = 3, 30
-COARSE = 0.1                    # a smaller figure says too little after a split: 0.01 a share is 0.005 to 0.015
+COARSE = 0.1                    # a smaller full-year EPS cannot show that the file has the right split basis
 MAX_FAILURES = 3                # companies in a row: SEC is not reachable, or answers something else
 RELEASED_DAYS = releases.FILING_DAYS[1] + 10
 NO_YEAR, NO_RELEASE, NO_TICKER, UNREADABLE = "no-year-eps", "no-release", "no-sec-ticker", "exhibit-unavailable"
 CODES = {
     releases.NO_FILING_REASON: NO_RELEASE,
     releases.GENERIC_REASON: "no-quarter-table",
+    releases.OTHER_ROW_REASON: "other-per-share-row",
     "filing index not available": UNREADABLE,
     "no EX-99 exhibit in the filing": "no-exhibit",
     "tables disagree on diluted EPS": "tables-disagree",
@@ -115,7 +116,8 @@ def answer(document, cell, found):
     """(what to fill, None) from a table of the quarter, or (None, why not)."""
     factor = releases.split_factor(document, found["filingDate"])
     value, basic = (None if found[name] is None else round(found[name] / factor, 6) for name in EPS)
-    if factor < 1 and abs(found["epsDiluted"]) < COARSE or factor != 1 and abs(cell["year"][1] * factor) < COARSE:
+    # half a cent before a reverse split: at most a cent today, or 1% of the EPS
+    if factor != 1 and abs(cell["year"][1] * factor) < COARSE or .005 / factor > max(.01, .01 * abs(value)):
         return None, "too-coarse"
     slack = releases.YEAR_EPS_SLACK / min(factor, 1)
     proof = found.get("proof")

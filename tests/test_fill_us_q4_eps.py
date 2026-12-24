@@ -145,6 +145,15 @@ class ProofTests(Case):
             self.run_step(Site(page))
             self.assertEqual((self.eps(), self.why()), ((None, None), {"2014-06-30": reason}))
 
+    def test_core_earnings_do_not_become_the_eps_when_the_quarters_add_up(self):
+        page = release(("49,418", "24,000"), (".56", ".27"), (".57", ".28"))
+        for text in (page.replace("Diluted earnings per", "Core diluted earnings per"),
+                     page.replace("<tr><td>Diluted earnings per share", "<tr><td>Non-GAAP earnings per share:</td></tr><tr><td>Diluted")):
+            self.put(document())
+            self.ledger["items"] = {}
+            self.run_step(Site(text))
+            self.assertEqual((self.eps(), self.why()), ((None, None), {"2014-06-30": "other-per-share-row"}))
+
     def test_a_basic_eps_that_does_not_fit_the_year_is_left_out(self):
         self.put(document(year=("2014-06-30", 176937000, 1.97, 3.5)))
         self.run_step(Site(release(NET, DILUTED, BASIC)))
@@ -174,10 +183,15 @@ class ProofTests(Case):
         self.assertEqual((self.eps(), self.why()), ((None, None), {"2014-06-30": "year-differs"}))
 
     def test_a_few_cents_before_a_reverse_split_say_too_little(self):
-        whole = [(end, net, *(eps and eps * 10 for eps in found)) for end, net, *found in UI]
-        page = release(NET, (".05", ".03", ".20", ".09"), (".05", ".03", ".20", ".09"))
-        self.put(document(quarters=whole, year=("2014-06-30", 176937000, 2.0, 2.0), events=[("2020-06-01", .1)]))
-        self.run_step(Site(page))
+        for quarter, expected in ((".27", None), (".55", 5.5)):         # half a cent is 1.9% and 0.9% of the EPS
+            page = release(NET, (quarter, ".03", "1.97", ".09"), (quarter, ".03", "2.02", ".09"))
+            self.put(document(year=("2014-06-30", 176937000, 19.7, 20.2), events=[("2020-06-01", .1)]))
+            self.ledger["items"] = {}
+            self.run_step(Site(page))
+            self.assertEqual(self.eps(), (expected, expected))
+        # nor does a full year of some cents show the basis
+        self.put(document(year=("2014-06-30", 176937000, .025, .025), events=[("2020-06-01", 2)]))
+        self.run_step(Site(release(NET, (".55", ".03", ".05", ".09"), (".55", ".03", ".05", ".09"))))
         self.assertEqual((self.eps(), self.why()), ((None, None), {"2014-06-30": "too-coarse"}))
 
     def test_a_stored_eps_is_kept_and_must_agree(self):
@@ -199,6 +213,80 @@ class ProofTests(Case):
         self.put(document())
         self.run_step(Site(release(NET, DILUTED, BASIC), exhibit="other.htm"))
         self.assertEqual((self.eps(), self.why()), ((None, None), {"2014-06-30": "no-exhibit"}))
+
+
+def rows(*lines):
+    """A table from "label | value | value" lines."""
+    return [[cell.strip() for cell in line.split("|")] for line in lines]
+
+
+class LayoutTests(unittest.TestCase):
+    YEAR = (UI_YEAR[1], 1.97, 2.02)
+    NET = "Net income | 49,418 | 24,000 | 176,937 | 80,000"
+
+    def read(self, *lines, year=YEAR):
+        result, _ = releases.year_table(rows(*lines), 49418000, year)
+        return result and (result["epsDiluted"], result["epsBasic"], result["dilutedShares"])
+
+    def test_basic_and_diluted_below_a_heading_of_a_real_release(self):
+        table, = releases.tables_of((FIXTURES / "LOCL-2024-12-31-heading.html").read_text())
+        result, _ = releases.year_table(table, -36258000, (-119902000, -14.14, -14.14))
+        self.assertEqual((result["epsDiluted"], result["epsBasic"], result["dilutedShares"], result["net"]),
+                         (-4.21, -4.21, 8609861, -36258000))
+
+    def test_the_total_below_a_heading_after_continuing_and_discontinued_operations(self):
+        self.assertEqual(self.read(
+            self.NET, "Basic earnings per common share:", "Income from continuing operations | .57 | .28 | 2.03 | .92",
+            "Loss from discontinued operations | (.01) | - | (.01) | -", "Net income | .56 | .28 | 2.02 | .92",
+            "Diluted earnings per common share:", "Income from continuing operations | .56 | .27 | 1.97 | .90",
+            "Loss from discontinued operations | (.01) | - | (.01) | -", "Net income | .55 | .27 | 1.97 | .90",
+            "Weighted average shares outstanding:", "Basic | 88,246 | 88,000 | 87,500 | 87,000", "Diluted | 89,851 | 89,000 | 89,800 | 88,800",
+        ), (.55, .56, 89851000))
+
+    def test_kinds_below_their_own_headings_and_other_words_for_diluted(self):
+        self.assertEqual(self.read(self.NET, "Net income per share attributable to common stockholders:", "Basic:", "Net income | .56 | .28 | 2.02 | .92",
+                                   "Diluted:", "Net income | .55 | .27 | 1.97 | .90"), (.55, .56, None))
+        self.assertEqual(self.read(self.NET, "Earnings per common share | .56 | .28 | 2.02 | .92",
+                                   "Earnings per common share - assuming dilution | .55 | .27 | 1.97 | .90"), (.55, None, None))
+
+    def test_other_per_share_rows_are_never_the_eps(self):
+        for label in ("Adjusted net income per diluted share", "Core earnings per diluted share", "FFO per diluted share", "Dividends per diluted share",
+                      "Diluted earnings per share from continuing operations", "Operating earnings per diluted share", "Basic earnings per share"):
+            self.assertIsNone(self.read(self.NET, f"{label} | .60 | .27 | 1.97 | .90"), label)
+        for heading in ("Non-GAAP earnings per share:", "Funds from operations per share:", "Dividends per share:"):
+            self.assertIsNone(self.read(self.NET, heading, "Diluted | .60 | .27 | 1.97 | .90", "Net income - diluted | .60 | .27 | 1.97 | .90"), heading)
+
+    def test_two_different_rows_that_fit_the_year_are_refused(self):
+        self.assertIsNone(self.read(self.NET, "Diluted earnings per share, Class A | .55 | .27 | 1.97 | .90",
+                                    "Diluted earnings per share, Class B | .54 | .27 | 1.97 | .90"))
+
+    def test_the_eps_in_another_table_needs_the_shares_of_the_column(self):
+        net = rows(self.NET)
+        eps = "Diluted earnings per share | .55 | .27 | 1.97 | .90"
+        shares = "Diluted weighted average shares outstanding | 89.9 | 89.0 | 89.8 | 88.8"
+        result, _ = releases.year_across([net, rows(eps, shares)], 49418000, self.YEAR)
+        self.assertEqual((result["epsDiluted"], result["dilutedShares"], result["proof"]), (.55, 89900000, "year"))
+        self.assertEqual(releases.year_across([net, rows(eps)], 49418000, self.YEAR), (None, None))
+        swapped = rows("Diluted earnings per share | .27 | .55 | 1.97 | .90", shares)
+        self.assertEqual(releases.year_across([net, swapped], 49418000, self.YEAR), (None, None))
+
+    def test_the_quarter_and_the_year_in_two_tables_need_the_same_labels(self):
+        quarter = rows("Net income | 49,418 | 24,000", "Basic earnings per share | .56 | .28", "Diluted earnings per share | .55 | .27")
+        full = rows("Net income | 176,937 | 80,000", "Basic earnings per share | 2.02 | .92", "Diluted earnings per share | 1.97 | .90")
+        result, _ = releases.year_across([quarter, full], 49418000, self.YEAR)
+        self.assertEqual((result["epsDiluted"], result["epsBasic"], result["proof"]), (.55, .56, "year"))
+        for table in (rows("Net income available to common | 176,937 | 80,000", "Diluted earnings per share | 1.97 | .90"),
+                      rows("Net income | 176,937 | 80,000", "Diluted net income per share | 1.97 | .90"),
+                      rows("Net income | 176,937 | 80,000", "Diluted earnings per share | 2.40 | .90")):
+            self.assertEqual(releases.year_across([quarter, table], 49418000, self.YEAR), (None, None))
+
+    def test_an_exhibit_with_two_tables_is_read_as_one(self):
+        quarter = "<table><tr><td>Net income</td><td>49,418</td></tr><tr><td>Diluted earnings per share</td><td>.55</td></tr></table>"
+        full = "<table><tr><td>Net income</td><td>176,937</td></tr><tr><td>Diluted earnings per share</td><td>1.97</td></tr></table>"
+        filing = {"accessionNumber": "0000000100-14-000001", "filingDate": "2014-08-07"}
+        result, reason = releases.from_filing(Site(quarter + full).sec(), 100, filing, 49418000, "2014-06-30", annual=UI_YEAR[1],
+                                              year_of=lambda day: self.YEAR)
+        self.assertEqual((reason, result["epsDiluted"], result["proof"]), (None, .55, "year"))
 
 
 class QueueTests(Case):
