@@ -373,7 +373,7 @@ class MarketRotationTests(unittest.TestCase):
             self.assertEqual((second["healed"], second["updated"], second["gaps"]["unchecked"]), (1, 2, 0))
             self.assertEqual(json.loads((out / "HOLE.json").read_text())["annual"]["values"]["epsDiluted"], [1, 1])
             saved = json.loads((out / "index.json").read_text())[fin.SEC_GAPS_KEY]
-            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "lineRules": 1, "gaps": {
+            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "lineRules": rotation.history.RULES["lineRules"][0], "gaps": {
                 "no-concept": [f"{kind}:*:totalAssets,equity,operatingCashFlow" for kind in "aq"]}})
             self.assertEqual(list(saved["items"]["NOCIK"]["gaps"]), ["no-sec-ticker"])
             self.assertGreater(second["gaps"]["needsPerson"], 0)

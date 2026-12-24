@@ -20,6 +20,7 @@ from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
 import sec_bank_correction
 import sec_bank_revenue as bank
 import sec_line_totals as line_totals
+from sec_lost_years import with_lost_years
 import sec_merge
 import sec_older_periods as earlier
 import sec_parent_income
@@ -56,7 +57,7 @@ RECHECK_DAYS = {**dict.fromkeys(fin.SEC_GAPS_PENDING, 14), **dict.fromkeys(fin.S
 NEW_GAP_DAYS = 7
 # {entry field: (version, cells)}: raised when a new rule can fill these cells, so that a gap checked under an older one
 # is asked again
-RULES = {"revenueRules": (2, ("revenue",)), "lineRules": (1, line_totals.FIELDS)}
+RULES = {"revenueRules": (2, ("revenue",)), "lineRules": (2, line_totals.FIELDS)}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1152,7 +1153,8 @@ def heal(document, key, cik, facts, now, splits=None):
 
     if not facts:
         return result("no-company-facts", whole("no-company-facts"))
-    reference = sec_merge.reference_from_document(document)
+    filed, reference = facts, sec_merge.reference_from_document(document)
+    facts = with_lost_years(filed)
     parsed = sec_parse.extract_periods(facts, reference)
     if parsed.cik != cik:
         return result("identity-mismatch", whole("identity-mismatch"))
@@ -1162,7 +1164,9 @@ def heal(document, key, cik, facts, now, splits=None):
         return result(reason, whole(reason))
     today = now.date()
     parsed = on_stored_revenue(document, parsed, facts, reference or {})
-    if corrected := sec_parent_income.repair_document(document, parsed, facts, today.isoformat()):
+    # A lost line only fills blanks: a stored profit is judged by the lines the company itself calls net income
+    own = parsed if facts is filed or not sec_parent_income.mixed(document) else sec_parse.extract_periods(filed, reference)
+    if not own.skip and (corrected := sec_parent_income.repair_document(document, own, filed, today.isoformat())):
         document = corrected
     if corrected := sec_bank_correction.repair_document(document, parsed, today.isoformat()):
         document = corrected
@@ -1191,11 +1195,16 @@ def heal(document, key, cik, facts, now, splits=None):
         healed = healed or bool(inserted)
     history = earlier_periods(document, View(document, parsed, facts, checked), key, splits)
     issues |= history or set()
-    filled, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
-    issues |= found
+    filled, step = False, True
+    while step:             # a filled cell is the proven neighbour of the next one
+        step, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
+        filled, issues = filled or bool(step), issues | found
     lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed)
     document = lone or document
-    totals = line_totals.fill(document, View(document, parsed, facts, checked), today, coverage().PROTECTED)
+    totals, step = False, True
+    while step:             # a quarter of the cash flow needs the ones before it
+        step = line_totals.fill(document, View(document, parsed, facts, checked), today, coverage().PROTECTED)
+        totals = totals or bool(step)
     fourth = fill_fourth_eps(document, View(document, parsed, facts, checked))
     if fourth:
         issues.add(fin.Q4_ISSUE)

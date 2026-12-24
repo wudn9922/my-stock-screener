@@ -4,7 +4,8 @@
   continuing line alone is the total only where the filing shows no discontinued result. The filed total is proven the
   same way where the usual gate had no share count to compare it with (a loss that tags only the basic figures).
 - Operating cash flow: the continuing + the discontinued line (or the continuing one alone), only where it closes the
-  cash flow statement: operating + investing + financing (+ exchange rates) = the change in cash.
+  cash flow statement: operating + investing + financing (+ exchange rates) = the change in cash, tagged or by the
+  balances at both ends.
 - Total assets: total liabilities and equity.
 
 Only cells that the rest of the healing left empty are filled. Every line comes from one filing, for one start and end
@@ -55,6 +56,8 @@ CASH = {name: (f"NetCashProvidedByUsedIn{name}Activities", f"NetCashProvidedByUs
 _CASH = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
 CHANGE = tuple(f"{stem}PeriodIncreaseDecrease{suffix}" for stem in (_CASH, "CashAndCashEquivalents")
                for suffix in ("IncludingExchangeRateEffect", "ExcludingExchangeRateEffect", "")) + ("CashPeriodIncreaseDecrease",)
+BALANCES = (_CASH, f"{_CASH}IncludingDisposalGroupAndDiscontinuedOperations", "CashAndCashEquivalentsAtCarryingValue",
+            "CashAndDueFromBanks", "Cash")
 CLAIMS = "LiabilitiesAndStockholdersEquity"
 
 
@@ -202,9 +205,19 @@ def _fits(basic, diluted, income):
 # ---------------------------------------------------------------------------------------------
 # Operating cash flow
 # ---------------------------------------------------------------------------------------------
+def balance_changes(lines, key):
+    """The change in cash over the period by the balances the same filing gives for its two ends."""
+    start, end, accession, form = key
+    for tag in BALANCES:
+        held = {day: r["val"] for (begun, day, accn, on), r in lines.of(tag).items() if not begun and accn == accession and on == form}
+        before = next((held[day] for day in held if 0 <= fin.days_between(day, start) <= fin.SAME_PERIOD_DAYS), None)
+        if end in held and before is not None:
+            yield held[end] - before
+
+
 def closes(lines, key, operating, totals_only=False):
     """operating + investing + financing (+ exchange rates) = the change in cash, all of one filing and period."""
-    changes = [lines.of(tag)[key]["val"] for tag in CHANGE if key in lines.of(tag)]
+    changes = [lines.of(tag)[key]["val"] for tag in CHANGE if key in lines.of(tag)] or [*balance_changes(lines, key)]
     rates = [0, *(lines.of(tag)[key]["val"] for tag in lines.exchange if key in lines.of(tag))]
     flows = []
     for name in ("Investing", "Financing"):

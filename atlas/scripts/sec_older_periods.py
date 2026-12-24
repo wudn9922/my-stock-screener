@@ -13,6 +13,7 @@ from copy import deepcopy
 
 import build_financials as fin
 import sec_bank_revenue as bank
+from sec_lost_years import with_retired_revenue
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, Held, actual_end
@@ -59,6 +60,8 @@ def compared(document, name, filed):
 
 def on_stored_definition(document, facts, parsed, reference):
     """→ (facts, parsed) on the net income and revenue definition of the stored years; unchanged where they are SEC's."""
+    if parsed.skip not in (None, "revenue-scope-mismatch"):
+        return facts, parsed
     gaap = facts["facts"]["us-gaap"]
     common, usual = (compared(document, "netIncome", filed_years(facts, tag)) for tag in (COMMON, INCOME))
     if len(common) >= MIN_YEARS and all(fin.relative_change(a, b) <= SAME for a, b in common) and not any(
@@ -70,10 +73,18 @@ def on_stored_definition(document, facts, parsed, reference):
         pairs = compared(document, "revenue", filed_years(facts, bank.CONCEPT))
         if len(pairs) < MIN_YEARS or any(fin.relative_change(a, b) > fin.MISMATCH_TOLERANCE for a, b in pairs):
             gaap.pop(bank.CONCEPT, None)
-    if gaap == facts["facts"]["us-gaap"]:
-        return facts, parsed
-    facts = {**facts, "facts": {**facts["facts"], "us-gaap": gaap}}
-    return facts, sec_parse.extract_periods(facts, reference)
+    if gaap != facts["facts"]["us-gaap"]:
+        facts = {**facts, "facts": {**facts["facts"], "us-gaap": gaap}}
+        parsed = sec_parse.extract_periods(facts, reference)
+    with_sales, tags = with_retired_revenue(facts, parsed)
+    if tags:
+        again = sec_parse.extract_periods(with_sales, reference)
+        # The added years must not change what SEC's own revenue says about any other period
+        after = {kind: {row["end"]: row["values"].get("revenue") for row in getattr(again, kind)} for kind in ("annual", "quarterly")}
+        if again.skip == parsed.skip and all(row["values"].get("revenue") in (None, after[kind].get(row["end"]))
+                                             for kind in after for row in getattr(parsed, kind)):
+            return with_sales, again
+    return facts, parsed
 
 
 REVENUE = {tag for tag, _ in sec_parse.CONCEPTS["revenue"]} - {bank.CONCEPT}

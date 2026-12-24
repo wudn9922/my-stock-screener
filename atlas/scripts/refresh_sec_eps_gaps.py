@@ -13,6 +13,7 @@ import sec_client
 import sec_merge
 import sec_parse
 from sec_bank_revenue import with_bank_revenue
+from sec_lost_years import filed_form
 from sec_parent_income import with_parent_income
 
 # Separate from both Yahoo's time budget and the manually reviewed 8-K writer.
@@ -400,7 +401,7 @@ def _filing(facts, tags, kind, end, value, today):
         return None
     first = min(found, key=lambda r: (r["filed"], r["accn"]))
     return dict(accession=first["accn"], filed=first["filed"], start=first["start"], end=end,
-                form=first["form"], concept=tags[0])
+                form=filed_form(first), concept=tags[0])
 
 
 def _common_eps(facts, name, kind, end, shares, today):
