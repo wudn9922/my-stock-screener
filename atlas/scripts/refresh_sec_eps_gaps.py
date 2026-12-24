@@ -488,6 +488,7 @@ def fill(doc, key, cik, facts, now, parsed=None):
                 receipt = _filing(facts, [sec_parse.LP_UNIT_EPS_CONCEPT], kind, row["end"], unit, today)
                 if receipt:
                     taken["epsBasic"] = (unit, receipt)
+        taken = {name: found for name, found in taken.items() if not fin.refuted(doc, kind, prior["end"], name, found[0])}
         if not taken:
             continue
         series = result[kind]

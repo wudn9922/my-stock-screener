@@ -44,6 +44,7 @@ SAVE_EVERY = 50
 SPLIT_QUESTIONS = 25            # Yahoo charts per run for files whose share count jumps by a split ratio
 SPLIT_RECHECK_DAYS = 30
 GAP_QUESTIONS = 60              # ... and for files whose market value says the share count changed since the newest report
+CORRECTION_RULES = 1            # raise it with every new rule that corrects stored values (sec_bank_correction, sec_parent_income)
 MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
@@ -254,7 +255,9 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
     docs, open_gaps, known_gaps = {}, {}, gap_items(index)
     items = index["items"]
     unreadable, listed = 0, set(keys)
-    stored = index.get(fin.PARENT_INCOME_KEY)
+    # Every file is held against SEC's own figures once more whenever a rule that corrects stored values is new
+    stored = index.get(fin.PARENT_INCOME_KEY) if index.get(fin.CORRECTION_RULES_KEY) == CORRECTION_RULES else None
+    index[fin.CORRECTION_RULES_KEY] = CORRECTION_RULES
     income_checked = index[fin.PARENT_INCOME_KEY] = {key: day for key, day in (stored if isinstance(stored, dict) else {}).items()
                                                     if key in listed}
     for key in keys:
@@ -289,7 +292,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             if open_gaps.get(key):
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
-        if history.due(doc, known_gaps.get(key), today) or mixed(doc) and key not in income_checked:
+        if history.due(doc, known_gaps.get(key), today) or key not in income_checked and (bulk or mixed(doc)):
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None

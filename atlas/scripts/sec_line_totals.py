@@ -337,6 +337,8 @@ def fill(document, view, today, protected=(), log=None):
                             key: value for key, (value, _) in taken.items()}, name: found[0]}.get(key) for key in EPS),
                             row["values"]["netIncome"]):
                         found = "eps-pair"
+                    elif not isinstance(found, str) and fin.refuted(document, kind, item["end"], name, found[0]):
+                        found = "refuted"
                 if log is not None:
                     log.append((kind, item["end"], name, found))
                 if not isinstance(found, str):

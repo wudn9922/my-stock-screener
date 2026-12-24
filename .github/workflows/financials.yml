@@ -148,6 +148,15 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/fill_us_class_eps.py
 
+      # 已存的每股數字若被 SEC 自己同一期的申報證明是錯的就更正：放成另一種股別、正負號相反、分割前的舊基準、被誤當分割的分拆。
+      # 沒有證據的保持原樣；舊值留在 quality.revisions。離線比對整包檔與上一步的 .cache/us-class-eps.json，任一個不完整就不做。
+      - name: Correct stored US EPS that SEC's own filings prove wrong
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/correct_us_eps.py
+
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
         id: growth

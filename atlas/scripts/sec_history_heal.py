@@ -17,6 +17,7 @@ import build_financials as fin
 import refresh_sec_eps_gaps as eps_gaps
 from refresh_sec_eps_gaps import EPS, eligible
 from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
+import sec_bank_correction
 import sec_bank_revenue as bank
 import sec_line_totals as line_totals
 import sec_merge
@@ -835,7 +836,7 @@ def fill_cells(document, view, today):
             end = actual_end(row)
             filed = view.sec[kind].get(end)
             names = [name for name in (*coverage().MONEY, *EPS) if filed and filed["values"].get(name) is not None
-                     and item["values"].get(name) is None]
+                     and item["values"].get(name) is None and not fin.refuted(document, kind, item["end"], name, filed["values"][name])]
             if not names:
                 continue
             if any(item["extra"].get(name) for name in coverage().PROTECTED):
@@ -868,8 +869,6 @@ def fill_cells(document, view, today):
                     if bank.fits(kind, view.stored, i, view.parsed.bank_revenue):
                         taken[name] = filed["values"][name]
                         series.setdefault(bank.COLUMN, [None] * count)[i] = bank.CONCEPT
-                elif name == "revenue" and bank.one_line(filed, view.parsed.bank_revenue[kind]):
-                    continue
                 elif not view.unlike_year(kind, i, name) and continues(view, kind, i, name):
                     taken[name] = filed["values"][name]
             if not taken:
@@ -974,7 +973,7 @@ def gap_codes(document, view, holes, held):
             coverage().sec_row(list(view.sec[kind].values()), item, kind) if item["src"] == "yahoo" else None)
         if filed is None:
             codes[target] = "not-filed-yet" if actual_end(row) > newest else "no-filed-period"
-        elif name == "revenue" and (bank.computed(filed) or bank.one_line(filed, view.parsed.bank_revenue[kind])):
+        elif name == "revenue" and bank.computed(filed):
             codes[target] = held.get((kind, end)) or "components-only"     # the stored revenue has another definition
         elif filed["values"].get(name) is None:
             codes[target] = (view.unlike_year(kind, at, name) if tagged(view.facts, tags_of(name)) else None
@@ -1071,6 +1070,9 @@ def heal(document, key, cik, facts, now, splits=None):
     parsed = on_stored_revenue(document, parsed, facts, reference or {})
     if corrected := sec_parent_income.repair_document(document, parsed, facts, today.isoformat()):
         document = corrected
+    if corrected := sec_bank_correction.repair_document(document, parsed, today.isoformat()):
+        document = corrected
+        coverage().regrade(document, set())
 
     document, view = on_one_basis(document, View(document, parsed, facts), key, splits)
     updated, reason = append.append_quarters(document, key, cik, facts, now, view)
