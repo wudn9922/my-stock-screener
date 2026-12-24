@@ -10,6 +10,7 @@ import urllib.error
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "atlas" / "scripts"))
 import backfill_q4_eps_8k as releases  # noqa: E402
+import eps_sign  # noqa: E402
 import fill_us_q4_eps as step  # noqa: E402
 
 FIXTURES = ROOT / "tests/fixtures/q4_8k"
@@ -209,6 +210,27 @@ class ProofTests(Case):
         self.run_step(Site(release(NET, DILUTED, BASIC)))
         self.assertEqual((self.eps(), self.why()), ((None, None), {"2014-06-30": "refuted"}))
 
+    def test_the_exhibit_type_may_go_on_with_a_description(self):
+        page = """<table><tr><td>1</td><td>8-K</td><td>brbr-20221117.htm</td><td>8-K</td></tr>
+            <tr><td>2</td><td>EX-99.1 Q4 2022 EARNINGS RELEASE</td><td>brbrexh991-q42022earningsr.htm</td><td>EX-99.1 Q4 2022 EARN</td></tr>
+            <tr><td>3</td><td>EX-99.10</td><td>other.htm</td><td>EX-99.10</td></tr></table>"""
+        self.assertEqual(releases.index_exhibits(page), ["brbrexh991-q42022earningsr.htm", "other.htm"])
+        self.assertEqual(releases.index_exhibits(page, r"EX-99\.1"), ["brbrexh991-q42022earningsr.htm"])
+
+    def test_a_release_under_another_item_only_near_the_annual_report(self):
+        def row(form, day, items, name):
+            return {"form": form, "filingDate": day, "items": items, "accessionNumber": name}
+        other = [row("8-K", "2015-03-20", "7.01,9.01", "a"), row("8-K", "2015-03-27", "8.01,9.01", "b"), row("8-K", "2015-02-01", "8.01,9.01", "c"),
+                 row("8-K", "2015-03-27", "8.01", "d"), row("8-K", "2015-03-27", "1.01,9.01", "e")]
+        annual = row("10-K", "2015-03-26", "", "k")
+
+        def names(rows, **options):
+            return [item["accessionNumber"] for item in releases.candidate_filings(rows, date(2014, 12, 31), **options)]
+        self.assertEqual(names([*other, annual], other_items=True), ["b", "a"])
+        self.assertEqual(names([*other, annual]), [])
+        self.assertEqual(names(other, other_items=True), [])
+        self.assertEqual(names([*other, annual, row("8-K", "2015-02-20", "2.02,9.01", "r")], other_items=True), ["r"])
+
     def test_only_an_exhibit_99_is_read(self):
         self.put(document())
         self.run_step(Site(release(NET, DILUTED, BASIC), exhibit="other.htm"))
@@ -233,6 +255,30 @@ class LayoutTests(unittest.TestCase):
         result, _ = releases.year_table(table, -36258000, (-119902000, -14.14, -14.14))
         self.assertEqual((result["epsDiluted"], result["epsBasic"], result["dilutedShares"], result["net"]),
                          (-4.21, -4.21, 8609861, -36258000))
+
+    def test_the_layouts_of_real_releases(self):
+        for name, case in json.loads((FIXTURES / "layouts.json").read_text()).items():
+            tables = releases.tables_of("".join(case["html"]))
+            found = [result for table in tables if (result := releases.year_table(table, case["net"], case["year"])[0])]
+            result = found[0] if found else releases.year_across(tables, case["net"], case["year"])[0]
+            self.assertEqual([result["epsDiluted"], result["epsBasic"]], case["eps"], name)
+            moved = [case["year"][0], *(eps + .05 for eps in case["year"][1:])]        # another year, share class or split basis
+            self.assertFalse(any(releases.year_table(table, case["net"], moved)[0] for table in tables), name)
+            self.assertIsNone(releases.year_across(tables, case["net"], moved)[0], name)
+
+    def test_the_quarter_and_the_year_in_two_rows_must_both_be_the_total(self):
+        eps = "Diluted earnings per share | .55 | .27 | 1.97 | .90"
+        common = "Net income available to common shareholders | 49,418 | 24,000 | 170,000 | 80,000"
+        self.assertEqual(self.read("Net income | 53,000 | 26,000 | 176,937 | 86,000", common, eps), (.55, None, None))
+        for label in ("Net income from continuing operations", "Net income before noncontrolling interests", "Comprehensive income"):
+            self.assertIsNone(self.read(f"{label} | 53,000 | 26,000 | 176,937 | 86,000", common, eps), label)
+
+    def test_a_zero_needs_the_shares_of_the_column(self):
+        table = ("Net income | 49 | 24 | 176,937 | 80,000", "Diluted earnings per share | .00 | .00 | 1.97 | .90")
+        shares = "Diluted weighted average shares outstanding | {} | 89,000 | 89,800 | 88,800"
+        for extra, expected in (((), None), ((shares.format("89,900"),), 0), ((shares.format("900"),), None)):
+            result, _ = releases.year_table(rows(*table, *extra), 49000, self.YEAR)
+            self.assertEqual(result and result["epsDiluted"], expected, extra)
 
     def test_the_total_below_a_heading_after_continuing_and_discontinued_operations(self):
         self.assertEqual(self.read(
@@ -287,6 +333,69 @@ class LayoutTests(unittest.TestCase):
         result, reason = releases.from_filing(Site(quarter + full).sec(), 100, filing, 49418000, "2014-06-30", annual=UI_YEAR[1],
                                               year_of=lambda day: self.YEAR)
         self.assertEqual((reason, result["epsDiluted"], result["proof"]), (None, .55, "year"))
+
+
+class DerivedTests(Case):
+    """A fourth quarter that is the year minus three quarters: 1.97 - 1.42 = .55 in the file, .58 in the release."""
+    PAGE = release(NET, (".58", ".27", "1.97", ".90"), BASIC)
+
+    def derived(self, diluted=.55, basic=.55, symbol="UI", **columns):
+        item = document(symbol, quarters=[*UI[:3], ("2014-06-30", 49418000, diluted, basic)], year=(*UI_YEAR[:3], 2.0))
+        item["quarterly"] |= {"derived": [None, None, None, 1], "epsQuality": [None, None, None, {"epsDiluted": "Y", "epsBasic": "Y"}],
+                              **{name: [None, None, None, value] for name, value in columns.items()}}
+        return item
+
+    def test_the_filed_value_replaces_it_and_the_old_one_is_kept(self):
+        self.put(self.derived())
+        done = self.run_step(Site(self.PAGE.replace("2.02", "2.00")))[0]
+        self.assertEqual((done, self.eps()), ([("UI", "2014-06-30", ["epsDiluted", "epsBasic"])], (.58, .56)))
+        stored = self.stored()
+        self.assertEqual(stored["quality"]["revisions"], [
+            {"kind": "q4-eps-filed", "period": "quarterly", "end": "2014-06-30", "field": name, "old": .55, "new": new, "seen": "2026-12-24",
+             "why": "derived", "accn": "0000000100-14-000001", "filed": "2014-08-07"} for name, new in (("epsDiluted", .58), ("epsBasic", .56))])
+        self.assertEqual(stored["quarterly"]["epsQuality"][3]["epsDiluted"], "A")
+        self.assertEqual(stored["q4EpsSources"]["2014-06-30"]["reported"]["epsDiluted"], .58)
+        self.assertEqual(step.queue(self.out, self.ledger, NOW.date()), [])
+
+    def test_the_same_filed_value_only_adds_the_receipt(self):
+        self.put(self.derived())
+        self.run_step(Site(release(NET, DILUTED, (".55", ".28", "2.00", ".92"))))
+        self.assertEqual((self.eps(), self.stored()["quality"].get("revisions")), ((.55, .55), []))
+        self.assertEqual(self.stored()["quarterly"]["epsQuality"][3]["epsDiluted"], "A")
+
+    def test_it_stays_when_no_release_proves_another(self):
+        self.put(self.derived())
+        self.run_step(Site(self.PAGE.replace("1.97", "2.40")))
+        self.assertEqual((self.stored(), self.why()), (self.derived(), {"2014-06-30": "basis-unproven"}))
+
+    def test_a_value_with_a_filed_source_is_never_asked_for(self):
+        end, source = "2014-06-30", {"filed": "2014-08-07"}
+        fact, receipt, corrected, marked = (self.derived() for _ in range(4))
+        fact["secQ4EpsFacts"] = {end: {"epsDiluted": {"value": .55}}}
+        receipt["q4EpsSources"] = {end: source}
+        corrected["quality"]["revisions"] = [{"kind": "eps-class", "period": "quarterly", "end": end, "field": "epsDiluted", "old": 5.5, "new": .55}]
+        marked["quarterly"]["derived"] = [None] * 4
+        for item in (fact, receipt, corrected, marked, self.derived(diluted=.56), self.derived(epsFiling=source),
+                     self.derived(epsClass={"epsDiluted": source}), self.derived(fieldSrc={"epsDiluted": "yahoo"})):
+            self.assertEqual(list(step.cells(item)), [])
+
+    def test_every_empty_quarter_goes_first(self):
+        self.put(document("A"), self.derived(symbol="B"))
+        newer = self.derived(symbol="C")
+        for block in (newer["annual"], newer["quarterly"]):
+            block["end"] = [f"{int(end[:4]) + 9}{end[4:]}" for end in block["end"]]
+        self.put(newer)
+        self.assertEqual([symbol for symbol, _ in step.queue(self.out, self.ledger, NOW.date())], ["A", "C", "B"])
+
+    def test_a_sign_correction_does_not_compute_a_filed_quarter_again(self):
+        item = self.derived()
+        item["annual"]["values"] |= {"netIncome": [-176937000], "dilutedShares": [89800000]}
+        item["quarterly"]["values"] |= {"netIncome": [-1, -1, -1, -49418000], "epsDiluted": [-.45, -.47, -.5, -.58], "epsBasic": [None] * 4}
+        changed = eps_sign.repair_document(item, "2026-12-24")
+        self.assertEqual(changed["quarterly"]["values"]["epsDiluted"][3], -.55)
+        item["q4EpsSources"] = {"2014-06-30": {}}
+        changed = eps_sign.repair_document(item, "2026-12-24")
+        self.assertEqual((changed["annual"]["values"]["epsDiluted"], changed["quarterly"]["values"]["epsDiluted"][3]), ([-1.97], -.58))
 
 
 class QueueTests(Case):

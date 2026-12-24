@@ -71,7 +71,8 @@ def repair_document(document, seen):
         columns, derived, filings = block.get("values") or {}, block.get("derived") or [], block.get("epsFiling") or []
         sections[kind] = [{
             "end": end, "kind": kind, "i": i,
-            "derived": i < len(derived) and derived[i] and not (i < len(filings) and filings[i]),
+            "derived": i < len(derived) and derived[i] and not (i < len(filings) and filings[i])
+            and end not in (result.get("q4EpsSources") or {}),
             "values": {name: column[i] for name, column in columns.items() if i < len(column)},
         } for i, end in enumerate(block.get("end") or [])]
     changed = correct_loss_signs(**sections)

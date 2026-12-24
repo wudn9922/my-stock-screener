@@ -77,6 +77,7 @@ GATE_EXIT = 3             # --mode gate: an answer-set (key, end) is in no repor
 WILSON_Z = 1.96           # S3.3 Wilson 95% lower bound
 FILING_DAYS = (15, 150)    # an 8-K with Item 2.02 this many days after the quarter end
 MAX_FILINGS = 3
+ANNUAL_REPORT_DAYS = 10
 MAX_EXHIBITS = 4
 EXTRA_DOCS = 2             # other .htm documents of the filing, read only when no EX-99 table shows the quarter
 REQUEST_INTERVAL = 0.2     # seconds between SEC requests
@@ -91,8 +92,13 @@ NI_RE = re.compile(r"net\s*(\(loss\)\s*|loss\s*)?(income|earnings)|net\s+loss")
 NON_GAAP = ("non-gaap", "non gaap", "nongaap", "adjusted", "excluding", "pro forma")
 NET_ROW_RE = re.compile(r"\bnet\b.*\b(income|loss|earnings|profit)")     # year_table: its two figures prove the row
 # year_table, year_across: per-share lines of a statement, also below a heading ("Diluted earnings per common share:")
-PER_SHARE_RE = re.compile(r"\bper (?:[a-z]+ ){0,3}(?:share|unit)\b|\bearnings per\b|\beps\b")
+PER_SHARE_RE = re.compile(r"\bper\b[^:;]{0,60}?\b(?:share|unit)s?\b|\bearnings per\b|\beps\b")
 DILUTED_RE = re.compile(r"\b(?:diluted|dilutive|assuming (?:full )?dilution|with dilution)\b")
+PER_WEIGHTED_RE = re.compile(r"\bper weighted[- ]average\b")      # "earnings per weighted average share" is still the EPS
+NOT_TOTAL = ("interest", "investment", "premium", "operating", "before", "comprehensive", "continuing", "discontinued",
+             "noncontrolling", "non-controlling", "minority", "revenue", "gain", "tax", "other")
+PERIOD_ROW_RE = re.compile(r"\b(?:three|six|nine|twelve|3|6|9|12|13|14|26|39|52|53) (?:months|weeks)\b|\b(?:quarters?|(?:fiscal )?years?) ended\b", re.I)
+HOLDERS_RE = re.compile(r"\b(?:income|loss|earnings|profit|attributable|(?:stock|share)holders)\b")
 PER_SHARE_AVOID = ("weighted", "shares", "average", "continuing", "discontinued", "dividend", "distribution", "book value",
                    "funds from", "ffo", "ebitda", "core", "operating", "tangible") + NON_GAAP
 NI_AVOID = ("per share", "noncontrolling", "non-controlling", "minority", "continuing", "discontinued",
@@ -614,27 +620,74 @@ def other_per_share(label):
     return any(word in label for word in PER_SHARE_AVOID)
 
 
+def _values_at(cells, spans):
+    """The first grid column of every value of a row, in the order of row_of's values."""
+    label, columns, position = None, [], 0
+    for cell, span in zip(cells, spans, strict=True):
+        text = cell.strip()
+        if text not in ("", "$", "(", ")", "%"):
+            if label is not None:
+                columns.append(position)
+            elif number(text) is None and re.search(r"[A-Za-z]", text):
+                label = text
+        position += span
+    return columns
+
+
+def value_columns(table, index):
+    """Grid columns of a row's values, or None when the grid is not known (a rowspan, a table made by hand)."""
+    spans = getattr(table, "spans", None)
+    if not spans or getattr(table, "rowspan", True) or index >= len(spans) or len(spans[index]) != len(table[index]):
+        return None
+    return _values_at(table[index], spans[index])
+
+
+class Line(tuple):
+    """(kinds or net label, label or values, ...) of a row with the grid columns of its values in .columns."""
+    columns = None
+
+
+def _line(table, index, *parts):
+    line = Line(parts)
+    line.columns = value_columns(table, index)
+    return line
+
+
+def value_in(line, column, of):
+    """
+    The value of an EPS row in the column of a net income row's value: the same place when both rows have as many
+    values, else (one of them also has percentages or notes) the only one that starts within one grid column. () if none.
+    """
+    values = line[2]
+    if len(values) == len(of[1]):
+        return (values[column],)
+    if line.columns is None or of.columns is None:
+        return ()
+    near = [value for value, start in zip(values, line.columns, strict=True) if value is not None and abs(start - of.columns[column]) <= 1]
+    return tuple(near) if len(near) == 1 else ()
+
+
 def eps_lines(table):
-    """[(kinds, label, values)] of the total GAAP EPS rows; a row below a per-share heading has the heading's words too."""
+    """
+    [(kinds, label, values)] of the total GAAP EPS rows; a row below a per-share heading has the heading's words too.
+    kinds is empty when no word says basic or diluted.
+    """
     lines, section, kind = [], None, ""
-    for cells in table:
+    for index, cells in enumerate(table):
         label, values = row_of(cells)
         if not label:
             continue
-        low = label.lower()
+        low = PER_WEIGHTED_RE.sub("per", label.lower())
         avoid = other_per_share(low)
         if all(value is None for value in values):
             if PER_SHARE_RE.search(low):
-                section, kind = None if avoid else low.rstrip(" :"), ""
+                section, kind = None if avoid or "except" in low else low.rstrip(" :"), ""
             elif section and re.fullmatch(r"(basic|diluted|basic and diluted)[\s:]*", low):
                 kind = low.rstrip(" :")
-            else:
-                section = None
+            elif not re.search(r"\b(?:income|loss|earnings|operations|tax|taxes)\b", low) or "shares" in low:
+                section = None                      # not the first line of a long label
             continue
-        if any(word in low for word in ("weighted", "shares")) or any(value is not None and abs(value) >= 1000 for value in values):
-            section = None
-            continue
-        if avoid:
+        if avoid or any(value is not None and abs(value) >= 1000 for value in values):
             continue
         own = "basic" in low or DILUTED_RE.search(low)
         if PER_SHARE_RE.search(low):
@@ -643,62 +696,100 @@ def eps_lines(table):
             words = f"{section}: {kind} {low}"
         else:
             continue
-        named = low if own else words
+        named = low if own else f"{kind} {section}" if words is not low and kind else words
         kinds = {name for name, found in (("basic", "basic" in named), ("diluted", DILUTED_RE.search(named))) if found}
-        if kinds:
-            lines.append((kinds, " ".join(words.split()), values))
+        lines.append(_line(table, index, kinds, " ".join(words.split()), values))
     return lines
 
 
 def net_lines(table):
-    """[(label, [(value, decimals)])] of the net income rows, whichever they are: the stored figures pick the right one."""
-    lines = ((label.lower(), pairs) for label, pairs in map(cells_with_decimals, table) if label)
-    return [(label, pairs) for label, pairs in lines
-            if NET_ROW_RE.search(label) and not PER_SHARE_RE.search(label) and not any(word in label for word in NON_GAAP)]
+    """[(label, [(value, decimals)])] of the income rows, whichever they are: the stored figures pick the right one."""
+    lines = []
+    for index, cells in enumerate(table):
+        label, pairs = cells_with_decimals(cells)
+        low = (label or "").lower()
+        if pairs and HOLDERS_RE.search(low) and not PER_SHARE_RE.search(low) and not any(word in low for word in NON_GAAP):
+            lines.append(_line(table, index, low, pairs))
+    return lines
 
 
 def _at_scales(pairs, target):
     return [(column, scale) for column, pair in enumerate(pairs) for scale in strict_scales(*pair, target)]
 
 
-def _proven(hits):
+def _quarter_and_year(pairs, target, income):
+    """
+    [(quarter's column, full year's column, scale)] of a net income row with both. The stored quarter is often the year
+    minus nine months, each rounded: up to one and a half units of the last digit off is still the quarter then.
+    """
+    years = _at_scales(pairs, income)
+    quarters = _at_scales(pairs, target) or [
+        (column, scale) for scale in {scale for _, scale in years} for column, (value, decimals) in enumerate(pairs)
+        if value is not None and abs(value * scale - target) <= min(1.5 * scale * 10 ** -decimals, STRICT_UNIT_CAP * abs(target))]
+    return [(j, k, scale) for (j, scale), (k, other) in itertools.product(quarters, years) if j != k and scale == other]
+
+
+def _pairs_of(nets, target, income):
+    """
+    [(row with the quarter, quarter's column, full year's column, scale)] of a table: in one row, else in two total net
+    income rows with the same columns (the file's quarter is after preferred dividends, its year before them).
+    """
+    found = [(net, *columns) for net in nets for columns in _quarter_and_year(net[1], target, income)]
+    if found:
+        return sorted(found, key=lambda item: not NET_ROW_RE.search(item[0][0]))
+    totals = [net for net in nets if NET_ROW_RE.search(net[0]) and not any(word in net[0] for word in NOT_TOTAL)]
+    return [(net, j, k, scale) for net in totals for whole in totals if len(net[1]) == len(whole[1])
+            for (j, scale), (k, other) in itertools.product(_at_scales(net[1], target), _at_scales(whole[1], income))
+            if j != k and scale == other]
+
+
+def _proven(hits, year):
     """hits: [(EPS, basic, shares, label, net label, net income, scale)] that the year proved → one result, or why there is none."""
     values = {hit[0] for hit in hits}
     if len(values) > 1:
         return None, "tables disagree on diluted EPS"
     eps = values.pop()
-    if not eps:
-        return None, "EPS is empty in the matched column" if eps is None else "EPS is zero"
-    if (eps > 0) != (hits[0][5] > 0):
-        return None, "EPS sign differs from net income"
+    if eps is None:
+        return None, "EPS is empty in the matched column"
+    if not eps and not any(hit[2] for hit in hits):
+        return None, "EPS is zero"
+    if eps and (eps > 0) != (hits[0][5] > 0) and (year[0] > 0) == (year[1] > 0):
+        return None, "EPS sign differs from net income"         # preferred dividends turn both the quarter and the year
     basics = {hit[1] for hit in hits} - {None}
     _, _, shares, label, net_label, net, scale = next((hit for hit in hits if hit[2]), hits[0])
     return {"epsDiluted": eps, "epsBasic": basics.pop() if len(basics) == 1 else None, "dilutedShares": shares, "scale": scale,
             "net": net, "netLabel": net_label, "epsLabel": label, "proof": "year"}, None
 
 
-def _shares_at(table, column, width, target, eps):
-    """The diluted shares of the column that give the EPS with the net income (any unit), or None."""
-    heading = ""
-    for cells in table if eps else ():
+def _shares_at(table, column, of, eps, unit, year=None):
+    """
+    The diluted shares (in any unit) in the column of a net income row, stated in unit, that give the EPS with it, or None.
+    Any large count gives a zero: then only in a unit that also gives the full year, year: (its column, its EPS).
+    """
+    heading, found = "", []
+    for index, cells in enumerate(table) if eps is not None and (eps or year) else ():
         label, values = row_of(cells)
         low = (label or "").lower()
         if label and all(value is None for value in values):
             heading = low
-        elif DILUTED_RE.search(low) and not PER_SHARE_RE.search(low) and len(values) == width and values[column] and any(
-                word in f"{heading} {low}" for word in ("weighted", "shares")):
+        elif DILUTED_RE.search(low) and not PER_SHARE_RE.search(low) and any(word in f"{heading} {low}" for word in ("weighted", "shares")):
+            line = _line(table, index, None, low, values)
             for scale in SCALES:
-                if abs(target / (values[column] * scale) - eps) <= max(SHARES_TOLERANCE * abs(eps), EPS_FLOOR):
-                    return values[column] * scale
-    return None
+                units = [[shares * scale for shares in value_in(line, at, of) if shares
+                          and abs(of[1][at][0] * unit / (shares * scale) - value) <= max(SHARES_TOLERANCE * abs(value), EPS_FLOOR)]
+                         for at, value in ((column, eps), *(() if eps else (year,)))]
+                found += units[0] if all(units) else []
+    return found[0] if found else None
 
 
-def _basic_at(lines, column, year_lines, year_column, year_eps):
-    """The basic EPS whose row (the same label in both tables) has the stored basic EPS of the year."""
-    found = {values[column] for kinds, label, values in lines if "basic" in kinds and column < len(values)
-             and any(name == label and (lines is not year_lines or other is values) and year_column < len(other)
-                     and same_year_eps(other[year_column], year_eps) for kind, name, other in year_lines if "basic" in kind)}
-    return found.pop() if len(found) == 1 else None
+def _same_words(label):
+    """A row label without the signs of its period: "Net earnings (loss)" and "Net loss" are the same row in two tables."""
+    plain = re.sub(r"\((?:loss|income|earnings|losses)\)|[^a-z ]", " ", label)
+    return " ".join("income" if word in ("loss", "earnings", "losses") else word for word in plain.split())
+
+
+def _basics(lines, column, of):
+    return {(line[1], value) for line in lines if "basic" in line[0] for value in value_in(line, column, of)}
 
 
 def year_table(table, target, year):
@@ -710,46 +801,73 @@ def year_table(table, target, year):
     a count that does not fit (preferred dividends, another unit) is left out, and so is another class's basic EPS.
     """
     lines, hits = eps_lines(table), []
-    for net_label, pairs in net_lines(table) if lines else ():
-        for (j, scale), (k, other) in itertools.product(_at_scales(pairs, target), _at_scales(pairs, year[0])):
-            hits += [(values[j], _basic_at(lines, j, lines, k, year[2]), _shares_at(table, j, len(pairs), target, values[j]),
-                      label, net_label, pairs[j][0] * scale, scale) for kinds, label, values in lines if "diluted" in kinds
-                     and j != k and scale == other and len(values) == len(pairs) and same_year_eps(values[k], year[1])]
-    return _proven(hits) if hits else (None, None)
+    if not any(line[0] for line in lines) and target < 0 and year[0] < 0 and year[1] == year[2]:
+        for line in lines:                          # one "loss per share": there is no dilution in a loss
+            line[0].update(("basic", "diluted"))
+    for net, j, k, scale in _pairs_of(net_lines(table), target, year[0]) if lines else ():
+        for line in lines:
+            if "diluted" not in line[0] or not any(same_year_eps(value, year[1]) for value in value_in(line, k, net)):
+                continue
+            for eps in value_in(line, j, net):
+                full = {label for label, value in _basics(lines, k, net) if same_year_eps(value, year[2])}
+                basic = {value for label, value in _basics(lines, j, net) if label in full}
+                hits.append((eps, basic.pop() if len(basic) == 1 else None, _shares_at(table, j, net, eps, scale, (k, year[1])),
+                             line[1], net[0], net[1][j][0] * scale, scale))
+    return _proven(hits, year) if hits else (None, None)
+
+
+def periods_of(table):
+    """The parts of a table that has one statement below another ("Three months ended", later "Twelve months ended")."""
+    starts, filled = [0], False
+    for index, cells in enumerate(table):
+        _, values = row_of(cells)
+        if filled and any(PERIOD_ROW_RE.search(cell) for cell in cells) and all(value is None or 1990 <= value <= 2100 for value in values):
+            starts.append(index)
+            filled = False
+        filled = filled or any(value is not None for value in values) and not _year_row(cells)
+    parts = []
+    for start, stop in itertools.pairwise([*starts, len(table)]):
+        part = _Table(table[start:stop])
+        part.spans, part.rowspan = (getattr(table, "spans", None) or [])[start:stop], getattr(table, "rowspan", True)
+        parts.append(part)
+    return parts
 
 
 def year_across(tables, target, year):
     """
-    The same proof when one exhibit has it in two tables → like year_table:
+    The same proof when one exhibit has it in two tables, or in two parts of one → like year_table:
     - the net income rows and the EPS rows are apart, with the same columns: the diluted shares of the EPS table must also
       give the EPS with the net income, which confirms the column, or
-    - the quarter and the full year are apart: both tables have the same net income and EPS labels.
+    - the quarter and the full year are apart: both have the same net income row and EPS row.
     """
-    read, hits = [(table, net_lines(table), eps_lines(table)) for table in tables], []
+    read, hits = [(part, net_lines(part), eps_lines(part)) for table in tables for part in periods_of(table)], []
     for table, nets, lines in read:
-        for net_label, pairs in nets:
-            quarter = _at_scales(pairs, target)
-            if not quarter:
-                continue
-            for (j, scale), (k, other) in itertools.product(quarter, _at_scales(pairs, year[0])):
+        for net in nets:
+            for j, k, scale in _quarter_and_year(net[1], target, year[0]):
                 for apart, _, others in read:
-                    for kinds, label, values in others if apart is not table and j != k and scale == other else ():
-                        if "diluted" in kinds and len(values) == len(pairs) and same_year_eps(values[k], year[1]):
-                            shares = _shares_at(apart, j, len(pairs), target, values[j])
-                            if shares:
-                                hits.append((values[j], _basic_at(others, j, others, k, year[2]), shares, label, net_label,
-                                             pairs[j][0] * scale, scale))
-            for full, full_nets, full_lines in read if lines else ():
-                for full_label, full_pairs in full_nets if full is not table else ():
-                    for (j, scale), (k, other) in itertools.product(quarter, _at_scales(full_pairs, year[0])):
-                        if full_label != net_label or scale != other:
+                    for line in others if apart is not table else ():
+                        if "diluted" not in line[0] or len(line[2]) != len(net[1]) or not same_year_eps(line[2][k], year[1]):
                             continue
-                        proven = {label for kinds, label, values in full_lines if "diluted" in kinds
-                                  and len(values) == len(full_pairs) and same_year_eps(values[k], year[1])}
-                        hits += [(values[j], _basic_at(lines, j, full_lines, k, year[2]), _shares_at(table, j, len(pairs), target, values[j]),
-                                  label, net_label, pairs[j][0] * scale, scale) for kinds, label, values in lines
-                                 if "diluted" in kinds and label in proven and len(values) == len(pairs)]
-    return _proven(hits) if hits else (None, None)
+                        eps = line[2][j]
+                        shares = _shares_at(apart, j, net, eps, scale)
+                        if shares:
+                            full = {label for label, value in _basics(others, k, net) if same_year_eps(value, year[2])}
+                            basic = {value for label, value in _basics(others, j, net) if label in full}
+                            hits.append((eps, basic.pop() if len(basic) == 1 else None, shares, line[1], net[0], net[1][j][0] * scale, scale))
+            for j, scale in _at_scales(net[1], target) if lines else ():
+                for full, full_nets, full_lines in read:
+                    for whole in full_nets if full is not table else ():
+                        if not NET_ROW_RE.search(net[0]) or _same_words(whole[0]) != _same_words(net[0]):
+                            continue
+                        for k, other in _at_scales(whole[1], year[0]):
+                            proven = {_same_words(line[1]) for line in full_lines if scale == other and "diluted" in line[0]
+                                      and any(same_year_eps(value, year[1]) for value in value_in(line, k, whole))}
+                            basics = {_same_words(label) for label, value in _basics(full_lines, k, whole) if same_year_eps(value, year[2])}
+                            basic = {value for label, value in _basics(lines, j, net) if _same_words(label) in basics}
+                            hits += [(eps, next(iter(basic)) if len(basic) == 1 else None, _shares_at(table, j, net, eps, scale),
+                                      line[1], net[0], net[1][j][0] * scale, scale) for line in lines
+                                     if "diluted" in line[0] and _same_words(line[1]) in proven for eps in value_in(line, j, net)]
+    return _proven(hits, year) if hits else (None, None)
 
 
 def cells_with_decimals(cells):
@@ -1073,8 +1191,12 @@ def filing_rows(sec, cik, *, windows=()):
     return rows
 
 
-def candidate_filings(rows, fiscal_end):
-    """8-K filings with Item 2.02 (results of operations) inside FILING_DAYS after the quarter end, nearest first."""
+def candidate_filings(rows, fiscal_end, *, other_items=False):
+    """
+    8-K filings with Item 2.02 (results of operations) inside FILING_DAYS after the quarter end, nearest first.
+    other_items: when there is none, those with an exhibit under Item 7.01 or 8.01 (where some companies put the release)
+    that came within ANNUAL_REPORT_DAYS of the 10-K, nearest to it first.
+    """
     picked = []
     for row in rows:
         if row["form"] != "8-K" or "2.02" not in (row["items"] or ""):
@@ -1085,6 +1207,15 @@ def candidate_filings(rows, fiscal_end):
             continue
         if FILING_DAYS[0] <= days <= FILING_DAYS[1]:
             picked.append((days, row))
+    if other_items and not picked:
+        low, high = ((fiscal_end + timedelta(days=days)).isoformat() for days in FILING_DAYS)
+        inside = [row for row in rows if low <= row["filingDate"] <= high]
+        reports = [date.fromisoformat(row["filingDate"]) for row in inside if row["form"] in ("10-K", "10-K405", "10-KT")]
+        for row in inside if reports else ():
+            items = (row["items"] or "").replace(" ", "").split(",")
+            apart = min(abs((date.fromisoformat(row["filingDate"]) - day).days) for day in reports)
+            if row["form"] == "8-K" and "9.01" in items and {"7.01", "8.01"} & set(items) and apart <= ANNUAL_REPORT_DAYS:
+                picked.append((apart, row))
     return [row for _, row in sorted(picked, key=lambda item: item[0])]
 
 
@@ -1101,7 +1232,7 @@ def index_exhibits(page, kind_pattern=r"EX-99(\.\d+)?"):
     for table in tables_of(page or ""):
         for row in table:
             cells = [cell.strip() for cell in row]
-            kind = any(re.fullmatch(kind_pattern, cell, re.I) for cell in cells)
+            kind = any(re.fullmatch(rf"(?:{kind_pattern})(?:\s.*)?", cell, re.I) for cell in cells)
             name = next((cell for cell in cells if re.fullmatch(r"[\w.-]+\.html?", cell, re.I)), None)
             if kind and name and name not in names:
                 names.append(name)
@@ -1208,7 +1339,7 @@ def find_quarter(sec, cik, filings, end, target, debug=None, annual=None, *, exa
     annual is the full-year net income of the quarter's fiscal year (S2b L8 check), or None.
     """
     specific = generic = None
-    for filing in candidate_filings(filings, date.fromisoformat(end))[:MAX_FILINGS]:
+    for filing in candidate_filings(filings, date.fromisoformat(end), other_items=year_of is not None)[:MAX_FILINGS]:
         result, why = from_filing(sec, cik, filing, target, end, debug, annual,
                                   **({"exact_ex991": True} if exact_ex991 else {}), **({"year_of": year_of} if year_of else {}))
         if result is not None:

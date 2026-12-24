@@ -1,0 +1,380 @@
+{
+ "OFLX 2011-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1317945/000131794512000004/exhibitearning2011_ex99z1.htm",
+  "net": 1708000,
+  "year": [
+   4647000,
+   0.46,
+   0.46
+  ],
+  "eps": [
+   0.17,
+   0.17
+  ],
+  "html": [
+   "<table>",
+   "<tr><td>OMEGA FLEX, INC. (OFLX)</td><td></td><td colspan=3>EARNINGS DIGEST</td></tr>",
+   "<tr><td>Three Months Ended December 31:</td><td></td><td>2011</td><td></td><td>2010</td></tr>",
+   "<tr><td>Net Sales</td><td></td><td>$ 15,618,000</td><td></td><td>$ 12,821,000</td></tr>",
+   "<tr><td>Net Income</td><td></td><td>$ 1,708,000</td><td></td><td>$ 1,986,000</td></tr>",
+   "<tr><td>Earnings Per Share - Basic and Diluted</td><td></td><td>$ 0.17</td><td></td><td>$ 0.20</td></tr>",
+   "<tr><td>Weighted Average Shares - Basic and Diluted</td><td></td><td>10,091,822</td><td></td><td>10,091,822</td></tr>",
+   "<tr><td>Twelve Months Ended December 31:</td><td></td><td>2011</td><td></td><td>2010</td></tr>",
+   "<tr><td>Net Sales</td><td></td><td>$ 54,193,000</td><td></td><td>$ 46,875,000</td></tr>",
+   "<tr><td>Net Income</td><td></td><td>$ 4,647,000</td><td></td><td>$ 4,566,000</td></tr>",
+   "<tr><td>Earnings Per Share - Basic and Diluted</td><td></td><td>$ 0.46</td><td></td><td>$ 0.45</td></tr>",
+   "<tr><td>Weighted Average Shares - Basic and Diluted</td><td></td><td>10,091,822</td><td></td><td>10,091,822</td></tr>",
+   "</table>"
+  ]
+ },
+ "KRUS 2020-08-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1772177/000156459020054177/krus-ex991_6.htm",
+  "net": -6849000,
+  "year": [
+   -17358000,
+   -2.08,
+   -2.08
+  ],
+  "eps": [
+   -0.82,
+   -0.82
+  ],
+  "html": [
+   "<table>",
+   "<tr><td></td><td></td><td colspan=6>Three Months Ended August 31,</td><td></td><td></td><td colspan=6>Fiscal Year Ended August 31,</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=2>2020</td><td></td><td></td><td colspan=2>2019</td><td></td><td></td><td colspan=2>2020</td><td></td><td></td><td colspan=2>2019</td><td></td></tr>",
+   "<tr><td>Restaurant operating costs:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Other expense (income):</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Net income (loss)</td><td></td><td>$</td><td>(6,849</td><td>)</td><td></td><td>$</td><td>916</td><td></td><td></td><td>$</td><td>(17,358</td><td>)</td><td></td><td>$</td><td>1,456</td><td></td></tr>",
+   "<tr><td>Net income (loss) per Class A and Class B common share</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Basic</td><td></td><td>$</td><td>(0.82</td><td>)</td><td></td><td>$</td><td>0.15</td><td></td><td></td><td>$</td><td>(2.08</td><td>)</td><td></td><td>$</td><td>0.28</td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td>$</td><td>(0.82</td><td>)</td><td></td><td>$</td><td>0.15</td><td></td><td></td><td>$</td><td>(2.08</td><td>)</td><td></td><td>$</td><td>0.26</td><td></td></tr>",
+   "<tr><td>Weighted average Class A and Class B shares outstanding</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Basic</td><td></td><td></td><td>8,342</td><td></td><td></td><td></td><td>6,124</td><td></td><td></td><td></td><td>8,338</td><td></td><td></td><td></td><td>5,283</td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td></td><td>8,342</td><td></td><td></td><td></td><td>6,277</td><td></td><td></td><td></td><td>8,338</td><td></td><td></td><td></td><td>5,512</td><td></td></tr>",
+   "</table>"
+  ]
+ },
+ "ABR 2011-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1253986/000117184312000749/exh_991.htm",
+  "net": -27781898,
+  "year": [
+   -40311713,
+   -1.61,
+   -1.61
+  ],
+  "eps": [
+   -1.15,
+   -1.15
+  ],
+  "html": [
+   "<table>",
+   "<tr><td></td><td></td><td colspan=6>Quarter Ended</td><td></td><td></td><td colspan=6>Year Ended</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=6>December 31,</td><td></td><td></td><td colspan=6>December 31,</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=2>2011</td><td></td><td></td><td colspan=2>2010</td><td></td><td></td><td colspan=2>2011</td><td></td><td></td><td colspan=2>2010</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=2>(Unaudited)</td><td></td><td></td><td colspan=2>(Unaudited)</td><td></td><td></td><td colspan=2>(Unaudited)</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Net interest income</td><td></td><td></td><td>7,351,825</td><td></td><td></td><td></td><td>7,019,058</td><td></td><td></td><td></td><td>22,215,623</td><td></td><td></td><td></td><td>32,508,289</td><td></td></tr>",
+   "<tr><td>Other revenues:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Other expenses:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Provision for loan losses (net of recoveries)</td><td></td><td></td><td>20,224,087</td><td></td><td></td><td></td><td>21,633,789</td><td></td><td></td><td></td><td>38,542,888</td><td></td><td></td><td></td><td>82,811,753</td><td></td></tr>",
+   "<tr><td>Loss from continuing operations before gain on</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>extinguishment of debt, loss on sale of securities,</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>net, income (loss) from equity affiliates and</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Loss on sale of securities, net</td><td></td><td></td><td>-</td><td></td><td></td><td></td><td>-</td><td></td><td></td><td></td><td>-</td><td></td><td></td><td></td><td>(6,989,583</td><td>)</td></tr>",
+   "<tr><td>Net (loss) income</td><td></td><td></td><td>(27,727,861</td><td>)</td><td></td><td></td><td>(41,089,459</td><td>)</td><td></td><td></td><td>(40,096,057</td><td>)</td><td></td><td></td><td>113,125,954</td><td></td></tr>",
+   "<tr><td>Net income attributable to noncontrolling interest</td><td></td><td></td><td>54,037</td><td></td><td></td><td></td><td>54,061</td><td></td><td></td><td></td><td>215,656</td><td></td><td></td><td></td><td>215,743</td><td></td></tr>",
+   "<tr><td>Net (loss) income attributable to Arbor Realty Trust, Inc.</td><td></td><td>$</td><td>(27,781,898</td><td>)</td><td></td><td>$</td><td>(41,143,520</td><td>)</td><td></td><td>$</td><td>(40,311,713</td><td>)</td><td></td><td>$</td><td>112,910,211</td><td></td></tr>",
+   "<tr><td>Basic (loss) earnings per common share:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>(Loss) income from continuing operations, net of</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Net (loss) income attributable to Arbor Realty Trust, Inc.</td><td></td><td>$</td><td>(1.15</td><td>)</td><td></td><td>$</td><td>(1.62</td><td>)</td><td></td><td>$</td><td>(1.61</td><td>)</td><td></td><td>$</td><td>4.44</td><td></td></tr>",
+   "<tr><td>Diluted (loss) earnings per common share:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>(Loss) income from continuing operations, net of</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Net (loss) income attributable to Arbor Realty Trust, Inc.</td><td></td><td>$</td><td>(1.15</td><td>)</td><td></td><td>$</td><td>(1.62</td><td>)</td><td></td><td>$</td><td>(1.61</td><td>)</td><td></td><td>$</td><td>4.39</td><td></td></tr>",
+   "<tr><td>Dividends declared per common share</td><td></td><td>$</td><td>-</td><td></td><td></td><td>$</td><td>-</td><td></td><td></td><td>$</td><td>-</td><td></td><td></td><td>$</td><td>-</td><td></td></tr>",
+   "<tr><td>Weighted average number of shares</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>of common stock outstanding:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Basic</td><td></td><td></td><td>24,239,100</td><td></td><td></td><td></td><td>25,355,463</td><td></td><td></td><td></td><td>24,968,894</td><td></td><td></td><td></td><td>25,424,481</td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td></td><td>24,239,100</td><td></td><td></td><td></td><td>25,355,463</td><td></td><td></td><td></td><td>24,968,894</td><td></td><td></td><td></td><td>25,741,290</td><td></td></tr>",
+   "</table>"
+  ]
+ },
+ "EPR 2013-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1045450/000104545014000018/ex991-eprx12312013earnings.htm",
+  "net": 57091000,
+  "year": [
+   180226000,
+   3.24,
+   3.26
+  ],
+  "eps": [
+   1.12,
+   1.12
+  ],
+  "html": [
+   "<table>",
+   "<tr><td></td><td colspan=7>Three Months Ended December 31,</td><td></td><td colspan=7>Year Ended December 31,</td></tr>",
+   "<tr><td></td><td colspan=3>2013</td><td></td><td colspan=3>2012</td><td></td><td colspan=3>2013</td><td></td><td colspan=3>2012</td></tr>",
+   "<tr><td>Interest expense, net</td><td colspan=2>20,632</td><td></td><td></td><td colspan=2>20,062</td><td></td><td></td><td colspan=2>81,056</td><td></td><td></td><td colspan=2>76,656</td><td></td></tr>",
+   "<tr><td>Gain on sale or acquisition, net</td><td colspan=2>3,017</td><td></td><td></td><td colspan=2>—</td><td></td><td></td><td colspan=2>3,017</td><td></td><td></td><td colspan=2>—</td><td></td></tr>",
+   "<tr><td>Discontinued operations:</td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td></tr>",
+   "<tr><td>Net income</td><td colspan=2>63,042</td><td></td><td></td><td colspan=2>29,281</td><td></td><td></td><td colspan=2>180,226</td><td></td><td></td><td colspan=2>121,664</td><td></td></tr>",
+   "<tr><td>Net income attributable to noncontrolling interests</td><td colspan=2>—</td><td></td><td></td><td colspan=2>(47</td><td>)</td><td></td><td colspan=2>—</td><td></td><td></td><td colspan=2>(108</td><td>)</td></tr>",
+   "<tr><td>Net income attributable to EPR Properties</td><td colspan=2>63,042</td><td></td><td></td><td colspan=2>29,234</td><td></td><td></td><td colspan=2>180,226</td><td></td><td></td><td colspan=2>121,556</td><td></td></tr>",
+   "<tr><td>Net income available to common shareholders of EPR Properties</td><td>$</td><td>57,091</td><td></td><td></td><td>$</td><td>18,843</td><td></td><td></td><td>$</td><td>156,420</td><td></td><td></td><td>$</td><td>93,160</td><td></td></tr>",
+   "<tr><td>Per share data attributable to EPR Properties common shareholders:</td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td></tr>",
+   "<tr><td>Basic earnings per share data:</td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td></tr>",
+   "<tr><td>Net income available to common shareholders</td><td>$</td><td>1.12</td><td></td><td></td><td>$</td><td>0.40</td><td></td><td></td><td>$</td><td>3.26</td><td></td><td></td><td>$</td><td>1.99</td><td></td></tr>",
+   "<tr><td>Diluted earnings per share data:</td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td></tr>",
+   "<tr><td>Net income available to common shareholders</td><td>$</td><td>1.12</td><td></td><td></td><td>$</td><td>0.40</td><td></td><td></td><td>$</td><td>3.24</td><td></td><td></td><td>$</td><td>1.98</td><td></td></tr>",
+   "<tr><td>Shares used for computation (in thousands):</td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td></tr>",
+   "<tr><td>Basic</td><td colspan=2>50,792</td><td></td><td></td><td colspan=2>46,850</td><td></td><td></td><td colspan=2>48,028</td><td></td><td></td><td colspan=2>46,798</td><td></td></tr>",
+   "<tr><td>Diluted</td><td colspan=2>50,959</td><td></td><td></td><td colspan=2>47,090</td><td></td><td></td><td colspan=2>48,214</td><td></td><td></td><td colspan=2>47,049</td><td></td></tr>",
+   "</table>"
+  ]
+ },
+ "CTAS 2012-05-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/723254/000144530512002176/ex9907-12.htm",
+  "net": 78614000,
+  "year": [
+   297637000,
+   2.27,
+   2.27
+  ],
+  "eps": [
+   0.6,
+   0.6
+  ],
+  "html": [
+   "<table>",
+   "<tr><td></td><td></td><td colspan=10>Three Months Ended(Unaudited)</td></tr>",
+   "<tr><td></td><td></td><td colspan=3>May 31,2012</td><td></td><td colspan=3>May 31,2011</td><td></td><td colspan=2>% Chng.</td></tr>",
+   "<tr><td>Revenue:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Costs and expenses:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Net income</td><td></td><td>$</td><td>78,614</td><td></td><td></td><td>$</td><td>70,776</td><td></td><td></td><td>11.1</td><td></td></tr>",
+   "<tr><td>Per share data:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Basic earnings per share</td><td></td><td>$</td><td>0.60</td><td></td><td></td><td>$</td><td>0.49</td><td></td><td></td><td>22.4</td><td></td></tr>",
+   "<tr><td>Diluted earnings per share</td><td></td><td>$</td><td>0.60</td><td></td><td></td><td>$</td><td>0.49</td><td></td><td></td><td>22.4</td><td></td></tr>",
+   "<tr><td>Weighted average number of shares outstanding</td><td></td><td colspan=2>128,788</td><td></td><td></td><td colspan=2>143,317</td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Diluted average number of shares outstanding</td><td></td><td colspan=2>129,040</td><td></td><td></td><td colspan=2>143,362</td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=10>Twelve Months Ended</td></tr>",
+   "<tr><td></td><td></td><td colspan=3>May 31,2012</td><td></td><td colspan=3>May 31,2011</td><td></td><td colspan=2>% Chng.</td></tr>",
+   "<tr><td>Revenue:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Costs and expenses:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Net income</td><td></td><td>$</td><td>297,637</td><td></td><td></td><td>$</td><td>246,989</td><td></td><td></td><td>20.5</td><td></td></tr>",
+   "<tr><td>Per share data:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Basic earnings per share</td><td></td><td>$</td><td>2.27</td><td></td><td></td><td>$</td><td>1.68</td><td></td><td></td><td>35.1</td><td></td></tr>",
+   "<tr><td>Diluted earnings per share</td><td></td><td>$</td><td>2.27</td><td></td><td></td><td>$</td><td>1.68</td><td></td><td></td><td>35.1</td><td></td></tr>",
+   "<tr><td>Weighted average number of shares outstanding</td><td></td><td colspan=2>129,891</td><td></td><td></td><td colspan=2>146,586</td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Diluted average number of shares outstanding</td><td></td><td colspan=2>130,033</td><td></td><td></td><td colspan=2>146,586</td><td></td><td></td><td></td><td></td></tr>",
+   "</table>"
+  ]
+ },
+ "GCO 2026-01-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/18498/000119312526094963/gco-ex99_1.htm",
+  "net": 47611000,
+  "year": [
+   13269000,
+   1.25,
+   1.28
+  ],
+  "eps": [
+   4.44,
+   4.6
+  ],
+  "html": [
+   "<table>",
+   "<tr><td></td><td></td><td colspan=2>Jan. 31,2026</td><td></td><td></td><td colspan=2>% ofNet Sales</td><td></td><td></td><td colspan=2>Feb. 1,2025</td><td></td><td></td><td colspan=2>% ofNet Sales</td><td></td></tr>",
+   "<tr><td>Net sales</td><td></td><td>$</td><td>799,941</td><td></td><td></td><td></td><td>100.0</td><td>%</td><td></td><td>$</td><td>745,949</td><td></td><td></td><td></td><td>100.0</td><td>%</td></tr>",
+   "<tr><td>Asset impairments and other, net(2)</td><td></td><td></td><td>3,321</td><td></td><td></td><td></td><td>0.4</td><td>%</td><td></td><td></td><td>1,745</td><td></td><td></td><td></td><td>0.2</td><td>%</td></tr>",
+   "<tr><td>Other components of net periodic benefit cost</td><td></td><td></td><td>148</td><td></td><td></td><td></td><td>0.0</td><td>%</td><td></td><td></td><td>86</td><td></td><td></td><td></td><td>0.0</td><td>%</td></tr>",
+   "<tr><td>Interest expense, net</td><td></td><td></td><td>416</td><td></td><td></td><td></td><td>0.1</td><td>%</td><td></td><td></td><td>802</td><td></td><td></td><td></td><td>0.1</td><td>%</td></tr>",
+   "<tr><td>Gain from discontinued operations, net of tax(3)</td><td></td><td></td><td>89</td><td></td><td></td><td></td><td>0.0</td><td>%</td><td></td><td></td><td>828</td><td></td><td></td><td></td><td>0.1</td><td>%</td></tr>",
+   "<tr><td>Net Earnings</td><td></td><td>$</td><td>47,611</td><td></td><td></td><td></td><td>6.0</td><td>%</td><td></td><td>$</td><td>34,381</td><td></td><td></td><td></td><td>4.6</td><td>%</td></tr>",
+   "<tr><td>Basic earnings per share:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Net earnings</td><td></td><td>$</td><td>4.60</td><td></td><td></td><td colspan=2></td><td></td><td></td><td>$</td><td>3.20</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Diluted earnings per share:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Net earnings</td><td></td><td>$</td><td>4.44</td><td></td><td></td><td colspan=2></td><td></td><td></td><td>$</td><td>3.13</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Weighted-average shares outstanding:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Basic</td><td></td><td></td><td>10,339</td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td>10,736</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td></td><td>10,729</td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td>10,981</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "</table>",
+   "<table>",
+   "<tr><td></td><td></td><td colspan=6>Fiscal Year Ended</td><td></td><td></td><td colspan=6>Fiscal Year Ended</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=2>Jan. 31,2026</td><td></td><td></td><td colspan=2>% ofNet Sales</td><td></td><td></td><td colspan=2>Feb. 1,2025</td><td></td><td></td><td colspan=2>% ofNet Sales</td><td></td></tr>",
+   "<tr><td>Net sales</td><td></td><td>$</td><td>2,436,096</td><td></td><td></td><td></td><td>100.0</td><td>%</td><td></td><td>$</td><td>2,325,062</td><td></td><td></td><td></td><td>100.0</td><td>%</td></tr>",
+   "<tr><td>Asset impairments and other, net(2)</td><td></td><td></td><td>8,068</td><td></td><td></td><td></td><td>0.3</td><td>%</td><td></td><td></td><td>3,235</td><td></td><td></td><td></td><td>0.1</td><td>%</td></tr>",
+   "<tr><td>Other components of net periodic benefit cost</td><td></td><td></td><td>625</td><td></td><td></td><td></td><td>0.0</td><td>%</td><td></td><td></td><td>367</td><td></td><td></td><td></td><td>0.0</td><td>%</td></tr>",
+   "<tr><td>Interest expense, net</td><td></td><td></td><td>4,098</td><td></td><td></td><td></td><td>0.2</td><td>%</td><td></td><td></td><td>4,250</td><td></td><td></td><td></td><td>0.2</td><td>%</td></tr>",
+   "<tr><td>Gain (loss) from discontinued operations, net of tax(4)</td><td></td><td></td><td>(7</td><td>)</td><td></td><td></td><td>0.0</td><td>%</td><td></td><td></td><td>622</td><td></td><td></td><td></td><td>0.0</td><td>%</td></tr>",
+   "<tr><td>Net Earnings (Loss)</td><td></td><td>$</td><td>13,269</td><td></td><td></td><td></td><td>0.5</td><td>%</td><td></td><td>$</td><td>(18,890</td><td>)</td><td></td><td></td><td>-0.8</td><td>%</td></tr>",
+   "<tr><td>Basic earnings (loss) per share:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Net earnings (loss)</td><td></td><td>$</td><td>1.28</td><td></td><td></td><td colspan=2></td><td></td><td></td><td>$</td><td>(1.74</td><td>)</td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Diluted earnings (loss) per share:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Net earnings (loss)</td><td></td><td>$</td><td>1.25</td><td></td><td></td><td colspan=2></td><td></td><td></td><td>$</td><td>(1.74</td><td>)</td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Weighted-average shares outstanding:</td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Basic</td><td></td><td></td><td>10,366</td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td>10,836</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td></td><td>10,624</td><td></td><td></td><td colspan=2></td><td></td><td></td><td></td><td>10,836</td><td></td><td></td><td colspan=2></td><td></td></tr>",
+   "</table>"
+  ]
+ },
+ "DLTR 2015-01-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/935703/000093570315000021/ex991q4-14earningspressrel.htm",
+  "net": 206600000,
+  "year": [
+   599200000,
+   2.9,
+   2.91
+  ],
+  "eps": [
+   1.0,
+   1.0
+  ],
+  "html": [
+   "<table>",
+   "<tr><td colspan=29>DOLLAR TREE, INC.</td></tr>",
+   "<tr><td colspan=29>Condensed Consolidated Income Statements</td></tr>",
+   "<tr><td colspan=29>(In millions, except per share data)</td></tr>",
+   "<tr><td></td><td></td><td colspan=13>Fourth Quarter Ended</td><td></td><td colspan=13>Year Ended</td></tr>",
+   "<tr><td></td><td></td><td colspan=9>January 31,</td><td></td><td colspan=3>February 1,</td><td></td><td colspan=10>January 31,</td><td colspan=3>February 1,</td></tr>",
+   "<tr><td></td><td></td><td colspan=9>2015</td><td></td><td colspan=3>2014</td><td></td><td colspan=9>2015</td><td></td><td colspan=3>2014 (b)</td></tr>",
+   "<tr><td></td><td></td><td colspan=9>(Unaudited)</td><td></td><td colspan=3>(Unaudited)</td><td></td><td colspan=9>(Unaudited)</td><td></td><td colspan=3></td></tr>",
+   "<tr><td></td><td></td><td colspan=3>As Reported</td><td colspan=3>Adjustments (a)</td><td colspan=3>As Adjusted</td><td></td><td colspan=3>As Reported</td><td></td><td colspan=3>As Reported</td><td colspan=3>Adjustments (a)</td><td colspan=3>As Adjusted</td><td></td><td colspan=3>As Reported</td></tr>",
+   "<tr><td>Net sales</td><td></td><td>$</td><td>2,475.6</td><td></td><td>$</td><td>—</td><td></td><td>$</td><td>2,475.6</td><td></td><td></td><td>$</td><td>2,234.9</td><td></td><td></td><td>$</td><td>8,602.2</td><td></td><td>$</td><td>—</td><td></td><td>$</td><td>8,602.2</td><td></td><td></td><td>$</td><td>7,840.3</td><td></td></tr>",
+   "<tr><td>Interest expense, net</td><td></td><td colspan=2>54.3</td><td></td><td colspan=2>(45.8</td><td>)</td><td colspan=2>8.5</td><td></td><td></td><td colspan=2>8.9</td><td></td><td></td><td colspan=2>80.1</td><td></td><td colspan=2>(46.7</td><td>)</td><td colspan=2>33.4</td><td></td><td></td><td colspan=2>15.4</td><td></td></tr>",
+   "<tr><td>Other expense, net</td><td></td><td colspan=2>4.6</td><td></td><td colspan=2>—</td><td></td><td colspan=2>4.6</td><td></td><td></td><td colspan=2>0.2</td><td></td><td></td><td colspan=2>5.9</td><td></td><td colspan=2>—</td><td></td><td colspan=2>5.9</td><td></td><td></td><td colspan=2>0.6</td><td></td></tr>",
+   "<tr><td>Net income</td><td></td><td>$</td><td>206.6</td><td></td><td>$</td><td>32.4</td><td></td><td>$</td><td>239.0</td><td></td><td></td><td>$</td><td>213.0</td><td></td><td></td><td>$</td><td>599.2</td><td></td><td>$</td><td>46.4</td><td></td><td>$</td><td>645.6</td><td></td><td></td><td>$</td><td>596.7</td><td></td></tr>",
+   "<tr><td>Net earnings per share:</td><td></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td></td><td colspan=3></td><td></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td></td><td colspan=3></td></tr>",
+   "<tr><td>Basic</td><td></td><td>$</td><td>1.00</td><td></td><td>$</td><td>0.16</td><td></td><td>$</td><td>1.16</td><td></td><td></td><td>$</td><td>1.02</td><td></td><td></td><td>$</td><td>2.91</td><td></td><td>$</td><td>0.22</td><td></td><td>$</td><td>3.13</td><td></td><td></td><td>$</td><td>2.74</td><td></td></tr>",
+   "<tr><td>Weighted average number of shares</td><td></td><td colspan=2>205.7</td><td></td><td colspan=2>205.7</td><td></td><td colspan=2>205.7</td><td></td><td></td><td colspan=2>208.1</td><td></td><td></td><td colspan=2>206.0</td><td></td><td colspan=2>206.0</td><td></td><td colspan=2>206.0</td><td></td><td></td><td colspan=2>218.1</td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td>$</td><td>1.00</td><td></td><td>$</td><td>0.16</td><td></td><td>$</td><td>1.16</td><td></td><td></td><td>$</td><td>1.02</td><td></td><td></td><td>$</td><td>2.90</td><td></td><td>$</td><td>0.22</td><td></td><td>$</td><td>3.12</td><td></td><td></td><td>$</td><td>2.72</td><td></td></tr>",
+   "<tr><td>Weighted average number of shares</td><td></td><td colspan=2>206.8</td><td></td><td colspan=2>206.8</td><td></td><td colspan=2>206.8</td><td></td><td></td><td colspan=2>209.3</td><td></td><td></td><td colspan=2>207.0</td><td></td><td colspan=2>207.0</td><td></td><td colspan=2>207.0</td><td></td><td></td><td colspan=2>219.1</td><td></td></tr>",
+   "<tr><td colspan=29>(a) The adjustments to Selling, general and administrative expenses and Interest expense, net for the fourth quarter and year ended January 31,</td></tr>",
+   "<tr><td colspan=29>2015 are related to the proposed acquisition of Family Dollar Stores, Inc.</td></tr>",
+   "<tr><td colspan=29>(b) The year ended February 1, 2014 information was derived from the audited consolidated financial statements as of that date.</td></tr>",
+   "<tr><td colspan=29>NOTE: These condensed consolidated income statements have been prepared on a basis consistent with our previously prepared income statements filed with the Securities and Exchange Commission for our prior quarter and annual periods, with the exception of the footnotes required by GAAP for completed financial statements and inclusion of certain non-GAAP adjustments and measures as described in footnote (a) above. Management believes the reporting of comparable results is important in assessing the overall performance of the business and is therefore useful for investors and prospective investors.</td></tr>",
+   "</table>"
+  ]
+ },
+ "WEST 2022-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1806347/000155837023003718/west-20230314xex99d1.htm",
+  "net": -31600000,
+  "year": [
+   -55185000,
+   -1.6,
+   -1.6
+  ],
+  "eps": [
+   -0.44,
+   -0.44
+  ],
+  "html": [
+   "<table>",
+   "<tr><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>​</td><td>​</td><td colspan=5>Three Months Ended December 31,</td><td>​</td><td colspan=5>Year Ended December 31,</td></tr>",
+   "<tr><td>(Thousands, except per share data)</td><td></td><td colspan=2>2022</td><td></td><td colspan=2>2021</td><td></td><td colspan=2>2022</td><td></td><td colspan=2>2021</td></tr>",
+   "<tr><td>Net sales</td><td>​</td><td>$</td><td>227,723</td><td>​</td><td>$</td><td>190,392</td><td>​</td><td>$</td><td>867,872</td><td>​</td><td>$</td><td>698,144</td></tr>",
+   "<tr><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>Other (income) expense</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>Other, net</td><td>​</td><td>​</td><td>(361)</td><td>​</td><td>​</td><td>90</td><td>​</td><td>​</td><td>(1,146)</td><td>​</td><td>​</td><td>(34)</td></tr>",
+   "<tr><td>Net loss</td><td>​</td><td>$</td><td>(31,919)</td><td>​</td><td>$</td><td>(5,226)</td><td>​</td><td>$</td><td>(55,461)</td><td>​</td><td>$</td><td>(21,308)</td></tr>",
+   "<tr><td>Net (loss) income attributable to non-controlling interest</td><td>​</td><td>​</td><td>(319)</td><td>​</td><td>​</td><td>206</td><td>​</td><td>​</td><td>(276)</td><td>​</td><td>​</td><td>639</td></tr>",
+   "<tr><td>Net loss attributable to shareholders</td><td>​</td><td>​</td><td>(31,600)</td><td>​</td><td>​</td><td>(5,432)</td><td>​</td><td>​</td><td>(55,185)</td><td>​</td><td>​</td><td>(21,947)</td></tr>",
+   "<tr><td>Loss on extinguishment of Redeemable Common Equivalent Preferred Units, net</td><td>​</td><td>​</td><td>—</td><td>​</td><td>​</td><td>—</td><td>​</td><td>​</td><td>(2,870)</td><td>​</td><td>​</td><td>—</td></tr>",
+   "<tr><td>Net loss attributable to common shareholders</td><td>​</td><td>$</td><td>(32,916)</td><td>​</td><td>$</td><td>(11,683)</td><td>​</td><td>$</td><td>(77,633)</td><td>​</td><td>$</td><td>(46,155)</td></tr>",
+   "<tr><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>Loss per common share(1):</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>Basic</td><td>​</td><td>$</td><td>(0.44)</td><td>​</td><td>$</td><td>(0.34)</td><td>​</td><td>$</td><td>(1.60)</td><td>​</td><td>$</td><td>(1.34)</td></tr>",
+   "<tr><td>Diluted</td><td>​</td><td>$</td><td>(0.44)</td><td>​</td><td>$</td><td>(0.34)</td><td>​</td><td>$</td><td>(1.60)</td><td>​</td><td>$</td><td>(1.34)</td></tr>",
+   "<tr><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>Weighted-average number of shares outstanding(1):</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td><td>​</td></tr>",
+   "<tr><td>Basic</td><td>​</td><td>​</td><td>74,038</td><td>​</td><td>​</td><td>34,523</td><td>​</td><td>​</td><td>48,444</td><td>​</td><td>​</td><td>34,472</td></tr>",
+   "<tr><td>Diluted</td><td>​</td><td>​</td><td>74,038</td><td>​</td><td>​</td><td>34,523</td><td>​</td><td>​</td><td>48,444</td><td>​</td><td>​</td><td>34,472</td></tr>",
+   "</table>"
+  ]
+ },
+ "IAUX 2024-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1853962/000162828025015750/i-80goldcorppressreleaseda.htm",
+  "net": -17730000,
+  "year": [
+   -121533000,
+   -0.34,
+   -0.34
+  ],
+  "eps": [
+   -0.04,
+   -0.04
+  ],
+  "html": [
+   "<table>",
+   "<tr><td colspan=3></td><td colspan=3></td><td colspan=6>Three months endedDecember 31,</td><td colspan=6>Year endedDecember 31,</td></tr>",
+   "<tr><td colspan=3></td><td colspan=3></td><td colspan=3>2024</td><td colspan=3>2023</td><td colspan=3>2024</td><td colspan=3>2023</td></tr>",
+   "<tr><td colspan=3>Net loss</td><td colspan=3>$000s</td><td colspan=2>(17,730)</td><td></td><td colspan=2>(36,053)</td><td></td><td colspan=2>(121,533)</td><td></td><td colspan=2>(89,654)</td><td></td></tr>",
+   "<tr><td colspan=3>Loss per share</td><td colspan=3>$/share</td><td colspan=3>(0.04)</td><td colspan=3>(0.12)</td><td colspan=3>(0.34)</td><td colspan=3>$(0.33)</td></tr>",
+   "<tr><td colspan=18>1.Gold ounces sold include attributable gold from mineralized material sales at a payable factor of 58% in 2024 (2023 - 56%).</td></tr>",
+   "<tr><td colspan=18>2. This is a Non-GAAP Measure; please see “Non-GAAP Measures” section.</td></tr>",
+   "</table>"
+  ]
+ },
+ "OPLN 2025-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1395942/000139594226000005/exhibit991-q42025earningsr.htm",
+  "net": 59500000,
+  "year": [
+   177700000,
+   -0.96,
+   -0.96
+  ],
+  "eps": [
+   -1.77,
+   -1.77
+  ],
+  "html": [
+   "<table>",
+   "<tr><td colspan=3></td><td colspan=9>Three Months EndedDecember 31,</td><td colspan=3></td><td colspan=9>Year EndedDecember 31,</td></tr>",
+   "<tr><td colspan=3></td><td colspan=3>2025</td><td colspan=3></td><td colspan=3>2024</td><td colspan=3></td><td colspan=3>2025</td><td colspan=3></td><td colspan=3>2024</td></tr>",
+   "<tr><td colspan=3>Operating revenues</td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td></tr>",
+   "<tr><td colspan=3>Operating expenses</td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td></tr>",
+   "<tr><td colspan=3>Other expense (income), net</td><td colspan=2>0.9</td><td></td><td colspan=3></td><td colspan=2>5.4</td><td></td><td colspan=3></td><td colspan=2>(13.7)</td><td></td><td colspan=3></td><td colspan=2>2.5</td><td></td></tr>",
+   "<tr><td colspan=3>Income from discontinued operations, net of income taxes</td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td></tr>",
+   "<tr><td colspan=3>Net income</td><td>$</td><td>59.5</td><td></td><td colspan=3></td><td>$</td><td>52.3</td><td></td><td colspan=3></td><td>$</td><td>177.7</td><td></td><td colspan=3></td><td>$</td><td>109.9</td><td></td></tr>",
+   "<tr><td colspan=3>Amounts from continuing operations attributable to common stockholders</td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td></tr>",
+   "<tr><td colspan=3>Net income (loss) per share - basic</td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td></tr>",
+   "<tr><td colspan=3>Income from discontinued operations</td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td></tr>",
+   "<tr><td colspan=3>Net income (loss) per share - basic</td><td>$</td><td>(1.77)</td><td></td><td colspan=3></td><td>$</td><td>0.29</td><td></td><td colspan=3></td><td>$</td><td>(0.96)</td><td></td><td colspan=3></td><td>$</td><td>0.46</td><td></td></tr>",
+   "<tr><td colspan=3>Net income (loss) per share - diluted</td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td><td colspan=3></td></tr>",
+   "<tr><td colspan=3>Income from discontinued operations</td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td><td colspan=3></td><td colspan=2>—</td><td></td></tr>",
+   "<tr><td colspan=3>Net income (loss) per share - diluted</td><td>$</td><td>(1.77)</td><td></td><td colspan=3></td><td>$</td><td>0.29</td><td></td><td colspan=3></td><td>$</td><td>(0.96)</td><td></td><td colspan=3></td><td>$</td><td>0.45</td><td></td></tr>",
+   "</table>"
+  ]
+ },
+ "DDOG 2019-12-31": {
+  "url": "https://www.sec.gov/Archives/edgar/data/1561550/000156459020004607/ddog-ex991_6.htm",
+  "net": 891000,
+  "year": [
+   -16710000,
+   -0.12,
+   -0.12
+  ],
+  "eps": [
+   0.0,
+   0.0
+  ],
+  "html": [
+   "<table>",
+   "<tr><td></td><td></td><td colspan=6>Three Months</td><td></td><td></td><td colspan=6>Year</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=6>Ended December 31,</td><td></td><td></td><td colspan=6>Ended December 31,</td><td></td></tr>",
+   "<tr><td></td><td></td><td colspan=2>2019</td><td></td><td></td><td colspan=2>2018</td><td></td><td></td><td colspan=2>2019</td><td></td><td></td><td colspan=2>2018</td><td></td></tr>",
+   "<tr><td>Operating expenses:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Other income, net</td><td></td><td></td><td>3,518</td><td></td><td></td><td></td><td>181</td><td></td><td></td><td></td><td>4,164</td><td></td><td></td><td></td><td>793</td><td></td></tr>",
+   "<tr><td>Net income (loss)</td><td></td><td>$</td><td>891</td><td></td><td></td><td>$</td><td>(6,587</td><td>)</td><td></td><td>$</td><td>(16,710</td><td>)</td><td></td><td>$</td><td>(10,762</td><td>)</td></tr>",
+   "<tr><td>Net income (loss) per share - basic</td><td></td><td>$</td><td>0.00</td><td></td><td></td><td>$</td><td>(0.09</td><td>)</td><td></td><td>$</td><td>(0.12</td><td>)</td><td></td><td>$</td><td>(0.15</td><td>)</td></tr>",
+   "<tr><td>Net income (loss) per share - diluted</td><td></td><td>$</td><td>0.00</td><td></td><td></td><td>$</td><td>(0.09</td><td>)</td><td></td><td>$</td><td>(0.12</td><td>)</td><td></td><td>$</td><td>(0.15</td><td>)</td></tr>",
+   "<tr><td>Weighted average shares used in calculating net income (loss) per share:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>Basic</td><td></td><td></td><td>294,515</td><td></td><td></td><td></td><td>74,640</td><td></td><td></td><td></td><td>139,873</td><td></td><td></td><td></td><td>70,951</td><td></td></tr>",
+   "<tr><td>Diluted</td><td></td><td></td><td>327,333</td><td></td><td></td><td></td><td>74,640</td><td></td><td></td><td></td><td>139,873</td><td></td><td></td><td></td><td>70,951</td><td></td></tr>",
+   "<tr><td>(1) Includes stock-based compensation expense as follows:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "<tr><td>(2) Includes amortization of acquired intangibles as follows:</td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td><td></td></tr>",
+   "</table>"
+  ]
+ }
+}
