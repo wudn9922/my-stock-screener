@@ -1190,7 +1190,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "margin-year", "demand-drop", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -2258,9 +2258,17 @@ def build_prompt(public, news, segments, row=None):
     if any(fact["kind"] == "margin-year" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-year quantitativeSource is computed by the program: how much yearly net earnings fall if "
-                  "毛利率 drops as much as in the company's own worse years. When your risk is dearer materials or wages, price cuts, "
+                  "毛利率 (for a bank or insurer, the pre-tax profit on its assets) drops as much as in the company's own worse years. When your risk is dearer materials or wages, price cuts, "
                   "a price war, tariffs, the exchange rate or a weaker product mix, cite it alone instead of earnings-history, use its "
                   "number as the ratio, and say when that last happened and from what margin to what. Input:\n" + delimiter)
+    if any(fact["kind"] in ("loss-year", "spread-year") for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A loss-year quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "credit losses (呆帳) or claims (理賠) return to the level of this company's own worse years; a spread-year one, if "
+                  "net interest income (利差) does. When your risk is bad loans, borrowers in trouble, disasters or lawsuits that raise "
+                  "claims, cite the loss-year one alone; when it is lower lending rates or dearer deposits, the spread-year one. Use "
+                  "its number as the ratio, say what the level is now and what it was in that bad year, and which loans, clients or "
+                  "policies in the evidence could bring it back. Input:\n" + delimiter)
     if any(fact["kind"] == "other-income" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An other-income quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2401,6 +2409,8 @@ def build_prompt(public, news, segments, row=None):
 
 
 RISK_WORDS = (
+    ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
+    ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
     ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
     ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
@@ -3701,7 +3711,8 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     monthly = monthly_revenue(public["symbol"], current.date()) if public["market"] == "TW" else None
     facts = ((quantitative.earnings_trend_receipts(public, current.date(), releases=releases) if swollen is None else [])
              + quantitative.own_size_receipts(public, current.date(), months=(monthly or {}).get("yoy"),
-                                              divested=bool(why and discussion.sold_business_line(why["excerpt"])))
+                                              divested=bool(why and discussion.sold_business_line(why["excerpt"])),
+                                              losses=sec_releases.load_losses(public))
              + quantitative.interest_and_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
@@ -3773,7 +3784,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "margin-year", "demand-drop", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
