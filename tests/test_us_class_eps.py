@@ -401,6 +401,20 @@ class StepTests(unittest.TestCase):
         self.assertTrue(0 < len(done) < 10)
         self.assertIn("2026q3", done)
 
+    def test_the_first_fill_waits_for_a_data_set_that_fails_but_not_for_ever(self):
+        def answer(name):
+            return self.zip if name == "2026q1" else 503 if name == "2012q1" else data_set([], [])
+        for _ in range(2):          # the second run reads nothing new
+            _, said = self.run_step(answer)
+            self.assertIn("before the first fill", said)
+            self.assertEqual(self.eps(), [None, 10.92, 4.34])
+        store = json.loads(self.store.read_text())
+        for entry in store["done"].values():
+            entry["on"] = step.classes.days_before(NOW.date().isoformat(), step.PATIENCE_DAYS)
+        self.store.write_text(json.dumps(store))
+        self.run_step(answer)
+        self.assertEqual(self.eps(), [9.06, 10.92, 4.34])
+
     def test_a_failed_download_keeps_what_there_is_and_is_tried_again(self):
         for problem in (503, Response(self.zip, size=10 ** 6), b"<html>Request Rate Threshold Exceeded</html>"):
             with self.subTest(problem):

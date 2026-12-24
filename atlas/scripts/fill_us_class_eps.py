@@ -31,6 +31,7 @@ COVER_URL = "https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/R1.htm"
 STORE = "../.cache/us-class-eps.json"
 VERSION = 1                     # a new reading rule reads every quarter again
 HISTORY_QUARTERS = 61           # 15 years of filings, and the reports of the oldest periods
+PATIENCE_DAYS = 14              # the first fill waits this long for data sets that cannot be read
 BUDGET_SECONDS = 210            # no data set is begun that would end after this
 DOWNLOAD_SECONDS = 120          # one file (60-130 MB)
 MAX_COVERS, COVER_SECONDS = 150, 60
@@ -222,8 +223,10 @@ def run(out, path, now, client, ciks_of, opener=urllib.request.urlopen, clock=ti
     names = quarters(now.date())
     left = sum(name not in store["done"] for name in names)
     # Older reports can show a split or a wrong tag, and a filled cell stays: the first fill waits for the whole history
-    # (the two newest sets may not be published yet), unless nothing more could be read
-    if read and any(name not in store["done"] for name in names[2:]):
+    # (the two newest sets may not be published yet), but not for ever for one that cannot be read
+    begun = min((fin.parse_day(entry["on"]) for entry in store["done"].values()), default=now.date())
+    if any(name not in store["done"] for name in names[2:]) and (now.date() - begun).days < PATIENCE_DAYS:
+        save()
         print(f"SEC class EPS: {read} data sets read, {left} to go before the first fill; {clock() - started:.0f} s")
         return cells, reasons
     try:
