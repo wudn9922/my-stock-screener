@@ -55,14 +55,14 @@ function ArchiveStaleUS({ audit }: { audit: NonNullable<DataStatus["archiveStale
       <p>現行名單 {(audit.count - audit.signalOnly).toLocaleString("zh-TW")} 檔，另有近期訊號 {audit.signalOnly} 檔不在名單內，不計入全市場分母。</p>
       {audit.count > 0 && <ul className="data-status-list">
         {(Object.keys(counts) as (keyof typeof STALE_US_LABELS)[]).map(reason =>
-          <li key={reason}>{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
+          <li key={reason} className="data-status-line">{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
       </ul>}
       {audit.sourceRevision && (counts["us-source-revision"] ?? 0) > 0 && (
         <HelpDisclosure label="來源修正暫緩細分">
           <p>以下是上次拒收原因，不代表已查明是除息或拆併股。</p>
           <ul className="data-status-list">
             {(Object.entries(audit.sourceRevision.reasonCounts) as [keyof typeof SOURCE_REVISION_LABELS, number][]).map(([reason, count]) =>
-              <li key={reason}>{SOURCE_REVISION_LABELS[reason]} {count.toLocaleString("zh-TW")} 檔</li>)}
+              <li key={reason} className="data-status-line">{SOURCE_REVISION_LABELS[reason]} {count.toLocaleString("zh-TW")} 檔</li>)}
           </ul>
           <p>現行名單中：等待重試 {audit.sourceRevision.cooldown.toLocaleString("zh-TW")} 檔 · 已可重試 {audit.sourceRevision.due.toLocaleString("zh-TW")} 檔。
             其中等待重試的 {audit.sourceRevision.legacyEligible.toLocaleString("zh-TW")} 檔曾被舊開高低規則擋住，可優先重新核對，不代表資料已回補。</p>

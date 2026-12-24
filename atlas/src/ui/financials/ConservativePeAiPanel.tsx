@@ -4,7 +4,7 @@ import { fetchScenario, naturalizeScenarioNarrative, ScenarioCitationUnavailable
 function citationDayLabel(source: string, period: string): string {
   if (source === 'official-monthly') return '查詢日（台北）';
   if (source === 'official-quarterly') return '查詢日（來源僅 UTC 日期）';
-  if (source === 'official-quarterly-trend' || source === 'official-quarterly-history' || source === 'official-quarterly-margin' || source === 'official-quarterly-demand' || source === 'official-quarterly-debt') return period.endsWith('FY') ? '年度結束日' : '季底';
+  if (source === 'official-quarterly-trend' || source === 'official-quarterly-history' || source === 'official-quarterly-margin' || source === 'official-quarterly-margin-year' || source === 'official-quarterly-other-income' || source === 'official-quarterly-demand' || source === 'official-quarterly-debt') return period.endsWith('FY') ? '年度結束日' : '季底';
   return '公布日';
 }
 
@@ -69,7 +69,7 @@ export function ConservativePeAiPanel({ symbol, baseline, price }: {
           'official-filing': '官方申報文件', 'official-issuer-release': '公司營收公告',
           'official-mops-annual': '公開資訊觀測站年報', 'official-issuer-annual': '公司公開年報', 'official-monthly': '官方月營收',
           'official-quarterly': '官方季報累計營收', 'official-quarterly-trend': '季報獲利趨勢（程式計算）',
-          'official-quarterly-history': '公司歷史壞年份（程式計算）', 'official-quarterly-margin': '近期獲利率下滑（程式計算）', 'official-quarterly-demand': '營收下滑（程式計算）', 'official-quarterly-debt': '借款利息增加（程式計算）',
+          'official-quarterly-history': '公司歷史壞年份（程式計算）', 'official-quarterly-margin': '近期獲利率下滑（程式計算）', 'official-quarterly-margin-year': '毛利率重演壞年份（程式計算）', 'official-quarterly-other-income': '業外或一次性收益消失（程式計算）', 'official-quarterly-demand': '營收下滑（程式計算）', 'official-quarterly-debt': '借款利息增加（程式計算）',
           'official-product-sales': '單一產品停賣（程式計算）', article: '新聞正文',
         })[item.source]}</a>{item.period && ` · ${citationDayLabel(item.source, item.period)} ${item.date}`}：{item.excerpt}
       </li>)}

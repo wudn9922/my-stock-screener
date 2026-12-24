@@ -151,3 +151,12 @@
 @media (max-width: 480px) { .financials-audit-counts { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .financials-audit-stuck { list-style: none; margin: 0; padding: 0; font-size: 12px; line-height: 1.7; }
 .financials-audit-stuck li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; }
+
+/* Desktop: the long lists fill the width in columns instead of one short item per row. */
+@media (min-width: 1100px) {
+  .data-status-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); align-items: start; column-gap: 32px; }
+  .data-status-list > li { min-width: 0; border-top: 1px solid var(--border); }
+  .data-status-list > .data-status-line { padding: 10px 0; }
+  /* One label may wrap: keep the four numbers on one line. */
+  .financials-audit-counts > div { display: flex; flex-direction: column; justify-content: space-between; }
+}

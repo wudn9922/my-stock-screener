@@ -369,6 +369,7 @@ class TaiwanEvidenceTests(unittest.TestCase):
         original = mops.load_evidence
         with patch.object(mops, "load_evidence", side_effect=lambda p, c, **k: original(p, c, cache=self.cache, **k)), \
              patch.object(pe, "news_items", side_effect=pe.RssUnavailable("rss-http-503")), \
+             patch("scripts.conservative_pe_quantitative.own_size_receipts", return_value=[]), \
              patch("scripts.conservative_pe_quantitative.earnings_history_receipts", return_value=[]):
             public, receipts, segments = pe.evidence_for(PUBLIC, Mock(), sec, NOW)
         self.assertIsNone(segments)

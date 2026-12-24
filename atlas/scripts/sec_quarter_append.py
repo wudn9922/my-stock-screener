@@ -10,6 +10,7 @@ year cannot give is left out when the next first quarter proves itself.
 from copy import deepcopy
 
 import build_financials as fin
+import sec_bank_revenue as bank
 import sec_merge
 import sec_parse
 from refresh_sec_eps_gaps import EPS, append_row, eligible, evidence, receipt_annual_end
@@ -23,6 +24,7 @@ ANCHOR = (*CORE, "dilutedShares", "epsDiluted", "equity", "totalAssets", "operat
 QUARTER_DAYS = tuple(days + 1 for days in sec_parse.QUARTER_DAYS)
 SCOPE_ROWS = {"quarterly": 8, "annual": 4}
 SCOPE_RATIO = 2
+OTHER = {"annual": "quarterly", "quarterly": "annual"}
 
 
 class Held(Exception):
@@ -58,6 +60,8 @@ def check_anchor(row, filed):
         stored, sec = row["values"].get(name), filed["values"].get(name)
         if stored is None or sec is None or sources.get(name, "sec") != "sec":
             continue
+        if name == "revenue" and stored != sec and (bank.computed(row) or bank.computed(filed)):
+            continue            # a bank's computed revenue is no filed figure: another definition is no conflict
         # Two subtractions of one year may round differently; a filed figure has to be identical
         if stored == sec or (row["fq"] == 4 and name in sec_parse.ADDITIVE_FIELDS
                              and fin.relative_change(stored, sec) <= sec_parse.RESTATED_MIN_CHANGE):
@@ -88,7 +92,14 @@ def check_scope(rows, kind, new, parsed):
     for name in CORE:
         if new["values"].get(name) is None:
             continue
+        if name == "revenue" and bank.computed(new):
+            if not bank.fits(kind, {kind: [*rows, new], OTHER[kind]: []}, len(rows), parsed.bank_revenue):
+                bank.drop(new)
+            continue
         stored = [row for row in recent if row["values"].get(name) is not None]
+        if name == "revenue" and stored and bank.computed(stored[-1]) and not bank.agrees(new, parsed.bank_revenue[kind]):
+            del new["values"][name]     # the bank now tags another definition of its revenue
+            continue
         known = {tag for row in stored
                  for tag in parsed.period_concepts.get((kind, actual_end(row)), {}).get(name, [])}
         if set(concepts.get(name, [])) <= known:
@@ -136,6 +147,10 @@ def filed_receipt(facts, parsed, kind, new, fy, fq, today):
         return evidence(facts, parsed, kind, new, fy, fq, today, fields=(*core, *names), quarter_days=QUARTER_DAYS)
 
     receipt = proof()
+    if not receipt and bank.computed(new):      # one filing did not state both lines; the period stands without them
+        bank.drop(new)
+        core = tuple(name for name in core if name != "revenue")
+        receipt = proof()
     if not receipt:
         raise Held("filing-unverified")
     for name in fin.PER_SHARE_FIELDS:
@@ -182,19 +197,24 @@ def fourth_quarter(facts, parsed, rows, new, year, fy, filer_fy, today):
         raise Held("quarter-gap")
     for name in sec_parse.ADDITIVE_FIELDS:
         value, total = new["values"].get(name), year["values"].get(name)
+        tags = parsed.period_concepts["annual", year["end"]].get(name, [])
+        summed = name == "revenue" and (bank.computed(new) or bank.computed(year))
+        if summed:              # the quarter and its year on one definition
+            total, tags = parsed.bank_revenue["annual"].get(year["end"]), [bank.CONCEPT]
         parts = [row["values"].get(name) if (row["extra"].get("fieldSrc") or {}).get(name, "sec") == "sec" else None
                  for row in quarters]
         known = total is not None and None not in parts
         fits = known and value is not None and abs(sum(parts) + value - total) <= sec_parse.Q4_TOLERANCE * max(
             abs(total), sum(abs(part) for part in parts))
-        tags = parsed.period_concepts["annual", year["end"]].get(name, [])
         changed = known and (recast(facts, tags, name, receipt) or year_recast(facts, tags, name, year["end"]))
-        if name in CORE and known and changed:
+        if name in CORE and known and changed and not summed:
             raise Held("restated")
-        if name in CORE and known and not fits:
+        if name in CORE and known and not fits and not summed:
             raise Held("q4-unreconciled")
         if not fits or changed:
             new["values"].pop(name, None)
+            if summed:
+                bank.drop(new)
     if new["values"].get("netIncome") is None:
         raise Held("q4-unreconciled")
     for name in EPS:            # only fill_q4_eps may derive it, from the stored basis

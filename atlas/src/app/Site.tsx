@@ -439,7 +439,9 @@ export function Site() {
           <RouteBoundary key={`mexc:${route.market}:${route.pair}`}>
             {route.market && route.pair
               ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} onBack={chartBack} /></Suspense>
-              : <><button type="button" className="ghost-button" onClick={chartBack}>返回</button><p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p></>}
+              : <PageState kind="empty" title="這個連結沒有有效的 MEXC 交易對" message="請返回持股重新選擇。">
+                <button type="button" className="ghost-button" onClick={chartBack}>返回</button>
+              </PageState>}
           </RouteBoundary>
         )}
         {unsupportedStock && <PageState kind="empty" title={`${stockSymbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>

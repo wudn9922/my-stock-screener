@@ -24,12 +24,13 @@ import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
-from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures, resolve_user_agent
+from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures, facts_archive, resolve_user_agent
 from sec_merge import read_index
 
 STATE = fin.FOREIGN_COVERAGE_KEY
 BUDGET_SECONDS = 150
 MAX_FACTS = 180                      # about 0.85 s per company
+ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
@@ -254,6 +255,8 @@ if __name__ == "__main__":
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     # An HTTP refusal stops the run rather than retrying the same service.
     sec = SecClient(resolve_user_agent({"SEC_USER_AGENT": agent}), backoff=(), stop_on_forbidden=True,
-                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
+                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP)),
+                    archive=facts_archive(os.environ)) if agent else None
     moment = datetime.now(timezone.utc).replace(microsecond=0)
-    print("Foreign statements:", json.dumps(run(report_dir, out_dir, moment, sec, yahoo_timeseries(moment))))
+    print("Foreign statements:", json.dumps(run(report_dir, out_dir, moment, sec, yahoo_timeseries(moment),
+                                            **(ARCHIVE_LIMITS if sec and sec.archive else {}))))

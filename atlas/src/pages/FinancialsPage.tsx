@@ -45,8 +45,9 @@ import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { CHART_PERIODS, adrEpsNote, buildView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import { CHART_PERIODS, adrEpsNote, bankRevenueNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/financials.css';
+import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
 import { dataHealth, financialHistoryEntry } from '../report/dataHealth';
 
 export interface FinancialsPageProps extends PageProps {
@@ -122,12 +123,12 @@ function reportSymbols(report: Report | null): LocalSymbol[] {
 
 /**
  * Why some cards show less for this company (bank statement format, ADR EPS, cumulative quarters).
- * foreignOrdinaryEps confirms this view actually uses ordinary-share EPS.
+ * foreignOrdinaryEps confirms this view actually uses ordinary-share EPS; revenueNote says how a bank's revenue was added up.
  */
-function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodKind, foreignOrdinaryEps: boolean): string | null {
+function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodKind, foreignOrdinaryEps: boolean, revenueNote: string | null): string | null {
   const bank = issues.includes('financial-sector-format');
   if (group === 'growth') {
-    const notes: string[] = [];
+    const notes: string[] = revenueNote ? [revenueNote] : [];
     if (foreignOrdinaryEps) notes.push('外國發行人：EPS 為每普通股，非每 ADR。');
     if (kind === 'quarterly' && issues.includes('quarterly-ytd-suspected')) notes.push('季度數字疑似為年初累計值，季度長條可能逐季遞增，請以年度為主。');
     return notes.join('') || null;
@@ -254,15 +255,28 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
   // 公告／還原: offered only when a 配股 or split changes some period's EPS; otherwise both are the same figures.
   const restating = useMemo(() => (displayHistory ? hasEpsRestatement(displayHistory) : false), [displayHistory]);
   const epsBasis: EpsDisplayBasis = restating ? epsBasisChoice : 'restated';
-  const annualView = useMemo(() => (displayHistory ? buildView(displayHistory, 'annual', undefined, epsBasis) : null), [displayHistory, epsBasis]);
+  const [gapsFile, setGapsFile] = useState<StatementGapsFile | null>(null);
+  const wantsGaps = history?.market === 'US';
+  useEffect(() => {
+    if (!wantsGaps) return;
+    let active = true;
+    void loadStatementGaps().then((file) => {
+      if (active) setGapsFile(file);
+    });
+    return () => {
+      active = false;
+    };
+  }, [wantsGaps]);
+  const gaps = useMemo(() => (wantsGaps && key ? statementGapsFor(gapsFile, key) : null), [wantsGaps, gapsFile, key]);
+  const annualView = useMemo(() => (displayHistory ? explainView(buildView(displayHistory, 'annual', undefined, epsBasis), gaps) : null), [displayHistory, epsBasis, gaps]);
   const quarterlyView = useMemo(
-    () => (displayHistory && showQuarterly ? buildView(displayHistory, 'quarterly', undefined, epsBasis) : null),
-    [displayHistory, showQuarterly, epsBasis],
+    () => (displayHistory && showQuarterly ? explainView(buildView(displayHistory, 'quarterly', undefined, epsBasis), gaps) : null),
+    [displayHistory, showQuarterly, epsBasis, gaps],
   );
   // The chart range applies to the period type on screen; the summary tiles keep the default annual window.
   const view = useMemo(
-    () => (displayHistory ? buildView(displayHistory, effectiveKind, span, epsBasis) : null),
-    [displayHistory, effectiveKind, span, epsBasis],
+    () => (displayHistory ? explainView(buildView(displayHistory, effectiveKind, span, epsBasis), gaps) : null),
+    [displayHistory, effectiveKind, span, epsBasis, gaps],
   );
 
   useEffect(() => {
@@ -347,7 +361,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         view={view}
         metric={metricOf[group.id] ?? group.metrics.find((id) => view.metrics[id].window.some((i) => view.metrics[id].values[i] !== null)) ?? group.metrics[0]!}
         onMetric={(id) => setMetricOf((current) => ({ ...current, [group.id]: id }))}
-        note={cardNote(group.id, issues, effectiveKind, foreignOrdinaryEps)}
+        note={cardNote(group.id, issues, effectiveKind, foreignOrdinaryEps, bankRevenueNote(history, effectiveKind))}
         defaultOpen={OPEN_GROUPS.includes(group.id)}
         summary={cardSummaryLine(view, group.metrics, history.currency)}
       />
@@ -356,7 +370,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
     const folded = METRIC_GROUPS.filter((group) => !OPEN_GROUPS.includes(group.id));
     body = (
       <>
-        {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} />}
+        {showQuarterly && quarterlyView && <QuarterStrip history={displayHistory} quarterly={quarterlyView} gaps={gaps} />}
         {restating && (
           <EpsBasisToggle
             basis={epsBasis}
@@ -368,7 +382,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           />
         )}
         {mode === 'table' ? (
-          <StatementTable history={displayHistory} view={view} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
+          <StatementTable history={displayHistory} view={view} gaps={gaps} epsBasis={epsBasis} statement={routeStatement} onStatement={onStatement} />
         ) : (
           <>
             <SpanControl
