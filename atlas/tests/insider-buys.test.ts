@@ -18,6 +18,15 @@ describe('SEC insider buys', () => {
     expect(parseInsiderBuys({ ...report, stocks: {} })).not.toBeNull();
     expect(parseInsiderBuys({ ...report, stocks: { NVDA: { ...report.stocks.NVDA, clusterBuy: true } } })).toBeNull();
   });
+  it('retains an explicit partial filing window and refuses future or impossible coverage', () => {
+    const coverage = { partialWindow: true, from: '2026-10-30', through: day, targetDate: day,
+      coveredTradingDays: 20, expectedTradingDays: 21, coverageRatio: 20 / 21 };
+    const snapshot = { ...report, incomplete: true, coverage };
+    expect(parseInsiderBuys(snapshot)?.coverage).toEqual(coverage);
+    expect(parseInsiderBuys({ ...snapshot, coverage: { ...coverage, through: '2026-12-01' } })).toBeNull();
+    expect(parseInsiderBuys({ ...snapshot, coverage: { ...coverage, coveredTradingDays: 22 } })).toBeNull();
+    expect(parseInsiderBuys({ ...report, coverage })).toBeNull();
+  });
   it('serializes, removes, and applies the US-only filter, failing closed without a report', () => {
     const state = parseFilters('ib:1');
     const items = ['BRK.B', 'NVDA', 'AAPL'].map(symbol => groupItemSchema.parse({ symbol, name: symbol, status: 'matched', close: 10, changePct: 0 }));

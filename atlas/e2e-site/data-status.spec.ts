@@ -724,3 +724,20 @@ test("Taipei daytime keeps stale and retained extended quotes in the summary", a
   await expect(summary).toContainText("1 項更新失敗但仍有效");
   await expect(summary).toContainText("正常 1／共 2 項");
 });
+
+test("the incident's archived coverage row surfaces both markets and its actual audit time", async ({ page }) => {
+  const incident = JSON.parse(readFileSync(new URL("../../tests/fixtures/archive-holds-20261223.json", import.meta.url), "utf8"));
+  await page.clock.setFixedTime(new Date(incident.checkedAt));
+  await mockSite(page);
+  await page.route("**/report/data-status.json", route => route.fulfill({ json: { ...payload, generatedAt: incident.checkedAt,
+    sources: [incident.expectedRow], workflows: [] } }));
+  await page.goto("./?page=console&view=status");
+  const row = page.locator(".data-status-source").filter({ hasText: "K 線暫停更新" });
+  await expect(row.locator("summary")).toContainText("延遲");
+  await expect(row.locator("summary")).toContainText("查核時間");
+  await row.locator("summary").click();
+  await expect(row).toContainText("台股 41 檔（已知最久 12 個交易日）");
+  await expect(row).toContainText("美股 387 檔（已知最久 13 個交易日）");
+  await expect(row).not.toContainText(/資料日 未提供|應更新至無法判定|落後 未知 個交易日/);
+  await expect(page.locator(".data-status-summary")).toContainText("1 項延遲");
+});

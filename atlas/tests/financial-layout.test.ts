@@ -1,9 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { parseFinancials, type FinancialHistory } from '../src/fundamentals/FinancialHistory';
+import { parseFinancials, parseSeries, type FinancialHistory } from '../src/fundamentals/FinancialHistory';
 import { METRIC_GROUPS, METRICS } from '../src/fundamentals/financialMetrics';
 import {
+  bankRevenueNote,
   buildView,
   cardSummaryLine,
   keyMetricsSummary,
@@ -219,6 +220,21 @@ describe('当季财报 strip', () => {
     data.quality.issues.push('financial-sector-format');
     const html = renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
     expect(html).toContain('金融業毛利率不適用');
+  });
+
+  it('says how the revenue of a bank that files no total was added up, and only then', () => {
+    const data = history([], quarters());
+    const strip = () => renderToStaticMarkup(createElement(QuarterStripCard, { history: data, quarterly: buildView(data, 'quarterly') }));
+    const note = '銀行營收＝淨利息收入＋非利息收入';
+    expect(strip()).not.toContain(note);
+    expect(bankRevenueNote(data, 'quarterly')).toBeNull();
+    data.quarterly.bankRevenue = data.quarterly.end.map((_, i, all) => i === all.length - 1);
+    expect(strip()).toContain(note);
+    expect(renderToStaticMarkup(createElement(StatementTable, { history: data, view: buildView(data, 'quarterly') }))).toContain(note);
+    expect(bankRevenueNote(data, 'quarterly', 0)).toBeNull();
+    expect(bankRevenueNote(data, 'annual')).toBeNull();
+    expect(parseSeries({ end: ['2025-12-31', '2026-03-31'], revenueConcept: ['InterestIncomeExpenseNet+NoninterestIncome', null], values: {} },
+      'quarterly').bankRevenue).toEqual([true, false]);
   });
 
   it('recognizes gross margin as not applicable when all quarters lack gross profit, even without a sector flag', () => {

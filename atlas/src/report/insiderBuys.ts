@@ -13,8 +13,16 @@ const purchases = z.object({
   row.lastDate === row.insiders.reduce((latest, owner) => owner.lastDate > latest ? owner.lastDate : latest, '') &&
   (!row.clusterBuy || row.insiderCount >= 3));
 const report = z.object({
+  coverage: z.object({
+    partialWindow: z.literal(true), from: date, through: date, targetDate: date,
+    coveredTradingDays: z.number().int().positive(), expectedTradingDays: z.number().int().positive().max(30),
+    coverageRatio: z.number().min(0).max(1),
+  }).optional(),
   version: z.literal(1), source: z.literal('SEC Form 4'), asOf: date, incomplete: z.literal(true).optional(), stocks: z.record(symbol, purchases),
-}).refine(file => Object.values(file.stocks).every(row => row.lastDate <= file.asOf));
+}).refine(file => Object.values(file.stocks).every(row => row.lastDate <= file.asOf) &&
+  (!file.coverage || (file.incomplete && file.coverage.through === file.asOf &&
+    file.coverage.from <= file.asOf && file.asOf <= file.coverage.targetDate &&
+    file.coverage.coveredTradingDays <= file.coverage.expectedTradingDays)));
 
 export type InsiderBuys = z.infer<typeof report>;
 export const INSIDER_CLUSTER_LABEL = '近 30 天內部人集體買進';

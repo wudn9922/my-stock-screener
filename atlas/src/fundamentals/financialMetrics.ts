@@ -37,6 +37,8 @@ export interface MetricResult {
   notes: string[];
   /** Why the value is null, when it is. */
   reason?: string;
+  /** Why the source itself has no such figure (explainView); also inside `reason`. */
+  why?: string;
   /** Effective tax rate below 0% or above 60%: shown as is but flagged. */
   abnormal?: boolean;
   /** Which operating income line an OI-based metric used. */

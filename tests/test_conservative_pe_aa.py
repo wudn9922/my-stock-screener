@@ -389,7 +389,7 @@ class MainTests(unittest.TestCase):
             output = Path(directory) / "reports"
             output.mkdir()
             answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="groq-qwen", model="qwen/qwen3.8-27b")
-            m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
+            m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                    "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test",
@@ -582,7 +582,7 @@ class GeminiDiscoveryTests(unittest.TestCase):
             output.mkdir()
             if existing:
                 answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=existing[0], model=existing[1])
-                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
+                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                        "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "GEMINI_API_KEY": KEY}

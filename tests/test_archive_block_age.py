@@ -82,6 +82,57 @@ class SessionAgeTests(TestCase):
             self.assertNotIn("extraneous", shown["samples"][0])
             self.assertNotIn(age.FIELD, rows["archive-tw"])
 
+    def test_health_row_counts_both_markets_and_discloses_unknown_ages(self):
+        at = instant("2026-12-23T10:25:00")
+        rows = {"TW": {f"{2000+i}.TW": held(instant("2026-12-07T06:01:00")) for i in range(41)},
+                "US": {f"US{i}": held(instant("2026-12-04T22:01:00")) for i in range(387)}}
+        report = {m: {"scope": "full", "archiveBlockAge": age.measure(v, m, at)} for m, v in rows.items()}
+        result = build_data_status.archive_hold_health(report, {}, at)
+        self.assertEqual(result["status"], "late")
+        self.assertEqual([(k, v["count"], v["maxKnownSessions"]) for k, v in result["markets"].items()],
+                         [("TW", 41, 12), ("US", 387, 12)])
+        empty = {"TW": {"scope": "full", "archiveBlockAge": age.measure({}, "TW", at)},
+                 "US": {"scope": "full", "archiveBlockAge": age.measure({}, "US", at)}}
+        self.assertEqual(build_data_status.archive_hold_health(empty, {}, at)["status"], "ok")
+        short = {str(i): held(instant("2026-12-21T22:00:00")) for i in range(12)}
+        empty["US"]["archiveBlockAge"] = age.measure(short, "US", at)
+        short_status = build_data_status.archive_hold_health(empty, {}, at)
+        self.assertEqual(short_status["status"], "ok")
+        self.assertEqual(short_status["markets"]["US"]["maxKnownSessions"], 1)
+        short["UNKNOWN"] = {"archiveAdjustmentBlocked": True}
+        empty["US"]["archiveBlockAge"] = age.measure(short, "US", at)
+        incomplete = build_data_status.archive_hold_health(empty, {}, at)
+        self.assertEqual(incomplete["status"], "missing")
+        self.assertIn("1 檔起始時間不明", incomplete["reason"])
+        self.assertNotEqual(build_data_status.archive_hold_health({}, {}, at)["status"], "ok")
+
+    def test_incident_snapshot_is_the_same_health_row_the_public_site_accepts(self):
+        # Only public hold diagnostics from generated 1c679fd27eab; not a fresh online call.
+        incident = json.loads((Path(__file__).parent / "fixtures/archive-holds-20261223.json").read_text())
+        with tempfile.TemporaryDirectory() as directory:
+            report = Path(directory) / "docs/report"
+            report.mkdir(parents=True)
+            (report / "universe.json").write_text(json.dumps(incident["universe"]))
+            built = build_data_status.build(directory, now=datetime.fromisoformat(incident["checkedAt"]))
+        row = next(s for s in built["sources"] if s["id"] == "archive-holds")
+        self.assertEqual(row, incident["expectedRow"])
+        self.assertEqual(row["status"], "late")
+        self.assertEqual([(k, v["count"], v["maxKnownSessions"]) for k, v in row["markets"].items()],
+                         [("TW", 41, 12), ("US", 387, 13)])
+
+    def test_health_row_replays_preupgrade_same_run_but_rejects_unrelated_observations(self):
+        at = instant("2026-12-23T10:25:00")
+        legacy = {"version": 1, "observedAt": age.stamp(at), "thresholdSessions": 3,
+                  "overdueCount": 34, "unknownAgeCount": 0, "samples": [
+                      {"symbol": "4304.TWO", "blockedSince": "2026-12-07T03:00:00Z", "overdueSessions": 12}]}
+        markets = {"TW": {"scope": "full", age.FIELD: legacy}}
+        held_inputs = {"archiveTW": {"count": 41, "observedAt": "2026-12-23T09:40:00Z"}}
+        status = build_data_status.archive_hold_health(markets, held_inputs, at)
+        self.assertEqual(status["markets"]["TW"]["count"], 41)
+        self.assertEqual(status["markets"]["TW"]["maxKnownSessions"], 12)
+        held_inputs["archiveTW"]["observedAt"] = "2026-12-22T09:40:00Z"
+        self.assertNotIn("TW", build_data_status.archive_hold_health(markets, held_inputs, at)["markets"])
+
 
 class BlockRecoveryTests(_ArchiveCase):
     def job(self, at):
@@ -181,3 +232,75 @@ class BlockRecoveryTests(_ArchiveCase):
         self.assertEqual((result["added"], result["corrected"]), (5, 0))
         self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), current + missed)
         self.assertEqual(ka.apply_operations(self.archive, resolved, now=later)["added"], 0)
+
+    def test_eleven_session_hold_forces_full_period_and_clears_only_after_complete_tail(self):
+        started, now = instant("2026-12-03T22:00:00"), instant("2026-12-18T22:00:00")
+        prefix = [row("2026-12-02"), row("2026-12-03")]
+        dates = sorted(day for day in bu.sessions.exchange_sessions("us", "2026-12-04", "2026-12-18")
+                       if "2026-12-04" <= day <= "2026-12-18")
+        self.assertEqual(len(dates), 11)
+        tail = [row(day, 101) for day in dates]
+        self.seed(rows=prefix)
+        self.cache_rows("AAPL", prefix, now=started)
+        job = self.job(now)
+        job.entry("AAPL").update(held(started))
+        job.entry("AAPL")["retryAfter"] = "2026-12-19"
+        self.assertEqual(job.plan(), [])  # the age threshold never overrides source cooldown
+        del job.entry("AAPL")["retryAfter"]
+        self.assertEqual(job.plan(), [("AAPL", "full", "adjusted")])
+        self.assertIn("AAPL", job.long_held)
+        # The two-year initial read and even the bounded read can both omit an entire session.
+        # Unchanged OHLC in all of the prefix is insufficient to accept that incomplete tail.
+        hole = frame(prefix + tail[:3] + tail[4:])
+        with patch.object(job, "fetch_chart", return_value=hole) as fetch:
+            job.execute(job.plan())
+        self.assertEqual(fetch.call_args_list[0].args, ("AAPL", bu.FULL_RANGE))
+        self.assertIsInstance(fetch.call_args_list[1].args[1], tuple)
+        self.assertTrue(job.entry("AAPL")["archiveAdjustmentBlocked"])
+        self.assertEqual(job.entry("AAPL")["archiveAdjustmentBlockReason"], "incomplete-history")
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), prefix)
+        self.assertEqual(job.plan(), [])  # do not retry again within the same run/day
+        retry = self.job(instant("2026-12-19T22:00:00"))  # Saturday adds no sessions
+        retry.listing = {"US": {"AAPL": {}}}
+        with patch.object(retry, "fetch_chart", return_value=frame(prefix + tail)) as fetch:
+            retry.execute(retry.plan())
+        self.assertEqual(fetch.call_count, 2)
+        self.assertNotIn("archiveAdjustmentBlocked", retry.entry("AAPL"))
+        self.assertNotIn("archiveFullReviewAttemptedAt", retry.entry("AAPL"))
+        self.assertEqual(retry.entry("AAPL")["last"], "2026-12-18")
+        ka.stage_cache(self.cache, self.archive, self.payload, retry.now)
+        archived = ka.apply_operations(self.archive, self.payload, now=retry.now)
+        self.assertEqual((archived["added"], archived["corrected"]), (11, 0))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), prefix + tail)
+
+    def test_overdue_available_queue_rotates_before_retrying_previously_served_names(self):
+        now = instant("2026-12-23T22:00:00")
+        job = self.job(now)
+        job.listing = {"US": {s: {} for s in ("AAPL", "INTZ", "MSFT")}}
+        for symbol, day in (("AAPL", "01"), ("INTZ", "02"), ("MSFT", "03")):
+            job.entry(symbol).update(held(instant(f"2026-12-{day}T22:00:00")))
+        job.entry("AAPL")["archiveFullReviewAttemptedAt"] = "2026-12-18T22:00:00Z"
+        job.entry("MSFT")["retryAfter"] = "2026-12-24"
+        self.assertEqual(job.plan(), [("INTZ", "full", "adjusted"), ("AAPL", "full", "adjusted")])
+
+    def test_long_held_without_retained_prefix_never_claims_recovery(self):
+        now = instant("2026-12-18T22:00:00")
+        job = self.job(now)
+        job.entry("AAPL").update(held(instant("2026-12-03T22:00:00")))
+        with patch.object(job, "fetch_chart", return_value=frame([row("2026-12-18")])):
+            job.execute(job.plan())
+        self.assertTrue(job.entry("AAPL")["archiveAdjustmentBlocked"])
+        self.assertEqual(job.entry("AAPL")["archiveAdjustmentBlockReason"], "archive-unusable")
+
+    def test_current_verified_archive_tip_does_not_require_an_invented_next_session(self):
+        now = instant("2026-12-19T22:00:00")  # Saturday: Friday is the latest real daily candle.
+        prefix = [row("2026-12-17"), row("2026-12-18")]
+        self.seed(rows=prefix)
+        self.cache_rows("AAPL", prefix, now=now)
+        job = self.job(now)
+        job.entry("AAPL").update(held(instant("2026-12-03T22:00:00")))
+        with patch.object(job, "fetch_chart", return_value=frame(prefix)) as fetch:
+            job.execute(job.plan())
+        self.assertEqual(fetch.call_count, 2)
+        self.assertNotIn("archiveAdjustmentBlocked", job.entry("AAPL"))
+        self.assertEqual(ka.symbol_rows(self.archive, "AAPL"), prefix)

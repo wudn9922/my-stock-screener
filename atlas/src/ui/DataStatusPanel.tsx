@@ -55,14 +55,14 @@ function ArchiveStaleUS({ audit }: { audit: NonNullable<DataStatus["archiveStale
       <p>現行名單 {(audit.count - audit.signalOnly).toLocaleString("zh-TW")} 檔，另有近期訊號 {audit.signalOnly} 檔不在名單內，不計入全市場分母。</p>
       {audit.count > 0 && <ul className="data-status-list">
         {(Object.keys(counts) as (keyof typeof STALE_US_LABELS)[]).map(reason =>
-          <li key={reason}>{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
+          <li key={reason} className="data-status-line">{STALE_US_LABELS[reason]} {counts[reason]?.toLocaleString("zh-TW")} 檔</li>)}
       </ul>}
       {audit.sourceRevision && (counts["us-source-revision"] ?? 0) > 0 && (
         <HelpDisclosure label="來源修正暫緩細分">
           <p>以下是上次拒收原因，不代表已查明是除息或拆併股。</p>
           <ul className="data-status-list">
             {(Object.entries(audit.sourceRevision.reasonCounts) as [keyof typeof SOURCE_REVISION_LABELS, number][]).map(([reason, count]) =>
-              <li key={reason}>{SOURCE_REVISION_LABELS[reason]} {count.toLocaleString("zh-TW")} 檔</li>)}
+              <li key={reason} className="data-status-line">{SOURCE_REVISION_LABELS[reason]} {count.toLocaleString("zh-TW")} 檔</li>)}
           </ul>
           <p>現行名單中：等待重試 {audit.sourceRevision.cooldown.toLocaleString("zh-TW")} 檔 · 已可重試 {audit.sourceRevision.due.toLocaleString("zh-TW")} 檔。
             其中等待重試的 {audit.sourceRevision.legacyEligible.toLocaleString("zh-TW")} 檔曾被舊開高低規則擋住，可優先重新核對，不代表資料已回補。</p>
@@ -219,10 +219,12 @@ export function DataStatusPanel() {
                           ? "資料日期正常 · 比對注意" : DATA_STATUS_LABELS[source.status]}
                       </span>
                       <span className="data-status-dates">
-                        <span>
-                          資料日 <b>{source.dataDate ?? "未提供"}</b>
-                        </span>
-                        {source.generatedAt && <span>更新 {taipei(source.generatedAt)}</span>}
+                        {source.id === 'archive-holds' ? (
+                          <span>查核時間 <b>{source.generatedAt ? taipei(source.generatedAt) : "未取得"}</b></span>
+                        ) : <>
+                          <span>資料日 <b>{source.dataDate ?? "未提供"}</b></span>
+                          {source.generatedAt && <span>更新 {taipei(source.generatedAt)}</span>}
+                        </>}
                       </span>
                     </summary>
                     <div className="data-status-reason">
@@ -235,7 +237,7 @@ export function DataStatusPanel() {
                         <p>季度資料；此處為擷取覆蓋狀態，不是最新財報季度。</p>
                       ) : source.id === 'breakouts-tw' || source.id === 'breakouts-us' ? (
                         <p>每週六更新，平日沿用最近一次週報資料。</p>
-                      ) : source.id === "upcoming-events" || source.id === "mexc-equity-catalog" || source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
+                      ) : source.id === "archive-holds" || source.id === "upcoming-events" || source.id === "mexc-equity-catalog" || source.id.startsWith("news-shot-") ? null : source.ageCalendarDays !== undefined ? (
                         <>
                           <p>每週更新 · 最近應更新週 {source.expectedDate ?? "無法判定"}</p>
                           <p>距資料日 {source.ageCalendarDays ?? "未知"} 個日曆日（僅供參考）</p>

@@ -16,7 +16,7 @@ import type { ResearchComparison } from './stockResearchRoute';
 import { ExtendedQuoteLine, ExtendedQuotes } from '../ui/ExtendedQuotes';
 import { useLiveExtendedQuote } from '../ui/useLiveExtendedQuote';
 import { requestExtendedRefresh } from '../market-data/extendedQuotes';
-import { quoteStatus, taiwanSessionQuoteLabel } from '../market-data/quoteStatus';
+import { quoteStatus, staleDailyBarStatus, taiwanSessionQuoteLabel } from '../market-data/quoteStatus';
 import { referenceQuoteSource } from '../ui/referenceQuoteSource';
 import { isUsIndexDailyHeadline, newestIndexQuote, usIndexHeadlineStatus } from '../market-data/usIndexHeadline';
 import { pePaneTimeframe } from '../chart/PePaneData';
@@ -1600,21 +1600,23 @@ export function App({
   // Phone and tablet (≤1099px): one title row, the price row and the K線｜財務｜價量｜研究 tabs; everything the
   // desktop header shows beside them opens from the 更多 (⋯) menu.
   const publishedQuote = taiwanHeadline?.tradeQuote ?? headerQuote;
-  const compactLiveStatus = inactiveTaiwan
+  const dailyTime = tf === '1D' && currentSeries ? result?.bars.at(-1)?.time : undefined;
+  const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
+  const staleDaily = !inactiveTaiwan?.notice && !asset && providerId !== 'demo' && !isIndex
+    ? staleDailyBarStatus(symbol, dailyDate, clockNow, currentSeries?.closedSessions) : null;
+  const compactLiveStatus = staleDaily ?? (inactiveTaiwan
     ? [inactiveTaiwan.notice ? '曾公告停止買賣' : '近期無成交', inactiveTaiwan.lastTradedDay
       ? '最後成交 ' + formatDateTime(inactiveTaiwan.lastTradedDay, false) : '歷史參考價'].join(' · ')
     : pendingStockClose ? null : staleStockClose && headerQuote
     ? `今日收盤尚未取得 · 舊報價 ${formatDateTime(headerQuote.asOf)}` : (regularOpen ? taiwanHeadline?.status : null) ?? (!asset && publishedQuote
     ? usIndexHeadline ? usIndexHeadlineStatus(publishedQuote) : displayedTaiwanQuote?.text ?? quoteStatus(symbol, publishedQuote, undefined, clockNow)
-    : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null);
+    : !asset && !regularOpen && taiwanHeadline ? '已收盤' : null));
   // Keep the date-only label where no US extended session is shown, so the
   // valuation stays on the same row. When New York quotes can sit beside it,
   // make the Taipei timestamp explicit. Assistive tech gets the full status.
-  const dailyTime = tf === '1D' && currentSeries ? result?.bars.at(-1)?.time : undefined;
-  const dailyDate = dailyTime === undefined ? undefined : calendarDate(dailyTime, market);
   const showExtendedQuote = !pendingUsDaily && market.market === 'US' && !isIndex && !asset && providerId !== 'demo';
   const compactIsClosed = compactLiveStatus?.startsWith('已收盤');
-  const compactLiveShort = !inactiveTaiwan && staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
+  const compactLiveShort = !staleDaily && !inactiveTaiwan && staleStockClose && headerQuote ? `舊價 ${formatDateTime(headerQuote.asOf, false).slice(5)}` : compactLiveStatus
     ?.replace(/^已收盤 · 尚待收盤價（最近報價 (\d{2}\/\d{2}) (\d{2}:\d{2}) 台北）$/, '$1 $2 台北')
     .replace(/^(即時|延遲|模擬)報價 · /, '')
     .replace(/\s+·\s*$/, '')

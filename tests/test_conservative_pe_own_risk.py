@@ -130,7 +130,7 @@ class DemandTest(Base):
                    pretaxIncome=[v * .25 for v in sales])
         row, = self.receipts()
         self.assertEqual(row["cap"], .2)
-        self.assertIn("年營收少 10.0%（公司自己較差年度的減幅）", row["excerpt"])
+        self.assertIn("年營收少 10.0%（公司自己較差年度的減幅，最近一次是截至 2026 年第 2 季的一年，少 10.0%）", row["excerpt"])
 
     def test_gross_profit_comes_from_the_cost_when_it_is_not_reported(self):
         self.write(grossProfit=[None] * 5, costOfRevenue=[50] * 5)
@@ -144,6 +144,17 @@ class DemandTest(Base):
         self.write()
         self.assertEqual(self.receipts(today=date(2027, 3, 1)), [])
 
+    def test_revenue_already_falling_takes_the_size_of_falling_companies(self):
+        self.write("1234.TW", grossProfit=[30] * 5, revenue=[120, 100, 100, 100, 100])  # 16.7% below a year ago
+        row, = self.receipts(market="TW")
+        self.assertEqual(row["cap"], .225)
+        self.assertIn("年營收少 15.0%（最近一季營收已比去年同季少 16.7%", row["excerpt"])
+        self.assertNotIn("不代表營收已經下滑", row["excerpt"])
+        self.write("1234.TW", grossProfit=[90] * 5, revenue=[120, 100, 100, 100, 100])  # costs that move with revenue
+        self.assertEqual(self.receipts(market="TW"), [])
+        self.write("1234.TW", grossProfit=[30] * 5, revenue=[103, 100, 100, 100, 100])
+        self.assertIn("不代表營收已經下滑", self.receipts(market="TW")[0]["excerpt"])
+
     def test_the_prompt_asks_for_the_chain_and_puts_it_before_past_bad_years(self):
         self.write()
         news = [dict(url="https://news.google.com/rss/articles/a", date="2026-12-20", title="Test orders slow")]
@@ -151,6 +162,239 @@ class DemandTest(Base):
             prompt, _, _ = pe.build_prompt(company(), q.EvidenceNews(news, self.receipts()), None)
         self.assertIn("A demand-drop quantitativeSource", prompt)
         self.assertLessEqual(len(prompt.encode()), pe.MAX_PROMPT_BYTES)
+
+
+class SoldBusinessTest(Base):
+    def test_a_year_holding_a_sold_business_gets_one_size_without_that_gain(self):
+        base = dict(revenue=[400e6] * 5, grossProfit=[200e6] * 5, pretaxIncome=[125e6] * 5, taxProvision=[25e6] * 5)
+        self.write(**base, netIncome=[100e6, 100e6, 700e6, 100e6, 100e6])
+        row, = q.own_size_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual((row["kind"], row["number"], row["cap"]), ("other-income", "60.0%", .6))
+        self.assertIn("近四季淨利 1,000 百萬美元，其中 600 百萬美元（60.0%）是截至 2026-03-31 那季", row["excerpt"])
+        self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": .6}, [row])[0], row)
+        self.assertEqual(q.interest_and_history_receipts(company(), TODAY, financials=self.folder), [])
+
+        self.write(**base, netIncome=[100e6, 100e6, 700e6, 100e6, 100e6], totalDebt=[1e9, 1e9, 1e9, 3e9, 3e9],
+                   interestExpense=[10e6, 10e6, 10e6, 10e6, 60e6])
+        row, = q.own_size_receipts(company(), TODAY, financials=self.folder)
+        # 150 more interest a year costs 120 after tax, 30 percent of the 400 that remain without the sale.
+        self.assertEqual(row["number"], "72.0%")
+        self.assertIn("新增的利息付滿一年", row["excerpt"])
+
+    def test_a_year_that_earned_nothing_else_stops_at_the_cap(self):
+        self.write(pretaxIncome=[0] * 5, taxProvision=[0, 0, 0, 0, -1], netIncome=[0, 0, 100e6, 0, 0], totalDebt=[1e9, 1e9, 1e9, 3e9, 3e9],
+                   interestExpense=[10e6, 10e6, 10e6, 10e6, 60e6])
+        row, = q.sold_business_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual(row["cap"], .8)
+        self.assertIn("以八成為上限", row["excerpt"])
+
+    def test_a_steady_gap_or_a_missing_quarter_is_no_sold_business(self):
+        base = dict(pretaxIncome=[125e6] * 5)
+        self.write(**base, taxProvision=[25e6] * 5, netIncome=[160e6] * 5)
+        self.assertIsNone(q.sold_business(company(), TODAY, self.folder))
+        self.write(**base, taxProvision=[25e6] * 4 + [None], netIncome=[100e6, 100e6, 700e6, 100e6, 100e6])
+        self.assertIsNone(q.sold_business(company(), TODAY, self.folder))
+
+
+class NewInterestTest(Base):
+    def test_debt_already_borrowed_is_sized_by_its_own_interest(self):
+        values = dict(revenue=[400e6] * 5, costOfRevenue=[200e6] * 5, netIncome=[80e6] * 5, pretaxIncome=[100e6] * 5,
+                      interestExpense=[10e6] * 4 + [30e6], totalDebt=[1e9] * 3 + [3e9] * 2)
+        self.write(**values)
+        row, = q.interest_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual((row["kind"], row["number"]), ("interest-cost", "15.0%"))
+        self.assertIn("照最近一季付利息，比近四季多付 60 百萬美元", row["excerpt"])
+        self.write(**dict(values, totalDebt=[3e9] * 5))  # more interest without more debt: back to one point on the debt
+        row, = q.interest_receipts(company(), TODAY, financials=self.folder)
+        self.assertNotIn("照最近一季付利息", row["excerpt"])
+
+
+class LastYearBaselineTest(Base):
+    """A baseline that is still last year's report, with newer quarters on file."""
+    YEARS = ["2024-12-31", "2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
+
+    def receipts(self, today=TODAY):
+        return q.own_size_receipts(company(basis="annual", end="2025-12-31"), today, financials=self.folder)
+
+    def test_newer_quarters_of_the_following_year_still_give_sizes(self):
+        self.write(grossProfit=[50] * 4 + [40])
+        self.assertIn("margin-now", [row["kind"] for row in self.receipts()])
+        self.assertFalse(q.newest_quarters({"basis": "annual", "end": "2024-12-31"}, ENDS[-1]))
+        self.assertFalse(q.newest_quarters({"basis": "annual", "end": ENDS[-1]}, ENDS[-1]))
+        self.assertFalse(q.newest_quarters({"basis": "ttm", "end": "2026-06-30"}, ENDS[-1]))
+
+    def test_a_large_charge_outside_the_business_leaves_the_business_as_the_size(self):
+        self.write(ends=self.YEARS, revenue=[400e6] * 8, grossProfit=[200e6] * 8, operatingIncome=[100e6] * 5 + [80e6] * 2 + [60e6],
+                   pretaxIncome=[90e6] * 7 + [-900e6], netIncome=[70e6] * 7 + [-800e6])
+        row = self.receipts()[0]
+        self.assertEqual((row["kind"], row["cap"], row["number"], row["period"]), ("margin-now", .2, "20.0%", "2026Q3"))
+        self.assertIn("截至 2026-09-30 那季業外損失 960 百萬美元", row["excerpt"])
+        self.write(ends=self.YEARS, revenue=[400e6] * 8, grossProfit=[200e6] * 8, operatingIncome=[100e6] * 7 + [-60e6],
+                   pretaxIncome=[90e6] * 7 + [-900e6], netIncome=[70e6] * 7 + [-800e6])
+        self.assertEqual(self.receipts(), [])  # the business itself loses money
+
+
+class OwnYearTest(Base):
+    ENDS = [f"{year}-{day}" for year in range(2016, 2027) for day in ("03-31", "06-30", "09-30", "12-31")][:43]
+
+    def long(self, gross, **values):
+        n = len(self.ENDS)
+        self.write(ends=self.ENDS, **dict(dict(revenue=[100] * n, grossProfit=gross, netIncome=[16] * n, pretaxIncome=[20] * n), **values))
+
+    def rows(self, today=TODAY, **baseline):
+        return q.own_size_receipts(company(**baseline), today, financials=self.folder)
+
+    def test_the_company_s_own_bad_year_for_its_margin_happens_again(self):
+        low = [bool(i // 4 % 2) for i in range(43)]  # 40% and 50% take turns every year
+        self.long([40 if v else 50 for v in low], netIncome=[10 if v else 18 for v in low])
+        row = next(row for row in self.rows() if row["kind"] == "margin-year")
+        # Five points on revenue of 400 is 20; four fifths of it would have reached net income of 64.
+        self.assertEqual((row["number"], row["source"], row["period"]), ("25.0%", "official-quarterly-margin-year", "2026Q3"))
+        self.assertTrue(q.contextual_number(row["excerpt"], "25.0%"))
+        self.assertIn("最差的五分之一少 5.0 個百分點以上", row["excerpt"])
+        self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": .25}, [row])[0], row)
+        self.assertIn("A margin-year quantitativeSource", pe.build_prompt(company(), q.EvidenceNews([], [row]), None)[0])
+
+    def test_a_company_that_earned_more_in_its_low_margin_years_gets_no_margin_size(self):
+        low = [bool(i // 4 % 2) for i in range(43)]
+        self.long([40 if v else 50 for v in low], netIncome=[18 if v else 10 for v in low])
+        self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])
+
+    def test_newer_monthly_revenue_or_a_sold_business_decides_whether_revenue_is_falling(self):
+        self.write("1234.TW", revenue=[100, 100, 100, 100, 85])
+        size = lambda **kw: q.demand_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder, **kw)[0]  # noqa: E731
+        self.assertIn("最近一季營收已比去年同季少 15.0%", size()["excerpt"])
+        self.assertIn("最近三個月營收平均已比去年同期少 24.0%",
+                      size(months={"2026-09": "-16.7%", "2026-10": "-25.9%", "2026-11": "-29.4%"})["excerpt"])
+        self.assertNotIn("已比去年", size(months={"2026-09": "+10.4%", "2026-10": "+9.4%", "2026-11": "+2.5%"})["excerpt"])
+        self.assertNotIn("已比去年", size(divested=True)["excerpt"])
+        self.assertIsNone(q.recent_months({"2026-07": "1%", "2026-08": "1%", "2026-09": "1%"}, date(2026, 9, 30)))
+
+    def test_a_steady_taiwan_company_gets_a_smaller_revenue_fall(self):
+        self.write("1234.TW", ends=self.ENDS, revenue=[100] * 43, grossProfit=[50] * 43, netIncome=[16] * 43, pretaxIncome=[20] * 43)
+        row, = q.demand_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder)
+        self.assertEqual(row["cap"], .2)
+        self.assertIn("年營收少 8.0%（公司營收很少衰退，用同類公司較差年度的減幅）", row["excerpt"])
+
+    def test_no_margin_year_when_the_margin_never_fell_or_fell_just_now_or_history_is_short(self):
+        self.long([50] * 43)
+        self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])
+        self.long([40 if i // 4 % 2 else 50 for i in range(42)] + [30])
+        kinds = [row["kind"] for row in self.rows()]
+        self.assertIn("margin-now", kinds)
+        self.assertNotIn("margin-year", kinds)
+        self.write()
+        self.assertEqual([row["kind"] for row in self.rows()], ["demand-drop"])
+        self.assertEqual(self.rows(today=date(2027, 3, 1)), [])
+
+    def test_pre_tax_income_a_company_does_not_tag_is_net_income_plus_tax(self):
+        self.write()
+        tagged = [row["number"] for row in self.rows()]
+        self.write(pretaxIncome=[None] * 5, taxProvision=[4] * 5)
+        self.assertEqual([row["number"] for row in self.rows()], tagged)
+        self.assertTrue(tagged)
+        self.write(pretaxIncome=[None] * 5)
+        self.assertEqual(self.rows(), [])
+
+    def test_four_quarters_of_12_and_16_weeks_are_a_year_and_a_missing_quarter_is_not(self):
+        ends = ["2025-08-31", "2025-11-23", "2026-02-15", "2026-05-10", "2026-08-30"]
+        self.write(ends=ends)
+        self.assertTrue(self.rows(end=ends[-1]))
+        self.write(ends=["2025-05-11", *ends[1:]])
+        self.assertEqual(self.rows(end=ends[-1]), [])
+
+    def test_income_from_outside_the_business_is_sized_as_all_of_it_gone(self):
+        self.write(operatingIncome=[15] * 5)
+        row = next(row for row in self.rows() if row["kind"] == "other-income")
+        self.assertEqual((row["number"], row["cap"], row["source"]), ("25.0%", .25, "official-quarterly-other-income"))
+        self.assertTrue(q.contextual_number(row["excerpt"], "25.0%"))
+        self.assertIn("An other-income quantitativeSource", pe.build_prompt(company(), q.EvidenceNews([], [row]), None)[0])
+        for case in (dict(operatingIncome=[18] * 5), dict(operatingIncome=[-1] * 5), dict(operatingIncome=[None] * 5),
+                     dict(operatingIncome=[15] * 5, grossProfit=[None] * 5)):
+            self.write(**case)
+            self.assertNotIn("other-income", [row["kind"] for row in self.rows()], case)
+
+
+class SameNameTest(unittest.TestCase):
+    def test_longer_listed_names_and_two_countries_are_not_this_company(self):
+        with patch.object(pe, "taiwan_names", return_value=frozenset({"中菲行", "長榮航", "台塑化"})):
+            for alias, text, same in (("中菲", "中菲行第三季獲利創高", False), ("中菲", "中菲南海衝突升溫 股市震盪", False),
+                                      ("中菲", "中菲電腦前三季 EPS 2.1 元", True), ("長榮", "長榮航訂單看增", False),
+                                      ("長榮", "長榮、長榮航 11 月營收出爐", True), ("東洋", "*ST東洋公告", False),
+                                      ("新產", "松瑞藥財報／獲利增七成 新產線將帶動第4季營收", False), ("新產", "新產11月營收年減0.06%", True),
+                                      ("大成", "三大成長動能帶動營收", False), ("資通", "《資服股》資通助亞力ERP上雲", True)):
+                self.assertEqual(pe.names_taiwan_company(alias, text), same, text)
+
+    def test_the_catalog_lists_the_longer_names(self):
+        self.assertIn("中菲行", pe.taiwan_names())
+
+
+class DraftTest(unittest.TestCase):
+    URL = "https://www.sec.gov/cgi-bin/browse-edgar?CIK=TEST"
+    SUPPLIED = '{"a":"revenue 6,070 million","b":"12.4%","c":"35.27%"}'
+
+    def sources(self, *kinds, news=3):
+        rows = [dict(q.source_row(kind, "s", self.URL, "2026-09-30", f"淨利約少 {10 + i}.0%", f"{10 + i}.0%", .1 + i / 100), id=f"Q{i + 1}")
+                for i, kind in enumerate(kinds)]
+        return q.EvidenceNews([dict(url=f"https://e.com/{i}", date="2026-12-01", title="t") for i in range(news)], rows)
+
+    def answer(self, sources, cited, **values):
+        rows = [row for row in sources.quantitative if row["kind"] == cited]
+        return dict(dict(concern="銅價上漲會壓低毛利率。", affectedEarningsRatio=rows[0]["cap"] if rows else None, news=list(sources)[:2],
+                         evidence="第三季營收 60.7 億元。毛利率 35.3%。成本上升會吃掉獲利。假設再發生一次，淨利約少 10.0%[Q1]。不過訂單仍在成長。",
+                         quantitativeCitations=rows), **values)
+
+    def test_a_complete_draft_is_left_alone(self):
+        sources = self.sources("margin-year", "earnings-history")
+        self.assertEqual(pe.draft_faults(self.answer(sources, "margin-year"), sources, self.SUPPLIED + "10.0%"), [])
+
+    def test_each_gap_gets_its_own_sentence(self):
+        sources = self.sources("margin-year", "earnings-history")
+        for values, cited, words in (
+                ({}, "earnings-history", "your risk has its own computed size: cite Q1"), ({}, None, "your risk has its own computed size"),
+                (dict(concern="主管離職。"), None, "the ratio did not hold"), (dict(news=[]), "margin-year", "two different news items"),
+                (dict(evidence="毛利率 35.3%。假設淨利約少 10.0%[Q1]。不過訂單仍在成長。"), "margin-year", "two reported figures"),
+                (dict(evidence="營收 60.7 億元，毛利率 47.9%。二。三。四。但五。"), "margin-year", "not in the input, so correct or drop them: 47.9%"),
+                (dict(evidence="營收 60.7 億元，毛利率 35.3%。但二。"), "margin-year", "5 to 7 complete"),
+                (dict(evidence="營收 60.7 億元，毛利率 35.3%。二。三。四。五。"), "margin-year", "against this risk"),
+                (dict(evidence="營收 60.7 億元，毛利率 35.3%。YoY 轉弱。三。四。但五。"), "margin-year", "plain Chinese")):
+            faults = pe.draft_faults(self.answer(sources, cited, **values), sources, self.SUPPLIED + "10.0%")
+            self.assertTrue(any(words in fault for fault in faults), (words, faults))
+
+
+class RewriteTest(unittest.TestCase):
+    def provider(self, *replies):
+        provider = object.__new__(pe.Providers)
+        provider.failures, self.asked = {"r": {"http-429": 1}}, []
+
+        def call(route, prompt, symbol, single_attempt):
+            self.asked.append(prompt)
+            reply = replies[len(self.asked) - 1]
+            if isinstance(reply, Exception):
+                provider.failures["r"]["incomplete:length"] = 1
+                raise reply
+            return reply, "model"
+        provider.call = call
+        return provider
+
+    def polished(self, provider, faults):
+        first, better = {"affectedEarningsRatio": .1, "v": 1}, {"affectedEarningsRatio": .1, "v": 2}
+        with patch.object(pe, "draft_faults", side_effect=faults), patch.object(pe, "validate_answer", return_value=better):
+            return provider.polished("r", "Rules Input:\n{}", "DRAFT", first, [], None, "TEST")["v"]
+
+    def test_one_rewrite_replaces_the_draft_only_when_it_has_fewer_faults(self):
+        for faults, used, asked in (([[]], 1, 0), ([["a", "b"], ["a"]], 2, 1), ([["a"], ["a"]], 1, 1)):
+            provider = self.provider("{}")
+            self.assertEqual((self.polished(provider, faults), len(self.asked)), (used, asked))
+        self.assertIn("DRAFT", self.asked[0])
+
+    def test_a_failed_rewrite_keeps_the_valid_draft_and_counts_no_failure(self):
+        provider = self.provider(pe.ProviderInvalid("incomplete:length"))
+        self.assertEqual(self.polished(provider, [["a"]]), 1)
+        self.assertEqual(provider.failures, {"r": {"http-429": 1}})
+        provider = self.provider(pe.ProviderInvalid("unverified-free-response"))
+        self.assertEqual(self.polished(provider, [["a"]]), 1)
+        self.assertIn("incomplete:length", provider.failures["r"])
 
 
 class ProductTest(Base):

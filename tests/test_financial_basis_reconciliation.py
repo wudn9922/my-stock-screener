@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'atlas/scripts'))
 import financial_basis_evidence as ev
@@ -118,6 +118,12 @@ class ReconciliationTests(unittest.TestCase):
                 self.assertEqual(client.ticker_map()['TEST'],'0000000123')
                 self.assertIs(client.company_facts(123),facts)
                 self.assertEqual(network.call_count,2)  # the original map + facts request only
+            (staging/'TEST.json').unlink()
+            client.archive=Mock(**{'company_facts.return_value':facts})  # 整包下載檔裡已經有的公司，一樣要留下核對依據
+            with patch.dict('os.environ',ATLAS_BASIS_FACTS_DIR=str(staging),ATLAS_FINANCIALS_DIR=str(fin)), \
+                 patch.object(client,'get_json') as network:
+                self.assertIs(client.company_facts(123),facts)
+                network.assert_not_called()
             packet=json.loads((staging/'TEST.json').read_text())
             self.assertEqual(packet['groups'][0]['depositaryRatios'],[10])
             self.assertEqual(apply((2,100000,50),packet['groups'])['reason'],'share-unit')

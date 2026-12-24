@@ -1,6 +1,7 @@
 import { indexStatus } from './foreignIndex';
-import { getMarketProfile, marketDateTime, sessionDate, TAIWAN_SYMBOL_REGEX } from './MarketProfile';
+import { calendarDate, getMarketProfile, marketDateTime, sessionDate, TAIWAN_SYMBOL_REGEX, US_SYMBOL_REGEX } from './MarketProfile';
 import { marketCalendar } from './MarketCalendar';
+import { closedMarketDates } from './MarketClosures';
 import { formatLiveTime, inRegularSession } from './LiveQuotes';
 import type { Quote } from './MarketDataProvider';
 import { ARCHIVE_SOURCE } from './KlineArchive';
@@ -10,6 +11,22 @@ const MISSING_TRADE = '已收盤 · 最後成交 —';
 
 type SessionQuoteLabel = { text: string; badge: '即時' | '延遲' | '收盤價' | '參考價' };
 const noClosures = new Set<string>();
+
+/** Only warn when four *closed* exchange sessions are proved to follow the last daily bar.
+ * Do not count weekends, holidays, an open session, or infer a halt from missing/zero volume. */
+export function staleDailyBarStatus(symbol: string, day: string | undefined, nowMs: number, extraClosed?: readonly string[]): string | null {
+  if (!day || (!TAIWAN_SYMBOL_REGEX.test(symbol) && !US_SYMBOL_REGEX.test(symbol))) return null;
+  const profile = getMarketProfile(symbol), today = sessionDate(nowMs / 1000, profile);
+  const known = closedMarketDates(symbol);
+  const closed = extraClosed?.length ? new Set([...known, ...extraClosed]) : known;
+  const recent = marketCalendar.recentSessions(profile.market, today, 5, closed);
+  const completed = recent.filter(d => {
+    const session = marketCalendar.sessionForDate(profile.market, d);
+    return session != null && session.close <= nowMs / 1000;
+  }).slice(-4);
+  return completed.length === 4 && day < completed[0]!
+    ? `日 K 資料停在 ${day.slice(5).replace('-', '/')} · 可能暫停更新或停牌` : null;
+}
 
 /** Only listed/OTC stocks during their regular session. Fresh retrieval is not a fresh quote. */
 export function taiwanSessionQuoteLabel(symbol: string, quote: QuoteStatusInput, nowMs: number, receivedAt?: number): SessionQuoteLabel | null {
@@ -54,6 +71,10 @@ export function quoteStatus(symbol: string, quote: QuoteStatusInput, receivedAt?
   if (foreign && quote?.asOf !== undefined && !quote.indexObservation && quote.source?.startsWith(ARCHIVE_SOURCE))
     return `封存收盤 ${new Date(quote.asOf * 1000).toISOString().slice(0, 10).replaceAll('-', '/')}`;
   if (foreign) return foreign;
+  if (clock === 'quote' && quote?.source?.startsWith(ARCHIVE_SOURCE) && quote.asOf && Number.isFinite(quote.asOf)) {
+    const warning = staleDailyBarStatus(symbol, calendarDate(quote.asOf, getMarketProfile(symbol)), nowMs);
+    if (warning) return warning;
+  }
   const taiwan = clock === 'quote' && taiwanSessionQuoteLabel(symbol, quote, nowMs, receivedAt);
   if (taiwan) return taiwan.text;
   // The feed's final-print grace period is not part of the regular trading session.

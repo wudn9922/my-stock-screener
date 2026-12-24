@@ -15,6 +15,7 @@ from build_financials import (
     repair_split_eps, resolve_eps_basis, revision, share_jump, shares_of, write_section,
 )
 from build_valuation_us import read_json, write_atomic
+import sec_bank_revenue as bank
 import sec_ifrs
 from sec_parse import (
     CONCEPTS, CONTINUING_TOLERANCE, CURRENCY, EXISTENCE_FIELDS, GATE_FIELDS, GATE_YEARS, IMPLIED_MIN_EPS,
@@ -108,6 +109,8 @@ def _merge_section(old, new, frequency, today_iso):
             counts["replacedSec" if target["src"] == SRC else "replacedYahoo"] += 1
             if target["src"] != SRC:
                 for name in EXISTENCE_FIELDS:
+                    if name == "revenue" and bank.computed(item):
+                        continue        # the stored figure stays, see below
                     old_value, new_value = target["values"].get(name), item["values"].get(name)
                     if old_value is not None and new_value is not None:
                         if relative_change(old_value, new_value) > RESTATE_TOLERANCE:
@@ -119,8 +122,18 @@ def _merge_section(old, new, frequency, today_iso):
             extra.update(target["extra"])
             if target["end"] != end:
                 renamed[target["end"]] = end
+        extra.pop(bank.COLUMN, None)
         extra.update(item["extra"])
         values = dict(item["values"])
+        # A bank's computed revenue fills a gap, it never replaces a stored revenue of another definition
+        kept = next((t for t in targets if t["values"].get("revenue") is not None and not bank.computed(t)),
+                    None) if bank.computed(item) else None
+        if kept:
+            values["revenue"] = kept["values"]["revenue"]
+            del extra[bank.COLUMN]
+            origin = (kept["extra"].get("fieldSrc") or {}).get("revenue", kept["src"])
+            if origin != SRC:
+                extra["fieldSrc"] = {**(extra.get("fieldSrc") or {}), "revenue": origin}
         # SEC remains authoritative for its own cells; retain separately attributed
         # annual Yahoo gap fills when this filing still has no value for them.
         if frequency == "annual" and extra.get("yahooAnnualBackfill"):
@@ -413,6 +426,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         for name, value in section_counts.items():
             counts[name] = counts.get(name, 0) + value
     annual, quarterly = sections["annual"], sections["quarterly"]
+    bank.settle(sections, sec.bank_revenue)
 
     # Splits, exactly as build_financials.update_document: the stored events put pre-split SEC values
     # (companyfacts are as originally reported) on today's basis; if share counts still jump, the

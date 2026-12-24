@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { settleLayout } from './layout';
 import { archiveIndexFixture } from '../tests/fixtures/archive-index';
 import { mockMarketLogin } from './account-fixture';
@@ -7,6 +8,7 @@ import { dailyBars, mockSite } from './mocks';
 import { archives } from './archive-fixture';
 import { openStockMenu } from '../e2e/site-helpers';
 
+const marketCalendarFixture = JSON.parse(readFileSync(new URL('../tests/fixtures/market-calendar.json', import.meta.url), 'utf8'));
 const archiveRoot = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
 async function archived(page: Page, symbol = 'AAPL', staleYear?: number) {
   await mockMarketLogin(page); // market-chart (live quotes, Yahoo fallback) needs a LINE login
@@ -213,3 +215,20 @@ test('a visitor\'s financials header shows the dated archived close, and says so
   await expect(quote).toHaveText('報價暫未取得');
   expect(market).toEqual([]);
 });
+
+for (const [symbol, day] of [['4304.TWO', '2026-12-04'], ['INTZ', '2026-11-04']] as const) {
+  test(`guest daily stock header distinguishes a long-held ${symbol} from a fresh close`, async ({ page }) => {
+    await page.clock.setFixedTime(new Date('2026-12-23T10:00:00Z'));
+    await mockSite(page);
+    await page.route('**/report/market-calendar.json', route => route.fulfill({ json: marketCalendarFixture }));
+    await archives(page, [symbol], () => [2, 1, 0].map((prior, i) => ({
+      time: Date.parse(day + 'T01:00:00Z') / 1000 - prior * 86400,
+      open: 11 + i, high: 12 + i, low: 10 + i, close: 11 + i, volume: i === 2 ? 0 : 10000,
+    })));
+    await page.route('**/functions/v1/market-chart?**', route => route.fulfill({ status: 401 }));
+    await page.goto('./?page=chart&symbol=' + symbol + '&tf=1D');
+    const status = page.locator('.ws-header').filter({ visible: true }).getByTestId('live-time');
+    await expect(status).toContainText('資料停在 ' + day.slice(5).replace('-', '/'));
+    await expect(status).not.toContainText(/已收盤|已下市/);
+  });
+}
