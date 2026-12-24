@@ -3,7 +3,7 @@ Stored US per-share values that SEC's own filings prove wrong for that very peri
 or an old version, and values left on a share basis that the rest of the file no longer has.
 
 companyfacts knows no classes, and Yahoo's split list has spin-offs in it and lacks some splits, so a file can hold such
-values for years. Next to the per-class facts (sec_class_eps) four rules tell, each from the same net income:
+values for years. Next to the per-class facts (sec_class_eps) these rules tell, each from the same net income:
 - split-missed: the value is the one SEC received before a split (PAGP, COKE); the later report of the period, or the
   filed value over the split ratio, takes its place. The split itself must show in the reports: the same periods and
   net income with EPS in its ratio. A split nobody lists is learned that way (UA's and CWEN's new classes).
@@ -316,7 +316,14 @@ class Evidence:
             if not self.statement.rows[key]["target"] or self.statement.rows[key]["reviewed"]:
                 continue
             versions = self.versions(cell, self.listed, fin.RESTATE_TOLERANCE)
-            if not versions or any(not same(version[3], versions[-1][3]) and (abs(version[3] - versions[-1][3]) > 2 * classes.CENT
+            wholes = [self.factor(*version[:2]) for version in versions]
+            if not versions or not all(wholes):
+                continue
+            whole, reported = wholes[-1], versions[-1]
+            # From before a split that the reports show: CVNA's 3.60 is 0.72 today
+            versions = [(*version[:3], round(version[3] / by, 4) if by != 1 else version[3], version[4])
+                        for version, by in zip(versions, wholes, strict=True)]
+            if any(not same(version[3], versions[-1][3]) and (abs(version[3] - versions[-1][3]) > 2 * classes.CENT
                                                                               or same(version[3], ours)) for version in versions) \
                     or not self.agrees(versions[-1][1], key):
                 continue
@@ -324,20 +331,20 @@ class Evidence:
             filed, accession, member, value, _ = newest
             if same(value, ours) or len(versions) == 1 and (accession, member) in disputed or (
                     len({version[1] for version in versions}) == 1 and value * self.income(key) < 0) \
-                    or any(after > filed for _, after, _, _ in self.events) or not value and fin.days_between(
+                    or not value and fin.days_between(
                         classes.iso(key[1:]), versions[0][0]) > classes.OWN_REPORT_DAYS:
                 continue
             if any(self.part_of_period(version[1], cell) for version in versions):
                 continue
             if same(value, -ours):
                 why = "sign"
-            elif any(self.class_side_by_side(cell, version[1], ours) for version in versions):
+            elif any(self.class_side_by_side(cell, version[1], ours * by) for version, by in zip(versions, wholes, strict=True)):
                 why = "other-class"
-            elif fin.relative_change(ours, value) > fin.RESTATE_TOLERANCE and self.one_basis(cell, ours, newest):
+            elif whole == 1 and fin.relative_change(ours, value) > fin.RESTATE_TOLERANCE and self.one_basis(cell, ours, newest):
                 why = "restated"
             else:
                 continue
-            found[cell] = (value, why, newest)
+            found[cell] = (value, why, reported)
         for (name, key), (value, why, _) in list(found.items()):
             twin = (EPS[EPS.index(name) - 1], key)
             other = found[twin][0] if twin in found else self.statement.known.get(twin)

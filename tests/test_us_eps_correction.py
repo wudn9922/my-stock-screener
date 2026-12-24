@@ -58,6 +58,18 @@ class CorrectionTests(unittest.TestCase):
         other = {"a-1": filing("2019-02-20", {"": {2018: 5.0}, B: {2018: 5.0}, A: {2018: 1.0}}, income=2e9)}
         self.assertEqual(self.corrected(statement({2018: 5.0}), other)[1], {})                     # another version of the year
 
+    def test_another_class_of_a_filing_from_before_a_later_split(self):
+        """CVNA 2023: the line without a class had the basic 7.05 as the diluted EPS; the class's 3.60 is 0.72 today."""
+        filings = {"n2019-02-20": filing("2019-02-20", {"": {2018: 7.0}, A: {2018: 3.6}, B: {2018: 7.0}})}
+        for after, events, expected in (({2016: 1.0, 2020: 1.0}, self.EVENTS, {(2018, "epsDiluted"): (1.75, 0.9, "other-class")}),
+                                        ({2020: 1.0}, self.EVENTS, {}), ({2016: 4.0, 2020: 1.0}, self.EVENTS, {})):
+            plain = facts({"2019-02-20": {2016: 4.0, 2018: 7.0}, "2021-02-20": after})
+            found, cells, updated = self.corrected(statement({2016: 1.0, 2018: 1.75, 2020: 1.0}, events=events), filings, plain)
+            self.assertEqual(cells, expected, after)
+            if cells:
+                receipt = updated["annual"]["epsClass"][1]["epsDiluted"]
+                self.assertEqual((receipt["member"], receipt["reported"]), (A, 3.6))
+
     def test_a_loss_filed_without_its_sign(self):
         filings = {"a-1": filing("2019-02-20", {"": {2018: 0.72}, A: {2018: -0.72}}, income=-1e9),
                    "a-2": filing("2020-02-20", {A: {2018: -0.72}}, income=-1e9)}
