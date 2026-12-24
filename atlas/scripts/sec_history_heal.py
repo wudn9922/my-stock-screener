@@ -39,6 +39,7 @@ WHOLE_SPLIT = 0.001             # 1 for 40 reads as 40.0003: counts are rounded,
 CONCEPT_ROWS = 3                # newest first to third quarters that show which revenue concept the file is on
 RECENT_COUNTS = 3               # quarters with a share count (a Q4 has none)
 CENT_ROUNDING = 0.0051          # one side rounded to cents after a split, the other divided
+WHOLE = 0.002                   # events round their ratios: 0.028571, 1.998
 SPLIT_RATIO = 1.4               # versions of one share count this far apart: SEC restated it for a split
 
 # What an audit of the files looks at (gaps)
@@ -214,6 +215,11 @@ def same_count(a, b):
     return abs(a / b - 1) <= sec_parse.RESTATED_MIN_CHANGE
 
 
+def share_ratio(ratio):
+    """Shares split by whole numbers: 10 for 1, 3 for 2, 1 for 35."""
+    return any(abs(way * parts - round(way * parts)) <= WHOLE * way * parts for way in (ratio, 1 / ratio) if way > 1 / 2 for parts in (1, 2, 3, 4))
+
+
 class View:
     """The stored rows and SEC's extraction, with SEC's per-share figures on the split basis of the file."""
 
@@ -282,7 +288,10 @@ class View:
                      if r.get("filed") and r["val"] == value]
             if not filed:
                 raise Held("share-basis")
-            factor = math.prod(ratio for day, ratio in self.events if day > max(filed))
+            since = [ratio for day, ratio in self.events if day > max(filed)]
+            if not all(map(share_ratio, since)):        # a spin-off's price ratio left the shares as they were (DXC)
+                raise Held("share-basis")
+            factor = math.prod(since)
             row["values"][name] = fin.clean_value(value * factor) if name == "dilutedShares" else round(value / factor, 4) + 0.0
         return True
 
@@ -826,8 +835,9 @@ def prove_period(view, kind, end, label, before, known, anchor, current, today):
         if before and fin.days_between(before, receipt["start"]) != 1:
             raise Held("period-label")
         view.rebase(kind, new)
-        moved = view.settle(kind, view.rows[kind], new)
+        moved = True
         try:
+            moved = view.settle(kind, view.rows[kind], new)
             view.check_shares(near, new)
         except Held:
             if not moved:

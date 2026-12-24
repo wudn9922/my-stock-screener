@@ -43,6 +43,12 @@ def asked(index):
     return set(known) if isinstance(known, list) else set()
 
 
+def corrected(document, asked_on):
+    """Values were proven wrong since the file was asked (correct_us_eps.py): older ones are now held against the right ones."""
+    return any(r.get("kind") in fin.PROVEN_KINDS and (r.get("seen") or "") >= (asked_on or "")
+               for r in (document.get("quality") or {}).get("revisions") or ())
+
+
 def figures(document):
     """How many figures the file has."""
     return sum(value is not None for kind in KEEP for column in document[kind]["values"].values() for value in column)

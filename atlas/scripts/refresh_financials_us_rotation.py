@@ -295,7 +295,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
         if history.due(doc, known_gaps.get(key), today) or key not in income_checked and (bulk or mixed(doc)) \
-                or bulk and key not in asked and (older.short(doc) or open_gaps.get(key)):
+                or bulk and (key not in asked or older.corrected(doc, item.get(ATTEMPT))) and (older.short(doc) or open_gaps.get(key)):
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None

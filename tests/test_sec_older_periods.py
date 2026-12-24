@@ -136,6 +136,34 @@ class OlderPeriodsTests(unittest.TestCase):
             values = self.heal(document, facts, source)[0]["annual"]["values"]
             self.assertEqual((values["epsDiluted"], values["dilutedShares"][:7]), ([.5] * 7 + [4.0] * 4, [700_000_000] * 7))
 
+    def test_a_spin_off_among_the_splits_does_not_move_older_figures(self):
+        self.assertTrue(all(map(history.share_ratio, (10, 1.5, 1.25, 1.998, .4, .028571, .003333))))
+        self.assertFalse(any(map(history.share_ratio, (1.7412, 1.973, 1.647))))     # DXC, DELL, a second-step conversion
+
+    def test_a_corrected_file_is_asked_again(self):
+        document = stored(WITH_Q4, YEARS)
+        self.assertFalse(older.corrected(document, "2026-12-01"))
+        document["quality"] = {"revisions": [{"kind": "eps-class", "seen": "2026-12-01"}]}
+        self.assertTrue(older.corrected(document, "2026-12-01"))
+        self.assertFalse(older.corrected(document, "2026-12-02"))
+
+    def test_older_years_follow_a_bank_revenue_corrected_in_the_same_run(self):
+        """The stored years hold the fee line; the older ones get the sum, as the corrected years do."""
+        facts = company(FILED, LONG)
+        gaap = facts["facts"]["us-gaap"]
+        revenue = gaap[TAGS["revenue"]]["units"]["USD"]
+        for tag, share in ((bank.NET_INTEREST, .75), (bank.NONINTEREST, .25)):
+            gaap[tag] = {"units": {"USD": [{**p, "val": p["val"] * share} for p in revenue]}}
+        gaap[bank.DEPOSITS] = {"units": {"USD": []}}
+        for point in revenue:
+            point["val"] *= .1
+        document = stored(WITH_Q4[-3:], RECENT)
+        for kind in ("annual", "quarterly"):
+            document[kind]["values"]["revenue"] = [value * .1 for value in document[kind]["values"]["revenue"]]
+        healed, _, _ = history.heal(document, "TEST", CIK, bank.with_bank_revenue(facts), NOW)
+        self.assertEqual(healed["annual"]["values"]["revenue"], [4_000_000_000] * 11)
+        self.assertEqual(healed["annual"][bank.COLUMN], [bank.CONCEPT] * 11)
+
     def test_the_notes_of_stored_periods_stay_with_their_periods(self):
         document = yahoo(stored(WITH_Q4[-3:], RECENT))
         note = {"epsBasic": {"class": "A"}}
