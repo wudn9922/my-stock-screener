@@ -110,11 +110,15 @@ export async function networkBoundary() {
           if (url.protocol === 'https:' && !loopback.has(url.hostname)) tally(fixtureTraffic, url.host);
         } catch { /* unparsable URLs explain nothing */ }
       });
-      // A page that navigates away ends its mocked requests without a finished or failed event, although
-      // their speculative CONNECT may already have reached the proxy. What is left here at the end was
-      // taken by a route of the test: an unmocked request is a violation of its own (recorded above).
+      // A page that navigates away drops its mocked requests, although their speculative CONNECT may already
+      // have reached the proxy: Chromium reports nothing more about them, WebKit reports them as cancelled.
+      // What is left here at the end was taken by a route of the test: an unmocked request is a violation
+      // of its own (recorded above), and a mock that aborts has another error text.
       context.on('request', (request) => unanswered.add(request));
-      for (const event of ['requestfinished', 'requestfailed']) context.on(event, (request) => unanswered.delete(request));
+      context.on('requestfinished', (request) => unanswered.delete(request));
+      context.on('requestfailed', (request) => {
+        if (!/cancelled|net::ERR_ABORTED/i.test(request.failure()?.errorText ?? '')) unanswered.delete(request);
+      });
     },
     // WebKit and Chromium may speculatively CONNECT before Playwright completes
     // an HTTPS mock. A fixture actually served in this test can explain one
@@ -125,11 +129,9 @@ export async function networkBoundary() {
       if (base.protocol !== 'https:' || base.origin !== origin) throw new Error('Invalid HTTPS fixture origin');
       await target.route((url) => url.origin === origin && matches(url), async (route) => {
         const result = await respond(new URL(route.request().url()));
+        servedByFixture.add(route.request());
         if (result === 'abort') await route.abort('blockedbyclient');
-        else {
-          servedByFixture.add(route.request());
-          await route.fulfill(result);
-        }
+        else await route.fulfill(result);
         tally(fixtureTraffic, base.host);
       });
     },

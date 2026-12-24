@@ -173,11 +173,10 @@ test('a mocked request the page left behind explains its own refused TLS specula
     expect(() => boundary.assertClean()).not.toThrow();
     await connect();
     expect(() => boundary.assertClean()).toThrow(`${mockHost} (TLS tunnel blocked before any path was sent) (1)`);
-    // An unmocked request keeps failing the run, also when the page leaves it behind.
-    await page.evaluate(url => { void fetch(url).catch(() => undefined); }, origin + '/unmatched');
+    // An unmocked request keeps failing the run, also after the page has left.
+    await expect(page.evaluate(url => fetch(url).then(() => undefined), origin + '/unmatched')).rejects.toThrow();
     await page.goto('about:blank?last');
-    await expect.poll(() => { try { boundary.assertClean(); return ''; } catch (error) { return (error as Error).message; } })
-      .toContain(`${mockHost}/unmatched (1)`);
+    expect(() => boundary.assertClean()).toThrow(`${mockHost}/unmatched (1)`);
   } finally {
     await context.close();
     await boundary.close();
