@@ -68,6 +68,8 @@ SHARES_TOLERANCE = 0.03    # relative: net income / shares against EPS (absolute
 EPS_FLOOR = 0.01           # one cent: a release rounds EPS to cents and shares to thousands
 ANNUAL_TOLERANCE = 0.03    # relative: stored Q1-Q3 diluted EPS + this Q4 against the stored full-year diluted EPS
 ANNUAL_FLOOR = 0.02        # absolute floor: four EPS values each rounded to the cent
+YEAR_EPS_SLACK = 0.0051    # year_table: the full-year EPS of a release is the stored one up to its cent ...
+YEAR_EPS_SLACK_RELATIVE = 0.002     # ... and up to the digits kept after a split
 STRICT_UNIT_CAP = 0.01     # the strict half-unit slack is at most this share of the target (S1-CF C1; table_eps, S2a-2 (e))
 DEV_FIXTURES = os.path.join(REPO, "tests", "fixtures", "q4_8k", "s1_fixtures.json")   # gate: devTickers
 GATE_EXIT = 3             # --mode gate: an answer-set (key, end) is in no report or in more than one (S3.3)
@@ -85,6 +87,7 @@ NO_FILING_REASON = "no 8-K with Item 2.02 in the window"         # find_quarter 
 NI_RE = re.compile(r"net\s*(\(loss\)\s*|loss\s*)?(income|earnings)|net\s+loss")
 # non-GAAP and adjusted rows sit next to the GAAP rows in most releases and must never be picked
 NON_GAAP = ("non-gaap", "non gaap", "nongaap", "adjusted", "excluding", "pro forma")
+NET_ROW_RE = re.compile(r"\bnet\b.*\b(income|loss|earnings|profit)")     # year_table: its two figures prove the row
 NI_AVOID = ("per share", "noncontrolling", "non-controlling", "minority", "continuing", "discontinued",
             "before", "comprehensive") + NON_GAAP
 EPS_AVOID = ("weighted", "shares", "number of", "average", "continuing") + NON_GAAP   # total EPS, like the net income row
@@ -249,13 +252,13 @@ def html_tables_of(text):
 
 
 def number(text):
-    """'1,234' → 1234, '(567' or '(567)' → -567, '$ 0.25' → 0.25, dashes and words → None."""
+    """'1,234' → 1234, '(567' or '(567)' → -567, '$ 0.25' and '.25' → 0.25, dashes and words → None."""
     compact = re.sub(r"[\s$,]", "", text or "")
     if compact in DASHES:
         return None
     negative = compact[:1] in ("(", "-", "−")
     digits = compact.strip("()-−")
-    if not re.fullmatch(r"\d+(\.\d+)?", digits):
+    if not re.fullmatch(r"\d+(\.\d+)?|\.\d+", digits):
         return None
     value = float(digits)
     return -value if negative else value
@@ -594,6 +597,51 @@ def table_eps(table, target, end, annual=None, s2=True, preceding=()):
                 pass
     return {**extra, "epsDiluted": eps, "epsBasic": basic, "dilutedShares": diluted_shares, "scale": scale,
             "net": net, "netLabel": net_label, "epsLabel": eps_label, "perShareRows": per_share_rows[:8]}, None
+
+
+def same_year_eps(value, eps):
+    return value is not None and eps is not None and abs(value - eps) <= max(YEAR_EPS_SLACK, YEAR_EPS_SLACK_RELATIVE * abs(eps))
+
+
+def year_table(table, target, year):
+    """
+    One table that proves itself → (result dict, None), (None, reason) or (None, None) when it does not: one net income
+    row has both the quarter's (target) and the full year's, and the diluted EPS row has the stored EPS of the year in the
+    latter column. year is (net income, diluted EPS, basic EPS or None) on the share basis of the filing. These figures say
+    which quarter, which rows, which share class and that they are GAAP, so neither the header nor the share count has to:
+    a count that does not fit (preferred dividends, another unit) is left out, and so is another class's basic EPS.
+    """
+    rows, found = _labelled_rows(table), {}
+    income, eps_of_year, basic_of_year = year
+    diluted = [(label, values) for label, values in rows if is_eps(label, "diluted")]
+    for cells in table if diluted else ():
+        net_label, pairs = cells_with_decimals(cells)
+        if not net_label or not NET_ROW_RE.search(net_label.lower()) or any(
+                word in net_label.lower() for word in ("per share", "per common share", "per diluted share", *NON_GAAP)):
+            continue
+        for j, (net, decimals) in enumerate(pairs):
+            for scale in strict_scales(net, decimals, target):
+                for k, pair in enumerate(pairs):
+                    if k == j or scale not in strict_scales(*pair, income):
+                        continue
+                    for label, values in diluted:
+                        if len(values) == len(pairs) and same_year_eps(values[k], eps_of_year):
+                            found.setdefault((j, values[j]), (k, scale, net * scale, net_label.lower(), label, len(pairs)))
+    if not found:
+        return None, None
+    if len(found) > 1:
+        return None, "tables disagree on diluted EPS"
+    ((j, eps), (k, scale, net, net_label, label, width)), = found.items()
+    if not eps:
+        return None, "EPS is empty in the matched column" if eps is None else "EPS is zero"
+    if (eps > 0) != (net > 0):
+        return None, "EPS sign differs from net income"
+    basic = next((values[j] for name, values in rows if is_eps(name, "basic") and len(values) == width
+                  and same_year_eps(values[k], basic_of_year)), None)
+    shares = next((values[j] * scale for name, values in rows if is_diluted_shares(name) and len(values) == width
+                   and values[j] and abs(net / (values[j] * scale) - eps) <= max(SHARES_TOLERANCE * abs(eps), EPS_FLOOR)), None)
+    return {"epsDiluted": eps, "epsBasic": basic, "dilutedShares": shares, "scale": scale, "net": net,
+            "netLabel": net_label, "epsLabel": label, "proof": "year"}, None
 
 
 def cells_with_decimals(cells):
@@ -952,7 +1000,10 @@ def index_exhibits(page, kind_pattern=r"EX-99(\.\d+)?"):
     return names
 
 
-def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact_ex991=False):
+def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact_ex991=False, year_of=None):
+    """year_of(filing day) → year_table's figures of the fiscal year on that day's share basis; a table they prove is taken.
+    With it only EX-99 exhibits are read."""
+    year = year_of(filing["filingDate"]) if year_of else None
     accession = filing["accessionNumber"]
     base = ARCHIVE_URL.format(cik=int(cik), folder=accession.replace("-", ""))
     index = sec.get_json(base + "index.json")
@@ -974,7 +1025,7 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact
         exhibits = exhibits[:MAX_EXHIBITS]
         # Historical research can also inspect other documents; a controlled fill cannot.
         extra = [item["name"] for item in items if (item.get("name") or "").lower().endswith((".htm", ".html"))
-                 and item["name"] not in exhibits][:EXTRA_DOCS]
+                 and item["name"] not in exhibits][:0 if year_of else EXTRA_DOCS]
     if not exhibits and not extra:
         if debug is not None:
             debug.append({"index_items": [item.get("name") for item in items][:12]})
@@ -995,7 +1046,9 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact
         table_count += len(tables)
         previous, recent = None, []         # recent: up to 3 non-empty tables before this one, in document order
         for table in tables:
-            result, why = table_eps(table, target, end, annual=annual, preceding=tuple(reversed(recent)))
+            result, why = year_table(table, target, year) if year else (None, None)
+            if result is None and why is None:
+                result, why = table_eps(table, target, end, annual=annual, preceding=tuple(reversed(recent)))
             if result is not None:
                 found.append(dict(result, accession=accession, url=url, confirmedEx991=name in confirmed_ex99_1))
             elif why:
@@ -1026,12 +1079,13 @@ def from_filing(sec, cik, filing, target, end, debug=None, annual=None, *, exact
             text = sec.get_text(base + (exhibits + extra)[0]) or ""
             debug.append({"net_like_text": re.findall(r">\s*([^<>]{0,80}net[^<>]{0,60})<", text, re.I)[:6]})
         return None, reason
+    found = [item for item in found if item.get("proof")] or found
     if len({item["epsDiluted"] for item in found}) > 1:
         return None, "tables disagree on diluted EPS"
     return found[0], None
 
 
-def find_quarter(sec, cik, filings, end, target, debug=None, annual=None, *, exact_ex991=False):
+def find_quarter(sec, cik, filings, end, target, debug=None, annual=None, *, exact_ex991=False, year_of=None):
     """
     The first candidate filing that gives this quarter → (result, None), else (None, reason). The reason is the first
     specific reason across the filings; the generic one only when no filing has a specific reason (S2a-2 (f)).
@@ -1040,7 +1094,7 @@ def find_quarter(sec, cik, filings, end, target, debug=None, annual=None, *, exa
     specific = generic = None
     for filing in candidate_filings(filings, date.fromisoformat(end))[:MAX_FILINGS]:
         result, why = from_filing(sec, cik, filing, target, end, debug, annual,
-                                  **({"exact_ex991": True} if exact_ex991 else {}))
+                                  **({"exact_ex991": True} if exact_ex991 else {}), **({"year_of": year_of} if year_of else {}))
         if result is not None:
             return dict(result, end=end, filingDate=filing["filingDate"]), None
         if why and why != GENERIC_REASON:
@@ -1820,15 +1874,15 @@ def verify_quarter(sec, cik, filings, end, net, eps, doc):
     return {"status": "unavailable", "reason": reason, "debug": debug[:2]}
 
 
-def annual_eps_check(doc, index, eps):
+def annual_eps_check(doc, index, eps, field="epsDiluted"):
     """
-    True when the stored diluted EPS of Q1-Q3 of the same fiscal year plus eps agree with the stored full-year diluted
+    True when the stored EPS (field) of Q1-Q3 of the same fiscal year plus eps agree with the stored full-year diluted
     EPS within max(ANNUAL_TOLERANCE * |annual|, ANNUAL_FLOOR); False when they do not; None when a piece is missing.
     All values are on today's split basis.
     """
     quarterly = doc.get("quarterly") or {}
     fiscal, fq = quarterly.get("fy") or [], quarterly.get("fq") or []
-    eps_column = (quarterly.get("values") or {}).get("epsDiluted") or []
+    eps_column = (quarterly.get("values") or {}).get(field) or []
     if index is None or eps is None or index >= len(fiscal) or len(fiscal) != len(fq):
         return None
     year = fiscal[index]
@@ -1842,7 +1896,7 @@ def annual_eps_check(doc, index, eps):
         return None
     annual = doc.get("annual") or {}
     years = annual.get("fy") or []
-    annual_eps = (annual.get("values") or {}).get("epsDiluted") or []
+    annual_eps = (annual.get("values") or {}).get(field) or []
     if year not in years or years.index(year) >= len(annual_eps):
         return None
     total = annual_eps[years.index(year)]
@@ -1917,7 +1971,8 @@ def apply_fill(doc, found):
     Writes accepted values into null fields only; records the source of every filled quarter and a quality grade
     per written EPS field (the grade is what the consumers read): "A" when the next year's release confirms the
     value, or when the stored Q1-Q3 diluted EPS plus this value agree with the stored full-year diluted EPS (the
-    10-K) and the next year's release does not contradict it; "C" otherwise. C is never selected as a US Q4 EPS.
+    10-K) or its table has the stored year itself (proof), and the next year's release does not contradict it; "C"
+    otherwise. C is never selected as a US Q4 EPS.
     """
     quarterly = doc["quarterly"]
     ends = quarterly["end"]
@@ -1929,7 +1984,8 @@ def apply_fill(doc, found):
             continue
         confirmed = (result.get("verified") or {}).get("status") == "confirmed"
         conflict = (result.get("verified") or {}).get("status") == "conflict"
-        grade = "A" if confirmed or (result.get("annualCheck") is True and not conflict) else "C"
+        proven = result.get("proof") is not None or result.get("annualCheck") is True
+        grade = "A" if confirmed or (proven and not conflict) else "C"
         written = []
         for field in ("epsDiluted", "epsBasic", "dilutedShares"):
             value = result.get(field)
@@ -1952,7 +2008,7 @@ def apply_fill(doc, found):
                 entry[field + "Filed"] = result["filingDate"]
             quality[i] = entry
         sources[end] = {"method": "8-K EX-99.1", "accession": result["accession"], "url": result["url"],
-                        "filingDate": result["filingDate"], "grade": grade}
+                        "filingDate": result["filingDate"], "grade": grade, **result.get("receipt", {})}
 
 
 def backtest_error(estimate, stored):
