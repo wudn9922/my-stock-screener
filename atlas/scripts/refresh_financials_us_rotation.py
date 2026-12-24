@@ -20,6 +20,7 @@ from sec_client import facts_archive, resolve_user_agent
 from sec_bank_revenue import with_bank_revenue
 from sec_combined_reports import CombinedReports
 import sec_history_heal as history
+import sec_older_periods as older
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
 from sec_quarter_append import append_quarters
@@ -260,6 +261,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
     index[fin.CORRECTION_RULES_KEY] = CORRECTION_RULES
     income_checked = index[fin.PARENT_INCOME_KEY] = {key: day for key, day in (stored if isinstance(stored, dict) else {}).items()
                                                     if key in listed}
+    asked = older.asked(index)
     for key in keys:
         status, doc = fin.load_document(out / f"{key}.json", key)
         if status != "ok":
@@ -292,7 +294,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             if open_gaps.get(key):
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
-        if history.due(doc, known_gaps.get(key), today) or key not in income_checked and (bulk or mixed(doc)):
+        if history.due(doc, known_gaps.get(key), today) or key not in income_checked and (bulk or mixed(doc)) \
+                or bulk and older.short(doc) and key not in asked:
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None
@@ -335,6 +338,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         stats["heldReasons"] = dict(sorted(Counter(items[k][HELD] for k in docs if items[k].get(HELD)).items()))
         items_left = {key: entry for key, entry in known_gaps.items() if open_gaps.get(key)}
         stats["gaps"] = gap_summary(open_gaps, items_left)
+        index[fin.OLDER_PERIODS_KEY] = {"rules": older.RULES, "asked": sorted(key for key in asked if key in docs and older.short(docs[key]))}
         index[GAPS] = {"version": 1, "items": dict(sorted(items_left.items()))}
         stats["status"] = status or ("checked" if stats["requested"] else "no-request" if client else "no-contact")
         index[fin.SEC_MARKET_ROTATION_KEY] = {"checkedOn": today.isoformat(), **stats}
@@ -353,6 +357,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             except PAYLOAD_ERRORS:
                 updated, reason = None, "invalid-facts"
         income_checked[key] = today.isoformat()
+        asked.add(key)
         known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
         open_gaps[key] = history.gaps(updated or docs[key])
         item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"

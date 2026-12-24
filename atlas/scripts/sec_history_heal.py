@@ -21,6 +21,7 @@ import sec_bank_correction
 import sec_bank_revenue as bank
 import sec_line_totals as line_totals
 import sec_merge
+import sec_older_periods as earlier
 import sec_parent_income
 import sec_parse
 import sec_quarter_append as append
@@ -765,6 +766,40 @@ def later_years(view, kind, today):
     return added
 
 
+def earlier_periods(document, view, key, splits):
+    """
+    Put SEC's periods from before the first stored one in front (sec_older_periods), in place → issues, or None. Rows put
+    there without a proven share basis (fin.BASIS_UNPROVEN) get their per-share figures once a split explains it.
+    """
+    known_rows = {kind: {row["end"] for row in view.stored[kind] if row["extra"].get(fin.BASIS_UNPROVEN)} for kind in SHORT}
+    start = earlier.without(document, known_rows) if any(known_rows.values()) else document
+    if start is not document:
+        view = View(start, view.parsed, view.facts, view.split_checked)
+    found = {kind: earlier.older_rows(view, kind) for kind in SHORT}
+    if not all(sound for rows, sound in found.values() if rows) and splits is not None:
+        try:
+            events = fin.merge_events(view.events, fin.parse_splits(splits.fetch_chart(key)))
+        except Exception:  # noqa: BLE001 - without Yahoo's split events the per-share figures wait
+            events = view.events
+        split = {**(document.get("split") or {}), "events": events}
+        moved = {kind: earlier.older_rows(View({**start, "split": split}, view.parsed, view.facts, True), kind) for kind in SHORT}
+        if all(sound for rows, sound in moved.values() if rows):
+            found, document["split"] = moved, split
+    earlier.reconciled([*found["annual"][0], *view.rows["annual"]], found["quarterly"][0])
+    issues, known, changed = set(), document.setdefault("secConcepts", {}), False
+    for kind, (rows, sound) in found.items():
+        for row in rows:
+            if row["end"] not in known_rows[kind]:
+                insert_row(document, kind, row, {"fy": row["fy"], **({"fq": row["fq"]} if kind == "quarterly" else {})})
+            elif not sound or not earlier.complete(document[kind], row):
+                continue
+            changed = True
+            issues |= view.parsed.period_issues.get((kind, row["end"]), set())
+            for name in row["values"]:
+                known[name] = sorted({*(known.get(name) or []), *view.concepts(kind, row["end"], name)})
+    return issues if changed else None
+
+
 def insert_row(document, kind, row, columns):
     """One period into its place; every column gets a cell and no stored cell changes."""
     series = document[kind]
@@ -811,7 +846,7 @@ def other_eps(view, kind, item, end, name, today):
     raw, filed = view.raw[kind][end]["values"], view.sec[kind][end]["values"]
     ours, income = item["values"].get(other), filed.get("netIncome")
     value = filed.get(name)
-    if ours is None or value is None or filed.get(other) is None or abs(ours - filed[other]) >= coverage().SAME_CENT:
+    if item["extra"].get(fin.BASIS_UNPROVEN) or ours is None or value is None or filed.get(other) is None or abs(ours - filed[other]) >= coverage().SAME_CENT:
         return None
     # BH: only the basic one was restated for its new share classes, so no filing states both
     both = [[r for tag in view.concepts(kind, end, each) for r in records(view.facts, tag, each, kind, end)] for each in EPS]
@@ -971,7 +1006,9 @@ def gap_codes(document, view, holes, held):
         at, row, item = rows[kind, end]
         filed = view.sec[kind].get(actual_end(row)) or (
             coverage().sec_row(list(view.sec[kind].values()), item, kind) if item["src"] == "yahoo" else None)
-        if filed is None:
+        if name in EPS and item["extra"].get(fin.BASIS_UNPROVEN):
+            codes[target] = "share-basis"
+        elif filed is None:
             codes[target] = "not-filed-yet" if actual_end(row) > newest else "no-filed-period"
         elif name == "revenue" and bank.computed(filed):
             codes[target] = held.get((kind, end)) or "components-only"     # the stored revenue has another definition
@@ -1023,7 +1060,7 @@ def kept(before, after):
             return False
         for source, target in ((old.get("values") or {}, new.get("values") or {}), (old, new)):
             for name, column in source.items():
-                if name in ("values", "fieldSrc"):
+                if name in ("values", "fieldSrc", fin.BASIS_UNPROVEN):
                     continue
                 if not isinstance(column, list) or len(column) != count:
                     if target.get(name) != column:
@@ -1063,6 +1100,7 @@ def heal(document, key, cik, facts, now, splits=None):
     parsed = sec_parse.extract_periods(facts, reference)
     if parsed.cik != cik:
         return result("identity-mismatch", whole("identity-mismatch"))
+    facts, parsed = earlier.on_stored_definition(document, facts, parsed, reference)
     if parsed.skip or "foreign-filer" in parsed.issues:
         reason = "short-history" if parsed.skip == "short-history" else "unsupported-basis"
         return result(reason, whole(reason))
@@ -1095,6 +1133,8 @@ def heal(document, key, cik, facts, now, splits=None):
                 if row["values"].get(name) is not None:
                     known[name] = sorted({*(known.get(name) or []), *tags})
         healed = healed or bool(inserted)
+    history = earlier_periods(document, View(document, parsed, facts, checked), key, splits)
+    issues |= history or set()
     filled, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
     issues |= found
     lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed)
@@ -1103,7 +1143,7 @@ def heal(document, key, cik, facts, now, splits=None):
     fourth = fill_fourth_eps(document, View(document, parsed, facts, checked))
     if fourth:
         issues.add(fin.Q4_ISSUE)
-    if healed or filled or lone or totals or fourth:
+    if healed or history is not None or filled or lone or totals or fourth:
         coverage().regrade(document, issues)
         if not kept(base, document):
             raise ValueError(f"{key}: healing would change a stored value")

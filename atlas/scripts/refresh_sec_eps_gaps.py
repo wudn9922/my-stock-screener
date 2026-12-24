@@ -329,7 +329,7 @@ FILL_ALL_BUDGET_SECONDS = 40 * 60
 FILL_ALL_ENV = "SEC_FILL_ALL"
 FILL_INDEX_EVERY = 50
 FILL_TOLERANCE = sec_parse.CONTINUING_TOLERANCE
-FILL_PROTECTED = ("epsQuality", "secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
+FILL_PROTECTED = (fin.BASIS_UNPROVEN, "epsQuality", "secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
 COMMON_INCOME = {
     "epsBasic": ("NetIncomeLossAvailableToCommonStockholdersBasic",),
     "epsDiluted": ("NetIncomeLossAvailableToCommonStockholdersDiluted",
@@ -431,6 +431,12 @@ def _common_eps(facts, name, kind, end, shares, today):
     return value, {**receipt, "basis": common[0]}
 
 
+def share_jump(newer, shares):
+    """The next share count the file holds is on another basis: an EPS filed before the split does not belong here."""
+    near = next((count for row in newer if (count := row["values"].get("dilutedShares"))), None)
+    return bool(near) and not fin.SHARE_JUMP_DOWN < shares / near < fin.SHARE_JUMP_UP
+
+
 def fill(doc, key, cik, facts, now, parsed=None):
     """→ (document, [(kind, end, fields)]) with proven empty EPS cells filled, or (None, []) when none is."""
     if not eligible(doc, key) or not facts:
@@ -464,7 +470,7 @@ def fill(doc, key, cik, facts, now, parsed=None):
         if stored_shares and sec_shares and fin.relative_change(stored_shares, sec_shares) > FILL_TOLERANCE:
             continue
         shares = stored_shares or sec_shares
-        if not shares or shares <= 0:
+        if not shares or shares <= 0 or not stored_shares and share_jump(stored[kind][i + 1:], shares):
             continue
         concepts = parsed.period_concepts.get((kind, row["end"]), {})
         offered = {name: (row["values"].get(name), concepts.get(name, [])) for name in EPS}

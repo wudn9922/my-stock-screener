@@ -240,7 +240,7 @@ class HealTests(unittest.TestCase):
 
     def test_a_yahoo_row_that_is_secs_quarter_is_filled_and_followed(self):
         doc = self.yahoo_last(revenue=None, netIncome=None, equity=None, totalAssets=None)
-        result, reason, _ = self.heal(doc, company(FILED, YEARS))
+        result, reason, _ = self.heal(doc, company(FILED[6:], YEARS))
         self.assertIsNone(reason)
         q = result["quarterly"]
         self.assertEqual((q["end"], q["src"]), ([row["end"] for row in ROWS[8:]], ["sec", "yahoo", "sec"]))
@@ -250,7 +250,7 @@ class HealTests(unittest.TestCase):
 
     def test_a_yahoo_row_that_contradicts_sec_still_ends_the_walk(self):
         doc = self.yahoo_last(revenue=None, epsDiluted=1.4, epsBasic=1.4)
-        result, reason, codes = self.heal(doc, company(FILED, YEARS))
+        result, reason, codes = self.heal(doc, company(FILED[6:], YEARS))
         self.assertEqual((result, reason, codes["q:2026-06-30:revenue"]), (doc, "anchor-not-sec", "conflict"))
 
     def test_an_unreconcilable_fourth_quarter_is_named_and_the_next_quarters_follow(self):

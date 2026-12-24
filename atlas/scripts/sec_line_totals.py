@@ -153,7 +153,7 @@ def _on_basis(view, kind, i, end, shares, compare=False):
     if ratio != 1:
         return None
     rows = view.rows[kind]
-    for side in (reversed(rows[max(0, i - NEAR_ROWS):i]), rows[i + 1:i + 1 + NEAR_ROWS]):
+    for side in (reversed(rows[max(0, i - NEAR_ROWS):i]), rows[i + 1:]):
         near = next((level for other in side if (level := share_level(other))), None)
         if near and not fin.SHARE_JUMP_DOWN < shares / near < fin.SHARE_JUMP_UP:
             return None
@@ -329,6 +329,8 @@ def fill(document, view, today, protected=(), log=None):
                     found = cash_flow(lines, view, kind, i)
                 elif name == "totalAssets":
                     found = assets_of(lines, view, kind, i)
+                elif item["extra"].get(fin.BASIS_UNPROVEN):
+                    continue
                 elif kind == "quarterly" and (row["fq"] == 4 or actual_end(row) in view.raw["annual"]):
                     continue        # the fourth quarter has its own derivation
                 else:
