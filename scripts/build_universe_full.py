@@ -840,6 +840,7 @@ class Run:
         recent_us_missing = set()
         legacy_ohl_candidates = []
         self.early_ohl_rechecks = set()
+        self.long_held = set()
         if "US" in self.markets and getattr(self.args, "archive_dir", None):
             self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
@@ -868,6 +869,12 @@ class Run:
             completed_us = (market == "US" and latest and uc.session_done(latest, "US", self.now)
                             and latest in sessions.exchange_sessions("us", latest, latest))
             listing = self.listing.get(market) or {}
+            if getattr(self.args, "archive_dir", None) and market in block_age.CALENDARS:
+                # Age runs on the exchange clock, not the file timestamp or the last quote.
+                held = {sym: self.entry(sym) for sym in listing if
+                        self.state["symbols"].get(sym, {}).get("archiveAdjustmentBlocked")}
+                aged, _ = block_age.overdue_entries(held, market, self.now, closed, threshold=10)
+                self.long_held.update(sym for _, sym, _ in aged)
             order = sorted(listing)
 
             if market == "US":
@@ -1019,7 +1026,10 @@ class Run:
             started = block_age.parsed_stamp(entry.get(block_age.BLOCKED_AT)) if entry.get("archiveAdjustmentBlocked") else None
             stale_date = getattr(self, "stale_us", {}).get(symbol)
             if started:
-                return (0, started)
+                # Fair within the existing due queue: repeated failures on one very old
+                # symbol cannot monopolize every new budget. No cooldown is shortened.
+                last_try = block_age.parsed_stamp(entry.get("archiveFullReviewAttemptedAt"))
+                return (0, max(started, last_try) if symbol in self.long_held and last_try else started)
             return (1, stale_date) if stale_date else (2, "")
 
         tasks["adjusted"].sort(key=adjustment_priority)
@@ -1212,8 +1222,11 @@ class Run:
             # but cannot turn a source-revision retry into an archive rewrite.
             entry[us_revision.RECOVERY] = True
 
+        long_held = symbol in getattr(self, "long_held", ())
         retained = archive.symbol_rows(self.args.archive_dir, symbol)
         if not retained:
+            if long_held:
+                raise AdjustmentHold("archive-unusable", "No retained prefix for long-held recovery")
             if recovering_revision:
                 raise AdjustmentHold("archive-unusable", "No retained prefix for a source-revision recovery")
             return frame, None  # nothing permanent to rewrite
@@ -1235,12 +1248,13 @@ class Run:
             return error
 
         fresh = observed(frame)
-        if archived.keys() - fresh.keys():
+        if archived.keys() - fresh.keys() or long_held:
             if self.time_left() < RETAINED_HISTORY_SECONDS:
                 raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
             # range=max can omit individual sessions. Request the exact retained period once;
             # pad the leading UTC boundary to include the exchange-local opening session.
-            start = datetime.fromisoformat(min(archived)).replace(tzinfo=timezone.utc) - timedelta(days=1)
+            first = min(min(archived), min(fresh)) if long_held and fresh else min(archived)
+            start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc) - timedelta(days=1)
             try:
                 complete = self.fetch_chart(symbol, (start, self.now))
             except RateLimited:
@@ -1278,6 +1292,18 @@ class Run:
                 missing = archived.keys() - fresh.keys()
         if missing:
             raise diagnosed("incomplete-history", f"Daily source missing {len(missing)} retained sessions (first {min(missing)})", archived, fresh)
+
+        if long_held:
+            # A named full-range source that merely repeats the old last bar is not a
+            # recovery. Demand the entire confirmed tail, without zero fills or inferring
+            # delisting. Existing split, overlap and US revision proof checks still follow.
+            market = market_of(symbol).lower()
+            tip = max(archived)
+            last = sessions.latest_completed_session(market, self.now, settle_minutes=15)
+            required = {d for d in sessions.exchange_sessions(market, min(tip, last), last)
+                        if tip < d <= last and d not in closed}
+            if tip > last or not required <= fresh.keys():
+                raise diagnosed("incomplete-history", "Long-held retry lacks completed daily sessions", archived, fresh)
 
         # Never reuse the old receipt's close or infer a split multiple. Read the original
         # close from permanent history and the replacement from the actual transport.
@@ -1397,6 +1423,8 @@ class Run:
                 entry[US_REVISION_RECHECK] = self.today
                 self.save()
                 self.stats["US.legacyOhlAttempted"] += 1
+            if reason == "adjusted" and symbol in getattr(self, "long_held", ()):
+                entry["archiveFullReviewAttemptedAt"] = block_age.stamp(self.observed_at())
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
                 errors_in_row = 0
@@ -1577,6 +1605,7 @@ class Run:
             if repairing:
                 if not minor:
                     self.entry(symbol).pop(us_revision.MARK, None)  # fully revalidated marker-only residue
+                self.entry(symbol).pop("archiveFullReviewAttemptedAt", None)
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)

@@ -140,6 +140,7 @@ SOURCES = (
     Source("news-shot-barrons", "Barron's 新聞截圖", "US", "../news/state.json", "Barron's", kind="screenshot"),
     Source("signal-prices-tw", "台股訊號績效所需價格", "TW", "signal-outcomes.json", "markets.TW.observedThrough",
            publish_minutes=TW_PIPELINE_MINUTES),
+    Source("archive-holds", "K 線暫停更新", "全球", "universe.json", "markets", kind="archive-holds"),
     Source("archive-tw", "台股 K 線封存（市場最新）", "TW", "@archive", "markets.tw.lastDate", publish_minutes=TW_PIPELINE_MINUTES),
     Source("archive-us", "美股 K 線封存（市場最新）", "US", "@archive", "markets.us.lastDate", calendar="XNYS", publish_minutes=US_PIPELINE_MINUTES),
 )
@@ -788,6 +789,54 @@ def held_inputs(universe, report_dir, now):
     return diagnostics, checkpoints
 
 
+def archive_hold_health(markets, held_inputs, now):
+    """Report observed holds separately from each archive's newest market-wide candle."""
+    if __package__:
+        from . import archive_block_age as age
+    else:
+        import archive_block_age as age
+    details, stamps, reasons, status = {}, [], [], "ok"
+    for code, label in (("TW", "台股"), ("US", "美股")):
+        part = (markets or {}).get(code, {}) if isinstance(markets, dict) else {}
+        ages = age.validated(markets, code)
+        observed = (held_inputs or {}).get("archive" + code)
+        count = maximum = stamp = None
+        unknown = 0
+        if ages and isinstance(part, dict) and part.get("scope") == "full":
+            stamp = market_holds.observed_stamp(ages["observedAt"], now)
+            if "heldCount" in ages:
+                count, maximum, unknown = ages["heldCount"], ages["maxKnownSessions"], ages["unknownAgeCount"]
+            elif observed and stamp:
+                # Legacy producer stamped total near run start and age near run end.
+                # Never pair unrelated generations, or mistreat a missing sample as zero.
+                total_stamp = market_holds.observed_stamp(observed["observedAt"], now)
+                if total_stamp and abs(stamp - total_stamp) < timedelta(hours=6):
+                    count, unknown = observed["count"], ages["unknownAgeCount"]
+                    if ages["overdueCount"] + unknown <= count:
+                        maximum = max((s["overdueSessions"] for s in ages["samples"]), default=None)
+                    else:
+                        count = None
+        if count is None or stamp is None:
+            reasons.append(f"{label}尚無可核對的暫停統計")
+            if status == "ok": status = "missing"
+            continue
+        stamps.append(stamp)
+        details[code] = {"count": count, "maxKnownSessions": maximum, "unknownAgeCount": unknown,
+                         "observedAt": stamp.isoformat()}
+        duration = (f"已知最久 {maximum} 個交易日" if maximum is not None else "天數未確認")
+        reasons.append(f"{label} {count} 檔" + (f"（{duration}" + (f"，另 {unknown} 檔起始時間不明" if unknown else "") + "）" if count else ""))
+        if count >= 10 and maximum is not None and maximum > 5:
+            status = "late"
+        elif count and (unknown or maximum is None) and status == "ok":
+            status = "missing"
+    oldest = min(stamps) if stamps else None
+    return {"id": "archive-holds", "name": "K 線暫停更新", "market": "全球",
+            "path": "universe.json", "type": "archive-holds", "dataDate": None,
+            "generatedAt": oldest.isoformat() if oldest else None,
+            "expectedDate": None, "lagTradingDays": None, "status": status, "markets": details,
+            "reason": "；".join(reasons) + "。依封存查核當時已收盤的交易日計算，不代表停牌或下市。"}
+
+
 def previous_status(report):
     """The data-status.json being replaced: the audits keep their history in it."""
     try:
@@ -915,6 +964,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     if now.tzinfo is None:
         now = now.replace(tzinfo=timezone.utc)
     loaded, sources = {}, []
+    holds = checkpoints = {}
     for source in SOURCES:
         if source.path == "@archive":
             error = archive_error or (None if archive else "無法讀取 kline-archive manifest.json")
@@ -928,6 +978,16 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
                 except (OSError, ValueError) as exc:
                     loaded[source.path] = (None, f"檔案無法讀取 {source.path}（{type(exc).__name__}）")
             doc, error = loaded[source.path]
+        if source.kind == "archive-holds":
+            holds, checkpoints = held_inputs(doc, Path(root) / "docs/report", now)
+            row = archive_hold_health(doc.get("markets") if isinstance(doc, dict) else None, holds, now)
+            sources.append(row)
+            if history is not None:
+                history.append({"kind": "source", "id": source.id, "status": row["status"],
+                                "reasonCode": {"ok": "within-window", "late": "late-source",
+                                               "missing": "input-unavailable"}[row["status"]],
+                                "lastSuccessAt": row["generatedAt"] if row["status"] != "missing" else None})
+            continue
         if source.kind == "screenshot":
             sources.append(evaluate_screenshot(source, doc, now, root, history))
             continue
@@ -1021,7 +1081,7 @@ def build(root=ROOT, now=None, archive=None, archive_generated=None, archive_err
     result["summary"]["late"] += sum(run["status"] == "late" for run in result["workflows"])
     universe = loaded.get("universe.json", (None, None))[0]
     result["archiveStaleUS"] = market_holds.stale_us_observation(universe, now)
-    result["heldInputs"], result["heldInputLastValid"] = held_inputs(universe, Path(root) / "docs/report", now)
+    result["heldInputs"], result["heldInputLastValid"] = holds, checkpoints
     report, previous = Path(root) / "docs/report", previous_status(Path(root) / "docs/report")
     result["financialsAudit"] = statement_audit(report, now, previous)
     result["statementCrossCheck"] = statement_crosscheck.check(report, now, previous.get("statementCrossCheck"))
