@@ -452,6 +452,43 @@ class MarketExtrasTests(unittest.TestCase):
             status = json.loads((dest / 'extended-quotes-status.json').read_text())
             self.assertEqual((status['cohort'], status['slotsAttempted'], status['maxUnattemptedHours']), ('retained', 2, 48))
 
+    def test_native_early_batch_fills_unused_capacity_without_displacing_former_or_changing_post(self):
+        now = datetime(2026, 12, 24, 9, 37, tzinfo=timezone.utc)
+        old = now - timedelta(days=1)
+        def row(time):
+            return {'exchangeTimezoneName': 'America/New_York', 'preMarketTime': int(time.timestamp()), 'preMarketPrice': 142.13}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            dest = root / 'docs/report'
+            quotes = dest / 'extended-quotes'
+            quotes.mkdir(parents=True)
+            prev = {'status': 'ok', 'price': 139.5, 'asOf': '2026-12-24T00:59:58+00:00'}
+            (dest / 'universe.json').write_text(json.dumps({'version': 1, 'fields': ['symbol'],
+                                                             'markets': {'US': {'rows': [['FORMER'], ['AAPL']]}}}))
+            for symbol in ('FORMER', 'AAPL'):
+                (quotes / f'{symbol}.json').write_text(json.dumps({
+                    'version': 1, 'symbol': symbol, 'checkedAt': old.isoformat(), 'lastActiveAttemptAt': old.isoformat(), 'post': prev,
+                }))
+            backup = Mock(return_value={'AAPL': row(now - timedelta(minutes=1)), 'NVDA': row(old),
+                                        'MSFT': row(now + timedelta(minutes=1))})
+            getter = Mock(side_effect=AssertionError('must not call IPO, SEC or fan out'))
+            self.assertEqual(collect(root, getter, now, cohort='retained', warm_premarket=True, limit=4, backup=backup), 0)
+            self.assertEqual(backup.call_args.args, (['FORMER', 'AAPL', 'NVDA', 'MSFT'],))
+            updated = json.loads((quotes / 'AAPL.json').read_text())
+            self.assertEqual(updated['pre']['price'], 142.13)
+            self.assertEqual(updated['pre']['asOf'], (now - timedelta(minutes=1)).isoformat())
+            self.assertEqual(updated['post'], prev)
+            self.assertFalse((quotes / 'NVDA.json').exists())  # yesterday's pre isn't today's
+            self.assertFalse((quotes / 'MSFT.json').exists())  # future is not observed
+            self.assertTrue((quotes / 'FORMER.json').exists())
+            getter.assert_not_called()
+
+            backup.side_effect = TimeoutError('public batch unavailable')
+            single = Mock(return_value=payload('post'))
+            collect(root, single, now + timedelta(minutes=2), cohort='retained', warm_premarket=True, limit=4, backup=backup)
+            self.assertEqual({call.args[0].split('/quote/')[1].split('/')[0] for call in single.call_args_list}, {'FORMER'})
+            self.assertEqual(json.loads((quotes / 'AAPL.json').read_text()), updated)
+
     def test_scheduled_post_slot_does_not_request_pre_or_downgrade_last_pre_trade(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

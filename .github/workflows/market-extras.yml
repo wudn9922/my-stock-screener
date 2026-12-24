@@ -4,8 +4,9 @@ on:
     # Delayed public snapshots: US premarket, after close, and completed after-hours (DST aware in source).
     # Preserve the trigger's own slot if GitHub queues it after a later window.
     - cron: '41 1 * * 2-6'
-    # A slower lane after New York's extended session; does not displace active/LINE/S&P slots.
-    - cron: '17 3 * * 2-6'
+    # Reuse the native-only retained lane at 04:17 EST / 05:17 EDT. Its bounded batch
+    # can carry public premarket quotes without displacing a retained symbol or another slot.
+    - cron: '17 9 * * 1-5'
     - cron: '41 12 * * 1-5'
     - cron: '41 13 * * 1-5'
     - cron: '41 21 * * 1-5'
@@ -69,8 +70,8 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           case "$SLOT_CRON" in
-            '17 3 * * 2-6')
-              python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" --cohort retained --limit 120 ;;
+            '17 9 * * 1-5')
+              python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" --cohort retained --limit 120 --warm-premarket ;;
             '41 12 * * 1-5'|'41 13 * * 1-5')
               python scripts/build_market_extras.py --github-output "$GITHUB_OUTPUT" --mode pre ;;
             '41 21 * * 1-5'|'41 22 * * 1-5'|'41 1 * * 2-6')
