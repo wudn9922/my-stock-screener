@@ -276,6 +276,104 @@ class HealTests(unittest.TestCase):
         self.assertIn(("annual", "2024-12-31", "revenue", 4_000_000_000, 3_000_000_000), [
             tuple(r.get(k) for k in ("period", "end", "field", "old", "new")) for r in result["quality"]["revisions"]])
 
+    def test_a_missing_eps_has_to_stand_next_to_the_stored_one_in_a_filing(self):
+        """BH: a later 10-Q restates the basic EPS for new share classes and leaves the diluted one on the old basis."""
+        at = [row["end"] for row in WITH_Q4].index("2025-06-30")
+        for restated, expected in ((False, 1.0), (True, None)):
+            rows, facts = [dict(row) for row in WITH_Q4], company(FILED, YEARS)
+            rows[at]["epsDiluted"] = None
+            if restated:
+                rows[at]["epsBasic"] = 3.3
+                old, new = (next(r for r in records(facts, "epsBasic") if r["end"] == end) for end in ("2025-06-30", "2026-06-30"))
+                records(facts, "epsBasic").append({**old, **{k: new[k] for k in ("accn", "filed", "fy")}, "val": 3.3})
+            with patch.object(history.line_totals, "fill", return_value=[]):
+                values = self.heal(stored(rows, YEARS), facts)[0]["quarterly"]["values"]
+            self.assertEqual((values["epsBasic"][at], values["epsDiluted"][at]), (rows[at]["epsBasic"], expected))
+
+    # --- the newest quarters -----------------------------------------------------------------
+    def newest(self, facts, rows=WITH_Q4[:-1], **kwargs):
+        result, reason, codes = self.heal(stored(rows, YEARS), facts, **kwargs)
+        return result["quarterly"]["end"][-1], reason, result, codes
+
+    def test_a_changed_fiscal_year_name_needs_a_filing_right_after_the_quarter(self):
+        """UHAL, NTCT: one 10-Q names fiscal 2027, the next 2026. Next year's comparative has another name as well."""
+        facts = company(FILED, YEARS)
+        named = [r for concept in facts["facts"]["us-gaap"].values() for points in concept["units"].values()
+                 for r in points if r["end"] == "2026-09-30"]
+        for r in named:
+            r["fy"] = 2025
+        end, reason, result, _ = self.newest(facts)
+        self.assertEqual((end, reason, result["quarterly"]["fy"][-1]), ("2026-09-30", None, 2026))
+        now = datetime(2027, 12, 1, tzinfo=timezone.utc)
+        for r in named:
+            r.update(fy=2027, filed="2027-11-05")
+        updated, reason, _ = history.heal(stored(WITH_Q4[:-1], YEARS), "TEST", CIK, facts, now)
+        self.assertEqual((updated, reason), (None, "filing-unverified"))
+
+    def cumulative(self, facts, name, end="2026-09-30"):
+        """The report gives nine months only: the quarter is their difference from the half year."""
+        rows = records(facts, name)
+        new = next(r for r in rows if r["end"] == end)
+        half = next(r for r in rows if r["end"] == "2026-06-30")
+        rows.append({**half, "start": "2026-01-01", "val": 2 * half["val"]})
+        new.update(start="2026-01-01", val=3 * new["val"])
+
+    def test_a_revenue_filed_for_the_year_to_date_only_does_not_block_the_quarter(self):
+        facts = company(FILED, YEARS)
+        self.cumulative(facts, "revenue")
+        end, reason, result, _ = self.newest(facts)
+        self.assertEqual((end, reason), ("2026-09-30", None))
+        self.assertEqual(result["quarterly"]["values"]["netIncome"][-1], 100_000_000)
+
+    def test_a_net_income_filed_for_the_year_to_date_only_needs_the_same_figure_on_another_line(self):
+        """HE, AESI: NetIncomeLoss for nine months, the quarter's number as ProfitLoss."""
+        facts = company(FILED, YEARS)
+        self.cumulative(facts, "netIncome")
+        self.assertEqual(self.newest(facts)[:2], ("2026-06-30", "filing-unverified"))
+        quarterly = {**records(facts, "revenue")[-3], "end": "2026-09-30", "start": "2026-07-01"}
+        quarterly.update({k: r[k] for r in records(facts, "revenue") if r["end"] == "2026-09-30" for k in ("accn", "filed", "fy", "fp", "form")})
+        for value, expected in ((99_000_000, "2026-06-30"), (100_000_000, "2026-09-30")):
+            facts["facts"]["us-gaap"]["ProfitLoss"] = {"units": {"USD": [{**quarterly, "val": value}]}}
+            self.assertEqual(self.newest(facts)[0], expected)
+
+    def test_without_net_income_three_equal_totals_identify_the_quarter(self):
+        """ACT, TRUP: SEC tags no net income for the quarter; the other figures are the same to the dollar."""
+        rows = [*WITH_Q4[:-2], {**WITH_Q4[-2], "netIncome": None}]
+        facts = company([*FILED[:-2], {**FILED[-2], "netIncome": None}, FILED[-1]], YEARS)
+        self.assertEqual(self.newest(facts, rows)[:2], ("2026-09-30", None))
+        rows[-1] = {**rows[-1], "totalAssets": None}
+        self.assertEqual(self.newest(facts, rows)[:2], ("2026-06-30", "anchor-unverified"))
+
+    def test_a_quarter_sec_lacks_stays_a_named_gap_and_the_next_one_joins(self):
+        """SMTC, WOLF, IDA: SEC has no data of one quarter; the next report proves itself."""
+        doc, facts = stored(WITH_Q4[:-2], YEARS), company([*FILED[:-2], FILED[-1]], YEARS)
+        result, reason, codes = self.heal(doc, facts)
+        self.assertIsNone(reason)
+        self.assertEqual([result["quarterly"][name][-2:] for name in ("end", "fq")], [["2026-03-31", "2026-09-30"], [1, 3]])
+        self.assertEqual(codes["q:2026-03-31/2026-09-30"], "no-filed-period")
+        for name in ("revenue", "netIncome"):       # a half year is not the quarter behind the gap
+            next(r for r in records(facts, name) if r["end"] == "2026-09-30")["start"] = "2026-04-01"
+        self.assertEqual(self.heal(doc, facts)[0], doc)
+
+    def test_a_quarter_no_filing_proves_does_not_block_the_next_one(self):
+        facts = company(FILED, YEARS)
+        next(r for r in records(facts, "netIncome") if r["end"] == "2026-06-30")["accn"] = f"{CIK}-26-000099"
+        end, reason, result, codes = self.newest(facts, WITH_Q4[:-2])
+        self.assertEqual((end, reason), ("2026-09-30", None))
+        self.assertNotIn("2026-06-30", result["quarterly"]["end"])
+        self.assertEqual(codes["q:2026-03-31/2026-09-30"], "unproven")
+
+    def test_the_file_continues_on_the_revenue_line_it_is_stored_on(self):
+        """PTEN: contract revenue is tagged next to the total the file holds."""
+        facts, tag = company(FILED, YEARS), "SalesRevenueNet"
+        gaap = facts["facts"]["us-gaap"]
+        gaap[tag] = {"units": {"USD": [{**r, "val": r["val"] * 9 // 10} for r in records(facts, "revenue")]}}
+        rows = [{**row, "revenue": 900_000_000} for row in WITH_Q4[:-1]]
+        end, reason, result, _ = self.newest(facts, rows)
+        self.assertEqual((end, reason, result["quarterly"]["values"]["revenue"][-1]), ("2026-09-30", None, 900_000_000))
+        rows[-2] = {**rows[-2], "revenue": 901_000_000}
+        self.assertEqual(self.newest(facts, rows)[:2], ("2026-06-30", "anchor-conflict"))
+
     # --- share basis -------------------------------------------------------------------------
     def split_company(self):
         """Filed before a 2:1 split of 2026-08-01 on the old basis, the third quarter of 2026 on the new one."""
@@ -335,6 +433,55 @@ class HealTests(unittest.TestCase):
         result, reason, _ = self.heal(doc, facts, splits=chart())
         self.assertIsNone(reason)
         self.assertEqual(result["quarterly"]["values"]["dilutedShares"][-2:], [100_000_000, 250_000_000])
+
+    def stating(self, count, ratio=2, **changes):
+        """The third quarter of 2026 after a split, its 10-Q restating last year's quarter to `count` shares."""
+        eps = 1 / ratio
+        facts = company([*FILED[:-1], quarter("2026-09-30", dilutedShares=int(100_000_000 * ratio), epsBasic=eps, epsDiluted=eps)], YEARS)
+        for day, told in (("06-30", {}), ("09-30", {"dilutedShares": count, **changes})):
+            for name in ("dilutedShares", "netIncome"):
+                rows = records(facts, name)
+                before, new = (next(r for r in rows if r["end"] == f"{number}-{day}") for number in (2025, 2026))
+                rows.append({**before, **{k: new[k] for k in ("accn", "filed", "fy", "fp")}, "val": told.get(name, before["val"])})
+        return facts
+
+    def test_the_next_reports_own_comparative_proves_a_split_without_yahoo(self):
+        """ATYR 1:40, BRCC 1:10: last year's count is restated by a whole factor, its net income is not."""
+        for ratio in (2, .1):
+            with self.subTest(ratio=ratio):
+                end, reason, result, _ = self.newest(self.stating(int(100_000_000 * ratio), ratio))
+                self.assertEqual((end, reason), ("2026-09-30", None))
+                values = result["quarterly"]["values"]
+                self.assertEqual(values["dilutedShares"], [row["dilutedShares"] and int(100_000_000 * ratio) for row in WITH_Q4])
+                self.assertEqual(values["epsDiluted"], [1 / ratio] * 11)
+                self.assertEqual(result["split"]["events"], [])       # no date is made up
+
+    def test_a_factor_that_is_no_split_or_a_recast_quarter_stays_held(self):
+        for facts in (self.stating(204_000_000), self.stating(200_000_000, netIncome=90_000_000)):
+            self.assertEqual(self.newest(facts)[:2], ("2026-06-30", "share-basis"))
+        doc = stored(WITH_Q4[:-1], YEARS)       # one stored quarter is already on the new basis
+        doc["quarterly"]["values"]["dilutedShares"][5] *= 2
+        doc["quarterly"]["values"]["epsDiluted"][5] /= 2
+        self.assertEqual(self.heal(doc, self.stating(200_000_000))[:2], (doc, "share-basis"))
+
+    def test_an_unchanged_comparative_in_the_same_report_shows_issued_shares(self):
+        end, reason, result, _ = self.newest(self.stating(100_000_000))
+        self.assertEqual((end, reason), ("2026-09-30", None))
+        self.assertEqual(result["quarterly"]["values"]["dilutedShares"][-2:], [100_000_000, 200_000_000])
+
+    def test_a_count_moved_over_a_split_may_differ_from_secs_by_rounding(self):
+        """ABTC: 59,966,261.6 stored, 59,965,954 restated by SEC."""
+        moved, _, _ = self.heal(stored(WITH_Q4[:-1], YEARS), self.split_company(), splits=chart("2026-08-01", 2))
+        at = moved["quarterly"]["end"].index("2025-09-30")
+        for off, expected in ((1.00001, .5), (1.01, None)):
+            doc = deepcopy(moved)
+            doc["quarterly"]["values"]["dilutedShares"][at] *= off
+            doc["quarterly"]["values"]["epsBasic"][at] = None
+            facts = self.split_company()
+            for name in ("dilutedShares", "epsBasic", "epsDiluted"):
+                before, new = (next(r for r in records(facts, name) if r["end"] == end) for end in ("2025-09-30", "2026-09-30"))
+                before.update({k: new[k] for k in ("accn", "filed", "fy", "val")})
+            self.assertEqual(self.heal(doc, facts)[0]["quarterly"]["values"]["epsBasic"][at], expected)
 
     # --- duplicates, whole files, classification ------------------------------------------------
     def test_only_a_reviewed_duplicate_quarter_is_removed(self):

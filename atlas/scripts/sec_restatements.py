@@ -102,7 +102,7 @@ def share_basis_ratio(before, after):
 
 def _quarterly_issue(item):
     extra = item.setdefault("extra", {})
-    issues = extra.setdefault("secRestatementIssues", [])
+    issues = extra["secRestatementIssues"] = extra.get("secRestatementIssues") or []    # a stored column holds null
     if "quarterly-as-reported" not in issues:
         issues.append("quarterly-as-reported")
     extra[BLOCKED] = REASON
@@ -444,7 +444,7 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
         basis.setdefault("end", end)
         references = [p for p in current["quarterly"] if p.get("fy") == year["fy"]]
         same_rows = [p for p in candidates["quarterly"]
-                     if p.get("extra", {}).get(BASIS, {}).get("accn") == basis.get("accn")]
+                     if (p.get("extra", {}).get(BASIS) or {}).get("accn") == basis.get("accn")]
         if not complete_quarters(basis, same_rows, references):
             _quarterly_issue(year)
             for old in references:
@@ -479,8 +479,8 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
                 if q4_basis.get("accn") == basis.get("accn") and field in q4_basis.get("reportedFields", []):
                     continue
                 inputs = [[p for p in pieces if p.get("fq") == number] for number in (1, 2, 3)]
-                coherent = all(len(found) == 1 and found[0]["extra"].get(BASIS, {}).get("accn") == basis.get("accn")
-                               and field in found[0]["extra"].get(BASIS, {}).get("reportedFields", []) for found in inputs)
+                coherent = all(len(found) == 1 and (found[0]["extra"].get(BASIS) or {}).get("accn") == basis.get("accn")
+                               and field in (found[0]["extra"].get(BASIS) or {}).get("reportedFields", []) for found in inputs)
                 if not coherent:
                     _quarterly_issue(q4)
                 elif field in basis.get("reportedFields", []):

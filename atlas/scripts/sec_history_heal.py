@@ -31,6 +31,8 @@ FORMS = {"quarterly": sec_parse.QUARTERLY_FORMS | sec_parse.ANNUAL_FORMS, "annua
 SHORT = {"quarterly": "q", "annual": "a"}
 NEAR_ROWS = 5                   # a neighbour further away says nothing about the cell
 BASIS_ROWS = 8
+WHOLE_SPLIT = 0.001             # 1 for 40 reads as 40.0003: counts are rounded, fractional shares paid out
+CONCEPT_ROWS = 3                # newest first to third quarters that show which revenue concept the file is on
 RECENT_COUNTS = 3               # quarters with a share count (a Q4 has none)
 CENT_ROUNDING = 0.0051          # one side rounded to cents after a split, the other divided
 SPLIT_RATIO = 1.4               # versions of one share count this far apart: SEC restated it for a split
@@ -148,6 +150,10 @@ def next_label(kind, row, step=1):
     return index // 4, index % 4 + 1
 
 
+def same_count(a, b):
+    return abs(a / b - 1) <= sec_parse.RESTATED_MIN_CHANGE
+
+
 class View:
     """The stored rows and SEC's extraction, with SEC's per-share figures on the split basis of the file."""
 
@@ -197,7 +203,8 @@ class View:
     def check_basis(self):
         """Stored per-share figures from before a split are what SEC's filed ones give on the file's basis."""
         rows = self.rows["quarterly"]
-        if not rows or actual_end(rows[-1]) >= max((day for day, _ in self.events), default=""):
+        if not rows or actual_end(rows[-1]) >= max((day for day, _ in self.events), default="") or (
+                (end := self.next_end()) and self.states_basis(end)):
             return
         compared = 0
         for row in rows[-BASIS_ROWS:]:
@@ -214,12 +221,68 @@ class View:
             raise Held("share-basis")
 
     def check_shares(self, rows, new):
-        """As sec_quarter_append.check_shares; a jump Yahoo and SEC's own comparatives do not call a split is real."""
+        """
+        As sec_quarter_append.check_shares; a jump Yahoo and SEC's own comparatives do not call a split is real, and so
+        is one next to last year's count as the file has it in the very same report.
+        """
         try:
             append.check_shares(rows, new)
         except Held:
-            if not self.split_checked or not self.issued(new["end"]):
+            if not self.states_basis(new["end"]) and (not self.split_checked or not self.issued(new["end"])):
                 raise
+
+    def next_end(self):
+        """End of SEC's first period after the stored quarters, or None."""
+        last = actual_end(self.stored["quarterly"][-1])
+        return min((day for rows in self.raw.values() for day in rows
+                    if fin.days_between(last, day) > fin.SAME_PERIOD_DAYS), default=None)
+
+    def told(self, kind, name, day, by=None):
+        """What the period's own report (by=None), or the one of the period `by`, says about a field, if it is one value."""
+        def own(end):
+            return {r["accn"] for tag in self.concepts(kind, end, "dilutedShares") for r in records(
+                self.facts, tag, "dilutedShares", kind, end) if r.get("filed") and r.get("accn")
+                and fin.days_between(end, r["filed"]) <= append.ORIGINAL_DAYS}
+        reports = own(by or day)
+        values = {r["val"] for tag in self.concepts(kind, day, name)
+                  for r in records(self.facts, tag, name, kind, day) if r.get("accn") in reports}
+        return values.pop() if len(values) == 1 else None
+
+    def year_ago(self, end):
+        """(kind, stored row a year before, its share count in the report of the period `end`), or None."""
+        kind = "annual" if end in self.raw["annual"] else "quarterly"
+        for row in self.stored[kind]:
+            if row["values"].get("dilutedShares") and row["src"] == "sec" and (
+                    350 <= fin.days_between(actual_end(row), end) <= 380):
+                told = self.told(kind, "dilutedShares", actual_end(row), end)
+                return (kind, row, told) if told else None
+        return None
+
+    def states_basis(self, end):
+        """
+        The report of the period `end` has last year's share count as the file has it (a company restates it for every
+        split before the report), and the newest stored count is on that basis too: what was split after its own report
+        is what the file moved it by.
+        """
+        rows = self.stored["quarterly"]
+        last = next((row for row in reversed(rows) if row["values"].get("dilutedShares")), None)
+        found = self.year_ago(end)
+        if not found or last is None or last["src"] != "sec" or not same_count(found[2], found[1]["values"]["dilutedShares"]):
+            return False
+        kind, row, told = found
+        first = self.told(kind, "dilutedShares", actual_end(row))
+        filed = self.told("quarterly", "dilutedShares", actual_end(last))
+        if not first or not filed:
+            return False
+        moved, split = last["values"]["dilutedShares"] / filed, told / first
+        if not same_count(split, 1):
+            before = self.year_ago(actual_end(last))
+            original = before and self.told("quarterly", "dilutedShares", actual_end(before[1]))
+            if not original:
+                return False
+            split /= before[2] / original
+        # Without a count the newest stored quarter does not show which side of a split it is on
+        return same_count(moved, split) and (last is rows[-1] or same_count(split, 1))
 
     def issued(self, end):
         """SEC repeats last year's share count (else EPS) unchanged in a later filing: nothing was split since."""
@@ -268,10 +331,23 @@ class View:
             return "unproven"
         return None
 
+    def on_stored_basis(self, kind, row, filed):
+        """The newest stored quarter's report after the split the file was moved over, when SEC's next report proves that one."""
+        raw = self.raw[kind][actual_end(row)]["values"] if filed else {}
+        count, own = row["values"].get("dilutedShares"), raw.get("dilutedShares")
+        if count and own and abs(count / own - 1) <= WHOLE_SPLIT and any(day > actual_end(row) for day, _ in self.events):
+            return {**filed, "values": {**filed["values"], "dilutedShares": count}}      # moved here, or restated by SEC
+        if (not count or not own or same_count(count, own) or kind != "quarterly" or row["end"] != self.stored[kind][-1]["end"]
+                or not (end := self.next_end()) or not self.states_basis(end)):
+            return filed
+        factor = whole(count / own) if same_count(whole(count / own), count / own) else count / own
+        moved = {name: round(raw[name] / factor, 4) + 0.0 for name in EPS if raw.get(name) is not None}
+        return {**filed, "values": {**filed["values"], **moved, "dilutedShares": fin.clean_value(own * factor)}}
+
     def check_row(self, kind, row):
         """Held unless the stored row is SEC's; False when it is an earlier filed version than SEC's current one."""
         end = actual_end(row)
-        filed = self.sec[kind].get(end)
+        filed = self.on_stored_basis(kind, row, self.sec[kind].get(end))
         try:
             append.check_anchor(row, filed)
             return True
@@ -290,6 +366,26 @@ class View:
                 values[name] = stored
         append.check_anchor(row, {**filed, "values": values})
         return False
+
+
+def on_stored_revenue(document, parsed, facts, reference):
+    """
+    The extraction on the revenue concept of the stored quarters. A filer that tags two revenue lines (PTEN: contract
+    revenue and, with leases, the total) may be stored on the one the extraction does not prefer; when the newest
+    stored quarters are to the dollar what was filed under that one, the file continues on it.
+    """
+    if bank.CONCEPT in facts["facts"]["us-gaap"]:       # one of a bank's lines is no total to continue on
+        return parsed
+    rows = [row for row in append.rows_of(document, "quarterly") if row["src"] == "sec" and row["fq"] != 4
+            and row["values"].get("revenue")][-CONCEPT_ROWS:]
+    chosen = {p["end"]: p["values"].get("revenue") for p in parsed.quarterly}
+    if len(rows) < CONCEPT_ROWS or not chosen.get(actual_end(rows[-1])) or any(
+            row["values"]["revenue"] == chosen.get(actual_end(row)) for row in rows):
+        return parsed
+    for tag in tags_of("revenue"):
+        if all(row["values"]["revenue"] in append.quarter_values(facts, tag, actual_end(row)) for row in rows):
+            return sec_parse.extract_periods(facts, {**reference, "arbiter": {"revenue": [tag]}})
+    return parsed
 
 
 # ---------------------------------------------------------------------------------------------
@@ -345,27 +441,72 @@ def rebased(document, view, events):
     return split_follow.scaled(document, events, factors[-1])
 
 
+def stated_factor(view):
+    """
+    Last year's share count in SEC's next report over the stored one, when the stored rows of the last two years are on
+    one basis: each its own report's count times one factor. → (factor, the net income is unchanged) or None
+    """
+    end = view.next_end()
+    found = view.year_ago(end) if end else None
+    if not found:
+        return None
+    kind, row, told = found
+    moved = [(own := view.told(each, "dilutedShares", actual_end(old))) and old["values"]["dilutedShares"] / own
+             for each, count in (("quarterly", BASIS_ROWS), ("annual", 2)) for old in view.stored[each][-count:]
+             if old["values"].get("dilutedShares")]
+    moved = [one for one in moved if one]
+    if not moved or max(moved) >= SPLIT_RATIO * min(moved):
+        return None
+    income = view.told(kind, "netIncome", actual_end(row), end)
+    return told / row["values"]["dilutedShares"], income is not None and income == row["values"].get("netIncome")
+
+
+def whole(factor):
+    return round(factor) if factor > 1 else 1 / round(1 / factor)
+
+
+def split_of(stated, events, anchor):
+    """The known split a stated factor is, else None."""
+    known = fin.split_factors(events, anchor) if stated else ()
+    return next((whole(one) if same_count(whole(one), one) else one for one in known if same_count(one, stated[0])), None)
+
+
+def undated_split(stated, events, anchor):
+    """A split no event source knows: a whole number to three decimals, and nothing else restated."""
+    if not stated or not stated[1] or fin.split_factors(events, anchor):
+        return None
+    size = max(stated[0], 1 / stated[0])
+    return whole(stated[0]) if round(size) > 1 and abs(size - round(size)) <= WHOLE_SPLIT else None
+
+
 def on_one_basis(document, view, key, splits):
     """→ (document, view) with the stored rows moved over the splits SEC's newer quarters already carry, if proven."""
     if one_basis(view):
         return document, view
-    checked = False
-    for events in (view.events, None):
-        if events is None:
-            if splits is None:
-                break
-            try:
-                events = fin.merge_events(view.events, fin.parse_splits(splits.fetch_chart(key)))
-            except Exception:  # noqa: BLE001 - without Yahoo's split events the file stays held
-                break
-            checked = True
+    checked, stated, anchor = False, stated_factor(view), actual_end(view.stored["quarterly"][-1])
+
+    def proven(events, factor):
+        if factor:
+            moved = split_follow.scaled(document, events, factor)
+            candidate = View(moved, view.parsed, view.facts, checked)
+            if candidate.states_basis(candidate.next_end()) and one_basis(candidate):
+                return moved, candidate
         moved = rebased(document, view, events)
-        if moved is None:
-            continue
-        candidate = View(moved, view.parsed, view.facts, checked)
-        if one_basis(candidate):
-            return moved, candidate
-    return document, view
+        candidate = moved and View(moved, view.parsed, view.facts, checked)
+        return (moved, candidate) if moved and one_basis(candidate) else None
+
+    events = view.events
+    if found := proven(events, split_of(stated, events, anchor)):
+        return found
+    if splits is not None:
+        try:
+            events = fin.merge_events(events, fin.parse_splits(splits.fetch_chart(key)))
+            checked = True
+        except Exception:  # noqa: BLE001 - without Yahoo's split events SEC's own statement has to do
+            pass
+    if checked and (found := proven(events, split_of(stated, events, anchor))):
+        return found
+    return proven(events, undated_split(stated, events, anchor)) or (document, view)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -576,7 +717,7 @@ def prove_period(view, kind, end, label, before, known, anchor, current, today):
         new.update(fy=fy, fq=fq)
         append.check_scope(near, kind, new, view.parsed)
         try:
-            receipt = append.filed_receipt(view.facts, view.parsed, kind, new, filer_fy, fq, today)
+            receipt = append.filed_receipt(view.facts, view.parsed, kind, new, filer_fy, fq, today, any_year=True)
         except Held:
             # A figure restated since: SEC's current one belongs next to rows that are SEC's current ones too
             if not current:
@@ -658,6 +799,11 @@ def other_eps(view, kind, item, end, name, today):
     ours, income = item["values"].get(other), filed.get("netIncome")
     value = filed.get(name)
     if ours is None or value is None or filed.get(other) is None or abs(ours - filed[other]) >= coverage().SAME_CENT:
+        return None
+    # BH: only the basic one was restated for its new share classes, so no filing states both
+    both = [[r for tag in view.concepts(kind, end, each) for r in records(view.facts, tag, each, kind, end)] for each in EPS]
+    basic, diluted = ({r["accn"] for r in rows if r["val"] == raw[each]} for each, rows in zip(EPS, both, strict=True))
+    if not basic & diluted and any(len({r["val"] for r in rows}) > 1 for rows in both):
         return None
     basic, diluted = (value, ours) if name == "epsBasic" else (ours, value)
     if not income or (value and (value > 0) != (income > 0)) or basic * (1 if income > 0 else -1) + coverage().SAME_CENT < abs(diluted):
@@ -898,13 +1044,15 @@ def heal(document, key, cik, facts, now, splits=None):
 
     if not facts:
         return result("no-company-facts", whole("no-company-facts"))
-    parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(document))
+    reference = sec_merge.reference_from_document(document)
+    parsed = sec_parse.extract_periods(facts, reference)
     if parsed.cik != cik:
         return result("identity-mismatch", whole("identity-mismatch"))
     if parsed.skip or "foreign-filer" in parsed.issues:
         reason = "short-history" if parsed.skip == "short-history" else "unsupported-basis"
         return result(reason, whole(reason))
     today = now.date()
+    parsed = on_stored_revenue(document, parsed, facts, reference or {})
     if corrected := sec_parent_income.repair_document(document, parsed, facts, today.isoformat()):
         document = corrected
 
