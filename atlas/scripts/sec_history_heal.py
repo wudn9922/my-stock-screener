@@ -1029,7 +1029,9 @@ def kept(before, after):
                 if not isinstance(column, list) or len(column) != count:
                     if target.get(name) != column:
                         return False
-                elif any(value is not None and (target.get(name) or {})[at[end]] != value
+                elif any(value is not None and (target.get(name) or {})[at[end]] != (
+                        # a note on added-up totals may get another field
+                        value if name != line_totals.COLUMN else {**(target[name][at[end]] or {}), **value})
                          for end, value in zip(old["end"], column, strict=True)):
                     return False
     return True
