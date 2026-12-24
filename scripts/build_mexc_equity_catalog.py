@@ -25,6 +25,8 @@ NYSE_NASDAQ = 'https://www.nasdaqtrader.com/dynamic/SymDir/'
 PATH = Path('docs/report/mexc-equity-catalog.json')
 ARTICLE = re.compile(r'/announcements/article/[a-z0-9-]{1,180}-[0-9]{8,20}')
 TITLE = re.compile(r'(?:First in Market: )?MEXC to List ([A-Z]{1,8}) Stock Futures on [A-Za-z]{3} \d{1,2}')
+# Group headlines rank the existing product checks; a marketing ticker is never proof.
+GROUP_TITLE = re.compile(r'MEXC to List ([A-Z]{1,8}(?:(?:, and | and |, )[A-Z]{1,8}){1,5}) Stock Futures on [A-Za-z]{3} \d{1,2}')
 ONDO_NOTICE = re.compile(r'MEXC to (?:Launch|List) .*Ondo.*Tokenized Stock.*Spot', re.I)
 PAIR = re.compile(r'([A-Z0-9]{1,20})_USDT')
 EVM = re.compile(r'0x[0-9a-fA-F]{40}')
@@ -82,6 +84,8 @@ def listing_links(raw):
             match = TITLE.search(title)
             if match:
                 futures.setdefault(path, match[1])
+            elif group := GROUP_TITLE.search(title):
+                futures.setdefault(path, tuple(re.split(r', and | and |, ', group[1])))
             elif ONDO_NOTICE.search(title):
                 futures.setdefault(path, None)
     if len(all_articles) < 4:  # block/error/template responses must not be mistaken for a listings page
@@ -98,30 +102,27 @@ def issuer_words(name):
 def future_listing(raw, ticker, now, security_name):
 
     doc = html.fromstring(raw)
-    if not any((match := TITLE.fullmatch(text(node))) and match[1] == ticker for node in doc.xpath('//h1')):
+    titles = {text(node) for node in doc.xpath('//h1')}
+    if not titles or not all((match := TITLE.fullmatch(title)) and match[1] == ticker for title in titles):
         return None
     headings = [node for node in doc.xpath('//h2|//h3') if text(node).rstrip('?') == f'What Is {ticker}']
-    # A confirmed US directory ticker alone does not prove the issuer/share class.
-    # Reject non-ordinary descriptions such as depositary shares unless an exact
-    # existing review maps them. An uncatalogued foreign pair remains MEXC-only.
-    name = re.split(r'\s+[-–]\s+', security_name, maxsplit=1)
-    if len(name) == 2 and not re.fullmatch(r'(?:common stock|ordinary shares|common shares|etf)', name[1], re.I):
+    # The same article is rendered for desktop AND mobile. Every copy must name
+    # the same listed issuer. The archive spelling "Common Stock New" is used by
+    # NYSE WOLF; preferred/ADR names are not common-stock identities.
+    company = issuer_class(security_name)
+    if not company or not headings or re.search(r'\bClass [A-Z]\b', security_name, re.I):
         return None
-    display = issuer_words(name[0])
-    if len(headings) != 1 or not display:
-        return None
-    description = headings[0].getnext()
-    if description is None:
-        return None
-    # Announcements start the description with an issuer followed by a comma or
-    # a linking verb. Use equality, not substring, prefix or fuzzy-name matching.
-    raw_name = re.split(r',?\s+(?:is|engages|operates|provides|focuses|designs)\b', text(description), maxsplit=1)[0]
-    parts = raw_name.strip(' ,').split(',')
-    names = {tuple(issuer_words(parts[0]))}
-    if len(parts) > 1 and not issuer_words(parts[1]):
-        names.add(tuple(issuer_words(','.join(parts[:2]))))
-    if tuple(display) not in names:
-        return None
+    for heading in headings:
+        description = heading.getnext()
+        if description is None:
+            return None
+        raw_name = re.split(r',?\s+(?:is|engages|operates|provides|focuses|designs)\b',
+                            text(description), maxsplit=1)[0]
+        # Drop only a descriptive appositive ("Issuer, Inc., a business"),
+        # not arbitrary comma-separated words that may identify another issuer.
+        issuer = re.split(r',\s+(?:an?|the)\b', raw_name, maxsplit=1, flags=re.I)[0]
+        if tuple(issuer_words(issuer)) != company:
+            return None
     pairs = set()
     for table in doc.xpath('//table'):
         listing_date = None
@@ -138,12 +139,13 @@ def future_listing(raw, ticker, now, security_name):
                     continue
             if label == 'trading pair':
                 links.extend(detail.xpath('.//a[@href]'))
-        if listing_date is None or listing_date > now:
-            continue
         for link in links:
+            if text(link) not in {ticker + 'USDT', ticker + '/USDT'}:
+                continue
             path = exact_path(link.get('href', ''), re.compile(r'/futures/[A-Z0-9]{1,20}_USDT'))
-            if path and text(link) in {ticker + 'USDT', ticker + '/USDT'}:
-                pairs.add(path.removeprefix('/futures/'))
+            if not path or listing_date is None or listing_date > now:
+                return None
+            pairs.add(path.removeprefix('/futures/'))
     return next(iter(pairs)) if len(pairs) == 1 else None
 
 
@@ -335,7 +337,7 @@ def issuer_class(name):
     # "AMREP Corporation Common Stock" with no dash. Require an explicit final
     # security class and reject the text of a preferred/depositary instrument
     # that merely says it represents common shares.
-    suffix = r'(?:Class [A-Z] )?(?:common (?:stock|shares)|ordinary shares|ETF)'
+    suffix = r'(?:Class [A-Z] )?(?:common (?:stock(?: new)?|shares)|ordinary shares|ETF)'
     match = re.fullmatch(r'(.+?)(?:\s+[-–]\s+|\s+)(' + suffix + ')', name, re.I)
     if not match or re.search(r'\b(?:preferred|depositary|depository|warrants?|rights?|units?|notes?|debentures?)\b',
                               match[1], re.I):
@@ -406,10 +408,16 @@ def build(getter, now, previous):
     for pair, address in spot.items():
         add_spot(pair, address)
     seen_articles = set()
+    recent_products = []
     categories = {'spot': 0, 'futures': 0}
     for i, page in enumerate((LISTINGS, LISTINGS + '?page=2'), 1):
         for article, ticker in read(f'announcements-{i}', page, listing_links) or ():
             market = 'spot' if ticker is None else 'futures'
+            if isinstance(ticker, tuple):
+                # Multi-stock announcements can lack separate issuer descriptions.
+                # Prioritize each named stock in the independent live product check.
+                recent_products.extend(t for t in ticker if t in listed and t not in recent_products)
+                continue
             if (article in seen_articles or ticker is not None and ticker not in listed
                     or categories[market] >= MAX_NOTICES // 2):
                 continue
@@ -446,7 +454,14 @@ def build(getter, now, previous):
     if eligible:
         start = (now.date().toordinal() * (MAX_PRODUCTS - 1)) % len(eligible)
         ordered = eligible[start:] + eligible[:start]
-        # Verify the explicitly requested nonstandard spec first, under the same proof as every pair.
+        # Reserve at most half the unchanged product budget for recently named
+        # multi-listing candidates; leave rotating slots for older/unknown listings.
+        # The headline never overrides the active ID, market tags, issuer or class.
+        by_ticker = {ticker: i for i, ticker in enumerate(recent_products)}
+        priority = sorted((item for item in ordered if item[1] in by_ticker),
+                          key=lambda item: by_ticker[item[1]])[:MAX_PRODUCTS // 2]
+        ordered = priority + [item for item in ordered if item not in priority]
+        # Explicitly requested nonstandard spec still uses the same proof as every pair.
         ordered.sort(key=lambda item: item[0] != 'ANTHROPIC_USDT')
         for pair, ticker in ordered[:MAX_PRODUCTS]:
             def parse_product(raw, stock=ticker):

@@ -27,7 +27,7 @@ import './holdings.css';
 import { MexcPanel } from './MexcPanel';
 import { MexcFuturesPanel } from './MexcFuturesPanel';
 import { HoldingPosition } from './HoldingPosition';
-import { holdingChartTarget, mexcChartTarget, type HoldingChartTarget } from './chartTarget';
+import { holdingChartTarget, mexcChartTarget, targetLabel, type HoldingChartTarget } from './chartTarget';
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
 import { SwingCheckCard } from './SwingCheckCard';
@@ -297,13 +297,13 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     .sort((a, b) => a.holding.symbol.localeCompare(b.holding.symbol));
   // Chart prev/next follows what is on screen: the viewed account, or every account in 全部帳號.
   const chartListName = selected ? `${selected.account.name} 持股` : '全部帳號持股';
-  const openTarget = (target: HoldingChartTarget | null) => {
+  const openTarget = (target: HoldingChartTarget | null, fromTotal = false) => {
     if (!target) return;
     if (target.kind === 'world') navigate({ page: 'world', view: 'commodities' });
     else if (target.kind === 'mexc') navigate({ page: 'mexc', market: target.market, pair: target.pair });
     else {
       // Use the resolved stock tickers, not token/contract IDs; never include a crypto pair in the stock navigator.
-      const stocks = shownAccounts.flatMap(({ account }) => {
+      const stocks = (fromTotal ? document.accounts : shownAccounts).flatMap(({ account }) => {
         const futures = account.broker === 'mexc' &&
           mexcSnapshot.state.connections.some(c => c.accountId === account.id) && mexcSnapshot.accountFutures[account.id];
         const targets = [
@@ -312,7 +312,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         ];
         return targets.flatMap(item => item?.kind === 'chart' ? [{ symbol: item.symbol }] : []);
       });
-      openChart({ symbol: target.symbol, list: chartList(chartListName, stocks) });
+      openChart({ symbol: target.symbol, list: chartList(fromTotal ? '全部帳號持股' : chartListName, stocks) });
     }
   };
   const blocked = snapshot.loading || !!snapshot.error || busy || mexcSnapshot.busy;
@@ -502,6 +502,12 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             failed: mexcSnapshot.futuresErrors[c.accountId],
             at: mexcSnapshot.futuresUpdatedAt[c.accountId],
           }))}
+          renderContractSymbol={(pair) => {
+            const target = mexcChartTarget('futures', pair, mexcCatalog);
+            return target ? <button type="button" className="text-button holdings-symbol"
+              title={targetLabel(target)} aria-label={`持股總計：${pair}，${targetLabel(target)}`}
+              onClick={() => openTarget(target, true)}>{pair}</button> : pair;
+          }}
           pending={pendingAccounts.size > 0}
           hidden={hiddenRows.length}
           principalGroups={principalGroups}

@@ -95,6 +95,55 @@ class MexcCatalogueTest(unittest.TestCase):
         self.assertIsNone(mexc.future_listing(futures_article(), 'ALKS', NOW, 'Different Inc. - Common Stock'))
         self.assertIsNone(mexc.future_listing(futures_article(), 'ALKS', NOW, 'Alkermes plc - Depositary Shares'))
 
+    def test_two_responsive_copies_agree_and_new_nyse_stock_is_not_a_different_class(self):
+        # 2026-12-17 ALKS and 12-18 WOLF announcements render the same article twice
+        # (desktop/mobile). Nasdaq Trader's actual WOLF row ends in "Common Stock New".
+        for ticker, name, issuer in [
+                ('ALKS', 'Alkermes plc - Ordinary Shares', 'Alkermes plc'),
+                ('WOLF', 'Wolfspeed, Inc. Common Stock New', 'Wolfspeed, Inc.')]:
+            with self.subTest(ticker=ticker):
+                href = '/futures/' + ticker + 'STOCK_USDT'
+                single = futures_article(ticker, href).replace(
+                    ('Alkermes plc' if ticker == 'ALKS' else ticker) + ', engages',
+                    issuer + ', a company, engages')
+                raw = single * 2
+                self.assertEqual(mexc.future_listing(raw, ticker, NOW, name), href.rsplit('/', 1)[1])
+                self.assertIsNone(mexc.future_listing(single + single.replace(issuer, 'Different company'),
+                                                        ticker, NOW, name))
+                self.assertIsNone(mexc.future_listing(single + single.replace(href, '/futures/OTHER_USDT'),
+                                                        ticker, NOW, name))
+                self.assertIsNone(mexc.future_listing(raw, ticker, NOW, 'Example Depositary Shares'))
+                self.assertIsNone(mexc.future_listing(raw, ticker, NOW, issuer + ' Class A Common Stock'))
+
+    def test_multi_stock_headline_prioritizes_verified_product_but_is_not_identity_evidence(self):
+        # ATI/KRE (2026-12-14) has a multi-column table and no single-stock issuer heading.
+        # A group headline alone must not route either instrument; test with 2 product slots.
+        inputs = sources()
+        group = '/announcements/article/first-in-market-17827791540341'
+        for url in (mexc.LISTINGS, mexc.LISTINGS + '?page=2'):
+            inputs[url] = inputs[url].replace('First in Market: MEXC to List ALKS Stock Futures on Dec 17',
+                'First in Market: MEXC to List ATI and KRE Stock Futures on Dec 14').replace(ALKS, group)
+        contracts = json.loads(inputs[mexc.FUTURES])
+        for idx, (ticker, pair, issuer) in enumerate([
+                ('ATI', 'ATISTOCK', 'ATI Inc.'), ('KRE', 'KRE', 'Wrong issuer'),
+                ('ZZZ', 'ZZZSTOCK', 'Another issuer')]):
+            contracts['data'].append({'symbol': pair+'_USDT', 'baseCoin': pair, 'baseCoinName': ticker,
+                'displayNameEn': ticker+'_USDT PERPETUAL', 'state': 0, 'futureType': 1, 'id': 41230+idx,
+                'quoteCoin': 'USDT', 'settleCoin': 'USDT', 'conceptPlate': ['mc-trade-zone-Stock','mc-trade-zone-usstocks']})
+            inputs[mexc.ORIGIN+'/futures/'+pair+'_USDT'] = '<h1>'+ticker+'USDT Perpetual '+issuer+'</h1>'
+        inputs[mexc.FUTURES] = json.dumps(contracts)
+        inputs[mexc.NYSE_NASDAQ+'otherlisted.txt'] += '\nATI|ATI Inc. Common Stock|N|N\nKRE|State Street SPDR S&P Regional Banking ETF|Y|N\nZZZ|Unrelated Inc. Common Stock|N|N'
+        selected = []
+        def get(url):
+            if '/futures/' in url:
+                selected.append(url.rsplit('/', 1)[1])
+            return inputs[url]
+        with patch.object(mexc, 'MAX_PRODUCTS', 2):
+            built = mexc.build(get, NOW, EMPTY)
+        self.assertEqual(selected, ['ATISTOCK_USDT', 'KRE_USDT'])
+        self.assertEqual({r['pair']:r['symbol'] for r in built['rows'] if r['market']=='futures'},
+                         {'ATISTOCK_USDT':'ATI'})
+
     def test_explicit_ambiguous_share_class_cannot_be_linked(self):
         inputs = sources()
         inputs[mexc.LISTINGS] = inputs[mexc.LISTINGS].replace('ALKS Stock', 'ARGX Stock')
