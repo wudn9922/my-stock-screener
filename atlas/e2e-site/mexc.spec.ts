@@ -1198,7 +1198,8 @@ test('[mexc-chart] open held stock contracts from portfolio totals as well as th
     await expect.poll(() => { const url = new URL(page.url()); return [url.searchParams.get('page'),url.searchParams.get('symbol')]; })
       .toEqual(['chart',ticker]);
     await expect(page.getByTestId('active-symbol')).toHaveText(ticker);
-    await page.getByRole('button', { name: '返回', exact: true }).click();
+    await page.goBack();
+    await expect(page).toHaveURL(/page=watchlist(?:&|$)/);
     await expect(summary(pair)).toBeVisible();
   }
 });
