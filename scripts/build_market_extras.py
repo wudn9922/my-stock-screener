@@ -721,12 +721,13 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     nasdaq_down = transport_outage or (cohort == 'retained' and (
         ipo_status.get('state') in {'retained', 'missing'} or ipo_status.get('source') == 'sec'))
     calendar = read(dest / 'market-calendar.json')
-    early = (warm_premarket and cohort == 'retained'
+    early = (warm_premarket and cohort == 'retained' and 'pre' in modes
              and source_extended_window(now.astimezone(NEW_YORK), 'pre', calendar))
     use_backup = backup is not None and (nasdaq_down or early)
     queue = quote_queue(dest, symbols, BACKUP_LIMIT if use_backup and nasdaq_down else limit, now, priority=hot,
                         retained_only=cohort == 'retained', modes=modes, cursor=cursor, run_number=quote_run_number)
     backup_rows = None
+    warm_requested = 0
     warm_symbols = set()
     if use_backup:
         try:
@@ -741,6 +742,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 if slots:
                     extras = [entry for entry in quote_queue(dest, symbols, slots, now, priority=hot,
                               modes=('pre',), cursor=cursor, run_number=quote_run_number) if entry[0] in current]
+            warm_requested = len(extras)
             backup_rows = backup([symbol for symbol, _, _ in (*queue, *extras)])
             verified = []
             for entry in extras:
@@ -851,6 +853,11 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     summary = {'cohort': cohort, 'source': 'nasdaq' if backup_rows is None else 'yahoo', 'plannedSlots': planned_slots, 'attemptedSlots': attempted_slots,
                'deadlineSkippedSlots': planned_slots - attempted_slots, 'qualifiedCurrentSlots': current_trade_slots,
                'byMode': outcomes, 'core': core_outcomes}
+    if early:
+        # Distinguish free capacity actually requested from verified new observations;
+        # neither a stale response nor an empty result is a published current price.
+        summary['premarketBatch'] = {'additionalSymbolsRequested': warm_requested,
+                                     'verifiedNewObservations': len(warm_symbols)}
     print('Market extras quote diagnostic: ' + json.dumps(summary, sort_keys=True, separators=(',', ':')), flush=True)
     if ipo_error_type and not current_trade_slots and not allow_ipo_retention:
         if record_missing is not None and not verified_prior_ipo and transport_outage:

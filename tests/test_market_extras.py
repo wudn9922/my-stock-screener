@@ -472,7 +472,11 @@ class MarketExtrasTests(unittest.TestCase):
             backup = Mock(return_value={'AAPL': row(now - timedelta(minutes=1)), 'NVDA': row(old),
                                         'MSFT': row(now + timedelta(minutes=1))})
             getter = Mock(side_effect=AssertionError('must not call IPO, SEC or fan out'))
-            self.assertEqual(collect(root, getter, now, cohort='retained', warm_premarket=True, limit=4, backup=backup), 0)
+            diagnostic = StringIO()
+            with redirect_stdout(diagnostic):
+                self.assertEqual(collect(root, getter, now, cohort='retained', warm_premarket=True, limit=4, backup=backup), 0)
+            self.assertEqual(self.quote_diagnostic(diagnostic)['premarketBatch'],
+                             {'additionalSymbolsRequested': 3, 'verifiedNewObservations': 1})
             self.assertEqual(backup.call_args.args, (['FORMER', 'AAPL', 'NVDA', 'MSFT'],))
             updated = json.loads((quotes / 'AAPL.json').read_text())
             self.assertEqual(updated['pre']['price'], 142.13)
@@ -488,6 +492,17 @@ class MarketExtrasTests(unittest.TestCase):
             collect(root, single, now + timedelta(minutes=2), cohort='retained', warm_premarket=True, limit=4, backup=backup)
             self.assertEqual({call.args[0].split('/quote/')[1].split('/')[0] for call in single.call_args_list}, {'FORMER'})
             self.assertEqual(json.loads((quotes / 'AAPL.json').read_text()), updated)
+
+    def test_post_only_recipe_never_warms_premarket_even_if_enabled(self):
+        now = datetime(2026, 12, 24, 9, 37, tzinfo=timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'docs/report').mkdir(parents=True)
+            backup = Mock(return_value={})
+            self.assertEqual(collect(root, Mock(), now, cohort='retained', modes=('post',),
+                                     warm_premarket=True, limit=4, backup=backup), 0)
+            backup.assert_not_called()
+            self.assertFalse((root / 'docs/report/extended-quotes/AAPL.json').exists())
 
     def test_scheduled_post_slot_does_not_request_pre_or_downgrade_last_pre_trade(self):
         with tempfile.TemporaryDirectory() as tmp:
