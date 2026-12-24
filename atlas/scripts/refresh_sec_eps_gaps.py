@@ -152,7 +152,8 @@ def receipt_annual_end(doc, annual, parsed, facts, now):
         return False
     count = len(series["end"])
     series.setdefault("secEnd", [None] * count)[-1] = row["end"]
-    series.setdefault("epsFiling", [None] * count)[-1] = receipt
+    filings = series.setdefault("epsFiling", [None] * count)
+    filings[-1] = filings[-1] or receipt        # the gap fill may have stored its own receipt, which stays
     return True
 
 

@@ -71,7 +71,10 @@ def follow(document, fetched, count=None):
     # A split after the newest report is on no period yet: it would only fit an old one by accident (TOVX 2026-12-02).
     carried = [[day, ratio] for day, ratio in events if newest and (count or fin.days_between(newest, day) <= REPORT_DAYS)]
     today = [{"end": events[-1][0], "src": "stored", "values": {"dilutedShares": count}}] if count else []
-    if not sec_merge._adjust_splits(annual, quarterly + today, carried):
+    followed = fin.followed_rows(sections, document.get("split") or {})
+    if followed and count and quarterly:        # the one that came back
+        followed[1].discard((quarterly[-1]["end"], fin.shares_of(quarterly[-1])))
+    if not sec_merge._adjust_splits(annual, quarterly + today, carried, followed):
         return None
     result = deepcopy(document)
     result["split"] = {**(document.get("split") or {}), "events": events, "adjusted": True}
@@ -117,6 +120,12 @@ def newest_count(document):
     return None
 
 
+def newest_filing(document):
+    """The day the newest quarter was filed, where its row has a receipt."""
+    receipts = (document.get("quarterly") or {}).get("epsFiling") or [None]
+    return (receipts[-1] or {}).get("filed")
+
+
 def share_gap(document, market_cap, price):
     """Today's share count (market value / price) over the newest filed one, or None when either is unknown."""
     if document.get("market") != "US" or document.get("currency") != "USD" or fin.foreign_filer(document):
@@ -146,9 +155,14 @@ def carry(document, fetched, gap, before=None):
         return min(abs(math.log(moved / factor)) for moved in (gap, gap / before if before else gap))
 
     factor = min((factor for factor in factors if factor != 1), key=distance, default=None)
-    if factor is None or distance(factor) > max(math.log(1.15), min(math.log(2), abs(math.log(factor)) / 4)):
+    room = max(math.log(1.15), min(math.log(2), abs(math.log(factor)) / 4)) if factor else 0
+    if factor and any(newest < day <= (newest_filing(document) or "") for day, _ in events):
+        room = math.log(1.15)       # the newest report was filed after the split: it should carry it already
+    if factor is None or distance(factor) > room:
         return None
     if (known.get("carried") or "") >= events[-1][0]:       # its older periods have moved already
+        if (newest_filing(document) or "") >= events[-1][0]:    # and so has its newest report: these are shares issued since
+            return None
         return follow(document, fetched, newest_count(document) * factor)
     result = scaled(document, events, factor)
     result["split"]["carried"] = events[-1][0]

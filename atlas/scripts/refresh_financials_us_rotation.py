@@ -18,6 +18,7 @@ import eps_sign
 from sec_client import FactsArchive, FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import facts_archive, resolve_user_agent
 from sec_bank_revenue import with_bank_revenue
+from sec_combined_reports import CombinedReports
 import sec_history_heal as history
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
@@ -307,7 +308,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         if filed:
             item.pop(HELD, None)        # another writer brought the file to SEC's newest quarter
         if (timely and ((today - timely).days >= fin.REPORT_DUE_DAYS or pending_annual_date)
-                and (last is None or waited >= (CURRENT_RECHECK_DAYS if filed and not pending_annual_date
+                and (last is None or waited >= (1 if bulk and stale else
+                                                CURRENT_RECHECK_DAYS if filed and not pending_annual_date
                                                 else RECHECK_DAYS))):
             fallback.append((bool(filed), last or datetime.min.date(), not stale, key))
     if restated := follow_splits(docs, out, index, splits, caps, today, stop, clock, stated_years(report)):
@@ -378,6 +380,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         rest = [key for key in rest if ciks.get(key)]
         queue = [key for key in queue if ciks.get(key)] + (rest if frames is None or bulk else rest[:FALLBACK_FACTS])
         queue = list(dict.fromkeys([*queue, *(key for key in gapped if ciks.get(key))]))
+        combined = CombinedReports(client.archive) if bulk else None
         siblings = {}
         for key in queue:
             siblings.setdefault(ciks[key], []).append(key)
@@ -390,7 +393,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             cik = ciks[key]
             done.update(siblings[cik])
             try:
-                facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
+                facts = client.company_facts(cik)
+                facts = with_bank_revenue(with_parent_income(combined.with_reports(cik, facts) if combined else facts))
             except FetchError as exc:
                 unreached += 1
                 if exc.status in (403, 429) or unreached > MAX_UNREACHED:

@@ -115,6 +115,13 @@ class RestatedComparativesTests(unittest.TestCase):
         self.assertIn("quarterly-as-reported", proposed["annual"]["secRestatementIssues"][1])
         self.assertEqual(proposed["annual"]["secRestatementIssues"][2], None)
         self.assertTrue(all(c["field"] in ("epsBasic", "epsDiluted") for c in changes if c["new"] is None))
+        # BDX: another year is restated later, when the stored columns hold null for it
+        later = copy.deepcopy(years[2])
+        later["values"] = {"revenue": 60, "netIncome": 6}
+        later["extra"][BASIS] = {"accn": "restated-again", "filed": "2026-02-20", "restated": True}
+        again = overlay_document(proposed, [later], [], [], NOW)
+        self.assertEqual(again["annual"]["values"]["revenue"], [100, 50, 60])
+        self.assertIn("quarterly-as-reported", again["annual"]["secRestatementIssues"][2])
 
     def test_per_share_only_differences_never_trigger_switch(self):
         from sec_restatements import material_fields, overlay_document

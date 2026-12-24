@@ -67,6 +67,10 @@ class FiscalBasisTests(unittest.TestCase):
         self.assertEqual(selected["end"], [ends[0], "2026-09-26"])
         self.assertEqual(selected["values"], before["annual"]["values"])
         proof.assert_called_once()
+        kept = {**before, "annual": {**deepcopy(before["annual"]), "epsFiling": [None, {"accession": "gap fill"}]}}      # TEL
+        with patch("refresh_sec_eps_gaps.evidence", return_value=receipt):
+            self.assertTrue(receipt_annual_end(kept, sec, object(), {}, NOW))
+        self.assertEqual((kept["annual"]["secEnd"][-1], kept["annual"]["epsFiling"][-1]), ("2026-09-26", {"accession": "gap fill"}))
         before["annual"]["values"]["revenue"][-1] = 100
         with patch("refresh_sec_eps_gaps.evidence", side_effect=AssertionError("basis disagrees")):
             self.assertFalse(receipt_annual_end(before, sec, object(), {}, NOW))

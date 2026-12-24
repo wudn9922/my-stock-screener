@@ -69,6 +69,12 @@ def agrees(row, sums, tolerance=fin.RESTATE_TOLERANCE):
     return total is not None and fin.relative_change(row["values"]["revenue"], total) <= tolerance
 
 
+def one_line(row, sums):
+    """The tagged revenue is one of the bank's fee lines (GBCI: 29M of 330M), no total under any definition."""
+    value = row["values"].get("revenue")
+    return value is not None and not computed(row) and value < sums.get(_end(row), 0) / 2
+
+
 def fits(kind, sections, i, sums):
     """The sum may stand in sections[kind][i] (sections: {kind: rows, ascending}; sums: {kind: {SEC end: sum}})."""
     rows, other = sections[kind], "annual" if kind == "quarterly" else "quarterly"

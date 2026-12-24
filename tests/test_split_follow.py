@@ -285,6 +285,19 @@ class CarryTests(unittest.TestCase):
             self.assertEqual(again[kind]["values"], moved[kind]["values"])
         self.assertEqual(again["split"], moved["split"])
 
+    def test_shares_issued_since_do_not_move_a_followed_file_again(self):
+        """CALC: older counts are half of the newest, as if they still missed the 2-for-1 split the file has followed."""
+        document = sndk()
+        block = document["quarterly"]["values"]
+        block["dilutedShares"][0] = block["dilutedShares"][-1] / 2
+        moved = split_follow.carry(document, [["2026-11-20", 2]], 2)
+        self.assertEqual(moved["quarterly"]["values"]["dilutedShares"][0], block["dilutedShares"][-1])
+        self.assertIsNone(split_follow.follow(moved, [["2026-11-20", 2]]))
+        rows, split = split_follow.fin.read_sections(moved), moved["split"]
+        followed = split_follow.fin.followed_rows(rows, split)
+        self.assertFalse(split_follow.fin.adjust_splits([rows["annual"], rows["quarterly"]], split["events"], followed))
+        self.assertTrue(split_follow.fin.adjust_splits([rows["annual"], rows["quarterly"]], split["events"]))
+
     def test_the_last_of_several_splits_can_be_the_one_missing(self):
         moved = split_follow.carry(sndk(), [["2026-10-20", 0.1], ["2026-12-07", 0.2]], 0.21)
         self.assertEqual(moved["quarterly"]["values"]["epsDiluted"][-1], 263)
