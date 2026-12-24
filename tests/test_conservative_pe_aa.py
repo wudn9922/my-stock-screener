@@ -275,7 +275,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(session.post.call_args.args[0], "https://api.orcarouter.ai/v1/chat/completions")
         body = session.post.call_args.kwargs["json"]
         self.assertEqual(body["model"], "z-ai/glm-5.3-flash-free")
-        self.assertEqual(body["max_tokens"], 8192)
+        self.assertEqual(body["max_tokens"], 32768)
         self.assertNotIn("provider", body)
         self.assertEqual(session.post.call_args.kwargs["headers"], {"Authorization": "Bearer " + KEY})
         for payload in (orca_completion("other/model"), orca_completion(usage={"cost": 0.02})):
@@ -317,7 +317,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(answer["provider"], m.ZRO_ROUTE)
         self.assertEqual(session.post.call_args.args[0], "https://zro.moonmath.ai/v1/chat/completions")
         body = session.post.call_args.kwargs["json"]
-        self.assertEqual((body["model"], body["max_tokens"]), ("deepseek-v4.1-flash", 8192))
+        self.assertEqual((body["model"], body["max_tokens"]), ("deepseek-v4.1-flash", 32768))
         for payload in (orca_completion("glm-5.3"), orca_completion("deepseek-v4.1-flash", usage={"cost": "0.0004"})):
             with self.subTest(payload=payload):
                 providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ZRO_SECRET: KEY})

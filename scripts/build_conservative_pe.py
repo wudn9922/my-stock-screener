@@ -1547,6 +1547,8 @@ ORCA_SECRET = "ORCAROUTER_API_KEY"
 ORCA_1214_FREE_MODEL = "deepseek/deepseek-v4.1-flash-1214-free"
 ORCA_1214_UPSTREAM_MODEL = "deepseek-v4-1-flash-261214"
 ORCA_INCLUDE_COST_HEADER = "X-OrcaRouter-Include-Cost"
+# The cap counts hidden reasoning too: 8192 cut off 5 of 6 DeepSeek answers on 2026-12-24.
+FREE_ROUTE_OUTPUT = 32768
 ORCA_DAILY = 50  # OrcaRouter free tier before any top-up: 10 RPM, 50 RPD (UTC day)
 ORCA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_tokens", "timeout_seconds",
                      "daily_limit", "min_interval_seconds", "counts_failed_requests"}
@@ -1556,7 +1558,7 @@ ORCA_FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127
 def aa_orcarouter_provider(model, daily_limit=ORCA_DAILY):
     """Daily route on the best AA-rated zero-price OrcaRouter '-free' model."""
     return dict(id=ORCA_ROUTE, type="openai-compatible", secret=ORCA_SECRET, base_url=ORCA_BASE, model=model,
-                max_output_tokens=8192, timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=7,
+                max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
                 counts_failed_requests=True)
 
 
@@ -1709,7 +1711,7 @@ ZRO_DAILY = 50  # Own cap: Zro does not publish the free allowance size
 def aa_zro_provider(daily_limit=ZRO_DAILY):
     """Daily route on Zro's free DeepSeek V4.1 Flash allowance."""
     return dict(id=ZRO_ROUTE, type="openai-compatible", secret=ZRO_SECRET, base_url=ZRO_BASE, model=ZRO_MODEL,
-                max_output_tokens=8192, timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=7,
+                max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
                 counts_failed_requests=True)
 
 
@@ -3038,8 +3040,9 @@ class Providers:
         self.publish(self.state)
 
     def analyze(self, public, news, segments, *, one_post=False):
-        # Preserve the no-evidence skip before checking provider availability.
-        build_prompt(public, news, segments)
+        # Preserve the no-evidence skip before checking provider availability. A stock whose computed sizes and
+        # instructions outgrow the small free tiers still goes to the routes that read long inputs.
+        build_prompt(public, news, segments, {"secret": ORCA_SECRET})
         # A known final status cannot hide an earlier unknown failure on this
         # stock, even inside one provider's retries.
         def noncapacity_requests():
@@ -3049,6 +3052,7 @@ class Providers:
         before_noncapacity = noncapacity_requests()
         errors = []
         deferred = False
+        cuts = []
         for provider in self.available(wait=True):
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
@@ -3074,8 +3078,11 @@ class Providers:
                         self.disabled.add(provider)  # Too small for today's inputs: leave the other stocks to a later run.
                         print(f"provider_stopped provider={provider} reason=answers-cut-at-output-limit", flush=True)
                 # Never mask an earlier non-capacity failure on the same stock.
-                if str(cut) in CUT_ANSWERS and noncapacity_requests() == before_noncapacity + 1:
-                    raise BoundedEvidenceFailure(str(cut)) from None
+                if str(cut) in CUT_ANSWERS and noncapacity_requests() == before_noncapacity + len(cuts) + 1:
+                    cuts.append(cut)  # The evidence is fine and nothing was written: another route may have more room.
+                    if one_post:
+                        break
+                    continue
                 raise
             try:
                 answer = self.validate(provider, raw, sources, included, public["symbol"])
@@ -3120,6 +3127,10 @@ class Providers:
             if rating and self.observed.get(provider) == rating.model:
                 result.update(modelRevision=rating.revision, modelEffort=rating.effort)
             return result
+        if cuts:
+            raise BoundedEvidenceFailure(str(cuts[0])) from None
+        if errors and all(isinstance(error, Skipped) for error in errors):
+            raise errors[0]
         if deferred and not errors:
             raise StopRun()
         try:
@@ -4081,7 +4092,7 @@ def probe(selected, session, sec, providers, current=now):
         values = []
         try:
             public, news, segments = evidence_for(selected[symbol], session, sec, current())
-            build_prompt(public, news, segments)
+            build_prompt(public, news, segments, {"secret": ORCA_SECRET})
         except (Skipped, Invalid, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError):
             table.append("| " + symbol + " | " + " | ".join(["no public evidence"] * len(keys)) + " |")
             continue
