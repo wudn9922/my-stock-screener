@@ -16,11 +16,13 @@ import sec_bank_revenue as bank
 from sec_lost_years import with_retired_revenue
 import sec_parse
 import sec_quarter_append as append
+from sec_parent_income import MINORITY
 from sec_quarter_append import CORE, Held, actual_end
 
-INCOME, COMMON = "NetIncomeLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"
+INCOME, PROFIT, COMMON = "NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"
 SAME = .002                     # the same figure (HBAN's to the dollar; FITB 2022: 2,328 and 2,330)
 MIN_YEARS = 3
+NEAR_DAYS = 3 * 366
 PAIRS = 5                       # periods both sides hold that are compared, oldest first
 KEEP = {"annual": fin.KEEP_ANNUAL, "quarterly": fin.KEEP_QUARTERLY}
 STEP = {"annual": 365.25, "quarterly": 91.3125}
@@ -124,6 +126,27 @@ def label(kind, first, end):
     return at // 4, at % 4 + 1
 
 
+def one_profit(view, kind, new, rows):
+    """
+    The period takes ProfitLoss and the newer ones NetIncomeLoss (or the reverse), and the two are one figure: they were
+    never filed apart around that time, and the period has no part of minority owners. Its concept is then theirs.
+    """
+    tags = view.parsed.period_concepts[kind, new["end"]]
+    known = {tag for row in rows[-3:] for tag in view.concepts(kind, actual_end(row), "netIncome")}
+    if set(tags.get("netIncome") or ()) <= known or not known or {*tags.get("netIncome", ()), *known} != {INCOME, PROFIT}:
+        return
+    gaap, near = view.facts["facts"]["us-gaap"], {}
+    for tag in (INCOME, PROFIT, *MINORITY):
+        for p in ((gaap.get(tag) or {}).get("units") or {}).get("USD") or []:
+            if p.get("start") and p.get("end") and abs(fin.days_between(new["end"], p["end"])) <= NEAR_DAYS:
+                if tag in MINORITY and p.get("val"):
+                    return
+                near.setdefault(tag, {}).setdefault((p["start"], p["end"]), set()).add(p.get("val"))
+    both = near.get(INCOME, {}).keys() & near.get(PROFIT, {}).keys()
+    if both and all(near[INCOME][at] & near[PROFIT][at] for at in both):
+        tags["netIncome"] = sorted(known)
+
+
 def older_rows(view, kind):
     """
     → ([row] of SEC's periods before the first stored one, newest first, whether they are on the file's share basis);
@@ -151,6 +174,7 @@ def older_rows(view, kind):
                 if field == "revenue":
                     new["extra"].pop(bank.COLUMN, None)
         summed = new["values"].pop("revenue", None) if bank.computed(new) else None
+        one_profit(view, kind, new, newer)
         try:
             append.check_scope(newer, kind, new, view.parsed)
         except Held:

@@ -388,7 +388,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         rest = [key for key in rest if ciks.get(key)]
         queue = [key for key in queue if ciks.get(key)] + (rest if frames is None or bulk else rest[:FALLBACK_FACTS])
         queue = list(dict.fromkeys([*queue, *(key for key in gapped if ciks.get(key))]))
-        combined = CombinedReports(client.archive) if bulk else None
+        combined = CombinedReports(client.archive, ciks.values()) if bulk else None
         siblings = {}
         for key in queue:
             siblings.setdefault(ciks[key], []).append(key)

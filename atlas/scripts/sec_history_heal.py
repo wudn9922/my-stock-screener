@@ -19,6 +19,7 @@ from refresh_sec_eps_gaps import EPS, eligible
 from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
 import sec_bank_correction
 import sec_bank_revenue as bank
+from sec_combined_reports import OWN
 import sec_line_totals as line_totals
 from sec_lost_years import with_lost_years
 import sec_merge
@@ -1164,7 +1165,8 @@ def heal(document, key, cik, facts, now, splits=None):
         return result(reason, whole(reason))
     today = now.date()
     parsed = on_stored_revenue(document, parsed, facts, reference or {})
-    # A lost line only fills blanks: a stored profit is judged by the lines the company itself calls net income
+    # What was added only fills blanks: a stored profit is judged by what the company itself files as net income
+    filed = sec_parent_income.with_parent_income(filed[OWN]) if OWN in filed else filed
     own = parsed if facts is filed or not sec_parent_income.mixed(document) else sec_parse.extract_periods(filed, reference)
     if not own.skip and (corrected := sec_parent_income.repair_document(document, own, filed, today.isoformat())):
         document = corrected
