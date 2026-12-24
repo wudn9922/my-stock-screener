@@ -69,13 +69,7 @@ def agrees(row, sums, tolerance=fin.RESTATE_TOLERANCE):
     return total is not None and fin.relative_change(row["values"]["revenue"], total) <= tolerance
 
 
-def one_line(row, sums):
-    """The tagged revenue is one of the bank's fee lines (GBCI: 29M of 330M), no total under any definition."""
-    value = row["values"].get("revenue")
-    return value is not None and not computed(row) and value < sums.get(_end(row), 0) / 2
-
-
-def fits(kind, sections, i, sums):
+def fits(kind, sections, i, sums, tolerance=fin.RESTATE_TOLERANCE):
     """The sum may stand in sections[kind][i] (sections: {kind: rows, ascending}; sums: {kind: {SEC end: sum}})."""
     rows, other = sections[kind], "annual" if kind == "quarterly" else "quarterly"
 
@@ -84,7 +78,11 @@ def fits(kind, sections, i, sums):
 
     for side in (reversed(rows[:i]), rows[i + 1:]):
         near = next((row for row in side if filed(row)), None)
-        if near is not None and not agrees(near, sums[kind]):
+        if near is not None and not agrees(near, sums[kind], tolerance):
+            return False
+    for row in rows:        # growth compares the period with the one a year away
+        if filed(row) and abs(abs(fin.days_between(_end(row), _end(rows[i]))) - 365) <= fin.SAME_PERIOD_DAYS \
+                and _end(row) in sums[kind] and not agrees(row, sums[kind], fin.MISMATCH_TOLERANCE):
             return False
     for row in filter(filed, sections[other]):
         quarter, year = (rows[i], row) if kind == "quarterly" else (row, rows[i])
@@ -94,10 +92,10 @@ def fits(kind, sections, i, sums):
     return True
 
 
-def settle(sections, sums):
+def settle(sections, sums, tolerance=fin.RESTATE_TOLERANCE):
     """Take the computed revenue out of the periods where it does not fit, in place → [(kind, end)] left out."""
     unfit = [(kind, row) for kind in ("annual", "quarterly") for i, row in enumerate(sections[kind])
-             if computed(row) and not fits(kind, sections, i, sums)]
+             if computed(row) and not fits(kind, sections, i, sums, tolerance)]
     # Four quarters as first filed next to a year restated since (STBA 2012) are two versions of one definition
     for year in sections["annual"]:
         quarters = [row for row in sections["quarterly"] if 0 <= fin.days_between(_end(row), _end(year)) < YEAR_DAYS]

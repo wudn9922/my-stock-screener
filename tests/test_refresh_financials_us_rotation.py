@@ -296,6 +296,20 @@ class MarketRotationTests(unittest.TestCase):
                 self.assertEqual(rotation.run(report, out, NOW, sec)["requested"], 1)
                 self.assertEqual(rotation.run(report, out, NOW + timedelta(days=1), sec)["requested"], requested)
 
+    def test_a_new_correction_rule_looks_at_every_file_once(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"DONE": ("0000000001", 1, "2026-04-30")})
+            sec.archive, sec.company_facts.side_effect = Mock(spec=rotation.FactsArchive, names=set()), None
+            sec.company_facts.return_value = None
+            asked = []
+            for rules in (1, 1, 2, 2):
+                index = json.loads((out / "index.json").read_text())
+                index["items"].setdefault("DONE", {})[rotation.ATTEMPT] = NOW.date().isoformat()
+                (out / "index.json").write_text(json.dumps(index))
+                with patch.object(rotation, "CORRECTION_RULES", rules), patch.object(rotation.history, "due", return_value=False):
+                    asked.append(rotation.run(report, out, NOW, sec)["requested"])
+            self.assertEqual(asked, [1, 0, 1, 0])
+
     def test_share_classes_of_one_issuer_use_one_request(self):
         with TemporaryDirectory() as tmp:
             report, out, sec = self.market(tmp, {"HEI": ("0000000005", 9, END), "OTHER": ("0000000006", 8, END),

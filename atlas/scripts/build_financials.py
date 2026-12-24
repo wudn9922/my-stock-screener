@@ -116,6 +116,7 @@ SEC_MARKET_HELD_REASONS = (
 # Gaps inside a file that SEC's data could not close (sec_history_heal.py), and what each code means for the reader:
 # {"version": 1, "items": {KEY: {"on": day of the check, "gaps": {code: [targets]}}}}, targets as sec_history_heal.gaps
 SEC_GAPS_KEY = "usSecGaps"
+CORRECTION_RULES_KEY = "usCorrectionRules"      # number of the rules the files in usParentIncome were checked with
 PARENT_INCOME_KEY = "usParentIncome"    # {KEY: day SEC was asked for the shareholders' net income} (sec_parent_income.py)
 SHARE_GAPS_KEY = "usShareGaps"          # {KEY: [day Yahoo was asked, today's share count / the filed one]} (split_follow.carry)
 SPLIT_CHECKS_KEY = "usSplitChecks"      # {KEY: day Yahoo was asked about a split-sized share jump} (split_follow.py)
@@ -140,6 +141,7 @@ KEEP_QUARTERLY = 60
 SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
+PROVEN_KINDS = ("bank-revenue", "eps-class")     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -723,10 +725,14 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
     result.sort(key=lambda r: (str(r.get("seen")), r["period"], r["end"], str(r.get("field")), r["kind"]))
     # New opt-in SEC audit records must retain every original filed value on later
     # ordinary refreshes too. Legacy revisions (without originalAccn) keep their cap.
-    protected = [r for r in result if r.get("kind") in ("restated", "basis-unrestated") and r.get("accn") and r.get("originalAccn")]
+    def kept(r):
+        return r.get("kind") in PROVEN_KINDS or (
+            r.get("kind") in ("restated", "basis-unrestated") and r.get("accn") and r.get("originalAccn"))
+
+    protected = [r for r in result if kept(r)]
     if not protected:
         return result[-KEEP_REVISIONS:]
-    ordinary = [r for r in result if not (r.get("kind") in ("restated", "basis-unrestated") and r.get("accn") and r.get("originalAccn"))]
+    ordinary = [r for r in result if not kept(r)]
     return sorted(ordinary[-KEEP_REVISIONS:] + protected,
                   key=lambda r: (str(r.get("seen")), r["period"], r["end"], str(r.get("field")), r["kind"]))
 
@@ -2453,6 +2459,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         **({SPLIT_CHECKS_KEY: index[SPLIT_CHECKS_KEY]} if isinstance(index.get(SPLIT_CHECKS_KEY), dict) else {}),
         **({SHARE_GAPS_KEY: index[SHARE_GAPS_KEY]} if isinstance(index.get(SHARE_GAPS_KEY), dict) else {}),
         **({PARENT_INCOME_KEY: index[PARENT_INCOME_KEY]} if isinstance(index.get(PARENT_INCOME_KEY), dict) else {}),
+        **({CORRECTION_RULES_KEY: index[CORRECTION_RULES_KEY]} if CORRECTION_RULES_KEY in index else {}),
         **({FOREIGN_COVERAGE_KEY: index[FOREIGN_COVERAGE_KEY]}
            if isinstance(index.get(FOREIGN_COVERAGE_KEY), dict) else {}),
         **({"currencyObservations": {k: v for k, v in sorted(observations.items()) if k in final}}

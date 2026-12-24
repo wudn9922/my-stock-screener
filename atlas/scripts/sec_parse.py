@@ -12,6 +12,7 @@ from build_financials import (
 )
 import eps_sign
 import revenue_consistency
+import sec_bank_correction
 import sec_bank_revenue as bank
 
 # Yahoo labels 52/53-week year ends with month-end dates (AAPL: SEC 2022-09-24, Yahoo 2022-09-30), up to
@@ -279,6 +280,8 @@ class SecResult:
     lp_unit_eps: lp_unit_eps(companyfacts), for sec_merge.fill_lp_unit_eps.
     bank_revenue: {"annual" | "quarterly": {end: net interest + noninterest income}} of a bank, whether or not the
       period uses it (sec_bank_revenue.fits compares stored revenue with it).
+    bank_lines: {(frequency, end): (value, concepts)} of tagged bank revenue left out because it is a fee line or the
+      series is that sum; see sec_bank_correction.
     """
     annual: list = field(default_factory=list)
     quarterly: list = field(default_factory=list)
@@ -296,6 +299,7 @@ class SecResult:
     prefer_latest_filing: bool = False
     lp_unit_eps: dict = field(default_factory=dict)
     bank_revenue: dict = field(default_factory=lambda: {"annual": {}, "quarterly": {}})
+    bank_lines: dict = field(default_factory=dict)
 
 
 class _Fact(NamedTuple):
@@ -1562,9 +1566,10 @@ def _reconcile_revenue(facts, result, order):
             facts.dropped["revenue"] += 1
 
 
-def _bank_revenue(facts, result):
+def _bank_revenue(facts, result, fill):
     """Net interest + noninterest income as the revenue of a bank's periods without a tagged total, where it continues
-    the revenue the bank does tag (sec_bank_revenue.settle). The fourth quarter is the difference of two such sums."""
+    the revenue the bank does tag (sec_bank_revenue.settle). The fourth quarter is the difference of two such sums.
+    A tagged fee line is never the revenue (sec_bank_correction), whether the sum may stand for it (fill) or not."""
     if not facts.annual.get(bank.CONCEPT) and not facts.cumulative.get(bank.CONCEPT):
         return
     sections = {"annual": result.annual, "quarterly": result.quarterly}
@@ -1579,11 +1584,17 @@ def _bank_revenue(facts, result):
                 found = facts.quarter_value(bank.CONCEPT, end)
             if found is None:
                 continue
-            total = result.bank_revenue[kind][item["end"]] = clean_value(found[0])
-            if item["values"].get("revenue") is None and total > 0:
+            result.bank_revenue[kind][item["end"]] = clean_value(found[0])
+            if found[1]:
+                derived.add(item["end"])
+    result.bank_lines = sec_bank_correction.strip(sections, result.period_concepts, result.bank_revenue)
+    if not fill:
+        return
+    for kind, items in sections.items():
+        for item in items:
+            total = result.bank_revenue[kind].get(item["end"])
+            if item["values"].get("revenue") is None and total is not None and total > 0:
                 item["values"]["revenue"], item["extra"][bank.COLUMN] = total, bank.CONCEPT
-                if found[1]:
-                    derived.add(item["end"])
     bank.settle(sections, result.bank_revenue)
     for kind, items in sections.items():
         for item in items:
@@ -1634,8 +1645,7 @@ def _extract_periods(companyfacts, reference=None, bank_revenue=True):
         result.period_issues[("quarterly", item["end"])] = issues
     _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
                                        if concept not in ARBITER_ONLY_CONCEPTS])
-    if bank_revenue:
-        _bank_revenue(facts, result)
+    _bank_revenue(facts, result, bank_revenue)
     eps_sign.correct_loss_signs(result.annual, result.quarterly)
     # Partial debt balances next to full ones (_suspect_debt): null
     for frequency, items in (("annual", result.annual), ("quarterly", result.quarterly)):
