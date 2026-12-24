@@ -53,10 +53,11 @@ def with_domestic_forms(facts):
 def with_common_income(facts):
     """The payload with the common shareholders' income of a report without preferred dividends as its net income."""
     gaap = facts["facts"]["us-gaap"]
-    usual = [p for tag in (INCOME, PROFIT) for p in points(gaap, tag)]
+    reported = sec_parse.ANNUAL_FORMS | sec_parse.QUARTERLY_FORMS      # a proxy statement rounds
+    usual = [p for tag in (INCOME, PROFIT) for p in points(gaap, tag) if p.get("form") in reported]
     named, lone = {(p.get("accn"), *period(p)) for p in usual}, {}
     for p in points(gaap, COMMON):
-        if p.get("accn") and (p["accn"], *period(p)) not in named and p.get("form") in sec_parse.ANNUAL_FORMS | sec_parse.QUARTERLY_FORMS:
+        if p.get("accn") and (p["accn"], *period(p)) not in named and p.get("form") in reported:
             lone.setdefault(p["accn"], []).append(p)
     if not lone:
         return facts

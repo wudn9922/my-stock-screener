@@ -107,6 +107,24 @@ class OlderPeriodsTests(unittest.TestCase):
         self.assertEqual((again["split"]["events"], splits.fetch_chart.call_count), ([["2026-08-15", 4]], 1))
         self.assertEqual(self.heal(document, facts, chart("2026-08-15", 4))[0]["annual"]["values"], again["annual"]["values"])
 
+    def test_total_profit_continues_the_shareholders_profit_only_without_minority_owners(self):
+        def facts(**extra):
+            result = company(FILED, LONG)
+            gaap = result["facts"]["us-gaap"]
+            rows = gaap["NetIncomeLoss"]["units"]["USD"]
+            old = [p for p in rows if p["filed"] < "2021"]
+            gaap["NetIncomeLoss"]["units"]["USD"] = [p for p in rows if p["filed"] > "2021"]
+            for tag, value in {"ProfitLoss": None, **extra}.items():
+                gaap[tag] = {"units": {"USD": [{**p, "val": value or p["val"]} for p in old]}}
+            return result
+        document = stored(WITH_Q4[-3:], RECENT)
+        ends = lambda payload: self.heal(document, payload)[0]["annual"]["end"][0][:4]     # noqa: E731
+        common = {"NetIncomeLossAvailableToCommonStockholdersBasic": None}
+        self.assertEqual(ends(facts()), "2016")         # the two were last seen as one figure in 2019
+        self.assertEqual(ends(facts(**common)), "2015")
+        self.assertEqual(ends(facts(NetIncomeLossAvailableToCommonStockholdersBasic=391_000_000,
+                                    NetIncomeLossAttributableToNoncontrollingInterest=9_000_000)), "2019")
+
     def test_the_notes_of_stored_periods_stay_with_their_periods(self):
         document = yahoo(stored(WITH_Q4[-3:], RECENT))
         note = {"epsBasic": {"class": "A"}}

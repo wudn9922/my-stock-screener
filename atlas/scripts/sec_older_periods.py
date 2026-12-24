@@ -128,22 +128,26 @@ def label(kind, first, end):
 
 def one_profit(view, kind, new, rows):
     """
-    The period takes ProfitLoss and the newer ones NetIncomeLoss (or the reverse), and the two are one figure: they were
-    never filed apart around that time, and the period has no part of minority owners. Its concept is then theirs.
+    The period takes ProfitLoss and the newer ones NetIncomeLoss (or the reverse), and the two are one figure: nothing
+    was filed for minority owners, and the period's own common income is its profit or the two were never apart around
+    that time. Its concept is then theirs.
     """
     tags = view.parsed.period_concepts[kind, new["end"]]
     known = {tag for row in rows[-3:] for tag in view.concepts(kind, actual_end(row), "netIncome")}
     if set(tags.get("netIncome") or ()) <= known or not known or {*tags.get("netIncome", ()), *known} != {INCOME, PROFIT}:
         return
     gaap, near = view.facts["facts"]["us-gaap"], {}
-    for tag in (INCOME, PROFIT, *MINORITY):
+    for tag in (INCOME, PROFIT, COMMON, *MINORITY):
         for p in ((gaap.get(tag) or {}).get("units") or {}).get("USD") or []:
             if p.get("start") and p.get("end") and abs(fin.days_between(new["end"], p["end"])) <= NEAR_DAYS:
-                if tag in MINORITY and p.get("val"):
-                    return
                 near.setdefault(tag, {}).setdefault((p["start"], p["end"]), set()).add(p.get("val"))
+    part = {at: any(near.get(tag, {}).get(at, {0}) != {0} for tag in MINORITY) for tag in MINORITY for at in near.get(tag, {})}
+    own = [at for at in near.get(PROFIT, {}) if at[1] == new["end"]]
+    if any(end == new["end"] and some for (_, end), some in part.items()):
+        return
     both = near.get(INCOME, {}).keys() & near.get(PROFIT, {}).keys()
-    if both and all(near[INCOME][at] & near[PROFIT][at] for at in both):
+    if own and all(near[PROFIT][at] & near.get(COMMON, {}).get(at, set()) for at in own) or not any(part.values()) and both and all(
+            near[INCOME][at] & near[PROFIT][at] for at in both):
         tags["netIncome"] = sorted(known)
 
 
