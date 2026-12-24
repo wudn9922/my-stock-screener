@@ -7,6 +7,8 @@ from unittest.mock import Mock, patch
 import _test_paths  # noqa: F401
 import build_financials as fin
 import sec_history_heal as history
+import sec_merge
+import sec_parse
 import split_follow
 from test_sec_quarter_aliases import make_doc
 from test_sec_quarter_append import CIK, NOW, QUARTER_ENDS, TAGS, company, quarter, stored, year
@@ -455,6 +457,52 @@ class HealTests(unittest.TestCase):
                 self.assertEqual(values["dilutedShares"], [row["dilutedShares"] and int(100_000_000 * ratio) for row in WITH_Q4])
                 self.assertEqual(values["epsDiluted"], [1 / ratio] * 11)
                 self.assertEqual(result["split"]["events"], [])       # no date is made up
+
+    def next_day(self, document, facts, events, gap):
+        """Every path that may meet the file on a later day, with the split events Yahoo then knows → {path: file}."""
+        payload = {"chart": {"result": [{"events": {"splits": {str(i): {
+            "date": datetime.fromisoformat(f"{day}T12:00+00:00").timestamp(), "numerator": by, "denominator": 1}
+            for i, (day, by) in enumerate(events)}}}]}}
+        parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(document))
+        merged = sec_merge.merge_into_document(deepcopy(document), parsed, document["symbol"], NOW, lambda: payload)[0]
+        for name in history.EPS:      # a full extraction has no fourth quarter of a year whose quarters are on two bases
+            column = merged["quarterly"]["values"][name]
+            column[:] = [own if new is None and fq == 4 else new for own, new, fq in zip(
+                document["quarterly"]["values"][name], column, document["quarterly"]["fq"], strict=True)]
+        return {
+            "heal": self.heal(document, facts, splits=Mock(fetch_chart=Mock(return_value=payload)))[0],
+            "follow": split_follow.follow(document, events) or document,
+            "carry": split_follow.carry(document, events, gap) or document,
+            "merge": merged,
+            "yahoo": fin.update_document(deepcopy(document), {"timeseries": {"result": []}}, document["symbol"], NOW, lambda: payload)[0]
+            or document}
+
+    def test_a_split_proven_without_a_date_moves_the_file_only_once(self):
+        """BYND 1:30: Yahoo's dated event for the split comes after SEC's report has proven it."""
+        for ratio in (2, .1):
+            facts = self.stating(int(100_000_000 * ratio), ratio)
+            result = self.newest(facts)[2]
+            filed = next(r["filed"] for r in records(facts, "revenue") if r["end"] == "2026-09-30")
+            self.assertEqual((result["split"]["carried"], result["split"]["proven"]), (filed, [[filed, ratio]]))
+            for day in ("2026-08-01", "2026-10-05"):        # before the quarter's end, or before its report
+                for path, later in self.next_day(result, facts, [[day, ratio]], ratio).items():
+                    with self.subTest(ratio=ratio, day=day, path=path):
+                        for kind in ("annual", "quarterly"):
+                            for name in fin.PER_SHARE_FIELDS:
+                                self.assertEqual(later[kind]["values"][name], result[kind]["values"][name], name)
+                        self.assertEqual(later["split"]["carried"], filed)
+
+    def test_a_second_split_after_a_proven_one_is_followed_once(self):
+        facts = self.stating(10_000_000, .1)
+        result = self.newest(facts)[2]
+        events = [["2026-08-01", .1], ["2026-12-01", .1]]
+        moved = split_follow.carry(result, events, .1)
+        self.assertEqual(moved["quarterly"]["values"]["epsDiluted"], [100] * 11)
+        self.assertEqual(moved["quarterly"]["values"]["dilutedShares"][-1], 1_000_000)
+        for path, later in self.next_day(moved, facts, events, 1).items():
+            with self.subTest(path=path):
+                self.assertEqual(later["quarterly"]["values"]["epsDiluted"], [100] * 11)
+                self.assertEqual(later["annual"]["values"]["epsDiluted"], moved["annual"]["values"]["epsDiluted"])
 
     def test_a_factor_that_is_no_split_or_a_recast_quarter_stays_held(self):
         for facts in (self.stating(204_000_000), self.stating(200_000_000, netIncome=90_000_000)):

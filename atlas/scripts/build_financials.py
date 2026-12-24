@@ -161,6 +161,8 @@ KEEP_UNLISTED_DAYS = 180
 SHARE_JUMP_UP = 1.8
 SHARE_JUMP_DOWN = 0.55
 MIN_SPLIT_RATIO = 1.5
+PROVEN_MATCH = 0.01                     # a dated event is the split SEC's share counts proved before
+PROVEN_DAYS = 200                       # ... when it lies this long before the report that states it
 SPLIT_MATCH = 0.25
 # repair_split_eps: EPS must be this close to a split-factor multiple of net income / shares to be rewritten
 REPAIR_MATCH = 0.2
@@ -929,7 +931,31 @@ def merge_events(stored, fetched):
     return [[day, events[day]] for day in sorted(events)]
 
 
-def adjust_splits(sections, events):
+def known_splits(split):
+    """The events of a document's split block, and the splits only SEC's share counts prove (split.proven: [[filing date of
+    the report that states it, ratio]], sec_history_heal.on_one_basis) until a dated event for the same split arrives."""
+    events = [list(event) for event in split.get("events") or []]
+    return sorted(events + [[day, ratio] for day, ratio in split.get("proven") or [] if not any(
+        abs(by / ratio - 1) <= PROVEN_MATCH and 0 <= days_between(at, day) <= PROVEN_DAYS for at, by in events)])
+
+
+def split_basis(split):
+    """What a rewritten split block keeps: the day through which every period follows the splits, and proven splits."""
+    return {name: split[name] for name in ("carried", "proven") if split.get(name)}
+
+
+def followed_rows(stored, split):
+    """(day, rows) for adjust_splits: a file moved through split.carried has these (period end, share count) on that basis."""
+    day = split.get("carried") if stored["adjusted"] else None
+    return (day, {(p["end"], shares_of(p)) for kind in ("annual", "quarterly") for p in stored[kind]}) if day else None
+
+
+def _basis_day(item, followed):
+    """The day after which a split is still to be applied to the row: its own end, or the day it has been moved through."""
+    return max(item["end"], followed[0]) if followed and (item["end"], shares_of(item)) in followed[1] else item["end"]
+
+
+def adjust_splits(sections, events, followed=None):
     """
     Put share counts / EPS of periods Yahoo has not restated on the latest basis, in place.
 
@@ -937,7 +963,8 @@ def adjust_splits(sections, events):
     some time after its end, so it misses some suffix of the split events after its end: the factor
     (product of such a suffix) that brings its share count closest to the next newer period's count
     is applied when that lands within ±25% and beats leaving it alone. Returns True if anything
-    changed.
+    changed. followed (followed_rows): rows that have moved already; next to shares issued since, a second
+    move can look closer.
     """
     usable = sorted(
         (day, ratio) for day, ratio in events
@@ -952,7 +979,7 @@ def adjust_splits(sections, events):
     for item in entries:
         shares = shares_of(item)
         if reference is not None:
-            after = [ratio for day, ratio in usable if day > item["end"]]
+            after = [ratio for day, ratio in usable if day > _basis_day(item, followed)]
             best, best_distance = 1, abs(math.log(shares / reference))
             factor = 1
             for ratio in reversed(after):
@@ -1007,7 +1034,7 @@ def reference_shares(periods, index):
     return sum(near) / len(near) if near else None
 
 
-def repair_split_eps(sections, events):
+def repair_split_eps(sections, events, followed=None):
     """
     Rewrite SEC EPS that sits on the wrong side of a split, in place. Returns the number of periods.
 
@@ -1035,7 +1062,7 @@ def repair_split_eps(sections, events):
             ratio = eps / implied
             if 1 - SPLIT_MATCH / 2 <= ratio <= 1 + SPLIT_MATCH / 2:
                 continue
-            for factor in split_factors(events, item["end"]):
+            for factor in split_factors(events, _basis_day(item, followed)):
                 if abs(ratio * factor - 1) <= REPAIR_MATCH or abs(ratio / factor - 1) <= REPAIR_MATCH:
                     new_eps = round(implied, 4) + 0.0
                     basic = values.get("epsBasic")
@@ -1674,7 +1701,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     info["restated"] = sum(1 for r in revised_a + revised_q if r["kind"] == "restated")
 
     events = stored["events"]
-    adjusted = adjust_splits([annual, quarterly], events)
+    followed = followed_rows(stored, (previous or {}).get("split") or {})
+    adjusted = adjust_splits([annual, quarterly], events, followed)
     if fetch_splits is not None and share_jump([annual, quarterly]):
         try:
             fetched = parse_splits(fetch_splits())
@@ -1684,8 +1712,8 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
             print(f"{key}: split events unavailable: {error}", file=sys.stderr)
         else:
             events = merge_events(events, fetched)
-            adjusted = adjust_splits([annual, quarterly], events) or adjusted
-    adjusted = repair_split_eps([annual, quarterly], events) > 0 or adjusted
+            adjusted = adjust_splits([annual, quarterly], events, followed) or adjusted
+    adjusted = repair_split_eps([annual, quarterly], events, followed) > 0 or adjusted
     adjusted = split_adjusted(adjusted, stored["adjusted"], annual + quarterly)
 
     from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition
@@ -1740,7 +1768,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
         "quarterly": write_section(quarterly, stored["extras"]["quarterly"], True),
         # The stored rows stay on the basis after a split no report carries yet (split_follow.carry).
         "split": {"adjusted": adjusted, "events": events, **(
-            {"carried": day} if adjusted and (day := ((previous or {}).get("split") or {}).get("carried")) else {})},
+            split_basis((previous or {}).get("split") or {}) if adjusted else {})},
         "quality": grade,
     }
     for name, value in stored["other"].items():

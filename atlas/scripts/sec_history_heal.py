@@ -160,7 +160,7 @@ class View:
     def __init__(self, document, parsed, facts, split_checked=False):
         self.parsed, self.facts, self.split_checked = parsed, facts, split_checked
         self.left_out = set()
-        self.events = fin.read_sections(document)["events"]
+        self.events = fin.known_splits({**(document.get("split") or {}), "events": fin.read_sections(document)["events"]})
         sections = {kind: deepcopy(getattr(parsed, kind)) for kind in SHORT}
         implied = sec_merge._implied_shares(sections["annual"], sections["quarterly"])
         # A file moved over a split no report carries yet (split_follow.carry): its own count is what SEC's rows follow.
@@ -247,6 +247,11 @@ class View:
         values = {r["val"] for tag in self.concepts(kind, day, name)
                   for r in records(self.facts, tag, name, kind, day) if r.get("accn") in reports}
         return values.pop() if len(values) == 1 else None
+
+    def report_day(self, end):
+        """The day the period's own report was filed."""
+        return min(r["filed"] for kind in SHORT for tag in self.concepts(kind, end, "dilutedShares")
+                   for r in records(self.facts, tag, "dilutedShares", kind, end) if r.get("filed"))
 
     def year_ago(self, end):
         """(kind, stored row a year before, its share count in the report of the period `end`), or None."""
@@ -484,10 +489,17 @@ def on_one_basis(document, view, key, splits):
     if one_basis(view):
         return document, view
     checked, stated, anchor = False, stated_factor(view), actual_end(view.stored["quarterly"][-1])
+    old = document.get("split") or {}
 
-    def proven(events, factor):
+    def proven(events, factor, dated=True):
+        events = [event for event in events if event not in (old.get("proven") or [])]
         if factor:
             moved = split_follow.scaled(document, events, factor)
+            # A dated event for this split may arrive later: the file says it has followed it (fin.known_splits)
+            through = view.report_day(view.next_end())
+            moved["split"] = {**moved["split"], "carried": max(through, old.get("carried") or "")}
+            if not dated:
+                moved["split"]["proven"] = [*(old.get("proven") or []), [through, fin.clean_ratio(factor)]]
             candidate = View(moved, view.parsed, view.facts, checked)
             if candidate.states_basis(candidate.next_end()) and one_basis(candidate):
                 return moved, candidate
@@ -506,7 +518,7 @@ def on_one_basis(document, view, key, splits):
             pass
     if checked and (found := proven(events, split_of(stated, events, anchor))):
         return found
-    return proven(events, undated_split(stated, events, anchor)) or (document, view)
+    return proven(events, undated_split(stated, events, anchor), dated=False) or (document, view)
 
 
 # ---------------------------------------------------------------------------------------------
