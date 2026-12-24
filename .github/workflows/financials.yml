@@ -54,8 +54,8 @@ jobs:
     env:
       ATLAS_BASIS_FACTS_DIR: ../.cache/financial-basis-facts
     runs-on: ubuntu-latest
-    # 各步驟時間上限合計約 59 分（Yahoo 600 秒、SEC 整包下載 420 秒、SEC EPS 90＋150 秒、全市場輪替 1500 秒、補缺 420 秒、
-    # 外國發行人 360 秒），另加連線重試、還原與發布約 8 分。平日多半只有當天新申報的公司，約 15 分鐘。
+    # 各步驟時間上限合計約 64 分（Yahoo 600 秒、SEC 整包下載 420 秒、SEC EPS 90＋150 秒、全市場輪替 1500 秒、補缺 420 秒、
+    # 外國發行人 360 秒、分股別 EPS 300 秒），另加連線重試、還原與發布約 8 分。平日多半只有當天新申報的公司，約 15 分鐘。
     timeout-minutes: 75
     steps:
       - name: Checkout main
@@ -137,6 +137,16 @@ jobs:
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/refresh_financials_foreign.py
+
+      # 有多種股票的公司（V、HSY、BRK、DELL 舊年度…）EPS 按股別申報，SEC 的 companyfacts 沒有這些數字；改讀 SEC 每季一份的
+      # Financial Statement Data Sets。每次由新到舊讀約 3.5 分鐘，約 3 天讀完 15 年後開始補，之後新的一季出來會自動讀。
+      # 只補空格，股別要能證明是這個代號的才填；讀過的季度與抽出的數字存在 .cache/us-class-eps.json。下載失敗只發警告，下次再試。
+      - name: Fill US EPS reported per share class from SEC's quarterly data sets
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/fill_us_class_eps.py
 
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)

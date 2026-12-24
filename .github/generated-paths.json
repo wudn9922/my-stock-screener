@@ -9,7 +9,7 @@
     "screenshots": ["docs/wsj.png", "docs/barrons.png", "docs/wsj.jpg", "docs/barrons.jpg", "docs/news/*.jpg", "docs/news/state.json"],
     "daily": ["docs/index.html", "docs/wsj.png", "docs/barrons.png", "docs/wsj.jpg", "docs/barrons.jpg", "docs/report/latest.json", "docs/report/trending-stocks.json", "docs/report/news-digest.json", "docs/report/universe.json", "docs/report/series/**", "docs/report/themes.json", "docs/report/rates.json", "docs/report/rates-history.json", "docs/report/jp-rates.json", "docs/report/yield-band-params.json"],
     "atlas": ["docs/atlas/**", "docs/index.html"],
-    "financials": ["docs/report/growth.json", "docs/report/statement-gaps.json", "docs/report/audits/financials/basis-review.json", "docs/report/audits/financials/basis-review-symbols.json"],
+    "financials": ["docs/report/growth.json", "docs/report/statement-gaps.json", "docs/report/audits/financials/basis-review.json", "docs/report/audits/financials/basis-review-symbols.json", ".cache/us-class-eps.json"],
     "fundamentals": ["docs/report/fundamentals/tw.json", "docs/report/fundamentals/us-sec.json", "docs/report/fundamentals/tw-finmind.json", "docs/report/fundamentals/tw-mops-backfill.json", "docs/report/growth.json", "docs/report/tw-monthly-revenue.json", "docs/report/tw-monthly-revenue-status.json"],
     "universe": [
       "docs/report/universe.json",

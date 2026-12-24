@@ -126,6 +126,7 @@ def _merge_section(old, new, frequency, today_iso):
             if target["end"] != end:
                 renamed[target["end"]] = end
         extra.pop(bank.COLUMN, None)
+        extra.pop("epsClass", None)     # receipts of the EPS replaced here; fill_us_class_eps.py fills it again
         extra.pop(LINE_TOTALS, None)     # added up again by sec_history_heal where SEC still has no total
         extra.update(item["extra"])
         values = dict(item["values"])
