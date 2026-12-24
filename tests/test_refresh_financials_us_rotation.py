@@ -421,6 +421,17 @@ class MarketRotationTests(unittest.TestCase):
                 self.assertEqual(items["CASE0"][rotation.OUTCOME], "advanced")
                 self.assertNotIn(rotation.ATTEMPT, items["CASE1"])      # still due next time
 
+    def test_a_file_that_gained_figures_is_asked_again_until_nothing_is_added(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"CASE0": ("0000000001", 9, END)})
+            sec.archive = Mock(spec=rotation.FactsArchive, names=set())
+            asked = []
+            for _ in range(3):
+                rotation.run(report, out, NOW, sec)
+                asked.append((sec.company_facts.call_count, json.loads(
+                    (out / "index.json").read_text())[rotation.fin.OLDER_PERIODS_KEY]["asked"]))
+            self.assertEqual(asked, [(1, []), (2, ["CASE0"]), (2, ["CASE0"])])
+
     def test_a_run_killed_midway_keeps_finished_files_and_checkpoints(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 9 - i, END) for i in range(5)}
         with TemporaryDirectory() as tmp, patch.object(rotation, "SAVE_EVERY", 2):

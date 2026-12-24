@@ -357,7 +357,10 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             except PAYLOAD_ERRORS:
                 updated, reason = None, "invalid-facts"
         income_checked[key] = today.isoformat()
-        asked.add(key)
+        if updated and older.figures(updated) > older.figures(docs[key]):
+            asked.discard(key)          # the figures just added can prove more: asked again until nothing is
+        else:
+            asked.add(key)
         known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
         open_gaps[key] = history.gaps(updated or docs[key])
         item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
