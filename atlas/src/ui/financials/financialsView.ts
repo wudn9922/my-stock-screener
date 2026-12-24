@@ -594,6 +594,13 @@ export function adrEpsNote(history: FinancialHistory): string | null {
   return `EPS 以每單位 ADR 計（1 ADR ＝ ${factorText(history.adrRatio.epsFactor)} 股普通股，由 SEC 每股數字換算）`;
 }
 
+/** How a bank's revenue was obtained when it files only the two lines; null when none of the periods (or not `index`) needs it. */
+export function bankRevenueNote(history: FinancialHistory, kind: PeriodKind, index?: number): string | null {
+  const marks = history[kind].bankRevenue;
+  if (!(index === undefined ? marks?.includes(true) : marks?.[index])) return null;
+  return '銀行營收＝淨利息收入＋非利息收入（公司只申報細項，由本站相加）。';
+}
+
 /** Honest depth line for the page head: how much history there is now and that it grows each quarter. */
 export function depthText(history: FinancialHistory, kind: PeriodKind): string {
   const series = history[kind];

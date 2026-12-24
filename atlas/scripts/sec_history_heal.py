@@ -17,6 +17,7 @@ import build_financials as fin
 import refresh_sec_eps_gaps as eps_gaps
 from refresh_sec_eps_gaps import EPS, eligible
 from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
+import sec_bank_revenue as bank
 import sec_merge
 import sec_parent_income
 import sec_parse
@@ -48,6 +49,7 @@ CODE_OF = {"filing-unverified": "unproven", "q4-unreconciled": "year-recast", "r
 RECHECK_DAYS = {**dict.fromkeys(fin.SEC_GAPS_PENDING, 14), **dict.fromkeys(fin.SEC_GAPS_HELD, 30),
                 **dict.fromkeys(fin.SEC_GAPS_NONE, 180)}
 NEW_GAP_DAYS = 7
+REVENUE_RULES = 2               # raised when a new rule can fill revenue: a gap checked under an older one is asked again
 
 
 # ---------------------------------------------------------------------------------------------
@@ -89,6 +91,8 @@ def due(document, entry, today):
     checked = fin.parse_day((entry or {}).get("on"))
     if not checked or checked > today:
         return True
+    if entry.get("revenueRules") != REVENUE_RULES and any(target.endswith(":revenue") for target in targets):
+        return True
     known = {target: code for code, items in entry["gaps"].items() for target in items}
     wait = min(NEW_GAP_DAYS if target not in known else RECHECK_DAYS.get(known[target], NEW_GAP_DAYS)
                for target in targets)
@@ -101,7 +105,9 @@ def gap_entry(document, codes, today):
     for target in gaps(document):
         if target in codes:
             grouped.setdefault(codes[target], []).append(target)
-    return {"on": today.isoformat(), "gaps": dict(sorted(grouped.items()))}
+    entry = {"on": today.isoformat(), "gaps": dict(sorted(grouped.items()))}
+    return {**entry, "revenueRules": REVENUE_RULES} if any(
+        target.endswith(":revenue") for items in grouped.values() for target in items) else entry
 
 
 # ---------------------------------------------------------------------------------------------
@@ -168,7 +174,10 @@ class View:
         fourth = kind == "quarterly" and filed["end"] in self.sec["annual"]
         if not same and coverage().contradiction(row, filed, fourth):
             return None
-        return {**deepcopy(filed), "fy": row["fy"], "fq": row["fq"], "extra": {**row["extra"], "secEnd": filed["end"]}}
+        found = {**deepcopy(filed), "fy": row["fy"], "fq": row["fq"], "extra": {**row["extra"], "secEnd": filed["end"]}}
+        if bank.computed(filed):        # the stored cell says whether it is the computed revenue
+            found["values"]["revenue"] = row["values"].get("revenue")
+        return found
 
     def rebase(self, kind, row):
         """A row of the extraction whose filed figures have been verified takes the file's share basis, in place."""
@@ -367,6 +376,9 @@ def later_receipt(view, kind, new, today):
 
     core = [filings(name) for name in CORE if new["values"].get(name) is not None]
     common = set.intersection(*core) if core else set()
+    if not common and bank.computed(new):
+        bank.drop(new)
+        common = filings("netIncome") if new["values"].get("netIncome") is not None else set()
     if new["values"].get("netIncome") is None or not common or not any(
             new["values"].get(name) is not None for name in SUPPORT):
         raise Held("filing-unverified")
@@ -425,10 +437,12 @@ def original_fourth(view, prior, end, fy, filer_fy):
                 year["values"][name] = total
         if value is None or append.recast(view.facts, [tag], name, ten_k) or (
                 value < 0 and name in sec_parse.NON_NEGATIVE_FIELDS):
-            if name in CORE and None not in parts:
+            if name in CORE and None not in parts and tag != bank.CONCEPT:
                 raise Held("q4-unreconciled")
             continue
         new["values"][name] = fin.clean_value(value)
+        if tag == bank.CONCEPT:
+            new["extra"][bank.COLUMN] = tag
     for name in ("equity", "totalAssets", "cash"):
         values = {r["val"] for tag in view.concepts("annual", end, name) if tag == tag_of(name)
                   for r in filed(tag, name, "10-K", "FY", end) if r["accn"] == ten_k["accession"]}
@@ -667,8 +681,13 @@ def fill_cells(document, view, today):
                 same = (row["src"] == "sec" and item["values"].get("netIncome") is None
                         and coverage().contradiction(item, filed, fourth) is None)
             if not same:
-                held[kind, item["end"]] = "conflict"
-                continue
+                # The two lines of a bank need the same income statement, not the share count or cash flow it had then
+                income = item["values"].get("netIncome")
+                if row["src"] != "sec" or "revenue" not in names or not bank.computed(filed) or income is None \
+                        or fin.relative_change(income, filed["values"].get("netIncome") or 0) > sec_parse.RESTATED_MIN_CHANGE:
+                    held[kind, item["end"]] = "conflict"
+                    continue
+                names = ["revenue"]
             taken = {}
             for name in names:
                 if name in EPS:
@@ -677,6 +696,11 @@ def fill_cells(document, view, today):
                         taken[name] = found[0]
                         if not (item["extra"].get("epsFiling")):
                             series.setdefault("epsFiling", [None] * count)[i] = found[1]
+                elif name == "revenue" and bank.computed(filed):
+                    # A fourth quarter is already proven against its nine months, on the sum (sec_parse)
+                    if bank.fits(kind, view.stored, i, view.parsed.bank_revenue):
+                        taken[name] = filed["values"][name]
+                        series.setdefault(bank.COLUMN, [None] * count)[i] = bank.CONCEPT
                 elif not view.unlike_year(kind, i, name) and continues(view, kind, i, name):
                     taken[name] = filed["values"][name]
             if not taken:
@@ -731,7 +755,8 @@ def field_code(view, kind, name, row=None):
     if not tagged(view.facts, tags):
         return "components-only" if name == "revenue" and tagged(view.facts, BANK_PARTS) else "no-concept"
     if row is None:
-        return "scope-changed" if any(p["values"].get(name) is not None for _, p in sorted(
+        return "scope-changed" if any(p["values"].get(name) is not None and not (
+            name == "revenue" and bank.computed(p)) for _, p in sorted(
             view.sec[kind].items())[-RECENT_CELLS[kind]:]) else "not-reported"
     if name in EPS and row["fq"] == 4:
         return "q4-eps-underivable"
@@ -780,6 +805,8 @@ def gap_codes(document, view, holes, held):
             coverage().sec_row(list(view.sec[kind].values()), item, kind) if item["src"] == "yahoo" else None)
         if filed is None:
             codes[target] = "not-filed-yet" if actual_end(row) > newest else "no-filed-period"
+        elif name == "revenue" and bank.computed(filed):
+            codes[target] = held.get((kind, end)) or "components-only"     # the stored revenue has another definition
         elif filed["values"].get(name) is None:
             codes[target] = (view.unlike_year(kind, at, name) if tagged(view.facts, tags_of(name)) else None
                              ) or field_code(view, kind, name, row)

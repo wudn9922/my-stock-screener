@@ -45,7 +45,7 @@ import { CompanyOverview } from '../ui/financials/CompanyOverview';
 import { PeerComparison } from '../ui/financials/PeerComparison';
 import { isChipsPageSymbol } from '../report/twChips';
 import { TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
-import { CHART_PERIODS, adrEpsNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
+import { CHART_PERIODS, adrEpsNote, bankRevenueNote, buildView, explainView, cardSummaryLine, depthText, provenanceText, usesOrdinaryEps, type ChartSpan } from '../ui/financials/financialsView';
 import '../ui/financials.css';
 import { loadStatementGaps, statementGapsFor, type StatementGapsFile } from '../report/statementGaps';
 import { dataHealth, financialHistoryEntry } from '../report/dataHealth';
@@ -123,12 +123,12 @@ function reportSymbols(report: Report | null): LocalSymbol[] {
 
 /**
  * Why some cards show less for this company (bank statement format, ADR EPS, cumulative quarters).
- * foreignOrdinaryEps confirms this view actually uses ordinary-share EPS.
+ * foreignOrdinaryEps confirms this view actually uses ordinary-share EPS; revenueNote says how a bank's revenue was added up.
  */
-function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodKind, foreignOrdinaryEps: boolean): string | null {
+function cardNote(group: MetricGroupId, issues: readonly string[], kind: PeriodKind, foreignOrdinaryEps: boolean, revenueNote: string | null): string | null {
   const bank = issues.includes('financial-sector-format');
   if (group === 'growth') {
-    const notes: string[] = [];
+    const notes: string[] = revenueNote ? [revenueNote] : [];
     if (foreignOrdinaryEps) notes.push('外國發行人：EPS 為每普通股，非每 ADR。');
     if (kind === 'quarterly' && issues.includes('quarterly-ytd-suspected')) notes.push('季度數字疑似為年初累計值，季度長條可能逐季遞增，請以年度為主。');
     return notes.join('') || null;
@@ -361,7 +361,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
         view={view}
         metric={metricOf[group.id] ?? group.metrics.find((id) => view.metrics[id].window.some((i) => view.metrics[id].values[i] !== null)) ?? group.metrics[0]!}
         onMetric={(id) => setMetricOf((current) => ({ ...current, [group.id]: id }))}
-        note={cardNote(group.id, issues, effectiveKind, foreignOrdinaryEps)}
+        note={cardNote(group.id, issues, effectiveKind, foreignOrdinaryEps, bankRevenueNote(history, effectiveKind))}
         defaultOpen={OPEN_GROUPS.includes(group.id)}
         summary={cardSummaryLine(view, group.metrics, history.currency)}
       />
