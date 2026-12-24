@@ -186,6 +186,7 @@ def older_rows(view, kind):
         if summed is not None:
             new["values"]["revenue"] = summed
         try:
+            view.settle(kind, newer, new)
             view.check_shares(newer, new)
         except Held:
             shares = False

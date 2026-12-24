@@ -125,6 +125,17 @@ class OlderPeriodsTests(unittest.TestCase):
         self.assertEqual(ends(facts(NetIncomeLossAvailableToCommonStockholdersBasic=391_000_000,
                                     NetIncomeLossAttributableToNoncontrollingInterest=9_000_000)), "2019")
 
+    def test_a_split_hidden_by_a_share_issue_moves_the_figures_filed_before_it(self):
+        """AVGO: 281M shares, 383M after the merger, then ten for one; times ten the older count is not close to the newer."""
+        day, tenfold = "2024-07-15", lambda row: {**row, "dilutedShares": 1_000_000_000}
+        old = [{**row, "epsDiluted": 5.0, "epsBasic": 5.0, "dilutedShares": 70_000_000} for row in LONG[:-4]]
+        facts = company([tenfold(row) for row in FILED], [*old, *map(tenfold, RECENT)])
+        document = stored([tenfold(row) for row in WITH_Q4[-3:]], [tenfold(row) for row in RECENT])
+        document["split"] = {"adjusted": True, "events": [[day, 10]]}
+        for source in (None, chart(day, 10)):
+            values = self.heal(document, facts, source)[0]["annual"]["values"]
+            self.assertEqual((values["epsDiluted"], values["dilutedShares"][:7]), ([.5] * 7 + [4.0] * 4, [700_000_000] * 7))
+
     def test_the_notes_of_stored_periods_stay_with_their_periods(self):
         document = yahoo(stored(WITH_Q4[-3:], RECENT))
         note = {"epsBasic": {"class": "A"}}

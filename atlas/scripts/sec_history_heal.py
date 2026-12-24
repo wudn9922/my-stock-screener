@@ -260,6 +260,32 @@ class View:
             if row["values"].get(name) is not None:
                 row["values"][name] = filed[name]
 
+    def settle(self, kind, newer, row):
+        """
+        A row from before a split whose share count does not continue the newer rows': its filed per-share figures move,
+        in place, over exactly the splits after the day they were last filed (share issues in between keep the split step
+        from recognising one: AVGO 2015). A fourth quarter files none: its EPS is computed from the year. → whether moved
+        """
+        end, level = actual_end(row), append.share_level(row)
+        if not any(day > end for day, _ in self.events) or level is None:
+            return False
+        near = min((other for other in newer if 0 < fin.days_between(end, actual_end(other)) <= fin.SHARE_GAP_DAYS
+                    and append.share_level(other)), key=actual_end, default=None)
+        if near and fin.SHARE_JUMP_DOWN < level / append.share_level(near) < fin.SHARE_JUMP_UP:
+            return False
+        for name in [name for name in fin.PER_SHARE_FIELDS if row["values"].get(name) is not None]:
+            if row.get("fq") == 4:
+                row["values"].pop(name)
+                continue
+            value = self.raw[kind][end]["values"].get(name)
+            filed = [r["filed"] for tag in self.concepts(kind, end, name) for r in records(self.facts, tag, name, kind, end)
+                     if r.get("filed") and r["val"] == value]
+            if not filed:
+                raise Held("share-basis")
+            factor = math.prod(ratio for day, ratio in self.events if day > max(filed))
+            row["values"][name] = fin.clean_value(value * factor) if name == "dilutedShares" else round(value / factor, 4) + 0.0
+        return True
+
     def check_basis(self):
         """Stored per-share figures from before a split are what SEC's filed ones give on the file's basis."""
         rows = self.rows["quarterly"]
@@ -800,7 +826,14 @@ def prove_period(view, kind, end, label, before, known, anchor, current, today):
         if before and fin.days_between(before, receipt["start"]) != 1:
             raise Held("period-label")
         view.rebase(kind, new)
-        view.check_shares(near, new)
+        moved = view.settle(kind, view.rows[kind], new)
+        try:
+            view.check_shares(near, new)
+        except Held:
+            if not moved:
+                raise
+            for name in fin.PER_SHARE_FIELDS:       # next to stored figures from before the split
+                new["values"].pop(name, None)
         if any(new["values"].get(name) is not None for name in EPS):
             columns["epsFiling"] = receipt
     return new, {**columns, "fy": fy, **({"fq": fq} if kind == "quarterly" else {})}, issues, concepts
