@@ -146,15 +146,34 @@ def _add_archived_tail(frame, symbol, archived):
     return pd.concat([frame.loc[~frame.index.isin(tail.index)], tail]).sort_index(), str(tail.index[0].date())
 
 
+def _add_recent(frame, symbol, now, archive_dir):
+    """The recent sessions Yahoo's daily chart leaves empty, from its other charts or the archive; → (frame, sources)."""
+    from scripts.recent_daily_sessions import CALENDARS, repair
+    exchange = CALENDARS.get(symbol) or ('XNYS' if bucket(symbol) == 'us' else None)
+    if not exchange or not _valid(frame).any():
+        return frame, []
+    fixed, sources = repair(symbol, frame, now, exchange=exchange, archive=archive_dir)
+    good = frame.index[_valid(frame)]
+    added = fixed.loc[(fixed.index > good[0]) & ~fixed.index.isin(good)]
+    if not sources or added.empty:
+        return frame, []
+    # An index quote can carry a placeholder 0; that is an unknown volume, not a quiet day.
+    added = added.assign(Volume=added.Volume.where(added.Volume > 0))
+    return pd.concat([frame.loc[~frame.index.isin(added.index)], added]).sort_index(), sources
+
+
 def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT_ARCHIVE,
-                     as_of=None, archive_tail=False, download=None, sleep=None, log=print):
+                     as_of=None, archive_tail=False, download=None, sleep=None, log=print, recent=None):
     """One batch, at most two retries per bad symbol, then that symbol's archive.
 
     Explicit 429/RateLimited errors use the existing 30/60 second cooldowns.
     Persistent limiting stops further Yahoo calls, like the universe collector.
     Per-symbol errors are returned so callers can isolate markets or fail closed.
     archive_tail adds archived sessions that Yahoo still returns empty after the close.
+    recent(frame, symbol, now, archive_dir) fills the last sessions Yahoo's daily chart has no bar for.
     """
+    if recent is None:
+        recent = _add_recent if download is None else (lambda frame, *_: (frame, []))
     if download is None:
         import yfinance as yf
         download = yf.download
@@ -176,6 +195,10 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
         for retry in range(3):
             try:
                 frame = completed_bars(frame, symbol, now)
+                if not retry and error is None and not stop_yahoo:
+                    frame, used = recent(frame, symbol, now, archive_dir)
+                    if used:
+                        log(f'Index daily {symbol}: Yahoo 日線缺近期交易日，改用 ' + '、'.join(used))
                 if as_of is not None:
                     frame = frame.loc[:pd.Timestamp(as_of)]
                 count = _require_complete(frame, min_bars, as_of)

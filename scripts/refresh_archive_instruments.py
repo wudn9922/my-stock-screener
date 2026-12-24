@@ -21,9 +21,11 @@ import kline_integrity as integrity
 import universe_cache as uc
 import archive_tpex_index
 import market_sessions as sessions
+from scripts import recent_daily_sessions as recent
 from scripts.recent_daily_sessions import CALENDARS, completed_sessions, foreign_index_exchange
 from scripts.themes_us import BENCHMARK, THEMES
 
+WAIT_SESSIONS = 2       # a daily import never fills a past hole, so the sessions after one wait this long for it
 THEME_REFS = {BENCHMARK} | {t['etf'] for t in THEMES if t.get('etf')}
 
 
@@ -165,18 +167,25 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     if fresh.empty:
                         raise ValueError('no data from source: no valid completed sessions')
                     if retry_gap:
-                        # Never replace accepted rows in a gap repair or cross a still-missing date.
-                        # Only a chart that agrees on the last archived close may extend it.
-                        last = old.index[-1]
-                        if last not in fresh.index or abs(fresh.loc[last, 'Close'] / old.loc[last, 'Close'] - 1) > .001:
+                        # Never replace accepted rows in a gap repair. Only a chart that agrees on the
+                        # recent archived closes may add to them.
+                        shared = old.index.intersection(fresh.index)[-recent.WINDOW:]
+                        if shared.empty or (abs(fresh.Close[shared] / old.Close[shared] - 1) > .001).any():
                             raise ValueError('native chart cannot verify the existing close')
-                        tail = fresh.loc[fresh.index > last]
-                        exchange = CALENDARS.get(symbol, 'XNYS')
-                        expected = completed_sessions(exchange, now, settle_minutes=30)
-                        expected = expected[expected > last]
-                        if tail.empty or not expected.isin(tail.index).all():
-                            raise ValueError('native chart is still missing completed sessions')
-                        frame = uc.merge_incremental(old, uc._volume_source_frame(tail))
+                        expected = completed_sessions(CALENDARS.get(symbol, 'XNYS'), now, settle_minutes=30)
+                        expected = expected[expected > old.index[-1]]
+                        added = fresh.loc[fresh.index.isin(expected)]
+                        # Yahoo may never fill a session (2026-12-22): after WAIT_SESSIONS the archive goes on without it.
+                        left = expected[~expected.isin(added.index)]
+                        if len(left):
+                            print(f"Archive instruments: {symbol} chart has no bar for {', '.join(left.strftime('%Y-%m-%d'))}")
+                            waiting = left[left >= expected[-WAIT_SESSIONS:][0]]
+                            if len(waiting):
+                                added = added.loc[added.index < waiting[0]]
+                        if added.empty:
+                            counts['unchanged'] += 1
+                            continue
+                        frame = uc.merge_incremental(old, uc._volume_source_frame(added))
                     else:
                         frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
                 if frame.empty:

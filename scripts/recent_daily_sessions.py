@@ -23,6 +23,9 @@ CALENDARS = {
 }
 WINDOW = 7
 TOLERANCE = .001  # Same split basis/anchor tolerance as index_daily's archive-tail guard.
+BAR = pd.Timedelta(minutes=5)
+BAR_SHARE = .95         # of a full session's 5-minute bars, the first and the last one included
+LAST_BAR = .005         # the last trade next to the official close: at most .12% apart over 20 sessions of 8 symbols
 
 
 @lru_cache(maxsize=96)
@@ -100,6 +103,52 @@ def alternate(symbol, sessions):
                                      interval="1d", auto_adjust=False, actions=False, timeout=15)
 
 
+def intraday(symbol, missing, exchange, history=None):
+    """Sessions Yahoo's daily chart leaves empty (2026-12-22, every US symbol), from its own 5-minute bars.
+
+    Open, high and low are those of the bars; the close is the official one the chart states: its latest regular price
+    when that is the session's, else the previous close of the next session's chart. The volume of the bars leaves out
+    the auctions, so it stays unknown. A row before the first session has the chart's previous close, as the shared
+    close repair() compares. New York only, where this was measured. For calculations, never for the archive.
+    """
+    if exchange != "XNYS":
+        return pd.DataFrame(columns=FIELDS)
+    if history is None:
+        def history(day):
+            import yfinance as yf
+            ticker = yf.Ticker(symbol)
+            frame = ticker.history(start=day.date().isoformat(), end=(day + pd.Timedelta(days=1)).date().isoformat(),
+                                   interval="5m", auto_adjust=False, actions=False, prepost=False, timeout=15)
+            return frame, ticker.history_metadata or {}
+    schedule = xcals.get_calendar(exchange, start=missing[0] - pd.Timedelta(days=15),
+                                  end=missing[-1] + pd.Timedelta(days=15)).schedule
+    rows = {}
+    for day in missing:
+        opened, closed = schedule.loc[day, "open"], schedule.loc[day, "close"]
+        frame, meta = history(day)
+        if frame.empty:
+            continue
+        at = pd.DatetimeIndex(frame.index).tz_convert("UTC")
+        frame = frame.loc[(at >= opened) & (at < closed)].dropna(subset=FIELDS[:4])
+        at = pd.DatetimeIndex(frame.index).tz_convert("UTC")
+        if (len(frame) < BAR_SHARE * ((closed - opened) / BAR) or at[0] >= opened + BAR or at[-1] < closed - BAR):
+            continue
+        before = schedule.index[schedule.index < day][-1]
+        if meta.get("chartPreviousClose"):
+            rows.setdefault(before, [meta["chartPreviousClose"]] * 4 + [np.nan])
+        stated = meta.get("regularMarketTime") or 0         # epoch seconds, or a Timestamp once yfinance has read it
+        stated = stated if isinstance(stated, pd.Timestamp) else pd.Timestamp(stated, unit="s", tz="UTC")
+        if closed <= stated < closed + pd.Timedelta(hours=4):
+            close = meta.get("regularMarketPrice")
+        else:
+            following = schedule.index[schedule.index > day][0]
+            close = history(following)[1].get("chartPreviousClose") if stated >= schedule.loc[following, "open"] else None
+        if not close or abs(close / frame.Close.iloc[-1] - 1) > LAST_BAR:
+            continue
+        rows[day] = [frame.Open.iloc[0], max(frame.High.max(), close), min(frame.Low.min(), close), close, np.nan]
+    return pd.DataFrame.from_dict(rows, orient="index", columns=FIELDS)
+
+
 def local_sources(symbol, now, archive, data):
     from scripts.index_daily import read_verified_archive
     # A real index/ETF is required; never repair SPY with a constituent or ^GSPC proxy.
@@ -113,7 +162,7 @@ def local_sources(symbol, now, archive, data):
             print(f"{symbol} {name} unavailable: {type(exc).__name__}")
 
 
-def repair(symbol, primary, now, *, exchange, fetch=None, local=None,
+def repair(symbol, primary, now, *, exchange, fetch=None, local=None, minutes=None,
            archive=ROOT / ".cache/kline-archive", data=ROOT / "data", settle_minutes=0):
     """One alternate request with explicit inclusive/exclusive endpoints; local sources never written.
 
@@ -123,6 +172,7 @@ def repair(symbol, primary, now, *, exchange, fetch=None, local=None,
     """
     fetch = alternate if fetch is None else fetch
     local = local_sources if local is None else local
+    minutes = intraday if minutes is None else minutes
     sessions = completed_sessions(exchange, now, settle_minutes=settle_minutes)
     out = bars(primary, symbol)
     out = completed_recent_frame(out, sessions)
@@ -136,6 +186,10 @@ def repair(symbol, primary, now, *, exchange, fetch=None, local=None,
         except Exception as exc:  # Yahoo uses vendor-specific exception classes.
             print(f"{symbol} alternate history unavailable: {type(exc).__name__}")
         yield from local(symbol, now, archive, data)
+        try:
+            yield "Yahoo 5-minute bars", minutes(symbol, missing, exchange)
+        except Exception as exc:
+            print(f"{symbol} 5-minute bars unavailable: {type(exc).__name__}")
     print(f"{symbol} missing completed session(s): {', '.join(missing.strftime('%Y-%m-%d'))}")
     for name, raw in candidates():
         try:

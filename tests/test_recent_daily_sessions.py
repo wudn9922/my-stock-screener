@@ -77,6 +77,70 @@ class DailySessionTests(unittest.TestCase):
                     self.assertEqual(out.index[-1], pd.Timestamp("2026-12-21"))
                     self.assertEqual(labels, [])
 
+    @staticmethod
+    def chart(day, *, close=101., previous=100., stated=None, bars=78, opened="14:30"):
+        """What Yahoo's 5-minute chart of one session returns: (bars, metadata)."""
+        at = pd.date_range(f"{day} {opened}", periods=bars, freq="5min", tz="UTC").tz_convert("America/New_York")
+        rows = pd.DataFrame({"Open": 100.5, "High": 102., "Low": 99., "Close": close - .02, "Volume": 10}, index=at)
+        return rows, {"chartPreviousClose": previous, "regularMarketPrice": close,
+                      "regularMarketTime": int(pd.Timestamp(stated or f"{day} 21:00", tz="UTC").timestamp())}
+
+    def test_session_yahoo_leaves_empty_comes_from_its_minutes_with_the_official_close(self):
+        day = pd.DatetimeIndex(["2026-12-22"])
+        # The morning after: the chart's latest regular price is that session's close
+        got = recent.intraday("^GSPC", day, "XNYS", history=lambda _: self.chart("2026-12-22"))
+        self.assertEqual(got.loc["2026-12-22", recent.FIELDS[:4]].tolist(), [100.5, 102., 99., 101.])
+        self.assertTrue(pd.isna(got.loc["2026-12-22", "Volume"]))
+        self.assertEqual(got.loc["2026-12-21", "Close"], 100.)
+
+        # A day later the latest price is another session's: the next session's chart states the previous close
+        def later(start):
+            return self.chart(f"{start:%Y-%m-%d}", previous={22: 100., 23: 101.}[start.day], close={22: 101.01, 23: 105.}[start.day],
+                              stated="2026-12-23 21:00")
+        self.assertEqual(recent.intraday("^GSPC", day, "XNYS", history=later).loc["2026-12-22", "Close"], 101.)
+
+    def test_partial_or_contradicting_minutes_are_not_a_session(self):
+        day = pd.DatetimeIndex(["2026-12-22"])
+        for case in (dict(bars=60), dict(opened="15:00"), dict(stated="2026-12-22 18:00")):
+            with self.subTest(case=case):
+                got = recent.intraday("^GSPC", day, "XNYS", history=lambda _, case=case: self.chart("2026-12-22", **case))
+                self.assertNotIn(pd.Timestamp("2026-12-22"), got.index)
+        rows, meta = self.chart("2026-12-22")
+        got = recent.intraday("^GSPC", day, "XNYS", history=lambda _: (rows, {**meta, "regularMarketPrice": 110.}))
+        self.assertNotIn(pd.Timestamp("2026-12-22"), got.index)
+        # Christmas Eve closes at 13:00 New York: 42 bars are the whole session
+        got = recent.intraday("SPY", pd.DatetimeIndex(["2026-12-24"]), "XNYS",
+                              history=lambda _: self.chart("2026-12-24", bars=42, stated="2026-12-24 18:00"))
+        self.assertIn(pd.Timestamp("2026-12-24"), got.index)
+        self.assertTrue(recent.intraday("^TWII", day, "XTAI", history=Mock(side_effect=AssertionError)).empty)
+
+    def test_minutes_are_asked_last_and_need_the_same_previous_close(self):
+        rows = recent_frame("XNYS")
+        gap = rows.drop(pd.Timestamp("2026-12-22"))
+        daily = Mock(side_effect=OSError("empty"))
+        for previous, filled in ((100., True), (50., False)):
+            minutes = Mock(side_effect=lambda s, m, e, p=previous: recent.intraday(
+                s, m, e, history=lambda _: self.chart("2026-12-22", previous=p)))
+            out, labels = recent.repair("^GSPC", gap, NOW, exchange="XNYS", fetch=daily, local=lambda *_: [], minutes=minutes)
+            self.assertEqual((pd.Timestamp("2026-12-22") in out.index, labels), (filled, ["Yahoo 5-minute bars"] if filled else []))
+        recent.repair("^GSPC", gap, NOW, exchange="XNYS", fetch=lambda *_: rows, local=lambda *_: [],
+                      minutes=Mock(side_effect=AssertionError))
+
+    def test_index_bars_for_warnings_use_the_filled_session_and_keep_every_other_row(self):
+        from scripts import index_daily
+        rows = recent_frame("XNYS")
+        gap = rows.copy()
+        gap.loc["2026-12-22", recent.FIELDS] = float("nan")
+        fill = recent.intraday("^GSPC", pd.DatetimeIndex(["2026-12-22"]), "XNYS", history=lambda _: self.chart("2026-12-22"))
+        with patch.object(recent, "alternate", side_effect=OSError), patch.object(recent, "local_sources", return_value=[]), \
+             patch.object(recent, "intraday", return_value=fill):
+            out = index_daily.read_index_daily(["^GSPC"], period="2y", min_bars=5, now=NOW, as_of="2026-12-22", archive_dir="/none",
+                                               download=lambda *a, **k: gap, recent=index_daily._add_recent,
+                                               sleep=Mock(side_effect=AssertionError("no retry is needed")), log=lambda _: None)
+        self.assertEqual(out.errors, {})
+        self.assertEqual(out["^GSPC"].loc["2026-12-22", "Close"], 101.)
+        pd.testing.assert_frame_equal(out["^GSPC"].iloc[:-1], rows.iloc[:-1], check_freq=False, check_dtype=False, check_names=False)
+
     def test_expected_tail_and_holidays_use_index_market_not_new_york_or_weekdays(self):
         # US Independence Day observed Friday; the French cash market traded July 3.
         stamp = datetime(2026, 7, 3, 17, 15, tzinfo=timezone.utc)
