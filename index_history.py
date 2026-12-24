@@ -1,8 +1,11 @@
+from datetime import datetime, timezone
+
 import pandas as pd
 import yfinance as yf
 
 from market_data import extract_yfinance_data
 from scripts.report_run_status import record_skip
+from scripts.recent_daily_sessions import CALENDARS, repair
 from screener_common import clean_ohlcv_dataframe
 from tpex_otc import TPEX_OTC_SYMBOL, get_tpex_otc_history
 
@@ -13,6 +16,7 @@ INDEX_HISTORY_CACHE = {}
 
 def download_index_history(
     ticker,
+    *, now=None,
     **yf_kwargs
 ):
     """
@@ -51,17 +55,15 @@ def download_index_history(
     )
 
     try:
-        INDEX_HISTORY_CACHE[
-            normalized_ticker
-        ] = {
-            "df": clean_ohlcv_dataframe(
-                extract_yfinance_data(
-                    downloaded,
-                    ticker
-                )
-            ),
-            "source": "Yahoo"
-        }
+        frame = clean_ohlcv_dataframe(extract_yfinance_data(downloaded, ticker))
+        source = "Yahoo"
+        if normalized_ticker in CALENDARS and yf_kwargs.get("interval", "1d") == "1d":
+            frame, used = repair(normalized_ticker, frame, now or datetime.now(timezone.utc),
+                                 exchange=CALENDARS[normalized_ticker])
+            if used:
+                source += " + " + " + ".join(used)
+            downloaded = frame.copy()
+        INDEX_HISTORY_CACHE[normalized_ticker] = {"df": frame, "source": source}
     except Exception as exc:
         record_skip("index-history-cache", normalized_ticker, exc)
 

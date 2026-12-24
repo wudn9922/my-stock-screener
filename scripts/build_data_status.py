@@ -106,6 +106,9 @@ SOURCES = (
            26, 32, "monthly", "XTKS", source_status_field="monthlyFit.status"),
     *(Source("index-" + key, label, "全球", "latest.json", f"worldIndices.{symbol}.asOf",
              calendar=cal, publish_minutes=6 * 60) for key, label, symbol, cal in (
+                 ("us-sp500", "美國標普 500", "^GSPC", "XNYS"), ("us-nasdaq", "美國那斯達克", "^IXIC", "XNYS"),
+                 ("us-dow", "美國道瓊工業", "^DJI", "XNYS"), ("uk-ftse", "英國富時 100", "^FTSE", "XLON"),
+                 ("de-dax", "德國 DAX", "^GDAXI", "XETR"), ("fr-cac", "法國 CAC 40", "^FCHI", "XPAR"),
                  ("jp", "日經 225", "^N225", "XTKS"), ("kr", "KOSPI", "^KS11", "XKRX"),
                  ("hk", "恒生指數", "^HSI", "XHKG"), ("au", "澳洲 ASX 200", "^AXJO", "XASX"))),
     *(Source("world-" + key, label, "全球", research.WORLD_PATH, f"series.{key}.asOf",
