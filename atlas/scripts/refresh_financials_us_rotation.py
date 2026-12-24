@@ -217,16 +217,16 @@ def gap_items(index):
             } if isinstance(items, dict) else {}
 
 
-def gap_summary(documents, items):
+def gap_summary(open_gaps, items, documents):
     """Open gaps by what they need: SEC has none, wait for SEC, a person, or not checked yet."""
     groups = {code: name for name, codes in (("sourceHasNone", fin.SEC_GAPS_NONE), ("pending", fin.SEC_GAPS_PENDING),
                                              ("needsPerson", fin.SEC_GAPS_HELD)) for code in codes}
     counts = dict.fromkeys(("sourceHasNone", "pending", "needsPerson", "unchecked"), 0)
-    for key, targets in documents.items():
-        known = {target: code for code, found in (items.get(key) or {"gaps": {}})["gaps"].items() for target in found}
+    for key, targets in open_gaps.items():
+        known = history.codes_of(items.get(key), documents[key]) if targets else {}
         for target in targets:
             counts[groups.get(known.get(target), "unchecked")] += 1
-    return {"files": sum(bool(targets) for targets in documents.values()), **counts}
+    return {"files": sum(bool(targets) for targets in open_gaps.values()), **counts}
 
 
 def history_changed(before, after):
@@ -295,7 +295,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
         if history.due(doc, known_gaps.get(key), today) or key not in income_checked and (bulk or mixed(doc)) \
-                or bulk and older.short(doc) and key not in asked:
+                or bulk and key not in asked and (older.short(doc) or open_gaps.get(key)):
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))
         waited = (today - last).days if last else None
@@ -337,8 +337,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         stats["held"] = unreadable + summary["stale"] + summary["unavailable"]
         stats["heldReasons"] = dict(sorted(Counter(items[k][HELD] for k in docs if items[k].get(HELD)).items()))
         items_left = {key: entry for key, entry in known_gaps.items() if open_gaps.get(key)}
-        stats["gaps"] = gap_summary(open_gaps, items_left)
-        index[fin.OLDER_PERIODS_KEY] = {"rules": older.RULES, "asked": sorted(key for key in asked if key in docs and older.short(docs[key]))}
+        stats["gaps"] = gap_summary(open_gaps, items_left, docs)
+        index[fin.OLDER_PERIODS_KEY] = {"rules": older.RULES, "asked": sorted(key for key in asked if key in docs)}
         index[GAPS] = {"version": 1, "items": dict(sorted(items_left.items()))}
         stats["status"] = status or ("checked" if stats["requested"] else "no-request" if client else "no-contact")
         index[fin.SEC_MARKET_ROTATION_KEY] = {"checkedOn": today.isoformat(), **stats}

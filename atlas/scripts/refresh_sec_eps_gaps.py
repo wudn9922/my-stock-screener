@@ -339,9 +339,9 @@ BASIC_SHARES = "WeightedAverageNumberOfSharesOutstandingBasic"
 
 
 def fillable(document):
-    """(kind, index) of the newest 10 annual / 20 quarterly periods with net income and no EPS at all."""
+    """(kind, index) of the newest 15 annual / 60 quarterly periods with net income and no EPS at all."""
     annual_ends = list((document.get("annual") or {}).get("end") or [])
-    for kind, limit in (("annual", 10), ("quarterly", 20)):
+    for kind, limit in (("annual", 15), ("quarterly", 60)):
         series = document.get(kind)
         if not isinstance(series, dict) or not series.get("end"):
             continue

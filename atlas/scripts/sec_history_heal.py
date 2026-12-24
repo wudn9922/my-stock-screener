@@ -41,8 +41,8 @@ SPLIT_RATIO = 1.4               # versions of one share count this far apart: SE
 
 # What an audit of the files looks at (gaps)
 WATCHED = ("revenue", "netIncome", "epsBasic", "epsDiluted", "totalAssets", "equity", "operatingCashFlow")
-RECENT = {"quarterly": 20, "annual": 10}
-RECENT_CELLS = {"quarterly": 12, "annual": 10}
+WINDOW = {"quarterly": 60, "annual": 15}
+AUDITED = {"quarterly": (20, 12), "annual": (10, 10)}   # rows, cells
 HOLE_DAYS = {"quarterly": 125, "annual": 400}
 DUPLICATE_DAYS = 60
 BANK_PARTS = ("InterestAndDividendIncomeOperating", "InterestIncomeExpenseNet", "NoninterestIncome",
@@ -62,32 +62,88 @@ RULES = {"revenueRules": (2, ("revenue",)), "lineRules": (1, line_totals.FIELDS)
 # ---------------------------------------------------------------------------------------------
 # Gaps of a stored file, without SEC
 # ---------------------------------------------------------------------------------------------
-def gaps(document):
+def gaps(document, recent=False):
     """
-    Targets of the recent gaps: "q:<end>/<end>" a missing quarter between two stored ones ("a:" a year), "q:<end>:<field>"
-    an empty cell after the first value of the last 12 quarters / 10 years, "q:*:<field>" a field without any value
-    there, "d:<end>/<end>" two rows too close to be two quarters.
+    Targets of the gaps of the last 60 quarters / 15 years: "q:<end>/<end>" a missing quarter between two stored ones
+    ("a:" a year), "q:<end>:<field>" an empty cell, "q:*:<field>" a field without any value there, "d:<end>/<end>" two
+    rows too close to be two quarters. recent: only those the daily audit counts, as far back as a statement is expected
+    to be whole (AUDITED), and no cell from before the first value there.
     """
     found = []
     for kind, short in SHORT.items():
         section = document.get(kind) or {}
         ends = section.get("end") or []
-        recent = ends[-RECENT[kind]:]
-        for older, newer in zip(recent, recent[1:], strict=False):
+        rows, count = AUDITED[kind] if recent else (WINDOW[kind], WINDOW[kind])
+        for older, newer in zip(ends[-rows:], ends[-rows:][1:], strict=False):
             days = fin.days_between(older, newer)
             if days > HOLE_DAYS[kind]:
                 found.append(f"{short}:{older}/{newer}")
             elif kind == "quarterly" and days < DUPLICATE_DAYS:
                 found.append(f"d:{older}/{newer}")
-        cells = ends[-RECENT_CELLS[kind]:]
+        cells = ends[-count:]
         for name in WATCHED if cells else ():
             column = ((section.get("values") or {}).get(name) or [None] * len(ends))[-len(cells):]
             first = next((i for i, value in enumerate(column) if value is not None), None)
             if first is None:
                 found.append(f"{short}:*:{name}")
             else:
-                found += [f"{short}:{cells[i]}:{name}" for i in range(first, len(cells)) if column[i] is None]
+                found += [f"{short}:{cells[i]}:{name}" for i in range(first if recent else 0, len(cells)) if column[i] is None]
     return found
+
+
+def packed(targets, document):
+    """
+    Targets in few words: "q:<end>~<end>[,...]:<field>[,...]" is every cell from one period to the other ("q:<end>:" one).
+    Fields with equal periods are merged, then periods with equal fields.
+    """
+    cells, fields, periods = {}, {}, {}
+    for target in targets:
+        short, end, name = (*target.split(":"), None)[:3]
+        if name is not None:
+            cells.setdefault((short, name), set()).add(end)
+    kinds = {short: kind for kind, short in SHORT.items()}
+    for (short, name), blank in cells.items():
+        order = {end: i for i, end in enumerate(((document or {}).get(kinds[short]) or {}).get("end") or [])}
+        runs = []
+        for end in sorted(blank, key=lambda end: (order.get(end, -1), end)):
+            if runs and end in order and order.get(runs[-1][-1]) == order[end] - 1:
+                runs[-1].append(end)
+            else:
+                runs.append([end])
+        ends = ",".join(sorted(run[0] if len(run) == 1 else f"{run[0]}~{run[-1]}" for run in runs))
+        fields.setdefault((short, ends), []).append(name)
+    for (short, ends), names in fields.items():
+        periods.setdefault((short, ",".join(names)), []).append(ends)
+    return sorted(target for target in targets if target.count(":") == 1) + sorted(
+        f"{short}:{','.join(sorted(ends))}:{names}" for (short, names), ends in periods.items())
+
+
+def unpacked(targets, document):
+    """The single targets of packed() in this file; a run whose periods the file no longer has is gone."""
+    found = []
+    for target in targets:
+        short, ends, names = (*target.split(":"), None)[:3]
+        if names is None:
+            found.append(target)
+            continue
+        known = ((document or {}).get("quarterly" if short == "q" else "annual") or {}).get("end") or []
+        for part in ends.split(","):
+            first, run, last = part.partition("~")
+            for end in [end for end in known if first <= end <= last] if run else [part]:
+                found += [f"{short}:{end}:{name}" for name in names.split(",")]
+    return found
+
+
+def codes_of(entry, document):
+    """{target: code} of an index entry, with the whole-column targets of the audited cells next to those of the window."""
+    known = {target: code for code, targets in ((entry or {}).get("gaps") or {}).items() for target in unpacked(targets, document)}
+    for target in gaps(document, recent=True):
+        short, _, rest = target.partition(":")
+        if rest.startswith("*:") and target not in known:
+            newest = f"{short}:{document['quarterly' if short == 'q' else 'annual']['end'][-1]}:{rest[2:]}"
+            if newest in known:
+                known[target] = known[newest]
+    return known
 
 
 def rules_of(targets):
@@ -106,7 +162,7 @@ def due(document, entry, today):
         return True
     if any(entry.get(rule) != version for rule, version in rules_of(targets).items()):
         return True
-    known = {target: code for code, items in entry["gaps"].items() for target in items}
+    known = codes_of(entry, document)
     wait = min(NEW_GAP_DAYS if target not in known else RECHECK_DAYS.get(known[target], NEW_GAP_DAYS)
                for target in targets)
     return (today - checked).days >= wait
@@ -118,7 +174,7 @@ def gap_entry(document, codes, today):
     for target in gaps(document):
         if target in codes:
             grouped.setdefault(codes[target], []).append(target)
-    return {"on": today.isoformat(), "gaps": dict(sorted(grouped.items())),
+    return {"on": today.isoformat(), "gaps": {code: packed(items, document) for code, items in sorted(grouped.items())},
             **rules_of([target for items in grouped.values() for target in items])}
 
 
@@ -960,7 +1016,7 @@ def field_code(view, kind, name, row=None):
     if row is None:
         return "scope-changed" if any(p["values"].get(name) is not None and not (
             name == "revenue" and bank.computed(p)) for _, p in sorted(
-            view.sec[kind].items())[-RECENT_CELLS[kind]:]) else "not-reported"
+            view.sec[kind].items())[-WINDOW[kind]:]) else "not-reported"
     if name in EPS and row["fq"] == 4:
         return "q4-eps-underivable"
     end = actual_end(row)

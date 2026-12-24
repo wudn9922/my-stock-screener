@@ -24,7 +24,7 @@ PAIRS = 5                       # periods both sides hold that are compared, old
 KEEP = {"annual": fin.KEEP_ANNUAL, "quarterly": fin.KEEP_QUARTERLY}
 STEP = {"annual": 365.25, "quarterly": 91.3125}
 FULL = {"annual": 15, "quarterly": 60}
-RULES = 1                       # raised when more older periods can be found: every short file is asked again once
+RULES = 1                       # raised when more old periods or cells can be found: every file is asked again once
 LABEL_DAYS = {"annual": 20, "quarterly": 25}
 
 
@@ -34,7 +34,7 @@ def short(document):
 
 
 def asked(index):
-    """The short files that were asked for older periods under these rules (index.json)."""
+    """The files that were asked for 15 years under these rules (index.json)."""
     state = index.get(fin.OLDER_PERIODS_KEY)
     known = state.get("asked") if isinstance(state, dict) and state.get("rules") == RULES else None
     return set(known) if isinstance(known, list) else set()

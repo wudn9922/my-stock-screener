@@ -42,6 +42,14 @@ describe('statement gaps', () => {
     expect(statementGapsFor(null, 'AAPL')).toBeNull();
   });
 
+  it('reads a run of periods as every period from one to the other', () => {
+    const gaps = gapsOf({ gaps: { none: [`q:${ends.at(-8)}~${ends.at(-4)},${last}:revenue,eps`] } })!;
+    for (const [back, known] of [[9, false], [8, true], [6, true], [4, true], [3, false], [1, true]] as const)
+      expect(gaps.why('quarterly', '缺營收', ends, ends.length - back) !== null).toBe(known);
+    expect(gaps.why('quarterly', '缺 EPS', ends, ends.length - 6)).toBe('那一期的報表沒有列這個數字');
+    expect(gaps.why('annual', '缺營收', ends, ends.length - 6)).toBeNull();
+  });
+
   it('joins neighbouring holes with one reason and ignores those since filled', () => {
     const gaps = gapsOf({ gaps: { none: ['q:2024-03-31/2024-09-30', 'q:2024-09-30/2025-03-31', 'q:2020-03-31/2020-09-30'] } })!;
     expect(gaps.holes('quarterly', ['2020-03-31', '2020-06-30', '2020-09-30', '2024-03-31', '2024-09-30', '2025-03-31']))

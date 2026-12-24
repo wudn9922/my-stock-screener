@@ -219,8 +219,8 @@ def us_stock(key, document, item, entry, filed, today):
             found.append(Verdict(QUEUED, "季報過期，等系統補", True))
         else:       # every reporting season brings many of these at once: not a stalled queue
             found.append(Verdict(QUEUED, "SEC 有新季報，等系統補"))
-    known = {target: code for code, targets in (entry or {"gaps": {}})["gaps"].items() for target in targets}
-    return found + by_frequency(Counter(known.get(target) for target in history_heal.gaps(document)), us_gap)
+    known = history_heal.codes_of(entry, document)
+    return found + by_frequency(Counter(known.get(target) for target in history_heal.gaps(document, recent=True)), us_gap)
 
 
 def foreign_stock(document, entry, today):
