@@ -868,6 +868,8 @@ def fill_cells(document, view, today):
                     if bank.fits(kind, view.stored, i, view.parsed.bank_revenue):
                         taken[name] = filed["values"][name]
                         series.setdefault(bank.COLUMN, [None] * count)[i] = bank.CONCEPT
+                elif name == "revenue" and bank.one_line(filed, view.parsed.bank_revenue[kind]):
+                    continue
                 elif not view.unlike_year(kind, i, name) and continues(view, kind, i, name):
                     taken[name] = filed["values"][name]
             if not taken:
@@ -972,7 +974,7 @@ def gap_codes(document, view, holes, held):
             coverage().sec_row(list(view.sec[kind].values()), item, kind) if item["src"] == "yahoo" else None)
         if filed is None:
             codes[target] = "not-filed-yet" if actual_end(row) > newest else "no-filed-period"
-        elif name == "revenue" and bank.computed(filed):
+        elif name == "revenue" and (bank.computed(filed) or bank.one_line(filed, view.parsed.bank_revenue[kind])):
             codes[target] = held.get((kind, end)) or "components-only"     # the stored revenue has another definition
         elif filed["values"].get(name) is None:
             codes[target] = (view.unlike_year(kind, at, name) if tagged(view.facts, tags_of(name)) else None

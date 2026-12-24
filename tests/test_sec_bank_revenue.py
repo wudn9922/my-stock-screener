@@ -160,6 +160,18 @@ class HealTests(unittest.TestCase):
         self.assertEqual(healed["quarterly"]["values"]["revenue"][:4], [None] * 4)
         self.assertEqual(healed["quarterly"]["values"]["revenue"][4:], self.full["quarterly"]["values"]["revenue"][4:])
 
+    def test_a_fee_line_never_fills_a_gap_as_the_revenue(self):
+        """GBCI: only 29M of the 330M is tagged as revenue, and the stored history follows that tag."""
+        facts, document = lender(keep=lambda point: True), deepcopy(self.full)
+        for point in facts["facts"]["us-gaap"][TAG]["units"]["USD"]:
+            point["val"] /= 10
+        for kind in ("annual", "quarterly"):
+            document[kind]["values"]["revenue"] = [value / 10 for value in document[kind]["values"]["revenue"]]
+        document["quarterly"]["values"]["revenue"][-1] = None
+        healed, _, codes = self.heal(document, facts)
+        self.assertEqual(healed["quarterly"]["values"]["revenue"], document["quarterly"]["values"]["revenue"])
+        self.assertEqual(codes, {f"q:{ROWS[-1]['end']}:revenue": "components-only"})
+
     def test_new_quarters_and_missing_ones_follow_with_the_same_mark(self):
         end = "2025-06-30"
         cut = stored([row for row in WITH_Q4[:-2] if row["end"] != end], YEARS)
