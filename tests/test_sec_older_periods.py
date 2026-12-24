@@ -107,6 +107,21 @@ class OlderPeriodsTests(unittest.TestCase):
         self.assertEqual((again["split"]["events"], splits.fetch_chart.call_count), ([["2026-08-15", 4]], 1))
         self.assertEqual(self.heal(document, facts, chart("2026-08-15", 4))[0]["annual"]["values"], again["annual"]["values"])
 
+    def test_the_notes_of_stored_periods_stay_with_their_periods(self):
+        document = yahoo(stored(WITH_Q4[-3:], RECENT))
+        note = {"epsBasic": {"class": "A"}}
+        for kind in ("annual", "quarterly"):
+            count = len(document[kind]["end"])
+            document[kind]["epsClass"] = [None] * (count - 1) + [note]
+            document[kind][fin.LINE_TOTALS] = [None] * (count - 1) + [{"operatingCashFlow": "a+b"}]
+        healed, _ = self.heal(document, company(FILED, LONG))
+        for kind in ("annual", "quarterly"):
+            block, count = healed[kind], len(healed[kind]["end"])
+            self.assertGreater(count, len(document[kind]["end"]))
+            for name in ("epsClass", fin.LINE_TOTALS):
+                self.assertEqual(len(block[name]), count)
+                self.assertEqual([i for i, cell in enumerate(block[name]) if cell], [count - 1])
+
     def test_every_short_file_is_asked_once(self):
         self.assertTrue(older.short(stored(WITH_Q4, YEARS)))
         index = {fin.OLDER_PERIODS_KEY: {"rules": older.RULES, "asked": ["TEST"]}}
