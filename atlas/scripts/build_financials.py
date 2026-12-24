@@ -141,7 +141,7 @@ KEEP_QUARTERLY = 60
 SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
-PROVEN_KINDS = ("bank-revenue", "eps-class")     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("bank-revenue", "eps-class", "share-count")     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -702,6 +702,13 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
 
 def revision(kind, frequency, end, field, old, new, seen):
     return {"kind": kind, "period": frequency, "end": end, "field": field, "old": old, "new": new, "seen": seen}
+
+
+def refuted(document, frequency, end, field, value):
+    """Whether this value was taken out of the cell because SEC's own filings contradict it, with nothing to put in its place."""
+    return any(r.get("kind") in PROVEN_KINDS and r.get("new") is None and r.get("old") == value
+               and (r.get("period"), r.get("end"), r.get("field")) == (frequency, end, field)
+               for r in (document.get("quality") or {}).get("revisions") or ())
 
 
 def merge_revisions(previous, new, annual, quarterly, renamed):

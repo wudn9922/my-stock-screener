@@ -836,7 +836,7 @@ def fill_cells(document, view, today):
             end = actual_end(row)
             filed = view.sec[kind].get(end)
             names = [name for name in (*coverage().MONEY, *EPS) if filed and filed["values"].get(name) is not None
-                     and item["values"].get(name) is None]
+                     and item["values"].get(name) is None and not fin.refuted(document, kind, item["end"], name, filed["values"][name])]
             if not names:
                 continue
             if any(item["extra"].get(name) for name in coverage().PROTECTED):
