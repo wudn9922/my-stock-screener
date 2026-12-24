@@ -18,9 +18,11 @@ export function InsiderBuysCard({ symbol }: { symbol: string }) {
       <span className="chip-source">SEC Form 4 · {report.asOf}</span>
     </header>
     <div className="chip-body">
-      {report.incomplete && <p>部分申報尚未取得，資料不完整；未列出不代表沒有買進。</p>}
+      {report.incomplete && <p>資料涵蓋至 {report.asOf.slice(5).replace('-', '/')}
+        {report.coverage && `（最近 30 天已涵蓋 ${report.coverage.coveredTradingDays}/${report.coverage.expectedTradingDays} 個交易日）`}；
+        部分申報尚未取得，資料不完整；未列出不代表沒有買進。</p>}
       {row ? <>
-        <p>近 90 天：{row.insiderCount} 組申報內部人，合計 {amount(row.totalAmount)}；最近一筆 {row.lastDate}。</p>
+        <p>{report.coverage ? '已涵蓋申報' : '近 90 天'}：{row.insiderCount} 組申報內部人，合計 {amount(row.totalAmount)}；最近一筆 {row.lastDate}。</p>
         {row.clusterBuy && <p className="fin-chip">近 30 天內部人集體買進</p>}
         <ul>{row.insiders.map((insider, index) =>
           <li key={index}>{insider.name}（{insider.title}）：{amount(insider.amount)} · {insider.lastDate}</li>

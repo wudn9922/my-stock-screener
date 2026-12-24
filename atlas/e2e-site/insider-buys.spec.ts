@@ -88,10 +88,15 @@ test('failed insider report is hidden on stock financials, diagnosed in data sta
 test('partial first SEC report shows coverage warning instead of a negative finding', async ({ page }) => {
   await mockSite(page);
   await page.route('**/report/insider-buys-us.json', route => route.fulfill({
-    json: { ...report, incomplete: true, stocks: { AAPL: report.stocks.AAPL } },
+    json: { ...report, incomplete: true, coverage: {
+      partialWindow: true, from: '2026-10-30', through: seen, targetDate: seen,
+      coveredTradingDays: 20, expectedTradingDays: 21, coverageRatio: 20 / 21,
+    }, stocks: { AAPL: report.stocks.AAPL } },
   }));
   const card = page.getByRole('article', { name: '美股內部人買進' });
   await page.goto('./?page=financials&symbol=AAPL');
+  await expect(card).toContainText('資料涵蓋至 11/27');
+  await expect(card).toContainText('20/21 個交易日');
   await expect(card).toContainText('部分申報尚未取得');
   await expect(card).toContainText('合計 US$1,202');
   await page.goto('./?page=financials&symbol=NVDA');

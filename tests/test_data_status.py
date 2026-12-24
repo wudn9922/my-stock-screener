@@ -423,6 +423,27 @@ class DataStatusTests(unittest.TestCase):
             path.write_text(json.dumps({**json.loads(path.read_text()), "permanentlySkipped404": ["0001090001-26-000002"]}))
             self.assertIn("1 份 Form 4 申報超過 7 天仍回傳 404，已永久略過", insider()["reason"])
 
+    def test_insider_collection_progress_visible_without_claiming_delivery(self):
+        at = now("2026-12-23T13:00:00Z")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "docs/report"
+            out.mkdir(parents=True)
+            progress = {"state": "collecting", "targetDate": "2026-12-22", "coveredTradingDays": 18,
+                        "expectedTradingDays": 21, "through": "2026-12-22"}
+            def row():
+                return next(r for r in build(folder, at)["sources"] if r["id"] == "us-insider-buys")
+            p = out / "insider-buys-us-progress.json"
+            p.write_text(json.dumps(progress))
+            source = row()
+            self.assertEqual(source["status"], "missing")
+            self.assertIn("收集中", source["reason"])
+            self.assertIn("18/21 個交易日", source["reason"])
+            self.assertIsNone(source["dataDate"])
+            p.write_text(json.dumps({**progress, "coveredTradingDays": 22}))
+            self.assertNotIn("收集中", row()["reason"])
+            p.write_text(json.dumps({**progress, "targetDate": "2027-12-22"}))
+            self.assertNotIn("收集中", row()["reason"])
+
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:
             row = evaluate(self.tw, doc, now("2026-10-28T12:00:00Z"))
