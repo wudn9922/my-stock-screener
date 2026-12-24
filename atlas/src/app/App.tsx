@@ -82,6 +82,7 @@ import { useStockMaSync } from './useStockMaSync';
 import { useIndexMaSync } from './useIndexMaSync';
 import { chartEngineIndicators, defaultMovingAverage, showsDefaultMovingAverage } from './defaultMovingAverage';
 import { StockMaSyncNotice } from '../ui/StockMaSyncNotice';
+import { FinancialBasisNote } from '../ui/FinancialBasisNote';
 import { StockStatsMenu } from '../ui/StockStatsMenu';
 import { DrawingToolGlyph, DrawingToolPicker } from '../ui/DrawingToolPicker';
 import { Watchlist, companies } from '../ui/Watchlist';
@@ -1748,9 +1749,12 @@ export function App({
                   </div>
                 </dl>
                 <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
-                  <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
-                  <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
-                  {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
+                  {(open) => <>
+                    <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
+                    <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                    {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
+                    {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
+                  </>}
                 </StockStatsMenu>
               </span>
             )}
@@ -1818,9 +1822,12 @@ export function App({
               </div>
             </dl>
             <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={13} />}>
-              <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
-              <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
-              {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
+              {(open) => <>
+                <p>{peTitle(annualPeHelp, peFigures?.pe ?? null)}</p>
+                <p>{stockTtmReady ? peTitle('本益比 TTM（近四季 EPS）', peFigures?.peTtm ?? null, true) : '本益比 TTM（近四季 EPS）：等候行情資料'}</p>
+                {peFigures?.epsNote && <p data-testid="valuation-eps-note">{peFigures.epsNote}</p>}
+                {open && <FinancialBasisNote key={symbol} symbol={symbol} />}
+              </>}
             </StockStatsMenu>
           </div>
         )}

@@ -5,6 +5,7 @@ import http.client
 import importlib.util
 import json
 import os
+from pathlib import Path
 import time
 import urllib.error
 import urllib.request
@@ -225,13 +226,31 @@ class SecClient:
 
     def ticker_map(self):
         """{financials key: 10-digit CIK} from company_tickers.json."""
-        return parse_ticker_map(self.get_json(TICKERS_URL))
+        mapping = parse_ticker_map(self.get_json(TICKERS_URL))
+        if os.environ.get("ATLAS_BASIS_FACTS_DIR"):
+            # No inference for multiple classes sharing a CIK.
+            unique = {}
+            for key, value in mapping.items():
+                unique[value] = key if value not in unique else None
+            self.basis_symbols = unique
+        return mapping
 
     def company_facts(self, cik):
         """companyfacts payload of one CIK, or None when SEC has none (404)."""
-        if self.archive and (payload := self.archive.company_facts(cik)) is not None:
-            return payload
-        return self.get_json(FACTS_URL.format(cik=cik10(cik)), allow_404=True)
+        value = self.archive.company_facts(cik) if self.archive else None
+        if value is None:
+            value = self.get_json(FACTS_URL.format(cik=cik10(cik)), allow_404=True)
+        directory = os.environ.get('ATLAS_BASIS_FACTS_DIR')
+        symbol = getattr(self, 'basis_symbols', {}).get(cik10(cik))
+        if directory and symbol and value:
+            from financial_basis_publication import capture
+            fin = os.environ.get('ATLAS_FINANCIALS_DIR') or Path(os.environ.get('ATLAS_REPORT_DIR') or '../docs/report')/'financials'
+            try:
+                capture(directory, symbol, cik10(cik), value, fin)
+            except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+                # A failed optional witness cannot block the normal statement refresh.
+                print(f'::warning::Financial basis witness unavailable for {symbol}: {type(error).__name__}')
+        return value
 
 
 def parse_ticker_map(payload):
