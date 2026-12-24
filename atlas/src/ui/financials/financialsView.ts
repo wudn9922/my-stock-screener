@@ -601,6 +601,15 @@ export function bankRevenueNote(history: FinancialHistory, kind: PeriodKind, ind
   return '銀行營收＝淨利息收入＋非利息收入（公司只申報細項，由本站相加）。';
 }
 
+/** What this site added up itself in the period (index) or anywhere in the series, else null. */
+export function addedUpNote(history: FinancialHistory, kind: PeriodKind, index?: number): string | null {
+  const marks = history[kind].addedEps;
+  const eps = index === undefined ? marks?.includes(true) : marks?.[index];
+  const note = `${bankRevenueNote(history, kind, index) ?? ''}${eps
+    ? `${index === undefined ? '部分期別的 ' : ''}EPS＝持續營業＋停業部門（公司分兩筆申報，由本站相加）。` : ''}`;
+  return note || null;
+}
+
 /** Honest depth line for the page head: how much history there is now and that it grows each quarter. */
 export function depthText(history: FinancialHistory, kind: PeriodKind): string {
   const series = history[kind];

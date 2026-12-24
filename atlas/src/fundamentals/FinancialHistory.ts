@@ -118,6 +118,8 @@ export interface FinancialSeries {
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
   /** The period's revenue is a bank's net interest + noninterest income (atlas/scripts/sec_bank_revenue.py); it tags no total. */
   bankRevenue?: boolean[];
+  /** The period's EPS is its continuing + discontinued EPS (atlas/scripts/sec_line_totals.py); the filing tags no total. */
+  addedEps?: boolean[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
   fy: (number | null)[];
   /** Fiscal quarter as written by the builder; all null for annual periods. */
@@ -342,6 +344,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const incomeFilings = kind === 'quarterly' && Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
     ? block.secIncomeFiling : null;
   const revenueConcepts = Array.isArray(block.revenueConcept) ? block.revenueConcept : null;
+  const lineTotals = Array.isArray(block.lineTotals) ? block.lineTotals : null;
   const rawValues = recordOf(block.values);
   const columns = RAW_FIELDS.map((field) => arrayOf(rawValues[field]));
   const byEnd = new Map<string, number>();
@@ -366,6 +369,10 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
       (out.fieldSrc ??= []).push(sources);
     }
     if (revenueConcepts) (out.bankRevenue ??= []).push(revenueConcepts[index] === BANK_REVENUE);
+    if (lineTotals) {
+      const added = recordOf(lineTotals[index]);
+      (out.addedEps ??= []).push([added.epsBasic, added.epsDiluted].some((tags) => typeof tags === 'string' && tags.includes('+')));
+    }
     const year = finiteOrNull(fy[index]);
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);
     const quarter = finiteOrNull(fq[index]);
