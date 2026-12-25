@@ -1436,9 +1436,8 @@ def validate_answer(raw, news, segments):
                      evidence=naturalize_scenario_narrative(answer["evidence"]), affectedEarningsRatio=ratio,
                      confidence=confidence, news=list(selected.values()), segment=segment,
                      riskEvidence=risk if risk_source else None,
-                     # The reader's published citation schema is strict. Growth qualifies the editor's
-                     # prompt; it is not another attributable loss measure or a public citation field.
-                     quantitativeCitations=[{k: v for k, v in row.items() if k != "currentRevenueGrowthPct"}
+                     # Editor-only flags qualify how this receipt is used in the draft, not the public citation.
+                     quantitativeCitations=[{k: v for k, v in row.items() if k not in {"currentRevenueGrowthPct", "settlementGain"}}
                                             for row in citations])
     if risk_source:
         validated["riskSource"] = risk_source
@@ -2158,6 +2157,10 @@ def monthly_revenue(symbol, today, path=None):
 
     recent = [f"{year - (month <= back)}-{(month - back - 1) % 12 + 1:02d}" for back in range(6)]
     result = {"yoy": {key: growth([months[key]]) for key in recent if key in months}}
+    three_months = [months.get(key) for key in recent[:3]]
+    if None not in three_months:
+        # This is the change of the sum of actual revenues, not an unweighted mean of monthly YoYs.
+        result["threeMonthYoY"] = growth(three_months)
     so_far = [months.get(f"{year}-{number:02d}") for number in range(1, month + 1)]
     if month > 1 and None not in so_far:
         result["yearToDateYoY"] = growth(so_far)
@@ -2195,7 +2198,9 @@ LONG_EVIDENCE_RULE = (
     "reported it, like 公司 11 月 5 日的財報新聞稿說…; (2) a second dated fact, from another supplied source when there is one; "
     "(3) how that reaches net earnings, as plain cause and effect; (4) the 假設: what lasts for a year, how the size is worked out "
     "in the cited excerpt's own figures, and 淨利約少 x%[Qn]; (5) use a counterfact from the latest quarter, latest monthly "
-    "revenue or later. If none, write 目前沒有看到相反的證據. Then say what would show the risk is not happening. "
+    "revenue or later. Latest monthly or quarterly revenue growth of 20%+ or raised full-year guidance is a counterfact; "
+    "exclude a guidance increase due to acquisitions or divestitures. Only if there is no counterfact, write 目前沒有看到相反的證據. "
+    "A counterfact does not erase the downside or change its size. Then say what would show the risk is not happening. "
     "List the id of every news item you took a fact from in news. ")
 
 
@@ -2255,7 +2260,8 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " company.monthlyRevenue is the official monthly revenue (官方月營收) against the same month a "
                   "year earlier: judge momentum by several months, not one headline, state the direction honestly and always give the "
-                  "newest month even when it weakens your point; "
+                  "newest month even when it weakens your point. If its YoY change is at least 20% in either direction, give a "
+                  "latest or prior month's actual YoY or threeMonthYoY (the latest three months' combined revenue YoY); "
                   "context, not a quantitativeSource. Input:\n" + delimiter)
     if falls:
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
@@ -2288,7 +2294,8 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         history_rule = (" An earnings-history quantitativeSource is computed by the program from the company's own "
                   "statements: how far yearly net earnings fall in its bad years. It is a size, not evidence "
-                  "that your risk has happened. When another quantitativeSource measures your risk itself, cite only that "
+                  "that your risk has happened. Its size combines all causes, not one cause: say 假設淨利像公司過去壞年份那樣減少, "
+                  "not that a single margin, demand or cost change causes this entire loss. When another quantitativeSource measures your risk itself, cite only that "
                   "one; otherwise cite this one alone, use its number as the ratio, and say it is 公司過去壞年份的幅度. "
                   "If its excerpt first takes off 業外收益, say that too; the excerpt does not say what the income was. "
                   "Never add two sources.")
@@ -2323,8 +2330,14 @@ def build_prompt(public, news, segments, row=None):
                   "policies in the evidence could bring it back. Input:\n" + delimiter)
     if any(fact["kind"] == "one-off" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix + " A one-off quantitativeSource is computed by the program. Explain which disclosed per-share benefits may not recur. "
-                  "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
+        if any(fact.get("settlementGain") for fact in verified):
+            prompt = (prefix + " In evidence always say in one sentence that trailing four quarters' earnings include the "
+                      "recognized settlement gain: give its amount, quarter and accounting line if known, and say it may not recur. "
+                      "Even if a different risk is primary, keep this reported fact as context. Never add the one-off to another "
+                      "risk's ratio; cite the one-off alone only if it is your primary downside. Input:\n" + delimiter)
+        else:
+            prompt = (prefix + " A one-off quantitativeSource is computed by the program. Explain which disclosed per-share benefits may not recur. "
+                      "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
     if any(fact["kind"] == "rate-lag" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A rate-lag quantitativeSource is computed by the program. Explain how delayed utility rates could leave added depreciation and interest unrecovered for one year. "
@@ -2501,7 +2514,11 @@ def build_prompt(public, news, segments, row=None):
         elif included and len(included["riskFactors"]) > 1:
             included["riskFactors"].pop()
         elif len(verified) > 1:
-            verified.pop()
+            # A recognized gain is required context even for a different primary scenario.
+            i = next((i for i in range(len(verified) - 1, -1, -1) if not verified[i].get("settlementGain")), -1)
+            verified.pop(i)
+            for i, fact in enumerate(verified, 1):
+                fact["id"] = f"Q{i}"
         elif evidence["news"] and (verified or risks or included and included["riskFactors"]):
             evidence["news"].pop()
         elif announcements and (verified or risks or evidence["news"]):
@@ -2541,6 +2558,54 @@ REVENUE_GROWTH = re.compile(
     r"(?:(?<!去)年(?:增(?:幅|率)?|成長(?:率)?|成長幅度)|同比(?:增長|成長|增加)|成長|"
     r"(?:較|比|相較於?)\s*去年(?:同(?:期|季|月))?\s*(?:增加|成長|增長|增|高|多))"
     r"\s*(?:長|加|幅度?|率)?\s*(?:仍|仍然)?\s*(?:為|達到?|約|近|逾|了|有|超過)?\s*\+?\s*(?P<pct>\d+(?:\.\d+)?)\s*[%％]")
+# Reported monthly YoY accepts natural Chinese directions as well as signed year-growth rates.
+MONTHLY_REVENUE_CHANGE = re.compile(
+    r"(?:營收|營業收入|銷售額|收入)(?P<context>[^。；，,%％]{0,18}?)"
+    r"(?P<comparison>年|同比|年比|(?:較|比|相較於?)\s*去年(?:同(?:期|月|季))?)?\s*"
+    r"(?P<direction>增加|成長|增長|增|上升|高|多|減少|下滑|衰退|下降|減|跌|低|少)"
+    r"\s*(?:幅度?|率)?\s*(?:仍然?|為|達到?|約|近|逾|了|有|超過)*\s*"
+    r"(?P<sign>[+\-−－]?)\s*(?P<pct>\d+(?:\.\d+)?)\s*[%％]")
+THREE_MONTH_PERIOD = re.compile(r"(?:(?:最近|近|過去|連續)\s*(?:3|三)\s*個?\s*月|(?:3|三)\s*個\s*月)")
+MONTH_PERIOD = re.compile(r"(?<!\d)(?:(\d{4})\s*[年/-]\s*)?(1[0-2]|0?[1-9])\s*月(?!\s*\d+\s*[日號])")
+CURRENT_REVENUE_CONTEXT_BLOCK = re.compile(
+    r"假設|假如|假若|如果|倘若|若|預期|預計|預測|估計|可能|去年(?!同)|前年|先前|"
+    r"較上[月季]|比上[月季]|環比|(?:月|季)增(?:率)?|(?:月|季)減(?:率)?")
+OTHER_FIGURE_SUBJECT = re.compile(r"毛利|淨利|獲利|盈餘|成本|費用|利差|每股|市占|折舊|EPS", re.I)
+QUARTER_OR_YTD = re.compile(r"第[一二三四1234]季|[本上前](?:一)?季|最近一季|Q[1-4]|今年以來|年初至今|"
+                            r"今年前|首(?:\d+|[一二三四五六七八九十]+)個?月|累計", re.I)
+ANNUAL_GUIDANCE_PERIOD = re.compile(
+    r"\b(?:full[- ](?:fiscal[- ])?year|fiscal (?:year )?20\d{2}|FY\s*20\d{2}|"
+    r"(?:this|next|current|coming) (?:fiscal )?year|annual|"
+    r"20\d{2} (?:financial )?(?:outlook|guidance|forecast|expectations))\b", re.I)
+QUARTER_GUIDANCE_PERIOD = re.compile(r"\b(?:Q[1-4]|[1-4]Q|(?:this|next|current|first|second|third|fourth|"
+                                     r"[1-4](?:st|nd|rd|th)) (?:fiscal )?quarter)\b", re.I)
+GUIDANCE_LABEL = r"(?:outlook|guidance|forecast|expectations?|targets?)"
+GUIDANCE_RAISED = re.compile(
+    r"\b(?:rais(?:e|es|ed|ing)|increas(?:e|es|ed|ing)|lift(?:s|ed|ing)?)\b"
+    r"(?!\s+(?:by|under|within|according to|based on|as projected)\b)[^.!?;]{0,90}\b"
+    + GUIDANCE_LABEL
+    + r"\b|\b" + GUIDANCE_LABEL + r"\b(?:\s+(?:is|was|were|has|have|been|now|also|being|"
+    r"for (?:the )?(?:full[- ]year|fiscal (?:year )?20\d{2}|FY\s*20\d{2}))){0,6}\s+(?:raised|increased|lifted)\b", re.I)
+BENEFICIAL_GUIDANCE_METRIC = re.compile(
+    r"\b(?:EPS|earnings|revenue[s]?|sales|EBITDA|(?:gross|operating|profit) margin|"
+    r"(?:operating|net) (?:income|profit)|(?:free )?cash flow)\b", re.I)
+GUIDANCE_COUNTER_NUMBER = re.compile(
+    r"(?:[$€£]\s*\d[\d,.]*|\b\d[\d,.]*\s*(?:%|million\b|billion\b|thousand\b|[MBK]\b))"
+    r"(?:\s*(?:to|–|—|-)\s*[$€£]?\s*\d[\d,.]*)?(?:\s*(?:%|million\b|billion\b|thousand\b|[MBK]\b))?",
+    re.I)
+HISTORY_CAUSE = (r"毛利(?:率|金額)?|稅前利益率|利潤率|利差|淨利息|折舊|攤銷|需求|訂單|客戶|"
+                 r"營收|銷量|出貨|庫存|成本|費用|原料|工資|匯率|關稅|利息|降息|呆帳|理賠|產品組合|競爭|市占")
+HISTORY_ATTRIBUTION = re.compile(
+    r"(?:假設|假如|如果|倘若|若|因為|由於|因|歸因於)[^。；;]{0,20}(?:" + HISTORY_CAUSE
+    + r")|(?:" + HISTORY_CAUSE + r")[^。；;]{0,35}(?:造成|導致|使|令|拖累|壓低|吃掉|拉低|"
+    r"像[^。；;]{0,16}壞年份|如[^。；;]{0,16}壞年份)|(?:原因|歸因|源於|來自|是因|是由)[^。；;]{0,20}(?:" + HISTORY_CAUSE + r")")
+HISTORY_ALL_CAUSES = re.compile(r"所有原因合計|各種原因合計|各項因素合計|多種原因共同|"
+                               r"(?:不是|並非)單一(?:原因|因素)|(?:不|並非)單靠")
+HISTORY_NET_ASSUMPTION = re.compile(
+    r"假設\s*(?:公司|全年|年度)?\s*淨利\s*(?:像|如同?|比照|參照|按照)[^。；;]{0,24}壞年份")
+HISTORY_POST_ATTRIBUTION = re.compile(
+    r"^[，,、：:\s]*(?:(?:這[個項筆]?|此|其)(?:跌幅|減幅|損失|幅度|數字))?\s*(?:主要|全部|完全)?"
+    r"(?:原因(?:是|為)|歸因於|源於|來自|是因|是由|因為|由於|因|由)[^。；;]{0,20}(?:" + HISTORY_CAUSE + r")")
 INPUT_WORDS = re.compile(r"reported(?:Trend|Falls)|quantitative|monthlyRevenue|netIncome|YoY|TTM|segmentEvidence|\bnull\b")
 FIGURE = re.compile(r"(?<![\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?)\s*(%|％|個百分點|億|兆|百萬|萬|千萬|美元|元|倍)")
 
@@ -2625,6 +2690,157 @@ def states_revenue_growth(text, pct):
     return next(revenue_growth_numbers(text, pct), None) is not None
 
 
+def input_company(supplied):
+    """Only the actual bounded input shown to the model is admissible editorial evidence."""
+    try:
+        company = json.loads(supplied).get("company", {})
+        return company if isinstance(company, dict) else {}
+    except (ValueError, TypeError, AttributeError):
+        return {}
+
+
+def input_percent(value):
+    if isinstance(value, str) and re.fullmatch(r"[+-]?\d+(?:\.\d+)?%", value):
+        pct = float(value[:-1])
+        return pct if math.isfinite(pct) else None
+    return None
+
+
+def latest_month_changes(company):
+    """Month labels plus the verified aggregate in the prompt; never bridge a missing month."""
+    monthly = company.get("monthlyRevenue")
+    if company.get("market") != "TW" or not isinstance(monthly, dict) or not isinstance(monthly.get("yoy"), dict):
+        return None, {}
+    yoy = monthly["yoy"]
+    dates = sorted(key for key in yoy if re.fullmatch(r"\d{4}-(?:0[1-9]|1[0-2])", key))
+    if not dates:
+        return None, {}
+    latest = dates[-1]
+    year, month = map(int, latest.split("-"))
+    previous = f"{year - (month == 1)}-{(month - 2) % 12 + 1:02d}"
+    allowed = {key: number for key, value in ((latest, yoy[latest]), (previous, yoy.get(previous)),
+               ("threeMonths", monthly.get("threeMonthYoY"))) if (number := input_percent(value)) is not None}
+    return latest, allowed
+
+
+def monthly_revenue_numbers(text, allowed, today):
+    """Find evidence percentages that describe actual revenue, preserving the comparison's sign."""
+    for segment in re.finditer(r"[^。；;！？\n]+", text):
+        clause = segment[0]
+        for m in MONTHLY_REVENUE_CHANGE.finditer(clause):
+            before = clause[:m.start()]
+            # Nearby month/subject qualifiers matter; a hypothetical number elsewhere is not the actual observation.
+            context = before.rsplit("，", 1)[-1] + m["context"]
+            if (CURRENT_REVENUE_CONTEXT_BLOCK.search(before + m["context"])
+                    or OTHER_FIGURE_SUBJECT.search(m["context"])
+                    or m["context"].endswith(("月", "季", "週", "周")) and not MONTH_PERIOD.search(m["context"])):
+                continue
+            three = bool(THREE_MONTH_PERIOD.search(context))
+            # e.g. 9至11月的合計. A two-month or year-to-date figure is not the latest three months.
+            month_range = re.search(r"(?<!\d)(?:(\d{4})\s*年\s*)?(1[0-2]|0?[1-9])\s*月?"
+                                    r"\s*[-到至–—]\s*(?:(\d{4})\s*年\s*)?(1[0-2]|0?[1-9])\s*月", context)
+            if month_range:
+                latest = max((key for key in allowed if key != "threeMonths"), default="")
+                if not latest:
+                    continue
+                end_year, end_month = map(int, latest.split("-"))
+                start_month, last_month = int(month_range[2]), int(month_range[4])
+                start_year = end_year - (start_month > end_month)
+                three = ((last_month - start_month) % 12 == 2 and last_month == end_month
+                         and (not month_range[1] or int(month_range[1]) == start_year)
+                         and (not month_range[3] or int(month_range[3]) == end_year))
+                if not three:
+                    continue
+            if not three and QUARTER_OR_YTD.search(context):
+                continue
+            period = next((p for p in reversed(list(MONTH_PERIOD.finditer(context)))), None)
+            if three:
+                choices = {"threeMonths": allowed["threeMonths"]} if "threeMonths" in allowed else {}
+            elif period:
+                month = int(period[2])
+                year = int(period[1]) if period[1] else today.year - (month > today.month)
+                key = f"{year}-{month:02d}"
+                choices = {key: allowed[key]} if key in allowed else {}
+            else:
+                choices = allowed
+            negative = m["direction"] in ("減少", "下滑", "衰退", "下降", "減", "跌", "低", "少")
+            minus = m["sign"] in ("-", "−", "－")
+            if negative and m["sign"] == "+" or minus and not negative and m["comparison"] not in ("年", "同比", "年比"):
+                continue
+            number = float(m["pct"]) * (-1 if negative or minus else 1)
+            if not math.isfinite(number):
+                continue
+            nearest = min(choices.values(), key=lambda pct: abs(number - pct), default=None)
+            if nearest is not None and abs(number - nearest) <= 0.5 + 1e-9 and (number < 0) == (nearest < 0):
+                # The generic figure validator sees unsigned magnitudes, but the direction was checked here.
+                yield (segment.start() + m.start("pct"), segment.start() + m.end("pct"), abs(nearest))
+
+
+def raised_annual_guidance(guidance):
+    """Recognize an explicitly raised full-year outlook, not projected growth or a perimeter change."""
+    from scripts import conservative_pe_sec_releases as releases
+
+    if not isinstance(guidance, dict) or not isinstance(guidance.get("lines"), list):
+        return []
+    lines = [line for line in guidance["lines"] if isinstance(line, str)]
+    # The extractor keeps adjacent acquisition/divestiture explanations with the revision.
+    # Do not infer organic improvement from a mixed-perimeter outlook.
+    if releases.GUIDANCE_TRANSACTION.search(" ".join(lines)):
+        return []
+    annual, raised, figures = False, False, []
+    for line in lines:
+        if ANNUAL_GUIDANCE_PERIOD.search(line):
+            # Adjacent financial rows can repeat the annual period of a raised-guidance lead.
+            annual = True
+        elif QUARTER_GUIDANCE_PERIOD.search(line):
+            annual, raised = False, False
+        if not annual:
+            continue
+        raised = raised or any(not re.search(r"\b(?:expects? to|plans? to|may|could|would|will)\s*$",
+                                             line[:match.start()], re.I) for match in GUIDANCE_RAISED.finditer(line))
+        if raised and BENEFICIAL_GUIDANCE_METRIC.search(line) and not re.search(
+                r"\b(?:capex|capital expenditure|capital spending|tax rate|inflation|expenses?)\b", line, re.I):
+            figures.extend(m[0].strip() for m in GUIDANCE_COUNTER_NUMBER.finditer(line))
+    return list(dict.fromkeys(figures))
+
+
+def supplied_counterfacts(company, latest, allowed):
+    facts = []
+    if latest and allowed.get(latest, 0) >= 20:
+        facts.append(f"latest monthly revenue ({latest}) +{allowed[latest]:.1f}% YoY")
+    trend = company.get("reportedTrend")
+    if isinstance(trend, list):
+        newest = max((row for row in trend if isinstance(row, dict) and isinstance(row.get("end"), str)),
+                     default={}, key=lambda row: row["end"])
+        if (pct := input_percent(newest.get("revenueYoY"))) is not None and pct >= 20:
+            facts.append(f"latest quarterly revenue ({newest['end']}) +{pct:.1f}% YoY")
+    guidance = company.get("guidance")
+    if figures := raised_annual_guidance(guidance):
+        facts.append("raised full-year company guidance: " + ", ".join(figures))
+    return facts
+
+
+def history_causal_misuse(narrative, citations):
+    ids = {row.get("id") for row in citations if row["kind"] == "earnings-history"}
+    if not ids or any(row["kind"] != "earnings-history" for row in citations):
+        return False
+    for clause in re.split(r"[。；;！？\n]", narrative):
+        if HISTORY_ALL_CAUSES.search(clause):
+            continue
+        for marker in re.finditer(r"\[(Q\d+)\]", clause):
+            if marker[1] not in ids:
+                continue
+            before, after = clause[:marker.start()], clause[marker.end():]
+            assumption = HISTORY_NET_ASSUMPTION.search(before)
+            if assumption:
+                # A separate net-income assumption can follow risk context. Check for an actual
+                # causal claim after that benchmark, not a neutral mention of a risk variable.
+                before = before[assumption.end():]
+            if HISTORY_ATTRIBUTION.search(before) or HISTORY_POST_ATTRIBUTION.search(after):
+                return True
+    return False
+
+
 def draft_faults(answer, sources, supplied, *, today=None):
     """What a careful editor would send back, as fixed sentences for one rewrite by the same model."""
     faults = []
@@ -2636,6 +2852,21 @@ def draft_faults(answer, sources, supplied, *, today=None):
     cited_ids = {row.get("id") for row in answer["quantitativeCitations"] if row["kind"] == "demand-drop"}
     narrative = concern + "。" + evidence
     rounded_growth = {}
+    company = input_company(supplied)
+    latest, allowed = latest_month_changes(company)
+    if latest and abs(allowed.get(latest, 0)) >= 20:
+        monthly_numbers = list(monthly_revenue_numbers(narrative, allowed, today or now().date()))
+        if not monthly_numbers:
+            choices = ", ".join(f"{key} {pct:+.1f}%" for key, pct in allowed.items())
+            faults.append(f"state the reported latest/prior monthly revenue YoY or latest three-month combined revenue YoY ({choices})")
+        for start, stop, pct in monthly_numbers:
+            rounded_growth[start, stop] = f"{pct:.1f}"
+    if "目前沒有看到相反的證據" in narrative:
+        if facts := supplied_counterfacts(company, latest, allowed):
+            faults.append("do not say there is no counterfact; the input supplies " + "; ".join(facts)
+                          + ". State it and explain why the downside could still occur")
+    if history_causal_misuse(narrative, answer["quantitativeCitations"]):
+        faults.append("earnings-history combines every cause, not a single cause. Write 假設淨利像公司過去壞年份那樣減少 with its [Qn] size")
     for row in getattr(sources, "quantitative", ()):
         if row["kind"] == "demand-drop" and row.get("id") in cited_ids and (pct := row.get("currentRevenueGrowthPct")) is not None:
             if not states_revenue_growth(narrative, pct):
@@ -3966,9 +4197,14 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     # A year swollen by a sold business has one size; falls measured against that profit would mislead.
     swollen = quantitative.sold_business(public, current.date())
     monthly = monthly_revenue(public["symbol"], current.date()) if public["market"] == "TW" else None
+    one_off = []
+    if public["market"] == "US" and (legal or swollen is None):
+        # Reuse the dated litigation note loaded above, including text outside its short news excerpt.
+        # Keep the existing sold-business guard on per-share release benefits; the filed gain stands on its own.
+        prior_releases = sec_releases.read_cache(sec_releases.CACHE, public["symbol"]) if swollen is None else []
+        one_off = quantitative.one_off_receipts(public, current.date(), prior_releases, legal=legal)
     facts = ((quantitative.earnings_trend_receipts(public, current.date(), releases=releases) if swollen is None else [])
-             + (quantitative.one_off_receipts(public, current.date(), sec_releases.read_cache(
-                 sec_releases.CACHE, public["symbol"])) if swollen is None and public["market"] == "US" else [])
+             + one_off
              + quantitative.own_size_receipts(public, current.date(), months=(monthly or {}).get("yoy"),
                                               divested=bool(why and discussion.sold_business_line(why["excerpt"])),
                                               losses=sec_releases.load_losses(public))

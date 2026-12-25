@@ -50,7 +50,7 @@ class MarginTest(Base):
             self.write(grossProfit=gross, pretaxIncome=[profit]*5, netIncome=[profit*.8]*5)
             row, = self.receipts()
             self.assertEqual(row["cap"], expected)
-            self.assertIn("四成五", row["excerpt"])
+            self.assertIn("約一半", row["excerpt"])
             with patch.object(q, "margin_year_receipts", return_value=[{"kind": "margin-year"}]):
                 self.assertIn({"kind": "margin-year"}, q.own_size_receipts(company(), TODAY, financials=self.folder))
         self.write(grossProfit=[36.4, 40, 40, 40, 37.2])

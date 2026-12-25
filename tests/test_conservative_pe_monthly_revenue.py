@@ -31,7 +31,15 @@ class MonthlyRevenue(unittest.TestCase):
                    + [month("2026-01", 80), month("2026-02", 150), month("2026-03", None, reported=False)])
         self.assertEqual(self.read(), {
             "yoy": {"2026-02": "+50.0%", "2026-01": "-20.0%", "2025-12": "+12.0%", "2025-11": "+11.0%",
-                    "2025-10": "+10.0%", "2025-09": "+9.0%"}, "yearToDateYoY": "+15.0%"})
+                    "2025-10": "+10.0%", "2025-09": "+9.0%"}, "threeMonthYoY": "+14.0%", "yearToDateYoY": "+15.0%"})
+
+    def test_three_month_total_weights_actual_revenue_and_never_fills_a_gap(self):
+        # 3-month sum = 390/300 - 1 = 30%; mean of monthly YoYs (100%, -10%, 120%) is not that figure.
+        self.write([month("2025-12", 100, prior=50), month("2026-01", 180, prior=200),
+                    month("2026-02", 110, prior=50)])
+        self.assertEqual(self.read()["threeMonthYoY"], "+30.0%")
+        self.write([month("2025-11", 100), month("2026-01", 180), month("2026-02", 110)])
+        self.assertNotIn("threeMonthYoY", self.read())
 
     def test_gap_is_not_filled_and_leaves_out_the_total(self):
         self.write([month("2026-02", 150)])

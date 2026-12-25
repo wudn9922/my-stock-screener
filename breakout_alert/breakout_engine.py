@@ -251,10 +251,12 @@ class BreakoutEngine:
     def __init__(
         self,
         store,
-        notifier
+        notifier,
+        volume_reader=None
     ):
         self.store = store
         self.notifier = notifier
+        self.volume_reader = volume_reader
 
     def process_config(
         self,
@@ -530,6 +532,14 @@ class BreakoutEngine:
                         action="unchanged", direction=direction, message="此方向本交易日已處理",
                     ))
                     continue
+
+            # 只在真的要提醒時才讀估量，且先於下方的登記：等待期間若程式中斷，
+            # 這次跨越仍會在下一輪重試。讀不到只少一段量能文字。
+            volume_forecast = None
+            if self.volume_reader is not None:
+                volume_forecast = self.volume_reader.read(ticker, market)
+
+            if claimed:
                 metadata["mobileDeliverySessions"] = {**mobile_claims, direction: decision.session_date}
                 self.store.upsert_alert_state(**common_state_values, previous_side=current_side)
 
@@ -548,6 +558,7 @@ class BreakoutEngine:
                     ma_values=configured_ma_values,
                     price=quote.price,
                     volume_ratio=analysis.volume_ratio,
+                    volume_forecast=volume_forecast,
                     direction=direction,
                     up_ratio=up_ratio,
                     down_ratio=down_ratio,

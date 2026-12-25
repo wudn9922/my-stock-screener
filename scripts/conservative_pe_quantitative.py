@@ -397,6 +397,14 @@ def unusual_gain(days, net, pretax, operating):
     profit, before_tax = trailing_sums(days, net), trailing_sums(days, pretax)
     if i < 0 or outside[i] is None or not profit[i] or not before_tax[i] or profit[i] <= 0 or before_tax[i] <= 0:
         return 0.0
+    # At least 16 of the last 20 quarter-end TTM comparisons must be usable.
+    # If operating income was less than half of positive pre-tax income in 90%+
+    # of these years, non-operating income is part of the ordinary business.
+    operating_ttm = trailing_sums(days, operating)
+    comparable = [(op, pre) for op, pre in zip(operating_ttm[-20:], before_tax[-20:], strict=True)
+                  if op is not None and pre is not None and pre > 0]
+    if len(comparable) >= 16 and 10 * sum(op < pre / 2 for op, pre in comparable) >= 9 * len(comparable):
+        return 0.0
     first, last = UNUSUAL_NORM
     norm = [value for value in outside[max(0, i - first):max(0, i - last + 1)] if value is not None]
     if len(norm) < UNUSUAL_MIN_NORM:
@@ -535,7 +543,7 @@ def earnings_history_receipts(public, today, *, financials=None):
     text.append(("兩步合計，" if unusual else "合併後以全市場經驗微調，壞年份") + f"假設淨利減少 {number}"
                 + ("（以五成為上限，實際可能更差）" if raw > HISTORY_CAP else "（回測中約四次有一次實際更差）"))
     return [source_row("earnings-history", HISTORY_SOURCE, url, days[-1].isoformat(),
-                       "；".join(text) + "。這是歷史幅度，不代表風險已經發生。", number, share,
+                       "；".join(text) + "。這是歷史幅度，不代表風險已經發生。這個幅度是所有原因合計，不是單一原因造成的。", number, share,
                        period=f"{days[-1].year}FY" if yearly else f"{days[-1].year}Q{(days[-1].month - 1) // 3 + 1}")]
 
 
@@ -740,7 +748,11 @@ def _margin_size(public, today, financials):
                f"去年同季 {margins[0] * 100:.1f}%；假設接下來一年{name}都停在最近一季、營收不變，淨利約少 {number}"
                + ("（以五成為上限）" if raw > HISTORY_CAP else "")
                + (f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。"
-                  if large else "。回測中，下一季約七成仍低於原本水準，一年後約四成五的淨利實際跌得更多。"))
+                  if large else ("。回測中，下一季約七成仍低於原本水準，一年後約一半的淨利實際跌得更多。"
+                                 if gross[-1] < gross[0] else
+                                 ("。回測中，下一季約七成仍低於原本水準；毛利金額"
+                                  + ("仍在增加" if gross[-1] > gross[0] else "沒有年減")
+                                  + "，這種公司一年後約三分之一的淨利實際跌得更多。"))))
     return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")], large
 
@@ -1064,19 +1076,198 @@ EXCLUDE_ITEM = re.compile(
     r"(?:six|nine|twelve|6|9|12) months|(?:24|36|52|53) weeks)\b", re.I)
 
 
-def one_off_receipts(public, today, releases, *, financials=None):
-    """Match cached 8-K benefits to reported quarters on the same EPS base."""
+
+# A gain already recognized in the issuer's own litigation note is different from a
+# settlement payment or a contingent recovery. Require the reported quarter as well as
+# the recognition itself; filing date alone cannot identify the quarter of a legal event.
+LITIGATION_CONTEXT = re.compile(r"\b(?:settle(?:ment|ments|d)?|litigation|lawsuits?|legal proceedings?|court award)\b", re.I)
+GAIN_DOLLARS = r"\$\s*(?P<amount>\d+(?:,\d{3})*(?:\.\d{1,4})?)\s*(?P<scale>million|billion)\b"
+ISSUER_SUBJECT = r"\b(?:the company|we)\s+(?:(?:has|have|had)\s+)?"
+RECOGNIZED_GAIN = re.compile(
+    ISSUER_SUBJECT + r"(?:recognized|recorded)\s+(?:a\s+)?(?:(?:net|one[- ]time|non[- ]?recurring|pre[- ]tax)\s+)?"
+    r"(?:(?:litigation|lawsuit|settlement)(?: settlement)?\s+)?gain"
+    r"(?:\s+(?:on|from|related to)\s+(?:the\s+)?(?:litigation|legal|lawsuit|settlement)[\w -]{0,35}?)?"
+    r"\s+of\s+(?:approximately\s+)?" + GAIN_DOLLARS, re.I)
+RECOGNIZED_AMOUNT_GAIN = re.compile(
+    ISSUER_SUBJECT + r"(?:recognized|recorded)\s+(?:a\s+)?(?:approximately\s+)?" + GAIN_DOLLARS
+    + r"\s+(?:(?:of|in)\s+)?(?:(?:net|one[- ]time|non[- ]?recurring|pre[- ]tax)\s+)?"
+    r"(?:(?:litigation|lawsuit|settlement)(?: settlement)?\s+)?gains?\b", re.I)
+RECEIVED_GAIN = re.compile(
+    ISSUER_SUBJECT + r"received\s+(?:approximately\s+)?" + GAIN_DOLLARS
+    + r"[^.!?;]{0,240}?\b(?:which\s+)?(?:was|were|has been|have been)\s+(?:recorded|recognized)"
+    r"\s+as\s+(?:a\s+)?(?:net\s+)?gain\s+(?:on|from|related to)\s+(?:the\s+)?(?:litigation|settlement|lawsuit)\b",
+    re.I)
+QUARTER_END_GAIN = re.compile(
+    r"\b(?:quarter(?:ly period)?|(?:three|3)(?:\s+and\s+(?:six|nine|6|9))?\s+months?"
+    r"|(?:twelve|thirteen|fourteen|sixteen|seventeen|12|13|14|16|17)"
+    r"(?:\s+and\s+(?:twenty[- ](?:four|six|eight)|thirty[- ](?:six|nine)|24|26|28|36|39))?\s+weeks?)"
+    r"\s+(?:periods?\s+)?end(?:ed|ing)\s+(?P<end>"
+    r"20\d{2}-\d{2}-\d{2}|(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?"
+    r"|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{1,2},?\s+20\d{2})\b", re.I)
+# "Net of legal expenses" describes the gain already recognized; "reduction of ... expenses"
+# describes its accounting treatment. Neither is itself a loss or a settlement paid out.
+GAIN_NET_LEGAL = re.compile(
+    r"\bnet of\s+(?:(?:approximately\s+)?\$\s*[\d,.]+\s+(?:million|billion)\s+(?:of\s+)?)?"
+    r"(?:associated\s+|related\s+)?legal (?:fees|expenses|costs)\b", re.I)
+GAIN_EXPENSE_REDUCTION = re.compile(
+    r"\b(?:reduction (?:of|in|to)|offset to|offset against)\s+(?:the\s+)?"
+    r"(?:(?:selling,? general,? and administrative|general and administrative|SG&A|operating)\s+)?(?:expenses|costs)\b",
+    re.I)
+GAIN_OTHER_INCOME = re.compile(r"\bother income\s*\(expenses?\)", re.I)
+GAIN_DISQUALIFY = re.compile(
+    r"\b(?:expects?|expected|may|might|could|would|will|forecast\w*|anticipat\w*|possible|potential|proposed|"
+    r"not|no|charges?|loss(?:es)?|expenses?|accru\w*|paid|payable|paid-in capital|"
+    r"prior(?:[- ]year)?|previous(?:[- ]year)?|last year|year[- ]ago|compared (?:with|to)|"
+    r"same (?:quarter|period) (?:last year|a year ago)|alleg(?:es|ed|ations?)|"
+    r"after[- ]tax|net of (?:income )?tax(?:es)?|discontinued operations|other comprehensive income|"
+    r"stockholders['’] equity|shareholders['’] equity)\b",
+    re.I)
+# Filing paragraphs can mention two separate matters; don't attach a gain expressly
+# attributed to asset disposal, investment revaluation, taxes or debt extinguishment
+# to a settlement mentioned elsewhere in the paragraph.
+GAIN_OTHER_REASON = re.compile(
+    r"\b(?:on|from|related to|due to)\s+(?:a |an |the |our )?"
+    r"(?:sale|disposal|divestiture|deconsolidation|fair value|revaluation|"
+    r"tax benefits?|tax refunds?|tariff refunds?|(?:early\s+)?extinguishment of (?:the |our )?debt)\b", re.I)
+GAIN_OTHER_EXPENSE = re.compile(r"\band\s+(?:an?\s+)?(?:estimated\s+)?(?:credit\s+loss|impairment|settlement|legal)\s+(?:expense|charge|loss)", re.I)
+SETTLEMENT_PAYER = re.compile(
+    r"\b(?:the company|we)\s+(?:(?:has|have|had|will)\s+)?"
+    r"(?:paid|(?:agreed|is required|are required) to pay|made\s+[^.!?;]{0,45}?payments?)"
+    r"[^.!?;]{0,100}\b(?:settle\w*|plaintiffs?|claimants?|defendants?)\b"
+    r"|\b(?:settlement (?:amount|payment|proceeds)|payments?)\b[^.!?;]{0,70}\b(?:paid|payable)\s+by\s+(?:the company|us)\b",
+    re.I)
+OTHER_ONE_OFF_REASON = re.compile(
+    r"\b(?:discrete tax|tax benefit|tax refund|tariff refunds?|gain on (?:the )?(?:sale|disposal)|"
+    r"insurance recover(?:y|ies)|insurance proceeds)\b", re.I)
+
+
+def explicit_gain_period(value):
+    iso = iso_day(value)
+    if iso:
+        return iso
+    # Dates in the tagged note are written "October 31, 2026" (also allow the abbreviated month).
+    try:
+        month, day, year = value.replace(",", "").replace(".", "").split()
+        return datetime.strptime(f"{month[:3]} {day} {year}", "%b %d %Y").date()
+    except ValueError:
+        return None
+
+
+def gain_quarter_aliases(public, ends, financials):
+    """Exact stored quarter ends, including the same row's verified SEC end if present."""
+    mapping = {d: d for d in ends}
+    try:
+        data = json.loads((Path(financials or ROOT / "financials") / f"{public['symbol']}.json")
+                          .read_text(encoding="utf-8"))
+        quarter = data["quarterly"]
+        dates, actual = quarter["end"], quarter.get("secEnd")
+    except (OSError, ValueError, KeyError, TypeError):
+        return mapping
+    if not isinstance(actual, list) or len(actual) != len(dates):
+        return mapping
+    for value, sec in zip(dates, actual, strict=True):
+        end, sec_end = iso_day(value), iso_day(sec)
+        if end in mapping and sec_end and abs((sec_end - end).days) <= 7 and sec_end not in mapping:
+            mapping[sec_end] = end
+    return mapping
+
+
+def gain_accounting(line):
+    if re.search(r"reduction (?:of|in|to)\s+(?:selling,?\s+general,? and administrative|SG&A)\s+expenses", line, re.I):
+        return "列為銷售、一般及行政費用減少"
+    if GAIN_EXPENSE_REDUCTION.search(line):
+        return "列為費用減少"
+    if re.search(r"\bother income\b", line, re.I):
+        return "列入其他收益"
+    if match := re.search(r"\b(?:recorded as|included in|presented as|reflected in)\s+(?:a\s+)?"
+                          r"(?:net\s+)?gain\s+on\s+(litigation|settlement|lawsuit)\b", line, re.I):
+        return "列入和解收益" if match[1].lower() == "settlement" else "列入訴訟收益"
+    if re.search(r"\bstatements? of (?:operations|income|earnings)\b", line, re.I):
+        return "列入損益表"
+    return "訴訟附註已認列收益（未說明損益表科目）"
+
+
+def settlement_gains(public, today, legal, found, financials):
+    """Recognized pre-tax gains tied to an explicit quarter; never use an excerpt or infer filing periods."""
+    if not isinstance(legal, dict) or legal.get("form") not in ("10-Q", "10-K") or not sec_filing_url(legal.get("url")):
+        return []
+    body, filed = legal.get("body"), iso_day(legal.get("date"))
+    if not isinstance(body, str) or not filed or not 0 <= (today - filed).days <= 200:
+        return []
+    ends, (net, pretax) = found
+    if None in net[1:] + pretax[1:] or sum(net[1:]) <= 0 or sum(pretax[1:]) <= 0:
+        return []
+    tax_factor = min(1, max(.6, sum(net[1:]) / sum(pretax[1:])))
+    mapping = gain_quarter_aliases(public, ends[1:], financials)
+    events = {}
+    for paragraph in body.splitlines():
+        paragraph = " ".join(paragraph.split())
+        if not LITIGATION_CONTEXT.search(paragraph):
+            continue
+        # Paragraphs in the cached note usually describe one case. Explicit outgoing settlement
+        # payments disqualify the case rather than turning a release of a loss accrual into profit.
+        if SETTLEMENT_PAYER.search(paragraph):
+            continue
+        for line in re.split(r"(?<=[.!?])\s+(?=[A-Z])", paragraph):
+            gain = RECOGNIZED_GAIN.search(line) or RECOGNIZED_AMOUNT_GAIN.search(line) or RECEIVED_GAIN.search(line)
+            if not gain:
+                continue
+            periods = {explicit_gain_period(match["end"]) for match in QUARTER_END_GAIN.finditer(line)}
+            if len(periods) != 1 or (period := next(iter(periods))) not in mapping or period > filed:
+                continue
+            # "May" in the quarter's exact date is a month, not a speculative modal.
+            check = QUARTER_END_GAIN.sub("", line)
+            check = re.sub(r"\bMay\s+\d{1,2},?\s+20\d{2}\b", "", check, flags=re.I)
+            check = GAIN_OTHER_INCOME.sub("other income", GAIN_EXPENSE_REDUCTION.sub("", GAIN_NET_LEGAL.sub("", check)))
+            if GAIN_DISQUALIFY.search(check) or GAIN_OTHER_EXPENSE.search(check) or GAIN_OTHER_REASON.search(check):
+                continue
+            amount = float(gain["amount"].replace(",", "")) * (1e9 if gain["scale"].lower() == "billion" else 1e6)
+            if not 0 < amount < 2**53:
+                continue
+            end = mapping[period]
+            # Multiple mentions in one note and concurrent quarter/YTD amounts are the same item.
+            events[end, amount] = (end, period, amount, amount * tax_factor / sum(net[1:]),
+                                   gain_accounting(line), "訴訟和解" if re.search(r"\bsettlement\b", paragraph, re.I) else "訴訟")
+    return list(events.values())
+
+
+def settlement_gain_receipt(legal, events):
+    # A single loss scenario, not an addition of several recurring or non-recurring risks.
+    # Repeated amounts or cases in the note cannot accumulate a larger downside.
+    eligible = [event for event in events if event[3] >= .05]
+    if not eligible:
+        return []
+    _, period, amount, raw, treatment, reason = max(eligible, key=lambda item: (item[3], item[1]))
+    share = round(min(HISTORY_CAP, raw), 3)
+    number = f"{share * 100:.1f}%"
+    excerpt = (f"依公司季報訴訟附註（程式計算）：近四季淨利含截至 {period} 的一季已認列一次性{reason}收益 "
+               f"{amount / 1e6:g} 百萬美元（稅前），{treatment}，不一定會再發生。"
+               f"依近四季淨利和稅前利益的比率（限制六成到十成）換算稅後，假設這筆收益消失，淨利約少 {number}"
+               + ("（以五成為上限）" if raw > HISTORY_CAP else "") + "。")
+    return [dict(source_row("one-off", "official-quarterly-one-off", legal["url"], legal["date"],
+                            excerpt, number, share, period=period.isoformat()), settlementGain=True)]
+
+
+def one_off_receipts(public, today, releases, *, legal=None, financials=None):
+    """Match cached 8-K benefits and explicitly dated 10-Q/10-K settlement gains to the same TTM base."""
     base = public.get("baseline") or {}
     eps = base.get("eps")
-    if (not releases or public.get("market") != "US" or base.get("basis") != "ttm" or base.get("currency") != "USD"
-            or type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0):
+    if ((not releases and not legal) or public.get("market") != "US"
+            or base.get("basis") != "ttm" or base.get("currency") != "USD"):
         return []
-    found = quarter_columns(public, (), financials)
+    found = quarter_columns(public, ("netIncome", "pretaxIncome"), financials)
     if not found or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
         return []
     ends = found[0][1:]
+    events = settlement_gains(public, today, legal, found, financials)
+    settlement = settlement_gain_receipt(legal, events)
+    # Only the legacy per-share items need EPS; the legal gain uses reported total net
+    # and pre-tax income. Missing/unusable EPS must not invalidate a proven dollar gain.
+    if type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0:
+        return settlement
+    settlement_ends = {event[0] for event in events}
     items = {}
-    for row in releases:
+    for row in releases or ():
         filed = iso_day(row["date"])
         if row.get("form", "8-K") != "8-K" or not filed or filed > today:
             continue
@@ -1093,6 +1284,12 @@ def one_off_receipts(public, today, releases, *, financials=None):
             for item in re.split(r";|\band (?=(?:a |an )?(?:one[- ]time|non[- ]?recurring|discrete tax|tax benefit|gain on))", detail, flags=re.I):
                 if not ONE_OFF.search(item) or not BENEFIT.search(item):
                     continue
+                # The same quarter's settlement can also be described as a per-share benefit.
+                # Keep its explicitly dated legal receipt, and count only independently named
+                # non-litigation items from that quarter. In particular, don't sum a bare
+                # "one-time gain" with a settlement that might be the same gain.
+                if end in settlement_ends and (LITIGATION_CONTEXT.search(item) or not OTHER_ONE_OFF_REASON.search(item)):
+                    continue
                 amounts = list(PER_SHARE.finditer(item))
                 if len(amounts) != 1:
                     continue
@@ -1105,14 +1302,14 @@ def one_off_receipts(public, today, releases, *, financials=None):
                     items[end, float(match[1])] = row["url"]
     total = round(sum(amount for _, amount in items), 4)
     if not .01 <= total / eps <= HISTORY_CAP:
-        return []
+        return settlement
     share = round(total / eps, 3)
     number = f"{share * 100:.1f}%"
     parts = "、".join(f"截至 {day} 的季度每股 {amount:g} 美元" for day, amount in sorted(items))
     excerpt = (f"依財報新聞稿計算（程式計算）：{parts}，合計每股 {total:g} 美元，近四季每股盈餘 {eps:g} 美元。"
                f"假設這些利益消失，淨利約少 {number}。這是已經入帳、不一定會再發生的利益；只包含公司在新聞稿寫明每股金額的項目。")
-    return [source_row("one-off", "official-quarterly-one-off", items[max(items)], ends[-1].isoformat(),
-                       excerpt, number, share, period=ends[-1].isoformat())]
+    return [*settlement, source_row("one-off", "official-quarterly-one-off", items[max(items)], ends[-1].isoformat(),
+                                   excerpt, number, share, period=ends[-1].isoformat())]
 
 
 def own_size_receipts(public, today, *, financials=None, months=None, divested=False, losses=None):
@@ -1433,8 +1630,14 @@ def prompt_facts(news, segments):
         identity = (row["kind"], row["url"], row["date"], row["excerpt"])
         if identity not in seen:
             seen.add(identity)
-            distinct.append(dict(row, id=f"Q{len(distinct) + 1}"))
-    return distinct[:MAX_FACTS]
+            distinct.append(row)
+    kept = distinct[:MAX_FACTS]
+    # Product and segment receipts can fill every slot, but reported settlement gains are mandatory context.
+    if not any(row.get("settlementGain") for row in kept):
+        extra = next((row for row in distinct[MAX_FACTS:] if row.get("settlementGain")), None)
+        if extra:
+            kept[-1] = extra
+    return [dict(row, id=f"Q{i}") for i, row in enumerate(kept, 1)]
 
 
 def with_unit(row, number):
