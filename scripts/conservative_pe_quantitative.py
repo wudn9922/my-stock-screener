@@ -633,7 +633,7 @@ DEMAND_FALLING = {"TW": ((0.3, 0.3), (0.2, 0.2), (0.1, 0.15), (0.05, 0.11)), "US
 DEMAND_FALLING_LEVERAGE = 4  # costs that visibly shrink with revenue (Comcast's programming) make a larger sum mean nothing
 DEMAND_MAX = 0.3
 DEMAND_LICENSOR_MARGIN = 0.25
-DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to mean anything
+DEMAND_LEVERAGE_MAX = 25
 # Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
 # (revenue fall x gross profit / pre-tax income), in both markets and at every size.
 PRODUCT_SOURCE = "official-product-sales"
@@ -787,7 +787,14 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
         (size for limit, size in DEMAND_FALLING["TW" if taiwan else "US"] if now >= limit), 0)
     falling = falling if falling > max(own, market) else 0
     fall = round(min(DEMAND_MAX, max(own, market, falling)), 3)
-    raw = fall * leverage
+    discount = 1
+    if leverage >= 12:
+        discount = .45 if taiwan else .65
+    elif leverage >= 8:
+        discount = .6 if taiwan else .7
+    elif taiwan and leverage >= 4:
+        discount = .75
+    raw = fall * leverage * discount
     share = round(min(HISTORY_CAP, raw), 3)
     number, end = f"{share * 100:.1f}%", found[0][-1]
     last = max((j for change, j in changes if -change >= max(own, market)), default=None)
@@ -796,8 +803,10 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
                f"營收每少 1%，淨利約少 {leverage:.1f}%；假設年營收少 {fall * 100:.1f}%"
                + (f"（{'最近一季營收已比去年同季' if since is None else '最近三個月營收平均已比去年同期'}少 {now * 100:.1f}%，這是過去同樣正在下滑的公司下一年較差的減幅）" if falling
                   else f"（公司自己較差年度的減幅{once}）" if own >= market else "（公司營收很少衰退，用同類公司較差年度的減幅）" if steady else "（全市場較差年度的減幅）")
-               + f"、毛利率不變，淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "")
-               + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。"
+               + "、毛利率不變，"
+               + (f"利潤很薄的公司，費用也會跟著少，所以按過去實際跌幅打折，乘以 {discount:g} 後，" if discount < 1 else "")
+               + f"淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "") + "。"
+               + ("" if discount < 1 else "回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。")
                + ("這是假設。" if falling else "這是假設，不代表營收已經下滑。"))
     return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]

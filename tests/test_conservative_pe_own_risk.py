@@ -135,6 +135,18 @@ class DemandTest(Base):
         self.write("1234.TW")
         self.assertEqual(self.receipts(market="TW")[0]["cap"], .325)
 
+    def test_thin_margins_use_market_discounts_before_the_cap(self):
+        for market, multiple, expected in (("TW", 8.4, .403), ("US", 13, .423), ("TW", 6, .36),
+                                            ("US", 6, .3), ("US", 26, None)):
+            self.write("TEST" if market == "US" else "1234.TW", pretaxIncome=[50/multiple]*5)
+            with patch.dict(q.DEMAND_MARKET, TW=.08):
+                rows = self.receipts(market=market)
+            if expected is None:
+                self.assertFalse(rows)
+                continue
+            self.assertAlmostEqual(rows[0]["cap"], expected, delta=.0011)
+            self.assertEqual("1.1 到 1.3" in rows[0]["excerpt"], multiple == 6 and market == "US")
+
     def test_the_company_s_own_worse_years_replace_the_market_size(self):
         ends = [f"{year}-{day}" for year in range(2016, 2027) for day in ("03-31", "06-30", "09-30", "12-31")][:43]
         sales = [100 * .9 ** (i // 4) for i in range(43)]
