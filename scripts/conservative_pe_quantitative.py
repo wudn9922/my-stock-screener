@@ -1039,14 +1039,25 @@ def one_off_receipts(public, today, releases, *, financials=None):
         if not end:
             continue
         for line in re.split(r"(?<=[.!?])\s+|\n+", row.get("body") or ""):
-            if not ONE_OFF.search(line) or not BENEFIT.search(line) or EXCLUDE_ITEM.search(line):
+            if OTHER_PERIOD.search(line) or EXCLUDE_ITEM.search(line):
                 continue
             if any(int(y) < end.year for y in re.findall(r"\b20\d\d\b", line)):
                 continue
             # Ignore total EPS preceding the item, and ambiguous comparisons.
-            amounts = PER_SHARE.findall(line.split("included")[-1])
-            if len(amounts) == 1 and float(amounts[0]) > 0:
-                items[end, float(amounts[0])] = row["url"]
+            detail = re.split(r"\binclud(?:ed|es|ing)\b", line, flags=re.I)[-1]
+            for item in re.split(r";|\band (?=(?:a |an )?(?:one[- ]time|non[- ]?recurring|discrete tax|tax benefit|gain on))", detail, flags=re.I):
+                if not ONE_OFF.search(item) or not BENEFIT.search(item):
+                    continue
+                amounts = list(PER_SHARE.finditer(item))
+                if len(amounts) != 1:
+                    continue
+                match = amounts[0]
+                # An EPS total followed by a mention of a gain is not the gain per share.
+                if not BENEFIT.search(item[:match.start()]) and not re.match(
+                        r"\s+(?:for |from |of |in |related to )?(?:a |an )?(?:tariff |tax |one[- ]time |non[- ]?recurring )*(?:benefit|gain|refund)", item[match.end():], re.I):
+                    continue
+                if float(match[1]) > 0:
+                    items[end, float(match[1])] = row["url"]
     total = round(sum(amount for _, amount in items), 4)
     if not .01 <= total / eps <= HISTORY_CAP:
         return []

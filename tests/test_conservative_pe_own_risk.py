@@ -88,11 +88,19 @@ class MarginTest(Base):
 
 
 class OneOffTest(Base):
+    def test_two_distinct_items_in_one_sentence(self):
+        self.write()
+        body = "A gain on sale of $0.12 per share and a discrete tax benefit of $0.10 per diluted share."
+        row = dict(url=TENK, date="2026-11-01", body=body)
+        receipt, = q.one_off_receipts(company(), TODAY, [row], financials=self.folder)
+        self.assertEqual(receipt["cap"], .022)
+
     def test_only_current_disclosed_benefits_count_once(self):
         self.write()
         item = "Net income included a non-recurring benefit of $68 million, $0.15 per diluted share, for tariff refunds."
         row = dict(url=TENK, date="2026-11-01", body=" ".join([
-            item, item, "Prior year tax benefit of $0.25 per share.", "One-time charge of $0.20 per share.",
+            item, item, "Net income was $2.35 per share including a one-time gain.",
+            "Prior year tax benefit of $0.25 per share.", "One-time charge of $0.20 per share.",
             "Year to date tax benefit of $0.45 per share.", "A discrete tax benefit of $0.05 per share."]))
         result, = q.one_off_receipts(company(), TODAY, [row], financials=self.folder)
         self.assertEqual(result["cap"], .02)
