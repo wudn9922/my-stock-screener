@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import csv
 from datetime import date, datetime, timezone
+from decimal import Decimal
 import io
 import json
 from pathlib import Path
@@ -445,6 +446,11 @@ def build(getter, now, previous):
                 or ('futures', pair) in candidates or row.get('displayNameEn') != f'{ticker}_USDT PERPETUAL'
                 or not isinstance(tags, list) or not {'mc-trade-zone-Stock', 'mc-trade-zone-usstocks'}.issubset(tags)):
             continue
+        # The exchange itself names this US ticker four ways: contract id, base name, title and market tags.
+        # The product page adds nothing, and its 12-a-day budget left most stocks (AT&T) on the crypto chart.
+        if pair == f'{ticker}STOCK_USDT':
+            candidates[('futures', pair)] = {(ticker, futures[pair], reference[ticker])}
+            continue
         if classes.get(issuer_class(listed[ticker])) != {ticker}:
             continue
         if prior.get(('futures', pair), {}).get('identity') == futures[pair]:
@@ -533,7 +539,21 @@ def build(getter, now, previous):
         partitions[market] = {'status': state, 'asOf': as_of if market in updated else stamp}
         if held_rows[market]:
             partitions[market]['oldestRetained'] = min(held_rows[market])
-    return {'version': 1, 'asOf': as_of, 'partitions': partitions, 'sourcesHeld': errors, 'rows': result}
+    report = {'version': 1, 'asOf': as_of, 'partitions': partitions, 'sourcesHeld': errors, 'rows': result}
+    if sizes := contract_sizes(fut_data[1], futures) if fut_data else previous.get('contractSizes'):
+        report['contractSizes'] = sizes
+    return report
+
+
+def contract_sizes(rows, active):
+    """Coins per contract of every open USDT contract; the page needs it to turn contracts into a position size."""
+    result = {}
+    for row in rows:
+        size = row.get('contractSize')
+        if row.get('symbol') in active and type(size) in (int, float) and 0 < size < 1e12:
+            text = format(Decimal(repr(size)), 'f')
+            result[row['symbol']] = text.rstrip('0').rstrip('.') if '.' in text else text
+    return dict(sorted(result.items()))
 
 
 

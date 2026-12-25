@@ -1211,6 +1211,31 @@ test('[mexc-chart] open held stock contracts from portfolio totals as well as th
   }
 });
 
+test('[mexc-chart] a refused contract list still shows positions and the account total, and AT&T opens its stock page', async ({ page }) => {
+  const f = await setup(page);
+  const fixtures = documentedFuturesResponses(); // positions without their own PnL, as the real account returns them
+  const position = (fixtures[positionsPath] as Record<string, unknown>[])[0]!;
+  const pairs = ['TSTOCK_USDT', 'BTC_USDT'];
+  f.setFutures({
+    ...fixtures,
+    [positionsPath]: pairs.map(symbol => ({ ...position, symbol, holdAvgPrice: '20', openAvgPrice: '20', holdVol: '30' })),
+    [detailPath]: () => Response.json({ success: false, code: 510, message: 'Requests are too frequent' }),
+    [tickerPath]: pairs.map(symbol => ({ symbol, fairPrice: '21' })),
+  });
+  await page.route('**/report/mexc-equity-catalog.json', route => route.fulfill({ json: {
+    version: 1, asOf: '2026-10-28', rows: [{ market: 'futures', pair: 'ALKSSTOCK_USDT', symbol: 'ALKS' }],
+    contractSizes: { TSTOCK_USDT: '0.1' },
+  } }));
+  await enterKeys(page);
+  await expect(panel(page).getByRole('region', { name: '帳戶本金摘要' })).toContainText('15,900.12 USDT');
+  await confirmCosts(page);
+  const card = (pair: string) => panel(page).locator('article').filter({ has: page.getByRole('button', { name: pair, exact: true }) });
+  await expect(card('TSTOCK_USDT')).toContainText('+3.00'); // 30 contracts × 0.1 × (21 − 20)
+  await expect(card('BTC_USDT')).toContainText('數量（張）');
+  await panel(page).getByRole('button', { name: 'TSTOCK_USDT', exact: true }).click();
+  await expect(page.getByTestId('active-symbol')).toHaveText('T');
+});
+
 test('C3: shows exchange cash, total equity, confirmed PnL and open contracts before spot cost review', async ({
   page,
 }) => {

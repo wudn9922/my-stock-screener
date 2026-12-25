@@ -9,11 +9,13 @@ const UNDERLYING = /^(?:[A-Z]{1,8}(?:-[A-Z]{1,2})?|[0-9]{4,6}[A-Z]?\.(?:TW|TWO))
 export type MexcCatalog = {
   readonly asOf: string;
   readonly exchangeOnly?: Readonly<Record<MexcMarket, ReadonlySet<string>>>;
+  /** Coins per contract, for positions whose size the exchange did not return in time. */
+  readonly contractSizes: ReadonlyMap<string, string>;
   readonly byPair: Readonly<Record<MexcMarket, ReadonlyMap<string, string | null>>>;
 };
 
 export function parseMexcCatalog(doc: unknown, now = Date.now()): MexcCatalog | null {
-  const data = doc as { version?: unknown; asOf?: unknown; rows?: unknown } | null;
+  const data = doc as { version?: unknown; asOf?: unknown; rows?: unknown; contractSizes?: unknown } | null;
   if (data?.version !== 1 || typeof data.asOf !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(data.asOf)
       || !Array.isArray(data.rows) || !data.rows.length || data.rows.length > MAX_ROWS) return null;
   const midnight = Date.parse(data.asOf + 'T00:00:00+08:00');
@@ -31,7 +33,12 @@ export function parseMexcCatalog(doc: unknown, now = Date.now()): MexcCatalog | 
     if (entry.exchangeOnly === true) exchangeOnly[entry.market].add(entry.pair);
     byPair[entry.market].set(entry.pair, entry.symbol);
   }
-  return { asOf: data.asOf, byPair, exchangeOnly };
+  const contractSizes = new Map<string, string>();
+  if (data.contractSizes && typeof data.contractSizes === 'object')
+    for (const [pair, size] of Object.entries(data.contractSizes))
+      if (validMexcPair('futures', pair) && typeof size === 'string' && /^\d{1,12}(?:\.\d{1,18})?$/.test(size) && Number(size) > 0)
+        contractSizes.set(pair, size);
+  return { asOf: data.asOf, byPair, exchangeOnly, contractSizes };
 }
 
 // This is an anonymous public catalogue shared across mounted holdings views, not a

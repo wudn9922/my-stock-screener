@@ -14,6 +14,7 @@ import * as holdings from '../../../supabase/functions/user-settings/holdings';
 import { handleTradeReview } from '../../../supabase/functions/user-settings/tradeReview';
 import { handlePushAction, WebPushError } from '../../../supabase/functions/user-settings/webPush';
 import * as mexc from '../../../supabase/functions/user-settings/mexc';
+import { clearContractSizes } from '../../../supabase/functions/user-settings/mexcFutures';
 import type {
   MexcConnection,
   MexcBalance,
@@ -45,6 +46,7 @@ type Reservation = {
 
 /** Transactional relational substitute. No SQL executed; no real MEXC network calls. */
 export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
+  clearContractSizes(); // A new fixture is a cold server.
   let currentTime = Date.parse('2026-10-28T10:00:00Z');
   const documents = new Map<string, holdings.HoldingsDocument>();
   const connections = new Map<string, PrivateConnection>();

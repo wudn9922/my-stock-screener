@@ -375,16 +375,14 @@ describe('read-only Futures V1', () => {
     expect(JSON.stringify(finish)).not.toContain('BTC_USDT');
     expect((await f.handler()({ action: 'holdings.mexc.status' })).body.data).not.toHaveProperty('futures');
     const calls = f.upstream.filter((c) => new URL(c.url).pathname.startsWith('/api/v1/'));
-    expect(calls).toHaveLength(6);
-    // Two held symbols: only per-symbol public reads, never the unfiltered all-contracts lists.
+    expect(calls).toHaveLength(5);
+    // Two held symbols: one list request for both contract sizes, one price request each.
     const publicCalls = calls.filter((c) => !new URL(c.url).pathname.includes('/private/'));
     expect(publicCalls.map((c) => new URL(c.url).pathname + new URL(c.url).search).sort()).toEqual([
-      `${detailPath}?symbol=BTC_USDT`,
-      `${detailPath}?symbol=ETH_USDT`,
+      detailPath,
       `${tickerPath}?symbol=BTC_USDT`,
       `${tickerPath}?symbol=ETH_USDT`,
     ]);
-    expect(publicCalls.every((c) => new URL(c.url).searchParams.has('symbol'))).toBe(true);
     for (const c of calls.filter((c) => new URL(c.url).pathname.includes('/private/')))
       expect(new URL(c.url).search).toBe('');
     expect(f.upstream.slice(0, 3).map((c) => new URL(c.url).pathname)).toEqual([
@@ -455,7 +453,7 @@ describe('read-only Futures V1', () => {
       expect(f.upstream.some((c) => new URL(c.url).pathname.startsWith('/api/v1/'))).toBe(false);
     },
   );
-  it.each([assetsPath, positionsPath, detailPath, tickerPath])(
+  it.each([assetsPath, positionsPath])(
     'keeps spot successful when %s returns success:false with sensitive error text',
     async (path) => {
       const f = fixture(),
@@ -565,12 +563,45 @@ describe('read-only Futures V1', () => {
     expect(result.body.data.futures.positions).toHaveLength(1);
     expect(JSON.parse(warnings[0]!)).toMatchObject({ field: 'contractSize' });
   });
-  it('retains unavailable for a public mark-price response missing all requested contracts', async () => {
-    const f = fixture(),
-      data = futuresResponses();
-    data[tickerPath] = [];
+  it.each([detailPath, tickerPath])('keeps equity and every position when %s fails with sensitive error text', async (path) => {
+    const f = fixture(), data = futuresResponses();
+    data[path] = () => Response.json({ success: false, code: 500, message: `${TEST_KEY} BTC_USDT 123456789.987654321`, data: null });
     f.setFutures(data);
-    expect((await f.handler()(connect)).body.data.futures.status).toBe('unavailable');
+    const { futures } = (await f.handler()(connect)).body.data;
+    const missing = path === detailPath ? { size: null } : { markPrice: null };
+    expect(futures).toMatchObject({ status: 'ok', account: { equity: '1000.12' }, skippedPositions: 0,
+      positions: [{ symbol: 'BTC_USDT', contracts: '5', unrealized: '-0.5', ...missing }, { symbol: 'ETH_USDT', unrealized: '1.25', ...missing }] });
+    expect(warnings).toHaveLength(1);
+    expect(JSON.parse(warnings[0]!)).toMatchObject({ code: 500, step: path === detailPath ? 'futures-detail' : 'futures-ticker' });
+  });
+  it('regression: MEXC refusing contract/detail as too frequent (510) hides neither positions nor equity', async () => {
+    // Production 2026-12-24/25: HTTP 200 with code 510 on every page open dropped the whole futures block.
+    const f = fixture(), data = documentedFuturesResponses(); // positions without their own PnL
+    let refused = 0;
+    data[detailPath] = () => { refused++; return Response.json({ success: false, code: 510, message: 'too frequent' }); };
+    f.setFutures(data);
+    const { futures } = (await f.handler()(connect)).body.data;
+    expect(futures).toMatchObject({ status: 'ok', account: { equity: '1000.12', unrealized: '-12.34' }, positions: [
+      { symbol: 'BTC_USDT', contracts: '5', size: null, markPrice: '59000', unrealized: null },
+      { symbol: 'ETH_USDT', contracts: '2.5', size: null, markPrice: '3450', unrealized: null }] });
+    expect(refused).toBe(2); // one delayed retry, no loop
+    expect(validateMexcFutures(futures)).toEqual(futures);
+  });
+  it('tries a too-frequent read once more, then remembers contract sizes instead of asking again', async () => {
+    const f = fixture(), data = futuresResponses();
+    const answer = publicList(data[detailPath] as Record<string, unknown>[], 0);
+    let reads = 0;
+    data[detailPath] = (input: RequestInfo | URL) => ++reads === 1 ? Response.json({ success: false, code: 510 }) : answer(input);
+    f.setFutures(data);
+    const sizes = (body: { data: { futures: { positions: { size: string }[] } } }) => body.data.futures.positions.map((p) => p.size);
+    const handler = f.handler();
+    expect(sizes((await handler(connect)).body)).toEqual(['0.0005', '0.025']);
+    expect(reads).toBe(2);
+    f.advance();
+    const again = await handler({ action: 'holdings.mexc.sync', accountId: MEXC_ACCOUNT.id });
+    expect(again.status).toBe(200);
+    expect(sizes(again.body)).toEqual(['0.0005', '0.025']);
+    expect(reads).toBe(2);
   });
   it.each([null, {}, 'PRIVATE_BAD_FIELD'])(
     'rejects a malformed positions container %j without logging its contents',
@@ -635,13 +666,11 @@ describe('read-only Futures V1', () => {
       '0.0005',
       '0.025',
     ]);
-    // The oversized unfiltered list (the production failure) is never requested.
-    const unfiltered = f.upstream.filter(
-      (c) =>
-        [detailPath, tickerPath].includes(new URL(c.url).pathname) &&
-        !new URL(c.url).searchParams.has('symbol'),
-    );
-    expect(unfiltered).toHaveLength(0);
+    // Sizes of several contracts take one list request (one each was refused as too frequent);
+    // the oversized price list is never requested.
+    const unfiltered = f.upstream.map((c) => new URL(c.url)).filter((u) =>
+      [detailPath, tickerPath].includes(u.pathname) && !u.searchParams.has('symbol'));
+    expect(unfiltered.map((u) => u.pathname)).toEqual([detailPath]);
     expect(warnings).toEqual([]);
   });
   it('accepts a per-symbol answer wrapped as a one-row array as well as a single object', async () => {
@@ -667,14 +696,14 @@ describe('read-only Futures V1', () => {
     f.setFutures(data);
     const response = await f.handler()(connect);
     expect(response.status).toBe(200);
-    expect(response.body.data.futures.status).toBe('unavailable');
+    expect(response.body.data.futures.positions.map((p: { markPrice: unknown }) => p.markPrice)).toEqual([null, null]);
     expect(warnings).toHaveLength(1);
     expect(JSON.parse(warnings[0]!)).toMatchObject({
-      step: 'futures-detail',
+      step: 'futures-ticker',
       reason: 'invalid-response',
     });
   });
-  it('caps per-symbol concurrency for 20 distinct symbols and still avoids the full lists', async () => {
+  it('caps per-symbol concurrency for 20 distinct symbols and reads their sizes in one request', async () => {
     const f = fixture(),
       data = manyFuturesResponses(20);
     let active = 0,
@@ -695,10 +724,10 @@ describe('read-only Futures V1', () => {
     expect(response.body.data.futures.status).toBe('ok');
     expect(response.body.data.futures.positions).toHaveLength(20);
     const publicCalls = f.upstream.filter((c) => [detailPath, tickerPath].includes(new URL(c.url).pathname));
-    expect(publicCalls).toHaveLength(40);
-    expect(publicCalls.every((c) => new URL(c.url).searchParams.has('symbol'))).toBe(true);
+    expect(publicCalls).toHaveLength(21);
+    expect(publicCalls.filter((c) => !new URL(c.url).searchParams.has('symbol')).map((c) => new URL(c.url).pathname)).toEqual([detailPath]);
     expect(peak).toBeGreaterThan(1);
-    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBeLessThanOrEqual(5); // four prices beside the one size list
   });
   it('stops the remaining per-symbol lookups after the first failure and logs it once', async () => {
     const f = fixture(),
@@ -707,13 +736,14 @@ describe('read-only Futures V1', () => {
     f.setFutures(data);
     const response = await f.handler()(connect);
     expect(response.status).toBe(200);
-    expect(response.body.data.futures.status).toBe('unavailable');
+    expect(response.body.data.futures.positions).toHaveLength(12);
+    expect(response.body.data.futures.positions[0]).toMatchObject({ size: '0.0005', markPrice: null, unrealized: '-0.5' });
     expect(
       f.upstream.filter((c) => [detailPath, tickerPath].includes(new URL(c.url).pathname)).length,
-    ).toBeLessThan(24);
+    ).toBeLessThan(13);
     expect(warnings).toHaveLength(1);
     expect(JSON.parse(warnings[0]!)).toMatchObject({
-      step: 'futures-detail',
+      step: 'futures-ticker',
       reason: 'upstream-http',
     });
   });
@@ -750,7 +780,8 @@ describe('read-only Futures V1', () => {
       f.setFutures(data);
       const response = await f.handler()(connect);
       expect(response.status).toBe(200);
-      expect(response.body.data.futures.status).toBe('unavailable');
+      expect(response.body.data.futures.positions).toHaveLength(21);
+      expect(response.body.data.futures.positions[0]).toMatchObject({ size: null, markPrice: '59000' });
       expect(warnings).toHaveLength(1);
       expect(JSON.parse(warnings[0]!)).toMatchObject({
         step: 'futures-detail',
@@ -765,9 +796,9 @@ describe('read-only Futures V1', () => {
     f.setFutures(data);
     const response = await f.handler()(connect);
     expect(response.status).toBe(200);
-    expect(response.body.data.futures.status).toBe('unavailable');
+    expect(response.body.data.futures.positions[0]).toMatchObject({ size: '0.0005', markPrice: null });
     expect(JSON.parse(warnings[0]!)).toMatchObject({
-      step: 'futures-detail',
+      step: 'futures-ticker',
       reason: 'response-size-or-empty',
     });
   });

@@ -42,6 +42,7 @@ import { retainQuotes, retainRates } from './quoteRetention';
 import { useFuturesRefresh } from './useFuturesRefresh';
 import { mexcStore } from './mexc';
 import { useMexcCatalog } from './mexcCatalog';
+import { completePositions } from './mexcPositions';
 import { HiddenHoldings, VisibilitySettings } from './HoldingsVisibility';
 import {
   forgetAccount,
@@ -227,6 +228,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     return holding.market !== 'CRYPTO' && close && (!fallback || close.asOf > fallback.asOf) ? close : fallback;
   };
   const mexcCatalog = useMexcCatalog(document.accounts.some(({ account }) => account.broker === 'mexc'));
+  const accountFutures = Object.fromEntries(Object.entries(mexcSnapshot.accountFutures)
+    .map(([id, futures]) => [id, completePositions(futures, mexcCatalog?.contractSizes)]));
   const closingRows = document.accounts.flatMap(entry => entry.holdings.map(holding => {
     const quote = closeQuote(holding);
     const result = valueHolding(holding, quote, costs);
@@ -251,7 +254,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       return [
         [
           c.accountId,
-          exchangeMetrics(adjustedPrincipal(account), c, mexcSnapshot.accountFutures[c.accountId], {
+          exchangeMetrics(adjustedPrincipal(account), c, accountFutures[c.accountId], {
             failed: mexcSnapshot.futuresErrors[c.accountId],
             spotFailed: !!mexcSnapshot.accountErrors[c.accountId],
             skippedAssets: mexcSnapshot.accountSkippedAssets[c.accountId] ?? null,
@@ -305,7 +308,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       // Use the resolved stock tickers, not token/contract IDs; never include a crypto pair in the stock navigator.
       const stocks = (fromTotal ? document.accounts : shownAccounts).flatMap(({ account }) => {
         const futures = account.broker === 'mexc' &&
-          mexcSnapshot.state.connections.some(c => c.accountId === account.id) && mexcSnapshot.accountFutures[account.id];
+          mexcSnapshot.state.connections.some(c => c.accountId === account.id) && accountFutures[account.id];
         const targets = [
           ...(futures && futures.status === 'ok' ? futures.positions.map(p => mexcChartTarget('futures', p.symbol, mexcCatalog)) : []),
           ...rowsOf(account.id).map(row => row.target),
@@ -451,7 +454,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 <MexcFuturesPanel
                   catalog={mexcCatalog}
                   onOpen={openTarget}
-                  futures={mexcSnapshot.accountFutures[entry.account.id]}
+                  futures={accountFutures[entry.account.id]}
                   loading={mexcSnapshot.futuresLoading[entry.account.id]}
                   failed={mexcSnapshot.futuresErrors[entry.account.id]}
                   updatedAt={mexcSnapshot.futuresUpdatedAt[entry.account.id]}
@@ -498,7 +501,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
           rates={rates}
           futures={mexcSnapshot.state.connections.map((c) => ({
             id: c.accountId,
-            data: mexcSnapshot.accountFutures[c.accountId],
+            data: accountFutures[c.accountId],
             failed: mexcSnapshot.futuresErrors[c.accountId],
             at: mexcSnapshot.futuresUpdatedAt[c.accountId],
           }))}

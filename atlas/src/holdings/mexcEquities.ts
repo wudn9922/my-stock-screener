@@ -119,6 +119,9 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   // https://www.mexc.com/announcements/new-listings?page=258
   ['AMDLSTOCK', 'AMDL'], ['CISTOCK', 'CI'], ['MAGSSTOCK', 'MAGS'], ['MDLNSTOCK', 'MDLN'],
   ['NIOSTOCK', 'NIO'], ['SSPCSTOCK', 'SSPC'],
+  // AT&T: the base asset of this contract is AT&T Inc. (NYSE:T).
+  // https://defillama.com/rwa/perps/contract/mexc:tstock_usdt
+  ['TSTOCK', 'T'],
   // Exact contracts from the MEXC futures listings:
   // https://www.mexc.com/futures/PYPLSTOCK_USDT
   // https://www.mexc.com/futures/IWM_USDT

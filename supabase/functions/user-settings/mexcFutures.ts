@@ -9,7 +9,7 @@ import {
 
 // Official Futures V1 REST domain since 2026-01-19. Never accept a caller-supplied URL.
 export const MEXC_FUTURES_ORIGIN = 'https://api.mexc.com';
-export type FuturesStep = 'futures-assets' | 'futures-positions' | 'futures-detail' | 'futures-history';
+export type FuturesStep = 'futures-assets' | 'futures-positions' | 'futures-detail' | 'futures-ticker' | 'futures-history';
 type Diagnostic = (step: FuturesStep, status: number | null, value: unknown, reason: string) => void;
 interface Credentials {
   apiKey: string;
@@ -30,6 +30,17 @@ export const FUTURES_FULL_LIST_CAP = 8 * 1024 * 1024;
 /** Above this many distinct held symbols, per-symbol reads would not fit the shared deadline. */
 export const FUTURES_PER_SYMBOL_LIMIT = 20;
 export const FUTURES_CONCURRENCY = 4;
+/** MEXC answers HTTP 200 with this code when requests come too fast; limits count in two-second windows. */
+const TOO_FREQUENT = 510;
+export const FUTURES_RETRY_MS = 2100;
+/** The public extras get their own budget, so a slow list cannot use up the time left to save the sync. */
+const PUBLIC_BUDGET_MS = 5500;
+/** Contract sizes almost never change: a warm instance does not ask the exchange again. */
+const SIZE_TTL_MS = 6 * 3600_000;
+const contractSizes = new Map<string, { value: string; at: number }>();
+export function clearContractSizes() {
+  contractSizes.clear();
+}
 const SCALE = 10n ** 18n;
 const positionKeys = new Set([
   'positionId', 'symbol', 'positionType', 'openType', 'state', 'holdVol', 'frozenVol', 'closeVol',
@@ -191,7 +202,7 @@ async function mapLimited<T, R>(items: readonly T[], limit: number, task: (item:
   return results;
 }
 class ReadFailure extends Error {
-  constructor(readonly permission: boolean) {
+  constructor(readonly permission: boolean, readonly tooFrequent = false) {
     super('Futures unavailable');
   }
 }
@@ -270,7 +281,7 @@ export function mexcFuturesReader(auth: Credentials, fetcher: typeof fetch, sign
         privateRead &&
         (response.status === 403 ||
           (typeof envelope.code === 'number' && [511, 701, 703].includes(envelope.code)));
-      if (!response.ok || envelope.success !== true || envelope.code !== 0) throw new ReadFailure(permission);
+      if (!response.ok || envelope.success !== true || envelope.code !== 0) throw new ReadFailure(permission, envelope.code === TOO_FREQUENT);
       return { data: holdingsObject(futuresJson(text)).data, status };
     } catch (error) {
       report(
@@ -294,7 +305,17 @@ export async function readMexcFutures(
   diagnostic: Diagnostic,
 ): Promise<MexcFutures> {
   if (!permitted) return { status: 'no-permission' };
-  const read = mexcFuturesReader(auth, fetcher, signal, now, diagnostic);
+  const readOnce = mexcFuturesReader(auth, fetcher, signal, now, diagnostic);
+  /** One more try after the exchange's window when it only said "too fast". */
+  const read: typeof readOnce = async (path, step, options) => {
+    try {
+      return await readOnce(path, step, options);
+    } catch (error) {
+      if (!(error instanceof ReadFailure) || !error.tooFrequent) throw error;
+      await abortable(new Promise((resolve) => setTimeout(resolve, FUTURES_RETRY_MS)), options?.readSignal ?? signal);
+      return readOnce(path, step, options);
+    }
+  };
   const parse = <T>(
     step: FuturesStep,
     response: { data: unknown; status: number },
@@ -386,74 +407,68 @@ export async function readMexcFutures(
       const rows = Array.isArray(data) ? data : [data];
       if (rows.length > 20000) throw new Error();
       const result = new Map<string, string>();
+      const repeated = new Set<string>();
       for (const raw of rows) {
-        const row = holdingsObject(raw);
+        const row = raw && typeof raw === 'object' ? raw as Record<string, unknown> : {};
         if (typeof row.symbol !== 'string' || !symbols.has(row.symbol)) continue;
-        if (result.has(row.symbol)) throw new Error();
-        result.set(row.symbol, sourceDecimal(row[field], false, true));
+        if (result.has(row.symbol)) repeated.add(row.symbol);
+        try { result.set(row.symbol, sourceDecimal(row[field], false, true)); }
+        catch { /* One unreadable contract does not hide the others. */ }
       }
-      if (result.size !== symbols.size) throw new Error();
+      for (const symbol of repeated) result.delete(symbol);
+      if (!result.size) throw new Error();
       return result;
     };
+    const readSignal = AbortSignal.any([signal, AbortSignal.timeout(PUBLIC_BUDGET_MS)]);
     const sizes = new Map<string, string>(),
       prices = new Map<string, string>();
-    const sources = [
-      { path: '/api/v1/contract/detail', field: 'contractSize', into: sizes },
-      { path: '/api/v1/contract/ticker', field: 'fairPrice', into: prices },
-    ] as const;
-    if (wanted.length <= FUTURES_PER_SYMBOL_LIMIT) {
-      // Only the held contracts: the unfiltered lists outgrew the 2 MiB response cap.
-      const child = new AbortController(),
-        stop = () => child.abort();
-      signal.addEventListener('abort', stop, { once: true });
-      if (signal.aborted) stop();
+    // These two public lists only add coin size and mark price. A refused or unreadable one must never
+    // hide the positions or the account equity, which the private reads above already proved.
+    const readSizes = async () => {
+      for (const symbol of wanted) {
+        const saved = contractSizes.get(symbol);
+        if (saved && now() - saved.at < SIZE_TTL_MS && now() >= saved.at) sizes.set(symbol, saved.value);
+      }
+      const missing = wanted.filter((symbol) => !sizes.has(symbol));
+      if (!missing.length) return;
+      // One request whatever the number of contracts: one request each was refused as too frequent.
+      const response = await read('/api/v1/contract/detail', 'futures-detail',
+        missing.length === 1 ? { query: { symbol: missing[0]! }, readSignal } : { cap: FUTURES_FULL_LIST_CAP, readSignal });
+      for (const [symbol, value] of parse('futures-detail', response, (data) => lookup(data, 'contractSize', new Set(missing)))) {
+        sizes.set(symbol, value);
+        contractSizes.set(symbol, { value, at: now() });
+      }
+    };
+    const readPrices = async () => {
+      if (wanted.length > FUTURES_PER_SYMBOL_LIMIT) {
+        const response = await read('/api/v1/contract/ticker', 'futures-ticker', { cap: FUTURES_FULL_LIST_CAP, readSignal });
+        for (const [symbol, value] of parse('futures-ticker', response, (data) => lookup(data, 'fairPrice', new Set(wanted))))
+          prices.set(symbol, value);
+        return;
+      }
       let reported = false;
       const once: Diagnostic = (...event) => {
         if (reported) return;
         reported = true;
         diagnostic(...event);
       };
-      try {
-        await mapLimited(
-          wanted.flatMap((symbol) => sources.map((source) => ({ symbol, ...source }))),
-          FUTURES_CONCURRENCY,
-          async ({ symbol, path, field, into }) => {
-            try {
-              const response = await read(path, 'futures-detail', {
-                query: { symbol },
-                readSignal: child.signal,
-                report: once,
-              });
-              const value = parse('futures-detail', response, (data) => lookup(data, field, new Set([symbol])), once);
-              into.set(symbol, value.get(symbol)!);
-            } catch (error) {
-              // read/parse already reported it; abort the other in-flight lookups (their logs are suppressed).
-              stop();
-              throw error;
-            }
-          },
-        );
-      } finally {
-        signal.removeEventListener('abort', stop);
-      }
-    } else {
-      // Too many symbols for per-symbol reads inside the shared deadline: read each public list once.
-      const symbols = new Set(wanted);
-      for (const { path, field, into } of sources) {
-        const response = await read(path, 'futures-detail', { cap: FUTURES_FULL_LIST_CAP });
-        for (const [symbol, value] of parse('futures-detail', response, (data) => lookup(data, field, symbols)))
-          into.set(symbol, value);
-      }
-    }
+      await mapLimited(wanted, FUTURES_CONCURRENCY, async (symbol) => {
+        const response = await read('/api/v1/contract/ticker', 'futures-ticker', { query: { symbol }, report: once, readSignal });
+        const value = parse('futures-ticker', response, (data) => lookup(data, 'fairPrice', new Set([symbol])), once);
+        prices.set(symbol, value.get(symbol)!);
+      });
+    };
+    await Promise.allSettled([readSizes(), readPrices()]);
     const positions = pending.flatMap((p): MexcFuturesPosition[] => {
       try {
-        const contractSize = sizes.get(p.symbol)!, markPrice = prices.get(p.symbol)!;
-        const size = positionField('contractSize', () => contractAmount(p.contracts, contractSize));
-        const unrealized = p.reportedUnrealized ?? positionField('unRealizedPnl', () => {
+        const contractSize = sizes.get(p.symbol) ?? null, markPrice = prices.get(p.symbol) ?? null;
+        const size = contractSize === null ? null
+          : positionField('contractSize', () => contractAmount(p.contracts, contractSize));
+        const unrealized = p.reportedUnrealized ?? (contractSize === null || markPrice === null ? null : positionField('unRealizedPnl', () => {
           const difference = units(markPrice) - units(p.entryPrice);
           const product = difference * units(p.contracts) * units(contractSize);
           return sourceDecimal(roundedFuturesRatio(p.side === 'long' ? product : -product, SCALE * SCALE * SCALE, 8), true);
-        });
+        }));
         const candidate = { symbol: p.symbol, side: p.side, marginMode: p.marginMode, contracts: p.contracts,
           size, entryPrice: p.entryPrice, markPrice, leverage: p.leverage, margin: p.margin,
           unrealized, liquidationPrice: p.liquidationPrice,

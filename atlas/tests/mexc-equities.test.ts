@@ -19,6 +19,7 @@ describe('MEXC equity identity', () => {
 
   it.each([
     ['AAPLSTOCK_USDT', 'AAPL'],
+    ['TSTOCK_USDT', 'T'],
     ['NVIDIA_USDT', 'NVDA'],
     ['TESLA_USDT', 'TSLA'],
     ['COINBASE_USDT', 'COIN'],

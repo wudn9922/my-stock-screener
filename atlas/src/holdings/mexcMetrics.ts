@@ -51,6 +51,7 @@ export function exchangeMetrics(
   // An asset whose name cannot be stored still has a price: count it instead of hiding the whole total.
   if (opts.skippedAssets === null || (opts.skippedAssets && !opts.skippedValue)) return result;
   const skipped = opts.skippedAssets ? opts.skippedValue! : undefined;
+  let unpriced = 0;
   let value = new Money(futures.account.equity).plus(skipped?.usdt ?? 0);
   for (const b of connection.balances) {
     if (b.asset === 'USDT') {
@@ -58,11 +59,17 @@ export function exchangeMetrics(
       continue;
     }
     const quote = connection.quotes[b.symbol];
-    if (!quote || opts.retained?.includes(b.symbol)) return result;
+    if (opts.retained?.includes(b.symbol)) return result;
+    // The ticker lists every market: a coin without one (an airdrop) has no USDT price and is reported
+    // as left out, instead of hiding the whole account total for as long as it is held.
+    if (!quote) {
+      unpriced++;
+      continue;
+    }
     value = value.plus(new Money(b.quantity).times(quote.price));
   }
   result.total = decimalText(value);
-  result.skipped = skipped;
+  result.skipped = unpriced ? { usdt: skipped?.usdt ?? '0', unpriced: (skipped?.unpriced ?? 0) + unpriced } : skipped;
   if (principal && new Money(principal).gt(0))
     result.percent = decimalText(value.minus(principal).div(principal).times(100));
   return result;

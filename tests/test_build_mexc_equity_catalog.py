@@ -140,9 +140,39 @@ class MexcCatalogueTest(unittest.TestCase):
             return inputs[url]
         with patch.object(mexc, 'MAX_PRODUCTS', 2):
             built = mexc.build(get, NOW, EMPTY)
-        self.assertEqual(selected, ['ATISTOCK_USDT', 'KRE_USDT'])
+        # ATISTOCK names its ticker in the live contract itself; only the bare KRE needs its product page.
+        self.assertEqual(selected, ['KRE_USDT'])
         self.assertEqual({r['pair']:r['symbol'] for r in built['rows'] if r['market']=='futures'},
-                         {'ATISTOCK_USDT':'ATI'})
+                         {'ATISTOCK_USDT':'ATI', 'ZZZSTOCK_USDT':'ZZZ'})
+
+    def test_every_live_stock_contract_named_after_a_listed_ticker_is_linked_at_once(self):
+        # TSTOCK_USDT (AT&T) opened the crypto chart for weeks: 12 product pages a day never reached it.
+        inputs = sources()
+        contracts = json.loads(inputs[mexc.FUTURES])
+        tags = ['mc-trade-zone-Stock', 'mc-trade-zone-usstocks']
+        def contract(pair, name, number, **change):
+            return {'symbol': pair + '_USDT', 'baseCoin': pair, 'baseCoinName': name, 'displayNameEn': name + '_USDT PERPETUAL',
+                    'state': 0, 'futureType': 1, 'id': number, 'quoteCoin': 'USDT', 'settleCoin': 'USDT',
+                    'conceptPlate': tags, 'contractSize': 0.1, **change}
+        contracts['data'] += [contract(f'S{chr(65 + i // 26)}{chr(65 + i % 26)}STOCK', f'S{chr(65 + i // 26)}{chr(65 + i % 26)}', 50000 + i)
+                              for i in range(40)]
+        contracts['data'] += [contract('TSTOCK', 'T', 60001, contractSize=1e-05), contract('NOTUSSTOCK', 'NOTUS', 60002),
+                              contract('NEWSTOCK', 'NEW', 60003, conceptPlate=['mc-trade-zone-Meme']),
+                              contract('OTHERSTOCK', 'NEW', 60004)]
+        next(row for row in contracts['data'] if row['symbol'] == 'ARGXSTOCK_USDT').update(contract('ARGXSTOCK', 'ARGX', 128))
+        inputs[mexc.FUTURES] = json.dumps(contracts)
+        inputs[mexc.ORIGIN + '/futures/OTHERSTOCK_USDT'] = '<h1>NEWUSDT Perpetual Another company</h1>'
+        inputs[mexc.NYSE_NASDAQ + 'otherlisted.txt'] += '\nT|AT&T Inc.|N|N' + ''.join(
+            f'\nS{chr(65 + i // 26)}{chr(65 + i % 26)}|Issuer {i} Class A Common Stock|N|N' for i in range(40))
+        built = mexc.build(lambda url: inputs[url], NOW, EMPTY)
+        linked = {row['pair']: row['symbol'] for row in built['rows'] if row['market'] == 'futures'}
+        self.assertEqual(linked['TSTOCK_USDT'], 'T')
+        self.assertEqual(len(linked), 42)  # 40 + AT&T + the announced ALKS, all on the first day
+        self.assertEqual(set(linked) & {'NOTUSSTOCK_USDT', 'NEWSTOCK_USDT', 'OTHERSTOCK_USDT', 'ARGXSTOCK_USDT'}, set())
+        self.assertEqual((built['contractSizes']['TSTOCK_USDT'], built['contractSizes']['SAASTOCK_USDT']), ('0.00001', '0.1'))
+        # A day without the contract list keeps the last sizes.
+        inputs[mexc.FUTURES] = '{}'
+        self.assertEqual(mexc.build(lambda url: inputs[url], NOW, built)['contractSizes'], built['contractSizes'])
 
     def test_explicit_ambiguous_share_class_cannot_be_linked(self):
         inputs = sources()
