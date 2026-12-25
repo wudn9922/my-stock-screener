@@ -36,6 +36,21 @@ def labels(periods):
     return {item["end"]: (item.get("fy"), item.get("fq")) for item in periods}
 
 
+def aapl_label_fixture():
+    """Fixed correctly labeled AAPL periods (Sep fiscal year-end), independent of later ingestion."""
+    return {
+        "symbol": "AAPL",
+        "fyEndMonth": 9,
+        "annual": {"end": ["2025-09-27", "2026-09-30"], "fy": [2025, 2026], "src": ["sec", "yahoo"],
+                   "values": {}},
+        "quarterly": {
+            "end": ["2025-09-27", "2025-12-27", "2026-03-28", "2026-06-27", "2026-09-30"],
+            "fy": [2025, 2026, 2026, 2026, 2026], "fq": [4, 1, 2, 3, 4],
+            "src": ["sec", "sec", "sec", "sec", "yahoo"], "values": {},
+        },
+    }
+
+
 def q4_eps_document(*, derived, q4_eps=2.5):
     ends = ["2023-03-31", "2023-06-30", "2023-09-30", "2023-12-31"]
     return {
@@ -95,7 +110,7 @@ class FiscalPeriodRepairTests(unittest.TestCase):
                       [{"end": item["end"], "fy": item["fy"]} for item in annual])
 
     def test_calendar_year_filer_has_no_label_changes(self):
-        doc = document("AAPL")
+        doc = aapl_label_fixture()
         before_annual = stored_items(doc, "annual")
         before_quarterly = stored_items(doc, "quarterly")
         annual, quarterly = proposed(doc)
@@ -103,7 +118,7 @@ class FiscalPeriodRepairTests(unittest.TestCase):
         self.assertEqual(labels(before_quarterly), labels(quarterly))
 
     def test_unflagged_file_has_no_existing_quarter_label_targets(self):
-        doc = document("AAPL")
+        doc = aapl_label_fixture()
         annual = stored_items(doc, "annual")
         quarterly = stored_items(doc, "quarterly")
         targets = fin.fiscal_label_eligible_ends(annual, quarterly)
@@ -111,6 +126,30 @@ class FiscalPeriodRepairTests(unittest.TestCase):
         before = labels(quarterly)
         fin.assign_fiscal_labels(annual, quarterly, eligible_quarter_ends=targets)
         self.assertEqual(labels(quarterly), before)
+
+    def test_same_displayed_year_end_without_quarter_receipt_uses_annual_receipt(self):
+        for symbol, actual in (("AAPL", "2026-09-26"), ("QCOM", "2026-09-27"), ("SWKS", "2026-10-02")):
+            with self.subTest(symbol=symbol):
+                # Yahoo dates may sit on either side of the SEC actual annual close.
+                annual = [{"end": "2025-09-30", "src": "sec"},
+                          {"end": "2026-09-30", "src": "yahoo", "extra": {"secEnd": actual}}]
+                quarterly = [{"end": "2026-06-30", "fy": 2026, "fq": 3, "src": "yahoo"},
+                             {"end": "2026-09-30", "fy": 2027, "fq": 1, "src": "yahoo"}]
+                eligible = fin.fiscal_label_eligible_ends(annual, quarterly)
+                self.assertEqual(eligible, {"2026-09-30"})
+                fin.assign_fiscal_labels(annual, quarterly, prefer_sec=True, eligible_quarter_ends=eligible)
+                self.assertEqual(labels(quarterly), {"2026-06-30": (2026, 3), "2026-09-30": (2026, 4)})
+                self.assertEqual(quarterly[-1]["end"], "2026-09-30")
+                self.assertNotIn("extra", quarterly[-1])  # labeling is not creating a SEC filing receipt
+
+    def test_existing_quarter_receipt_and_non_matching_dates_are_not_replaced(self):
+        annual = [{"end": "2026-09-30", "src": "yahoo", "extra": {"secEnd": "2026-09-26"}}]
+        quarterly = [{"end": "2026-09-30", "src": "sec", "extra": {"secEnd": "2026-09-30"}},
+                     {"end": "2026-09-29", "src": "yahoo"}]
+        fin.assign_fiscal_labels(annual, quarterly, prefer_sec=True)
+        self.assertEqual(labels(quarterly), {"2026-09-30": (2027, 1), "2026-09-29": (2027, 1)})
+        fin.assign_fiscal_labels(annual, quarterly, prefer_sec=False)
+        self.assertEqual(labels(quarterly), {"2026-09-30": (2026, 4), "2026-09-29": (2026, 4)})
 
     def test_no_annual_periods_keep_the_callers_current_behavior(self):
         quarter = [{"end": "2023-01-07", "fy": None, "fq": None, "values": {}}]

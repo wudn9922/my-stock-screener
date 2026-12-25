@@ -1384,8 +1384,11 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
 
     anchors = []
     confirmed = []
+    annual_actual_ends = {}
     for item in annual:
         end = (row_actual_end(item) if prefer_sec else item["end"])
+        if prefer_sec and (item.get("extra") or {}).get("secEnd"):
+            annual_actual_ends[item["end"]] = end
         item["fy"] = fiscal_year(end)
         day = parse_day(end)
         if day is not None:
@@ -1412,6 +1415,10 @@ def assign_fiscal_labels(annual, quarterly, fallback_end_month=None, eligible_qu
     eligible = None if eligible_quarter_ends is None else set(eligible_quarter_ends)
     for item in quarterly:
         end = row_actual_end(item) if prefer_sec else item["end"]
+        if prefer_sec and not (item.get("extra") or {}).get("secEnd"):
+            # A fiscal year-end quarter with the same displayed date belongs to that annual
+            # filing's confirmed actual end, even when Yahoo's month-end differs by a few days.
+            end = annual_actual_ends.get(item["end"], end)
         quarter_day = parse_day(end)
         if transition_end and quarter_day > transition_end and not any(
                 transition_end < anchor[0] <= quarter_day for anchor in confirmed):

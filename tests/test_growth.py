@@ -598,10 +598,9 @@ class RepoDataTest(unittest.TestCase):
             out = os.path.join(tmp, "growth.json")
             summary = growth.run(directory, out, NOW)
             self.assertEqual(summary["unreadable"], [])
-            # Quarterly YoY runs to 12 quarters (QUARTER_SLOTS) and annual to 10 years (YEAR_SLOTS): the 2026-10-16
-            # financials give about 1.02 MB (743 KB with 4 quarters). With the FinMind Taiwan statements the output is
-            # about 1.49 MB. 1,600,000 B leaves a small margin.
-            self.assertLess(summary["bytes"], 1_600_000)
+            # 2026-12-25: roughly 15 years of financial statement history gives 1,607,162 B for 6,733 stocks
+            # (~464 KB compressed). 1,750,000 B leaves room while preserving the same slots and columns.
+            self.assertLess(summary["bytes"], 1_750_000)
             with open(out, encoding="utf-8") as file:
                 data = json.load(file)
         markets = {growth.market_of(row[0]) for row in data["rows"]}

@@ -77,6 +77,32 @@ class EditorTests(unittest.TestCase):
         self.assertFalse(missing("公司營收同比成長達到27%。"))
         self.assertFalse(missing("", quantitativeCitations=[]))
 
+    def test_current_growth_natural_wording_and_half_point_tolerance_through_editor(self):
+        receipt = q.source_row("demand-drop", q.DEMAND_SOURCE, URL, BASE["end"],
+                               "假設營收轉弱，全年淨利約少 10.0%。公司營收目前年增 27.1%。", "10.0%", .1)
+        sources = q.EvidenceNews([], [dict(receipt, id="Q1", currentRevenueGrowthPct=27.1)])
+        supplied = json.dumps({"company": {"baseline": BASE}, "quantitative": sources.quantitative}, ensure_ascii=False)
+        examples = (
+            ("營收仍在成長 27.1%", True), ("營收年增約 27%", True), ("營收目前仍比去年同期多 27.1%", True),
+            ("若營收成長 27.1%", False), ("去年營收成長 27.1%", False), ("營收年增 25%", False),
+            ("營收去年成長 27.1%", False), ("營收上一季成長27.1%", False), ("上一季營收成長27.1%", False),
+            ("營收預計成長 27.1%", False), ("營收年增26.6%", True), ("營收成長27.6%", True),
+            ("營收年增26.5%", False), ("營收成長27.7%", False),
+        )
+        for sentence, valid in examples:
+            with self.subTest(sentence=sentence):
+                self.assertEqual(pe.states_revenue_growth(sentence, 27.1), valid)
+                answer = dict(concern="需求轉弱", evidence=sentence + "。假設營收轉弱，全年淨利約少10.0%。",
+                              affectedEarningsRatio=.1, quantitativeCitations=[dict(receipt, id="Q1")], news=[])
+                faults = pe.draft_faults(answer, sources, supplied, today=DAY)
+                self.assertEqual(not any("still growing" in f for f in faults), valid)
+                if valid:
+                    self.assertFalse(any("not in the input" in f for f in faults))
+        self.assertTrue(any("not in the input" in f and "27.6%" in f for f in pe.draft_faults(
+            dict(concern="需求轉弱", evidence="營收成長27.6%。毛利率減27.6%。",
+                 affectedEarningsRatio=.1, quantitativeCitations=[dict(receipt, id="Q1")], news=[]),
+            sources, supplied, today=DAY)))
+
     def test_full_body_guidance_reaches_bounded_prompt_after_old_headlines_drop(self):
         # A synthetic exhibit verifies plumbing; the PR identifies the separate real SEC replays.
         outlook = "Including the acquired business, we now expect fiscal 2027 revenue of $45 million, up from $40 million."

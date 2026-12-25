@@ -2537,10 +2537,10 @@ COUNTER_DATE = re.compile(
     r"|(?P<ny>\d{4})[-/](?P<nm>\d{1,2})(?:[-/](?P<nd>\d{1,2}))?(?![\d/-])"
     r"|(?<![\d/])(?P<sm>\d{1,2})/(?P<sd>\d{1,2})(?![\d/]))")
 REVENUE_GROWTH = re.compile(
-    r"(?:營收|營業收入|銷售額|收入)[^。；，,%％\d]{0,16}?"
-    r"(?:年(?:增(?:幅|率)?|成長(?:率)?|成長幅度)|同比(?:增長|成長|增加)|"
-    r"(?:較|比|相較於?)\s*去年(?:同(?:期|季|月))?\s*(?:增加|成長|增長|增|高))"
-    r"\s*(?:長|加|幅度?|率)?\s*(?:仍|仍然)?\s*(?:為|達到?|約|近|逾|了|有|超過)?\s*\+?\s*(\d+(?:\.\d+)?)\s*[%％]")
+    r"(?:營收|營業收入|銷售額|收入)(?P<context>[^。；，,%％\d]{0,16}?)"
+    r"(?:(?<!去)年(?:增(?:幅|率)?|成長(?:率)?|成長幅度)|同比(?:增長|成長|增加)|成長|"
+    r"(?:較|比|相較於?)\s*去年(?:同(?:期|季|月))?\s*(?:增加|成長|增長|增|高|多))"
+    r"\s*(?:長|加|幅度?|率)?\s*(?:仍|仍然)?\s*(?:為|達到?|約|近|逾|了|有|超過)?\s*\+?\s*(?P<pct>\d+(?:\.\d+)?)\s*[%％]")
 INPUT_WORDS = re.compile(r"reported(?:Trend|Falls)|quantitative|monthlyRevenue|netIncome|YoY|TTM|segmentEvidence|\bnull\b")
 FIGURE = re.compile(r"(?<![\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?)\s*(%|％|個百分點|億|兆|百萬|萬|千萬|美元|元|倍)")
 
@@ -2610,14 +2610,19 @@ def stale_counterfact(evidence, supplied, today):
     return all(day < end for day in days)
 
 
-def states_revenue_growth(text, pct):
+def revenue_growth_numbers(text, pct):
     # The percentage must describe revenue growth, not the simulated loss, margin or event frequency.
-    for clause in re.split(r"[。；;！？\n]", text):
+    for segment in re.finditer(r"[^。；;！？\n]+", text):
+        clause = segment[0]
         for m in REVENUE_GROWTH.finditer(clause):
             before = clause[:m.start()].rsplit("，", 1)[-1]
-            if not re.search(r"假設|假如|如果|倘若|若|預期|預計|預測|去年|先前|上一季", before) and float(m[1]) == pct:
-                return True
-    return False
+            if (not re.search(r"假設|假如|如果|倘若|若|預期|預計|預測|去年|先前|上一季", before + m["context"])
+                    and abs(float(m["pct"]) - pct) <= 0.5):
+                yield segment.start() + m.start("pct"), segment.start() + m.end("pct")
+
+
+def states_revenue_growth(text, pct):
+    return next(revenue_growth_numbers(text, pct), None) is not None
 
 
 def draft_faults(answer, sources, supplied, *, today=None):
@@ -2629,10 +2634,14 @@ def draft_faults(answer, sources, supplied, *, today=None):
         sizes.setdefault("margin" if row["kind"] in MARGIN_KINDS else row["kind"], row)
     cited = {row["kind"] for row in answer["quantitativeCitations"]}
     cited_ids = {row.get("id") for row in answer["quantitativeCitations"] if row["kind"] == "demand-drop"}
+    narrative = concern + "。" + evidence
+    rounded_growth = {}
     for row in getattr(sources, "quantitative", ()):
         if row["kind"] == "demand-drop" and row.get("id") in cited_ids and (pct := row.get("currentRevenueGrowthPct")) is not None:
-            if not states_revenue_growth(concern + "。" + evidence, pct):
+            if not states_revenue_growth(narrative, pct):
                 faults.append(f"state that current revenue is still growing {pct:.1f}% year over year, despite the assumed demand decline")
+            for start, stop in revenue_growth_numbers(narrative, pct):
+                rounded_growth[start, stop] = f"{pct:.1f}"
     matches = [kind for kind, words in RISK_WORDS if re.search(words, concern)]
     fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
     mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
@@ -2649,7 +2658,11 @@ def draft_faults(answer, sources, supplied, *, today=None):
     loss = {row["number"] for row in answer["quantitativeCitations"]}
     if len({match[0] for match in FIGURE.finditer(evidence)} - loss) < 2:
         faults.append("give at least two reported figures with their dates before the 假設")
-    if odd := unsupported_figures(concern + evidence, supplied + (f" {ratio * 100:.1f}" if ratio is not None else "")):
+    # Allow the same half-point tolerance through the generic figure check, but only for the verified
+    # revenue-growth number at its own position. Unrelated percentages still need their own evidence.
+    for (start, stop), replacement in sorted(rounded_growth.items(), reverse=True):
+        narrative = narrative[:start] + replacement + narrative[stop:]
+    if odd := unsupported_figures(narrative, supplied + (f" {ratio * 100:.1f}" if ratio is not None else "")):
         faults.append("these figures are not in the input, so correct or drop them: " + ", ".join(odd[:4]))
     if evidence.count("。") < 4:
         faults.append("write 5 to 7 complete sentences in the asked order")
