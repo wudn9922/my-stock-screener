@@ -2,8 +2,10 @@ import { getStorageContextKey } from '../auth/storage';
 import { SinopacPanel } from './SinopacPanel';
 import { STATEMENT_BROKERS, StatementPanel, applyText, marketLabel, type StatementStatus } from './StatementPanel';
 import { holdingsContextApi } from './contextApi';
-import { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { listedUsSymbols } from '../app/dataSources';
 import { chartList } from '../app/listContext';
+import { worldAssetFor } from '../market-data/worldAssets';
 import type { PageProps } from '../pages/pageProps';
 import { accessState } from '../auth/access';
 import { ImportHoldings } from './ImportHoldings';
@@ -41,7 +43,7 @@ import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './Pr
 import { retainQuotes, retainRates } from './quoteRetention';
 import { useFuturesRefresh } from './useFuturesRefresh';
 import { mexcStore } from './mexc';
-import { useMexcCatalog } from './mexcCatalog';
+import { refreshMexcCatalog, useMexcCatalog } from './mexcCatalog';
 import { completePositions } from './mexcPositions';
 import { HiddenHoldings, VisibilitySettings } from './HoldingsVisibility';
 import {
@@ -73,6 +75,10 @@ const amount = formatAmount;
 // The link is scoped to the storage identity, account and broker (new links create a new account id).
 const statementResultKey = (context: string, accountId: string, broker: string) => JSON.stringify([context, accountId, broker]);
 
+/** A click never waits longer than this for a public file. */
+const soon = <T,>(file: Promise<T>) =>
+  Promise.race([file.catch(() => null), new Promise<null>(done => { setTimeout(() => done(null), 3000); })]);
+
 export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChart' | 'navigate'>) {
   const access = useSyncExternalStore(accessState.subscribe, accessState.getSnapshot);
   const store = holdingsStore();
@@ -84,6 +90,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   const [directory, setDirectory] = useState<ImportSymbol[] | null>(null),
     [directoryError, setDirectoryError] = useState(false),
     [directoryAttempt, setDirectoryAttempt] = useState(0);
+  const openRequest = useRef(0);
+  useEffect(() => () => { openRequest.current++; }, []);
   const viewStore = holdingsViewPreference();
   const viewPreference = useSyncExternalStore(viewStore.subscribe, viewStore.getSnapshot);
   const [sessionView, setSessionView] = useState<string | undefined>(),
@@ -228,12 +236,14 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     return holding.market !== 'CRYPTO' && close && (!fallback || close.asOf > fallback.asOf) ? close : fallback;
   };
   const mexcCatalog = useMexcCatalog(document.accounts.some(({ account }) => account.broker === 'mexc'));
+  const usStocks = useMemo(() => directory && new Set(directory.flatMap(row => row.market === 'US' ? [row.symbol] : [])), [directory]);
+  const contractTarget = (pair: string) => mexcChartTarget('futures', pair, mexcCatalog, usStocks);
   const accountFutures = Object.fromEntries(Object.entries(mexcSnapshot.accountFutures)
     .map(([id, futures]) => [id, completePositions(futures, mexcCatalog?.contractSizes)]));
   const closingRows = document.accounts.flatMap(entry => entry.holdings.map(holding => {
     const quote = closeQuote(holding);
     const result = valueHolding(holding, quote, costs);
-    return { holding, quote, result, target: holdingChartTarget(holding, entry.account.broker, mexcCatalog), hidden: hiddenReason(holding, entry.account, result.value, visibilityPreferences) };
+    return { holding, quote, result, target: holdingChartTarget(holding, entry.account.broker, mexcCatalog, usStocks), hidden: hiddenReason(holding, entry.account, result.value, visibilityPreferences) };
   }));
   // Determine subscriptions from the existing close-based visibility rules. Keeping this membership
   // stable during a live tick prevents a dust holding from oscillating between subscribe/unsubscribe.
@@ -301,19 +311,30 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   // Chart prev/next follows what is on screen: the viewed account, or every account in 全部帳號.
   const chartListName = selected ? `${selected.account.name} 持股` : '全部帳號持股';
   const openTarget = (target: HoldingChartTarget | null, fromTotal = false) => {
+    const request = ++openRequest.current;
+    if (target?.kind !== 'mexc' || mexcCatalog && usStocks) return showTarget(target, fromTotal);
+    // Positions appear before the public maps on a slow phone; wait for them rather than land on the exchange chart.
+    void Promise.all([soon(refreshMexcCatalog()), soon(listedUsSymbols())]).then(([catalog, stocks]) => {
+      if (request === openRequest.current)
+        showTarget(mexcChartTarget(target.market, target.pair, catalog ?? mexcCatalog, stocks ?? usStocks), fromTotal);
+    });
+  };
+  const showTarget = (target: HoldingChartTarget | null, fromTotal: boolean) => {
     if (!target) return;
-    if (target.kind === 'world') navigate({ page: 'world', view: 'commodities' });
+    const asset = target.kind === 'chart' && worldAssetFor(target.symbol);
+    if (asset) openChart({ symbol: asset.symbol, name: asset.name, tf: '1D' });
+    else if (target.kind === 'world') navigate({ page: 'world', view: 'commodities' });
     else if (target.kind === 'mexc') navigate({ page: 'mexc', market: target.market, pair: target.pair });
     else {
-      // Use the resolved stock tickers, not token/contract IDs; never include a crypto pair in the stock navigator.
+      // Use the resolved stock tickers, not token/contract IDs; never include a coin or commodity in the stock navigator.
       const stocks = (fromTotal ? document.accounts : shownAccounts).flatMap(({ account }) => {
         const futures = account.broker === 'mexc' &&
           mexcSnapshot.state.connections.some(c => c.accountId === account.id) && accountFutures[account.id];
         const targets = [
-          ...(futures && futures.status === 'ok' ? futures.positions.map(p => mexcChartTarget('futures', p.symbol, mexcCatalog)) : []),
+          ...(futures && futures.status === 'ok' ? futures.positions.map(p => contractTarget(p.symbol)) : []),
           ...rowsOf(account.id).map(row => row.target),
         ];
-        return targets.flatMap(item => item?.kind === 'chart' ? [{ symbol: item.symbol }] : []);
+        return targets.flatMap(item => item?.kind === 'chart' && !worldAssetFor(item.symbol) ? [{ symbol: item.symbol }] : []);
       });
       openChart({ symbol: target.symbol, list: chartList(fromTotal ? '全部帳號持股' : chartListName, stocks) });
     }
@@ -454,7 +475,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
-                  catalog={mexcCatalog}
+                  chartTarget={contractTarget}
                   onOpen={openTarget}
                   futures={accountFutures[entry.account.id]}
                   loading={mexcSnapshot.futuresLoading[entry.account.id]}
@@ -506,7 +527,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             at: mexcSnapshot.futuresUpdatedAt[c.accountId],
           }))}
           renderContractSymbol={(pair) => {
-            const target = mexcChartTarget('futures', pair, mexcCatalog);
+            const target = contractTarget(pair);
             return target ? <button type="button" className="text-button holdings-symbol"
               title={targetLabel(target)} aria-label={`持股總計：${pair}，${targetLabel(target)}`}
               onClick={() => openTarget(target, true)}>{pair}</button> : pair;

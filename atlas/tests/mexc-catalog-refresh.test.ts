@@ -33,7 +33,7 @@ describe('publication-backed MEXC equity routes', () => {
     expect(mexcChartTarget('futures', 'ANTHROPIC_USDT')).toEqual({ kind: 'chart', symbol: 'ANT' });
     expect(mexcChartTarget('futures', 'ANT_USDT')?.kind).toBe('mexc');
     expect(mexcChartTarget('spot', 'ANTHROPIC/USDT')?.kind).toBe('mexc');
-    expect(targetLabel(mexcChartTarget('futures', 'BTC_USDT'))).toBe('開啟 MEXC 圖表（此合約沒有上市股票）');
+    expect(targetLabel(mexcChartTarget('futures', 'ETH_USDT'))).toBe('開啟 MEXC 圖表（此合約沒有上市股票）');
     expect(targetLabel(mexcChartTarget('futures', 'ARGXSTOCK_USDT'))).toBe('開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   });
 

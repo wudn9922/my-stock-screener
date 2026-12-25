@@ -9,6 +9,11 @@ from lxml import html
 from scripts import build_mexc_equity_catalog as c
 
 
+# Contracts whose category tags and price units decide which existing chart they open.
+PAIRS = ('XAU_USDT', 'XAUT_USDT', 'SILVER_USDT', 'USOIL_USDT', 'UKOIL_USDT', 'COPPER_USDT', 'KOSPI_USDT', 'US30_USDT',
+         'KRE_USDT', 'COINBASE_USDT', 'ARGXSTOCK_USDT', 'BB_USDT')
+
+
 def probe(entry):
     label, url, kind = entry
     try:
@@ -16,14 +21,19 @@ def probe(entry):
         if kind in ('spot', 'futures'):
             doc = json.loads(raw)
             data = doc.get('symbols' if kind == 'spot' else 'data')
-            names = {'BTCUSDT', 'ETHUSDT', 'AAPLONUSDT', 'ANTHROPIC_USDT', 'ALKSSTOCK_USDT', 'AAPLSTOCK_USDT'}
+            names = {'BTCUSDT', 'ETHUSDT', 'AAPLONUSDT', 'ANTHROPIC_USDT', 'ALKSSTOCK_USDT', 'AAPLSTOCK_USDT', *PAIRS}
             keys = ('baseCoin', 'baseCoinName', 'symbol', 'baseAsset', 'status', 'state', 'futureType', 'id',
                     'preMarket', 'openingTime', 'displayNameEn', 'conceptPlate', 'contractAddress')
             sample = [{k: row[k] for k in keys if k in row} for row in data or []
                       if isinstance(row, dict) and row.get('symbol') in names]
-            print(f'{label}: HTTP 200; rows={len(data or [])}; sample={json.dumps(sample, ensure_ascii=True)[:2500]}', flush=True)
+            print(f'{label}: HTTP 200; rows={len(data or [])}; sample={json.dumps(sample, ensure_ascii=True)[:6000]}', flush=True)
             result = c.markets(doc, kind, datetime.now(timezone.utc))
             detail = f'{len(result[0])} active USDT pairs'
+        elif kind == 'prices':
+            fair = c.fair_prices(json.loads(raw))
+            detail = f'{len(fair)} fair prices; ' + json.dumps({pair: fair.get(pair) for pair in PAIRS})
+        elif kind == 'us-prices':
+            detail = json.dumps(c.us_quotes(json.loads(raw), datetime.now(timezone.utc)))
         elif kind == 'issuer':
             detail = f'{len(c.issuer_tokens(json.loads(raw)))} verified token addresses'
         elif kind == 'listings':
@@ -48,6 +58,7 @@ if __name__ == '__main__':
     items = [
         ('MEXC spot', c.SPOT, 'spot'), ('MEXC contract/detail/country', c.FUTURES + '/country', 'futures'),
         ('MEXC contract/detail', 'https://api.mexc.com/api/v1/contract/detail', 'futures'),
+        ('MEXC contract/ticker', c.TICKERS, 'prices'), ('US closes', c.QUOTES + 'KRE,COIN,ARGX,BB', 'us-prices'),
         ('MEXC announcements', c.LISTINGS, 'listings'), ('Ondo issuer', c.ONDO, 'issuer'),
         ('Nasdaq market', c.NYSE_NASDAQ + 'nasdaqlisted.txt', 'directory'),
         ('Nasdaq other exchanges', c.NYSE_NASDAQ + 'otherlisted.txt', 'directory'),

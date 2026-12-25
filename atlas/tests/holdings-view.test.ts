@@ -44,7 +44,7 @@ describe('holding symbol to chart', () => {
     expect(spot('USDT/USDT')).toBeNull();
     expect(spot('ETH_USDT')).toBeNull();
     expect(mexcChartTarget('futures', 'ETH/USDT')).toBeNull();
-    for (const [pair, symbol] of [['US30', '^DJI'], ['NAS100', '^NDX'], ['SPX500', '^GSPC'], ['JP225', '^N225'], ['HK50', '^HSI']]) {
+    for (const [pair, symbol] of [['US30', '^DJI'], ['NAS100', '^NDX'], ['SPX500', '^GSPC'], ['JP225', '^N225'], ['HK50', '^HSI'], ['KOSPI', '^KS11']]) {
       expect(mexcChartTarget('futures', pair + '_USDT')).toEqual({ kind: 'chart', symbol });
       expect(mexcChartTarget('spot', pair + '/USDT')?.kind).toBe('mexc');
     }

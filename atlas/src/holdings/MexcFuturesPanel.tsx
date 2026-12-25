@@ -1,5 +1,4 @@
 import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
-import type { MexcCatalog } from './mexcCatalog';
 import { mexcChartTarget, targetLabel, type HoldingChartTarget } from './chartTarget';
 import { Money, formatAmount } from './model';
 import { formatHoldingPrice, formatHoldingPnl } from './displayFormat';
@@ -26,14 +25,14 @@ export function MexcFuturesPanel({
   failed,
   updatedAt,
   onOpen,
-  catalog,
+  chartTarget = pair => mexcChartTarget('futures', pair),
 }: {
   futures?: MexcFutures;
   loading?: boolean;
   failed?: boolean;
   updatedAt?: string;
   onOpen?: (target: HoldingChartTarget | null) => void;
-  catalog?: MexcCatalog | null;
+  chartTarget?: (pair: string) => HoldingChartTarget | null;
 }) {
   return (
     <section className="mexc-futures" aria-label="合約部位">
@@ -73,7 +72,7 @@ export function MexcFuturesPanel({
           ) : (
             <div className="mexc-futures-positions">
               {futures.positions.map((p, index) => {
-                const target = mexcChartTarget('futures', p.symbol, catalog);
+                const target = chartTarget(p.symbol);
                 return (
                 <article
                   key={`${p.symbol}:${p.side}:${index}`}
