@@ -1,0 +1,10 @@
+{
+"concern": "Schwab 淨利息收入占總資產 2.53%，若利率下降、利差收窄回到 2021 年的低水準，全年獲利會大減。",
+"evidence": "11 月 6 日的季報說，銀行存款帳戶費收入 3.45 億美元，年增 40%。11 月 24 日的標題說，Truist 把目標價降到 110 美元，理由是淨利息收入較低。近四季淨利息收入占總資產 2.53%，比 2021 年壞年的 1.20% 高很多，利差一縮就少。假設利差收窄到 2021 年壞年的水準、其他不變，淨利約少 49.8%[Q3]，這是假設。10 月 15 日的新聞稿說，客戶現金餘額季增 71 億美元，達 4,928 億美元。若利率維持在較高水準，且存款餘額不再下降，這個風險就不會發生。",
+"affectedEarningsRatio": 0.498,
+"confidence": "low",
+"news": ["N3", "N13", "N1"],
+"segmentEvidence": null,
+"riskEvidence": "Significant interest rate changes could affect our profitability.",
+"quantitativeEvidence": [{"id": "Q3", "number": "49.8%"}]
+}

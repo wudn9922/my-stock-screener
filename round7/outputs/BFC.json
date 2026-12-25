@@ -1,0 +1,10 @@
+{
+"concern": "Bank First 靠利差賺錢，淨利息收入占總資產 3.42%，若利差回到 2022 年壞年水準，全年淨利會大減。",
+"evidence": "10 月 20 日的新聞稿說，第三季淨利 23.8 百萬美元，年增 32.3%。10 月 21 日的標題說，第三季面臨利差被壓縮的壓力，要看後續發展。利差一縮，淨利息收入就直接少；近四季占總資產 3.42%，比 2022 年壞年的 2.84% 高。假設利差縮回 2022 年壞年的水準、其他不變，淨利約少 31.9%[Q2]，這是假設。11 月 6 日的季報說，付息負債平均利率由 2.52% 降到 2.26%，目前付息成本沒有增加。若利差不再縮窄、付息成本維持在 2.26% 以下，這個風險就不會發生。",
+"affectedEarningsRatio": 0.319,
+"confidence": "low",
+"news": ["N1", "N9", "N3"],
+"segmentEvidence": null,
+"riskEvidence": "Changes in interest rates may have an adverse effect on our net interest income.",
+"quantitativeEvidence": [{"id": "Q2", "number": "31.9%"}]
+}
