@@ -13,6 +13,14 @@ from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, configu
 
 
 class ThroughputTests(unittest.TestCase):
+    def test_normal_skips_without_a_written_report_do_not_fail_the_sweep(self):
+        counts = dict(attempted=1, skipped=1, written=0, failed=0)
+        self.assertEqual(m.analysis_outcome(counts), "ok")
+        self.assertEqual(m.analysis_outcome(dict(counts, attempted=3, skipped=3)), "ok")
+        self.assertEqual(m.analysis_outcome(dict(counts, validation_skips={"A": "invalid"})), "failed")
+        self.assertEqual(m.analysis_outcome(dict(counts, skipped=0, failed=1, bounded_followup={"A": "cut"})), "failed")
+        self.assertEqual(m.analysis_outcome(dict(counts, skipped=0, failed=1)), "failed")
+
     def test_zero_free_quota_is_a_normal_stop(self):
         self.assertEqual(m.analysis_outcome(dict(attempted=0, written=0, failed=0, quota_exhausted=True)),
                          "quota-exhausted")

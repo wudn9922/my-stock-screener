@@ -4111,8 +4111,6 @@ def analysis_outcome(counts, *, news_recent=True):
         return "validation-skip"
     if counts.get("quota_exhausted") and not counts.get("attempted") and not counts["failed"]:
         return "quota-exhausted"
-    if attempted and counts.get("written") == 0 and not counts["failed"] and not counts.get("quota_exhausted"):
-        return "failed"
     return "capacity-only" if counts["failed"] else "ok"
 
 
