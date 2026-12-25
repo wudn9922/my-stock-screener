@@ -440,5 +440,12 @@ class StepTests(unittest.TestCase):
         self.assertIn(step.STORE.removeprefix("../"), paths["owners"]["financials"])
 
 
+
+class SplitRatioTests(unittest.TestCase):
+    def test_a_rounded_reverse_split_is_exact_and_other_ratios_stay(self):
+        self.assertEqual([classes.whole_split(ratio) for ratio in (0.033333, 0.006536, 0.027027, 0.5)], [1 / 30, 1 / 153, 1 / 37, 0.5])
+        self.assertEqual([classes.whole_split(ratio) for ratio in (0.285714, 0.4, 0.091, 1.5, 4.0)], [0.285714, 0.4, 0.091, 1.5, 4.0])
+
+
 if __name__ == "__main__":
     unittest.main()
