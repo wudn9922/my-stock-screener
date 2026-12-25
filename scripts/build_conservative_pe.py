@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import calendar
 from collections import Counter, defaultdict
 import datetime as dt
 from decimal import Decimal, InvalidOperation
@@ -1434,7 +1435,11 @@ def validate_answer(raw, news, segments):
     validated = dict(concern=naturalize_scenario_narrative(answer["concern"]),
                      evidence=naturalize_scenario_narrative(answer["evidence"]), affectedEarningsRatio=ratio,
                      confidence=confidence, news=list(selected.values()), segment=segment,
-                     riskEvidence=risk if risk_source else None, quantitativeCitations=citations)
+                     riskEvidence=risk if risk_source else None,
+                     # The reader's published citation schema is strict. Growth qualifies the editor's
+                     # prompt; it is not another attributable loss measure or a public citation field.
+                     quantitativeCitations=[{k: v for k, v in row.items() if k != "currentRevenueGrowthPct"}
+                                            for row in citations])
     if risk_source:
         validated["riskSource"] = risk_source
     if selected_announcements:
@@ -2189,8 +2194,9 @@ LONG_EVIDENCE_RULE = (
     "clipped phrases, in this order: (1) the newest reported figure that shows where this risk stands today, its date and who "
     "reported it, like 公司 11 月 5 日的財報新聞稿說…; (2) a second dated fact, from another supplied source when there is one; "
     "(3) how that reaches net earnings, as plain cause and effect; (4) the 假設: what lasts for a year, how the size is worked out "
-    "in the cited excerpt's own figures, and 淨利約少 x%[Qn]; (5) the strongest supplied fact against this risk, and what would "
-    "show that it is not happening. List the id of every news item you took a fact from in news. ")
+    "in the cited excerpt's own figures, and 淨利約少 x%[Qn]; (5) use a counterfact from the latest quarter, latest monthly "
+    "revenue or later. If none, write 目前沒有看到相反的證據. Then say what would show the risk is not happening. "
+    "List the id of every news item you took a fact from in news. ")
 
 
 def build_prompt(public, news, segments, row=None):
@@ -2339,6 +2345,11 @@ def build_prompt(public, news, segments, row=None):
                   "competition or weaker demand, cite it instead of earnings-history, use its number as the ratio, and write the "
                   "chain in plain words: who buys less and why, 營收少多少, 淨利少多少. Say which reported figure (orders, "
                   "backlog, monthly revenue, a customer's share) makes this company exposed. Input:\n" + delimiter)
+        if any("currentRevenueGrowthPct" in fact for fact in verified if fact["kind"] == "demand-drop"):
+            prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+            prompt = (prefix + " Revenue is growing at least 20% YoY. Check for a larger gross-margin, profitability "
+                      "or non-operating risk first. Use weakening demand only for an actual customer termination, decline "
+                      "in orders/backlog or company guidance cut in the input; state the current revenue growth %. Input:\n" + delimiter)
     if any(fact["kind"] == "interest-cost" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An interest-cost quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2365,6 +2376,16 @@ def build_prompt(public, news, segments, row=None):
              else FIRST_PROMPT_BYTES if window > REFRESH_DAYS and (row is None or row["secret"] != "CLOUDFLARE_API_TOKEN")
              else MAX_PROMPT_BYTES)
     evidence = dict(company=company, news=[dict(row) for row in news], segments=included, quantitativeSources=verified)
+    guidance = getattr(news, "guidance", None)
+    bank = getattr(news, "bank_discussion", None)
+    guidance_rule = (" Include any upward/downward company.guidance revision in evidence with the old and new figures; "
+                     "if only one is supplied give only that figure. Name any acquisition/divestiture contribution; "
+                     "a perimeter change is not organic improvement or a counterfact.")
+    if guidance:
+        prompt = prompt.replace(" Input:\n", guidance_rule + " Input:\n")
+    if bank:
+        prompt = prompt.replace(" Input:\n", " For a bank cite the specific loan/deposit category and its supplied figure. "
+                                "Only an increase in the risk measure shows worsening; a high share only means exposure. Input:\n")
     move = net_income_move(public["symbol"]) if limit > MAX_PROMPT_BYTES else None
     if move:
         company["netIncomeMove"] = move
@@ -2404,6 +2425,13 @@ def build_prompt(public, news, segments, row=None):
 
     def shown():
         # Short ids instead of links: a model miscopies a 700-character link, and the links crowd out headlines.
+        # The outlook is only usable while its dated, clickable issuer release remains in the prompt.
+        company.pop("guidance", None)
+        if guidance:
+            for i, item in enumerate(evidence["news"], 1):
+                if (item["url"], item["date"]) == (guidance["url"], guidance["date"]):
+                    company["guidance"] = dict(date=item["date"], sourceId=f"N{i}", lines=guidance["lines"])
+                    break
         rows = [{"id": f"N{i}"} | {k: v for k, v in item.items() if k != "url"}
                 for i, item in enumerate(evidence["news"], 1)]
         return json.dumps(evidence | {"news": rows}, ensure_ascii=False, separators=(",", ":"))
@@ -2447,7 +2475,25 @@ def build_prompt(public, news, segments, row=None):
             prompt = prompt.replace(history_rule, "", 1)
         elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
             text = longest["excerpt"]
-            longest["excerpt"] = text[:max(ANNOUNCEMENT_EXCERPT_FLOOR, len(text) * 2 // 3)].rstrip() + "…"
+            room = max(ANNOUNCEMENT_EXCERPT_FLOOR, len(text) * 2 // 3)
+            if bank and bank.get("bankExcerpt") and longest.get("url") == bank["url"]:
+                # Don't split a bank figure, its comparison, or the sentence giving its subject.
+                # Keep whole numeric observations first; display them at the end as in the filing.
+                credit = set(bank["bankExcerpt"].splitlines())
+                lines = text.splitlines()
+                keep, budget = set(), room
+                for i in sorted(range(len(lines)), key=lambda i: lines[i] not in credit):
+                    if len(lines[i]) + bool(keep) <= budget:
+                        budget -= len(lines[i]) + bool(keep)
+                        keep.add(i)
+                longest["excerpt"] = "\n".join(lines[i] for i in sorted(keep))
+            else:
+                longest["excerpt"] = text[:room].rstrip() + "…"
+        elif guidance and "guidance" in company:
+            # Older headlines have already been cut. Drop the guidance as a whole, never split a
+            # table from its reporting period or cut away an acquisition qualifier to save bytes.
+            guidance = None
+            prompt = prompt.replace(guidance_rule, "", 1)
         elif len(announcements) > 1:
             announcements.pop()
         elif len(risks) > 1:
@@ -2482,7 +2528,19 @@ RISK_WORDS = (
     ("margin", r"毛利|稅前利益率|稅前淨利率|利潤率|合約報價|人事費用|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
     ("demand-drop", r"需求|訂單|客戶|銷量|銷售|營收|出貨|競爭|市占|庫存|來客"),
 )
-COUNTERPOINT = re.compile(r"不過|但是?|然而|若[^。]{0,40}(?:回升|改善|維持|成長|恢復|沒有|未)|不成立|沒有發生|抵銷|減輕|風險就")
+COUNTER_FACT = re.compile(r"目前沒有看到相反的證據|反證|相反(?:地|的證據)|不過|(?<!不)但是?|然而")
+COUNTERPOINT = re.compile(COUNTER_FACT.pattern + r"|若[^。]{0,40}(?:回升|改善|維持|成長|恢復|沒有|未)|不成立|沒有發生|抵銷|減輕|風險就")
+# Dates in Traditional Chinese reports, including the stock's filing date without its year.
+# Do not mistake a dollar figure, a percentage range, or a quarter number for a date.
+COUNTER_DATE = re.compile(
+    r"(?<!\d)(?:(?:(?P<cy>\d{4})\s*年\s*)?(?P<cm>\d{1,2})\s*月(?:\s*(?P<cd>\d{1,2})\s*[日號])?"
+    r"|(?P<ny>\d{4})[-/](?P<nm>\d{1,2})(?:[-/](?P<nd>\d{1,2}))?(?![\d/-])"
+    r"|(?<![\d/])(?P<sm>\d{1,2})/(?P<sd>\d{1,2})(?![\d/]))")
+REVENUE_GROWTH = re.compile(
+    r"(?:營收|營業收入|銷售額|收入)[^。；，,%％\d]{0,16}?"
+    r"(?:年(?:增(?:幅|率)?|成長(?:率)?|成長幅度)|同比(?:增長|成長|增加)|"
+    r"(?:較|比|相較於?)\s*去年(?:同(?:期|季|月))?\s*(?:增加|成長|增長|增|高))"
+    r"\s*(?:長|加|幅度?|率)?\s*(?:仍|仍然)?\s*(?:為|達到?|約|近|逾|了|有|超過)?\s*\+?\s*(\d+(?:\.\d+)?)\s*[%％]")
 INPUT_WORDS = re.compile(r"reported(?:Trend|Falls)|quantitative|monthlyRevenue|netIncome|YoY|TTM|segmentEvidence|\bnull\b")
 FIGURE = re.compile(r"(?<![\d.,A-Za-z])(\d[\d,]*(?:\.\d+)?)\s*(%|％|個百分點|億|兆|百萬|萬|千萬|美元|元|倍)")
 
@@ -2506,7 +2564,63 @@ def unsupported_figures(text, supplied):
     return list(dict.fromkeys(found))
 
 
-def draft_faults(answer, sources, supplied):
+def counter_dates(text, today):
+    """Actual mentioned dates. An undated year means the most recent occurrence no later than today."""
+    days = []
+    for m in COUNTER_DATE.finditer(text):
+        y, mo, d = (m["cy"] or m["ny"], int(m["cm"] or m["nm"] or m["sm"]),
+                    m["cd"] or m["nd"] or m["sd"])
+        for yr in ([int(y)] if y else range(today.year, today.year - 9, -1)):  # includes the last leap day
+            try:
+                # Month only: its latest possible day, not an invented early day within the period.
+                day = dt.date(yr, mo, int(d) if d else calendar.monthrange(yr, mo)[1])
+            except ValueError:
+                continue
+            if not d and (yr, mo) == (today.year, today.month):
+                day = today
+            if y or day <= today:
+                days.append(day)
+                break
+    return days
+
+
+def stale_counterfact(evidence, supplied, today):
+    """Judge only the counterfact, not other (possibly newer) dated facts in the risk argument."""
+    sentences = [s.strip() for s in re.split(r"[。！？!?\n]", evidence) if s.strip()]
+    # A separate final 若… sentence says what would disprove the risk, not when the counter-evidence occurred.
+    assumption = next((i for i in reversed(range(len(sentences))) if "假設" in sentences[i]), None)
+    relevant = sentences[assumption:] if assumption is not None else sentences
+    marked = next(((s, m) for s in reversed(relevant) if (m := COUNTER_FACT.search(s))), None)
+    if marked:
+        s, m = marked
+        if m[0] == "目前沒有看到相反的證據":
+            return False
+        days = counter_dates(s[m.start():], today) or counter_dates(s, today)
+    else:
+        # Some reports put a dated fact directly after the explicit assumption, without writing 反證.
+        tail = sentences[assumption + 1:] if assumption is not None else []
+        fact = next((s for s in reversed(tail) if not re.match(r"^(?:若|如果|倘若|除非)", s)), "")
+        days = counter_dates(fact, today)
+    if not days:
+        return False
+    try:
+        end = dt.date.fromisoformat(json.loads(supplied)["company"]["baseline"]["end"])
+    except (TypeError, ValueError, KeyError):
+        return False
+    return all(day < end for day in days)
+
+
+def states_revenue_growth(text, pct):
+    # The percentage must describe revenue growth, not the simulated loss, margin or event frequency.
+    for clause in re.split(r"[。；;！？\n]", text):
+        for m in REVENUE_GROWTH.finditer(clause):
+            before = clause[:m.start()].rsplit("，", 1)[-1]
+            if not re.search(r"假設|假如|如果|倘若|若|預期|預計|預測|去年|先前|上一季", before) and float(m[1]) == pct:
+                return True
+    return False
+
+
+def draft_faults(answer, sources, supplied, *, today=None):
     """What a careful editor would send back, as fixed sentences for one rewrite by the same model."""
     faults = []
     concern, evidence, ratio = answer["concern"], answer["evidence"], answer["affectedEarningsRatio"]
@@ -2514,6 +2628,11 @@ def draft_faults(answer, sources, supplied):
     for row in getattr(sources, "quantitative", ()):
         sizes.setdefault("margin" if row["kind"] in MARGIN_KINDS else row["kind"], row)
     cited = {row["kind"] for row in answer["quantitativeCitations"]}
+    cited_ids = {row.get("id") for row in answer["quantitativeCitations"] if row["kind"] == "demand-drop"}
+    for row in getattr(sources, "quantitative", ()):
+        if row["kind"] == "demand-drop" and row.get("id") in cited_ids and (pct := row.get("currentRevenueGrowthPct")) is not None:
+            if not states_revenue_growth(concern + "。" + evidence, pct):
+                faults.append(f"state that current revenue is still growing {pct:.1f}% year over year, despite the assumed demand decline")
     matches = [kind for kind, words in RISK_WORDS if re.search(words, concern)]
     fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
     mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
@@ -2536,6 +2655,9 @@ def draft_faults(answer, sources, supplied):
         faults.append("write 5 to 7 complete sentences in the asked order")
     if not COUNTERPOINT.search(evidence):
         faults.append("add the strongest supplied fact against this risk and what would show that it is not happening")
+    if stale_counterfact(evidence, supplied, today or now().date()):
+        faults.append("the dated counterfact predates the baseline; use latest-quarter/monthly or later facts, "
+                      "or write 目前沒有看到相反的證據 and state what would disprove the risk")
     if INPUT_WORDS.search(concern + evidence):
         faults.append("replace input field names and English abbreviations with plain Chinese")
     return faults
@@ -3918,9 +4040,12 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     print(f"evidence symbol={public['symbol']} window={window} headlines={sum(row.get('publisher') != 'SEC EDGAR' for row in news)} "
           f"sec_releases={len(releases)} legal_note={int(bool(legal))} discussion={int(bool(why))} facts={len(facts)} "
           f"segments={'yes' if isinstance(segments, dict) else 'no'}", flush=True)
+    guidance = next((dict(url=release["url"], date=release["date"], lines=lines)
+                     for release in releases if (lines := sec_releases.guidance_lines(release["body"]))), None)
     return public, quantitative.EvidenceNews(news, facts, risks=tw.risk, announcements=tw.notices,
                                             announcement_coverage=tw.coverage_days if public["market"] == "TW" else None,
-                                            window=window, unavailable=unavailable), segments
+                                            window=window, unavailable=unavailable, guidance=guidance,
+                                            bank_discussion=why if why and why.get("bank") else None), segments
 
 
 def load_input_holds(current):

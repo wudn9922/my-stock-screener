@@ -14,6 +14,9 @@ from lxml import etree, html
 
 BODY_LIMIT = 8_000
 EXCERPT_LIMIT = 1_500
+BANK_SICS = {"6021", "6022", "6035", "6036"}
+BANK_LIMIT = 700
+BANK_SENTENCES = 4
 # What fell or cost more.
 WEAK = re.compile(r"\b(?:decreas\w*|declin\w*|fell|lower|dropp\w*|down|offset by|net loss|unfavorable|softness|weak\w*|headwinds?|"
                   r"(?:higher|increas\w*|elevated)(?: \w+){0,3} (?:costs?|expenses?|claims?|losses|catastrophes?|tariffs?|provisions?))\b", re.I)
@@ -44,6 +47,32 @@ START = re.compile(r"^(?:part\s+i+\W*)?(?:item\s*[27]\s*[.:—–-]*\s*)?managem
 END = re.compile(r"^(?:item\s*(?:3|7a)\s*[.:—–-]*\s*)?quantitative and qualitative disclosures? about market risk|"
                  r"^item\s*4\s*[.:—–-]*\s*controls and procedures", re.I)
 
+# A cause often follows a standalone amount in the same paragraph: keep the
+# antecedent, not a detached "The increase was primarily driven by ...".
+ANAPHORIC = re.compile(r"^(?:the|this|that|these|those|such) (?:net )?(?:increases?|decreases?|declines?|reductions?|drops?|"
+                       r"rises?|falls?|changes?|growth|improvements?|deteriorations?)\b", re.I)
+NAMED_CHANGE = re.compile(r"^\s+in\s+(?!(?:the |this |that |our |a )?(?:(?:current |prior |previous |recent |same |"
+                          r"first |second |third |fourth |fiscal )?(?:period|quarter|year|month)|comparison)\b)[A-Za-z]", re.I)
+HEADING_ITEM = re.compile(r"^(?:[\w’'/-]+ ){0,7}(?:income|earnings|profit|margin|expense[s]?|revenue[s]?|sales|assets|"
+                          r"liabilities|loans|deposits|allowance|losses|capital|credit quality|liquidity)(?:\b[^.?!;]{0,30})$", re.I)
+SENTENCES = re.compile(r"(?<!\bU\.S\.)(?<!\bU\.K\.)(?<!\bInc\.)(?<!\bCo\.)(?<!\bMr\.)(?<!\bMs\.)(?<=[.;!?])\s+(?=[A-Z•(])")
+
+# Actual issuer-specific lending and funding figures, not simply risk wording or
+# the dates in a generic definition of a past-due loan.
+BANK_FIGURE = re.compile(r"\$\s*\d[\d,.]*|\b\d[\d,.]*\s*(?:%|percent\b|thousand\b|million\b|billion\b|bps\b|basis points?\b)", re.I)
+BANK_GROUPS = {
+    "property": re.compile(r"\b(?:commercial real estate|CRE|commercial mortgages?|construction(?: and land development)?(?: loans?)?)\b", re.I),
+    "past-due": re.compile(r"\b(?:non[- ]?accrual|non[- ]?accruing|non[- ]?performing (?:loans?|assets?|leases?)|past[- ]due|delinquen\w*)\b", re.I),
+    "classified": re.compile(r"\b(?:classified|criticized|special[- ]mention)(?: [\w&/-]+){0,4} (?:loans?|leases?|credits?|assets?|balances?)\b|"
+                             r"\b(?:loans?|leases?|credits?|assets?) (?:were |are )?(?:classified|criticized|rated special[- ]mention)\b", re.I),
+    "charge-offs": re.compile(r"\bcharg(?:e[- ]?offs?|ed[- ]off|ing[- ]off)\b", re.I),
+    "uninsured": re.compile(r"\b(?:uninsured|not insured|not covered)\b[^.;]{0,70}\bdeposits?\b|"
+                             r"\bdeposits?\b[^.;]{0,70}\b(?:uninsured|not insured|not covered)\b", re.I),
+}
+BANK_COMPARE = re.compile(r"\b(?:compared (?:to|with)|increased|decreased|declined|rose|fell|from|respectively)\b", re.I)
+CONCENTRATION = re.compile(r"\b(?:accounted for|represent(?:ed|s)|comprised|concentration|percentage|percent|of total)\b", re.I)
+INSURANCE_LIMIT = re.compile(r"^\$\s*250,?000\.?$|^250\s*thousand$", re.I)
+
 
 def section(lines):
     """The longest run from a Management's Discussion heading to the next item: the contents page has the same headings."""
@@ -71,18 +100,118 @@ def heaviest(sentences, limit):
     return "\n".join(sentences[i] for i in sorted(chosen))
 
 
-def discussion_text(document):
-    """Sentences of Management's Discussion on what got worse and why; empty when the section cannot be read."""
+def needs_subject(sentence):
+    start = ANAPHORIC.match(sentence)
+    return bool(start and not NAMED_CHANGE.match(sentence[start.end():]))
+
+
+def small_heading(line):
+    """SEC headings may be styled spans rather than HTML heading elements."""
+    words = line.rstrip(":").split()
+    return (0 < len(line) <= 100 and 1 <= len(words) <= 10
+            and not re.search(r"[\d.!?;$%]", line)
+            and not re.fullmatch(r"(?:table of )?contents|forward[- ]looking statements?", line.rstrip(":"), re.I)
+            and (HEADING_ITEM.fullmatch(line.rstrip(":")) or all(
+                w[0].isupper() or w.lower() in {"of", "and", "the", "in", "to", "for", "on", "or"}
+                for w in words)))
+
+
+def reasons(lines):
+    """Preserve the affected item; only borrow a sentence from the same paragraph."""
+    chosen, heading = [], ""
+    for line in lines:
+        if small_heading(line):
+            heading = line
+            continue
+        previous = ""
+        for sentence in SENTENCES.split(line):
+            sentence = " ".join(sentence.split())
+            if (50 <= len(sentence) <= 500 and WEAK.search(sentence)
+                    and CAUSE.search(sentence) and weight(sentence) > 0):
+                item = sentence
+                if needs_subject(sentence):
+                    if previous and not needs_subject(previous):
+                        item = previous + " " + sentence
+                    elif heading:
+                        item = heading.rstrip(":") + ": " + sentence
+                    else:
+                        item = ""
+                if item and len(item) <= 500:
+                    chosen.append(item)
+            previous = sentence
+    return list(dict.fromkeys(chosen))
+
+
+def is_bank(sic):
+    return isinstance(sic, str) and sic in BANK_SICS
+
+
+def bank_groups(sentence):
+    groups = {key for key, pattern in BANK_GROUPS.items() if pattern.search(sentence)}
+    if "property" in groups and not re.search(r"\b(?:loans?|lending|portfolio|credits?|exposures?)\b", sentence, re.I):
+        groups.remove("property")
+    if ("uninsured" in groups and re.search(r"\b(?:FDIC|insurance limit|insured up to|per depositor)\b", sentence, re.I)
+            and all(INSURANCE_LIMIT.fullmatch(figure.strip()) for figure in BANK_FIGURE.findall(sentence))):
+        # A regulatory deposit insurance limit says nothing about this bank's funding mix.
+        groups.remove("uninsured")
+    return groups
+
+
+def bank_sentences(lines):
+    """Four self-contained numeric lending/funding sentences, prioritising distinct risk categories."""
+    candidates = []
+    seen = set()
+    for line in lines:
+        for sentence in SENTENCES.split(line):
+            sentence = " ".join(sentence.split())
+            if (sentence in seen or not 35 <= len(sentence) <= 500 or needs_subject(sentence)
+                    or re.match(r"^(?:In the prior year|Last year)\b", sentence, re.I)
+                    or not BANK_FIGURE.search(sentence) or not sentence.endswith((".", ";"))
+                    or sum(ch.isalpha() for ch in sentence) < len(sentence) * .45):
+                continue
+            groups = bank_groups(sentence)
+            if not groups:
+                continue
+            seen.add(sentence)
+            # Prefer a measurable comparison (rather than a general policy with a number).
+            weight = (2 * bool(BANK_COMPARE.search(sentence)) + bool(re.search(r"\d\s*%", sentence))
+                      + bool(len(BANK_FIGURE.findall(sentence)) > 1)
+                      + 2 * bool("property" in groups and CONCENTRATION.search(sentence)))
+            candidates.append((sentence, groups, weight))
+    chosen, covered, size = [], set(), 0
+    for _ in range(BANK_SENTENCES):
+        fits = [i for i, (sentence, _, _) in enumerate(candidates) if i not in chosen
+                and size + len(sentence) + bool(chosen) <= BANK_LIMIT]
+        if not fits:
+            break
+        i = max(fits, key=lambda i: (len(candidates[i][1] - covered), candidates[i][2], -i))
+        sentence, groups, _ = candidates[i]
+        size += len(sentence) + bool(chosen)
+        chosen.append(i)
+        covered.update(groups)
+    return "\n".join(candidates[i][0] for i in sorted(chosen))
+
+
+def valid_bank_text(text):
+    return (isinstance(text, str) and len(text) <= BANK_LIMIT and len(text.splitlines()) <= BANK_SENTENCES
+            and all(35 <= len(line) <= 500 and BANK_FIGURE.search(line) and bank_groups(line)
+                    for line in text.splitlines()))
+
+
+def discussion_parts(document, sic=None):
+    """Read MD&A once, keeping general reasons and (for banks only) separate numeric evidence."""
     from scripts.conservative_pe_sec_legal import _lines
     try:
-        lines = _lines(html.fromstring(document))
+        lines = section(_lines(html.fromstring(document)))
     except (etree.ParserError, ValueError, RecursionError):
-        return ""
-    sentences = [" ".join(sentence.split()) for line in section(lines) if len(line) >= 50
-                 for sentence in re.split(r"(?<=[.;])\s+(?=[A-Z•(])", line)]
-    sentences = [sentence for sentence in dict.fromkeys(sentences) if 50 <= len(sentence) <= 500
-                 and WEAK.search(sentence) and CAUSE.search(sentence) and weight(sentence) > 0]
-    return heaviest(sentences, BODY_LIMIT)
+        return "", ""
+    bank = bank_sentences(lines) if is_bank(sic) else ""
+    return heaviest(reasons(lines), BODY_LIMIT), bank
+
+
+def discussion_text(document):
+    """Sentences of Management's Discussion on what got worse and why; empty when the section cannot be read."""
+    return discussion_parts(document)[0]
 
 
 def sold_business_line(text):
@@ -98,5 +227,10 @@ def sold_business_line(text):
     return None
 
 
-def discussion_excerpt(body, limit=EXCERPT_LIMIT):
-    return heaviest([line for line in body.split("\n") if line], limit)
+def discussion_excerpt(body, limit=EXCERPT_LIMIT, *, bank=""):
+    """Ordinary excerpt and up to 700 additional bank characters, without duplicate evidence."""
+    bank = bank if valid_bank_text(bank) else ""
+    reserved = bank.splitlines()
+    ordinary = heaviest([line for line in body.splitlines() if line
+                         and not any(item in line for item in reserved)], limit)
+    return "\n".join(filter(None, (ordinary, bank)))

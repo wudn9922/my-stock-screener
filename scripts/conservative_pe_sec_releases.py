@@ -50,7 +50,7 @@ LOSSES_LIMIT = 60  # one companyfacts file a stock, once a quarter
 LOSSES_RECHECK_GAP = 14
 LOSSES_ASSETS = 2  # banks and insurers owe most of what they hold; a smaller insurer holds about three times its equity
 RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
-LEGAL_READER = 3  # 3: also keeps why the quarter changed (Management's Discussion); filings kept by an older reader are read again
+LEGAL_READER = 4  # 4: preserves MD&A subjects and numeric bank evidence; old filings are reread under the existing history cap
 READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 # Taiwan stocks whose ADR issuer files its quarterly results release with the SEC on Form 6-K.
@@ -252,7 +252,8 @@ def valid_legal(row):
             and row.get("form") in legal_note.FORMS and iso_day(row.get("date")) is not None
             and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
             and isinstance(row.get("body"), str) and len(row["body"]) <= legal_note.BODY_LIMIT
-            and isinstance(row.get("discussion", ""), str) and len(row.get("discussion", "")) <= discussion.BODY_LIMIT)
+            and isinstance(row.get("discussion", ""), str) and len(row.get("discussion", "")) <= discussion.BODY_LIMIT
+            and discussion.valid_bank_text(row.get("bankDiscussion", "")))
 
 
 def legal_due(cache, symbol, today):
@@ -264,7 +265,8 @@ def legal_due(cache, symbol, today):
     if (today - checked).days < LEGAL_RECHECK_GAP:
         return False
     row = document.get("legal")
-    return not valid_legal(row) or (today - iso_day(row["date"])).days >= LEGAL_RECHECK_DAYS
+    return (not valid_legal(row) or (today - iso_day(row["date"])).days >= LEGAL_RECHECK_DAYS
+            or (discussion.is_bank(document.get("sic")) and "bankDiscussion" not in row))
 
 
 def read_legal(http, cache, symbol, submissions, cik, today):
@@ -272,13 +274,19 @@ def read_legal(http, cache, symbol, submissions, cik, today):
     filing = legal_note.legal_filing(submissions, cik, today)
     document = read_document(cache, symbol)
     old = document.get("legal")
+    is_bank = discussion.is_bank(document.get("sic"))
     if filing is None or (valid_legal(old) and old["accession"] == filing["accession"]
-                          and document.get("legalReader", 1) >= LEGAL_READER):
+                          and document.get("legalReader", 1) >= LEGAL_READER
+                          and (not is_bank or "bankDiscussion" in old)):
         keep(cache, symbol, None, today, legal_checked_on=today.isoformat())
         return False
     page = http.get(filing["url"])
     # A filing without litigation paragraphs is remembered too, so it is not read again.
-    keep(cache, symbol, None, today, legal=dict(filing, body=legal_note.legal_text(page), discussion=discussion.discussion_text(page)),
+    body, bank = discussion.discussion_parts(page, document.get("sic"))
+    row = dict(filing, body=legal_note.legal_text(page), discussion=body)
+    if is_bank:
+        row["bankDiscussion"] = bank  # empty means this reader looked but found no numerical evidence
+    keep(cache, symbol, None, today, legal=row,
          legal_checked_on=today.isoformat())
     return True
 
@@ -504,7 +512,8 @@ def read_release(http, cache, symbol, row, today):
     base = "https://www.sec.gov" + folder(row["cik"], row["accession"])
     index = http.get(base + row["accession"] + "-index.htm")
     url = exhibit_url(index, row["cik"], row["accession"])
-    body = plain_text(http.get(url))[:BODY_LIMIT] if url else None
+    full_body = plain_text(http.get(url)) if url else None
+    body = full_body[:BODY_LIMIT] if full_body is not None else None
     if row.get("form") == "6-K" and not RESULTS_TEXT.search((body or "")[:1500]):
         print(f"sec_6k_not_results symbol={symbol} accession={row['accession']}", flush=True)
         return False
@@ -513,6 +522,9 @@ def read_release(http, cache, symbol, row, today):
         print(f"sec_release_no_exhibit symbol={symbol} accession={row['accession']} types={types}", flush=True)
     elif not excerpt(body or ""):
         print(f"sec_release_no_excerpt symbol={symbol} accession={row['accession']} chars={len(body or '')}", flush=True)
+    if full_body and guidance_outside_body_limit(full_body):
+        # A countable signal for newly fetched filings only; no extra request and no longer stored body.
+        print(f"sec_guidance_beyond_body_limit symbol={symbol} accession={row['accession']}", flush=True)
     # A filing without a usable Exhibit 99 is remembered so it is not read again by this reader version.
     keep(cache, symbol, dict(accession=row["accession"], date=row["date"],
                              url=url or base + row["accession"] + "-index.htm", body=body, reader=READER,
@@ -683,6 +695,235 @@ FURNITURE = re.compile(r"^\S+\.html?$|\S@\S|\bexhibit 99|^\(?(?:\$|dollars|amoun
 # A release opens with its good news; what fell or cost more (WEAK) stands in the segment paragraphs below.
 
 
+# Guidance is distinct from a release's first 2,000-character narrative excerpt.
+GUIDANCE_LINE_LIMIT = 3
+GUIDANCE_CHAR_LIMIT = 600
+GUIDANCE_WORD = re.compile(
+    r"\b(?:outlook|guidance|guid(?:es|ing)|expect(?:s|ed|ing)?|forecast(?:s|ed|ing)?|"
+    r"anticipat(?:es?|ed|ing)|project(?:s|ed|ing)?)\b", re.I)
+GUIDANCE_PERIOD = re.compile(
+    r"\b(?:full[- ](?:fiscal[- ])?year|(?:fiscal (?:year )?|FY\s*)20\d{2}|"
+    r"(?:this|next|current|upcoming|coming|first|second|third|fourth|[1-4](?:st|nd|rd|th))"
+    r" (?:fiscal )?quarter|(?:Q[1-4]|[1-4]Q)(?:\s*(?:20)?\d{2})?\b|"
+    r"20\d{2} (?:financial )?(?:outlook|guidance|revenue|sales|earnings|EPS)|"
+    r"(?:this|next|current|coming) (?:fiscal )?year|(?:fiscal )?(?:year|quarter) end(?:s|ing))\b", re.I)
+GUIDANCE_METRIC = re.compile(
+    r"\b(?:earnings per (?:diluted |common )?share|EPS|revenue[s]?|sales|"
+    r"EBITDA|(?:gross|operating|profit) margin|operating (?:income|profit|earnings)|"
+    r"net (?:income|earnings|profit)|(?:free )?cash flow|capital (?:spending|expenditures)|"
+    r"capex|inflation|tax rate|diluted shares)\b", re.I)
+GUIDANCE_FIGURE = re.compile(
+    r"(?:[$€£]\s*[-(]?\s*\d|\b\d[\d,.]*\s*(?:%|bps\b|basis points\b|[MBK]\b|"
+    r"million\b|billion\b|thousand\b))", re.I)
+GUIDANCE_CHANGE = re.compile(
+    r"\b(?:updat\w*|rais\w*|lower\w*|revis\w*|increas\w*|reduc\w*|"
+    r"cut|cuts|lift\w*|previous(?:ly)?|prior guidance)\b", re.I)
+GUIDANCE_TRANSACTION = re.compile(
+    r"\b(?:acquisit\w*|acquir\w*|merger|combination|transaction|divest\w*|"
+    r"disposition|sp[ui]n[- ]off|sold (?:business|operations)|sale of|contribution from)\b", re.I)
+GUIDANCE_LEGAL = re.compile(
+    r"\b(?:forward[- ]looking statements?|safe harbor|private securities litigation reform act|"
+    r"actual results (?:could|may|might|will) differ|no obligation to update|"
+    r"risks and uncertainties|words such as)\b", re.I)
+GUIDANCE_LEGAL_HEADING = re.compile(
+    r"^(?:information about |cautionary (?:note|statement)(?: regarding)?\s*)?"
+    r"(?:forward[- ]looking(?: statements?)?(?: disclaimer| disclosure)?|safe harbor(?: statement)?|"
+    r"cautionary (?:note|statements?))\s*[:.]?$", re.I)
+GUIDANCE_HEADING = re.compile(
+    r"^(?:(?:financial|business|operating|earnings|annual|quarterly|updated|revised|"
+    r"full[- ]year|fiscal(?: year)?|20\d{2}|FY\s*20\d{2}|Q[1-4]|first|second|third|fourth|"
+    r"quarter|next|year)\s+)*(?:outlook|guidance|expectations)"
+    r"(?:\s+(?:for\s+)?(?:fiscal(?: year)?\s+)?(?:20\d{2}|FY\s*20\d{2}|Q[1-4]))?\s*[:.]?$",
+    re.I)
+GUIDANCE_COLUMNS = re.compile(
+    r"\b(?:as of|previous|prior|original|old)\b.{0,100}\b(?:as of|current|new|updated|revised)\b", re.I)
+GUIDANCE_SCHEDULE = re.compile(
+    r"\b(?:will|plans? to|expects? to)\s+(?:\w+\s+){0,4}(?:discuss|provide|announce|"
+    r"present|share|review|release)\b.{0,100}\b(?:outlook|guidance|forecast|details)\b", re.I)
+GUIDANCE_HISTORICAL = re.compile(
+    r"^(?:the )?(?:previous|prior|former|old) guidance\b|"
+    r"\b(?:previously expect(?:ed|s)?|had expected|was expected|versus (?:our |its )?guidance|"
+    r"(?:exceeded|met|below|above|compared (?:with|to)) (?:our |its |the )?(?:prior )?guidance)\b", re.I)
+
+
+GUIDANCE_ROW_PREFIX = re.compile(
+    r"\s*[•*\-–]?\s*(?:(?:total|annual|consolidated|adjusted|GAAP|non-GAAP|"
+    r"reported|product|same-restaurant|diluted|net|an|a)\s+){0,5}", re.I)
+GUIDANCE_COLUMN_CELL = re.compile(
+    r"(?:(?:as of) [A-Za-z]+(?: [0-9]{1,2},)? 20\d{2}|"
+    r"(?:previous|prior|original|old|current|new|updated|revised) guidance)", re.I)
+GUIDANCE_AMOUNT = r"(?:[$€£]\s*)?[-(]?\s*\d[\d,.]*\s*(?:%|[MBK]|million|billion|thousand)?\)?"
+GUIDANCE_AMOUNT_CELL = re.compile(
+    GUIDANCE_AMOUNT + r"(?:\s*(?:to|–|—|-)\s*" + GUIDANCE_AMOUNT + r")?", re.I)
+GUIDANCE_PAST = re.compile(r"\b(?:was|were|had been|reported|achieved)\b", re.I)
+GUIDANCE_REASON = re.compile(
+    r"\b(?:(?:the|this|that) (?:increase|decrease|change|revision|update|adjustment)|"
+    r"(?:guidance|outlook)\b)\b.{0,100}\b(?:reflects?|due to|includ\w*|incorporat\w*|"
+    r"attributable to|driven by)\b", re.I)
+
+
+def _guidance_score(line):
+    # Earnings and revenue ranges are more useful than capital spending or assumptions.
+    if re.search(r"\b(?:EPS|earnings per (?:diluted |common )?share)\b", line, re.I):
+        return 5
+    if re.search(r"\b(?:revenue[s]?|sales)\b", line, re.I):
+        return 4
+    if re.search(r"\b(?:EBITDA|margin|net (?:income|earnings)|operating (?:income|profit))\b", line, re.I):
+        return 3
+    return 1
+
+
+def guidance_lines(body):
+    """Take whole original guidance sentences (or a heading/lead and its financial rows).
+
+    Numbers must be financial measures, not just a fiscal year or a conference-call date.
+    A labelled outlook list/table may put the period, business-transaction explanation,
+    and figures on different lines. Keep that context and the old/new column headings
+    together; never pass an unlabelled number as a forecast or invent a prior value.
+    """
+    candidates = []
+    heading = lead = columns = None
+    in_legal = False
+    remaining = 0
+
+    def add(index, line, context=()):
+        parts = tuple(dict.fromkeys((*context, line)))
+        if len(parts) > GUIDANCE_LINE_LIMIT or len("\n".join(parts)) > GUIDANCE_CHAR_LIMIT:
+            return
+        combined = " ".join(parts)
+        score = (_guidance_score(line)
+                 + 4 * bool(GUIDANCE_CHANGE.search(combined))
+                 + 5 * bool(GUIDANCE_TRANSACTION.search(combined))
+                 + 2 * bool(columns and columns in parts))
+        candidates.append((score, index, parts))
+
+    source_lines = body.splitlines()
+    # At the known cache boundary an unfinished sentence/row is not a reliable number.
+    if len(body) == BODY_LIMIT and source_lines and not source_lines[-1].endswith((".", "!", "?")):
+        source_lines.pop()
+    # A table with nested paragraphs often becomes one line per cell in plain_text.
+    # Rejoin only consecutive, explicitly labelled old/new columns and exactly two
+    # amount cells. Never infer a numeric relationship from an arbitrary nearby row.
+    source_lines = [line.strip() for line in source_lines if line.strip()]
+    skip_until = -1
+    for index, line in enumerate(source_lines):
+        if index <= skip_until:
+            continue
+        if not line or line in ("•", "*", "–", "-"):
+            continue
+        if GUIDANCE_LEGAL_HEADING.fullmatch(line) or re.match(
+                r"^(?:about\b|(?:investor|media) contacts?\b|investor conference call\b|"
+                r"conference call\b|webcast\b|(?:condensed )?consolidated (?:statements?|balance sheets?))",
+                line, re.I):
+            in_legal = in_legal or bool(GUIDANCE_LEGAL_HEADING.fullmatch(line))
+            heading = lead = columns = None
+            remaining = 0
+            continue
+        if GUIDANCE_HEADING.fullmatch(line):
+            # Do not mistake boilerplate words for a section heading.
+            if in_legal:
+                continue
+            heading, lead, columns, remaining = line, None, None, 16
+            continue
+        if in_legal or GUIDANCE_LEGAL.search(line):
+            continue
+        if remaining:
+            remaining -= 1
+        else:
+            heading = lead = columns = None
+        if heading or lead:
+            if GUIDANCE_COLUMNS.search(line) and not GUIDANCE_FIGURE.search(line):
+                columns = line
+                continue
+            if index + 1 < len(source_lines) and GUIDANCE_COLUMN_CELL.fullmatch(line):
+                following = source_lines[index + 1]
+                joined = line + " " + following
+                if GUIDANCE_COLUMN_CELL.fullmatch(following) and GUIDANCE_COLUMNS.search(joined):
+                    columns, skip_until = joined, index + 1
+                    continue
+            metric = GUIDANCE_METRIC.search(line)
+            if (columns and metric and GUIDANCE_ROW_PREFIX.fullmatch(line[:metric.start()])
+                    and re.fullmatch(r"\s*(?:\([^()]{1,50}\))?[:.]?\s*", line[metric.end():])
+                    and index + 2 < len(source_lines)):
+                values = source_lines[index + 1:index + 3]
+                if (all(GUIDANCE_FIGURE.search(value) and GUIDANCE_AMOUNT_CELL.fullmatch(value)
+                        for value in values)
+                        and (index + 3 == len(source_lines)
+                             or not GUIDANCE_AMOUNT_CELL.fullmatch(source_lines[index + 3]))):
+                    line, skip_until = " ".join([line, *values]), index + 2
+
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z“\"•])", line):
+            has_word = bool(GUIDANCE_WORD.search(sentence))
+            has_period = bool(GUIDANCE_PERIOD.search(sentence))
+            metric = GUIDANCE_METRIC.search(sentence)
+            has_figure = bool(metric and GUIDANCE_FIGURE.search(sentence))
+            active = lead or heading
+            if GUIDANCE_SCHEDULE.search(sentence) or (
+                    GUIDANCE_HISTORICAL.search(sentence) and not re.search(
+                        r"\b(?:now|rais\w*|lower\w*|revis\w*)\b", sentence, re.I)):
+                continue
+            # An adjacent explicit reason for a guidance revision belongs with that
+            # forecast, not with an unrelated nearby acquisition headline.
+            if (candidates and index <= candidates[-1][1] + 1
+                    and GUIDANCE_TRANSACTION.search(sentence) and GUIDANCE_REASON.search(sentence)
+                    and sentence not in candidates[-1][2]):
+                score, origin, parts = candidates[-1]
+                extended = (*parts, sentence)
+                if len(extended) <= GUIDANCE_LINE_LIMIT and len("\n".join(extended)) <= GUIDANCE_CHAR_LIMIT:
+                    candidates.append((score + 5, origin, extended))
+            # A new guidance lead without figures supplies scope to the bullets below.
+            if (has_word and has_period and not has_figure and not GUIDANCE_PAST.search(sentence)
+                    and (GUIDANCE_CHANGE.search(sentence) or heading or
+                         re.search(r"\b(?:company|we|management)\b", sentence, re.I))):
+                lead, columns, remaining = sentence, None, 16
+                continue
+            if not has_figure:
+                continue
+            if has_word and has_period:
+                # Prefer the explicit period over an unrelated old heading. Retain an
+                # immediately preceding, explicit transaction reason for a revision.
+                context = (lead,) if lead and GUIDANCE_TRANSACTION.search(lead) else ()
+                add(index, sentence, context)
+            elif active and GUIDANCE_PERIOD.search(active):
+                # Only a table/bullet-style measure or forward sentence in this
+                # bounded, explicitly labelled section inherits the period.
+                financial_row = GUIDANCE_ROW_PREFIX.fullmatch(sentence[:metric.start()])
+                if not has_word and (not financial_row or GUIDANCE_PAST.search(sentence)):
+                    continue
+                context = (active,) + ((columns,) if columns else ())
+                add(index, sentence, context)
+        # Beyond the guidance section, a short new topic heading or separator ends context.
+        if remaining and (line in ("* * *", "***") or
+                          (len(line) <= 80 and not GUIDANCE_FIGURE.search(line)
+                           and not GUIDANCE_WORD.search(line) and not GUIDANCE_METRIC.search(line)
+                           and not GUIDANCE_PERIOD.search(line) and len(line.split()) <= 6
+                           and not line.endswith((".", ";", ",")))):
+            heading = lead = columns = None
+            remaining = 0
+
+    # Fit the strongest complete groups, retaining original order within each group.
+    output = []
+    for _, _, parts in sorted(candidates, key=lambda row: (-row[0], row[1])):
+        new = list(dict.fromkeys([*output, *parts]))
+        if len(new) <= GUIDANCE_LINE_LIMIT and len("\n".join(new)) <= GUIDANCE_CHAR_LIMIT:
+            output = new
+        if len(output) == GUIDANCE_LINE_LIMIT:
+            break
+    normalized = " ".join(body.split())
+    return sorted(output, key=lambda line: normalized.find(" ".join(line.split())))
+
+
+def guidance_outside_body_limit(body):
+    """Did the existing body cap hide a selected substantive guidance line?"""
+    if len(body) <= BODY_LIMIT:
+        return False
+    cached_body = body[:BODY_LIMIT]
+    cached = set(guidance_lines(cached_body))
+    normalized = " ".join(cached_body.split())
+    return any(line not in cached and GUIDANCE_METRIC.search(line) and GUIDANCE_FIGURE.search(line)
+               and " ".join(line.split()) not in normalized for line in guidance_lines(body))
+
+
 def weak_sentences(lines, limit):
     """Whole sentences with a figure about what got worse, in the release's own order."""
     kept, size = [], 0
@@ -753,11 +994,17 @@ def load_discussion(public, today, *, cache=CACHE):
     """What got worse and why, from Management's Discussion of the stock's newest 10-Q/10-K, offline, or None."""
     if public.get("market") != "US":
         return None
-    row = read_document(cache, public.get("symbol")).get("legal")
-    if (not valid_legal(row) or not row.get("discussion")
-            or not 0 <= (today - iso_day(row["date"])).days <= legal_note.KEEP_DAYS):
+    document = read_document(cache, public.get("symbol"))
+    row = document.get("legal")
+    if not valid_legal(row) or not 0 <= (today - iso_day(row["date"])).days <= legal_note.KEEP_DAYS:
         return None
-    return dict(url=row["url"] + "#mdna", date=row["date"], form=row["form"], excerpt=discussion.discussion_excerpt(row["discussion"]))
+    is_bank = discussion.is_bank(document.get("sic"))
+    bank = row.get("bankDiscussion", "") if is_bank else ""
+    excerpt = discussion.discussion_excerpt(row.get("discussion", ""), bank=bank)
+    if not excerpt:
+        return None
+    return dict(url=row["url"] + "#mdna", date=row["date"], form=row["form"], excerpt=excerpt,
+                bank=is_bank, bankExcerpt=bank)
 
 
 def load_losses(public, *, cache=CACHE):

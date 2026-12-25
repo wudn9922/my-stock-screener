@@ -49,7 +49,7 @@ HOST = re.compile(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
 
 class EvidenceNews(list):
     def __init__(self, rows, quantitative=(), *, risks=(), announcements=(), announcement_coverage=None, window=30,
-                 unavailable=None):
+                 unavailable=None, guidance=None, bank_discussion=None):
         super().__init__(rows)
         self.window = window
         self.unavailable = unavailable  # why the public news search gave no answer, or None when it was read
@@ -57,6 +57,8 @@ class EvidenceNews(list):
         self.risks = list(risks)
         self.announcements = list(announcements)
         self.announcement_coverage = announcement_coverage
+        self.guidance = guidance  # latest quantified issuer outlook, linked to its news item
+        self.bank_discussion = bank_discussion  # verified lender SIC and the filing's prompt-only excerpt
 
 
 def iso_day(value):
@@ -808,8 +810,19 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
                + f"淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "") + "。"
                + ("" if discount < 1 else "回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。")
                + ("這是假設。" if falling else "這是假設，不代表營收已經下滑。"))
-    return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
-                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+    row = source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
+                     period=f"{end.year}Q{(end.month - 1) // 3 + 1}")
+    # "now" is a decline, so a negative value describes growth. Use the same quarterly/monthly choice
+    # as the downside calculation; the exact 20% boundary can round down in binary arithmetic.
+    growth = -now * 100
+    if growth >= 20 or math.isclose(growth, 20, rel_tol=0, abs_tol=1e-10):
+        row["currentRevenueGrowthPct"] = round(growth, 1)
+        demand, margin = (15, 28) if taiwan else (7, 26)
+        row["excerpt"] += (f"公司營收目前年增 {growth:.1f}%（"
+                           + ("最近一季" if since is None else "最近三個月月營收平均")
+                           + f"）；回測中，這樣的公司一年內營收真的這樣下滑的約 {demand}%，"
+                             f"毛利率壞年份重演的約 {margin}%。")
+    return [row]
 
 
 MARGIN_YEAR_SOURCE = "official-quarterly-margin-year"
@@ -916,8 +929,17 @@ def margin_year_receipts(public, today, *, financials=None):
     # The company-specific median never rescues an out-of-range calculation.
     if drop <= 0 or drop >= margins[-1] or not minimum <= raw <= HISTORY_CAP:
         return []
-    bad = [net[j] / net[j - 4] - 1 for change, j in changes
-           if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
+    bad, pandemic = [], 0
+    for change, j in changes:
+        if change > -drop or net[j] is None or not (net[j - 4] or 0) > 0:
+            continue
+        observed_change = net[j] / net[j - 4] - 1
+        if not service and public.get("market") == "US" and date(2020, 4, 15) <= days[j] <= date(2021, 4, 14):
+            # Keep the extreme pandemic observations, but estimate the loss at the company's usual
+            # bad-year margin drop. This is only calibrated for US gross margins, not pre-tax or TW.
+            observed_change *= drop / -change
+            pandemic += 1
+        bad.append(observed_change)
     if bad and statistics.median(bad) >= 0:
         return []
     observed = -statistics.median(bad) if len(bad) >= 3 else 0
@@ -927,6 +949,9 @@ def margin_year_receipts(public, today, *, financials=None):
     if observed > raw:
         estimate = (f"公司過去這樣的 {len(bad)} 個時點，淨利的中位數實際年減 {observed * 100:.1f}%；"
                     f"假設再發生一次，淨利約少 {number}" + ("（以五成為上限）" if observed > HISTORY_CAP else "") + "。")
+        if pandemic:
+            estimate += (f"其中 {pandemic} 個時點在 2020 年疫情期間，"
+                         "超出平常壞年份的毛利率降幅已照比例縮小。")
     else:
         estimate = f"假設再發生一次、營收不變，按{label}降幅換算，淨利約少 {number}。"
         if not service:
