@@ -404,6 +404,11 @@ class DraftTest(unittest.TestCase):
             faults = pe.draft_faults(self.answer(sources, kind, concern=risk), sources, self.SUPPLIED)
             self.assertEqual("own computed size" in str(faults), expected)
 
+    def test_rate_delay_has_its_own_size(self):
+        sources = self.sources("rate-lag", "earnings-history")
+        answer = self.answer(sources, "earnings-history", concern="費率審查延後，利息費用上升")
+        self.assertIn("cite Q1", str(pe.draft_faults(answer, sources, self.SUPPLIED)))
+
     def test_each_gap_gets_its_own_sentence(self):
         sources = self.sources("margin-year", "earnings-history")
         for values, cited, words in (

@@ -82,10 +82,34 @@ def ratio_history(top, bottom, stock):
     return dict(years=rows, now=[now[0].isoformat(), now[1], latest])
 
 
-def summary(companyfacts):
+UTILITY_SICS = {"4911", "4922", "4923", "4924", "4931", "4932", "4941"}
+DEPRECIATION = ("DepreciationDepletionAndAmortization", "DepreciationAndAmortization",
+                "UtilitiesOperatingExpenseDepreciationAndAmortization", "Depreciation")
+INTEREST = ("InterestExpense", "InterestExpenseNonoperating", "InterestAndDebtExpense")
+
+
+def two_years(facts, names):
+    """Keep both trailing years under one tag, including both YTD bridges."""
+    for name in names:
+        flows = periods(facts, (name,))
+        _, now = yearly(flows)
+        if now:
+            _, before = yearly({k: v for k, v in flows.items() if (now[0] - k[1]).days >= 350})
+            if before and 350 <= (now[0] - before[0]).days <= 380 and min(now[1], before[1]) >= 0:
+                yield now, before
+
+
+def summary(companyfacts, sic=None):
     """The ratios this company reports, by name; {} when it is neither a bank nor an insurer."""
     facts = (companyfacts.get("facts") or {}).get("us-gaap") if isinstance(companyfacts, dict) else None
     if not isinstance(facts, dict):
+        return {}
+    if str(sic) in UTILITY_SICS:
+        for dep in two_years(facts, DEPRECIATION):
+            for interest in two_years(facts, INTEREST):
+                if all(a[0] == b[0] for a, b in zip(dep, interest, strict=True)):
+                    return {"rate-lag": {key: [a[0].isoformat(), a[1], b[1]]
+                                         for key, a, b in zip(("now", "before"), dep, interest, strict=True)}}
         return {}
     assets = periods(facts, ASSETS)
     found = {"credit": ratio_history(periods(facts, PROVISION), assets, True),
@@ -96,9 +120,13 @@ def summary(companyfacts):
 
 def valid(data):
     """The cached summary is well formed."""
-    def pair(row):
+    def pair(row, utility=False):
         return (isinstance(row, list) and len(row) == 3 and day(row[0]) is not None
-                and all(type(v) in (int, float) and math.isfinite(v) for v in row[1:]) and row[2] > 0)
+                and all(type(v) in (int, float) and math.isfinite(v) for v in row[1:]) and (min(row[1:]) >= 0 if utility else row[2] > 0))
+    if isinstance(data, dict) and "rate-lag" in data:
+        row = data["rate-lag"]
+        return (len(data) == 1 and isinstance(row, dict) and pair(row.get("now"), True) and pair(row.get("before"), True)
+                and 350 <= (day(row["now"][0]) - day(row["before"][0])).days <= 380)
     return isinstance(data, dict) and all(
         name in KINDS and isinstance(row, dict) and pair(row.get("now")) and isinstance(row.get("years"), list)
         and MIN_YEARS <= len(row["years"]) <= YEARS and all(pair(year) for year in row["years"])
@@ -115,6 +143,23 @@ def receipts(public, data, today, *, financials=None):
     if None in net + pretax or min(sum(net), sum(pretax)) <= 0 or not 0 <= (today - end).days <= quantitative.TREND_MAX_AGE_DAYS:
         return []
     kept = min(1.0, max(.6, sum(net) / sum(pretax)))
+    if "rate-lag" in data:
+        row = data["rate-lag"]
+        stamp, depreciation, interest = row["now"]
+        _, old_dep, old_interest = row["before"]
+        increase = depreciation + interest - old_dep - old_interest
+        raw = increase * kept / sum(net)
+        if abs((day(stamp) - end).days) > 7 or raw < quantitative.MARGIN_MIN_SHARE:
+            return []
+        share = round(min(quantitative.HISTORY_CAP, raw), 3)
+        number = f"{share * 100:.1f}%"
+        excerpt = (f"依公司截至 {stamp} 的申報資料計算（程式計算）：近四季折舊攤銷 {depreciation:,.0f} 美元，"
+                   f"利息費用 {interest:,.0f} 美元，合計比前四季增加 {increase:,.0f} 美元。"
+                   f"假設新投資已經開始提折舊、付利息，費率晚一年調整，這一年增加的費用收不回來，淨利約少 {number}"
+                   + ("（以五成為上限）" if raw > quantitative.HISTORY_CAP else "")
+                   + "。新費率若準時生效，這筆就收得回來。")
+        return [quantitative.source_row("rate-lag", "official-quarterly-rate-lag", url, stamp, excerpt, number, share,
+                                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
     rows, order = {}, sorted(data, key=lambda name: name != "claims")  # an insurer's few loan losses are not its business
     for name in order:
         kind, source = KINDS[name]

@@ -57,6 +57,29 @@ class LossesTest(unittest.TestCase):
     def rows(self, facts, **changes):
         return losses.receipts(bank(**changes), losses.summary(facts), TODAY, financials=self.financials)
 
+    def test_utility_same_tag_both_years_and_sic_required(self):
+        def annual(a, b):
+            return {"units": {"USD": [dict(start=f"{y-1}-10-01", end=f"{y}-09-30", val=v)
+                                      for y, v in ((2025, a), (2026, b)) if v is not None]}}
+
+        def data(sic="4911", **tags):
+            return losses.summary({"facts": {"us-gaap": tags}}, sic)
+
+        tags = dict(Depreciation=annual(400e6, 550e6), InterestExpense=annual(100e6, 150e6))
+        self.write(costOfRevenue=[600e6]*5)
+        releases.keep(self.root, "BANK", None, TODAY, sic="4911")
+        self.assertTrue(releases.losses_due(self.root, "BANK", TODAY, self.financials))
+        result, = losses.receipts(bank(), data(**tags), TODAY, financials=self.financials)
+        self.assertEqual((result["kind"], result["cap"]), ("rate-lag", .1))
+        self.assertFalse(data("1234", **tags))
+        self.assertFalse(data(InterestExpense=tags["InterestExpense"]))
+        self.assertFalse(data(Depreciation=annual(1, None), DepreciationAndAmortization=annual(None, 2),
+                              InterestExpense=tags["InterestExpense"]))
+        lower = data(Depreciation=annual(2, 1), InterestExpense=annual(3, 1))
+        self.assertFalse(losses.receipts(bank(), lower, TODAY, financials=self.financials))
+        self.write(netIncome=[-1]*5)
+        self.assertFalse(losses.receipts(bank(), data(**tags), TODAY, financials=self.financials))
+
     def test_four_quarters_come_from_the_last_year_and_the_year_to_date(self):
         data = losses.summary(BANK_FACTS)
         self.assertEqual(sorted(data), ["credit", "spread"])

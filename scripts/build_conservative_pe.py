@@ -1190,7 +1190,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -2275,6 +2275,10 @@ def build_prompt(public, news, segments, row=None):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A one-off quantitativeSource is computed by the program. Explain which disclosed per-share benefits may not recur. "
                   "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
+    if any(fact["kind"] == "rate-lag" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A rate-lag quantitativeSource is computed by the program. Explain how delayed utility rates could leave added depreciation and interest unrecovered for one year. "
+                  "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
     if any(fact["kind"] == "other-income" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An other-income quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2418,6 +2422,7 @@ RISK_WORDS = (
     ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
     ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
     ("one-off", r"一次性|退款|稅務利益"),
+    ("rate-lag", r"費率|調價|公用事業委員會|監管機關核准"),
     ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
     ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
@@ -3805,7 +3810,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "loss-year", "spread-year", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))

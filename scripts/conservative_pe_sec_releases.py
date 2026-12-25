@@ -342,10 +342,17 @@ def lender_quarter(symbol, financials=FINANCIALS):
 
 def losses_due(cache, symbol, today, financials=FINANCIALS):
     """A bank or insurer whose newest quarter is not in the figures kept, unless it was looked up lately."""
-    end = lender_quarter(symbol, financials)
+    document = read_document(cache, symbol)
+    if document.get("sic") in losses.UTILITY_SICS:
+        try:
+            end = iso_day(json.loads((Path(financials) / (symbol + ".json")).read_text())["quarterly"]["end"][-1])
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            return False
+    else:
+        end = lender_quarter(symbol, financials)
     if end is None:
         return False
-    row = read_document(cache, symbol).get("losses")
+    row = document.get("losses")
     checked = iso_day(row.get("checkedOn")) if isinstance(row, dict) else None
     if checked is None or not losses.valid(row.get("data")):
         return True
@@ -354,7 +361,8 @@ def losses_due(cache, symbol, today, financials=FINANCIALS):
 
 
 def read_losses(http, cache, symbol, cik, today):
-    data = losses.summary(json.loads(http.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json")))
+    facts = json.loads(http.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"))
+    data = losses.summary(facts, read_document(cache, symbol).get("sic"))
     print(f"sec_losses symbol={symbol} rows={','.join(sorted(data)) or '-'}", flush=True)
     # A stock that is neither a bank nor an insurer is remembered too.
     keep(cache, symbol, None, today, loss_figures=dict(checkedOn=today.isoformat(), data=data))
@@ -362,13 +370,15 @@ def read_losses(http, cache, symbol, cik, today):
 
 
 def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None,
-         risks=None, risks_checked_on=None, loss_figures=None):
+         risks=None, risks_checked_on=None, loss_figures=None, sic=None):
     document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
             if (release is None or row["accession"] != release["accession"])
             and (today - iso_day(row["date"])).days <= KEEP_DAYS]
     rows = sorted([*([release] if release else []), *rows], key=lambda row: row["date"], reverse=True)[:4]
     payload = {"version": VERSION, "symbol": symbol, "releases": rows}
+    if sic or document.get("sic"):
+        payload["sic"] = sic or document["sic"]
     if history_read_on or iso_day(document.get("historyReadOn")):
         payload["historyReadOn"] = history_read_on or document["historyReadOn"]
     if legal is not None or valid_legal(document.get("legal")):
@@ -551,7 +561,8 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                   if legal_due(cache, symbol, today)][:history]
     risk_todo = [symbol for symbol in outside_segments([*order, *covered])
                  if risks_due(cache, symbol, today)][:history]
-    losses_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
+    loss_order = list(dict.fromkeys([*order, *covered]))
+    losses_todo = [symbol for symbol in loss_order
                    if losses_due(cache, symbol, today, financials)][:LOSSES_LIMIT]
     if focus_only:
         named = set(focus)
@@ -582,6 +593,11 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
             try:
                 cik = ciks[symbol]
                 submissions = json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json"))
+                sic = str(submissions.get("sic", ""))
+                if sic in losses.UTILITY_SICS and str(submissions.get("cik", "")).lstrip("0") == str(int(cik)):
+                    keep(cache, symbol, None, today, sic=sic)
+                    if symbol not in losses_todo and losses_due(cache, symbol, today, financials):
+                        losses_todo.append(symbol)
                 if symbol in legal_todo and read_legal(http, cache, symbol, submissions, cik, today):
                     kept += 1
                 if symbol in risk_todo and read_risks(http, cache, symbol, submissions, cik, today):
@@ -600,7 +616,7 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             keep(cache, symbol, None, today, history_read_on=today.isoformat())
-        for symbol in losses_todo:
+        for symbol in sorted(losses_todo, key=loss_order.index)[:LOSSES_LIMIT]:
             try:
                 kept += read_losses(http, cache, symbol, ciks[symbol], today)
             except Exception as error:  # noqa: BLE001 - optional figures, a cooldown stops the run
