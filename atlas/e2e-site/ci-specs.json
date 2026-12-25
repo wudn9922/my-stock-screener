@@ -123,10 +123,6 @@
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the stock volume and financials tabs per width."
     },
-    "stock-tabs-layout.spec.ts": {
-      "projects": ["desktop-chromium"],
-      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the stock volume and financials tabs per width."
-    },
     "financials-recovery.spec.ts": {
       "projects": ["desktop-chromium", "iphone-webkit"],
       "reason": "Check issuer identity and retained-report recovery in the actual financials view on desktop and iPhone."
