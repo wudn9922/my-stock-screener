@@ -727,6 +727,8 @@ test('combined pane height is stable in both orders at ' + width, async ({ page 
 test('temporary directory failure never classifies a fund as a company and retries on return', async ({ page }) => {
   await mockMarketLogin(page);
   await setup(page);
+  // Exercise an actual Taipei trading morning even when CI runs on a weekend.
+  await page.clock.setFixedTime(new Date('2026-12-24T01:20:00Z'));
   let offline = true;
   const attempts: boolean[] = [];
   await page.route('**/symbols/taiwan.json', route => {
@@ -740,12 +742,29 @@ test('temporary directory failure never classifies a fund as a company and retri
   await expect(fund).toHaveCount(0);
   await searchSymbol(page, 'AAPL');
   await expect(page.getByTestId('active-symbol')).toHaveText('AAPL');
+  let releaseQuote!: () => void;
+  const holdQuote = new Promise<void>(resolve => { releaseQuote = resolve; });
+  await page.route('**/functions/v1/market-chart?quotes=0050.TW', async route => {
+    await holdQuote;
+    await route.fallback();
+  });
   offline = false;
   await searchSymbol(page, '0050.TW');
   await expect(page.getByTestId('active-symbol')).toHaveText('0050.TW');
   await expect(fund).toHaveCount(0);
-  await page.getByTestId('valuation-help-toggle').click();
-  await expect(page.getByRole('region',{name:'本益比說明',exact:true})).toContainText('ETF 持有一籃子資產');
+  const help = page.getByTestId('valuation-help-toggle');
+  const panel = page.getByRole('region', { name: '本益比說明', exact: true });
+  // The ETF classification and the price load independently. A late price moves
+  // the phone trigger horizontally. Click before the update, then prove the open
+  // panel stays open after the actual price has replaced the loading label.
+  try {
+    await expect(page.getByText('報價載入中…', { exact: true })).toBeVisible();
+    await help.click();
+    await expect(panel).toContainText('ETF 持有一籃子資產');
+  } finally { releaseQuote(); }
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('613.61');
+  await expect(help).toHaveAttribute('aria-expanded', 'true');
+  await expect(panel).toContainText('ETF 持有一籃子資產');
   expect(attempts).toContain(false);
 });
 

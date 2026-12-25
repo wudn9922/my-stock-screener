@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { chartExamples, settleTaiwanInspectionHeader } from '../e2e-support/chart-inspection-fixture';
 import { candlePaint } from '../e2e-support/candle-paint';
 import { touchSequence } from '../e2e-support/candle-touch';
 import { yahooChart } from './mocks';
@@ -89,6 +89,7 @@ for (const [market, name, url] of scenarios) {
     await expect(legend).toContainText(market === 'mexc' ? /成交量 \S+ · MA20 量 \S+/ : /成交量|來源量/);
     if (market !== 'mexc') await expect(legend.locator('[data-volume-average]')).toHaveText(/\d/);
     await expect(legend).toContainText(market === 'index' ? /[ES]MA ?\d+/ : /EMA ?20/);
+    if (market === 'tw') await settleTaiwanInspectionHeader(page);
     const base = await candlePaint(page);
     const quiet = await legendText(legend);
     expect(quiet.bad).toEqual([]);
