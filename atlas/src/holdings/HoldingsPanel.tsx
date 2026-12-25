@@ -449,6 +449,8 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                 try { await store.setPrincipal(entry.account.id, total); setMessage('已改用台股總資金計算。'); }
                 finally { setBusy(false); }
               }} />}
+            {/* The return comes first in every account; the explanations stay folded so positions follow closely. */}
+            {exchange && <MexcPrincipal metrics={exchange} spotError={mexcSnapshot.accountErrors[entry.account.id]} />}
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
@@ -460,8 +462,6 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
                   updatedAt={mexcSnapshot.futuresUpdatedAt[entry.account.id]}
                 />
               )}
-            {/* Show active contracts first so account totals and sync notes don't push positions below the fold. */}
-            {exchange && <MexcPrincipal metrics={exchange} spotError={mexcSnapshot.accountErrors[entry.account.id]} />}
             <div className="holdings-cards">
               {accountRows.map(({ holding, result, quote, target }) => (
                 <HoldingPosition

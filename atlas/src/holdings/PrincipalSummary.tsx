@@ -59,11 +59,11 @@ export function PrincipalSummary({ account, metrics, initialize, confirmBoundary
   return (
     <section className="holdings-principal-summary" aria-label="帳戶本金摘要">
       <dl className="portfolio-total-values">
+        <div><dt>{rate}</dt><dd className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</dd></div>
+        <div><dt>帳戶總值</dt><dd>{money(metrics.total)}</dd></div>
         <div><dt>{name}</dt><dd>{money(metrics.principal)}</dd></div>
         <div><dt>現金</dt><dd>{money(metrics.cash)}</dd></div>
-        <div><dt>帳戶總值</dt><dd>{money(metrics.total)}</dd></div>
         {metrics.ledgerStatus !== 'unlinked' && <div><dt>已實現損益</dt><dd>{money(metrics.realized)}</dd></div>}
-        <div><dt>{rate}</dt><dd className={toneClass(metrics.percent === null ? null : Number(metrics.percent))}>{percent(metrics.percent)}</dd></div>
         <div><dt>持股比重</dt><dd>{percent(metrics.weight)}</dd></div>
       </dl>
       {setTotal && typedCash && Number(typedCash) > 0 && <CashWasTotal amount={typedCash} disabled={disabled} onConfirm={setTotal} />}

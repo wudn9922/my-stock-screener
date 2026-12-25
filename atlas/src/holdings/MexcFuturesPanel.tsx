@@ -98,7 +98,7 @@ export function MexcFuturesPanel({
                   </div>
                   <dl className="mexc-position-grid">
                     <div>
-                      <dt>數量（{p.size === null ? '張' : p.symbol.slice(0, -5)}）</dt>
+                      <dt>數量（{p.size === null ? '張' : p.symbol.slice(0, -5).replace(/(?!^)STOCK$/, '')}）</dt>
                       <dd>{text(p.size ?? p.contracts)}</dd>
                     </div>
                     <div>

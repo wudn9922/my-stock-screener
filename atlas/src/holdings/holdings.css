@@ -227,7 +227,7 @@
 .portfolio-total-groups h4 { margin: 4px 0; }
 .portfolio-total-groups h4 small { color: var(--text-3); font-size: 11px; }
 .portfolio-total-values { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin: 8px 0; }
-.portfolio-total-values div:last-child { grid-column: 1 / -1; }
+.portfolio-total-values div:last-child:nth-child(odd) { grid-column: 1 / -1; }
 .portfolio-total-values dt { color: var(--text-3); font-size: 11px; }
 .portfolio-total-values dd { margin: 2px 0; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .mexc-connected-status { display: flex; align-items: center; gap: 8px; justify-content: space-between; }
