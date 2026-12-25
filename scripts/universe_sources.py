@@ -16,8 +16,8 @@
   沒有成交（收盤 -- 或空白）的股票給一根「平盤、量 0」的 K，與 Yahoo 對台股無成交日的寫法一致。
 
 美股名單與公司資料
-- NasdaqTrader nasdaqlisted.txt / otherlisted.txt：ETF、Test Issue 旗標直接排除；權證、權利、單位、特別股、
-  債券／票據、基金、SPAC、when-issued 等依代號後綴與證券名稱排除（規則與 atlas/scripts/symbol-directory.ts 相同）。
+- NasdaqTrader nasdaqlisted.txt / otherlisted.txt：ETF、Test Issue 旗標直接排除；權證、權利、特別股、債券／票據、
+  基金、SPAC、when-issued 與非營運股權的單位等依代號後綴與證券名稱排除。此處為日 K 收集名單，不是前端搜尋目錄。
 - Nasdaq stock screener API：sector、industry、marketCap（英文分類原樣保留）。
 
 Yahoo Finance
@@ -560,10 +560,39 @@ _EXCLUDE_NAME_PATTERNS = [
 ]
 _BENEFICIAL_INTEREST = re.compile(r"\bbeneficial interest\b", re.I)
 _REAL_ASSET_TRUST = re.compile(r"realty|reit|royalty|propert|real estate|residential|apartment|hotel|lodging|mortgage", re.I)
+# Exact exchange issue titles corroborated by the issuers' filings. Neither
+# DHC's operating REIT nor CODI's operating holding company is a closed-end
+# fund. Do not waive the fund gate for other shares of beneficial interest.
+_OPERATING_TRUST_EQUITY = {
+    "diversified healthcare trust - common shares of beneficial interest",
+    "d/b/a compass diversified holdings shares of beneficial interest",
+}
 _UNITS = re.compile(r"\bunits?\b", re.I)
-_OPERATING_UNITS = re.compile(r"\bcommon units?\b|\blimited partnership units?\b|\bpartnership units?\b", re.I)
+_OPERATING_UNITS = re.compile(r"\bcommon units?\b|\bpartnership units?\b", re.I)
+# Verify the legal form before treating the underlying LP interest as equity.
+# A standalone subscription unit may mention these receipts as components.
+_LP_EQUITY_RECEIPTS = re.compile(
+    r"\b(?:l\.p\.?|limited partnership)\s*(?:-\s*)?(?:class [a-z0-9]+\s+)?"
+    r"(?:depositary units? representing limited partner interests|"
+    r"depositary receipts? evidencing units? of limited partnership)$", re.I,
+)
+# A US-listed ADS whose units explicitly consist only of equity share
+# classes (KOF), not a unit made up of shares plus subscription rights.
+_ADS_EQUITY_UNITS = re.compile(
+    r"\bamerican depositary shares?, each representing \d+ units? "
+    r"\(each unit consists of \d+ (?:series|class) [a-z0-9]+ shares? and "
+    r"\d+ (?:series|class) [a-z0-9]+ shares?\)$", re.I,
+)
 _RIGHTS = re.compile(r"\brights?\b", re.I)
 _COMMON = re.compile(r"\bcommon (?:stock|shares)\b|\bordinary shares\b", re.I)
+# An ADS can describe the right inherent in *each share*, not a separately
+# traded subscription right. Require the complete receipt clause, through
+# the underlying equity class. Never waive any preferred/unit/warrant test.
+_ADS_EQUITY_RIGHT = re.compile(
+    r"\bamerican depositary shares?\s*[, (]+each representing the right to receive "
+    r"(?:[a-z]+\s+)?(?:\(\d+\)|\d+) (?:series|class) [a-z0-9]+ (?:ordinary )?shares?\s*\)?$",
+    re.I,
+)
 
 
 def us_exclusion_reason(name):
@@ -574,13 +603,18 @@ def us_exclusion_reason(name):
         if pattern.search(name):
             return reason
 
-    if _BENEFICIAL_INTEREST.search(name) and not _REAL_ASSET_TRUST.search(name):
+    if (_BENEFICIAL_INTEREST.search(name) and not _REAL_ASSET_TRUST.search(name)
+            and " ".join(name.casefold().split()) not in _OPERATING_TRUST_EQUITY):
         return "fund"
 
-    if _UNITS.search(name) and not _OPERATING_UNITS.search(name):
+    units_name = _LP_EQUITY_RECEIPTS.sub("", _ADS_EQUITY_UNITS.sub("", name))
+    if _UNITS.search(units_name) and not _OPERATING_UNITS.search(units_name):
         return "unit"
 
-    if _RIGHTS.search(name) and not _COMMON.search(name):
+    # Remove only the descriptive suffix; a genuine rights issue named in
+    # the preceding part must still be rejected.
+    rights_name = _ADS_EQUITY_RIGHT.sub("", name)
+    if _RIGHTS.search(rights_name) and not _COMMON.search(rights_name):
         return "right"
 
     return None
@@ -610,6 +644,7 @@ def clean_us_name(raw):
 
 US_OTHER_EXCHANGES = {
     "A": "NYSE American",
+    "F": "TXSE",  # UTP 2026-13: Texas Stock Exchange, not NYSE Texas (M).
     "N": "NYSE",
     "P": "NYSE Arca",
     "Z": "Cboe BZX",
@@ -816,6 +851,13 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
 
         if reason:
             drop(reason)
+            continue
+
+        # Only explicit equity descriptions on this new venue. The same file
+        # lists unqualified capital-trust debt (e.g. DDT), too.
+        if exchange == "TXSE" and not (_COMMON.search(name) or _OPERATING_UNITS.search(name)
+                                        or re.search(r"\bAmerican depositary shares?\b", name, re.I)):
+            drop("unclassified")
             continue
 
         if not symbol:
