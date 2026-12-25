@@ -2303,7 +2303,7 @@ def build_prompt(public, news, segments, row=None):
     if any(fact["kind"] == "demand-drop" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A demand-drop quantitativeSource is computed by the program: how much yearly net earnings fall if "
-                  "revenue drops while expenses stay. When your risk is fewer or later orders, a lost customer, tougher "
+                  "revenue drops. Use the stated discount when expenses also fall. When your risk is fewer or later orders, a lost customer, tougher "
                   "competition or weaker demand, cite it instead of earnings-history, use its number as the ratio, and write the "
                   "chain in plain words: who buys less and why, 營收少多少, 淨利少多少. Say which reported figure (orders, "
                   "backlog, monthly revenue, a customer's share) makes this company exposed. Input:\n" + delimiter)
@@ -2476,6 +2476,8 @@ def draft_faults(answer, sources, supplied):
     fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
     mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
                 or ("demand-drop" in matches and "margin" not in matches and cited and cited <= {"margin-now", "margin-year"}))
+    if mismatch:
+        fitting = sizes.get("margin" if cited == {"demand-drop"} else "demand-drop")
     if fitting and (ratio is None or cited == {"earnings-history"} or mismatch):
         faults.append(f"your risk has its own computed size: cite {fitting['id']} ({fitting['number']}) alone, use it as the ratio "
                       "and explain it with the figures in its excerpt")
