@@ -49,6 +49,11 @@ class ThroughputTests(unittest.TestCase):
                                 for row in m.load_providers()}
             m.write_json(path, state)
             self.assertFalse(m.followup_has_budget(path, NOW, env))
+            providers = m.Providers(session, {"GROQ_API_KEY": "fake"}, state=state, current=lambda: NOW)
+            counts = m.refresh_reports([selected["CCC"]], out, state, Mock(), Mock(), providers, publish, current=lambda: NOW)
+            self.assertEqual(m.analysis_outcome(counts), "quota-exhausted")
+            self.assertEqual(counts["attempted"], 0)
+            self.assertEqual(session.post.call_count, 1)
 
     def test_named_stock_reads_half_a_year_again_and_others_keep_thirty_days(self):
         selected = [PUBLIC | {"symbol": s} for s in ("AAA", "BBB")]
