@@ -28,31 +28,37 @@ class CapacityTests(unittest.TestCase):
     def test_wtfc_capacity_with_unsent_route_and_hard_errors(self):
         for first, unsent, capacity in ((429, m.Exhausted, True), (429, m.Skipped, True),
                                          (401, m.Exhausted, False), (403, m.Skipped, False)):
-            with self.subTest(first=first, unsent=unsent), redirect_stdout(StringIO()) as log:
-                session, clock = Mock(), [0.]
-                session.post.side_effect = [response(first), requests.Timeout("private"), response(503), response(503)]
-                rows = [m.aa_orcarouter_provider(m.ORCA_1214_FREE_MODEL), *configured("groq-qwen", "gemini-flash")]
-                providers = m.Providers(session, {row["secret"]: "private" for row in rows}, config=rows,
-                                        current=lambda: NOW, clock=lambda: clock[0],
-                                        sleep=lambda delay: clock.__setitem__(0, clock[0] + delay))
-                original = providers.call
+            with self.subTest(first=first, unsent=unsent):
+                self.check_wtfc_replay(first, unsent, capacity)
 
-                def call(key, *args, **kwargs):
-                    if key == "groq-qwen":
-                        raise unsent("private")
-                    return original(key, *args, **kwargs)
+    def check_wtfc_replay(self, first, unsent, capacity):
+        with redirect_stdout(StringIO()) as log:
+            session, clock = Mock(), [0.]
+            session.post.side_effect = [response(first), requests.Timeout("private"), response(503), response(503)]
+            rows = [m.aa_orcarouter_provider(m.ORCA_1214_FREE_MODEL), *configured("groq-qwen", "gemini-flash")]
+            providers = m.Providers(session, {row["secret"]: "private" for row in rows}, config=rows,
+                                    current=lambda: NOW, clock=lambda: clock[0],
+                                    sleep=lambda delay: clock.__setitem__(0, clock[0] + delay))
+            original = providers.call
 
-                with patch.object(providers, "call", side_effect=call), self.assertRaises(m.Transient) as caught:
-                    providers.analyze(dict(PUBLIC, symbol="WTFC"), NEWS, SEGMENTS)
-                self.assertEqual(session.post.call_count, 4)
-                self.assertEqual(isinstance(caught.exception, m.UpstreamFailure) and caught.exception.capacity_only, capacity)
-                if capacity:
-                    self.assertFalse(caught.exception.exhausted)
-                line, = [s for s in log.getvalue().splitlines() if s.startswith("stock_provider_errors symbol=WTFC ")]
-                self.assertIn(f"orcarouter-aa=http-{first}", line)
-                self.assertIn(f"groq-qwen={unsent.__name__.lower()}", line)
-                self.assertIn("gemini-flash=timeout,http-503,http-503", line)
-                self.assertNotIn("private", log.getvalue())
+            def call(key, *args, **kwargs):
+                if key == "groq-qwen":
+                    raise unsent("private")
+                return original(key, *args, **kwargs)
+
+            with patch.object(providers, "call", side_effect=call), self.assertRaises(m.Transient) as caught:
+                providers.analyze(dict(PUBLIC, symbol="WTFC"), NEWS, SEGMENTS)
+            self.assertEqual(session.post.call_count, 4)
+            capacity_only = isinstance(caught.exception, m.UpstreamFailure) and caught.exception.capacity_only
+            if capacity:
+                self.assertFalse(caught.exception.exhausted)
+            outcome = m.analysis_outcome(dict(attempted=1, failed=1, capacity_failed=int(capacity_only)))
+            self.assertEqual(outcome, "capacity-only" if capacity else "failed")
+            line, = [s for s in log.getvalue().splitlines() if s.startswith("stock_provider_errors symbol=WTFC ")]
+            self.assertIn(f"orcarouter-aa=http-{first}", line)
+            self.assertIn(f"groq-qwen={unsent.__name__.lower()}", line)
+            self.assertIn("gemini-flash=timeout,http-503,http-503", line)
+            self.assertNotIn("private", log.getvalue())
 
     def test_real_main_replays_ccbg_three_written_and_no_hard_errors(self):
         ok = model_answer("gemini", json.dumps(ANSWER))
