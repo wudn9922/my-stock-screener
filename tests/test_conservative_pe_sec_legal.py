@@ -137,6 +137,8 @@ class LegalFetchTests(unittest.TestCase):
         self.assertEqual(self.http.get.call_count, 4)
 
     def test_focus_only_reads_just_the_named_stocks(self):
+        # A CIK alone does not make a stock eligible without a local financial file.
+        self.radar.write_text(json.dumps({"events": [], "checkedSymbols": {"UHS": {"cik": CIK}, "ZTS": {"cik": "0000000123"}}}))
         self.assertEqual(releases.fetch(self.cache, self.radar, self.reports, http=self.http, today=TODAY,
                                         financials=self.financials, focus=("ZTS",), focus_only=True), (0, 0))
         self.http.get.assert_not_called()

@@ -566,7 +566,8 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
             if not focus_only or row["symbol"] in focus][:limit]
     ciks = sec_ciks(us_sec or US_SEC) | known_ciks(radar_data)
     rest = waiting_symbols(reports, financials, focus)
-    order = [symbol for symbol in dict.fromkeys([*focus, *planned, *rest]) if symbol in ciks]
+    eligible = set(rest).intersection(ciks)
+    order = [symbol for symbol in dict.fromkeys([*focus, *planned, *rest]) if symbol in eligible]
     waiting = [symbol for symbol in order if history_due(symbol, today, cache)][:history]
     # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
     covered = [path.stem for path in sorted(Path(financials).glob("*.json"))
