@@ -176,7 +176,6 @@ test('a filtered, scrolled screener survives the chart and Back, then a repeated
   const list = resultScroller(page);
   await expect(page.locator('.result-count')).toContainText('301');
   await list.evaluate((element) => { element.scrollTop = 4000; });
-  if (page.viewportSize()!.width > 600) await page.locator('#main').evaluate((main) => { main.scrollTop = main.scrollHeight; });
   await expect.poll(() => list.evaluate((element) => element.scrollTop)).toBe(4000);
   // Let the programmatic scroll reach the browser's scroll event before recording and leaving.
   await settleLayout(page);

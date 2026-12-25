@@ -139,12 +139,10 @@
 .screener-head .num {
   text-align: right;
 }
+/* The shell's main is the sole scroll owner. The virtual spacer holds the complete list
+   height, so restoring the page's scroll position also restores the row. */
 .screener-list {
   flex: none;
-  height: calc(100dvh - var(--safe-top) - var(--safe-bottom) - 100px);
-  min-height: 300px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
   position: relative;
 }
 .site-data-footer { flex: none; margin: 16px; min-width: 0; }

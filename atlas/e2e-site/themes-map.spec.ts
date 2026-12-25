@@ -197,8 +197,16 @@ test('big synthetic markets: every cell is tappable-sized, nothing scrolls sidew
         return Math.min(box.width, box.height);
       }),
     );
-    // 22px layout minimum, less the 0.5px gap on each side
-    expect(Math.min(...sides)).toBeGreaterThanOrEqual(20.9);
+    if (expected === 120 && page.viewportSize()!.width >= 1100) {
+      // The US map fits one desktop screen instead: small cells give their name on hover.
+      expect(Math.min(...sides)).toBeGreaterThan(0);
+      const [map, main] = await Promise.all([page.locator('.map-canvas').boundingBox(), page.locator('#main').boundingBox()]);
+      expect(map!.y + map!.height).toBeLessThanOrEqual(main!.y + main!.height);
+      expect(map!.height).toBeGreaterThan(400);
+    } else {
+      // 22px layout minimum, less the 0.5px gap on each side
+      expect(Math.min(...sides)).toBeGreaterThanOrEqual(20.9);
+    }
     // A visible label must fit inside its cell.
     const clipped = await page.locator('.map-cell .map-code').evaluateAll((nodes) =>
       nodes.filter((n) => n.scrollWidth > n.clientWidth + 1 || (n.parentElement && n.getBoundingClientRect().height > n.parentElement.getBoundingClientRect().height)).length,
@@ -224,6 +232,34 @@ test('hovering a cell shows both averages, the up share, the market cap and the 
   await page.mouse.move(0, 0);
   await expect(tip).toHaveCount(0);
 });
+
+for (const [device, width, height] of [['desktop', 1440, 900], ['wide-desktop', 1920, 1080], ['low-desktop', 1280, 640],
+  ['ipad-landscape', 1194, 834], ['ipad-portrait', 834, 1194], ['phone', 390, 844]] as const)
+  test(`the US heatmap fits one screen on ${device} only when it is a desktop with room`, async ({ page, hasTouch }, info) => {
+    await page.setViewportSize({ width, height });
+    await mockMap(page, 'big');
+    await page.goto('./?page=themes&v=map');
+    await expect(cells(page)).toHaveCount(120);
+    await settleLayout(page);
+    await page.screenshot({ path: info.outputPath(`heat-layout-us-${device}.png`), scale: 'css' });
+    const [map, main] = [(await page.locator('.map-canvas').boundingBox())!, (await page.locator('#main').boundingBox())!];
+    if (width >= 1100 && height >= 800) expect(map.y + map.height).toBeLessThanOrEqual(main.y + main.height);
+    expect(map.height).toBeGreaterThanOrEqual(419);
+    if (width < 1100 || hasTouch) return;
+    // The smallest cell carries no name; the mouse shows it, inside the window.
+    const boxes = await cells(page).evaluateAll(nodes => nodes.map(node => { const box = node.getBoundingClientRect(); return box.width * box.height; }));
+    const smallest = cells(page).nth(boxes.indexOf(Math.min(...boxes)));
+    await smallest.scrollIntoViewIfNeeded();
+    await smallest.hover();
+    const tip = page.getByRole('tooltip');
+    await expect(tip).toContainText('市值加權');
+    const box = (await tip.boundingBox())!;
+    expect(box.x).toBeGreaterThanOrEqual(0);
+    expect(box.x + box.width).toBeLessThanOrEqual(width);
+    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y + box.height).toBeLessThanOrEqual(height);
+    await page.screenshot({ path: info.outputPath(`heat-layout-us-hover-${device}.png`), scale: 'css' });
+  });
 
 test('long-pressing a cell on a touch screen shows the tooltip without opening the panel', async ({ page, hasTouch, browserName }) => {
   test.skip(!hasTouch, 'long press is a touch gesture');

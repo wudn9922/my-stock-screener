@@ -1,6 +1,7 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { buildReport, mockSite } from './mocks';
+import { openScreenerMore } from './layout';
 
 const groupUrl = './?page=screener&group=tw_g1';
 const filteredUrl = `${groupUrl}&f=eps:4:10;rev:4:10`;
@@ -108,6 +109,7 @@ test('[GROWTH-FAILSAFE] malformed growth file retries without reusing a failed c
   await page.getByRole('button', { name: /移除條件：EPS YoY/ }).click();
   await page.getByRole('button', { name: /移除條件：營收 YoY/ }).click();
   await expect(page.locator('.screener-row .row-id b')).toHaveText(['2330', '1101']);
+  await openScreenerMore(page);
   await page.getByRole('combobox', { name: '選股結果欄位' }).selectOption('fundamental');
   await expect(page.locator('.screener-display-metrics').first()).toContainText(/EPS年增 [+-]?\d/);
   expect(requests).toBe(2);
