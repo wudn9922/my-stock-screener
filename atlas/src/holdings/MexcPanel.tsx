@@ -102,11 +102,15 @@ export function MexcPanel({ account, confirmed, disabled, onConnected, onCancel 
       });
     };
     sync();
+    // A page reopened inside the exchange cooldown syncs when it ends, not up to a minute later.
+    const wait = state.retryAt ? Date.parse(state.retryAt) - Date.now() : 0;
+    const resume = wait > 0 && wait <= 60000 ? setTimeout(sync, wait + 500) : undefined;
     const timer = setInterval(sync, 60000); // The guards above keep successful syncs five minutes apart.
     window.addEventListener('focus', sync);
     document.addEventListener('visibilitychange', sync);
     return () => {
       clearInterval(timer);
+      clearTimeout(resume);
       window.removeEventListener('focus', sync);
       document.removeEventListener('visibilitychange', sync);
     };
