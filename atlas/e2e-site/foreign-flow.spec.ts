@@ -235,9 +235,9 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
     await expect(header).toContainText(`O ${sample.open}`);
   }
   await pickFlowTimeframe(page, '1W', isMobile);
-  await expect(flow).toHaveCount(0);
+  await expect(paneLegend).toContainText('外資（週）');
   await pickFlowTimeframe(page, '1M', isMobile);
-  await expect(flow).toHaveCount(0);
+  await expect(paneLegend).toContainText('外資（月）');
   await switchStock(page, '2330.TW');
   // The ticker appears before the listed stock and fixed dock have settled.
   // Prove this is the new stock's daily chart and that its pane was mounted.
@@ -245,7 +245,7 @@ test('[foreign-flow] chart dates, signed shares, gaps, touch, recovery and marke
   await expect(flow).toBeVisible();
   await expect(page.getByRole('dialog', { name: '搜尋股票' })).toBeHidden();
   await pickFlowTimeframe(page, '1W', isMobile);
-  await expect(flow).toHaveCount(0);
+  await expect(flow).toContainText('授權待確認');
   await pickFlowTimeframe(page, '1D', isMobile);
   await expect(flow).toBeVisible();
   await openForeignDetails(flow);
@@ -914,10 +914,11 @@ test('[foreign-flow] private listed net shares and ownership share a pane, not t
     await expect(region.locator('.foreign-pane-readout')).toHaveText(`${dates[i]!.replaceAll('-', '/')} 外資 ${amount} · 持股 80,10${i} 張`);
   }
   await page.getByRole('button', { name: '週期 1W', exact: true }).click();
-  await expect(region).toHaveCount(0);
+  await expect(region.locator('.foreign-pane-readout')).toContainText('2026/10/05 外資（週）');
+  await expect(panes).toHaveCount(2); // price with volume, paired flow/holding
   await page.getByRole('button', { name: '週期 1M', exact: true }).click();
-  await expect(region).toHaveCount(0);
-  await expect(panes).toHaveCount(1);
+  await expect(region.locator('.foreign-pane-readout')).toContainText('2026/10 外資（月）');
+  await expect(panes).toHaveCount(2);
   for (const tf of ['5m', '15m', '30m', '1H']) {
     await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
     await expect(region).toHaveCount(0);
@@ -1215,13 +1216,13 @@ test('[foreign-flow] 6488 sparse points, dated net lots, integer ticks and visib
   await page.setViewportSize({ width: 600, height: 992 });
   await settleLayout(page);
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-07-tpex-flow-600.png')});
-  for (const tf of ['1W','5m']) {
-    await page.getByRole('button', { name: '週期 ' + tf, exact: true }).click();
-    await expect(otcFlow).toHaveCount(0);
-    await expect(page.getByText('外資買賣超僅提供日線')).toHaveCount(0);
-  }
+  await page.getByRole('button', { name: '週期 1W', exact: true }).click();
+  await expect(otcFlow.locator('.foreign-pane-readout')).toContainText('2026/10/05 外資（週）');
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(otcFlow).toHaveCount(0);
+  await expect(page.getByText('外資買賣超僅提供日線')).toHaveCount(0);
   await openPanel(page, 'indicators');
-  await expect(page.getByRole('checkbox', {name:'外資買賣超（僅日線）'})).toBeDisabled();
+  await expect(page.getByRole('checkbox', {name:'外資買賣超（僅日、週、月線）'})).toBeDisabled();
   if (info.project.name === 'desktop-chromium') await page.screenshot({path: info.outputPath('pwa-b15-10-tpex-non-daily-600.png')});
   await closePanel(page);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();

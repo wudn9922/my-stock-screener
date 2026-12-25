@@ -5,7 +5,9 @@ import { compactAxisCount } from './format';
 import { isCompactForeignFlow } from './mobileForeignFlow';
 import { AXIS_FONT_FAMILY, axisFontSize } from '../chart/AxisAppearance';
 
-export type LegendPart = { text: string; color: string; date?: string; isDataDate?: boolean };
+export type LegendPart = { text: string; color: string; date?: string; isDataDate?: boolean;
+  /** A week's Monday or a month, shown instead of `date` (then only the last session inside it). */
+  period?: string };
 
 export const FOREIGN_INFO_SPACE = 52;
 const fullDate = (date: string) => date.replaceAll('-', '/');
@@ -54,7 +56,7 @@ export class ForeignPaneLegend implements IPanePrimitive {
   setFlow(part: LegendPart | null) { this.flow = part; this.changed(); }
   setHolding(part: LegendPart | null) { this.holding = part; this.changed(); }
   private parts() {
-    const flow = this.flow?.date ? { ...this.flow,
+    const flow = this.flow?.period ? { ...this.flow, text: fullDate(this.flow.period) + ' ' + this.flow.text } : this.flow?.date ? { ...this.flow,
       text: (this.flow.isDataDate ? '資料日 ' : '') + fullDate(this.flow.date) + ' ' + this.flow.text } : this.flow;
     const holding = this.holding?.date && this.holding.date !== this.flow?.date
       ? { ...this.holding, text: this.holding.text + '（' + fullDate(this.holding.date) + '）' } : this.holding;
@@ -90,9 +92,9 @@ export class ForeignPaneLegend implements IPanePrimitive {
       const rowWidth = (row: readonly LegendPart[]) => row.reduce((width, part) =>
         width + context.measureText(part.text).width, padX * 2 + gap * (row.length - 1));
       const available = mediaSize.width - (this.hasInfo() ? FOREIGN_INFO_SPACE : 2);
-      // A lagged flow can carry a different holding date. If there is room
-      // vertically, keep those two dates legible instead of squeezing them.
-      const rows = this.hasInfo() && this.flow?.isDataDate && parts.length > 1
+      // A lagged flow can carry a different holding date, and a week or month its
+      // coverage. If there is room vertically, keep both legible instead of squeezing them.
+      const rows = this.hasInfo() && (this.flow?.isDataDate || this.flow?.period) && parts.length > 1
         && rowWidth(parts) + x > available && mediaSize.height >= y + height * 2
         ? parts.map(part => [part]) : [parts];
       rows.forEach((row, n) => {

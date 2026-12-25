@@ -2,8 +2,9 @@ import type { Bar, Timeframe } from '../market-data/MarketDataProvider';
 import { calendarDate, type MarketProfile } from '../market-data/MarketProfile';
 export { peObservationTime } from '../market-data/peSessionTiming';
 
-export const pePaneTimeframe = (timeframe: Timeframe): timeframe is '1D' | '1W' =>
-  timeframe === '1D' || timeframe === '1W';
+export type PeTimeframe = '1D' | '1W' | '1M';
+export const pePaneTimeframe = (timeframe: Timeframe): timeframe is PeTimeframe =>
+  timeframe === '1D' || timeframe === '1W' || timeframe === '1M';
 
 /** A zero/missing-volume or archived no-trade placeholder is not a traded close. */
 export function tradedPeCandles(bars: readonly Bar[]): Bar[] {
@@ -21,7 +22,7 @@ export interface PePanePoint {
  * breaks where the P/E itself is not meaningful (loss, no published EPS, outlier).
  */
 export function pePaneSegments(
-  points: readonly { time: number; pe: number | null }[], timeframe: '1D' | '1W', market: MarketProfile,
+  points: readonly { time: number; pe: number | null }[], timeframe: PeTimeframe, market: MarketProfile,
 ): PePanePoint[][] {
   const segments: PePanePoint[][] = [];
   let current: PePanePoint[] | undefined;
@@ -35,7 +36,7 @@ export function pePaneSegments(
       segments.push(current);
     }
     const day = calendarDate(time, market);
-    current.push({ time, value: pe, label: timeframe === '1W' ? `${day} 當週` : day });
+    current.push({ time, value: pe, label: timeframe === '1M' ? `${day.slice(0, 7)} 當月` : timeframe === '1W' ? `${day} 當週` : day });
   }
   return segments;
 }
