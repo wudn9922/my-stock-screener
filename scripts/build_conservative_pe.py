@@ -348,6 +348,8 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
     # Either feed is enough; both together also give some headlines the article's own extract.
     second = [bing_rows(session, words, language, alias, ticker, today, days) for words in BING_QUERIES[language]]
+    if language:
+        second[4] = {url: row for url, row in second[4].items() if "法說" in row["title"]}
     try:
         found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
     except (RssUnavailable, requests.Timeout) as error:
@@ -403,7 +405,20 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
         ordered = readable_first([row for row in rest if row not in notices]) + notices
     else:
         ordered = readable_first(rest)
-    return add_extracts(session, (risk + ordered)[:size], language, alias, ticker, today, days)
+    kept = add_extracts(session, (risk + ordered)[:size], language, alias, ticker, today, days)
+    if language:
+        # Reserve one ordinary slot after the risk picks. Do not make another extract request for this search.
+        calls = (row for feed in (second[4], found, risky) for row in feed.values() if "法說" in row["title"])
+        latest = max(calls, key=lambda row: ("snippet" in row, row["date"]), default=None)
+        if latest:
+            for i, row in enumerate(kept):
+                if row["url"] == latest["url"] or same_story(row["title"], latest["title"]):
+                    if "snippet" in latest and "snippet" not in row:
+                        kept[i] = latest
+                    break
+            else:
+                kept.insert(len(risk), latest)
+    return kept[:size]
 
 
 MONTHLY_NOTICE = re.compile(r"\d{1,2}\s*月(?:份|合併)*營收|[一二三四五六七八九十]+月營收|營收速報|營收公告|月營收(?:公告|快訊)")
@@ -459,7 +474,7 @@ def news_feed(session, query, language, alias, ticker, today, days):
 
 # A second free feed: it answers when Google refuses the runner, and its short extract says more than a title.
 # Plain words find more here than an OR query does. Results, courts, rivals, then what is going wrong or anything at all.
-BING_QUERIES = {True: ("{} 財報 營收", "{} 訴訟 調查", "{} 競爭 市占", "{} 毛利率 衰退"),
+BING_QUERIES = {True: ("{} 財報 營收", "{} 訴訟 調查", "{} 競爭 市占", "{} 毛利率 衰退", "{} 法說會"),
                 False: ("{} earnings guidance", "{} lawsuit investigation", "{} competition risk", '"{}"')}
 SNIPPET_CHARS = {True: 130, False: 260}
 
@@ -552,6 +567,11 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
     if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or quote_page(title, source, alias, ticker)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
+    if language and "法說" in title:
+        # A calendar entry can mention the company and the meeting but tell us nothing about the business.
+        subject = title.removesuffix(" - " + source).replace(alias, "").replace("法說會", "").replace("法說", "")
+        if re.fullmatch(r"[\d\W_年月日時分]*", subject):
+            return None
     matches = names_taiwan_company(alias, title) if language else names_company(alias, ticker, title)
     finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
         r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
@@ -2373,6 +2393,10 @@ def build_prompt(public, news, segments, row=None):
                   "earnings, with its figure; for an insurer or lender, gains from unusually low catastrophes, claims or credit losses, or from "
                   "released reserves, can fall away: name that with its figure), or the lawsuits and contingencies note (amounts, settlements, rulings, reserves); "
                   "read it before the headlines and cite its id like any news item. Input:\n" + delimiter)
+    if public["market"] == "TW" and any("法說" in row["title"] for row in news):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " When citing 法說會, look for pressures the company itself acknowledges (lower gross margins, "
+                  "depreciation, customer delays or exchange rates). If it names none, do not turn the briefing into a risk. Input:\n" + delimiter)
     if any(row.get("snippet") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A news snippet is a short extract of that article: take the cause, dates and reported figures "
