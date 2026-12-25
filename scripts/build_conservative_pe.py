@@ -1190,7 +1190,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "margin-year", "demand-drop", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -1547,6 +1547,8 @@ ORCA_SECRET = "ORCAROUTER_API_KEY"
 ORCA_1214_FREE_MODEL = "deepseek/deepseek-v4.1-flash-1214-free"
 ORCA_1214_UPSTREAM_MODEL = "deepseek-v4-1-flash-261214"
 ORCA_INCLUDE_COST_HEADER = "X-OrcaRouter-Include-Cost"
+# The cap counts hidden reasoning too: 8192 cut off 5 of 6 DeepSeek answers on 2026-12-24.
+FREE_ROUTE_OUTPUT = 32768
 ORCA_DAILY = 50  # OrcaRouter free tier before any top-up: 10 RPM, 50 RPD (UTC day)
 ORCA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_tokens", "timeout_seconds",
                      "daily_limit", "min_interval_seconds", "counts_failed_requests"}
@@ -1556,7 +1558,7 @@ ORCA_FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127
 def aa_orcarouter_provider(model, daily_limit=ORCA_DAILY):
     """Daily route on the best AA-rated zero-price OrcaRouter '-free' model."""
     return dict(id=ORCA_ROUTE, type="openai-compatible", secret=ORCA_SECRET, base_url=ORCA_BASE, model=model,
-                max_output_tokens=8192, timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=7,
+                max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
                 counts_failed_requests=True)
 
 
@@ -1709,7 +1711,7 @@ ZRO_DAILY = 50  # Own cap: Zro does not publish the free allowance size
 def aa_zro_provider(daily_limit=ZRO_DAILY):
     """Daily route on Zro's free DeepSeek V4.1 Flash allowance."""
     return dict(id=ZRO_ROUTE, type="openai-compatible", secret=ZRO_SECRET, base_url=ZRO_BASE, model=ZRO_MODEL,
-                max_output_tokens=8192, timeout_seconds=180, daily_limit=daily_limit, min_interval_seconds=7,
+                max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
                 counts_failed_requests=True)
 
 
@@ -2258,9 +2260,17 @@ def build_prompt(public, news, segments, row=None):
     if any(fact["kind"] == "margin-year" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-year quantitativeSource is computed by the program: how much yearly net earnings fall if "
-                  "毛利率 drops as much as in the company's own worse years. When your risk is dearer materials or wages, price cuts, "
+                  "毛利率 (for a bank or insurer, the pre-tax profit on its assets) drops as much as in the company's own worse years. When your risk is dearer materials or wages, price cuts, "
                   "a price war, tariffs, the exchange rate or a weaker product mix, cite it alone instead of earnings-history, use its "
                   "number as the ratio, and say when that last happened and from what margin to what. Input:\n" + delimiter)
+    if any(fact["kind"] in ("loss-year", "spread-year") for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A loss-year quantitativeSource is computed by the program: how much yearly net earnings fall if "
+                  "credit losses (呆帳) or claims (理賠) return to the level of this company's own worse years; a spread-year one, if "
+                  "net interest income (利差) does. When your risk is bad loans, borrowers in trouble, disasters or lawsuits that raise "
+                  "claims, cite the loss-year one alone; when it is lower lending rates or dearer deposits, the spread-year one. Use "
+                  "its number as the ratio, say what the level is now and what it was in that bad year, and which loans, clients or "
+                  "policies in the evidence could bring it back. Input:\n" + delimiter)
     if any(fact["kind"] == "other-income" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An other-income quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2401,6 +2411,8 @@ def build_prompt(public, news, segments, row=None):
 
 
 RISK_WORDS = (
+    ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
+    ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
     ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
     ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
@@ -3028,8 +3040,9 @@ class Providers:
         self.publish(self.state)
 
     def analyze(self, public, news, segments, *, one_post=False):
-        # Preserve the no-evidence skip before checking provider availability.
-        build_prompt(public, news, segments)
+        # Preserve the no-evidence skip before checking provider availability. A stock whose computed sizes and
+        # instructions outgrow the small free tiers still goes to the routes that read long inputs.
+        build_prompt(public, news, segments, {"secret": ORCA_SECRET})
         # A known final status cannot hide an earlier unknown failure on this
         # stock, even inside one provider's retries.
         def noncapacity_requests():
@@ -3039,6 +3052,7 @@ class Providers:
         before_noncapacity = noncapacity_requests()
         errors = []
         deferred = False
+        cuts = []
         for provider in self.available(wait=True):
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
@@ -3064,8 +3078,11 @@ class Providers:
                         self.disabled.add(provider)  # Too small for today's inputs: leave the other stocks to a later run.
                         print(f"provider_stopped provider={provider} reason=answers-cut-at-output-limit", flush=True)
                 # Never mask an earlier non-capacity failure on the same stock.
-                if str(cut) in CUT_ANSWERS and noncapacity_requests() == before_noncapacity + 1:
-                    raise BoundedEvidenceFailure(str(cut)) from None
+                if str(cut) in CUT_ANSWERS and noncapacity_requests() == before_noncapacity + len(cuts) + 1:
+                    cuts.append(cut)  # The evidence is fine and nothing was written: another route may have more room.
+                    if one_post:
+                        break
+                    continue
                 raise
             try:
                 answer = self.validate(provider, raw, sources, included, public["symbol"])
@@ -3110,6 +3127,10 @@ class Providers:
             if rating and self.observed.get(provider) == rating.model:
                 result.update(modelRevision=rating.revision, modelEffort=rating.effort)
             return result
+        if cuts:
+            raise BoundedEvidenceFailure(str(cuts[0])) from None
+        if errors and all(isinstance(error, Skipped) for error in errors):
+            raise errors[0]
         if deferred and not errors:
             raise StopRun()
         try:
@@ -3701,7 +3722,8 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     monthly = monthly_revenue(public["symbol"], current.date()) if public["market"] == "TW" else None
     facts = ((quantitative.earnings_trend_receipts(public, current.date(), releases=releases) if swollen is None else [])
              + quantitative.own_size_receipts(public, current.date(), months=(monthly or {}).get("yoy"),
-                                              divested=bool(why and discussion.sold_business_line(why["excerpt"])))
+                                              divested=bool(why and discussion.sold_business_line(why["excerpt"])),
+                                              losses=sec_releases.load_losses(public))
              + quantitative.interest_and_history_receipts(public, current.date())
              + list(tw.facts) + [receipt for receipt in issuer if receipt["kind"] not in primary_kinds]
              + quantitative.taiwan_receipts(public, current))
@@ -3773,7 +3795,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "margin-year", "demand-drop", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
@@ -4070,7 +4092,7 @@ def probe(selected, session, sec, providers, current=now):
         values = []
         try:
             public, news, segments = evidence_for(selected[symbol], session, sec, current())
-            build_prompt(public, news, segments)
+            build_prompt(public, news, segments, {"secret": ORCA_SECRET})
         except (Skipped, Invalid, requests.RequestException, ET.ParseError, KeyError, TypeError, ValueError):
             table.append("| " + symbol + " | " + " | ".join(["no public evidence"] * len(keys)) + " |")
             continue

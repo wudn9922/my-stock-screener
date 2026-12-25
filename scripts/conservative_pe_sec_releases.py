@@ -24,6 +24,7 @@ import sys
 
 from scripts import conservative_pe_sec_discussion as discussion
 from scripts import conservative_pe_sec_legal as legal_note
+from scripts import conservative_pe_sec_losses as losses
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache/conservative-pe/sec-releases"
@@ -44,6 +45,9 @@ LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
+LOSSES_LIMIT = 25  # one companyfacts file a stock, once a quarter
+LOSSES_RECHECK_GAP = 14
+LOSSES_ASSETS = 2  # banks and insurers owe most of what they hold; a smaller insurer holds about three times its equity
 RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
 LEGAL_READER = 3  # 3: also keeps why the quarter changed (Management's Discussion); filings kept by an older reader are read again
 READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
@@ -322,8 +326,43 @@ def read_risks(http, cache, symbol, submissions, cik, today):
     return True
 
 
+def lender_quarter(symbol, financials=FINANCIALS):
+    """The newest quarter end of a US stock that looks like a bank or insurer (no cost of revenue), else None."""
+    try:
+        quarterly = json.loads((Path(financials) / (symbol + ".json")).read_text(encoding="utf-8"))["quarterly"]
+        values, end = quarterly["values"], iso_day(quarterly["end"][-1])
+        assets, equity = values["totalAssets"][-1], values["equity"][-1]
+        costs = [row for name in ("costOfRevenue", "grossProfit") for row in (values.get(name) or [])[-4:]]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    if not all(type(v) in (int, float) and v > 0 for v in (assets, equity)) or any(row is not None for row in costs):
+        return None
+    return end if assets >= LOSSES_ASSETS * equity else None
+
+
+def losses_due(cache, symbol, today, financials=FINANCIALS):
+    """A bank or insurer whose newest quarter is not in the figures kept, unless it was looked up lately."""
+    end = lender_quarter(symbol, financials)
+    if end is None:
+        return False
+    row = read_document(cache, symbol).get("losses")
+    checked = iso_day(row.get("checkedOn")) if isinstance(row, dict) else None
+    if checked is None or not losses.valid(row.get("data")):
+        return True
+    newest = max((iso_day(part["now"][0]) for part in row["data"].values()), default=checked)
+    return (end - newest).days > 7 and (today - checked).days >= LOSSES_RECHECK_GAP
+
+
+def read_losses(http, cache, symbol, cik, today):
+    data = losses.summary(json.loads(http.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json")))
+    print(f"sec_losses symbol={symbol} rows={','.join(sorted(data)) or '-'}", flush=True)
+    # A stock that is neither a bank nor an insurer is remembered too.
+    keep(cache, symbol, None, today, loss_figures=dict(checkedOn=today.isoformat(), data=data))
+    return bool(data)
+
+
 def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None,
-         risks=None, risks_checked_on=None):
+         risks=None, risks_checked_on=None, loss_figures=None):
     document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
             if (release is None or row["accession"] != release["accession"])
@@ -344,6 +383,8 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
         payload["risks"] = risks if risks is not None else document["risks"]
     if risks_checked_on or iso_day(document.get("risksCheckedOn")):
         payload["risksCheckedOn"] = risks_checked_on or document["risksCheckedOn"]
+    if loss_figures or isinstance(document.get("losses"), dict):
+        payload["losses"] = loss_figures or document["losses"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -510,14 +551,17 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                   if legal_due(cache, symbol, today)][:history]
     risk_todo = [symbol for symbol in outside_segments([*order, *covered])
                  if risks_due(cache, symbol, today)][:history]
+    losses_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
+                   if losses_due(cache, symbol, today, financials)][:LOSSES_LIMIT]
     if focus_only:
         named = set(focus)
+        losses_todo = [symbol for symbol in losses_todo if symbol in named]
         risk_todo = [symbol for symbol in risk_todo if symbol in named]
         waiting = [symbol for symbol in waiting if symbol in named]
         legal_todo = [symbol for symbol in legal_todo if symbol in named]
     adr = [symbol for symbol in ADR_CIKS
            if (Path(reports) / f"{symbol}.json").is_file() and (not focus_only or symbol in focus)]
-    if not todo and not waiting and not legal_todo and not risk_todo and not adr:
+    if not todo and not waiting and not legal_todo and not risk_todo and not losses_todo and not adr:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -556,6 +600,13 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             keep(cache, symbol, None, today, history_read_on=today.isoformat())
+        for symbol in losses_todo:
+            try:
+                kept += read_losses(http, cache, symbol, ciks[symbol], today)
+            except Exception as error:  # noqa: BLE001 - optional figures, a cooldown stops the run
+                if type(error).__name__ == "Cooldown":
+                    raise
+                skipped += 1
         for symbol in adr:
             # One submissions request; at most two unread results 6-Ks (the newest and the one before).
             try:
@@ -657,6 +708,12 @@ def load_discussion(public, today, *, cache=CACHE):
             or not 0 <= (today - iso_day(row["date"])).days <= legal_note.KEEP_DAYS):
         return None
     return dict(url=row["url"] + "#mdna", date=row["date"], form=row["form"], excerpt=discussion.discussion_excerpt(row["discussion"]))
+
+
+def load_losses(public, *, cache=CACHE):
+    """A US bank's or insurer's yearly credit losses, claims and interest margin, offline, or {}."""
+    row = read_document(cache, public.get("symbol")).get("losses") if public.get("market") == "US" else None
+    return row["data"] if isinstance(row, dict) and losses.valid(row.get("data")) else {}
 
 
 def load_risks(public, today, *, cache=CACHE):

@@ -260,6 +260,18 @@ class OwnYearTest(Base):
         self.long([40 if v else 50 for v in low], netIncome=[18 if v else 10 for v in low])
         self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])
 
+    def test_a_bank_without_gross_profit_uses_its_own_bad_year_of_return_on_assets(self):
+        n = len(self.ENDS)
+        low = [bool(i // 4 % 3 == 2) for i in range(n)]
+        lender = dict(costOfRevenue=[None] * n, totalAssets=[1000] * n, equity=[100] * n,
+                      pretaxIncome=[15 if v else 20 for v in low], netIncome=[12 if v else 16 for v in low])
+        self.long([None] * n, **lender)
+        row = next(row for row in self.rows() if row["kind"] == "margin-year")
+        self.assertEqual(row["number"], "13.3%")  # a quarter less in the worst quarters, the worst fifth of all changes
+        self.assertIn("每 100 元資產賺稅前淨利", row["excerpt"])
+        self.long([None] * n, **dict(lender, totalAssets=[300] * n))
+        self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])  # not a lender
+
     def test_newer_monthly_revenue_or_a_sold_business_decides_whether_revenue_is_falling(self):
         self.write("1234.TW", revenue=[100, 100, 100, 100, 85])
         size = lambda **kw: q.demand_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder, **kw)[0]  # noqa: E731

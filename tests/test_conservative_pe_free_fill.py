@@ -292,10 +292,10 @@ class RouteTests(unittest.TestCase):
                 pe.check_openrouter(dict(row, **bad))
         with self.assertRaises(pe.Invalid):
             pe.check_openrouter(dict(fill.route_row("zro-v41", 50), model="auto"))
-        # The daily routes are unchanged: no reasoning effort and a 180 s wait.
+        # The daily routes send no reasoning effort.
         daily = pe.aa_orcarouter_provider("tencent/hy4-preview-free")
         self.assertNotIn("reasoning_effort", daily)
-        self.assertEqual(daily["timeout_seconds"], 180)
+        self.assertEqual((daily["timeout_seconds"], daily["max_output_tokens"]), (300, 32768))
 
     def test_request_body_asks_for_max_effort_and_32000_tokens(self):
         session = Mock()

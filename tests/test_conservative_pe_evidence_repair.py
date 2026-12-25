@@ -121,10 +121,11 @@ class EvidenceRepairTests(unittest.TestCase):
 
     def test_an_answer_cut_at_the_output_limit_is_a_small_defect_unless_a_hard_failure_came_first(self):
         cut = response(payload={"choices": [{"finish_reason": "length"}]})
-        for outcomes, expected in (([cut], {"CUT": "incomplete:length"}), ([response(401), cut], {})):
+        full = response(payload={"candidates": [{"finishReason": "MAX_TOKENS"}]})
+        for outcomes, expected in (([cut, full], {"CUT": "incomplete:length"}), ([response(401), cut], {})):
             with self.subTest(expected=expected), TemporaryDirectory() as directory, redirect_stdout(StringIO()):
                 provider = self.setup_case(outcomes)
-                if len(outcomes) > 1:  # the hard failure is the other provider's, asked first
+                if not expected:  # the hard failure is the other provider's, asked first
                     provider.rows = dict(reversed(provider.rows.items()))
                 counts = self.exercise("CUT", provider, Path(directory))
                 self.assertEqual(counts["failed"], 1)
@@ -136,12 +137,20 @@ class EvidenceRepairTests(unittest.TestCase):
     def test_a_route_that_keeps_cutting_answers_is_left_out_of_the_rest_of_the_run(self):
         cut = response(payload={"choices": [{"finish_reason": "length"}]})
         with TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
-            provider = self.setup_case([cut, cut, model_answer("gemini", json.dumps(dict(ANSWER, riskEvidence=RISK)))])
+            good = model_answer("gemini", json.dumps(dict(ANSWER, riskEvidence=RISK)))
+            provider = self.setup_case([cut, good, cut, good, good])
             counts = [self.exercise(symbol, provider, Path(directory)) for symbol in ("CUTA", "CUTB", "CUTC")]
-        self.assertEqual([len(count.get("bounded_followup", {})) for count in counts], [1, 1, 0])
-        self.assertEqual([("groq" in call.args[0]) for call in self.session.post.call_args_list], [True, True, False])
-        self.assertEqual(counts[2]["written"], 1)
+        # Each stock went on to the next route; the third no longer asks the one without room.
+        self.assertEqual([(count["written"], count["failed"]) for count in counts], [(1, 0)] * 3)
+        self.assertEqual([("groq" in call.args[0]) for call in self.session.post.call_args_list], [True, False, True, False, False])
         self.assertIn("reason=answers-cut-at-output-limit", log.getvalue())
+
+    def test_a_stock_too_large_for_the_small_free_tiers_still_reaches_a_route_that_reads_long_inputs(self):
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            provider = self.setup_case([model_answer("gemini", json.dumps(dict(ANSWER, riskEvidence=RISK)))])
+            with patch.object(m, "MAX_PROMPT_BYTES", 10), patch.object(m, "FIRST_PROMPT_BYTES", 10):
+                counts = self.exercise("LONG", provider, Path(directory))
+        self.assertEqual((counts["written"], counts["skipped"], self.session.post.call_count), (1, 0, 1))
 
     def test_groq_json_that_was_not_finished_goes_to_the_next_provider_and_keeps_the_route(self):
         unfinished = response(400, payload={"error": {"code": "json_validate_failed", "type": "invalid_request_error",
