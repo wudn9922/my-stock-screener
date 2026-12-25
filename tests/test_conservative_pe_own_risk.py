@@ -322,13 +322,16 @@ class OwnYearTest(Base):
         self.assertEqual(row["number"], "10.0%")
         self.assertIn("1.5 倍以上", row["excerpt"])
 
-    def test_a_company_that_earned_more_in_its_low_margin_years_keeps_the_calculation(self):
-        low = [bool(i // 4 % 2) for i in range(43)]
-        self.long([40 if v else 50 for v in low], netIncome=[18 if v else 10 for v in low])
-        row, = q.margin_year_receipts(company(), TODAY, financials=self.folder)
-        self.assertEqual(row["number"], "25.0%")
-        self.assertIn("按毛利率降幅換算", row["excerpt"])
-        self.assertIn("1.5 倍以上", row["excerpt"])
+    def test_no_bad_year_size_when_median_earnings_were_flat_or_higher(self):
+        low = [i // 4 % 2 for i in range(43)]
+        for service in (False, True):
+            for profit in (10, 18):
+                with self.subTest(service=service, profit=profit):
+                    self.long([None] * 43 if service else [40 if v else 50 for v in low],
+                              equity=[100] * 43, totalAssets=[300] * 43,
+                              pretaxIncome=[16 if v else 20 for v in low] if service else [20] * 43,
+                              netIncome=[profit if v else 10 for v in low])
+                    self.assertEqual(q.margin_year_receipts(company(), TODAY, financials=self.folder), [])
 
     def test_pretax_bad_year_uses_tax_fallback_and_actual_loss_despite_negative_equity(self):
         low = [i // 4 % 2 for i in range(43)]
@@ -350,7 +353,7 @@ class OwnYearTest(Base):
                                                 (None, 500, "TW", False)):
             with self.subTest(gross=gross, assets=assets, market=market):
                 self.long([gross] * 43, equity=[100] * 43, totalAssets=[assets] * 43,
-                          pretaxIncome=[16 if v else 20 for v in low])
+                          pretaxIncome=[16 if v else 20 for v in low], netIncome=[15 if v else 16 for v in low])
                 rows = q.margin_year_receipts(company(market=market), TODAY, financials=self.folder)
                 self.assertEqual([r["kind"] for r in rows], ["pretax-year"] if expected else [])
                 if expected:

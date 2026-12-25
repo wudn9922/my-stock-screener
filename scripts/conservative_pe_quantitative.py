@@ -918,6 +918,8 @@ def margin_year_receipts(public, today, *, financials=None):
         return []
     bad = [net[j] / net[j - 4] - 1 for change, j in changes
            if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
+    if bad and statistics.median(bad) >= 0:
+        return []
     observed = -statistics.median(bad) if len(bad) >= 3 else 0
     share = round(min(HISTORY_CAP, max(raw, observed)), 3)
     number, end = f"{share * 100:.1f}%", days[-1]
