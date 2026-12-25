@@ -370,9 +370,9 @@ jobs:
           case "$ANALYSIS_OUTCOME" in
             ok) ;;
             quota-exhausted) echo "Free quota exhausted." ;;
-            validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred (at most 20%); see job summary for symbols, reasons and any capacity failures." ;;
+            validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred; see job summary for symbols, reasons and any capacity failures." ;;
             capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 402, HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
-            bounded-followup) echo "::warning::Valid outputs published. At most two known small failures (evidence mismatch or an answer cut at the output limit, at most 10%) need follow-up; see the named records in the job summary." ;;
+            bounded-followup) echo "::warning::Valid outputs published. Known small failures (evidence mismatch or an answer cut at the output limit) need follow-up; see the named records in the job summary." ;;
             news-outage) echo "::warning::The public news search was temporarily unavailable; the named stocks keep their published report and are read again by the next sweep." ;;
             *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac

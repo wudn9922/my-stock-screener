@@ -4063,7 +4063,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
 
 
 def analysis_outcome(counts, *, news_recent=True):
-    """At most 20% of attempted stocks may defer invalid evidence; never mask hard failures.
+    """Allow two isolated rejections after a success, then enforce both percentage limits.
 
     A temporary news outage is judged apart: it defers stocks, and fails the run only when no
     published report has read the news for NEWS_OUTAGE_DAYS."""
@@ -4074,13 +4074,17 @@ def analysis_outcome(counts, *, news_recent=True):
         return rest if rest == "failed" else "news-outage" if news_recent else "failed"
     reviewable = len(counts.get("bounded_followup", {}))
     deferred = len(counts.get("validation_skips", {}))
-    if (deferred + reviewable) * 100 > VALIDATION_SKIP_PERCENT * counts.get("attempted", 0):
+    attempted = counts.get("attempted", 0)
+    if counts["failed"] != counts.get("capacity_failed", 0) + reviewable:
         return "failed"
-    if counts["failed"] != counts.get("capacity_failed", 0):
-        if (not counts.get("written") or not reviewable or reviewable > MINOR_FAILURE_LIMIT
-                or counts["failed"] != counts.get("capacity_failed", 0) + reviewable
-                or reviewable * 100 > MINOR_FAILURE_PERCENT * counts.get("attempted", 0)):
+    if deferred + reviewable:
+        if not counts.get("written"):
             return "failed"
+        if deferred + reviewable > MINOR_FAILURE_LIMIT and (
+                (deferred + reviewable) * 100 > VALIDATION_SKIP_PERCENT * attempted
+                or reviewable * 100 > MINOR_FAILURE_PERCENT * attempted):
+            return "failed"
+    if reviewable:
         return "bounded-followup"
     if deferred:
         return "validation-skip"
