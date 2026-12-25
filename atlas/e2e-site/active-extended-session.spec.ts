@@ -1,4 +1,4 @@
-import { expect, type Page } from '@playwright/test';
+import { expect, type Page, type Request } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
 import { openListActions } from './archive-fixture';
@@ -113,6 +113,46 @@ test('an outage in the current premarket can only expose yesterday’s post as h
   await expect(details).toContainText('117.76 USD');
   await expect(details).toContainText('12/15 19:59');
   await expect(details).toContainText('非目前時段');
+});
+
+test('an early premarket public snapshot reaches a guest NVDA chart without protected requests', async ({ page }) => {
+  const when = '2026-12-24T10:57:00Z';
+  await page.clock.install({ time: new Date(when) });
+  await mockSite(page);
+  await page.route('**/report/market-calendar.json', route => route.fulfill({ json: calendar }));
+  let protectedRequests = 0;
+  await page.route('**/market-chart**', route => { protectedRequests++; return route.fulfill({ status: 401 }); });
+  await page.route('**/report/extended-quotes/NVDA.json', route => route.fulfill({ json: {
+    version: 1, symbol: 'NVDA', checkedAt: '2026-12-24T09:37:10Z', source: 'Yahoo 延長時段報價快照（非即時）',
+    pre: { status: 'ok', price: 142.13, asOf: '2026-12-24T09:36:00Z' },
+    post: { status: 'ok', price: 139.545, asOf: '2026-12-24T00:59:58Z' },
+  } }));
+  await page.goto('./?page=chart&symbol=NVDA');
+  const label = page.getByTestId('extended-quotes-toggle');
+  await expect(label).toContainText('盤前快照 142.13（04:36 紐約）');
+  await label.click();
+  const details = page.getByRole('region', { name: '盤前盤後報價', exact: true });
+  await expect(details).toContainText('12/23 19:59');
+  await expect(details).toContainText('歷史最近可用報價，非目前時段');
+  expect(protectedRequests).toBe(0);
+});
+
+test('signed-in chart shows the timestamped current premarket while minute bars are still on yesterday', async ({ page }) => {
+  await setup(page, 'NVDA');
+  await page.route('**/market-chart**', route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('interval') !== '1m' || params.get('prepost') !== '1') return route.fallback();
+    const raw = yahooChart('NVDA', '1m'), row = raw.chart.result[0]!;
+    row.timestamp = [sec('2026-12-15T12:22:00Z'), sec('2026-12-16T00:59:00Z')];
+    row.indicators.quote = [{ open: [118, 117], high: [118, 117], low: [118, 117], close: [118, 117], volume: [50, 20] }];
+    Object.assign(row.meta, { preMarketPrice: 126.32, preMarketTime: sec('2026-12-16T12:34:00Z') });
+    return route.fulfill({ json: raw });
+  });
+  await page.goto('./?page=chart&symbol=NVDA');
+  const label = page.getByTestId('extended-quotes-toggle');
+  await expect(label).toContainText('盤前 126.32');
+  await expect(label).toContainText('07:34 紐約');
+  await expect(page.getByTestId('header-quote').locator('b')).toHaveText('119.22');
 });
 
 test('a direct guest ANT chart accepts a retained post trade when the delayed calendar arrives', async ({ page }) => {
@@ -296,20 +336,30 @@ test('visible LINE watchlist rows pace one shared protected extended request at 
     row.indicators.quote = [{ open: [132.75], high: [132.75], low: [132.75], close: [132.75], volume: [20] }];
     return route.fulfill({ json: value });
   });
+  const open = new Set<Request>();
+  page.on('request', request => { open.add(request); });
+  page.on('requestfinished', request => { open.delete(request); });
+  page.on('requestfailed', request => { open.delete(request); });
+  // Jumping over an unanswered request times it out: a login check cut short that way cancels the list request.
+  const forward = async (ms: number) => {
+    await expect.poll(() => open.size).toBe(0);
+    await page.evaluate(() => new Promise(done => setTimeout(done)));
+    await page.clock.fastForward(ms);
+  };
   await page.goto('./?page=watchlist');
   const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
   await expect(rows).toHaveCount(5);
   await expect.poll(() => polls).toEqual(['ANT']);
   await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
   // One shared list request roughly every three minutes in the postmarket, whatever the row count.
-  await page.clock.fastForward(61_000);
+  await forward(61_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(90_000);
+  await forward(90_000);
   expect(polls).toEqual(['ANT']);
-  await page.clock.fastForward(30_000);
+  await forward(30_000);
   await expect.poll(() => polls.length).toBe(2);
   expect(polls[1]).not.toBe('ANT');
-  await page.clock.fastForward(181_000);
+  await forward(181_000);
   await expect.poll(() => polls.length).toBe(3);
   expect(new Set(polls).size).toBe(3);
 });

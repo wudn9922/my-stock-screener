@@ -12,6 +12,7 @@
   min-width: 0;
   padding: 0;
 }
+.screener-more .screener-watchlist-source { padding: 0; }
 .screener-context > details {
   width: auto;
   min-width: 0;
@@ -109,8 +110,17 @@
   .screener-page .screener-body:has(+ .screener-delta) { padding-bottom: 0; }
   .screener-page > .screener-delta + .screener-changes { margin-top: 6px; }
 }
-@media (max-width: 600px) {
-  /* Only phones use page scrolling. A tablet's virtual list still fills
-     the space up to its action dock when the comparison button is shown. */
+@media (max-width: 1099px) {
   .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; }
+}
+
+/* The lines about the list's range: one after another on phones, sharing rows where there is width. */
+.screener-notes { display: contents; }
+@media (min-width: 601px) {
+  .screener-notes { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; min-width: 0; }
+  .screener-notes:not(:has(> :not(.is-in-head))) { display: none; }
+  .screener-notes > :is(.screener-meta, .screener-date-notice, .screener-note) { margin: 0; min-width: 0; max-width: 100%; }
+  .screener-notes > .screener-note.open { flex: 1 1 100%; }
+  /* These lines start at the same edge as the toolbar and the list. */
+  .screener-page :is(.screener-scope, .screener-result-scope) { padding-inline: 0; }
 }

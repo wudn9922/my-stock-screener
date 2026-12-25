@@ -219,7 +219,7 @@ def native_only_cron(workflow, cron):
     return (workflow, cron) in {
         ("research-data.yml", RESEARCH_BTC_ONLY_CRON),
         ("research-data.yml", RESEARCH_SEC_ONLY_CRON),
-        ("market-extras.yml", "17 3 * * 2-6"),
+        ("market-extras.yml", "17 9 * * 1-5"),
     }
 
 

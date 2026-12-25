@@ -367,7 +367,7 @@ class ReplaceDisagreementsTest(unittest.TestCase):
         return result
 
     def replace(self, stored, season, field="netIncome", rows=None, checked="2027-01-05", at="2027-01-01", final=True,
-                today=TODAY, financial=()):
+                today=TODAY, financial=(), monthly=None):
         year, _ = tw.parse_season(season)
         store = official(seasons=[f"{year}Q{q}" for q in (1, 2, 3, 4)], at=at, final=final)
         store["data"]["1101"] = [[sum(self.MOPS[:q]), 1.0, sum(self.MOPS[:q]), 0] for q in (1, 2, 3, 4)]
@@ -375,7 +375,7 @@ class ReplaceDisagreementsTest(unittest.TestCase):
             store["data"]["1101"][q - 1] = entry
         evidence = gaps.Evidence(store, None, state_of(checked=checked), today)
         changed, waiting = gaps.replace_disagreements({"1101": ("1101.TW", stored)}, evidence, set(financial),
-                                                      {("1101", season, field)}, NOW, lambda *_: None)
+                                                      {("1101", season, field)}, NOW, lambda *_: None, monthly)
         return bool(changed), waiting.get(("1101", season, field))
 
     def test_the_following_quarter_proves_it_without_another_answer(self):
@@ -422,6 +422,46 @@ class ReplaceDisagreementsTest(unittest.TestCase):
         corrected = self.stored([100, 150, 300, 400])
         corrected["sourceCorrections"] = [{"period": "quarterly", "end": "2025-06-30", "field": "netIncome", "source": "issuer"}]
         self.assertFalse(self.replace(corrected, "2025Q2")[0])
+
+    @staticmethod
+    def monthly(*amounts):
+        """Monthly revenue of 2025 from April on, NT$ thousand; None = not reported."""
+        return {"items": {"1101.TW": {"rows": [
+            {"month": f"2025-{month:02d}", "reported": amount is not None, "revenue": amount and amount * 1000}
+            for month, amount in enumerate(amounts, 4)]}}}
+
+    def test_revenue_follows_mops_only_with_the_monthly_revenue_behind_it(self):
+        # MOPS says 200 for the quarter, the file 150 (6776 2026Q2: the half-year report restated the first quarter).
+        cases = (("monthly agrees with MOPS", self.monthly(60, 70, 71), (True, None)),
+                 ("monthly agrees with the file", self.monthly(50, 50, 50), (False, "monthly-confirms")),
+                 ("monthly agrees with neither", self.monthly(100, 100, 100), (False, None)),
+                 ("a month is missing", self.monthly(60, None, 71), (False, None)),
+                 ("no monthly revenue", None, (False, None)))
+        for name, monthly, expected in cases:
+            with self.subTest(name):
+                stored = self.stored([100, 150, 300, 400], field="revenue")
+                self.assertEqual(self.replace(stored, "2025Q2", "revenue", monthly=monthly), expected)
+                self.assertEqual(stored["quarterly"]["values"]["revenue"][1], 200000 if expected[0] else 150000)
+
+    def test_a_revenue_replacement_the_monthly_revenue_disproves_is_undone(self):
+        original = self.stored([100, 150, 300, 400], field="revenue")
+        stored = json.loads(json.dumps(original))
+        for period, end, value in (("quarterly", "2025-06-30", 200000), ("annual", "2025-12-31", 1000000)):
+            gaps.replace(stored, period, end, "revenue", value, NOW)
+
+        def restore(monthly):
+            return gaps.restore_revenue({"1101": ("1101.TW", stored)}, monthly, NOW, lambda *_: None)
+
+        replaced = json.dumps(stored)
+        for monthly in (None, self.monthly(60, 70, 71), self.monthly(100, 100, 100), self.monthly(50, None, 50)):
+            self.assertEqual(restore(monthly), set())
+            self.assertEqual(json.dumps(stored), replaced)
+        self.assertEqual(restore(self.monthly(50, 50, 50)), {"1101"})
+        self.assertEqual({key: stored[key]["values"] for key in ("quarterly", "annual")},
+                         {key: original[key]["values"] for key in ("quarterly", "annual")})
+        self.assertEqual((stored["quarterly"]["fieldSrc"], stored["annual"]["fieldSrc"]), ([None] * 4, [None]))
+        self.assertNotIn("sourceCorrections", stored)
+        self.assertEqual(restore(self.monthly(50, 50, 50)), set())
 
     def test_the_wrong_answer_or_yahoo_cannot_bring_it_back(self):
         stored = self.stored([100, 200, 250], year=2026)
@@ -497,6 +537,41 @@ class ReplaceDisagreementsTest(unittest.TestCase):
         cell = ("1101", "2026Q3", "netIncome")
         rows = gaps.classify({"1101": ("1101.TW", stored)}, evidence, {cell: "refetch"}, {cell})
         self.assertEqual(rows, {"1101": [["2026Q3", "netIncome", "pending", "refetch"]]})
+
+
+class FourthQuarterEpsTest(unittest.TestCase):
+    """FinMind Q4 EPS that still contain earlier quarters; published figures of the named companies."""
+    ENDS = ["2025-03-31", "2025-06-30", "2025-09-30", "2025-12-31"]
+
+    def correct(self, eps, income, annual, source="finmind"):
+        document = {"annual": {"end": ["2025-12-31"], "values": {"epsBasic": [annual]}},
+                    "quarterly": {"end": self.ENDS, "src": ["finmind"] * 4, "fieldSrc": [None, None, None, {"epsBasic": source}],
+                                  "values": {"epsBasic": list(eps), "netIncome": [n and n * 1000 for n in income]}}}
+        changed = gaps.fourth_quarter_updates({"1": ("1.TW", document)}, NOW, lambda *_: None)
+        return document["quarterly"]["values"]["epsBasic"][3] if changed else None, document
+
+    def test_the_quarters_left_in_are_taken_out(self):
+        for name, eps, income, annual, expected in (
+                ("3583 2025: Q3 left in", (3.2, 2.85, 3.66, 7.77), (257326, 228855, 293908, 329723), 13.82, 4.11),
+                ("2474 2024: the full year", (6.73, 5.05, 2.1, 19.4), (4575569, 3435322, 1430066, 3757975), 19.4, 5.52),
+                ("6108 2024: a loss shown as a profit", (0.4, 1.36, 0.46, 0.93), (64000, 217000, 73000, -206000), 0.93, -1.29)):
+            with self.subTest(name):
+                value, document = self.correct(eps, income, annual)
+                self.assertEqual(value, expected)
+                self.assertEqual([(row["old"], row["new"], row["source"], row["reason"]) for row in document["sourceCorrections"]],
+                                 [(eps[3], expected, "FinMind", gaps.LEFT_IN)])
+                self.assertEqual(gaps.fourth_quarter_updates({"1": ("1.TW", document)}, NOW, lambda *_: None), set())
+
+    def test_other_differences_stay(self):
+        for name, eps, income, annual, source in (
+                ("agrees", (3.2, 2.85, 3.66, 4.11), (257326, 228855, 293908, 329723), 13.82, "finmind"),
+                ("stock dividend: Q4 is right on its own shares (1773)", (1.9, 1.6, 1.82, 1.8), (190000, 160000, 182000, 198000), 6.81, "finmind"),
+                ("share count moved in the year (8422)", (3.62, 3.33, 3.52, -9.18), (394000, 363000, 384000, 280000), 1.29, "finmind"),
+                ("no net income", (3.2, 2.85, 3.66, 7.77), (257326, None, 293908, 329723), 13.82, "finmind"),
+                ("no annual EPS", (3.2, 2.85, 3.66, 7.77), (257326, 228855, 293908, 329723), None, "finmind"),
+                ("a MOPS figure", (3.2, 2.85, 3.66, 7.77), (257326, 228855, 293908, 329723), 13.82, "mops")):
+            with self.subTest(name):
+                self.assertIsNone(self.correct(eps, income, annual, source)[0])
 
 
 class ClassifyTest(unittest.TestCase):

@@ -36,6 +36,28 @@ class LegacyAuditTests(unittest.TestCase):
         self.assertEqual(aa.report_score(ranking, proven, {}), 41)
         self.assertIsNone(rep.report_score(configured, proven))  # Registered route only enables high, unscored.
 
+    def test_scenario_is_withdrawn_while_sec_already_shows_a_newer_quarter(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            report, output = root / "docs/report", root / "out"
+            for path in (report / "fundamentals", report / "financials", output):
+                path.mkdir(parents=True)
+            self.assertEqual(pe.lagging_quarters(root), set())
+            (report / "fundamentals/us-sec.json").write_text(json.dumps({"fields": ["symbol", "cik", "qEnd"], "rows": [
+                ["SFBS", 1, "2026-09-30"], ["SAME", 2, "2026-09-30"], ["LABEL", 3, "2026-09-30"], ["NONE", 4, None]]}))
+            stored = {"SFBS": "2026-06-30", "SAME": "2026-09-30", "LABEL": "2026-08-31", "NONE": "2026-03-31", "2330.TW": "2026-06-30"}
+            (report / "financials/index.json").write_text(json.dumps({
+                "items": {symbol: {"latestQuarter": end} for symbol, end in stored.items()}}))
+            for symbol in stored:
+                (output / f"{symbol}.json").write_text("{}")
+            self.assertEqual(pe.withdraw_lagging_reports(output, root), ["SFBS"])
+            self.assertEqual({path.stem for path in output.glob("*.json")}, set(stored) - {"SFBS"})
+            selected = {symbol: {"symbol": symbol, "market": "US", "companyName": symbol} for symbol in stored}
+            with patch.object(pe.subprocess, "run", return_value=Mock(stdout="{}")), \
+                    patch.object(pe, "public_symbols", return_value=list(stored)), \
+                    patch.object(pe, "validate_selection", return_value=selected):
+                self.assertEqual(set(pe.select_public("selector", STAMP, root=root)), set(stored) - {"SFBS"})
+
     def test_cleanup_needs_positive_recent_fiscal_proof_and_preserves_current_or_recent(self):
         with TemporaryDirectory() as folder:
             output = Path(folder)

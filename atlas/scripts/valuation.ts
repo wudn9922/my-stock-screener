@@ -11,6 +11,11 @@
  *   latest four quarters' EPS, so it is treated as TTM and EPS TTM = close / P/E.
  */
 
+export const FINMIND_ANNUAL_SUM = 'FinMind（財報，四季 EPS 加總）';
+
+export type TaiwanAnnualSource = 'Yahoo Finance' | 'FinMind（財報）' | '公開資訊觀測站（財報）' |
+  '公司年報（財報）' | 'Yahoo Finance（財報）' | typeof FINMIND_ANNUAL_SUM;
+
 export interface ValuationRecord {
   epsTtm: number | null;
   epsAnnual: number | null;
@@ -20,8 +25,8 @@ export interface ValuationRecord {
   epsAnnualRestated?: number;
   epsNote?: string;
   fiscalYear: number | null;
-  /** Taiwan only: set when `epsAnnual` came from tw-annual.json instead of the exchange statement. */
-  annualSource?: 'Yahoo Finance';
+  /** Taiwan only: annual EPS provenance when not the exchange's current Q4 statement. */
+  annualSource?: TaiwanAnnualSource;
   /** Taiwan only: the exchange's own P/E (TTM basis) on `asOf`. */
   exchangePeTtm?: number | null;
   asOf: string | null;
@@ -416,7 +421,8 @@ export function buildTaiwanRecords(input: TaiwanBuildInput): Record<string, Valu
         : undefined;
     const supplement = input.supplementalAnnual?.get(symbol);
     // Latest fiscal year wins; on a tie the exchange's own statement, then the stored value.
-    let annual: { eps: number; fiscalYear: number; annualSource?: 'Yahoo Finance' } | undefined = official ?? stored;
+    let annual: { eps: number; fiscalYear: number; annualSource?: TaiwanAnnualSource } | undefined =
+      official && (!stored || official.fiscalYear >= stored.fiscalYear) ? official : stored;
     if (supplement && (!annual || supplement.fiscalYear > annual.fiscalYear)) annual = { ...supplement, annualSource: 'Yahoo Finance' };
     const epsAnnual = annual?.eps ?? null;
     // A row without any usable figure (loss-making or suspended: the exchange leaves P/E blank) is omitted.

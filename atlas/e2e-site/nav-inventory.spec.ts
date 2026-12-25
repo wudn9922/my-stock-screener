@@ -125,13 +125,34 @@ test('five destinations, 320/390px targets, top search, slash shortcut, gear and
   await expect(page.getByRole('button', { name: '使用 LINE 登入', exact: true })).toBeVisible();
 });
 
+test('a retired sentiment bookmark uses the default without loading archived assets', async ({ page }) => {
+  await mockSite(page);
+  const retiredRequests: string[] = [];
+  page.on('request', request => {
+    const path = new URL(request.url()).pathname;
+    if (/\/sentiment\/sentiment-latest\.json$|\/SentimentPage(?:[-.][^/]*)?\.(?:js|css)$/i.test(path)) retiredRequests.push(path);
+  });
+
+  await page.goto('./?page=sentiment');
+  await expect(page).toHaveURL(/\?page=watchlist$/);
+  await expect(page.getByRole('region', { name: '自選行情' })).toBeVisible();
+  await settleLayout(page);
+
+  await primary(page).getByRole('button', { name: '市場', exact: true }).click();
+  await expect(page).toHaveURL(/\?page=markets&market=tw$/);
+  await expect(page.locator('.markets-layout')).toBeVisible();
+  await expect(sections(page).getByRole('link')).toHaveText(['大盤', '全球', '題材', '權證']);
+  await settleLayout(page);
+  expect(retiredRequests).toEqual([]);
+});
+
 test('market section inventory and remembered selectors, screener filters, chart/financial round trip', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   test.setTimeout(180000);
   await fixtures(page);
   await page.goto('./');
   await primary(page).getByRole('button', { name: '市場', exact: true }).click();
-  await expect(sections(page).getByRole('link')).toHaveText(['大盤', '全球', '題材', '權證', '情緒']);
+  await expect(sections(page).getByRole('link')).toHaveText(['大盤', '全球', '題材', '權證']);
   await expect(sections(page).getByRole('link', { name: '大盤', exact: true })).toHaveAttribute('aria-current', 'page');
   for (const [key, label, section] of [['tw', '台灣', '大盤'], ['jp', '日本', '大盤'], ['kr', '韓國', '大盤'], ['eu', '歐洲', '大盤'], ['us', '美國', '大盤']]) {
     const tab = page.getByRole('tab', { name: new RegExp(label!) });

@@ -1,3 +1,4 @@
+import { isPublishedIndex } from '../market-data/MarketProfile';
 import { worldAssetFor } from '../market-data/worldAssets';
 /** Display formatting shared by the site pages (zh-TW conventions, tabular numbers). */
 const priceFormats = new Map<number, Intl.NumberFormat>();
@@ -122,6 +123,29 @@ export function formatMarketVolume(shares: number | null | undefined, symbolOrMa
   // Shares and lots are whole units: averages such as MA20 drop their fraction.
   if (unit === '張' || unit === '股') return `${volumeNumber(shares, 0)} 股`;
   return `${volumeNumber(shares, symbolOrMarket.toUpperCase() === '^TWII' ? 0 : digits)} ${unit}`;
+}
+
+/** A count short enough for a phone's price axis: 1.25萬, 1749萬, 3.4億. The unit is in the legend. */
+export function compactAxisCount(value: number): string {
+  if (!Number.isFinite(value)) return '';
+  const size = Math.abs(value), yi = size >= 99_995_000;
+  if (size < 10_000) return volumeNumber(value, size < 10 ? 2 : 0);
+  const scaled = value / (yi ? 100_000_000 : 10_000), whole = Math.abs(scaled);
+  return Number(scaled.toFixed(whole >= 1000 ? 0 : whole >= 100 ? 1 : 2)) + (yi ? '億' : '萬');
+}
+
+/** Three digits (435萬, 45.1億): an index's volume pane must not be wider than its price labels. */
+export function indexAxisCount(value: number): string {
+  return compactAxisCount(Math.abs(value) < 10_000 ? value : Number(value.toPrecision(3)));
+}
+
+/** Volume axis ticks. Phones drop the unit and use 萬/億 so volume never widens the shared price axis. */
+export function formatVolumeAxis(shares: number, symbolOrMarket: string, compact: boolean): string {
+  const value = compact ? marketVolumeValue(shares, symbolOrMarket) : null;
+  if (value === null) return formatMarketVolume(shares, symbolOrMarket);
+  if (!isPublishedIndex(symbolOrMarket)) return compactAxisCount(value);
+  // 0.94億 is narrower than 9430萬, which the foot of an index's volume pane reaches.
+  return Math.abs(value) >= 10_000_000 && Math.abs(value) < 99_995_000 ? Number((value / 100_000_000).toFixed(2)) + '億' : indexAxisCount(value);
 }
 
 /** Preserve the original share count in detailed readouts when the overview rounds lots. */

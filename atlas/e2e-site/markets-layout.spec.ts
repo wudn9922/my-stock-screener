@@ -28,6 +28,7 @@ async function open(page: Page, market: 'tw' | 'us') {
     'market-warnings': read('atlas/tests/fixtures/market-warnings.real.json'), 'breakout-warning': breakoutWarning,
     breakouts: read('docs/report/breakouts-backfill.json'), 'breakouts-history': { version: 1, intervalDays: 20, snapshots: [] },
     breadth: breadthFixture(), 'breadth-signals': breadthSignalsFixture(), 'margin-temperature': read('docs/report/margin-temperature.json'),
+    'retail-leverage': read('docs/report/retail-leverage.json'),
   };
   for (const [name, json] of Object.entries(reports)) await page.route(`**/report/${name}.json`, route => route.fulfill({ json }));
   await page.goto(`./?page=markets&market=${market}`);

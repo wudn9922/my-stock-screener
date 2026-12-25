@@ -13,6 +13,7 @@ import requests
 from breakout_alert.account_permissions import (
     DEFAULT_ADMIN_LINE_ID,
     CloudStorageDenied,
+    CloudStorageUnavailable,
     is_public_report_owner,
     require_cloud_storage,
     storage_mode,
@@ -119,6 +120,22 @@ class StorageConsentTests(unittest.TestCase):
                 "none",
             )
 
+    def test_unreadable_grant_is_denied_as_an_outage_not_as_a_user_choice(self):
+        self.assertFalse(issubclass(CloudStorageUnavailable, CloudStorageDenied))
+        outages = [Mock(return_value=response({"code": "PGRST002"}, 503)), Mock(return_value=response({}, 429)),
+                   Mock(return_value=response({"storage_mode": "cloud"})),
+                   Mock(return_value=response([{"line_user_id": OTHER, "storage_mode": "cloud"}])),
+                   Mock(side_effect=requests.Timeout()), Mock(side_effect=ValueError("invalid JSON"))]
+        for request in outages:
+            for user in (USER, DEFAULT_ADMIN_LINE_ID):
+                with self.subTest(request=request), self.assertRaises(CloudStorageUnavailable) as seen:
+                    require_cloud_storage(user, REST, request=request)
+                self.assertNotIn(user, str(seen.exception))
+        # A verified empty answer or a missing table is still a normal "not enrolled".
+        for request in (Mock(return_value=response([])), Mock(return_value=response({"code": "PGRST205"}, 404))):
+            with self.assertRaises(CloudStorageDenied):
+                require_cloud_storage(USER, REST, request=request)
+
     def test_invalid_identity_or_insecure_url_sends_no_request(self):
         request = Mock()
         for user in [None, "", "U-test", USER + "\n", {"id": USER}]:
@@ -178,6 +195,16 @@ class ScheduledStoreConsentTests(unittest.TestCase):
                         method, "breakout_alert_state", json_body={"line_user_id": USER}
                     )
             store.session.request.assert_not_called()
+
+    def test_outage_during_optional_list_reads_is_not_reported_as_an_empty_list(self):
+        store = self.make_store()
+        store.session.get.return_value = response({}, 503)
+        with patch.dict(os.environ, {"ATLAS_WATCHLIST_SYNC_ENABLED": "1"}):
+            for read in (store.get_watchlist_monitor_configs, store.get_index_monitor_configs,
+                         store.get_list_notification_settings):
+                with self.subTest(read=read.__name__), self.assertRaises(CloudStorageUnavailable):
+                    read()
+        store.session.request.assert_not_called()
 
     def test_every_operation_rechecks_revocation(self):
         store = self.make_store()
@@ -284,6 +311,18 @@ class PublicReportingPrivacyTests(unittest.TestCase):
         self.assertEqual(indices[0]["ticker"], "^GSPC")
         request.assert_not_called()
 
+    def test_daily_report_survives_a_grant_outage_with_public_defaults_only(self):
+        import group_config
+
+        def request(url, **_):
+            self.assertTrue(url.endswith("/atlas_storage_access"), "must not read private tables")
+            raise requests.Timeout()
+
+        with patch.object(group_config, "get_supabase_settings", return_value=(REST, "offline-test-only")), \
+             patch.object(group_config.requests, "get", side_effect=request):
+            configs, _indices, _metadata = group_config.load_configs_from_supabase(DEFAULT_ADMIN_LINE_ID)
+        self.assertTrue(all(not tickers for tickers in configs.values()))
+
     def test_report_distinguishes_a_verified_empty_roster_from_missing_results(self):
         from breakout_alert.supabase_store import FIXED_STOCK_GROUP_ID, fixed_parameter_map, get_ma_list, parameter_ticker_key
         from report_json import build_report_groups
@@ -328,6 +367,43 @@ class PublicReportingPrivacyTests(unittest.TestCase):
                     self.assertTrue(all("configuredCount" not in report for report in reports))
                 if case == "row limit":
                     self.assertIn("MSFT", configs["us_g1"])  # do not discard previously usable partial rows
+
+    def test_public_log_shows_counts_not_the_owners_lists(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        import group_config
+
+        def ok(rows):
+            result = response(rows)
+            result.headers = {"Content-Range": f"0-{len(rows) - 1}/{len(rows)}"}
+            return result
+
+        def row(ticker, group):
+            return {"ticker": ticker, "group_id": group, "line_user_id": USER, "ma1": 37}
+
+        groups = [{"id": 7701, "name": "美股-私人清單", "line_user_id": USER, "ma1": 43},
+                  {"id": 7702, "name": "無市場私人清單", "line_user_id": USER}]
+        stocks = [row("NVDA", "custom_7701"), row("SECRETA", "custom_9999"), row("SECRETB", "admin_index"), row("", "us_g1")]
+
+        def load(request):
+            output = StringIO()
+            with patch.object(group_config.requests, "get", request), \
+                    patch.object(group_config, "storage_mode", return_value="cloud"), \
+                    patch.object(group_config, "get_supabase_settings", return_value=(REST, "offline-test-only")), \
+                    redirect_stdout(output):
+                configs, _, _ = group_config.load_configs_from_supabase(USER)
+            return configs, output.getvalue()
+
+        configs, log = load(Mock(side_effect=[ok(groups), ok(stocks), ok([{"ticker": "^GSPC"}])]))
+        self.assertEqual(configs["custom_7701"], {"NVDA": [37]})
+        for private in ("私人清單", "NVDA", "SECRET", "7701", "7702", "9999", "37", "43", USER):
+            self.assertNotIn(private, log)
+        for count in ("載入動態群組數：1", "無法判斷市場的自訂群組數：1", "成功載入群組股票數：1", "略過非掃描群組的股票數：1",
+                      "ticker 為空的資料數：1", "找不到對應群組的股票數：1", "7 個群組，共 1 檔"):
+            self.assertIn(count, log)
+        _, log = load(Mock(side_effect=OSError(f"https://offline.invalid/groups?line_user_id=eq.{USER}")))
+        self.assertIn("OSError", log)
+        self.assertNotIn(USER, log.split("讀取大盤設定失敗")[0])
 
     def test_foreign_fixed_group_cannot_change_owner_defaults(self):
         from breakout_alert.supabase_store import (

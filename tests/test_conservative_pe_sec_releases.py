@@ -43,6 +43,7 @@ class SecReleaseTests(unittest.TestCase):
             (self.reports / f"{name}.json").write_text("{}")
         self.radar = self.root / "radar.json"
         self.enterContext(patch.dict(releases.ADR_CIKS, clear=True))  # ADR 6-Ks have their own test
+        self.enterContext(patch.object(releases, "US_SEC", self.root / "us-sec.json"))  # not the restored file
 
     def http(self):
         pages = {"https://www.sec.gov" + FOLDER + ACC + "-index.htm": INDEX.encode(),
@@ -61,6 +62,23 @@ class SecReleaseTests(unittest.TestCase):
         self.assertNotIn("$5,410", text)
         self.assertNotIn("forward-looking", text.lower())
         self.assertLessEqual(len(releases.excerpt("Example Corp sales fell sharply. " * 200)), releases.EXCERPT_LIMIT)
+
+    def test_excerpt_keeps_what_got_worse_further_down_the_release(self):
+        good = "\n".join(f"Example Corp opened store number {n} and thanked its team members for the record result." for n in range(40))
+        weak = "Segment earnings decreased 12% to $80 million due to higher freight costs and softer demand."
+        text = releases.excerpt(good + "\n" + weak + "\nForward-looking statements\nSales fell 99% in a made-up case.")
+        self.assertTrue(text.startswith("Example Corp opened store number 0"))
+        self.assertTrue(text.endswith(weak))
+        self.assertNotIn("99%", text)
+        self.assertLessEqual(len(text), releases.EXCERPT_LIMIT)
+
+    def test_excerpt_leaves_out_file_names_contacts_and_accounting_notes(self):
+        story = "Example Corp reported net income of $389.3 million for the third quarter of 2026."
+        text = releases.excerpt("\n".join((
+            "a2026q3exampleearningsreleasee.htm", "EXAMPLE CORP Q3 2026 EXHIBIT 99.1", "From: Pat Example (media relations)",
+            "pat.example@example.com and others", "Sam Example (investment community)", "$ in millions, except per share data",
+            "Note: The metrics included within the outlook are non-GAAP financial measures.", story)))
+        self.assertEqual(text, story)
 
     def test_candidates_are_recent_earnings_filings_of_covered_us_symbols(self):
         data = radar({}, {"accession": "0000796343-26-000100", "date": "2026-11-01"},

@@ -225,11 +225,42 @@ def tw_price_factors(path=None):
     return _tw_price_factors(str(path), path.stat().st_mtime_ns if path.exists() else None)
 
 
+TW_OUTLIER_DATES = "twTransientOutlierDates"
+TW_NEW_LISTING_SESSIONS = 5  # no daily price limit yet
+TW_NEW_LISTING_MAX_ROWS = 200  # a longer file starts at a cache boundary, not at the listing
+
+
+def tw_transient_outliers(closes):
+    """Positions on a foreign price basis: a split-sized jump that fully reverses within ten rows.
+
+    A 10% daily limit cannot produce either edge. Real splits, capital reductions and
+    resumptions keep the new level, so they never match; an unreversed jump stays untouched.
+    """
+    values = pd.to_numeric(pd.Series(closes), errors="coerce").tolist()
+    if not any(a > 0 and b > 0 and max(a, b) / min(a, b) >= 1.8 for a, b in zip(values, values[1:], strict=False)):
+        return []
+    first = TW_NEW_LISTING_SESSIONS + 1 if len(values) <= TW_NEW_LISTING_MAX_ROWS else 1
+    runs = [*transient_scale_bounds(values), *scale_run_bounds(values)]
+    return sorted({i for start, end in runs if start >= first for i in range(start, end + 1)})
+
+
 def tw_adjusted_analysis(frame, symbol, path=None):
     """Analysis-only OHLCV view; raw overlap checks and archive writers never call it."""
     if (not tw_split_basis.SYMBOL.fullmatch(symbol) or frame is None or frame.empty
             or not set(FIELDS).issubset(frame.columns)):
         return frame
+    view = _tw_split_adjusted(frame, symbol, path)
+    outliers = tw_transient_outliers(view["Close"])
+    if not outliers:
+        return view
+    # Same effect as a quarantined bar: absent from highs, lows, averages and returns, kept in every file.
+    days = tuple(str(view.index[i])[:10] for i in outliers)
+    view = view.drop(index=view.index[outliers])
+    view.attrs[TW_OUTLIER_DATES] = days
+    return view
+
+
+def _tw_split_adjusted(frame, symbol, path):
     factors = tw_price_factors(path).get(symbol)
     if not factors:
         return frame
@@ -248,21 +279,6 @@ def read_csv(path, **kwargs):
     return usable_frame(frame, Path(path).stem)
 
 
-_ASIA_INDEX_CALENDARS = {"^N225": "XTKS", "^KS11": "XKRX", "^HSI": "XHKG"}
-
-
-@lru_cache(maxsize=16)
-def _index_cutoff(exchange, day):
-    # Only the current session needs a calendar lookup. Keep the same half-hour
-    # settlement buffer as for New York, including half-days and DST changes.
-    import exchange_calendars as xcals
-
-    calendar = xcals.get_calendar(exchange, start=f"{day.year - 1}-12-01", end=f"{day.year + 1}-01-31")
-    if not calendar.is_session(day.isoformat()):
-        return None
-    return calendar.session_close(day.isoformat()) + pd.Timedelta(minutes=30)
-
-
 def session_complete(day, symbol, now=None, zone=None):
     now = now or datetime.now(timezone.utc)
     if now.tzinfo is None:
@@ -271,13 +287,17 @@ def session_complete(day, symbol, now=None, zone=None):
         return shanghai_session_done(day, now)
     if symbol == SYDNEY_INDEX:
         return sydney_session_done(pd.Timestamp(day).date().isoformat(), now)
-    if not zone and symbol in _ASIA_INDEX_CALENDARS:
+    if not zone and INDEX_METADATA.get(symbol, {}).get("bucket") == "global":
+        from scripts.recent_daily_sessions import close_schedule, foreign_index_exchange
         session_day = pd.Timestamp(day).date()
         today = now.astimezone(ZoneInfo(INDEX_METADATA[symbol]["timezone"])).date()
         if session_day != today:
             return session_day < today
-        cutoff = _index_cutoff(_ASIA_INDEX_CALENDARS[symbol], today)
-        return cutoff is not None and now >= cutoff
+        exchange = foreign_index_exchange(symbol)
+        if not exchange:
+            return False
+        close = close_schedule(exchange, today).get(pd.Timestamp(today))
+        return close is not None and now >= close + pd.Timedelta(minutes=30)
     tw = symbol.endswith((".TW", ".TWO")) or symbol in ("^TWII", "^TWOII")
     local = now.astimezone(ZoneInfo(zone or ("Asia/Taipei" if tw else "America/New_York")))
     day = pd.Timestamp(day).date()

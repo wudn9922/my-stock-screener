@@ -4,7 +4,7 @@ Close the gaps inside a stored domestic US statement from the companyfacts paylo
 heal() moves stored per-share figures onto a proven split basis, appends the newest quarters (sec_quarter_append),
 inserts missing interior quarters and years, fills empty cells, and names every gap that is left (gap_codes). Stored
 values change only through the repository's own rules: split adjustment (build_financials.adjust_splits), the audited
-restatement of a recast year (sec_restatements) and the curated duplicate quarters (sec_quarter_aliases).
+restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income) and the curated duplicate quarters (sec_quarter_aliases).
 
 A period or a cell is taken only when the stored rows next to it are the ones SEC reports, on the same concept and
 share basis; quarters are single quarters, and a fourth quarter is the year minus nine months of one version.
@@ -17,24 +17,35 @@ import build_financials as fin
 import refresh_sec_eps_gaps as eps_gaps
 from refresh_sec_eps_gaps import EPS, eligible
 from repair_sec_quarter_aliases import candidates as duplicate_quarters, cleaned
+import sec_bank_correction
+import sec_bank_revenue as bank
+from sec_combined_reports import OWN
+import sec_line_totals as line_totals
+from sec_lost_years import with_lost_years
 import sec_merge
+import sec_older_periods as earlier
+import sec_parent_income
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
+import split_follow
 
 STEP = {"quarterly": sec_parse.QUARTER_DAYS, "annual": sec_parse.ANNUAL_DAYS}
 FORMS = {"quarterly": sec_parse.QUARTERLY_FORMS | sec_parse.ANNUAL_FORMS, "annual": sec_parse.ANNUAL_FORMS}
 SHORT = {"quarterly": "q", "annual": "a"}
 NEAR_ROWS = 5                   # a neighbour further away says nothing about the cell
 BASIS_ROWS = 8
+WHOLE_SPLIT = 0.001             # 1 for 40 reads as 40.0003: counts are rounded, fractional shares paid out
+CONCEPT_ROWS = 3                # newest first to third quarters that show which revenue concept the file is on
 RECENT_COUNTS = 3               # quarters with a share count (a Q4 has none)
 CENT_ROUNDING = 0.0051          # one side rounded to cents after a split, the other divided
+WHOLE = 0.002                   # events round their ratios: 0.028571, 1.998
 SPLIT_RATIO = 1.4               # versions of one share count this far apart: SEC restated it for a split
 
 # What an audit of the files looks at (gaps)
 WATCHED = ("revenue", "netIncome", "epsBasic", "epsDiluted", "totalAssets", "equity", "operatingCashFlow")
-RECENT = {"quarterly": 20, "annual": 10}
-RECENT_CELLS = {"quarterly": 12, "annual": 10}
+WINDOW = {"quarterly": 60, "annual": 15}
+AUDITED = {"quarterly": (20, 12), "annual": (10, 10)}   # rows, cells
 HOLE_DAYS = {"quarterly": 125, "annual": 400}
 DUPLICATE_DAYS = 60
 BANK_PARTS = ("InterestAndDividendIncomeOperating", "InterestIncomeExpenseNet", "NoninterestIncome",
@@ -46,37 +57,102 @@ CODE_OF = {"filing-unverified": "unproven", "q4-unreconciled": "year-recast", "r
 RECHECK_DAYS = {**dict.fromkeys(fin.SEC_GAPS_PENDING, 14), **dict.fromkeys(fin.SEC_GAPS_HELD, 30),
                 **dict.fromkeys(fin.SEC_GAPS_NONE, 180)}
 NEW_GAP_DAYS = 7
+# {entry field: (version, cells)}: raised when a new rule can fill these cells, so that a gap checked under an older one
+# is asked again
+RULES = {"revenueRules": (2, ("revenue",)), "lineRules": (2, line_totals.FIELDS)}
 
 
 # ---------------------------------------------------------------------------------------------
 # Gaps of a stored file, without SEC
 # ---------------------------------------------------------------------------------------------
-def gaps(document):
+def gaps(document, recent=False):
     """
-    Targets of the recent gaps: "q:<end>/<end>" a missing quarter between two stored ones ("a:" a year), "q:<end>:<field>"
-    an empty cell after the first value of the last 12 quarters / 10 years, "q:*:<field>" a field without any value
-    there, "d:<end>/<end>" two rows too close to be two quarters.
+    Targets of the gaps of the last 60 quarters / 15 years: "q:<end>/<end>" a missing quarter between two stored ones
+    ("a:" a year), "q:<end>:<field>" an empty cell, "q:*:<field>" a field without any value there, "d:<end>/<end>" two
+    rows too close to be two quarters. recent: only those the daily audit counts, as far back as a statement is expected
+    to be whole (AUDITED), and no cell from before the first value there.
     """
     found = []
     for kind, short in SHORT.items():
         section = document.get(kind) or {}
         ends = section.get("end") or []
-        recent = ends[-RECENT[kind]:]
-        for older, newer in zip(recent, recent[1:], strict=False):
+        rows, count = AUDITED[kind] if recent else (WINDOW[kind], WINDOW[kind])
+        for older, newer in zip(ends[-rows:], ends[-rows:][1:], strict=False):
             days = fin.days_between(older, newer)
             if days > HOLE_DAYS[kind]:
                 found.append(f"{short}:{older}/{newer}")
             elif kind == "quarterly" and days < DUPLICATE_DAYS:
                 found.append(f"d:{older}/{newer}")
-        cells = ends[-RECENT_CELLS[kind]:]
+        cells = ends[-count:]
         for name in WATCHED if cells else ():
             column = ((section.get("values") or {}).get(name) or [None] * len(ends))[-len(cells):]
             first = next((i for i, value in enumerate(column) if value is not None), None)
             if first is None:
                 found.append(f"{short}:*:{name}")
             else:
-                found += [f"{short}:{cells[i]}:{name}" for i in range(first, len(cells)) if column[i] is None]
+                found += [f"{short}:{cells[i]}:{name}" for i in range(first if recent else 0, len(cells)) if column[i] is None]
     return found
+
+
+def packed(targets, document):
+    """
+    Targets in few words: "q:<end>~<end>[,...]:<field>[,...]" is every cell from one period to the other ("q:<end>:" one).
+    Fields with equal periods are merged, then periods with equal fields.
+    """
+    cells, fields, periods = {}, {}, {}
+    for target in targets:
+        short, end, name = (*target.split(":"), None)[:3]
+        if name is not None:
+            cells.setdefault((short, name), set()).add(end)
+    kinds = {short: kind for kind, short in SHORT.items()}
+    for (short, name), blank in cells.items():
+        order = {end: i for i, end in enumerate(((document or {}).get(kinds[short]) or {}).get("end") or [])}
+        runs = []
+        for end in sorted(blank, key=lambda end: (order.get(end, -1), end)):
+            if runs and end in order and order.get(runs[-1][-1]) == order[end] - 1:
+                runs[-1].append(end)
+            else:
+                runs.append([end])
+        ends = ",".join(sorted(run[0] if len(run) == 1 else f"{run[0]}~{run[-1]}" for run in runs))
+        fields.setdefault((short, ends), []).append(name)
+    for (short, ends), names in fields.items():
+        periods.setdefault((short, ",".join(names)), []).append(ends)
+    return sorted(target for target in targets if target.count(":") == 1) + sorted(
+        f"{short}:{','.join(sorted(ends))}:{names}" for (short, names), ends in periods.items())
+
+
+def unpacked(targets, document):
+    """The single targets of packed() in this file; a run whose periods the file no longer has is gone."""
+    found = []
+    for target in targets:
+        short, ends, names = (*target.split(":"), None)[:3]
+        if names is None:
+            found.append(target)
+            continue
+        known = ((document or {}).get("quarterly" if short == "q" else "annual") or {}).get("end") or []
+        for part in ends.split(","):
+            first, run, last = part.partition("~")
+            for end in [end for end in known if first <= end <= last] if run else [part]:
+                found += [f"{short}:{end}:{name}" for name in names.split(",")]
+    return found
+
+
+def codes_of(entry, document):
+    """{target: code} of an index entry, with the whole-column targets of the audited cells next to those of the window."""
+    known = {target: code for code, targets in ((entry or {}).get("gaps") or {}).items() for target in unpacked(targets, document)}
+    for target in gaps(document, recent=True):
+        short, _, rest = target.partition(":")
+        if rest.startswith("*:") and target not in known:
+            newest = f"{short}:{document['quarterly' if short == 'q' else 'annual']['end'][-1]}:{rest[2:]}"
+            if newest in known:
+                known[target] = known[newest]
+    return known
+
+
+def rules_of(targets):
+    """{entry field: version} of the rules that concern the empty cells among the targets."""
+    empty = {target.rpartition(":")[2] for target in targets}
+    return {rule: version for rule, (version, names) in RULES.items() if empty & set(names)}
 
 
 def due(document, entry, today):
@@ -87,7 +163,9 @@ def due(document, entry, today):
     checked = fin.parse_day((entry or {}).get("on"))
     if not checked or checked > today:
         return True
-    known = {target: code for code, items in entry["gaps"].items() for target in items}
+    if any(entry.get(rule) != version for rule, version in rules_of(targets).items()):
+        return True
+    known = codes_of(entry, document)
     wait = min(NEW_GAP_DAYS if target not in known else RECHECK_DAYS.get(known[target], NEW_GAP_DAYS)
                for target in targets)
     return (today - checked).days >= wait
@@ -99,7 +177,8 @@ def gap_entry(document, codes, today):
     for target in gaps(document):
         if target in codes:
             grouped.setdefault(codes[target], []).append(target)
-    return {"on": today.isoformat(), "gaps": dict(sorted(grouped.items()))}
+    return {"on": today.isoformat(), "gaps": {code: packed(items, document) for code, items in sorted(grouped.items())},
+            **rules_of([target for items in grouped.values() for target in items])}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -132,16 +211,30 @@ def next_label(kind, row, step=1):
     return index // 4, index % 4 + 1
 
 
+def same_count(a, b):
+    return abs(a / b - 1) <= sec_parse.RESTATED_MIN_CHANGE
+
+
+def share_ratio(ratio):
+    """Shares split by whole numbers: 10 for 1, 3 for 2, 1 for 35."""
+    return any(abs(way * parts - round(way * parts)) <= WHOLE * way * parts for way in (ratio, 1 / ratio) if way > 1 / 2 for parts in (1, 2, 3, 4))
+
+
 class View:
     """The stored rows and SEC's extraction, with SEC's per-share figures on the split basis of the file."""
 
     def __init__(self, document, parsed, facts, split_checked=False):
         self.parsed, self.facts, self.split_checked = parsed, facts, split_checked
         self.left_out = set()
-        self.events = fin.read_sections(document)["events"]
+        self.events = fin.known_splits({**(document.get("split") or {}), "events": fin.read_sections(document)["events"]})
         sections = {kind: deepcopy(getattr(parsed, kind)) for kind in SHORT}
         implied = sec_merge._implied_shares(sections["annual"], sections["quarterly"])
-        sec_merge._adjust_splits(sections["annual"], sections["quarterly"], self.events)
+        # A file moved over a split no report carries yet (split_follow.carry): its own count is what SEC's rows follow.
+        carried = (document.get("split") or {}).get("carried")
+        count = next((shares for shares in reversed((document.get("quarterly") or {}).get("values", {}).get("dilutedShares") or [])
+                      if shares), None)
+        today = [{"end": carried, "src": "stored", "values": {"dilutedShares": count}}] if carried and count else []
+        sec_merge._adjust_splits(sections["annual"], sections["quarterly"] + today, self.events)
         for item in implied:
             del item["values"]["dilutedShares"]
         self.sec = {kind: {p["end"]: p for p in rows} for kind, rows in sections.items()}
@@ -161,7 +254,10 @@ class View:
         fourth = kind == "quarterly" and filed["end"] in self.sec["annual"]
         if not same and coverage().contradiction(row, filed, fourth):
             return None
-        return {**deepcopy(filed), "fy": row["fy"], "fq": row["fq"], "extra": {**row["extra"], "secEnd": filed["end"]}}
+        found = {**deepcopy(filed), "fy": row["fy"], "fq": row["fq"], "extra": {**row["extra"], "secEnd": filed["end"]}}
+        if bank.computed(filed):        # the stored cell says whether it is the computed revenue
+            found["values"]["revenue"] = row["values"].get("revenue")
+        return found
 
     def rebase(self, kind, row):
         """A row of the extraction whose filed figures have been verified takes the file's share basis, in place."""
@@ -170,10 +266,40 @@ class View:
             if row["values"].get(name) is not None:
                 row["values"][name] = filed[name]
 
+    def settle(self, kind, newer, row):
+        """
+        A row from before a split whose share count does not continue the newer rows': its filed per-share figures move,
+        in place, over exactly the splits after the day they were last filed (share issues in between keep the split step
+        from recognising one: AVGO 2015). A fourth quarter files none: its EPS is computed from the year. → whether moved
+        """
+        end, level = actual_end(row), append.share_level(row)
+        if not any(day > end for day, _ in self.events) or level is None:
+            return False
+        near = min((other for other in newer if 0 < fin.days_between(end, actual_end(other)) <= fin.SHARE_GAP_DAYS
+                    and append.share_level(other)), key=actual_end, default=None)
+        if near and fin.SHARE_JUMP_DOWN < level / append.share_level(near) < fin.SHARE_JUMP_UP:
+            return False
+        for name in [name for name in fin.PER_SHARE_FIELDS if row["values"].get(name) is not None]:
+            if row.get("fq") == 4:
+                row["values"].pop(name)
+                continue
+            value = self.raw[kind][end]["values"].get(name)
+            filed = [r["filed"] for tag in self.concepts(kind, end, name) for r in records(self.facts, tag, name, kind, end)
+                     if r.get("filed") and r["val"] == value]
+            if not filed:
+                raise Held("share-basis")
+            since = [ratio for day, ratio in self.events if day > max(filed)]
+            if not all(map(share_ratio, since)):        # a spin-off's price ratio left the shares as they were (DXC)
+                raise Held("share-basis")
+            factor = math.prod(since)
+            row["values"][name] = fin.clean_value(value * factor) if name == "dilutedShares" else round(value / factor, 4) + 0.0
+        return True
+
     def check_basis(self):
         """Stored per-share figures from before a split are what SEC's filed ones give on the file's basis."""
         rows = self.rows["quarterly"]
-        if not rows or actual_end(rows[-1]) >= max((day for day, _ in self.events), default=""):
+        if not rows or actual_end(rows[-1]) >= max((day for day, _ in self.events), default="") or (
+                (end := self.next_end()) and self.states_basis(end)):
             return
         compared = 0
         for row in rows[-BASIS_ROWS:]:
@@ -190,12 +316,73 @@ class View:
             raise Held("share-basis")
 
     def check_shares(self, rows, new):
-        """As sec_quarter_append.check_shares; a jump Yahoo and SEC's own comparatives do not call a split is real."""
+        """
+        As sec_quarter_append.check_shares; a jump Yahoo and SEC's own comparatives do not call a split is real, and so
+        is one next to last year's count as the file has it in the very same report.
+        """
         try:
             append.check_shares(rows, new)
         except Held:
-            if not self.split_checked or not self.issued(new["end"]):
+            if not self.states_basis(new["end"]) and (not self.split_checked or not self.issued(new["end"])):
                 raise
+
+    def next_end(self):
+        """End of SEC's first period after the stored quarters, or None."""
+        last = actual_end(self.stored["quarterly"][-1])
+        return min((day for rows in self.raw.values() for day in rows
+                    if fin.days_between(last, day) > fin.SAME_PERIOD_DAYS), default=None)
+
+    def told(self, kind, name, day, by=None):
+        """What the period's own report (by=None), or the one of the period `by`, says about a field, if it is one value."""
+        def own(end):
+            return {r["accn"] for tag in self.concepts(kind, end, "dilutedShares") for r in records(
+                self.facts, tag, "dilutedShares", kind, end) if r.get("filed") and r.get("accn")
+                and fin.days_between(end, r["filed"]) <= append.ORIGINAL_DAYS}
+        reports = own(by or day)
+        values = {r["val"] for tag in self.concepts(kind, day, name)
+                  for r in records(self.facts, tag, name, kind, day) if r.get("accn") in reports}
+        return values.pop() if len(values) == 1 else None
+
+    def report_day(self, end):
+        """The day the period's own report was filed."""
+        return min(r["filed"] for kind in SHORT for tag in self.concepts(kind, end, "dilutedShares")
+                   for r in records(self.facts, tag, "dilutedShares", kind, end) if r.get("filed"))
+
+    def year_ago(self, end):
+        """(kind, stored row a year before, its share count in the report of the period `end`), or None."""
+        kind = "annual" if end in self.raw["annual"] else "quarterly"
+        for row in self.stored[kind]:
+            if row["values"].get("dilutedShares") and row["src"] == "sec" and (
+                    350 <= fin.days_between(actual_end(row), end) <= 380):
+                told = self.told(kind, "dilutedShares", actual_end(row), end)
+                return (kind, row, told) if told else None
+        return None
+
+    def states_basis(self, end):
+        """
+        The report of the period `end` has last year's share count as the file has it (a company restates it for every
+        split before the report), and the newest stored count is on that basis too: what was split after its own report
+        is what the file moved it by.
+        """
+        rows = self.stored["quarterly"]
+        last = next((row for row in reversed(rows) if row["values"].get("dilutedShares")), None)
+        found = self.year_ago(end)
+        if not found or last is None or last["src"] != "sec" or not same_count(found[2], found[1]["values"]["dilutedShares"]):
+            return False
+        kind, row, told = found
+        first = self.told(kind, "dilutedShares", actual_end(row))
+        filed = self.told("quarterly", "dilutedShares", actual_end(last))
+        if not first or not filed:
+            return False
+        moved, split = last["values"]["dilutedShares"] / filed, told / first
+        if not same_count(split, 1):
+            before = self.year_ago(actual_end(last))
+            original = before and self.told("quarterly", "dilutedShares", actual_end(before[1]))
+            if not original:
+                return False
+            split /= before[2] / original
+        # Without a count the newest stored quarter does not show which side of a split it is on
+        return same_count(moved, split) and (last is rows[-1] or same_count(split, 1))
 
     def issued(self, end):
         """SEC repeats last year's share count (else EPS) unchanged in a later filing: nothing was split since."""
@@ -244,10 +431,23 @@ class View:
             return "unproven"
         return None
 
+    def on_stored_basis(self, kind, row, filed):
+        """The newest stored quarter's report after the split the file was moved over, when SEC's next report proves that one."""
+        raw = self.raw[kind][actual_end(row)]["values"] if filed else {}
+        count, own = row["values"].get("dilutedShares"), raw.get("dilutedShares")
+        if count and own and abs(count / own - 1) <= WHOLE_SPLIT and any(day > actual_end(row) for day, _ in self.events):
+            return {**filed, "values": {**filed["values"], "dilutedShares": count}}      # moved here, or restated by SEC
+        if (not count or not own or same_count(count, own) or kind != "quarterly" or row["end"] != self.stored[kind][-1]["end"]
+                or not (end := self.next_end()) or not self.states_basis(end)):
+            return filed
+        factor = whole(count / own) if same_count(whole(count / own), count / own) else count / own
+        moved = {name: round(raw[name] / factor, 4) + 0.0 for name in EPS if raw.get(name) is not None}
+        return {**filed, "values": {**filed["values"], **moved, "dilutedShares": fin.clean_value(own * factor)}}
+
     def check_row(self, kind, row):
         """Held unless the stored row is SEC's; False when it is an earlier filed version than SEC's current one."""
         end = actual_end(row)
-        filed = self.sec[kind].get(end)
+        filed = self.on_stored_basis(kind, row, self.sec[kind].get(end))
         try:
             append.check_anchor(row, filed)
             return True
@@ -266,6 +466,26 @@ class View:
                 values[name] = stored
         append.check_anchor(row, {**filed, "values": values})
         return False
+
+
+def on_stored_revenue(document, parsed, facts, reference):
+    """
+    The extraction on the revenue concept of the stored quarters. A filer that tags two revenue lines (PTEN: contract
+    revenue and, with leases, the total) may be stored on the one the extraction does not prefer; when the newest
+    stored quarters are to the dollar what was filed under that one, the file continues on it.
+    """
+    if bank.CONCEPT in facts["facts"]["us-gaap"]:       # one of a bank's lines is no total to continue on
+        return parsed
+    rows = [row for row in append.rows_of(document, "quarterly") if row["src"] == "sec" and row["fq"] != 4
+            and row["values"].get("revenue")][-CONCEPT_ROWS:]
+    chosen = {p["end"]: p["values"].get("revenue") for p in parsed.quarterly}
+    if len(rows) < CONCEPT_ROWS or not chosen.get(actual_end(rows[-1])) or any(
+            row["values"]["revenue"] == chosen.get(actual_end(row)) for row in rows):
+        return parsed
+    for tag in tags_of("revenue"):
+        if all(row["values"]["revenue"] in append.quarter_values(facts, tag, actual_end(row)) for row in rows):
+            return sec_parse.extract_periods(facts, {**reference, "arbiter": {"revenue": [tag]}})
+    return parsed
 
 
 # ---------------------------------------------------------------------------------------------
@@ -316,49 +536,84 @@ def rebased(document, view, events):
         if set(factors[-RECENT_COUNTS:]) != {round(math.prod(unknown), 4)} or any(
                 day <= anchor for day, ratio in events if [day, ratio] not in view.events):
             return None
-    result, factor = deepcopy(document), factors[-1]
-    result["split"] = {**(document.get("split") or {}), "events": events}
-    if factor == 1:
-        return result
-    result["split"]["adjusted"] = True
-    for kind in SHORT:
-        values = (result.get(kind) or {}).get("values") or {}
-        if values.get("dilutedShares"):
-            values["dilutedShares"] = [v and fin.clean_value(v * factor) for v in values["dilutedShares"]]
-        for name in EPS:
-            if values.get(name):
-                values[name] = [v and round(v / factor, 4) + 0.0 for v in values[name]]
-    for fields in (result.get("secQ4EpsFacts") or {}).values():
-        for fact in fields.values():
-            fact.update(value=round(fact["value"] / factor, 4) + 0.0,
-                        splitFactor=fin.clean_ratio((fact.get("splitFactor") or 1) * factor))
-    codes = {*(result["quality"].get("issues") or []), "split-adjusted"}
-    result["quality"]["issues"] = [code for code in fin.ISSUES if code in codes] + [
-        code for code in document["quality"].get("issues") or [] if code not in fin.ISSUES]
-    return result
+    if factors[-1] == 1:
+        return {**deepcopy(document), "split": {**(document.get("split") or {}), "events": events}}
+    return split_follow.scaled(document, events, factors[-1])
+
+
+def stated_factor(view):
+    """
+    Last year's share count in SEC's next report over the stored one, when the stored rows of the last two years are on
+    one basis: each its own report's count times one factor. → (factor, the net income is unchanged) or None
+    """
+    end = view.next_end()
+    found = view.year_ago(end) if end else None
+    if not found:
+        return None
+    kind, row, told = found
+    moved = [(own := view.told(each, "dilutedShares", actual_end(old))) and old["values"]["dilutedShares"] / own
+             for each, count in (("quarterly", BASIS_ROWS), ("annual", 2)) for old in view.stored[each][-count:]
+             if old["values"].get("dilutedShares")]
+    moved = [one for one in moved if one]
+    if not moved or max(moved) >= SPLIT_RATIO * min(moved):
+        return None
+    income = view.told(kind, "netIncome", actual_end(row), end)
+    return told / row["values"]["dilutedShares"], income is not None and income == row["values"].get("netIncome")
+
+
+def whole(factor):
+    return round(factor) if factor > 1 else 1 / round(1 / factor)
+
+
+def split_of(stated, events, anchor):
+    """The known split a stated factor is, else None."""
+    known = fin.split_factors(events, anchor) if stated else ()
+    return next((whole(one) if same_count(whole(one), one) else one for one in known if same_count(one, stated[0])), None)
+
+
+def undated_split(stated, events, anchor):
+    """A split no event source knows: a whole number to three decimals, and nothing else restated."""
+    if not stated or not stated[1] or fin.split_factors(events, anchor):
+        return None
+    size = max(stated[0], 1 / stated[0])
+    return whole(stated[0]) if round(size) > 1 and abs(size - round(size)) <= WHOLE_SPLIT else None
 
 
 def on_one_basis(document, view, key, splits):
     """→ (document, view) with the stored rows moved over the splits SEC's newer quarters already carry, if proven."""
     if one_basis(view):
         return document, view
-    checked = False
-    for events in (view.events, None):
-        if events is None:
-            if splits is None:
-                break
-            try:
-                events = fin.merge_events(view.events, fin.parse_splits(splits.fetch_chart(key)))
-            except Exception:  # noqa: BLE001 - without Yahoo's split events the file stays held
-                break
-            checked = True
+    checked, stated, anchor = False, stated_factor(view), actual_end(view.stored["quarterly"][-1])
+    old = document.get("split") or {}
+
+    def proven(events, factor, dated=True):
+        events = [event for event in events if event not in (old.get("proven") or [])]
+        if factor:
+            moved = split_follow.scaled(document, events, factor)
+            # A dated event for this split may arrive later: the file says it has followed it (fin.known_splits)
+            through = view.report_day(view.next_end())
+            moved["split"] = {**moved["split"], "carried": max(through, old.get("carried") or "")}
+            if not dated:
+                moved["split"]["proven"] = [*(old.get("proven") or []), [through, fin.clean_ratio(factor)]]
+            candidate = View(moved, view.parsed, view.facts, checked)
+            if candidate.states_basis(candidate.next_end()) and one_basis(candidate):
+                return moved, candidate
         moved = rebased(document, view, events)
-        if moved is None:
-            continue
-        candidate = View(moved, view.parsed, view.facts, checked)
-        if one_basis(candidate):
-            return moved, candidate
-    return document, view
+        candidate = moved and View(moved, view.parsed, view.facts, checked)
+        return (moved, candidate) if moved and one_basis(candidate) else None
+
+    events = view.events
+    if found := proven(events, split_of(stated, events, anchor)):
+        return found
+    if splits is not None:
+        try:
+            events = fin.merge_events(events, fin.parse_splits(splits.fetch_chart(key)))
+            checked = True
+        except Exception:  # noqa: BLE001 - without Yahoo's split events SEC's own statement has to do
+            pass
+    if checked and (found := proven(events, split_of(stated, events, anchor))):
+        return found
+    return proven(events, undated_split(stated, events, anchor), dated=False) or (document, view)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -377,6 +632,9 @@ def later_receipt(view, kind, new, today):
 
     core = [filings(name) for name in CORE if new["values"].get(name) is not None]
     common = set.intersection(*core) if core else set()
+    if not common and bank.computed(new):
+        bank.drop(new)
+        common = filings("netIncome") if new["values"].get("netIncome") is not None else set()
     if new["values"].get("netIncome") is None or not common or not any(
             new["values"].get(name) is not None for name in SUPPORT):
         raise Held("filing-unverified")
@@ -435,10 +693,12 @@ def original_fourth(view, prior, end, fy, filer_fy):
                 year["values"][name] = total
         if value is None or append.recast(view.facts, [tag], name, ten_k) or (
                 value < 0 and name in sec_parse.NON_NEGATIVE_FIELDS):
-            if name in CORE and None not in parts:
+            if name in CORE and None not in parts and tag != bank.CONCEPT:
                 raise Held("q4-unreconciled")
             continue
         new["values"][name] = fin.clean_value(value)
+        if tag == bank.CONCEPT:
+            new["extra"][bank.COLUMN] = tag
     for name in ("equity", "totalAssets", "cash"):
         values = {r["val"] for tag in view.concepts("annual", end, name) if tag == tag_of(name)
                   for r in filed(tag, name, "10-K", "FY", end) if r["accn"] == ten_k["accession"]}
@@ -564,7 +824,7 @@ def prove_period(view, kind, end, label, before, known, anchor, current, today):
         new.update(fy=fy, fq=fq)
         append.check_scope(near, kind, new, view.parsed)
         try:
-            receipt = append.filed_receipt(view.facts, view.parsed, kind, new, filer_fy, fq, today)
+            receipt = append.filed_receipt(view.facts, view.parsed, kind, new, filer_fy, fq, today, any_year=True)
         except Held:
             # A figure restated since: SEC's current one belongs next to rows that are SEC's current ones too
             if not current:
@@ -575,7 +835,15 @@ def prove_period(view, kind, end, label, before, known, anchor, current, today):
         if before and fin.days_between(before, receipt["start"]) != 1:
             raise Held("period-label")
         view.rebase(kind, new)
-        view.check_shares(near, new)
+        moved = True
+        try:
+            moved = view.settle(kind, view.rows[kind], new)
+            view.check_shares(near, new)
+        except Held:
+            if not moved:
+                raise
+            for name in fin.PER_SHARE_FIELDS:       # next to stored figures from before the split
+                new["values"].pop(name, None)
         if any(new["values"].get(name) is not None for name in EPS):
             columns["epsFiling"] = receipt
     return new, {**columns, "fy": fy, **({"fq": fq} if kind == "quarterly" else {})}, issues, concepts
@@ -597,6 +865,40 @@ def later_years(view, kind, today):
         except Held:
             break
     return added
+
+
+def earlier_periods(document, view, key, splits):
+    """
+    Put SEC's periods from before the first stored one in front (sec_older_periods), in place → issues, or None. Rows put
+    there without a proven share basis (fin.BASIS_UNPROVEN) get their per-share figures once a split explains it.
+    """
+    known_rows = {kind: {row["end"] for row in view.stored[kind] if row["extra"].get(fin.BASIS_UNPROVEN)} for kind in SHORT}
+    start = earlier.without(document, known_rows) if any(known_rows.values()) else document
+    if start is not document:
+        view = View(start, view.parsed, view.facts, view.split_checked)
+    found = {kind: earlier.older_rows(view, kind) for kind in SHORT}
+    if not all(sound for rows, sound in found.values() if rows) and splits is not None:
+        try:
+            events = fin.merge_events(view.events, fin.parse_splits(splits.fetch_chart(key)))
+        except Exception:  # noqa: BLE001 - without Yahoo's split events the per-share figures wait
+            events = view.events
+        split = {**(document.get("split") or {}), "events": events}
+        moved = {kind: earlier.older_rows(View({**start, "split": split}, view.parsed, view.facts, True), kind) for kind in SHORT}
+        if all(sound for rows, sound in moved.values() if rows):
+            found, document["split"] = moved, split
+    earlier.reconciled([*found["annual"][0], *view.rows["annual"]], found["quarterly"][0])
+    issues, known, changed = set(), document.setdefault("secConcepts", {}), False
+    for kind, (rows, sound) in found.items():
+        for row in rows:
+            if row["end"] not in known_rows[kind]:
+                insert_row(document, kind, row, {"fy": row["fy"], **({"fq": row["fq"]} if kind == "quarterly" else {})})
+            elif not sound or not earlier.complete(document[kind], row):
+                continue
+            changed = True
+            issues |= view.parsed.period_issues.get((kind, row["end"]), set())
+            for name in row["values"]:
+                known[name] = sorted({*(known.get(name) or []), *view.concepts(kind, row["end"], name)})
+    return issues if changed else None
 
 
 def insert_row(document, kind, row, columns):
@@ -626,7 +928,8 @@ def continues(view, kind, i, name):
         return name not in CORE
     agreed = 0
     for side in (range(i - 1, max(-1, i - 1 - NEAR_ROWS), -1), range(i + 1, min(len(rows), i + 1 + NEAR_ROWS))):
-        j = next((j for j in side if stored[j]["values"].get(name) is not None), None)
+        j = next((j for j in side if stored[j]["values"].get(name) is not None
+                  and name not in (stored[j]["extra"].get(line_totals.COLUMN) or {})), None)
         end = actual_end(rows[j]) if j is not None else None
         value = view.sec[kind][end]["values"].get(name) if end in view.sec[kind] else None
         if value is None:
@@ -644,7 +947,12 @@ def other_eps(view, kind, item, end, name, today):
     raw, filed = view.raw[kind][end]["values"], view.sec[kind][end]["values"]
     ours, income = item["values"].get(other), filed.get("netIncome")
     value = filed.get(name)
-    if ours is None or value is None or filed.get(other) is None or abs(ours - filed[other]) >= coverage().SAME_CENT:
+    if item["extra"].get(fin.BASIS_UNPROVEN) or ours is None or value is None or filed.get(other) is None or abs(ours - filed[other]) >= coverage().SAME_CENT:
+        return None
+    # BH: only the basic one was restated for its new share classes, so no filing states both
+    both = [[r for tag in view.concepts(kind, end, each) for r in records(view.facts, tag, each, kind, end)] for each in EPS]
+    basic, diluted = ({r["accn"] for r in rows if r["val"] == raw[each]} for each, rows in zip(EPS, both, strict=True))
+    if not basic & diluted and any(len({r["val"] for r in rows}) > 1 for rows in both):
         return None
     basic, diluted = (value, ours) if name == "epsBasic" else (ours, value)
     if not income or (value and (value > 0) != (income > 0)) or basic * (1 if income > 0 else -1) + coverage().SAME_CENT < abs(diluted):
@@ -664,7 +972,7 @@ def fill_cells(document, view, today):
             end = actual_end(row)
             filed = view.sec[kind].get(end)
             names = [name for name in (*coverage().MONEY, *EPS) if filed and filed["values"].get(name) is not None
-                     and item["values"].get(name) is None]
+                     and item["values"].get(name) is None and not fin.refuted(document, kind, item["end"], name, filed["values"][name])]
             if not names:
                 continue
             if any(item["extra"].get(name) for name in coverage().PROTECTED):
@@ -677,8 +985,13 @@ def fill_cells(document, view, today):
                 same = (row["src"] == "sec" and item["values"].get("netIncome") is None
                         and coverage().contradiction(item, filed, fourth) is None)
             if not same:
-                held[kind, item["end"]] = "conflict"
-                continue
+                # The two lines of a bank need the same income statement, not the share count or cash flow it had then
+                income = item["values"].get("netIncome")
+                if row["src"] != "sec" or "revenue" not in names or not bank.computed(filed) or income is None \
+                        or fin.relative_change(income, filed["values"].get("netIncome") or 0) > sec_parse.RESTATED_MIN_CHANGE:
+                    held[kind, item["end"]] = "conflict"
+                    continue
+                names = ["revenue"]
             taken = {}
             for name in names:
                 if name in EPS:
@@ -687,6 +1000,11 @@ def fill_cells(document, view, today):
                         taken[name] = found[0]
                         if not (item["extra"].get("epsFiling")):
                             series.setdefault("epsFiling", [None] * count)[i] = found[1]
+                elif name == "revenue" and bank.computed(filed):
+                    # A fourth quarter is already proven against its nine months, on the sum (sec_parse)
+                    if bank.fits(kind, view.stored, i, view.parsed.bank_revenue):
+                        taken[name] = filed["values"][name]
+                        series.setdefault(bank.COLUMN, [None] * count)[i] = bank.CONCEPT
                 elif not view.unlike_year(kind, i, name) and continues(view, kind, i, name):
                     taken[name] = filed["values"][name]
             if not taken:
@@ -741,8 +1059,9 @@ def field_code(view, kind, name, row=None):
     if not tagged(view.facts, tags):
         return "components-only" if name == "revenue" and tagged(view.facts, BANK_PARTS) else "no-concept"
     if row is None:
-        return "scope-changed" if any(p["values"].get(name) is not None for _, p in sorted(
-            view.sec[kind].items())[-RECENT_CELLS[kind]:]) else "not-reported"
+        return "scope-changed" if any(p["values"].get(name) is not None and not (
+            name == "revenue" and bank.computed(p)) for _, p in sorted(
+            view.sec[kind].items())[-WINDOW[kind]:]) else "not-reported"
     if name in EPS and row["fq"] == 4:
         return "q4-eps-underivable"
     end = actual_end(row)
@@ -788,8 +1107,12 @@ def gap_codes(document, view, holes, held):
         at, row, item = rows[kind, end]
         filed = view.sec[kind].get(actual_end(row)) or (
             coverage().sec_row(list(view.sec[kind].values()), item, kind) if item["src"] == "yahoo" else None)
-        if filed is None:
+        if name in EPS and item["extra"].get(fin.BASIS_UNPROVEN):
+            codes[target] = "share-basis"
+        elif filed is None:
             codes[target] = "not-filed-yet" if actual_end(row) > newest else "no-filed-period"
+        elif name == "revenue" and bank.computed(filed):
+            codes[target] = held.get((kind, end)) or "components-only"     # the stored revenue has another definition
         elif filed["values"].get(name) is None:
             codes[target] = (view.unlike_year(kind, at, name) if tagged(view.facts, tags_of(name)) else None
                              ) or field_code(view, kind, name, row)
@@ -818,10 +1141,13 @@ def restated(document, view, now):
         ends = document[kind]["end"]
         if updated[kind]["end"] != ends:
             return None
+        added = [set(cell or ()) for cell in document[kind].get(line_totals.COLUMN) or [None] * len(ends)]
         for name, column in document[kind]["values"].items():
             after = updated[kind]["values"].get(name) or [None] * len(ends)
+            # A total added up here is in no SEC column: it is added up again from the new version
             if any(old is not None and old != new and (kind, end, name, new) not in audited
-                   for end, old, new in zip(ends, column, after, strict=True)):
+                   and not (new is None and name in own)
+                   for end, old, new, own in zip(ends, column, after, added, strict=True)):
                 return None         # the merge would change a figure no restatement explains
     return updated
 
@@ -835,12 +1161,14 @@ def kept(before, after):
             return False
         for source, target in ((old.get("values") or {}, new.get("values") or {}), (old, new)):
             for name, column in source.items():
-                if name in ("values", "fieldSrc"):
+                if name in ("values", "fieldSrc", fin.BASIS_UNPROVEN):
                     continue
                 if not isinstance(column, list) or len(column) != count:
                     if target.get(name) != column:
                         return False
-                elif any(value is not None and (target.get(name) or {})[at[end]] != value
+                elif any(value is not None and (target.get(name) or {})[at[end]] != (
+                        # a note on added-up totals may get another field
+                        value if name != line_totals.COLUMN else {**(target[name][at[end]] or {}), **value})
                          for end, value in zip(old["end"], column, strict=True)):
                     return False
     return True
@@ -869,13 +1197,25 @@ def heal(document, key, cik, facts, now, splits=None):
 
     if not facts:
         return result("no-company-facts", whole("no-company-facts"))
-    parsed = sec_parse.extract_periods(facts, sec_merge.reference_from_document(document))
+    filed, reference = facts, sec_merge.reference_from_document(document)
+    facts = with_lost_years(filed)
+    parsed = sec_parse.extract_periods(facts, reference)
     if parsed.cik != cik:
         return result("identity-mismatch", whole("identity-mismatch"))
+    facts, parsed = earlier.on_stored_definition(document, facts, parsed, reference)
     if parsed.skip or "foreign-filer" in parsed.issues:
         reason = "short-history" if parsed.skip == "short-history" else "unsupported-basis"
         return result(reason, whole(reason))
     today = now.date()
+    parsed = on_stored_revenue(document, parsed, facts, reference or {})
+    # What was added only fills blanks: a stored profit is judged by what the company itself files as net income
+    filed = sec_parent_income.with_parent_income(filed[OWN]) if OWN in filed else filed
+    own = parsed if facts is filed or not sec_parent_income.mixed(document) else sec_parse.extract_periods(filed, reference)
+    if not own.skip and (corrected := sec_parent_income.repair_document(document, own, filed, today.isoformat())):
+        document = corrected
+    if corrected := sec_bank_correction.repair_document(document, parsed, today.isoformat()):
+        document = corrected
+        coverage().regrade(document, set())
 
     document, view = on_one_basis(document, View(document, parsed, facts), key, splits)
     updated, reason = append.append_quarters(document, key, cik, facts, now, view)
@@ -898,14 +1238,22 @@ def heal(document, key, cik, facts, now, splits=None):
                 if row["values"].get(name) is not None:
                     known[name] = sorted({*(known.get(name) or []), *tags})
         healed = healed or bool(inserted)
-    filled, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
-    issues |= found
+    history = earlier_periods(document, View(document, parsed, facts, checked), key, splits)
+    issues |= history or set()
+    filled, step = False, True
+    while step:             # a filled cell is the proven neighbour of the next one
+        step, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
+        filled, issues = filled or bool(step), issues | found
     lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed)
     document = lone or document
+    totals, step = False, True
+    while step:             # a quarter of the cash flow needs the ones before it
+        step = line_totals.fill(document, View(document, parsed, facts, checked), today, coverage().PROTECTED)
+        totals = totals or bool(step)
     fourth = fill_fourth_eps(document, View(document, parsed, facts, checked))
     if fourth:
         issues.add(fin.Q4_ISSUE)
-    if healed or filled or lone or fourth:
+    if healed or history is not None or filled or lone or totals or fourth:
         coverage().regrade(document, issues)
         if not kept(base, document):
             raise ValueError(f"{key}: healing would change a stored value")

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
-import { Globe2 } from 'lucide-react';
+import { ChevronDown, Globe2 } from 'lucide-react';
 import type { PageProps } from './pageProps';
 import { type GroupItem, type Report, type ReportGroup } from '../report/schema';
 import { SignalOutcomesCard } from '../ui/SignalOutcomesCard';
@@ -9,7 +9,7 @@ import { statusCounts } from './screenerItems';
 import { UNIVERSE_GROUP_KEYS, UNIVERSE_LABELS, universeGroup, universeMarketOf, type UniverseMarketKey } from '../report/universe';
 import { watchlistStore } from '../watchlists/store';
 import { isScreenerWatchlistKey, screenerWatchlist, screenerWatchlistKey, watchlistScreenerGroup } from '../watchlists/screenerSource';
-import type { ReactNode } from 'react';
+import type { Dispatch, ReactNode, SetStateAction } from 'react';
 import { useUniverse, useUsHot } from './useScreenerSources';
 
 const KIND_LABELS: Record<ReportGroup['kind'], string> = { fixed: '精選', custom: '自訂', scan: '掃描' };
@@ -147,7 +147,7 @@ export type ScreenerSource = ReturnType<typeof useScreenerGroup>;
 
 export function ScreenerGroups({
   source, group, compact, headDate, reportDay, filterText, fixedDailyGroup, scopedResults, switchMarket,
-  changeGroup, navigate, changes,
+  changeGroup, navigate, changes, tablet, moreOpen, setMoreOpen, viewControls, sourceNotes,
 }: {
   source: ScreenerSource;
   group: ReportGroup;
@@ -161,27 +161,19 @@ export function ScreenerGroups({
   changeGroup: (key: string) => void;
   navigate: PageProps['navigate'];
   changes: ReactNode;
+  /** 601–1099px: settings that are rarely changed wait behind 更多, so the list starts higher. */
+  tablet: boolean;
+  moreOpen: boolean;
+  setMoreOpen: Dispatch<SetStateAction<boolean>>;
+  viewControls: ReactNode;
+  sourceNotes: ReactNode;
 }) {
   const { market, groups, manualLists, manualList, ruleLists, universeData, hotGroup } =
     source;
   const universeCounts: Partial<Record<UniverseMarketKey, number>> = {};
   for (const key of MARKETS) if (universeData?.markets[key]) universeCounts[key] = universeData.markets[key]!.items.length;
 
-  return (
-    <>
-      {compact && (
-        <div className="screener-market-head">
-          <span className="screener-head-date">資料日 {headDate}</span>
-          <div className="screener-market-switch" role="group" aria-label="市場">
-            {MARKETS.map((key) => (
-              <button key={key} type="button" className={key === market ? 'active' : ''} aria-pressed={key === market} onClick={() => switchMarket(key)}>
-                {key === 'TW' ? '台股' : '美股'}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-      <div className="screener-context">
+  const sourceRow = (
       <div className="screener-watchlist-source">
         {manualLists.length + ruleLists.length > 0 ? <label>
           <span>篩選來源</span>
@@ -208,12 +200,9 @@ export function ScreenerGroups({
         </label> : <span className="muted">篩選來源：市場／策略群組</span>}
         <button type="button" className="text-button" onClick={() => navigate({ page: 'console', view: 'lists' })}>管理自選清單</button>
       </div>
-      {/* Phone and tablet keep these below the list, so the list still fills the screen down to the dock. */}
-      {!compact && changes}
-      {!compact && <SignalOutcomesCard market={market} />}
-      </div>
-      {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} hotGroup={hotGroup} onChange={changeGroup}
-        compactMarket={compact ? market : undefined} />}
+  );
+  const about = (
+    <>
       {(group.key === 'tw_all' || (group.key === 'us_all' && group.scanRule === 'daily-scan-v2')) && <p className="screener-source-caption">{latentCriteria(market)}</p>}
       {group.key === 'us_all' && group.scanRule !== 'daily-scan-v2' && <p className="screener-source-caption">這份日報仍使用舊規則；新條件只適用於改版後發布的清單。</p>}
       {scopedResults && <div className="screener-scope" role="group" aria-label="目前篩選範圍">
@@ -228,6 +217,44 @@ export function ScreenerGroups({
           {filterText && <span>切換後請重新套用篩選條件</span>}
         </div>}
       </div>}
+    </>
+  );
+  // A private list has no group chips, so its picker stays in sight: it is the only way to see or change the source.
+  const sourceInMore = tablet && !manualList;
+
+  return (
+    <>
+      {compact && (
+        <div className="screener-market-head">
+          <span className="screener-head-date">資料日 {headDate}</span>
+          {tablet && <button type="button" className={moreOpen ? 'screener-more-toggle open' : 'screener-more-toggle'}
+            aria-expanded={moreOpen} aria-controls="screener-more" onClick={() => setMoreOpen(open => !open)}>
+            更多<ChevronDown size={16} aria-hidden="true" />
+          </button>}
+          <div className="screener-market-switch" role="group" aria-label="市場">
+            {MARKETS.map((key) => (
+              <button key={key} type="button" className={key === market ? 'active' : ''} aria-pressed={key === market} onClick={() => switchMarket(key)}>
+                {key === 'TW' ? '台股' : '美股'}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {tablet && moreOpen && <div className="screener-more" id="screener-more" role="group" aria-label="更多選股設定">
+        {sourceInMore && sourceRow}
+        {viewControls && <div className="screener-view-tools">{viewControls}</div>}
+        {about}
+        <div className="screener-notes">{sourceNotes}</div>
+      </div>}
+      {!sourceInMore && <div className="screener-context">
+      {sourceRow}
+      {/* Phone and tablet keep these below the list, so the list starts higher. */}
+      {!compact && changes}
+      {!compact && <SignalOutcomesCard market={market} />}
+      </div>}
+      {!manualList && <GroupChips groups={groups} reportDay={reportDay} active={group.key} universeCounts={universeCounts} hotGroup={hotGroup} onChange={changeGroup}
+        compactMarket={compact ? market : undefined} />}
+      {!tablet && about}
     </>
   );
 }

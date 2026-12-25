@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { reportUrl } from '../report/loadReport';
 import { INDEX_SYMBOL_REGEX, TAIWAN_SYMBOL_REGEX } from '../market-data/MarketProfile';
+import { onAdsBasis } from './usAds';
 
 /**
  * Per-symbol statement history (`report/financials/<KEY>.json`, written by atlas/scripts/build_financials.py
@@ -111,8 +112,14 @@ export interface FinancialSeries {
   /** Actual SEC period end; `end` keeps the existing alignment and fiscal labels. */
   secEnd?: (string | null)[];
   secIncomeFiling?: (SecIncomeFiling | null)[];
+  /** Filing date of the SEC 10-K/10-Q that reported the period's EPS (`epsFiling` receipt of this exact period end). */
+  epsFiled?: (string | null)[];
   /** Field overrides to the row source (e.g. an annual Yahoo null fill in an SEC row). */
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
+  /** The period's revenue is a bank's net interest + noninterest income (atlas/scripts/sec_bank_revenue.py); it tags no total. */
+  bankRevenue?: boolean[];
+  /** The period's EPS is its continuing + discontinued EPS (atlas/scripts/sec_line_totals.py); the filing tags no total. */
+  addedEps?: boolean[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
   fy: (number | null)[];
   /** Fiscal quarter as written by the builder; all null for annual periods. */
@@ -143,7 +150,8 @@ export interface FinancialHistory {
   fyEndMonth: number | null;
   annual: FinancialSeries;
   quarterly: FinancialSeries;
-  split: { adjusted: boolean; events: { date: string; ratio: number }[] };
+  /** carried: every period is already on the share basis after the splits through this day (split_follow.py). */
+  split: { adjusted: boolean; events: { date: string; ratio: number }[]; carried?: string };
   /** Taiwan stock dividend (配股) events; null when the file has no such block (adjusted EPS stays unavailable). */
   stockDividends: StockDividendEvent[] | null;
   /** Taiwan capital reductions (減資); null when the file has no such block (nothing is restated for them). */
@@ -289,6 +297,9 @@ function parseTwSplits(value: unknown): TwSplitEvent[] | null {
   });
 }
 
+/** `revenueConcept` of a computed bank revenue. */
+const BANK_REVENUE = 'InterestIncomeExpenseNet+NoninterestIncome';
+
 const arrayOf = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
 const recordOf = (value: unknown): Record<string, unknown> =>
   value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
@@ -328,9 +339,12 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   const secEnds = Array.isArray(block.secEnd) ? block.secEnd : null;
   const incomeReceipts = Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
     ? block.secIncomeFiling : null;
+  const epsFilings = Array.isArray(block.epsFiling) && block.epsFiling.length === ends.length ? block.epsFiling : null;
   const fieldSources = Array.isArray(block.fieldSrc) ? block.fieldSrc : null;
   const incomeFilings = kind === 'quarterly' && Array.isArray(block.secIncomeFiling) && block.secIncomeFiling.length === ends.length
     ? block.secIncomeFiling : null;
+  const revenueConcepts = Array.isArray(block.revenueConcept) ? block.revenueConcept : null;
+  const lineTotals = Array.isArray(block.lineTotals) ? block.lineTotals : null;
   const rawValues = recordOf(block.values);
   const columns = RAW_FIELDS.map((field) => arrayOf(rawValues[field]));
   const byEnd = new Map<string, number>();
@@ -354,6 +368,11 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
       }
       (out.fieldSrc ??= []).push(sources);
     }
+    if (revenueConcepts) (out.bankRevenue ??= []).push(revenueConcepts[index] === BANK_REVENUE);
+    if (lineTotals) {
+      const added = recordOf(lineTotals[index]);
+      (out.addedEps ??= []).push([added.epsBasic, added.epsDiluted].some((tags) => typeof tags === 'string' && tags.includes('+')));
+    }
     const year = finiteOrNull(fy[index]);
     out.fy.push(year !== null && Number.isInteger(year) ? year : null);
     const quarter = finiteOrNull(fq[index]);
@@ -369,6 +388,15 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
     }
     out.src.push(source === 'sec' || source === 'finmind' || source === 'mops' ? source : 'yahoo');
     (out.epsQuality ??= []).push(parseQuality(qualities[index]));
+    if (epsFilings) {
+      const receipt = recordOf(epsFilings[index]);
+      const filed = validDateOnly(receipt.filed), actual = actualFiscalEnd(out, out.end.length - 1);
+      (out.epsFiled ??= []).push(filed && filed >= actual && receipt.end === actual &&
+        // A year later it is the comparative column of the next report, not this period's own filing.
+        Date.parse(filed) - Date.parse(actual) < 300 * 86_400_000 &&
+        typeof receipt.form === 'string' && /^10-[KQ]/.test(receipt.form) &&
+        typeof receipt.accession === 'string' && /^\d{10}-\d{2}-\d{6}$/.test(receipt.accession) ? filed : null);
+    }
     if (incomeReceipts) {
       const raw = recordOf(incomeReceipts[index]);
       const actual = out.secEnd?.at(-1);
@@ -533,6 +561,7 @@ const historySchema = z
           const ratio = finiteOrNull(pair[1]);
           return date && ratio !== null && ratio > 0 ? [{ date, ratio }] : [];
         }),
+        ...(split.adjusted === true && validDate(split.carried) ? { carried: validDate(split.carried)! } : {}),
       },
       stockDividends: parseStockDividends(raw.stockDividends),
       capitalReductions: parseCapitalReductions(raw.capitalReductions),
@@ -556,7 +585,7 @@ const historySchema = z
         markHistoricalStatement(history, raw.annual, 'annual');
       }
     }
-    return history;
+    return onAdsBasis(history);
   });
 
 /**

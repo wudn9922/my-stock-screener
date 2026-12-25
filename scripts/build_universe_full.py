@@ -75,6 +75,7 @@ PROFILE_MAX_AGE_DAYS = 45
 DEFAULT_BUDGET_SECONDS = 2400
 RETAINED_HISTORY_SECONDS = 30
 LEGACY_OHL_RECHECK_LIMIT = 12
+SHARES_HOLD = "sharesHold"  # state：股數已跳升、等待換發的股票
 REQUEST_DELAY = 0.3
 QUOTE_BATCH = 200
 TW_BATCH_FALLBACK_MIN = 51
@@ -321,14 +322,17 @@ def us_parts_missing(items):
 SEC_ISSUER_SCREEN = os.path.join("fundamentals", "us-market-progress.json")
 
 
-def load_sec_blank_checks(report_dir, log=print):
-    """SEC submissions SIC 6770 receipts; unreadable evidence adds no exclusion."""
+def load_sec_blank_checks(report_dir, log=print, operating=None):
+    """SEC submissions SIC 6770 receipts; unreadable evidence adds no exclusion. operating (set) collects the other SICs."""
     if not report_dir:
         return {}
     path = os.path.join(report_dir, SEC_ISSUER_SCREEN)
     try:
         with open(path, encoding="utf-8") as handle:
-            receipts = src.sec_blank_check_issuers(json.load(handle))
+            progress = json.load(handle)
+        receipts = src.sec_blank_check_issuers(progress)
+        if operating is not None:
+            operating |= src.sec_operating_symbols(progress)
     except (OSError, ValueError, TypeError, AttributeError) as exc:
         log(f"   SEC 空白支票（SIC 6770）收據不可用（{type(exc).__name__}）：不另外排除")
         return {}
@@ -337,7 +341,7 @@ def load_sec_blank_checks(report_dir, log=print):
 
 
 def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, current_screener=None,
-                 sec_blank_checks=None):
+                 sec_blank_checks=None, sec_operating=None):
     """NasdaqTrader → Nasdaq screener → 上次名單。回傳 (items, source, excluded counts)。"""
     excluded = {}
     nasdaq, error_a = fetch_text(NASDAQ_LISTED_URL)
@@ -346,7 +350,7 @@ def load_us_list(fetch_text, fetch_json, lists_cache, today, log, problems, *, c
     if nasdaq is not None and other is not None:
         try:
             items = src.parse_us_listed(nasdaq, other, excluded, current_screener=current_screener, today=today,
-                                        sec_blank_checks=sec_blank_checks)
+                                        sec_blank_checks=sec_blank_checks, sec_operating=sec_operating)
         except src.SourceFormatError as exc:
             items, error_a = {}, str(exc)
 
@@ -474,6 +478,8 @@ class Run:
         self.snapshots = {}
         self.twse_lag = None
         self.twse_fallback = {}
+        self.tw_custody = None
+        self.tw_published_close = {}
         self.calendars = {}
         self.bench = {}
         self.us_profiles = {}
@@ -644,11 +650,13 @@ class Run:
 
         if "US" in self.markets:
             screener = self.load_us_profiles() or {}
+            sec_operating = set()
             items, source, excluded = load_us_list(
                 lambda url: self.fetch_text(url, label=url.rsplit("/", 1)[-1]),
                 lambda url: screener, self.lists_cache, self.today, self.log, self.warnings,
                 current_screener=screener,  # never the cached profiles fallback
-                sec_blank_checks=load_sec_blank_checks(getattr(self.args, "report_dir", None), self.log),
+                sec_blank_checks=load_sec_blank_checks(getattr(self.args, "report_dir", None), self.log, sec_operating),
+                sec_operating=sec_operating,
             )
 
             if source in ("nasdaqtrader", "nasdaq screener"):
@@ -832,6 +840,7 @@ class Run:
         recent_us_missing = set()
         legacy_ohl_candidates = []
         self.early_ohl_rechecks = set()
+        self.long_held = set()
         if "US" in self.markets and getattr(self.args, "archive_dir", None):
             self.adjustment_telemetry = AdjustmentTelemetry(self.state["symbols"], self.today)
         suspect_us = set()
@@ -860,6 +869,12 @@ class Run:
             completed_us = (market == "US" and latest and uc.session_done(latest, "US", self.now)
                             and latest in sessions.exchange_sessions("us", latest, latest))
             listing = self.listing.get(market) or {}
+            if getattr(self.args, "archive_dir", None) and market in block_age.CALENDARS:
+                # Age runs on the exchange clock, not the file timestamp or the last quote.
+                held = {sym: self.entry(sym) for sym in listing if
+                        self.state["symbols"].get(sym, {}).get("archiveAdjustmentBlocked")}
+                aged, _ = block_age.overdue_entries(held, market, self.now, closed, threshold=10)
+                self.long_held.update(sym for _, sym, _ in aged)
             order = sorted(listing)
 
             if market == "US":
@@ -1011,7 +1026,10 @@ class Run:
             started = block_age.parsed_stamp(entry.get(block_age.BLOCKED_AT)) if entry.get("archiveAdjustmentBlocked") else None
             stale_date = getattr(self, "stale_us", {}).get(symbol)
             if started:
-                return (0, started)
+                # Fair within the existing due queue: repeated failures on one very old
+                # symbol cannot monopolize every new budget. No cooldown is shortened.
+                last_try = block_age.parsed_stamp(entry.get("archiveFullReviewAttemptedAt"))
+                return (0, max(started, last_try) if symbol in self.long_held and last_try else started)
             return (1, stale_date) if stale_date else (2, "")
 
         tasks["adjusted"].sort(key=adjustment_priority)
@@ -1111,8 +1129,13 @@ class Run:
                     source_url='https://query1.finance.yahoo.com/v8/finance/chart/' + symbol,
                     retained_path=uc.bars_path(self.cache_dir, symbol))
                 # CN is the exact Shanghai archive instrument, never a US stock cohort.
-                closed = () if market in ('CN', 'AU') else self.closed_dates(market)
-                observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
+                if instruments.INDEX_METADATA.get(symbol, {}).get('bucket') == 'global' and market not in ('CN', 'AU'):
+                    from scripts.recent_daily_sessions import completed_recent_frame, completed_sessions, foreign_index_exchange
+                    days = completed_sessions(foreign_index_exchange(symbol), self.now, settle_minutes=30)
+                    observed = sessions.analysis_prices(completed_recent_frame(checked, days), ())
+                else:
+                    closed = () if market in ('CN', 'AU') else self.closed_dates(market)
+                    observed = sessions.analysis_prices(uc.drop_unfinished(checked, market, self.now), closed)
                 if us_revision.ATTR in raw.attrs:
                     observed.attrs[us_revision.ATTR] = raw.attrs[us_revision.ATTR]
                 if retry_packet is not None:
@@ -1204,8 +1227,11 @@ class Run:
             # but cannot turn a source-revision retry into an archive rewrite.
             entry[us_revision.RECOVERY] = True
 
+        long_held = symbol in getattr(self, "long_held", ())
         retained = archive.symbol_rows(self.args.archive_dir, symbol)
         if not retained:
+            if long_held:
+                raise AdjustmentHold("archive-unusable", "No retained prefix for long-held recovery")
             if recovering_revision:
                 raise AdjustmentHold("archive-unusable", "No retained prefix for a source-revision recovery")
             return frame, None  # nothing permanent to rewrite
@@ -1227,12 +1253,13 @@ class Run:
             return error
 
         fresh = observed(frame)
-        if archived.keys() - fresh.keys():
+        if archived.keys() - fresh.keys() or long_held:
             if self.time_left() < RETAINED_HISTORY_SECONDS:
                 raise AdjustmentHold("insufficient-budget", "Insufficient budget for retained daily history")
             # range=max can omit individual sessions. Request the exact retained period once;
             # pad the leading UTC boundary to include the exchange-local opening session.
-            start = datetime.fromisoformat(min(archived)).replace(tzinfo=timezone.utc) - timedelta(days=1)
+            first = min(min(archived), min(fresh)) if long_held and fresh else min(archived)
+            start = datetime.fromisoformat(first).replace(tzinfo=timezone.utc) - timedelta(days=1)
             try:
                 complete = self.fetch_chart(symbol, (start, self.now))
             except RateLimited:
@@ -1270,6 +1297,18 @@ class Run:
                 missing = archived.keys() - fresh.keys()
         if missing:
             raise diagnosed("incomplete-history", f"Daily source missing {len(missing)} retained sessions (first {min(missing)})", archived, fresh)
+
+        if long_held:
+            # A named full-range source that merely repeats the old last bar is not a
+            # recovery. Demand the entire confirmed tail, without zero fills or inferring
+            # delisting. Existing split, overlap and US revision proof checks still follow.
+            market = market_of(symbol).lower()
+            tip = max(archived)
+            last = sessions.latest_completed_session(market, self.now, settle_minutes=15)
+            required = {d for d in sessions.exchange_sessions(market, min(tip, last), last)
+                        if tip < d <= last and d not in closed}
+            if tip > last or not required <= fresh.keys():
+                raise diagnosed("incomplete-history", "Long-held retry lacks completed daily sessions", archived, fresh)
 
         # Never reuse the old receipt's close or infer a split multiple. Read the original
         # close from permanent history and the replacement from the actual transport.
@@ -1389,6 +1428,8 @@ class Run:
                 entry[US_REVISION_RECHECK] = self.today
                 self.save()
                 self.stats["US.legacyOhlAttempted"] += 1
+            if reason == "adjusted" and symbol in getattr(self, "long_held", ()):
+                entry["archiveFullReviewAttemptedAt"] = block_age.stamp(self.observed_at())
             try:
                 frame = self.fetch_chart(symbol, FULL_RANGE if kind == "full" else RECENT_RANGE)
                 errors_in_row = 0
@@ -1569,6 +1610,7 @@ class Run:
             if repairing:
                 if not minor:
                     self.entry(symbol).pop(us_revision.MARK, None)  # fully revalidated marker-only residue
+                self.entry(symbol).pop("archiveFullReviewAttemptedAt", None)
                 self.entry(symbol).pop(block_age.BLOCKED_AT, None)
                 self.entry(symbol).pop("archiveAdjustmentBlocked", None)
                 self.entry(symbol).pop("archiveAdjustmentBlockReason", None)
@@ -1600,10 +1642,43 @@ class Run:
         self.save()
 
     # ---- 6. 輸出
+    def tw_shares(self, symbol, item, close):
+        """
+        已發行股數。面額變更登記後，公司基本資料的股數會比新股換發早好幾天跳升；換發前股價仍是舊面額，
+        直接相乘會讓市值膨脹數倍。集保總股數（獨立來源）仍是舊股數時沿用舊股數，直到股價反向變動、
+        官方分割事件生效或集保更新。集保每週才更新，所以換發日記在快取，不必等集保。
+        """
+        listed = item.get("shares")
+        if self.tw_custody is None:
+            document = uc.read_json(os.path.join(self.args.report_dir, "tw-chips.json"))
+            self.tw_custody = src.custody_shares(document)
+            published = report_metrics.read_universe_json(self.args.report_dir) or {}
+            fields = report_metrics.fields_of(published) if published else []
+            rows = ((published.get("markets") or {}).get("TW") or {}).get("rows") or []
+            self.tw_published_close = {row[0]: row[fields.index("close")] for row in rows} if "close" in fields else {}
+        custody_day, custody = self.tw_custody.get(symbol, (None, None))
+        multiple = src.pending_split_multiple(listed, custody, item.get("par"))
+        entry = self.entry(symbol)
+        if multiple is None or not close:
+            if multiple is None:
+                entry.pop(SHARES_HOLD, None)
+            return listed
+        hold = entry.get(SHARES_HOLD) or {}
+        before = hold.get("close") or self.tw_published_close.get(symbol)
+        effective = any(event["effectiveDate"] > custody_day and abs(event["priceFactor"] * multiple - 1) <= 0.02
+                        for event in kline.tw_price_factors().get(symbol, ()))
+        if hold.get("applied") or effective or (before and close * multiple ** 0.5 <= before):
+            entry[SHARES_HOLD] = {"applied": hold.get("applied") or self.today}
+            return listed
+        entry[SHARES_HOLD] = {"close": close}
+        self.log(f"台股股數待換發 {symbol}：公司基本資料 {listed:,}、集保 {custody_day} {custody:,}，"
+                 f"市值沿用 1/{multiple:g} 的舊股數")
+        return int(round(listed / multiple))
+
     def profile(self, market, symbol, close):
         if market == "TW":
             item = self.listing["TW"].get(symbol) or {}
-            shares = item.get("shares")
+            shares = self.tw_shares(symbol, item, close)
             return [None, item.get("industry"), int(round(shares * close)) if shares and close else None]
 
         profile = self.us_profiles.get(symbol) or {}
@@ -1958,6 +2033,9 @@ def run(args, net=None, now=None, clock=time.monotonic, sleep=time.sleep, log=pr
 
         if entry is not None:
             built[market] = entry
+
+    if not args.offline:
+        job.save()  # the pending share-swap notes are written while building the TW rows
 
     ages = {}
     if getattr(args, "archive_dir", None) and not args.offline:

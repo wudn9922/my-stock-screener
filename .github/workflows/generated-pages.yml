@@ -43,16 +43,12 @@ on:
 
 permissions:
   contents: read
+  actions: read
   pages: write
   id-token: write
 
-# Each run checks out the latest tips, including when triggered by an older run.
-concurrency:
-  group: assembled-pages
-  cancel-in-progress: true
-
 jobs:
-  deploy:
+  settle:
     if: >-
       vars.GENERATED_BRANCH_MODE == '1' &&
       (github.event_name != 'workflow_run' || (
@@ -64,18 +60,43 @@ jobs:
           (vars.CONSERVATIVE_PE_AI_ENABLED == '1' && vars.CONSERVATIVE_PE_AI_FREE_TIER == '1'))
       ))
     runs-on: ubuntu-latest
+    timeout-minutes: 50
+    outputs:
+      superseded: ${{ steps.settle.outputs.superseded }}
+    steps:
+      # Producers often finish within a minute of each other. Waiting first collapses
+      # a burst into one deployment instead of many
+      # (2026-12-04 21:00-22:00 UTC: 7 deployments and a Pages throttle failure).
+      - name: Let a burst of producer completions coalesce
+        if: github.event_name == 'workflow_run' || github.event_name == 'push'
+        run: sleep 90
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: main
+          sparse-checkout: scripts/pages_settle.py
+          sparse-checkout-cone-mode: false
+      # Each deployment pins the latest tips, so an older run leaves the work to a newer one
+      # and ends normally: a cancelled run would be reported like a failure.
+      - name: Leave the deployment to a newer run, or wait for the one under way
+        id: settle
+        env:
+          CALLED: ${{ inputs.suppress_failure_notice && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/pages_settle.py
+  deploy:
+    needs: ["settle"]
+    if: needs.settle.outputs.superseded == 'false'
+    # Only a safety net: the settle job already keeps deployments apart.
+    concurrency:
+      group: assembled-pages
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
     # Normal deployment plus the existing 10-minute wait and one retry.
     timeout-minutes: 35
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.deployment_retry.outputs.page_url }}
     steps:
-      # Producers often finish within a minute of each other. Waiting first lets
-      # cancel-in-progress collapse a burst into one deployment instead of many
-      # (2026-12-04 21:00-22:00 UTC: 7 deployments and a Pages throttle failure).
-      - name: Let a burst of producer completions coalesce
-        if: github.event_name == 'workflow_run' || github.event_name == 'push'
-        run: sleep 90
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: main
@@ -90,21 +111,25 @@ jobs:
           path: _site
       # GitHub's Pages API occasionally fails transiently (HTTP 500, or the just-uploaded
       # artifact not yet visible). Wait 10 minutes and retry once before failing the job,
-      # so a one-off platform hiccup does not send a failure notice. A newer run still
-      # cancels this one through the concurrency group, and deploys the latest tips.
+      # so a one-off platform hiccup does not send a failure notice. When a newer run
+      # starts meanwhile, leave it to that run, which deploys the latest tips.
       - name: Deploy Pages
         id: deployment
         continue-on-error: true
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
       - name: Wait 10 minutes before retrying a failed Pages deployment
+        id: retry_wait
         if: steps.deployment.outcome == 'failure'
-        run: sleep 600
+        env:
+          CALLED: ${{ inputs.suppress_failure_notice && 'true' || 'false' }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/pages_settle.py --hold 600
       - name: Retry Pages deployment once
         id: deployment_retry
-        if: steps.deployment.outcome == 'failure'
+        if: steps.deployment.outcome == 'failure' && steps.retry_wait.outputs.superseded == 'false'
         uses: actions/deploy-pages@cd2ce8fcbc39b97be8ca5fce6e763baed58fa128 # v5.0.0
   notify-system-failure:
-    needs: ["deploy"]
+    needs: ["settle", "deploy"]
     if: ${{ always() && !inputs.suppress_failure_notice && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}
     permissions:
       contents: read

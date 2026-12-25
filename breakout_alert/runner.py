@@ -403,7 +403,8 @@ def main():
 
     try:
         try:
-            # 清單通知設定每次執行只讀一次；讀不到時沿用「所有清單都通知」
+            # 清單通知設定每次執行只讀一次；暫時讀不到時本次不發任何清單提醒。
+            # CloudStorageUnavailable 不在此攔截：權限讀不到是故障，/run 必須回 5xx。
             notification_settings = store.get_list_notification_settings()
             store.rule_session_dates = completed_market_sessions(now, include_rule_history=True)
             monitor_configs = store.get_monitor_configs(
@@ -428,9 +429,11 @@ def main():
             # Rollback must retain the full V1 state; a V2 opt-out or missing daily
             # rule result is not evidence that a symbol's baseline is orphaned.
         else:
-            # Preserve the existing V1 scope for orphan cleanup and alerts.
+            # Preserve the existing V1 scope for orphan cleanup and alerts. Without
+            # the settings, lists they enable are missing here and look like orphans.
             try:
-                store.prune_orphan_states(monitor_configs)
+                if not notification_settings.unavailable:
+                    store.prune_orphan_states(monitor_configs)
             except Exception as exc:
                 print(
                     "⚠️ 清理孤兒狀態列失敗，已略過："
@@ -490,7 +493,7 @@ def main():
                 "ℹ️ 目前到執行時間的市場，"
                 "沒有設定監控股票"
             )
-            return
+            return {"partial": True} if notification_settings.unavailable else None
 
         quotes = fetch_due_quotes(
             price_provider,
@@ -530,7 +533,10 @@ def main():
                     due_decisions
                 )
 
-        return delivery_result(ma_outcome, drawing_outcome)
+        result = delivery_result(ma_outcome, drawing_outcome)
+        if notification_settings.unavailable:
+            result["partial"] = True
+        return result
 
     finally:
         notifier.close()

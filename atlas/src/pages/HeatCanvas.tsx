@@ -31,6 +31,41 @@ function baseHeightFor(width: number, cellCount = 0): number {
   return Math.max(plain, Math.min(MAX_ROOMY_HEIGHT, Math.ceil((cellCount * AREA_PER_CELL) / Math.max(width, 1))));
 }
 
+/** One-screen map (desktop): never shorter than this, so on a low window it is scrolled into view instead of squashed. */
+const MIN_ONE_SCREEN = 420;
+const SCREEN_GAP = 16;
+
+/**
+ * Height left on a desktop screen between the map's top and the bottom of the window (null: phones and
+ * tablets, or the caller did not ask for it). The page scrolls inside #main.
+ */
+function useScreenRoom(node: HTMLElement | null, enabled: boolean): number | null {
+  const [room, setRoom] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const main = node?.closest<HTMLElement>('#main');
+    if (!enabled || !node || !main) return setRoom(null);
+    const desktop = window.matchMedia('(min-width: 1100px)');
+    const measure = () => {
+      if (!node.offsetParent) return; // a page kept in the background has no position
+      let top = 0; // offsets, not rects: neither the scroll position nor the page's entrance animation counts
+      for (let at: HTMLElement | null = node; at && at !== main; at = at.offsetParent as HTMLElement | null) top += at.offsetTop;
+      const next = desktop.matches ? Math.max(MIN_ONE_SCREEN, Math.floor(main.clientHeight - top - SCREEN_GAP)) : null;
+      setRoom((current) => (current !== null && next !== null && Math.abs(current - next) < 2 ? current : next));
+    };
+    measure();
+    // Anything above the map that appears or wraps moves its top and resizes the page column.
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    observer?.observe(main);
+    for (const child of main.children) observer?.observe(child);
+    window.addEventListener('resize', measure);
+    return () => {
+      observer?.disconnect();
+      window.removeEventListener('resize', measure);
+    };
+  }, [node, enabled]);
+  return room;
+}
+
 export interface HeatCellView {
   id: string;
   label: string;
@@ -59,10 +94,9 @@ function box(rect: Rect, inset: number): CSSProperties {
 
 /** Width of an element, kept current with a ResizeObserver (0 until measured). */
 function useWidth() {
-  const ref = useRef<HTMLDivElement | null>(null);
+  const [node, ref] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   useLayoutEffect(() => {
-    const node = ref.current;
     if (!node) return;
     const measure = (next: number) => setWidth((current) => (Math.abs(current - next) < 2 ? current : next));
     measure(Math.floor(node.getBoundingClientRect().width));
@@ -70,8 +104,8 @@ function useWidth() {
     const observer = new ResizeObserver((entries) => measure(Math.floor(entries[0]?.contentRect.width ?? 0)));
     observer.observe(node);
     return () => observer.disconnect();
-  }, []);
-  return { ref, width };
+  }, [node]);
+  return { ref, node, width };
 }
 
 export default function HeatCanvas({
@@ -81,6 +115,7 @@ export default function HeatCanvas({
   cap,
   ariaLabel,
   empty,
+  oneScreen = false,
 }: {
   /** Weights per cell (from buildMapModel). */
   model: MapModel;
@@ -91,20 +126,23 @@ export default function HeatCanvas({
   cap: number;
   ariaLabel: string;
   empty: string;
+  /** Desktop only: fit the whole map between its top and the bottom of the window; small cells stay small. */
+  oneScreen?: boolean;
 }) {
-  const { ref, width } = useWidth();
+  const { ref, node, width } = useWidth();
+  const room = useScreenRoom(node, oneScreen);
   const layoutOptions = flat ? FLAT_LAYOUT : GROUPED_LAYOUT;
   const layout = useMemo(
     () =>
       width > 0
         ? fitLayout(toGroupInputs(model), width, {
-            baseHeight: baseHeightFor(width, model.cellCount),
-            maxHeight: model.mode === 'size' ? (width < 600 ? MAX_HEIGHT_RAW.phone : MAX_HEIGHT_RAW.wide) : MAX_HEIGHT,
+            baseHeight: room ?? baseHeightFor(width, model.cellCount),
+            maxHeight: room ?? (model.mode === 'size' ? (width < 600 ? MAX_HEIGHT_RAW.phone : MAX_HEIGHT_RAW.wide) : MAX_HEIGHT),
             minSide: model.mode === 'size' ? MIN_CELL_SIDE : 44,
             layout: layoutOptions,
           })
         : null,
-    [model, width, layoutOptions],
+    [model, width, room, layoutOptions],
   );
   const cellById = useMemo(() => {
     const map = new Map<string, HeatCellView>();
@@ -256,7 +294,7 @@ export default function HeatCanvas({
           </div>
         ) : null}
       </div>
-      {layout && !layout.satisfied && (
+      {layout && !layout.satisfied && room === null && (
         <p className="map-note" role="status">
           部分方塊小於建議點選尺寸，建議切到「均衡」或「等大小」。
         </p>

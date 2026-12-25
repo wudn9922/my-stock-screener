@@ -1,12 +1,19 @@
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildDirectoryDocument,
   cleanUsName,
+  decodeEntities,
   normalizeUsSymbol,
   parseIsinHtml,
   parsePipeTable,
+  refreshCatalog,
   sourceMinimum,
+  taiwanFundsFromIsin,
+  taiwanFundsFromList,
   taiwanItemsFromCatalog,
   taiwanItemsFromIsin,
   taiwanItemsFromIssuerList,
@@ -17,12 +24,16 @@ import {
 import {
   clearSymbolDirectoryCache,
   getLoadedSymbolDirectory,
+  isAbsentFromDirectory,
   loadSymbolDirectory,
   parseSymbolDirectoryDocument,
   resolveDirectoryInput,
   searchChartSymbols,
   searchSymbolDirectory,
   searchSymbols,
+  symbolCatalogDocumentSchema,
+  symbolForName,
+  type SymbolCatalogDocument,
   type SymbolDirectoryEntry,
 } from '../src/market-data/SymbolCatalog';
 
@@ -73,6 +84,72 @@ describe('Taiwan ISIN directory parsing', () => {
     expect(fromCatalog.length).toBeGreaterThan(700);
     expect(fromCatalog).toContainEqual(['2330.TW', '台積電', 'TWSE']);
     expect(fromCatalog.some((item) => item[0] === '0050.TW')).toBe(false);
+  });
+});
+
+describe('Taiwan ETF catalog', () => {
+  const isinRow = (code: string, name: string, market: string) =>
+    `<tr><td>${code}\u3000${name}</td><td></td><td></td><td>${market}</td><td></td><td></td><td></td></tr>`;
+  const section = (name: string) => `<tr><td colspan=7><B> ${name} <B></td></tr>`;
+  const tracked = () => JSON.parse(readFileSync('public/symbols/taiwan.json', 'utf8')) as SymbolCatalogDocument;
+
+  it('reads bond, futures and equity ETFs of both markets from the ISIN pages', () => {
+    const otc = parseIsinHtml(section('ETF') + isinRow('006201', '元大富櫃50', '上櫃') + isinRow('00679B', '元大美債20年', '上櫃')
+      + isinRow('00937B', '群益ESG投等債20+', '上櫃') + section('ETN') + isinRow('020000', 'ETN', '上櫃'));
+    expect(taiwanFundsFromIsin(otc, 'TPEx').map((entry) => entry.symbol)).toEqual(['006201.TWO', '00679B.TWO', '00937B.TWO']);
+    expect(taiwanFundsFromIsin(otc, 'TWSE')).toEqual([]);
+    const listed = parseIsinHtml(section('ETF') + isinRow('00635U', '期元大S&amp;P黃金', '上市') + section('受益證券') + isinRow('01001T', '土銀富邦R1', '上市'));
+    expect(taiwanFundsFromIsin(listed, 'TWSE')).toEqual([
+      { symbol: '00635U.TW', ticker: '00635U', name: '期元大S&P黃金', market: 'TWSE', kind: 'etf' },
+    ]);
+  });
+
+  it('reads the fallback lists by code, whatever the published fund type is', () => {
+    const quotes = JSON.parse(readFileSync('../tests/fixtures/universe/tpex_mainboard_daily_close_quotes.json', 'utf8'));
+    expect(taiwanFundsFromList(quotes, 'TPEx').map((entry) => [entry.symbol, entry.name])).toEqual([['006201.TWO', '元大富櫃50']]);
+    expect(taiwanFundsFromList([{ 基金代號: '00635U', 基金簡稱: '期元大S&amp;P黃金', 基金類型: '其他' }, null], 'TWSE'))
+      .toMatchObject([{ symbol: '00635U.TW', name: '期元大S&P黃金' }]);
+  });
+
+  it('replaces a fresh market, keeps a failed one, and never loses earlier stock names', () => {
+    const previous = tracked();
+    const next = refreshCatalog(previous, [['2330.TW', '台積電', 'TWSE']], {
+      TWSE: null,
+      TPEx: { items: [{ symbol: '006201.TWO', ticker: '006201', name: '元大富櫃50', market: 'TPEx', kind: 'etf' }], url: 'https://example.test/otc' },
+    }, '2026-12-22T00:00:00.000Z');
+    expect(symbolCatalogDocumentSchema.safeParse(next).success).toBe(true);
+    expect(next.entries).toHaveLength(previous.entries.length + 1);
+    expect(next.sources.find((source) => source.market === 'TWSE' && source.kind === 'fund-directory')?.fetchedAt).toBe('2026-10-08T09:14:32.821Z');
+    expect(next.sources.at(-1)).toMatchObject({ market: 'TPEx', kind: 'fund-directory', fetchedAt: '2026-12-22T00:00:00.000Z' });
+    const again = refreshCatalog(next, [], { TWSE: null, TPEx: { items: [], url: 'https://example.test/otc' } }, next.fetchedAt);
+    expect(again.entries.some((entry) => entry.symbol === '006201.TWO')).toBe(false);
+  });
+
+  it('decodes HTML entities once and has none left in the tracked file', () => {
+    expect(decodeEntities('元大S&amp;P500 &#x26; &#38; &amp;lt;')).toBe('元大S&P500 & & &lt;');
+    expect(tracked().entries.filter((entry) => /&(?:[a-z]+|#x?[0-9a-f]+);/i.test(entry.name))).toEqual([]);
+    const old = { ...tracked(), entries: [{ symbol: '00646.TW', ticker: '00646', name: '元大S&amp;P500', market: 'TWSE' as const, kind: 'etf' as const }] };
+    expect(refreshCatalog(old, [], { TWSE: null, TPEx: null }, old.fetchedAt).entries[0]!.name).toBe('元大S&P500');
+  });
+
+  it('is refreshed by the build script', () => {
+    const out = mkdtempSync(join(tmpdir(), 'atlas-directory-'));
+    try {
+      execFileSync(process.execPath, ['scripts/build-directory.mjs', '--fixtures=tests/fixtures/directory'], {
+        env: { ...process.env, ATLAS_DIRECTORY_OUT: join(out, 'directory.json'), ATLAS_CATALOG_OUT: join(out, 'taiwan.json') },
+      });
+      const built = symbolCatalogDocumentSchema.parse(JSON.parse(readFileSync(join(out, 'taiwan.json'), 'utf8')));
+      expect(built.entries.filter((entry) => entry.kind === 'etf').map((entry) => entry.symbol)).toEqual(['0050.TW', '006201.TWO']);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it('is seeded from the last deployment before the build script runs', () => {
+    const workflow = readFileSync('../.github/workflows/atlas.yml', 'utf8');
+    const seed = workflow.indexOf('cp docs/atlas/symbols/taiwan.json atlas/public/symbols/taiwan.json');
+    expect(seed).toBeGreaterThan(0);
+    expect(workflow.indexOf('node scripts/build-directory.mjs')).toBeGreaterThan(seed);
   });
 });
 
@@ -282,6 +359,29 @@ describe('directory search (client)', () => {
     expect(catalogFetch).toHaveBeenCalledTimes(1);
     expect(searchSymbols('0050').map(entry => entry.symbol)).toEqual(['0050.TWO']);
     expect(getLoadedSymbolDirectory()?.entries.map(entry => entry.symbol)).not.toContain('0050.TW');
+  });
+
+  it('finds S&P funds by name and resolves a Chinese name to its symbol', async () => {
+    const catalog = readFileSync('public/symbols/taiwan.json', 'utf8');
+    vi.stubGlobal('fetch', vi.fn(async () => new Response(catalog)));
+    await loadSymbolDirectory(undefined, { fetcher: async () =>
+      new Response(JSON.stringify({ version: 1, generatedAt: '2026-10-08T00:00:00Z',
+        items: [['2330.TW', '台積電', 'TWSE'], ['5347.TWO', '世界', 'TPEx'], ['5348.TWO', '世界二', 'TPEx']] })) });
+    expect((await searchChartSymbols('元大S&P500')).map((entry) => entry.symbol)).toContain('00646.TW');
+    expect(await symbolForName('台積電')).toBe('2330.TW');
+    expect(await symbolForName('世界')).toBe('5347.TWO');
+    expect(await symbolForName('不存在的公司')).toBeNull();
+    expect(await symbolForName('NVDA!')).toBeNull();
+  });
+
+  it('proves absence only where the full-market directory is complete', () => {
+    const full = { source: 'directory' as const, entries };
+    for (const symbol of ['ZZZZZZ', '9999.TW', '2330.TWO', '6488.TW']) expect(isAbsentFromDirectory(symbol, full), symbol).toBe(true);
+    // Listed; or an ETF, OTC ticker, TDR, emerging-board stock, preferred share, warrant, index or pair the directory omits.
+    for (const symbol of ['2330.TW', '6488.TWO', 'NVDA', 'SPY', 'TCEHY', '9105.TW', '7777.TWO', '2881A.TW', '0050.TW', '00679B.TWO', '030001.TW', '^TWII', 'BTC-USD', 'BRK-B'])
+      expect(isAbsentFromDirectory(symbol, full), symbol).toBe(false);
+    expect(isAbsentFromDirectory('ZZZZZZ', null)).toBe(false);
+    expect(isAbsentFromDirectory('9999.TW', { source: 'taiwan-catalog', entries })).toBe(false);
   });
 
   it('falls back to the Taiwan catalog when directory.json is missing', async () => {

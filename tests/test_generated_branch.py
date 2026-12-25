@@ -112,6 +112,34 @@ class GeneratedStorageTests(unittest.TestCase):
         for path in (events, receipt, status):
             self.assertEqual((dest / path.removeprefix("docs/")).read_bytes(), self.body(latest, path))
 
+    def test_older_run_publishes_after_main_adds_a_generated_file_but_never_beside_unknown_paths(self):
+        new, status, older = "docs/report/just-added.json", "docs/report/data-status.json", self.config.read_bytes()
+        config = json.loads(older)
+        config["owners"]["status"].append(new)
+        self.config.write_text(json.dumps(config))
+        self.git("add", ".github/generated-paths.json")
+        self.git("commit", "-m", "add a generated file")
+        self.git("push", "origin", "HEAD:main")
+        self.write(new, b'{"added":1}')
+        gb.Storage(self.config).publish("status")
+
+        # This run checked out main before that merge.
+        self.config.write_bytes(older)
+        store = gb.Storage(self.config)
+        self.assertFalse(store.moved(new))
+        self.write(status, b'{"inventory":"from the older run"}')
+        store.publish("status")
+        head = self.remote("generated")
+        self.assertEqual(self.body(head, status), b'{"inventory":"from the older run"}')
+        self.assertEqual(self.body(head, new), b'{"added":1}')
+
+        entries = store.entries(head)
+        with self.assertRaisesRegex(ValueError, r"Records/code.*\['code.py'\]"):
+            store.validate({**entries, "code.py": entries[new]})
+        with patch.object(store, "fetch", side_effect=subprocess.CalledProcessError(128, "git")):
+            with self.assertRaisesRegex(ValueError, "just-added"):  # main unreadable: stay strict
+                store.validate(entries)
+
     def test_status_publication_leaves_both_excluded_digest_files_at_their_existing_blobs(self):
         status = "docs/report/data-status.json"
         digest = "docs/report/stock-digest.json"
@@ -184,6 +212,51 @@ class GeneratedStorageTests(unittest.TestCase):
             self.store.assemble(self.base, None, a)
             self.store.assemble(self.base, self.seed, b)
             self.assertEqual(gb.digest_tree(a), gb.digest_tree(b))
+
+    def assembled_report(self, chips, revenue):
+        chips_path, revenue_path = "docs/report/tw-chips.json", "docs/report/tw-monthly-revenue.json"
+        self.write(chips_path, chips)
+        self.write(revenue_path, revenue)
+        self.store.publish("chips")
+        self.store.publish("fundamentals")
+        tip = self.remote("generated")
+        site = Path(self.temp.name) / "site"
+        with redirect_stdout(io.StringIO()) as output:
+            self.store.assemble(self.base, tip, site)
+        # The full files stay as published and the copies never reach the storage branch.
+        self.assertEqual((site / "report/tw-chips.json").read_bytes(), chips)
+        self.assertEqual((site / "report/tw-monthly-revenue.json").read_bytes(), revenue)
+        self.assertFalse([p for p in self.store.entries(tip) if "/tw-chips/" in p or "/tw-monthly-revenue/" in p])
+        return site / "report", output.getvalue()
+
+    def test_assembly_splits_full_market_stock_files_without_changing_values(self):
+        chips = {"generatedAt": "2026-10-08", "sources": {"twse": {"label": "證交所"}}, "axes": {"holders": ["2026-10-08"]},
+                 "stocks": {"2330.TW": {"pct": 73.01}, "1130.TW": {"pct": 0.1}, "2317.TW": {"pct": 1e-7}, "00679B.TWO": {"n": 2**53 - 1}}}
+        revenue = {"asOf": "2026-10", "coverage": {"month": "2026-10"}, "items": {"6488.TWO": {"yoy3": None}, "bad": 1}}
+        report, output = self.assembled_report(*(json.dumps(d).encode() for d in (chips, revenue)))
+        for name, field, document in (("tw-chips", "stocks", chips), ("tw-monthly-revenue", "items", revenue)):
+            merged = {}
+            for path in (report / name).iterdir():
+                part = json.loads(path.read_text(encoding="utf-8"))
+                self.assertEqual({**part, field: None}, {**document, field: None})
+                self.assertEqual({symbol[2:4] + ".json" for symbol in part[field]}, {path.name})
+                merged.update(part[field])
+            self.assertEqual(merged, {k: v for k, v in document[field].items() if k != "bad"})
+        self.assertEqual({p.name for p in (report / "tw-chips").iterdir()}, {"30.json", "17.json", "67.json"})
+        files = sum(p.is_file() for p in report.parent.rglob("*"))
+        self.assertIn(f"Pages: {files} files,", output)
+
+    def test_unreadable_stock_file_still_deploys_and_only_loses_its_slices(self):
+        for broken in (b"{", b"[]", b'{"stocks":[]}', b'{"stocks":{"2330.TW":{"pct":NaN}}}'):
+            with self.subTest(broken=broken), tempfile.TemporaryDirectory() as folder:
+                report = Path(folder)
+                (report / "tw-chips.json").write_bytes(broken)
+                (report / "tw-monthly-revenue.json").write_bytes(b'{"items":{"2330.TW":{}}}')
+                with redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(gb.write_stock_slices(report), 1)
+                self.assertIn("::warning::No per-stock slices for tw-chips.json", output.getvalue())
+                self.assertFalse((report / "tw-chips").exists())
+                self.assertTrue((report / "tw-monthly-revenue/30.json").exists())
 
     def test_legacy_relay_is_optional_but_cannot_be_replaced_or_reintroduced(self):
         entries = self.store.entries(self.seed)

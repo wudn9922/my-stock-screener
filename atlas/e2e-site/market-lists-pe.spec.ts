@@ -255,18 +255,13 @@ test('permission display is immediately before data health only under 我的, an
   await settleLayout(page);
   const box = (await list.boundingBox())!;
   if (page.viewportSize()!.width < 1100) {
-    // Tablets keep the bounded list. Phones scroll the whole page, including the final card above the dock.
+    // The whole page scrolls, including the final card above the dock.
     const dock = (await page.locator('.screener-dock').boundingBox())!;
-    if (page.viewportSize()!.width > 600) {
-      expect(box.y + box.height).toBeLessThanOrEqual(dock.y + 1);
-      expect(box.y + box.height).toBeGreaterThan(dock.y - 32);
-    } else {
-      expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
-      await page.locator('#main').evaluate(el => el.scrollTop = el.scrollHeight);
-      await settleLayout(page);
-      expect(await list.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(dock.y + 1);
-      await page.locator('#main').evaluate(el => el.scrollTop = 0);
-    }
+    expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+    await page.locator('#main').evaluate(el => el.scrollTop = el.scrollHeight);
+    await settleLayout(page);
+    expect(await list.evaluate(el => el.getBoundingClientRect().bottom)).toBeLessThanOrEqual(dock.y + 1);
+    await page.locator('#main').evaluate(el => el.scrollTop = 0);
     for (const width of [390, 500]) {
       await page.setViewportSize({ width, height: 844 });
       await settleLayout(page);
@@ -279,7 +274,11 @@ test('permission display is immediately before data health only under 我的, an
       expect(margin).toBeGreaterThanOrEqual(9);
       expect(await noOverflow(page)).toBeLessThanOrEqual(1);
     }
-  } else expect(box.height).toBeGreaterThan(page.viewportSize()!.height * .75);
+  } else {
+    // Scrolled to the results, the rows use the screen below the pinned search and filter bar.
+    expect(await list.evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
+    expect(box.height).toBeGreaterThan(page.viewportSize()!.height * .75);
+  }
 });
 
 test('Chinese heatmap preserves original identities and makes narrow cell names readable', async ({ page }) => {
@@ -342,7 +341,7 @@ test('historical P/E crosshair uses the selected candle and restores latest when
   expect(selected < latest!.match(/\d{4}\/\d{2}\/\d{2}/)![0]!).toBe(true);
   await expect(page.getByTestId('ohlc-header')).toHaveAttribute('title', new RegExp('^' + selected.replaceAll('/', '[/-]')));
   await expect(page.getByTestId('weekly-pe-basis')).toHaveCount(0);
-  if (held) await held.release();
+  if (held) await held.finish();
   else await page.mouse.move(1,1);
   await expect(pe).toHaveText(latest!);
 });

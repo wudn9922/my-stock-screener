@@ -5,10 +5,13 @@ Runs in financials.yml after the domestic SEC steps. Every run classifies all li
 A file whose reporting currency changed is only marked "currency-ready" when SEC's newest annual report and Yahoo
 agree: the rebuild replaces stored values, so it is written only with REBUILD_CURRENCY.
 
+With SEC's nightly archive on disk every file is then searched for annual years SEC has and the file lacks
+(foreign_older_years.py), gap or not, again after SETTLED_DAYS; never with a request.
+
 Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERAGE_KEY, kept by its index rebuild):
   {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry}}
   entry = {"freq": "quarterly" | "semiannual" | "annual" | null, "state", "gaps"?: {code: count}, "reason"?,
-           "secAt"?: last SEC answer, "failedAt"?: last unanswered request}
+           "secAt"?: last SEC answer, "failedAt"?: last unanswered request, "olderAt"?: last search for older years}
   state: "ok" no gap; "pending" not asked yet, or the period may still be reported (weekly);
          "none" the sources were asked and have nothing (every SETTLED_DAYS); "person" the evidence conflicts,
          no automatic fill (same slow recheck). An annual report newer than the file makes any of them due again.
@@ -22,14 +25,16 @@ import time
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
+import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
-from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures, resolve_user_agent
+from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures, facts_archive, resolve_user_agent
 from sec_merge import read_index
 
 STATE = fin.FOREIGN_COVERAGE_KEY
 BUDGET_SECONDS = 150
 MAX_FACTS = 180                      # about 0.85 s per company
+ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
@@ -87,7 +92,7 @@ def assess(document, entry, today):
         result.update(state="pending" if fresh else "none", **({"reason": reason} if reason else {}))
     if gaps:
         result["gaps"] = gaps
-    for name in ("secAt", "failedAt"):
+    for name in ("secAt", "failedAt", "olderAt"):
         if fin.parse_day(entry.get(name)):
             result[name] = entry[name]
     return result
@@ -113,6 +118,10 @@ def due(entry, document, newer, switched, today):
     return 2 if asked >= (PENDING_DAYS if entry["state"] == "pending" else SETTLED_DAYS) else None
 
 
+def described(done):
+    return ", ".join(f"{'+' if new else ''}{kind} {end} {'/'.join(names)}" for kind, end, names, new in done)
+
+
 def check(key, document, cik, facts, target, fetch, now):
     """One company's facts → (document or None, log text or None, reason). fetch: Yahoo's timeseries, on demand."""
     if facts is None:
@@ -127,8 +136,7 @@ def check(key, document, cik, facts, target, fetch, now):
             rebuilt, reason = foreign.rebuild_currency(document, key, cik, facts, payload, target, now)
         return rebuilt, rebuilt and f"rebuilt {document['currency']} -> {target}", reason
     updated, done, reason = foreign.refresh(document, key, cik, facts, now)
-    text = ", ".join(f"{'+' if new else ''}{kind} {end} {'/'.join(names)}" for kind, end, names, new in done)
-    return updated, text, reason
+    return updated, described(done), reason
 
 
 def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FACTS, budget=BUDGET_SECONDS,
@@ -168,7 +176,26 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                         "run": stats, "files": dict(sorted(files.items()))}
         write_atomic(str(out / "index.json"), index)
 
-    text, unreached = "checked" if client else "no-contact", 0
+    def store(key, updated, log, rebuilt=False):
+        document = documents[key]
+        write_atomic(str(out / f"{key}.json"), updated)
+        print(f"{key}: SEC {log}")
+        stats["updated"] += 1
+        if rebuilt:
+            stats["rebuilt"] += 1
+            observations.pop(key, None)
+        else:
+            before, after = fin.read_sections(document), fin.read_sections(updated)
+            for kind in fin.PERIOD_TYPES:
+                stats["periods"] += len(after[kind]) - len(before[kind])
+                ends = {item["end"]: item["values"] for item in after[kind]}
+                stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"]) for item in before[kind])
+        documents[key] = updated
+        item = index["items"].get(key) or {}
+        item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
+        index["items"][key] = item
+
+    text, unreached, tickers = "checked" if client else "no-contact", 0, {}
     try:
         tickers = client.ticker_map() if client and queue else {}
         for _, _, _, key in sorted(queue) if tickers else ():
@@ -203,29 +230,31 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                 updated, reason = None, "currency-ready"
                 print(f"::notice::{key}: {log} confirmed by SEC and Yahoo; the stored series waits for approval")
             if updated:
-                write_atomic(str(out / f"{key}.json"), updated)
-                print(f"{key}: SEC {log}")
-                stats["updated"] += 1
-                if target:
-                    stats["rebuilt"] += 1
-                    observations.pop(key, None)
-                else:
-                    before, after = fin.read_sections(document), fin.read_sections(updated)
-                    for kind in fin.PERIOD_TYPES:
-                        stats["periods"] += len(after[kind]) - len(before[kind])
-                        ends = {item["end"]: item["values"] for item in after[kind]}
-                        stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"]) for item in before[kind])
-                documents[key] = document = updated
-                item = index["items"].get(key) or {}
-                item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
-                index["items"][key] = item
-            entry = {"freq": files[key]["freq"], "secAt": today.isoformat(), **({"reason": reason} if reason else {})}
-            files[key] = assess(document, entry, today)
+                store(key, updated, log, bool(target))
+            entry = {"freq": files[key]["freq"], "secAt": today.isoformat(), "reason": reason,
+                     "olderAt": files[key].get("olderAt")}
+            files[key] = assess(documents[key], entry, today)
             if stats["requested"] and stats["requested"] % SAVE_EVERY == 0:
                 save("running")
     except (FetchError, SecForbidden, TooManyFailures) as error:
         text = "source-hold"
         print(f"::warning::Foreign SEC refresh held ({type(error).__name__}); files already written kept")
+    archive = getattr(client, "archive", None)
+    for key in sorted(files) if archive and tickers else ():
+        looked = fin.parse_day(files[key].get("olderAt"))
+        if key not in tickers or looked and (today - looked).days < SETTLED_DAYS:
+            continue
+        if clock() >= stop:
+            break
+        try:
+            updated, years = older_years.extend(documents[key], key, tickers[key],
+                                                archive.company_facts(tickers[key]), now)
+        except PAYLOAD_ERRORS as error:
+            print(f"::warning::{key}: older years not read ({type(error).__name__}); file kept")
+            updated = None
+        if updated:
+            store(key, updated, described(years))
+        files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
     save(text)
     return {"status": text, **stats, "states": index[STATE]["states"]}
 
@@ -254,6 +283,8 @@ if __name__ == "__main__":
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     # An HTTP refusal stops the run rather than retrying the same service.
     sec = SecClient(resolve_user_agent({"SEC_USER_AGENT": agent}), backoff=(), stop_on_forbidden=True,
-                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
+                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP)),
+                    archive=facts_archive(os.environ)) if agent else None
     moment = datetime.now(timezone.utc).replace(microsecond=0)
-    print("Foreign statements:", json.dumps(run(report_dir, out_dir, moment, sec, yahoo_timeseries(moment))))
+    print("Foreign statements:", json.dumps(run(report_dir, out_dir, moment, sec, yahoo_timeseries(moment),
+                                            **(ARCHIVE_LIMITS if sec and sec.archive else {}))))

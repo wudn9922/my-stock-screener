@@ -5,22 +5,26 @@ import os
 from datetime import timezone
 
 from build_financials import (
-    EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
+    EPS_BASIC_CONCEPT, ISSUES, KEEP_ANNUAL, KEEP_QUARTERLY, LINE_TOTALS, MIN_SPLIT_RATIO, Q4_ISSUE, RESTATE_TOLERANCE,
     SAME_PERIOD_DAYS, SEC_CHECKED_KEY, SEC_FOREIGN_ISSUES, SOURCE_MIXED, VERSION,
     adjust_splits, adr_eps_factor, assign_fiscal_labels, carry_sec_market_checkpoint,
     clean_value, days_between, dedupe,
-    eps_inconsistent, fill_q4_eps, financials_key, finite_number, fiscal_label_eligible_ends,
-    fy_end_month, index_item, load_document, market_of, merge_events, merge_revisions,
+    eps_inconsistent, fill_q4_eps, financials_key, finite_number, followed_rows, fiscal_label_eligible_ends,
+    fy_end_month, index_item, known_splits, load_document, market_of, merge_events, merge_revisions,
     merge_section, parse_day, parse_splits, period, quality, read_sections, relative_change,
-    repair_split_eps, resolve_eps_basis, revision, share_jump, shares_of, write_section,
+    repair_split_eps, resolve_eps_basis, revision, share_jump, shares_of, split_basis, split_factors, write_section,
 )
 from build_valuation_us import read_json, write_atomic
+import sec_bank_revenue as bank
 import sec_ifrs
 from sec_parse import (
     CONCEPTS, CONTINUING_TOLERANCE, CURRENCY, EXISTENCE_FIELDS, GATE_FIELDS, GATE_YEARS, IMPLIED_MIN_EPS,
     LP_UNIT_EPS_CONCEPT, OVERLAP_DAYS,
     Q4_PER_SHARE_FIELDS, SEC_ISSUES, SRC, YAHOO_MATCH_DAYS, YAHOO_QUARTER_MATCH_DAYS, scale_sec_to_adr,
 )
+
+
+SAME_BASIS = 0.001              # two figures of one filing, one of them moved over a split
 
 
 def _window(frequency):
@@ -108,6 +112,8 @@ def _merge_section(old, new, frequency, today_iso):
             counts["replacedSec" if target["src"] == SRC else "replacedYahoo"] += 1
             if target["src"] != SRC:
                 for name in EXISTENCE_FIELDS:
+                    if name == "revenue" and bank.computed(item):
+                        continue        # the stored figure stays, see below
                     old_value, new_value = target["values"].get(name), item["values"].get(name)
                     if old_value is not None and new_value is not None:
                         if relative_change(old_value, new_value) > RESTATE_TOLERANCE:
@@ -119,8 +125,20 @@ def _merge_section(old, new, frequency, today_iso):
             extra.update(target["extra"])
             if target["end"] != end:
                 renamed[target["end"]] = end
+        extra.pop(bank.COLUMN, None)
+        extra.pop("epsClass", None)     # receipts of the EPS replaced here; fill_us_class_eps.py fills it again
+        extra.pop(LINE_TOTALS, None)     # added up again by sec_history_heal where SEC still has no total
         extra.update(item["extra"])
         values = dict(item["values"])
+        # A bank's computed revenue fills a gap, it never replaces a stored revenue of another definition
+        kept = next((t for t in targets if t["values"].get("revenue") is not None and not bank.computed(t)),
+                    None) if bank.computed(item) else None
+        if kept:
+            values["revenue"] = kept["values"]["revenue"]
+            del extra[bank.COLUMN]
+            origin = (kept["extra"].get("fieldSrc") or {}).get("revenue", kept["src"])
+            if origin != SRC:
+                extra["fieldSrc"] = {**(extra.get("fieldSrc") or {}), "revenue": origin}
         # SEC remains authoritative for its own cells; retain separately attributed
         # annual Yahoo gap fills when this filing still has no value for them.
         if frequency == "annual" and extra.get("yahooAnnualBackfill"):
@@ -188,7 +206,35 @@ def _suffix_factor(usable, end, ratio):
     return best
 
 
-def _adjust_splits(annual, quarterly, events):
+def _on_stored_basis(new, stored, events):
+    """
+    SEC's figures of the stored SEC periods on the share basis the file already has, in place, where the two differ by
+    exactly a known split. adjust_splits cannot tell: next to shares issued since, no count is close to its neighbour's.
+    Returns True if anything changed.
+    """
+    changed = False
+    for frequency in ("annual", "quarterly"):
+        rows = {p["extra"].get("secEnd") or p["end"]: p["values"] for p in stored[frequency] if p["src"] == SRC}
+        for item in new[frequency]:
+            ours, filed, row = rows.get(item["end"]) or {}, item["values"], 1
+            factors = [1, *split_factors(events, item["end"])]
+            for name in ("dilutedShares", *Q4_PER_SHARE_FIELDS):        # one report may restate the count alone
+                own, value = ours.get(name), filed.get(name)
+                if not own or not value:
+                    continue
+                count = name == "dilutedShares"
+                # An EPS moved over a split keeps the rounding of its first filing: then the count's factor holds
+                by = next((by for by in factors if abs(value * by / own - 1) <= SAME_BASIS and count or not count
+                           and abs(value / by - own) <= SAME_BASIS * abs(own) + .00011), row)
+                if count:
+                    row = by
+                if by != 1:
+                    filed[name] = own if count else round(value / by, 4) + 0.0
+                    changed = True
+    return changed
+
+
+def _adjust_splits(annual, quarterly, events, followed=None):
     """
     build_financials.adjust_splits([annual, quarterly], events), in place, plus the SEC quarters that
     hold EPS but no share count (Q4 = annual − Q1..Q3, which has no diluted share count): adjust_splits
@@ -197,7 +243,7 @@ def _adjust_splits(annual, quarterly, events):
     Returns True if anything changed.
     """
     before = {id(item): shares_of(item) for item in annual}
-    if not adjust_splits([annual, quarterly], events):
+    if not adjust_splits([annual, quarterly], events, followed):
         return False
     usable = sorted(
         (day, ratio) for day, ratio in events if ratio >= MIN_SPLIT_RATIO or ratio <= 1 / MIN_SPLIT_RATIO
@@ -403,6 +449,8 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         if p["src"] != SRC or not any(abs(days_between(p["end"], day)) <= SAME_PERIOD_DAYS for day in dropped)
     ]
     counts["droppedSec"] = len(stored["quarterly"]) - len(old_quarters)
+    split = (previous.get("split") or {}) if info["previous"] == "ok" else {}
+    rebased = _on_stored_basis(new, stored, known_splits({**split, "events": stored["events"]}))
     sections, revised, renamed, aligned = {}, [], {}, {}
     for frequency in ("annual", "quarterly"):
         merged, revisions, moved, section_counts, aligned[frequency] = _merge_section(
@@ -413,6 +461,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         for name, value in section_counts.items():
             counts[name] = counts.get(name, 0) + value
     annual, quarterly = sections["annual"], sections["quarterly"]
+    bank.settle(sections, sec.bank_revenue)
 
     # Splits, exactly as build_financials.update_document: the stored events put pre-split SEC values
     # (companyfacts are as originally reported) on today's basis; if share counts still jump, the
@@ -421,7 +470,8 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
     # SEC periods without a diluted share count take an implied one for this step only (_implied_shares).
     implied = _implied_shares(annual, quarterly)
     events = stored["events"]
-    adjusted = _adjust_splits(annual, quarterly, events)
+    followed = followed_rows(stored, split)
+    adjusted = _adjust_splits(annual, quarterly, events, followed) or rebased
     if fetch_splits is not None and share_jump([annual, quarterly]):
         try:
             fetched = parse_splits(fetch_splits())
@@ -430,7 +480,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         else:
             info["chart"] = "fetched"
             events = merge_events(events, fetched)
-            adjusted = _adjust_splits(annual, quarterly, events) or adjusted
+            adjusted = _adjust_splits(annual, quarterly, events, followed) or adjusted
     info["splitAdjusted"], info["splitEvents"] = adjusted, len(events)
     adjusted = adjusted or stored["adjusted"]
     # Still unexplained share-count jump: no split check succeeded (fetch failed, or none was possible
@@ -522,7 +572,8 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         "fyEndMonth": end_month or 12,
         "annual": write_section(annual, stored["extras"]["annual"], False),
         "quarterly": write_section(quarterly, stored["extras"]["quarterly"], True),
-        "split": {"adjusted": adjusted, "events": events},
+        "split": {"adjusted": adjusted, "events": events, **(
+            split_basis(split) if stored["adjusted"] else {})},
         "quality": grade,
     }
     for name, value in stored["other"].items():

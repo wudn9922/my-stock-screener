@@ -157,6 +157,24 @@ class ParseTest(unittest.TestCase):
         self.assertTrue(all("interestExpense" not in row for row in annual.values()))
         self.assertIn("interestExpense", quarterly["2025-03-29"])
 
+    def test_revenue_comes_back_from_cost_and_gross_profit_when_yahoo_omits_the_total(self):
+        # SKT 2026-09-30 as published since December 2026: TotalRevenue is empty, OperatingRevenue leaves income out.
+        def points(kind, values):
+            return {"meta": {"type": [kind]}, kind: [
+                {"asOfDate": end, "periodType": "3M", "currencyCode": "USD", "reportedValue": {"raw": value}}
+                for end, value in values.items()]}
+        payload = {"timeseries": {"result": [
+            {"meta": {"type": ["quarterlyTotalRevenue"]}},
+            points("quarterlyOperatingRevenue", {"2026-03-31": 145_742_000.0, "2026-06-30": 150_545_000.0}),
+            points("quarterlyCostOfRevenue", {"2026-03-31": 46_733_000.0, "2026-06-30": 45_473_000.0}),
+            points("quarterlyGrossProfit", {"2026-03-31": 103_684_000.0}),
+            points("quarterlyNetIncome", {"2026-03-31": 28_051_000.0, "2026-06-30": 32_984_000.0})]}}
+        quarterly = fin.parse_timeseries(payload, TODAY)["quarterly"]
+        self.assertEqual(quarterly["2026-03-31"]["revenue"], 150_417_000)
+        self.assertNotIn("revenue", quarterly["2026-06-30"])
+        payload["timeseries"]["result"][0] = points("quarterlyTotalRevenue", {"2026-03-31": 150_000_000.0})
+        self.assertEqual(fin.parse_timeseries(payload, TODAY)["quarterly"]["2026-03-31"]["revenue"], 150_000_000)
+
     def test_tw_currency_guard(self):
         parsed = fin.parse_timeseries(fixture("yahoo_tw_2330.json"), TODAY)
         self.assertEqual(parsed["currency"], "TWD")
@@ -506,6 +524,14 @@ class SplitTest(unittest.TestCase):
         self.assertEqual(values(document["annual"], "dilutedShares")["2024-01-28"],
                          restated["DilutedAverageShares"])
         self.assertTrue(document["split"]["adjusted"])
+
+    def test_a_split_carried_before_any_report_stays_marked(self):
+        """split_follow.carry moved every stored row; a Yahoo answer without a newer period must not forget that."""
+        carried = copy.deepcopy(self.before)
+        carried["split"] = {"adjusted": True, "events": [["2026-06-10", 10]], "carried": "2026-06-10"}
+        document, _ = build(fixture("yahoo_split_before.json"), "SPLT", previous=carried, fetch_splits=self.chart())
+        self.assertEqual(document["split"], carried["split"])
+        self.assertNotIn("carried", self.before["split"])
 
     def test_no_chart_request_without_a_share_jump(self):
         document, info = build(fixture("yahoo_tw_2330.json"), "2330.TW", fetch_splits=self.chart())
@@ -1969,6 +1995,16 @@ if __name__ == "__main__":
 
 
 class FiledFiscalTransitionTests(unittest.TestCase):
+    def test_the_quarter_closing_a_year_known_only_from_yahoo_is_its_fourth(self):
+        # DOX: fiscal 2025 comes from Yahoo, 2024 and 2026 from SEC. 2025-09-30 is not a second Q1 of 2026.
+        from build_financials import assign_fiscal_labels, period
+        annual = [period("2024-09-30", {}, "sec"), period("2025-09-30", {}, "yahoo"), period("2026-09-30", {}, "sec")]
+        ends = ("2025-06-30", "2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30")
+        quarters = [period(end, {}) for end in ends]
+        assign_fiscal_labels(annual, quarters, prefer_sec=True)
+        self.assertEqual([(item["fy"], item["fq"]) for item in quarters],
+                         [(2025, 3), (2025, 4), (2026, 1), (2026, 2), (2026, 3), (2026, 4)])
+
     def test_ferg_10kt_anchors_next_full_year_not_yahoo_or_stub_duration(self):
         from build_financials import assign_fiscal_labels, period
         from us_fiscal_basis import authoritative_fy_end_month, fiscal_transition

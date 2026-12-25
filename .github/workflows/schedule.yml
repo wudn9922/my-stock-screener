@@ -17,7 +17,7 @@ on:
         type: boolean
         default: false
       line_receipt_seed:
-        description: 'One-time migration only: last actually received LINE sessions (TW=YYYY-MM-DD,US=YYYY-MM-DD); no send'
+        description: 'First setup, or after LINE_ACCESS_TOKEN or the recipient changed: last actually received LINE sessions (TW=YYYY-MM-DD,US=YYYY-MM-DD); no send'
         type: string
         default: ''
       force:
@@ -111,6 +111,28 @@ jobs:
         run: |
           pip install -r requirements.txt -c requirements/market-workflows.txt playwright
           playwright install firefox
+
+      - name: Select only report index and theme ETF archive inputs
+        id: report_archive
+        if: steps.guard.outputs.skip != 'true'
+        run: |
+          {
+            echo 'paths<<ARCHIVE_INPUTS'
+            python -m scripts.recent_daily_sessions
+            echo 'ARCHIVE_INPUTS'
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Read current and previous year benchmark archive (optional)
+        id: notice_soft_report_archive
+        if: steps.guard.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: kline-archive
+          path: .cache/kline-archive
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: ${{ steps.report_archive.outputs.paths }}
 
       - name: Check Python Syntax
         if: steps.guard.outputs.skip != 'true'
@@ -319,7 +341,7 @@ jobs:
         continue-on-error: true
         env:
           NOTIFY_STEP_RESULTS: ${{ toJSON(steps) }}
-          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line_prepare": "Verify daily LINE delivery window and receipts", "notice_soft_daily_line": "Deliver completed daily report to LINE", "notice_soft_dify_build": "Run Dify Wall Street Report"}'
+          NOTIFY_STEP_NAMES: '{"notice_soft_01": "Build theme rotation", "notice_soft_02": "Build US rates research", "notice_soft_03": "Build Japanese spreads and monthly yield bands", "notice_soft_04": "Check daily report output failures after publication", "notice_soft_daily_line_prepare": "Verify daily LINE delivery window and receipts", "notice_soft_daily_line": "Deliver completed daily report to LINE", "notice_soft_dify_build": "Run Dify Wall Street Report", "notice_soft_report_archive": "Read benchmark archive for the daily report"}'
         run: |
           python - <<'PY'
           import json, os, re

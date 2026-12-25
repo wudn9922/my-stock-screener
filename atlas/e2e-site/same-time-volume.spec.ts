@@ -152,8 +152,7 @@ test('stock legend replaces raw same-time ratio with the full-day estimate; touc
   await expect(tip).toHaveCount(0);
   const more = page.getByTestId('stock-more-toggle');
   if (await more.isVisible()) {
-    await more.click();
-    await page.getByRole('button', { name:'全螢幕圖表', exact:true }).click();
+    await page.locator('.chart-toolbar').getByRole('button', { name:'全螢幕圖表', exact:true }).click();
     await expect(page.locator('.chart-series-status').getByTestId('stock-volume-forecast')).toContainText('估量較昨 +21.6%');
     await page.getByRole('button', { name:'離開全螢幕', exact:true }).click();
     await expect(page.locator('.ws-stock-view-row').getByTestId('stock-volume-forecast')).toContainText('估量較昨 +21.6%');

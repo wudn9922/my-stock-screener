@@ -32,6 +32,9 @@ from refresh_sec_eps_gaps import FILL_TOLERANCE, eligible, only_filled
 import sec_client
 from sec_client import FetchError, SecClient, SecForbidden, TooManyFailures
 import sec_ifrs
+from sec_parent_income import with_parent_income
+import sec_bank_revenue as bank
+from sec_bank_revenue import with_bank_revenue
 from sec_merge import YAHOO_MATCH_DAYS, YAHOO_QUARTER_MATCH_DAYS, read_index, reference_from_document
 import sec_parse
 import seed_financials_sec as seeder
@@ -71,6 +74,8 @@ PERIODIC = ("10-K", "10-KT", "10-Q", *ANNUAL_FOREIGN)
 # Filed by registered investment companies and BDCs only (13F managers also file N-PX: not evidence)
 FUND_FORMS = {"N-CSR", "N-CSRS", "N-CEN", "NPORT-P", "N-2", "N-2ASR", "N-54A", "N-Q", "N-30D", "40-17G"}
 FUND_FORM_DAYS = 3 * 366
+# With SEC's nightly archive on disk only the filing list of a company still costs a request
+ARCHIVE_LIMITS = {"cells": {"max_facts": 1000, "budget": 180}, "files": {"max_checks": 120, "budget": 240}}
 LEGAL_WORDS = {
     "inc", "incorporated", "corp", "corporation", "co", "company", "ltd", "limited", "plc", "llc", "lp", "sa", "nv", "ag",
     "ab", "se", "spa", "asa", "oyj", "sab", "cv", "the", "new", "and", "trust", "holding", "holdings", "group",
@@ -113,8 +118,8 @@ def contradiction(target, row, fourth):
     amounts = 0
     for name in ("revenue", "netIncome", "equity", "totalAssets"):
         ours, theirs = pair(name)
-        if ours is None or theirs is None:
-            continue
+        if ours is None or theirs is None or name == "revenue" and (bank.computed(target) or bank.computed(row)):
+            continue            # a bank's computed revenue is no filed figure and identifies nothing
         if fin.relative_change(ours, theirs) > fin.RESTATE_TOLERANCE:
             return f"{name} differs"
         amounts += name in ("revenue", "netIncome")
@@ -182,7 +187,9 @@ def fill_cells(document, key, cik, facts, now):
             reasons.append(f"{kind}: {conflict}")
             continue
         names = [name for name in MONEY if row["values"].get(name) is not None
-                 and target["values"].get(name) is None and same_scope(name, stored[kind][-5:-1], rows, kind)]
+                 and target["values"].get(name) is None and (
+                     bank.fits(kind, stored, len(stored[kind]) - 1, parsed.bank_revenue) if name == "revenue" and bank.computed(row)
+                     else same_scope(name, stored[kind][-5:-1], rows, kind))]
         if not names:
             reasons.append(f"{kind}: no comparable value")
             continue
@@ -194,6 +201,8 @@ def fill_cells(document, key, cik, facts, now):
         for name in names:
             series["values"].setdefault(name, [None] * count)[-1] = row["values"][name]
             concepts.setdefault(name, set()).update(parsed.period_concepts[kind, row["end"]].get(name, []))
+        if "revenue" in names and bank.computed(row):
+            put(bank.COLUMN, bank.CONCEPT)
         if target["src"] != "sec":
             put("fieldSrc", {**(target["extra"].get("fieldSrc") or {}), **dict.fromkeys(names, "sec")})
         if not target["extra"].get("secEnd"):
@@ -264,7 +273,7 @@ def run_cells(out, index, state, listed, now, client, clock, max_facts=MAX_CELL_
             continue
         stats["requested"] += 1
         try:
-            facts = client.company_facts(cik)
+            facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
         except FetchError:
             checks[key] = {"checkedOn": today.isoformat(), "outcome": FETCH_ERROR}
             raise
@@ -412,7 +421,7 @@ def check_listing(key, cik, listing, client, now, splits):
         return None, reason, None
     if not any(form in PERIODIC for form, _, _ in filings(submissions)):
         return None, "no-periodic-filing", None
-    facts = client.company_facts(cik)
+    facts = with_bank_revenue(with_parent_income(client.company_facts(cik)))
     if facts is not None:
         if str(facts.get("cik")).zfill(10) != cik:
             return None, "issuer-unverified", None
@@ -513,7 +522,9 @@ if __name__ == "__main__":
     agent = os.environ.get("SEC_USER_AGENT", "").strip()
     # An HTTP refusal stops the run rather than retrying the same service.
     sec = SecClient(sec_client.resolve_user_agent({"SEC_USER_AGENT": agent}), backoff=(), stop_on_forbidden=True,
-                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP))) if agent else None
+                    sleeper=lambda period: time.sleep(max(period, MARKET_SEC_GAP)),
+                    archive=sec_client.facts_archive(os.environ)) if agent else None
     # Yahoo is only asked for split events; its patient reconnects would outlast this step's budget
     checker = sec_client.SplitChecker(sleep=lambda period: time.sleep(min(period, 5)))
-    print("SEC coverage:", json.dumps(run(report_dir, out_dir, datetime.now(timezone.utc), sec, splits=checker)))
+    print("SEC coverage:", json.dumps(run(report_dir, out_dir, datetime.now(timezone.utc), sec, splits=checker,
+                                             **(ARCHIVE_LIMITS if sec and sec.archive else {}))))

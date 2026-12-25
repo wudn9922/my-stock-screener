@@ -450,3 +450,39 @@ for (const scenario of ['daily', 'wrong-currency', '5m'] as const) {
     await expect(page.locator('.world-legend-range')).toHaveAttribute('data-through', verified ? date : previous);
   });
 }
+
+test('a visitor sees the public index archive on the Japan card and the N225 chart, under the market\'s own date', async ({ page }, info) => {
+  await page.clock.setFixedTime(new Date('2026-12-22T09:00:00Z'));
+  const report = buildReport(1) as { reportDate: string; markets: { key: string; indices: Record<string, unknown>[] }[] };
+  report.reportDate = '2026-12-22';
+  const japan = report.markets.find(market => market.key === 'jp')!;
+  japan.indices = [{ ...japan.indices[0], symbol: '^N225', name: '日經225', close: 159, changePct: 1, asOf: '2026-12-21' }];
+  const requested = await mockSite(page, { report });
+  // 40 weekdays to 12/21, including New York's Thanksgiving, which Tokyo trades.
+  const rows: string[] = [];
+  for (let day = Date.UTC(2026, 9, 27); day <= Date.UTC(2026, 11, 21); day += 86_400_000)
+    if (![0, 6].includes(new Date(day).getUTCDay())) rows.push(`${new Date(day).toISOString().slice(0, 10)},${119 + rows.length},${122 + rows.length},118,${120 + rows.length},`);
+  const files = { 2026: `Date,Open,High,Low,Close,Volume\n${rows.join('\n')}\n` };
+  const root = 'https://raw.githubusercontent.com/wudn9922/my-stock-screener/kline-archive/';
+  await page.route(root + 'index/global/%255EN225.json', route => route.fulfill({ json: archiveIndexFixture('^N225', files, 'global') }));
+  await page.route(root + 'global/%5EN225/2026.csv', route => route.fulfill({ contentType: 'text/csv', body: files[2026] }));
+
+  await page.goto('./?page=markets&market=jp');
+  const card = page.getByRole('article', { name: '日經225' });
+  await expect(card.locator('.mini-chart')).toHaveAttribute('data-status', 'ready');
+  await expect(card.getByLabel('顯示 K 線根數')).toHaveText(String(rows.length));
+  await expect(card.getByTestId('index-observation')).toHaveText('收盤 12/21（來源：日 K 封存）');
+  await expect(page.locator('.market-login-prompt')).toHaveCount(0);
+  const headDate = page.locator('.market-head-date');
+  await expect(headDate).toHaveText('資料日 2026/12/21');
+  if (info.project.name !== 'desktop-chromium') await expect(headDate).toBeVisible();
+
+  for (const tf of ['1D', '1W']) {
+    await page.goto(`./?page=chart&symbol=%5EN225&tf=${tf}`);
+    await expect(page.getByTestId('source-label')).toContainText('封存收盤 2026/12/21');
+    await expect(page.locator('.market-login-overlay')).toHaveCount(0);
+    await expect(page.locator('.ws-price-row, .ws-header').first()).toContainText('159.00');
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+  }
+  expect(requested).not.toContain('^N225');
+});

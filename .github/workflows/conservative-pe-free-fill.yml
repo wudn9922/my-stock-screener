@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
       confirm:
-        description: 'Owner: use only the OrcaRouter / Zro free routes below (zero-price models, no Gemini, no OpenRouter).'
+        description: 'Owner: use only the OrcaRouter / Zro free routes below and, for compare, OpenRouter :free models (zero-price models, no Gemini).'
         type: boolean
         default: false
       mode:
@@ -16,7 +16,7 @@ on:
         options: [compare, fill]
         default: compare
       routes:
-        description: 'compare: comma-separated routes, or evidence = inputs and SEC cache summaries only, no model request; fill: exactly one. orca-v41-1214 = DeepSeek V4.1 Flash 1214 (OrcaRouter), orca-hy4 = Tencent HY4 Preview (manual), orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); DeepSeek scores unknown.'
+        description: 'compare: comma-separated routes, or evidence = inputs and SEC cache summaries only, no model request; fill: exactly one. orca-v41-1214 = DeepSeek V4.1 Flash 1214 (OrcaRouter), orca-hy4 = Tencent HY4 Preview (manual), orca-v41 = DeepSeek V4.1 Flash 0910 (OrcaRouter), zro-v41 = DeepSeek V4.1 Flash 0910 (Zro); compare only: or-nemotron, or-particle, or-flint (OpenRouter :free); DeepSeek scores unknown.'
         type: string
         default: 'orca-v41-1214,orca-v41'
       count:
@@ -123,6 +123,7 @@ jobs:
           FREE_FILL_CONFIRMED: '1'
           ORCAROUTER_API_KEY: ${{ secrets.ORCAROUTER_API_KEY }}
           ZRO_API_KEY: ${{ secrets.ZRO_API_KEY }}
+          OPENROUTER_API_KEY: ${{ inputs.mode == 'compare' && secrets.OPENROUTER_API_KEY || '' }}
           MODE: ${{ inputs.mode || 'fill' }}
           ROUTES: ${{ inputs.routes || 'orca-v41-1214' }}
           FREE_FILL_DELIVERY: ${{ (github.event_name == 'schedule' || inputs.delivery) && '1' || '0' }}

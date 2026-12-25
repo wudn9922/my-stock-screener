@@ -150,6 +150,7 @@ TW = {
     "half-year": "公司沒有交前一季報表，算不出單季",
     "no-source": "公開來源都沒有這個數字",
     "no-line": "官方報表沒有這一項",
+    "monthly-confirms": "月營收證明這一季的數字正確，官方累計數改用了新算法",
     "filing-open": "申報期還沒結束",
     "refetch": "等下一輪重新抓取",
     "mops-unread": "等讀取公開資訊觀測站的報表",
@@ -218,8 +219,8 @@ def us_stock(key, document, item, entry, filed, today):
             found.append(Verdict(QUEUED, "季報過期，等系統補", True))
         else:       # every reporting season brings many of these at once: not a stalled queue
             found.append(Verdict(QUEUED, "SEC 有新季報，等系統補"))
-    known = {target: code for code, targets in (entry or {"gaps": {}})["gaps"].items() for target in targets}
-    return found + by_frequency(Counter(known.get(target) for target in history_heal.gaps(document)), us_gap)
+    known = history_heal.codes_of(entry, document)
+    return found + by_frequency(Counter(known.get(target) for target in history_heal.gaps(document, recent=True)), us_gap)
 
 
 def foreign_stock(document, entry, today):

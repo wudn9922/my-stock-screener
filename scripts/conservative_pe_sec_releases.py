@@ -3,11 +3,11 @@
 `fetch` runs in the workflow before analysis: it reads the restored 8-K radar, picks recent
 earnings filings of US companies that already have a conservative PE report, and keeps each
 filing's Exhibit 99.1 text once per accession (two EDGAR requests per filing, shared cooldown,
-declared SEC contact only). It also reads the EDGAR submissions list of US stocks still waiting
-for their first, half-year analysis, once per stock, for the earnings releases of that half year, and keeps the litigation paragraphs of each US stock's
+declared SEC contact only). It also reads the EDGAR submissions list of US stocks for the earnings
+releases of the last half year, those the analysis redoes next first, once a quarter per stock, and keeps the litigation paragraphs of each US stock's
 newest 10-Q or 10-K (see conservative_pe_sec_legal), refreshed when a newer quarterly filing exists. A stock
 outside the segment file has the risk-factor headings of its newest 10-K read the same way.
-`load` and `load_legal` are offline and gives the analysis the newest releases within its window. SEC filings are
+`load`, `load_legal` and `load_discussion` are offline and gives the analysis the newest releases within its window. SEC filings are
 public records; the text is kept only as model input, never published.
 """
 
@@ -22,25 +22,34 @@ from pathlib import Path
 import re
 import sys
 
+from scripts import conservative_pe_sec_discussion as discussion
 from scripts import conservative_pe_sec_legal as legal_note
+from scripts import conservative_pe_sec_losses as losses
 
 ROOT = Path(__file__).resolve().parents[1]
 CACHE = ROOT / ".cache/conservative-pe/sec-releases"
 RADAR = ROOT / "docs/report/research/sec-radar.json"
+US_SEC = ROOT / "docs/report/fundamentals/us-sec.json"
 REPORTS = ROOT / "docs/report/conservative-pe"
 WINDOW_DAYS = 30
 HALF_YEAR_DAYS = 183
 KEEP_DAYS = 200
 HISTORY_SYMBOLS = 40
+HISTORY_RECHECK_DAYS = 80  # a newer quarterly release is due about every quarter
+HISTORY_RECHECK_GAP = 14
 FINANCIALS = ROOT / "docs/report/financials"
+EXCERPT_WEAK = 700  # of the excerpt, kept for what got worse further down the release
 BODY_LIMIT = 12_000
 EXCERPT_LIMIT = 2_000  # long enough for the guidance table's narrative, not only the headline
 LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
+LOSSES_LIMIT = 25  # one companyfacts file a stock, once a quarter
+LOSSES_RECHECK_GAP = 14
+LOSSES_ASSETS = 2  # banks and insurers owe most of what they hold; a smaller insurer holds about three times its equity
 RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
-LEGAL_READER = 2  # the whole note (was cut at 12,000 characters): notes kept by an older reader are read again
+LEGAL_READER = 3  # 3: also keeps why the quarter changed (Management's Discussion); filings kept by an older reader are read again
 READER = 3  # bumped when the reader can find releases an older one missed (3: "EX-99."); text-less rows are read again
 SYMBOL = re.compile(r"[A-Z][A-Z0-9.-]{0,9}")
 # Taiwan stocks whose ADR issuer files its quarterly results release with the SEC on Form 6-K.
@@ -214,6 +223,15 @@ def read_cache(cache, symbol):
     return [row for row in read_document(cache, symbol).get("releases", []) if valid_release(row)]
 
 
+def history_due(symbol, today, cache=CACHE):
+    """Never looked up, or no release newer than about a quarter: the radar does not follow every company."""
+    read_on = iso_day(read_document(cache, symbol).get("historyReadOn"))
+    if read_on is None:
+        return True
+    newest = max((iso_day(row["date"]) for row in read_cache(cache, symbol)), default=read_on)
+    return (today - newest).days >= HISTORY_RECHECK_DAYS and (today - read_on).days >= HISTORY_RECHECK_GAP
+
+
 def history_read(symbol, cache=CACHE):
     """Whether this stock's half year of earnings releases has been looked up on EDGAR."""
     return iso_day(read_document(cache, symbol).get("historyReadOn")) is not None
@@ -232,7 +250,8 @@ def valid_legal(row):
     return (isinstance(row, dict) and isinstance(row.get("accession"), str) and ACCESSION.fullmatch(row["accession"])
             and row.get("form") in legal_note.FORMS and iso_day(row.get("date")) is not None
             and isinstance(row.get("url"), str) and row["url"].startswith("https://www.sec.gov/Archives/edgar/data/")
-            and isinstance(row.get("body"), str) and len(row["body"]) <= legal_note.BODY_LIMIT)
+            and isinstance(row.get("body"), str) and len(row["body"]) <= legal_note.BODY_LIMIT
+            and isinstance(row.get("discussion", ""), str) and len(row.get("discussion", "")) <= discussion.BODY_LIMIT)
 
 
 def legal_due(cache, symbol, today):
@@ -256,9 +275,10 @@ def read_legal(http, cache, symbol, submissions, cik, today):
                           and document.get("legalReader", 1) >= LEGAL_READER):
         keep(cache, symbol, None, today, legal_checked_on=today.isoformat())
         return False
-    body = legal_note.legal_text(http.get(filing["url"]))
+    page = http.get(filing["url"])
     # A filing without litigation paragraphs is remembered too, so it is not read again.
-    keep(cache, symbol, None, today, legal=dict(filing, body=body), legal_checked_on=today.isoformat())
+    keep(cache, symbol, None, today, legal=dict(filing, body=legal_note.legal_text(page), discussion=discussion.discussion_text(page)),
+         legal_checked_on=today.isoformat())
     return True
 
 
@@ -306,8 +326,43 @@ def read_risks(http, cache, symbol, submissions, cik, today):
     return True
 
 
+def lender_quarter(symbol, financials=FINANCIALS):
+    """The newest quarter end of a US stock that looks like a bank or insurer (no cost of revenue), else None."""
+    try:
+        quarterly = json.loads((Path(financials) / (symbol + ".json")).read_text(encoding="utf-8"))["quarterly"]
+        values, end = quarterly["values"], iso_day(quarterly["end"][-1])
+        assets, equity = values["totalAssets"][-1], values["equity"][-1]
+        costs = [row for name in ("costOfRevenue", "grossProfit") for row in (values.get(name) or [])[-4:]]
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return None
+    if not all(type(v) in (int, float) and v > 0 for v in (assets, equity)) or any(row is not None for row in costs):
+        return None
+    return end if assets >= LOSSES_ASSETS * equity else None
+
+
+def losses_due(cache, symbol, today, financials=FINANCIALS):
+    """A bank or insurer whose newest quarter is not in the figures kept, unless it was looked up lately."""
+    end = lender_quarter(symbol, financials)
+    if end is None:
+        return False
+    row = read_document(cache, symbol).get("losses")
+    checked = iso_day(row.get("checkedOn")) if isinstance(row, dict) else None
+    if checked is None or not losses.valid(row.get("data")):
+        return True
+    newest = max((iso_day(part["now"][0]) for part in row["data"].values()), default=checked)
+    return (end - newest).days > 7 and (today - checked).days >= LOSSES_RECHECK_GAP
+
+
+def read_losses(http, cache, symbol, cik, today):
+    data = losses.summary(json.loads(http.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json")))
+    print(f"sec_losses symbol={symbol} rows={','.join(sorted(data)) or '-'}", flush=True)
+    # A stock that is neither a bank nor an insurer is remembered too.
+    keep(cache, symbol, None, today, loss_figures=dict(checkedOn=today.isoformat(), data=data))
+    return bool(data)
+
+
 def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None,
-         risks=None, risks_checked_on=None):
+         risks=None, risks_checked_on=None, loss_figures=None):
     document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
             if (release is None or row["accession"] != release["accession"])
@@ -328,6 +383,8 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
         payload["risks"] = risks if risks is not None else document["risks"]
     if risks_checked_on or iso_day(document.get("risksCheckedOn")):
         payload["risksCheckedOn"] = risks_checked_on or document["risksCheckedOn"]
+    if loss_figures or isinstance(document.get("losses"), dict):
+        payload["losses"] = loss_figures or document["losses"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
@@ -336,23 +393,36 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
 
 
 def waiting_symbols(reports=REPORTS, financials=FINANCIALS, focus=()):
-    """US stocks without a half-year analysis: named stocks, no report, then the oldest reports."""
+    """US stocks in the order their releases are looked up: named stocks, reports the analysis redoes next
+    (without a ratio first, then the oldest), withdrawn or new stocks, reports already reviewed, then the rest."""
+    from scripts.build_conservative_pe import SecSegments, half_year_reviewed
     named = [symbol for symbol in focus if SYMBOL.fullmatch(symbol) and not symbol.endswith((".TW", ".TWO"))
              and (Path(financials) / (symbol + ".json")).is_file()]
-    missing, dated = [], []
+    segments = SecSegments().rows
+    dated, returning, reviewed, others = [], [], [], []
     for path in sorted(Path(financials).glob("*.json")):
         symbol = path.stem
         if not SYMBOL.fullmatch(symbol) or symbol.endswith((".TW", ".TWO")) or symbol in named:
             continue
-        report = Path(reports) / path.name
         try:
-            old = json.loads(report.read_text(encoding="utf-8"))
+            old = json.loads((Path(reports) / path.name).read_text(encoding="utf-8"))
         except (OSError, ValueError):
-            missing.append(symbol)
+            # Most stocks without a report never qualify for one; those with segment evidence did.
+            (returning if symbol in segments else others).append((symbol,))
             continue
-        if not isinstance(old, dict) or iso_day(old.get("halfYearReviewedOn")) is None:
-            dated.append((str(old.get("generatedAt", "")) if isinstance(old, dict) else "", symbol))
-    return named + missing + [symbol for _, symbol in sorted(dated)]
+        old = old if isinstance(old, dict) else {}
+        key = (old.get("affectedEarningsRatio") is not None, str(old.get("generatedAt", "")), symbol)
+        (reviewed if half_year_reviewed(old) else dated).append(key)
+    return named + [row[-1] for group in (dated, returning, reviewed, others) for row in sorted(group)]
+
+
+def sec_ciks(path):
+    """CIKs of the SEC financials file; the radar follows fewer companies."""
+    from scripts.build_us_segments import cik_map
+    try:
+        return {symbol: str(cik).zfill(10) for symbol, cik in cik_map(json.loads(Path(path).read_text())).items()}
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        return {}
 
 
 def known_ciks(radar):
@@ -456,7 +526,7 @@ def outside_segments(symbols):
 
 
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False):
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
 
     focus_only: read nothing but the named stocks (a manual comparison that needs their filings now)."""
@@ -470,9 +540,9 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
             if row["accession"] not in {r["accession"] for r in read_cache(cache, row["symbol"])}]
     todo = [row for row in [*todo, *unread_releases(cache, sorted(covered_symbols), today)]
             if not focus_only or row["symbol"] in focus][:limit]
-    ciks = known_ciks(radar_data)
+    ciks = sec_ciks(us_sec or US_SEC) | known_ciks(radar_data)
     order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
-    waiting = [symbol for symbol in order if not history_read(symbol, cache)][:history]
+    waiting = [symbol for symbol in order if history_due(symbol, today, cache)][:history]
     # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
     covered = [path.stem for path in sorted(Path(financials).glob("*.json"))
                if SYMBOL.fullmatch(path.stem) and not path.stem.endswith((".TW", ".TWO"))
@@ -481,14 +551,17 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                   if legal_due(cache, symbol, today)][:history]
     risk_todo = [symbol for symbol in outside_segments([*order, *covered])
                  if risks_due(cache, symbol, today)][:history]
+    losses_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
+                   if losses_due(cache, symbol, today, financials)][:LOSSES_LIMIT]
     if focus_only:
         named = set(focus)
+        losses_todo = [symbol for symbol in losses_todo if symbol in named]
         risk_todo = [symbol for symbol in risk_todo if symbol in named]
         waiting = [symbol for symbol in waiting if symbol in named]
         legal_todo = [symbol for symbol in legal_todo if symbol in named]
     adr = [symbol for symbol in ADR_CIKS
            if (Path(reports) / f"{symbol}.json").is_file() and (not focus_only or symbol in focus)]
-    if not todo and not waiting and not legal_todo and not risk_todo and not adr:
+    if not todo and not waiting and not legal_todo and not risk_todo and not losses_todo and not adr:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -527,6 +600,13 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             keep(cache, symbol, None, today, history_read_on=today.isoformat())
+        for symbol in losses_todo:
+            try:
+                kept += read_losses(http, cache, symbol, ciks[symbol], today)
+            except Exception as error:  # noqa: BLE001 - optional figures, a cooldown stops the run
+                if type(error).__name__ == "Cooldown":
+                    raise
+                skipped += 1
         for symbol in adr:
             # One submissions request; at most two unread results 6-Ks (the newest and the one before).
             try:
@@ -546,24 +626,52 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     return kept, skipped
 
 
-def excerpt(body, limit=EXCERPT_LIMIT):
-    """Headline, summary and management narrative; stops before boilerplate and statement tables."""
+# File names, contacts, units and accounting notes ahead of the story: they crowd out what the company reports.
+FURNITURE = re.compile(r"^\S+\.html?$|\S@\S|\bexhibit 99|^\(?(?:\$|dollars|amounts|unaudited)[^.]*\b(?:millions|thousands|except)\b[^.]*$|"
+                       r"^(?:from|contacts?|media|investors?|source|for immediate release)\b[^.]{0,80}$|"
+                       r"^note: .*\b(?:non-gaap|metrics)\b|\((?:media|investors?|investment community)\)$", re.I)
+# A release opens with its good news; what fell or cost more (WEAK) stands in the segment paragraphs below.
+
+
+def weak_sentences(lines, limit):
+    """Whole sentences with a figure about what got worse, in the release's own order."""
     kept, size = [], 0
+    for line in lines:
+        for sentence in re.split(r"(?<=[.;])\s+(?=[A-Z•])", line):
+            if 25 <= len(sentence) <= 350 and size + len(sentence) + 1 <= limit and discussion.WEAK.search(sentence) and discussion.WEAK_FIGURE.search(sentence):
+                kept.append(sentence)
+                size += len(sentence) + 1
+    return kept
+
+
+def excerpt(body, limit=EXCERPT_LIMIT):
+    """Headline, summary and management narrative, then what got worse; stops before boilerplate and statement tables."""
+    lines = []
     for line in body.split("\n"):
         if STOP.match(line):
-            if kept:
+            if lines:
                 break
             continue
         letters = sum(ch.isalpha() for ch in line)
-        if len(line) < 25 or letters < len(line) * .55:
+        if len(line) < 25 or letters < len(line) * .55 or FURNITURE.search(line):
             continue  # table rows, page furniture, single words
-        if size + len(line) + 1 > limit:
-            if not kept:
-                kept.append(line[:limit].rstrip())
-            break
-        kept.append(line)
-        size += len(line) + 1
-    return "\n".join(kept)
+        lines.append(line)
+
+    def head(room):
+        count = size = 0
+        while count < len(lines) and size + len(lines[count]) + 1 <= room:
+            size += len(lines[count]) + 1
+            count += 1
+        return count, size
+
+    count, _ = head(limit)
+    if lines and not count:
+        return lines[0][:limit].rstrip()
+    if count < len(lines) and weak_sentences(lines[count:], EXCERPT_WEAK):
+        short, size = head(limit - EXCERPT_WEAK)
+        if short:
+            return "\n".join([*lines[:short], *weak_sentences(lines[short:], limit - size - 1)])
+    return "\n".join(lines[:count])
 
 
 def load(public, today, *, cache=CACHE, days=WINDOW_DAYS, limit=1):
@@ -589,6 +697,23 @@ def load_legal(public, today, *, cache=CACHE):
             or not (text := legal_note.legal_excerpt(row["body"]))):
         return None
     return dict(url=row["url"], date=row["date"], form=row["form"], body=row["body"], excerpt=text)
+
+
+def load_discussion(public, today, *, cache=CACHE):
+    """What got worse and why, from Management's Discussion of the stock's newest 10-Q/10-K, offline, or None."""
+    if public.get("market") != "US":
+        return None
+    row = read_document(cache, public.get("symbol")).get("legal")
+    if (not valid_legal(row) or not row.get("discussion")
+            or not 0 <= (today - iso_day(row["date"])).days <= legal_note.KEEP_DAYS):
+        return None
+    return dict(url=row["url"] + "#mdna", date=row["date"], form=row["form"], excerpt=discussion.discussion_excerpt(row["discussion"]))
+
+
+def load_losses(public, *, cache=CACHE):
+    """A US bank's or insurer's yearly credit losses, claims and interest margin, offline, or {}."""
+    row = read_document(cache, public.get("symbol")).get("losses") if public.get("market") == "US" else None
+    return row["data"] if isinstance(row, dict) and losses.valid(row.get("data")) else {}
 
 
 def load_risks(public, today, *, cache=CACHE):

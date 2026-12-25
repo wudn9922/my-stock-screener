@@ -8,6 +8,8 @@ import copy
 import math
 from datetime import date, timedelta
 
+from revenue_consistency import SAME_TOTAL, close, narrow, nearer, statement_total
+
 EPS = ("epsBasic", "epsDiluted")
 PER_SHARE = frozenset((*EPS, "dilutedShares"))
 BASIS = "secFilingBasis"
@@ -100,7 +102,7 @@ def share_basis_ratio(before, after):
 
 def _quarterly_issue(item):
     extra = item.setdefault("extra", {})
-    issues = extra.setdefault("secRestatementIssues", [])
+    issues = extra["secRestatementIssues"] = extra.get("secRestatementIssues") or []    # a stored column holds null
     if "quarterly-as-reported" not in issues:
         issues.append("quarterly-as-reported")
     extra[BLOCKED] = REASON
@@ -125,6 +127,19 @@ def complete_quarters(basis, rows, references):
                 or any(f in marker.get("retainedFields", []) for f in fields)):
             return False
     return True
+
+
+def without_line_item(filed, current, focus):
+    """The filed row without a revenue that is only one line item of the current revenue (PFSI 2024: 26,868,000 of
+    1,593,731,000). A real recast keeps it (AD 2023: the towers left after the carrier was sold): its own cost and
+    gross profit add up to it, or the restating filing's own year (focus) is on that smaller basis too."""
+    values = filed["values"]
+    old, new = current.get("revenue"), values.get("revenue")
+    if None in (old, new) or not narrow(new, old) or focus is None or focus == new or nearer(focus, new, old):
+        return filed
+    if close(new, statement_total({"cost": values.get("costOfRevenue"), "gross": values.get("grossProfit")}), SAME_TOTAL):
+        return filed
+    return {**filed, "values": {field: value for field, value in values.items() if field != "revenue"}}
 
 
 def _merge_filed_row(old, filed, basis, revisions, frequency, original=None):
@@ -245,6 +260,11 @@ def select_rows(payload, annual, quarterly, extract, candidates, quarter_candida
         filed = next((p for p in rows(latest)[0] if _near(p["end"], latest["end"])), None)
         original = old if compare_current else next((p for p in rows(first)[0]
                                                      if _near(p["end"], first["end"])), old)
+        if filed:
+            newest = max(p["end"] for p in rows(latest)[0])
+            focus = next((p["values"].get("revenue") for p in annual
+                          if _near(p["end"], newest) and not _near(p["end"], old["end"])), None)
+            filed = without_line_item(filed, original["values"], focus)
         trigger = material_fields(original["values"], filed["values"]) if filed else []
         prior = old.get("extra", {}).get(BASIS) or {}
         later = (latest["filed"], latest["accn"]) > (first["filed"], first["accn"])
@@ -424,7 +444,7 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
         basis.setdefault("end", end)
         references = [p for p in current["quarterly"] if p.get("fy") == year["fy"]]
         same_rows = [p for p in candidates["quarterly"]
-                     if p.get("extra", {}).get(BASIS, {}).get("accn") == basis.get("accn")]
+                     if (p.get("extra", {}).get(BASIS) or {}).get("accn") == basis.get("accn")]
         if not complete_quarters(basis, same_rows, references):
             _quarterly_issue(year)
             for old in references:
@@ -459,8 +479,8 @@ def overlay_document(previous, annual, quarterly, revisions, now, factor=None):
                 if q4_basis.get("accn") == basis.get("accn") and field in q4_basis.get("reportedFields", []):
                     continue
                 inputs = [[p for p in pieces if p.get("fq") == number] for number in (1, 2, 3)]
-                coherent = all(len(found) == 1 and found[0]["extra"].get(BASIS, {}).get("accn") == basis.get("accn")
-                               and field in found[0]["extra"].get(BASIS, {}).get("reportedFields", []) for found in inputs)
+                coherent = all(len(found) == 1 and (found[0]["extra"].get(BASIS) or {}).get("accn") == basis.get("accn")
+                               and field in (found[0]["extra"].get(BASIS) or {}).get("reportedFields", []) for found in inputs)
                 if not coherent:
                     _quarterly_issue(q4)
                 elif field in basis.get("reportedFields", []):

@@ -11,7 +11,8 @@
 之後 40 個交易日內最低價是否較當日收盤跌 7% 以上，並與任一天的同一比例對照。
 提醒代表「風險升高、下跌可能較深」，不是買賣訊號；提醒後平均報酬並未較差。
 
-名單是封存內目前的普通股（含存活者偏差）；台美股納入本輪待歸檔的已收盤日 K。
+歷史突破取自封存內全部普通股，包含後來下市的；覆蓋率以現行上市名單為分母（與市場寬度、
+每週達成率相同），下市股票不算缺漏。台美股納入本輪待歸檔的已收盤日 K。
 """
 from __future__ import annotations
 
@@ -359,7 +360,7 @@ def _work(args):
         return None
 
 
-def build_market(root, market, workers=None):
+def build_market(root, market, workers=None, listing=None):
     cfg = MARKETS[market]
     index = load_bars(root, market, cfg["index"])
     if index.empty:
@@ -377,16 +378,22 @@ def build_market(root, market, workers=None):
         from multiprocessing import Pool
         with Pool(workers or os.cpu_count() or 1) as pool:
             results = pool.map(_work, jobs, chunksize=8)
-    failed = sum(r is None for r in results)
+    # The archive never drops a delisted stock. Its past breakouts stay in the
+    # rate history, but it cannot trade today, so it is not a coverage gap.
+    # A listed stock without archived bars is one: it stays in the denominator.
+    by_symbol = dict(zip(symbols, results, strict=True))
+    roster = symbols if listing is None else sorted(listing)
+    cohort = [by_symbol.get(symbol) for symbol in roster]
+    failed = sum(r is None for r in cohort)
     as_of = calendar[-1].strftime("%Y-%m-%d")
-    liquidity_meta = liquidity.coverage(pd.Series([r[2] for r in results if r], dtype="int8"),
-                                        len(symbols), market, as_of)
-    current = sum(r[2] == liquidity.QUALIFIED and r[3] for r in results if r)
-    liquidity.validate_coverage(liquidity_meta, len(symbols), market, as_of, current)
+    liquidity_meta = liquidity.coverage(pd.Series([r[2] for r in cohort if r], dtype="int8"),
+                                        len(roster), market, as_of)
+    current = sum(r[2] == liquidity.QUALIFIED and r[3] for r in cohort if r)
+    liquidity.validate_coverage(liquidity_meta, len(roster), market, as_of, current)
     if market == "us":
         # Match breadth's modal last stock session. A fresh index alone cannot
         # turn an old equity cohort into a new achievement-rate observation.
-        dates = Counter(r[0] for r in results if r)
+        dates = Counter(r[0] for r in cohort if r)
         if not dates or max(dates, key=lambda d: (dates[d], d)) < calendar[-1]:
             raise ValueError("US stock input behind index close; keep prior warning")
     events = [e for r in results if r for e in r[1]]
@@ -405,8 +412,8 @@ def build_market(root, market, workers=None):
     closes = [{"date": d.strftime("%Y-%m-%d"), "close": round(float(c), 2)}
               for d, c in index.Close.items() if first and d.strftime("%Y-%m-%d") >= first]
     result = {"asOf": as_of, "index": {"symbol": cfg["index"], "name": cfg["indexName"]},
-              "context": {**context[-1], "byMethod": by_method}, "stocks": len(symbols),
-              "evaluated": len(symbols) - failed, "failedStocks": failed, "note": cfg["note"],
+              "context": {**context[-1], "byMethod": by_method}, "stocks": len(roster),
+              "evaluated": len(roster) - failed, "failedStocks": failed, "note": cfg["note"],
               "methods": methods, "closes": closes, "liquidity": liquidity_meta}
     if market == "tw":
         result["longHistory"] = history
@@ -436,6 +443,7 @@ def main(argv=None):
     parser.add_argument("--archive-dir", default=str(ROOT / ".cache/kline-archive"))
     parser.add_argument("--out", default=str(ROOT / "docs/report/breakout-warning.json"))
     parser.add_argument("--staged-payload", help="Same-run combined stock/index archive payload")
+    parser.add_argument("--cache-dir", help="Universe cache that holds the current exchange listing")
     parser.add_argument("--markets", default="tw,us")
     parser.add_argument("--workers", type=int, default=None)
     args = parser.parse_args(argv)
@@ -469,6 +477,18 @@ def retained_us(prior, now, detail):
     return retained("us", previous, prior["generatedAt"], now, detail)
 
 
+def current_symbols(cache_dir, market):
+    """Without a usable listing keep the wider archive roster, which is stricter."""
+    if not cache_dir:
+        return None
+    from build_full_market_breakouts import current_listing
+    try:
+        return current_listing(cache_dir, market, datetime.now(timezone.utc).date().isoformat())[0]
+    except ValueError as exc:
+        print(f"⚠️ {market}: {exc}；覆蓋率改以封存全部股票為分母")
+        return None
+
+
 def publish_markets(root, args, prior):
     previous = prior.get("markets", {})
     markets, errors, rejected = dict(previous), [], []
@@ -478,7 +498,7 @@ def publish_markets(root, args, prior):
     now = datetime.now(timezone.utc).isoformat(timespec="seconds")
     for market in requested:
         try:
-            candidate = build_market(root, market, args.workers)
+            candidate = build_market(root, market, args.workers, current_symbols(args.cache_dir, market))
             if "liquidity" in candidate:
                 denominator = liquidity.coverage_universe(candidate, candidate["stocks"], market)
                 evaluated = candidate["liquidity"]["evaluated"]

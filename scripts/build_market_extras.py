@@ -17,6 +17,7 @@ import re
 import sys
 import time
 import threading
+import traceback
 from zoneinfo import ZoneInfo
 import requests
 
@@ -638,7 +639,7 @@ def quote_queue(dest, candidates, limit, now, *, priority=(), retained_only=Fals
 
 
 def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort='active', sp500_loader=None, modes=MODES,
-            quote_run_number=None, record_missing=None, backup=None, ipo_backup=None):
+            quote_run_number=None, record_missing=None, backup=None, ipo_backup=None, warm_premarket=False):
     live_clock = now is None
     now = now or datetime.now(timezone.utc)
     checked = now.replace(microsecond=0).isoformat()
@@ -668,7 +669,9 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
                 try:
                     fresh, withdrawn, sec_through = ipo_backup(sec_through, now)
                 except Exception as fault:  # noqa: BLE001 - any SEC fault keeps the existing outage handling
-                    print(f'::warning::SEC IPO filings unavailable: {type(fault).__name__}', flush=True)
+                    # The place, not the message: this log is public and the request carries a contact.
+                    frame = traceback.extract_tb(fault.__traceback__)[-1]
+                    print(f'::warning::SEC IPO filings unavailable: {type(fault).__name__} in {frame.name}:{frame.lineno}', flush=True)
                     raise exc from None
                 previous = {**previous, 'companies': [
                     row for row in previous.get('companies', [])
@@ -717,17 +720,47 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     # wait for its own timeout. The retained lane relies on the active lane's last recorded check.
     nasdaq_down = transport_outage or (cohort == 'retained' and (
         ipo_status.get('state') in {'retained', 'missing'} or ipo_status.get('source') == 'sec'))
-    use_backup = backup is not None and nasdaq_down
-    queue = quote_queue(dest, symbols, BACKUP_LIMIT if use_backup else limit, now, priority=hot,
+    calendar = read(dest / 'market-calendar.json')
+    early = (warm_premarket and cohort == 'retained' and 'pre' in modes
+             and source_extended_window(now.astimezone(NEW_YORK), 'pre', calendar))
+    use_backup = backup is not None and (nasdaq_down or early)
+    queue = quote_queue(dest, symbols, BACKUP_LIMIT if use_backup and nasdaq_down else limit, now, priority=hot,
                         retained_only=cohort == 'retained', modes=modes, cursor=cursor, run_number=quote_run_number)
     backup_rows = None
+    warm_requested = 0
+    warm_symbols = set()
     if use_backup:
         try:
-            backup_rows = backup([symbol for symbol, _, _ in queue])
+            # Keep every retained symbol. Optional current names fit within the lane's
+            # normal limit, and only inside a single existing batch (or its first batch
+            # if there are no former names). Never fan these names out to Nasdaq.
+            extras = []
+            if early and len(queue) < limit:
+                sys.path.insert(0, str(ROOT / 'atlas/scripts'))
+                from build_valuation_us import QUOTE_BATCH
+                slots = min(limit - len(queue), (-len(queue)) % QUOTE_BATCH if queue else QUOTE_BATCH)
+                if slots:
+                    extras = [entry for entry in quote_queue(dest, symbols, slots, now, priority=hot,
+                              modes=('pre',), cursor=cursor, run_number=quote_run_number) if entry[0] in current]
+            warm_requested = len(extras)
+            backup_rows = backup([symbol for symbol, _, _ in (*queue, *extras)])
+            verified = []
+            for entry in extras:
+                symbol, old, _ = entry
+                row, outcome = yahoo_observation(backup_rows.get(symbol), symbol, 'pre', now, calendar)
+                if outcome != 'trade_observed':
+                    continue
+                traded = datetime.fromisoformat(row['asOf'])
+                previous = instant((old.get('pre') or {}).get('asOf'), now)
+                if (traded <= now and traded.astimezone(NEW_YORK).date() == now.astimezone(NEW_YORK).date()
+                        and (not previous or traded > previous)):
+                    verified.append(entry)
+            warm_symbols = {entry[0] for entry in verified}
+            queue += verified
         except Exception as exc:  # noqa: BLE001 - client, schema and rate-limit faults all mean "no backup"
             print(f'::warning::Yahoo extended quotes unavailable: {type(exc).__name__}; trying Nasdaq', flush=True)
+            backup_rows = None
             queue = queue[:limit]
-    calendar = read(dest / 'market-calendar.json')
     started = time.monotonic()
     deadline = started + budget
     local = threading.local()
@@ -787,7 +820,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             futures = {
                 pool.submit(one, symbol, mode, old): (symbol, mode)
                 for symbol, old, _ in queue for mode in sorted(
-                    modes, key=lambda m: rotation_attempt(cursor, symbol, old, m, now))
+                    ('pre',) if symbol in warm_symbols else modes, key=lambda m: rotation_attempt(cursor, symbol, old, m, now))
             }
             for future in as_completed(futures):
                 result = future.result()
@@ -816,10 +849,15 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
     # Include failures where nothing can be published and no status file will be written.
     # Skips are execution-budget outcomes, never provider failures or fresh observations.
     attempted_slots = sum(sum(by_mode.values()) for by_mode in outcomes.values())
-    planned_slots = len(queue) * len(modes)
+    planned_slots = (len(queue) - len(warm_symbols)) * len(modes) + len(warm_symbols)
     summary = {'cohort': cohort, 'source': 'nasdaq' if backup_rows is None else 'yahoo', 'plannedSlots': planned_slots, 'attemptedSlots': attempted_slots,
                'deadlineSkippedSlots': planned_slots - attempted_slots, 'qualifiedCurrentSlots': current_trade_slots,
                'byMode': outcomes, 'core': core_outcomes}
+    if early:
+        # Distinguish free capacity actually requested from verified new observations;
+        # neither a stale response nor an empty result is a published current price.
+        summary['premarketBatch'] = {'additionalSymbolsRequested': warm_requested,
+                                     'verifiedNewObservations': len(warm_symbols)}
     print('Market extras quote diagnostic: ' + json.dumps(summary, sort_keys=True, separators=(',', ':')), flush=True)
     if ipo_error_type and not current_trade_slots and not allow_ipo_retention:
         if record_missing is not None and not verified_prior_ipo and transport_outage:
@@ -858,7 +896,7 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             prior = old.get(mode) if isinstance(old.get(mode), dict) else {}
             if mode in fresh:
                 output[mode] = fresh[mode]
-            elif ipo_error_type or mode not in modes:
+            elif ipo_error_type or mode not in modes or symbol in warm_symbols:
                 output[mode] = prior if prior.get('status') in {'ok', 'stale', 'unavailable'} else {'status': 'unavailable'}
             else:
                 output[mode] = {**prior, 'status': 'stale', 'reason': '本次收集已達時間上限，保留上次報價時間'}
@@ -889,8 +927,8 @@ def collect(root=ROOT, getter=fetch, now=None, limit=240, budget=150, *, cohort=
             for mode in MODES
         }
     write(dest / 'extended-quotes-status.json', coverage)
-    completed = counts[len(modes)]
-    print(f'Market extras ({cohort}, {"/".join(modes)}): {completed} planned slots complete, {sum(counts[1:len(modes)])} partial, '
+    completed = sum(len(fresh) == (1 if symbol in warm_symbols else len(modes)) for symbol, fresh in attempts.items())
+    print(f'Market extras ({cohort}, {"/".join(modes)}): {completed} planned slots complete, {len(queue) - completed - counts[0]} partial, '
           f'{counts[0]} skipped by deadline; {len(queue)} symbols, {time.monotonic()-started:.1f}s; '
           f'coverage stale={counts_by_age["stale"]}, missing={counts_by_age["missing"]}, expired removed={deleted}', flush=True)
 
@@ -919,6 +957,7 @@ def main():
     parser.add_argument('--limit', type=int, default=240)
     parser.add_argument('--cohort', choices=('active', 'retained'), default='active')
     parser.add_argument('--mode', choices=MODES)
+    parser.add_argument('--warm-premarket', action='store_true')
     parser.add_argument('--github-output', type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(ROOT))
@@ -929,7 +968,8 @@ def main():
         missing.append(record_missing_outage(dest, previous, ipo))
     outcome = collect(limit=max(1, min(500, args.limit)), cohort=args.cohort, sp500_loader=get_us_tickers,
                       modes=(args.mode,) if args.mode else MODES, quote_run_number=github_quote_run_number(),
-                      record_missing=mark if args.github_output else None, backup=yahoo_quotes, ipo_backup=sec_ipos)
+                      record_missing=mark if args.github_output else None, backup=yahoo_quotes, ipo_backup=sec_ipos,
+                      warm_premarket=args.warm_premarket)
     if args.github_output and missing:
         with args.github_output.open('a', encoding='utf-8') as output:
             output.write(f'delivery=unavailable\nfirst_ipo_outage={str(missing[0]).lower()}\n')

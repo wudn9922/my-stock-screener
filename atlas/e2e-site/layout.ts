@@ -8,9 +8,18 @@ export async function settleLayout(page: Page): Promise<void> {
   });
 }
 
-/** Cards share the shell's scroll owner; wider tables retain a bounded virtual list. */
+/** The screener list scrolls with the page at every width: the shell is its only scroll owner. */
 export function resultScroller(page: Page) {
-  return page.locator(page.viewportSize()!.width <= 600 ? '#main' : '.screener-list');
+  return page.locator('#main');
+}
+
+/** Tablets keep 精簡／詳細, 欄位, 篩選來源 and the notes about the source behind 更多. */
+export async function openScreenerMore(page: Page): Promise<void> {
+  const width = page.viewportSize()!.width;
+  if (width <= 600 || width >= 1100) return;
+  const more = page.locator('.screener-more-toggle');
+  if (await more.getAttribute('aria-expanded') !== 'true') await more.click();
+  await expect(page.locator('#screener-more')).toBeVisible();
 }
 
 /** The actual native canvas rows, not a projected fraction of the candle host. */

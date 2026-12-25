@@ -15,8 +15,8 @@ from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, configu
 class ThroughputTests(unittest.TestCase):
     def test_second_sweep_uses_reloaded_budget_then_stops(self):
         selected = {s: PUBLIC | {"symbol": s} for s in ("AAA", "BBB", "CCC")}
-        self.assertEqual(m.DAILY_LIMIT, 45)
-        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "46"}), 45)
+        self.assertEqual(m.DAILY_LIMIT, 200)
+        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "201"}), 200)
         env = {"CONSERVATIVE_PE_AI_LIMIT": "2"}
         with TemporaryDirectory() as directory:
             out = Path(directory)
@@ -41,6 +41,8 @@ class ThroughputTests(unittest.TestCase):
             self.assertEqual(m.analysis_outcome(dict(attempted=0, failed=0)), "ok")
             state["used"] = 0
             state["providers"] = {row["id"]: row["daily_limit"] for row in m.load_providers()}
+            state["windows"] = {m.quota_key(row): dict(day=m.quota_day(row, NOW), used=row["daily_limit"], tokens=1)
+                                for row in m.load_providers()}
             m.write_json(path, state)
             self.assertFalse(m.followup_has_budget(path, NOW, env))
 

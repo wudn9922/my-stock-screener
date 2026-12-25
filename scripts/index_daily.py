@@ -98,7 +98,7 @@ def _rate_limited(exc):
             or getattr(getattr(exc, 'response', None), 'status_code', None) == 429)
 
 
-def _read_archive(root, symbol, period, now):
+def read_verified_archive(root, symbol, period, now):
     root = Path(root)
     archive.market_of(symbol)  # same canonical symbol/path safety as the writer
     relative = url_path(symbol)
@@ -130,14 +130,50 @@ def _read_archive(root, symbol, period, now):
     return frame.loc[frame.index >= start]
 
 
+# Compatibility for older callers; both routes run the exact same digest/row checks.
+_read_archive = read_verified_archive
+
+
+def _add_archived_tail(frame, symbol, archived):
+    """Sessions after Yahoo's last valid bar, when the archive agrees with that bar."""
+    last = frame.index[_valid(frame)][-1]
+    archived = archived.loc[_valid(archived)]
+    tail = archived.loc[archived.index > last]
+    if tail.empty or last not in archived.index or abs(archived.Close[last] / frame.Close[last] - 1) > .001:
+        return frame, None
+    # An index quote can carry a placeholder 0; that is an unknown volume, not a quiet day.
+    tail = tail.assign(Volume=tail.Volume.where(tail.Volume > 0))
+    return pd.concat([frame.loc[~frame.index.isin(tail.index)], tail]).sort_index(), str(tail.index[0].date())
+
+
+def _add_recent(frame, symbol, now, archive_dir):
+    """The recent sessions Yahoo's daily chart leaves empty, from its other charts or the archive; → (frame, sources)."""
+    from scripts.recent_daily_sessions import CALENDARS, repair
+    exchange = CALENDARS.get(symbol) or ('XNYS' if bucket(symbol) == 'us' else None)
+    if not exchange or not _valid(frame).any():
+        return frame, []
+    fixed, sources = repair(symbol, frame, now, exchange=exchange, archive=archive_dir)
+    good = frame.index[_valid(frame)]
+    added = fixed.loc[(fixed.index > good[0]) & ~fixed.index.isin(good)]
+    if not sources or added.empty:
+        return frame, []
+    # An index quote can carry a placeholder 0; that is an unknown volume, not a quiet day.
+    added = added.assign(Volume=added.Volume.where(added.Volume > 0))
+    return pd.concat([frame.loc[~frame.index.isin(added.index)], added]).sort_index(), sources
+
+
 def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT_ARCHIVE,
-                     as_of=None, download=None, sleep=None, log=print):
+                     as_of=None, archive_tail=False, download=None, sleep=None, log=print, recent=None):
     """One batch, at most two retries per bad symbol, then that symbol's archive.
 
     Explicit 429/RateLimited errors use the existing 30/60 second cooldowns.
     Persistent limiting stops further Yahoo calls, like the universe collector.
     Per-symbol errors are returned so callers can isolate markets or fail closed.
+    archive_tail adds archived sessions that Yahoo still returns empty after the close.
+    recent(frame, symbol, now, archive_dir) fills the last sessions Yahoo's daily chart has no bar for.
     """
+    if recent is None:
+        recent = _add_recent if download is None else (lambda frame, *_: (frame, []))
     if download is None:
         import yfinance as yf
         download = yf.download
@@ -159,6 +195,10 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
         for retry in range(3):
             try:
                 frame = completed_bars(frame, symbol, now)
+                if not retry and error is None and not stop_yahoo:
+                    frame, used = recent(frame, symbol, now, archive_dir)
+                    if used:
+                        log(f'Index daily {symbol}: Yahoo 日線缺近期交易日，改用 ' + '、'.join(used))
                 if as_of is not None:
                     frame = frame.loc[:pd.Timestamp(as_of)]
                 count = _require_complete(frame, min_bars, as_of)
@@ -180,7 +220,7 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
         if error is not None:
             stop_yahoo |= _rate_limited(error)
             try:
-                frame = completed_bars(_read_archive(archive_dir, symbol, period, now), symbol, now)
+                frame = completed_bars(read_verified_archive(archive_dir, symbol, period, now), symbol, now)
                 if as_of is not None:
                     frame = frame.loc[:pd.Timestamp(as_of)]
                 count = _require_complete(frame, min_bars, as_of)
@@ -192,6 +232,14 @@ def read_index_daily(symbols, *, period, min_bars, now=None, archive_dir=DEFAULT
             log(f'Index daily {symbol}: 使用 kline-archive 備援，{count} 根，截至 {frame.index[-1].date()}（Yahoo：{reason}）')
         else:
             source = 'yahoo'
+            if archive_tail:
+                try:
+                    archived = completed_bars(read_verified_archive(archive_dir, symbol, period, now), symbol, now)
+                    frame, tail_from = _add_archived_tail(frame, symbol, archived)
+                    if tail_from:
+                        log(f'Index daily {symbol}: Yahoo 缺 {tail_from} 起的日線，改用 kline-archive')
+                except (OSError, ValueError, TypeError, KeyError, IndexError):
+                    pass  # Yahoo's own bars stay usable without the archive.
         result[symbol] = frame
         result.sources[symbol] = dict(source=source, lastDate=str(frame.index[_valid(frame)][-1].date()), validBars=count,
                                       attempts=attempts, priceBasis='split-adjusted', dividendAdjusted=False,

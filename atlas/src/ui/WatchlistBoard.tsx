@@ -309,6 +309,9 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const chooseTab = (key: BoardTab) => { onShowLists?.(); setTab(key); };
   const { state: trending, retry } = useTrending(!holdingsActive && tab === 'trending');
   const liveAt = useLiveUpdatedAt();
+  // The shared gate handles both a guest blocked before any request and a
+  // previously valid token rejected by the live batch (401). Archives can still succeed.
+  const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, serverMarketAccess);
   const pageActive = usePageActive();
   const [checkedCalendar, setCheckedCalendar] = useState<string>();
   const now = Date.now();
@@ -376,6 +379,8 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
   const shown = expanded ? ordered : ordered.slice(0, FIRST_ROWS);
   const latestQuote = latestBoardQuote(shown.map(row => liveQuotes().latest(row.symbol)?.quote));
   const statusSymbol = latestQuote?.symbol ?? shown[0]?.symbol;
+  const inSession = !!statusSymbol && inRegularSession(getMarketProfile(statusSymbol), now, 0);
+  const liveNeedsLogin = inSession && access.status === 'signed-out' && !!defaultMarketProxyUrl() && isLiveSymbol(statusSymbol);
   const quoteUpdatedAt = latestQuote?.retrievedAt ? latestQuote.retrievedAt * 1000 : liveAt;
   const lastDailyBar = statusSymbol ? liveQuotes().latest(statusSymbol)?.bars.at(-1) : undefined;
   const inlineRestore = tab === 'list' && !hasLists;
@@ -425,10 +430,10 @@ export function WatchlistBoard({ actionsOpen, onCreate, viewSwitch, holdingsActi
       </div>
       <p className="wb-caption">
         <span>{tab === 'list' ? list ? `清單：${list.name}` : '我的清單' : 'LINE 熱門美股'}</span>
-        <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}{statusSymbol ? (inRegularSession(getMarketProfile(statusSymbol), Date.now(), 0) ? '盤中每分鐘更新' : '收盤後顯示收盤價') : '依清單市場顯示行情'}</span>
+        <span>{listDate ? `名單日 ${formatDateTime(listDate, false)} · ` : ''}{statusSymbol ? (inSession ? (liveNeedsLogin ? '登入後盤中每分鐘更新' : '盤中每分鐘更新') : '收盤後顯示收盤價') : '依清單市場顯示行情'}</span>
       </p>
       {charts && parameterError && <p role="status">{parameterError}</p>}
-      {!charts && !empty && loginRequired && <div className="wb-login"><MarketLoginPrompt compact /></div>}
+      {!charts && !empty && (liveNeedsLogin || (loginRequired && access.status === 'signed-out')) && <div className="wb-login"><MarketLoginPrompt compact /></div>}
       {empty ? <div className="wb-empty"><div role="status">{empty}</div>{inlineRestore && <CloudRestoreNotice inline />}</div> : charts ? <StockChartList key={`${tab}:${list?.id ?? ''}`} rows={rows}
         parameters={parameters} groupPeriods={tab === 'list' ? list?.maList : undefined} openChart={openFromList} /> : details ? <WatchlistDetailTable rows={shown} onOpen={open} /> : (
         <div className={compact?undefined:'wb-grid '+mode}>

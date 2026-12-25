@@ -77,6 +77,12 @@ export interface EpsPeriod {
   eps: number | null;
   /** True when this period only had basic EPS. */
   basic: boolean;
+  /** Why `eps` is null: a rejected grade, an unknown share basis, or no EPS in the file. */
+  blocked?: 'quality' | 'basis' | 'missing';
+  /** Reported period end when the EPS evidence names one (AAPL: 2026-09-26 for the vendor's 2026-09-30). */
+  reportedEnd?: string;
+  /** False while `availSec` is only the assumed publish delay. */
+  dated: boolean;
 }
 
 export interface EpsPeriods {
@@ -160,7 +166,7 @@ function splitBasis(history: FinancialHistory, kind: 'annual' | 'quarterly'): Pe
   });
 }
 
-function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 'US' | 'TW', annualEnds: ReadonlySet<string>, cutoff: string | null, basis?: readonly PeriodBasis[]): EpsPeriod[] {
+function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 'US' | 'TW', annualEnds: ReadonlyMap<string, string | null>, cutoff: string | null, basis?: readonly PeriodBasis[]): EpsPeriod[] {
   const out: EpsPeriod[] = [];
   series.end.forEach((keyEnd, index) => {
     if (cutoff !== null && keyEnd < cutoff) return;
@@ -181,8 +187,11 @@ function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 
     // A receipt for a supplemental income statement verified diluted, not basic, Yahoo EPS.
     const supplement = market === 'US' && !reviewed && diluted !== null && series.fieldSrc?.[index]?.epsDiluted === 'yahoo'
       ? series.secIncomeFiling?.[index] : null;
+    // The 10-K that reported the year also made the Q4 derived from it known.
+    const receipt = (series.fieldSrc?.[index]?.[diluted !== null ? 'epsDiluted' : 'epsBasic'] ?? series.src[index]) === 'sec'
+      ? series.epsFiled?.[index] ?? (isQ4 ? annualEnds.get(keyEnd) : null) : null;
     const publication = market === 'US' && !reviewed && raw !== null
-      ? actualUsPublication(end, filed ?? supplement?.filed, filed || filedAt ? filedAt : supplement?.filedAt)
+      ? actualUsPublication(end, filed ?? supplement?.filed ?? receipt ?? undefined, filed || filedAt ? filedAt : supplement?.filedAt)
       : NaN;
     const isYearEnd = kind === 'annual' || series.fq[index] === 4 || annualEnds.has(keyEnd);
     const delay = publishDelayDays(market, kind, kind === 'quarter' ? (series.fq[index] ?? null) : null, annualEnds.has(keyEnd));
@@ -196,7 +205,10 @@ function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 
     const defaultAvailableSec = endSec + defaultDelay * DAY_SECONDS;
     const availSec = Number.isFinite(publication) ? publication
       : Number.isFinite(keptFilingSec) ? Math.max(defaultAvailableSec, keptFilingSec) : defaultAvailableSec;
-    const period: EpsPeriod = { end, endSec, availSec, eps, basic: diluted === null && basicValue !== null };
+    const period: EpsPeriod = { end, endSec, availSec, eps, basic: diluted === null && basicValue !== null, dated: !missing };
+    if (eps === null) period.blocked = Number.isNaN(splitFactor) ? 'basis'
+      : (series.values.epsDiluted[index] ?? series.values.epsBasic[index] ?? null) !== null ? 'quality' : 'missing';
+    if (evidence?.epsDilutedEnd) period.reportedEnd = evidence.epsDilutedEnd;
     if ((isQ4 && evidence?.historicalBlankQ4) || evidence?.historicalBlankStatement) {
       const blankFromSec = endSec + (isYearEnd ? US_UNFILED_YEAR_END_FALLBACK_DAYS : delay) * DAY_SECONDS;
       if (blankFromSec < availSec) period.blankFromSec = blankFromSec;
@@ -223,7 +235,7 @@ export function buildEpsPeriods(history: FinancialHistory): EpsPeriods {
       notes.push(`財報檔未還原股票分割（${last}），${last} 之前的期別 EPS 已略過。`);
     }
   }
-  const annualEnds = new Set(history.annual.end);
+  const annualEnds = new Map(history.annual.end.map((end, i) => [end, history.annual.epsFiled?.[i] ?? null]));
   const annuals = periodsOf(history.annual, 'annual', history.market, annualEnds, cutoff, splitBasis(history, 'annual'));
   let quarters = periodsOf(history.quarterly, 'quarter', history.market, annualEnds, cutoff, splitBasis(history, 'quarterly'));
   if (history.quality.issues.includes('quarterly-ytd-suspected')) {
@@ -326,8 +338,15 @@ export interface CurrentPe {
   time: number;
 }
 
+/** The newest reported quarter while the river's latest EPS does not include it yet, and why. */
+export interface PendingQuarter {
+  end: string;
+  reason: 'quality' | 'basis' | 'missing' | 'undated' | 'after-close' | 'incomplete';
+}
+
 export interface PeRiverModel {
   points: PePoint[];
+  pendingQuarter: PendingQuarter | null;
   validCount: number;
   levels: RiverLevel[];
   current: CurrentPe | null;
@@ -439,6 +458,13 @@ export function peAtPrices(history: FinancialHistory, prices: readonly ObservedP
 }
 
 
+function pendingQuarter(periods: EpsPeriods, usedEnd: string | null, observedAt: number): PendingQuarter | null {
+  const newest = periods.quarters.at(-1);
+  if (!newest || (usedEnd !== null && usedEnd >= newest.end)) return null;
+  const reason = newest.blocked ?? (newest.availSec <= observedAt ? 'incomplete' : newest.dated ? 'after-close' : 'undated');
+  return { end: newest.reportedEnd ?? newest.end, reason };
+}
+
 /** Builds the P/E river model for one stock from its financials file and weekly (or monthly) bars. */
 export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[], options: PeRiverOptions): PeRiverResult {
   const sorted = bars.filter((bar) => Number.isFinite(bar.time) && Number.isFinite(bar.close) && bar.close > 0).sort((a, b) => a.time - b.time);
@@ -458,11 +484,13 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
   const valid: number[] = [];
   let usedBasic = false;
   let firstValid: number | null = null;
+  let lastObservation = NaN;
   const profile = getMarketProfile(history.symbol);
   for (const bar of sorted) {
     const observation = history.market === 'US'
       ? Math.min(bar.observedAt ?? peObservationTime(bar.time, '1W', profile, options.asOfSec, options.calendar), options.asOfSec)
       : Math.min(bar.time + BAR_OBSERVATION_OFFSET_DAYS * DAY_SECONDS, options.asOfSec);
+    lastObservation = observation;
     const point = Number.isFinite(observation) ? epsAt(observation, periods) : null;
     if (!point) {
       excluded['no-eps']++;
@@ -533,6 +561,7 @@ export function buildPeRiver(history: FinancialHistory, bars: readonly PriceBar[
     status: 'ok',
     model: {
       points,
+      pendingQuarter: pendingQuarter(periods, lastPoint.periodEnd, lastObservation),
       validCount: valid.length,
       levels,
       current,

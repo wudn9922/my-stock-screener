@@ -14,6 +14,7 @@
     "batch23-chart-legend.spec.ts",
     "batch22-price-axis.spec.ts",
     "batch22-readout.spec.ts",
+    "index-and-small-charts.spec.ts",
     "market-closures.spec.ts",
     "market-calendar.spec.ts",
     "archive-intraday-fill.spec.ts",
@@ -85,7 +86,6 @@
     "pe-river.spec.ts",
     "screener-pe-river.spec.ts",
     "themes.spec.ts",
-    "sentiment.spec.ts",
     "themes-map.spec.ts",
     "breakouts.spec.ts",
     "breakout-warning.spec.ts",
@@ -115,9 +115,13 @@
       "projects": ["desktop-chromium"],
       "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the whole Taiwan and US market page per width."
     },
-    "sentiment-warrants-layout.spec.ts": {
+    "warrants-layout.spec.ts": {
       "projects": ["desktop-chromium"],
-      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the sentiment and warrants pages per width."
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the warrants page per width."
+    },
+    "stock-tabs-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the stock volume and financials tabs per width."
     },
     "stock-tabs-layout.spec.ts": {
       "projects": ["desktop-chromium"],
@@ -126,6 +130,10 @@
     "financials-recovery.spec.ts": {
       "projects": ["desktop-chromium", "iphone-webkit"],
       "reason": "Check issuer identity and retained-report recovery in the actual financials view on desktop and iPhone."
+    },
+    "screener-me-layout.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Sets each desktop, iPad and phone width itself and saves one picture of the screener, data status and account tabs per width."
     },
     "watchlist-me-layout.spec.ts": {
       "projects": ["desktop-chromium"],
@@ -144,6 +152,10 @@
         "iphone-webkit"
       ],
       "reason": "Real shareholding and unavailable-source cases on the phone layout."
+    },
+    "chart-resize.spec.ts": {
+      "projects": ["desktop-chromium"],
+      "reason": "Resizes one open page between iPad landscape, iPad portrait and phone widths itself."
     },
     "world-layout.spec.ts": {
       "projects": ["desktop-chromium"],

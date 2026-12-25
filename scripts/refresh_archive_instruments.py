@@ -12,6 +12,8 @@ import os
 from pathlib import Path
 import time
 
+import pandas as pd
+
 import build_universe_full as bu
 import kline_archive as archive
 import kline_instruments as instruments
@@ -19,6 +21,25 @@ import kline_integrity as integrity
 import universe_cache as uc
 import archive_tpex_index
 import market_sessions as sessions
+from scripts import recent_daily_sessions as recent
+from scripts.recent_daily_sessions import CALENDARS, completed_sessions, foreign_index_exchange
+from scripts.themes_us import BENCHMARK, THEMES
+
+WAIT_SESSIONS = 2       # a daily import never fills a past hole, so the sessions after one wait this long for it
+THEME_REFS = {BENCHMARK} | {t['etf'] for t in THEMES if t.get('etf')}
+
+
+def benchmark_quote_gap(symbol, last, quote_day, now):
+    """A stale v7 batch quote must not short-circuit the existing budgeted native-chart fallback."""
+    exchange = CALENDARS.get(symbol) or ('XNYS' if symbol in THEME_REFS else None)
+    if not exchange or not last or not quote_day:
+        return False
+    sessions = completed_sessions(exchange, now, settle_minutes=30).strftime('%Y-%m-%d').tolist()
+    # Keep the no-op for a current archive (including weekends). Do not admit a quote
+    # that leaps over an interior session just because snapshot_action saw a weekday.
+    return last < sessions[-1] and (quote_day != sessions[-1] or
+                                    any(last < day < quote_day for day in sessions))
+
 
 
 @contextmanager
@@ -35,7 +56,10 @@ def disposable_quality_log(cache):
     integrity.LOG_PATH = quality_path
     integrity._load_log.cache_clear()
     try:
-        yield
+        # One rejected bar otherwise rewrites the whole journal copy (seconds each), and the
+        # request budget runs out before most instruments are read.
+        with integrity.batched_journal():
+            yield
     finally:
         integrity.LOG_PATH = previous_path
         integrity._load_log.cache_clear()
@@ -98,7 +122,10 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
         yahoo_ready = not any(s != '^TWOII' for s in selected) or job.connect_yahoo()
         if not yahoo_ready: warnings.append('Yahoo unavailable; keep accepted cache and archive')
         quotes = job.quote_bars(yahoo_symbols, 'Archive ETFs/indices') if yahoo_symbols and yahoo_ready else {}
-        ordered = sorted(selected, key=lambda s: (state['symbols'].get(s, {}).get('lastAttemptAt', ''), s))
+        # Every market report needs the indices; a short budget may only delay other ETFs.
+        major = set(instruments.configuration()['majorUsEtfs'])
+        ordered = sorted(selected, key=lambda s: (0 if instruments.is_index(s) else 1 if s in major else 2,
+                                                  state['symbols'].get(s, {}).get('lastAttemptAt', ''), s))
         for index, symbol in enumerate(ordered, 1):
             if job.time_left() < 30: break
             entry = uc.entry_of(state, symbol)
@@ -113,7 +140,9 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                 if symbol != '^TWOII' and not yahoo_ready:
                     counts['failed'] += 1
                     continue
-                if bar and not old.empty and bar['date'] <= entry.get('last', ''):
+                retry_gap = bool(bar and not old.empty and
+                                 benchmark_quote_gap(symbol, entry.get('last'), bar.get('date'), now))
+                if bar and not retry_gap and not old.empty and bar['date'] <= entry.get('last', ''):
                     counts['unchanged'] += 1
                     continue
                 frame = None
@@ -121,7 +150,10 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     start = old.index[-1].date() if not old.empty else now.date().replace(year=now.year-2, day=1)
                     fresh = archive_tpex_index.history(start, now, job.net, time_left=job.time_left, sleep=sleep)
                     frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
-                if bar and not old.empty and uc.is_complete(entry) and uc.session_done(bar['date'], market, now):
+                foreign = foreign_index_exchange(symbol)
+                quote_closed = bar and (pd.Timestamp(bar['date']) in completed_sessions(foreign, now, settle_minutes=30)
+                                        if foreign else uc.session_done(bar['date'], market, now))
+                if quote_closed and not retry_gap and not old.empty and uc.is_complete(entry):
                     bar = {**bar, 'reference': bar.get('previousClose')}
                     action, row = uc.snapshot_action(entry, bar, uc.TradingCalendar([]), market)
                     if action == 'append' and row and not integrity.violation(dict(zip(uc.PRICE_COLUMNS, row[1:], strict=False))):
@@ -134,12 +166,33 @@ def refresh(archive_dir, cache_dir, budget=300, now=None, net=None, selected=Non
                     counts['charts'] += 1
                     if fresh.empty:
                         raise ValueError('no data from source: no valid completed sessions')
-                    frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
+                    if retry_gap:
+                        # Never replace accepted rows in a gap repair. Only a chart that agrees on the
+                        # recent archived closes may add to them.
+                        shared = old.index.intersection(fresh.index)[-recent.WINDOW:]
+                        if shared.empty or (abs(fresh.Close[shared] / old.Close[shared] - 1) > .001).any():
+                            raise ValueError('native chart cannot verify the existing close')
+                        expected = completed_sessions(CALENDARS.get(symbol, 'XNYS'), now, settle_minutes=30)
+                        expected = expected[expected > old.index[-1]]
+                        added = fresh.loc[fresh.index.isin(expected)]
+                        # Yahoo may never fill a session (2026-12-22): after WAIT_SESSIONS the archive goes on without it.
+                        left = expected[~expected.isin(added.index)]
+                        if len(left):
+                            print(f"Archive instruments: {symbol} chart has no bar for {', '.join(left.strftime('%Y-%m-%d'))}")
+                            waiting = left[left >= expected[-WAIT_SESSIONS:][0]]
+                            if len(waiting):
+                                added = added.loc[added.index < waiting[0]]
+                        if added.empty:
+                            counts['unchanged'] += 1
+                            continue
+                        frame = uc.merge_incremental(old, uc._volume_source_frame(added))
+                    else:
+                        frame = uc.merge_incremental(old, fresh) if not old.empty else fresh
                 if frame.empty:
                     raise ValueError('no data from source: no valid completed sessions')
                 if initial_shanghai and not instruments.has_shanghai_seed_history(frame.index, now):
                     raise ValueError('Shanghai initial history does not cover the 1Y and YTD references')
-                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if market in ('CN', 'AU') else job.closed_dates(market))
+                frame = uc.write_bars(path, frame, now=now, exclude_dates=() if foreign or market in ('CN', 'AU') else job.closed_dates(market))
                 uc.record_frame(state, symbol, frame, now.date().isoformat(), full=not uc.is_complete(entry), verified=True)
                 counts['appended'] += 1
             except Exception as exc:

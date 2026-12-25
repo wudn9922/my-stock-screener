@@ -208,6 +208,48 @@ def tw_industry_name(value, unknown=None):
 TW_CODE = re.compile(r"^[1-9][0-9]{3}$")
 
 
+def _paid_in_capital(record):
+    return number(
+        first_matching(record, r"實收資本額")
+        or first_value(record, "Paidin.Capital.NTDollars", "PaidInCapital", "PaidinCapital", "Capital")
+    )
+
+
+def _effective_par(record, shares):
+    """實收資本額 ÷ 已發行股數：面額變更不動資本額，現金增資與私募則維持原面額。缺資料回傳 None。"""
+    capital = _paid_in_capital(record)
+    return round(capital / shares, 4) if capital and capital > 0 and shares else None
+
+
+SPLIT_SHARE_JUMP = 1.5
+SPLIT_SHARE_TOLERANCE = 0.02
+
+
+def pending_split_multiple(listed, custody, par):
+    """
+    公司基本資料的股數比集保總股數多出整齊倍數（2、2.5、4…），且資本額除以股數已低於 10 元面額：
+    面額變更已登記，新股可能尚未換發。回傳倍數；現金增資、私募（面額不變）與一般差距回傳 None。
+    """
+    if not listed or not custody or listed / custody < SPLIT_SHARE_JUMP or (par is not None and par >= 9.9):
+        return None
+    ratio = listed / custody
+    multiple = round(ratio * 2) / 2
+    return multiple if multiple >= 2 and abs(ratio / multiple - 1) <= SPLIT_SHARE_TOLERANCE else None
+
+
+def custody_shares(document):
+    """tw-chips.json（集保戶股權分散表第 17 級）→ {symbol: (最新資料日, 集保總股數)}。"""
+    stocks = document.get("stocks") if isinstance(document, dict) else None
+    result = {}
+    for symbol, item in (stocks.items() if isinstance(stocks, dict) else ()):
+        history = item.get("largeHolders") if isinstance(item, dict) else None
+        latest = history[-1] if isinstance(history, list) and history else None
+        total = latest.get("totalShares") if isinstance(latest, dict) else None
+        if type(total) is int and total > 0 and isinstance(latest.get("date"), str):
+            result[symbol] = (latest["date"], total)
+    return result
+
+
 def _shares_from_record(record):
     """已發行普通股數；沒有明確欄位時以實收資本額 ÷ 每股面額 − 特別股推算；都沒有回傳 None。"""
     explicit = number(
@@ -222,10 +264,7 @@ def _shares_from_record(record):
     if explicit is not None and explicit > 0:
         return int(round(explicit))
 
-    capital = number(
-        first_matching(record, r"實收資本額")
-        or first_value(record, "Paidin.Capital.NTDollars", "PaidInCapital", "PaidinCapital", "Capital")
-    )
+    capital = _paid_in_capital(record)
     par = number(
         first_matching(record, r"普通股每股面額")
         or first_value(record, "ParValueOfCommonStock", "ParValue")
@@ -245,7 +284,7 @@ def _shares_from_record(record):
 
 def parse_tw_companies(payload, exchange, unknown_industries=None):
     """
-    t187ap03_L（exchange='TWSE'）或 mopsfin_t187ap03_O（'TPEx'）→ {symbol: {name, exchange, industry, shares}}。
+    t187ap03_L（exchange='TWSE'）或 mopsfin_t187ap03_O（'TPEx'）→ {symbol: {name, exchange, industry, shares, par}}。
     TDR、非 4 碼代號一律排除。
     """
     source = "t187ap03_L" if exchange == "TWSE" else "mopsfin_t187ap03_O"
@@ -276,11 +315,13 @@ def parse_tw_companies(payload, exchange, unknown_industries=None):
         ):
             continue
 
+        shares = _shares_from_record(record)
         items[f"{code}.{suffix}"] = {
             "name": name,
             "exchange": exchange,
             "industry": tw_industry_name(industry_raw, unknown_industries),
-            "shares": _shares_from_record(record),
+            "shares": shares,
+            "par": _effective_par(record, shares),
         }
 
     return items
@@ -495,14 +536,25 @@ def normalize_us_symbol(raw):
 
 _EXCLUDE_NAME_PATTERNS = [
     (re.compile(r"\bwarrants?\b", re.I), "warrant"),
-    (re.compile(r"\b(?:etf|etn|exchange[- ]traded)\b", re.I), "etf"),
+    (re.compile(r"\b(?:etfs?|etns?|exchange[- ]traded)\b", re.I), "etf"),
     (re.compile(r"\bfunds?\b", re.I), "fund"),
     (re.compile(r"\bpreferred\b|\bpref(?:erence)?\b|\bpfd\b|\bperpetual\b|\bcumulative\b|\bredeemable\b", re.I), "preferred"),
     (re.compile(r"%"), "fixed-income"),
     (re.compile(r"\bnotes?\b|\bdebentures?\b|\bbonds?\b|\bdue \d{4}\b|\bsenior secured\b|\bsubordinated\b", re.I), "debt"),
-    (re.compile(r"\bmunicipal\b|\bclosed[- ]end\b|\btax[- ]free\b", re.I), "fund"),
+    # Trust certificates and exchangeable notes that carry the obligor's name; the marks are upper case.
+    (re.compile(r"\b(?:ZONES|STRATS)\b|(?i:\btr(?:ust)? (?:ctfs?|certificates?)\b)"), "debt"),
+    # A federal corporation without any stock: every listed TVA security is a power bond.
+    (re.compile(r"\btennessee valley authority\b", re.I), "debt"),
+    (re.compile(r"\bmunicipals?\b|\bclosed[- ]end\b|\btax[- ](?:free|advantaged?)\b", re.I), "fund"),
+    # Registered closed-end funds (SEC assigns them no operating SIC) whose exact issuer name has no fund word.
+    (re.compile(r"^(?:asa\s+gold and precious metals|barings participation investors|central securities corp|"
+                r"destiny tech100|general american investors|pearl diver credit|pershing square usa|"
+                r"sound point meridian capital|source capital, inc|tortoise energy infrastructure|"
+                r"tri[- ]continental corp)", re.I), "fund"),
+    (re.compile(r"\bgabelli\b[^|]*\b(?:trust|utility)\b|\broyce\b[^|]*\btrust\b", re.I), "fund"),
     (re.compile(r"\b(?:income|credit|dividend|yield|treasury|opportunit(?:y|ies)|municipal|bond)\b[^|]*\btrust\b", re.I), "fund"),
-    (re.compile(r"\bacquisition (?:corp(?:oration)?|co|company|ltd|limited|inc)\b|\bblank check\b", re.I), "spac"),
+    (re.compile(r"acquisitions?(?: (?:[ivx]+|\d+))? (?:corp(?:oration)?|co|company|ltd|limited|inc)\b"
+                r"|\bblank check\b|\bspac\b", re.I), "spac"),
     (re.compile(r"\bwhen[- ]issued\b|\bwhen issued\b", re.I), "when-issued"),
     (re.compile(r"\bcontingent value\b|\bescrow\b|\btest (?:stock|issue)\b", re.I), "other"),
 ]
@@ -580,12 +632,42 @@ def _current_directory(text, today):
 _BLANK_CHECK = re.compile(r"^(?:blank[ -]checks?(?: (?:companies|corporations))?|"
                           r"special purpose acquisition (?:companies|company|corporations|corporation))$", re.I)
 _UNCLASSIFIED = {"", "miscellaneous", "other", "unknown", "n/a"}
+# Nasdaq screener label of SIC 6726/6733 investment trusts; BDCs, REITs and royalty trusts have their own labels.
+_FUND_INDUSTRY = "trusts except educational religious and charitable"
+# A blank-check share redeems at its trust value, so it trades here until the merger closes.
+SPAC_TRUST_PRICE = (9.5, 11.5)
 _SEC_NAME_TAIL = re.compile(r"(?:\s*/\s*[a-z]{2,8}/?|\s*\([^)]*\))+\s*$", re.I)
 SEC_BLANK_CHECK_SIC = 6770
 
 
+_LEGAL_FORMS = {"corporation": "corp", "company": "co", "limited": "ltd", "incorporated": "inc"}
+
+
 def _issuer_key(value):
-    return re.sub(r"[^a-z0-9]", "", clean_us_name(value).casefold())
+    # SEC writes "Apex Treasury Corp" where the exchange writes "Apex Treasury Corporation".
+    words = re.findall(r"[a-z0-9]+", clean_us_name(value).casefold())
+    return "".join(_LEGAL_FORMS.get(word, word) for word in words)
+
+
+def _sec_receipts(progress):
+    """Yields (Yahoo symbol, cik, sic, entity name) from the stored SEC submissions receipts."""
+    issuers = progress.get("issuers") if isinstance(progress, dict) else None
+    for cik, issuer in (issuers.items() if isinstance(issuers, dict) else ()):
+        evidence = issuer.get("screeningEvidence") if isinstance(issuer, dict) else None
+        if not isinstance(evidence, dict) or evidence.get("cik") != cik:
+            continue
+        sic, name, tickers = evidence.get("sic"), evidence.get("entityName"), evidence.get("submissionsTickers")
+        if type(sic) is not int or not isinstance(tickers, list):
+            continue
+        for ticker in tickers:
+            symbol = normalize_us_symbol(ticker) if isinstance(ticker, str) else None
+            if symbol:
+                yield symbol, cik, sic, name
+
+
+def sec_operating_symbols(progress):
+    """Tickers whose SEC receipt shows an operating SIC; a stale Nasdaq "Blank Checks" label never drops them."""
+    return {symbol for symbol, _, sic, _ in _sec_receipts(progress) if sic not in (0, SEC_BLANK_CHECK_SIC)}
 
 
 def sec_blank_check_issuers(progress):
@@ -596,46 +678,47 @@ def sec_blank_check_issuers(progress):
     The screen stores the SEC submissions receipt per CIK. A ticker listed by
     several CIKs with different SIC codes is ambiguous and never returned.
     """
-    issuers = progress.get("issuers") if isinstance(progress, dict) else None
-    if not isinstance(issuers, dict):
-        return {}
     seen = {}
-    for cik, issuer in issuers.items():
-        evidence = issuer.get("screeningEvidence") if isinstance(issuer, dict) else None
-        if not isinstance(evidence, dict) or evidence.get("cik") != cik:
-            continue
-        sic, name, tickers = evidence.get("sic"), evidence.get("entityName"), evidence.get("submissionsTickers")
-        if type(sic) is not int or not isinstance(tickers, list):
-            continue
+    for symbol, cik, sic, name in _sec_receipts(progress):
         receipt = ({"cik": cik, "name": _SEC_NAME_TAIL.sub("", name).strip()}
                    if sic == SEC_BLANK_CHECK_SIC and isinstance(name, str) and name.strip() else None)
-        for ticker in tickers:
-            symbol = normalize_us_symbol(ticker) if isinstance(ticker, str) else None
-            if symbol:
-                seen.setdefault(symbol, []).append(receipt)
+        seen.setdefault(symbol, []).append(receipt)
     return {symbol: rows[0] for symbol, rows in seen.items() if len(rows) == 1 and rows[0]}
 
 
-def _directory_exclusion(name, peer, sec_receipt=None):
+def _directory_exclusion(name, peer, sec_receipt=None, sec_operating=None):
+    """
+    peer: this run's screener row ({} when the screener lacks the symbol), None without a same-day directory
+    and screener. sec_operating: whether SEC shows an operating SIC, None when the SEC screen is unavailable.
+    """
     original = us_exclusion_reason(name)
-    # Current source names must identify the same issue. An old SPAC ticker can
-    # already belong to a different named operating company after a transaction.
     identity = _issuer_key(name)
-    if not peer or not identity or _issuer_key(peer.get("name")) != identity:
+    if peer is None or not identity:
         return original
     industry = peer.get("industry")
     value = industry.strip() if isinstance(industry, str) else ""
     listed_blank_check = bool(_BLANK_CHECK.fullmatch(value))
+    unclassified = value.casefold() in _UNCLASSIFIED
+    at_trust_value = SPAC_TRUST_PRICE[0] <= (number(peer.get("lastSale")) or 0) <= SPAC_TRUST_PRICE[1]
     # A new exclusion needs SEC's own SIC 6770 for the same issuer name. The
     # cached SEC receipt can predate a merger, so this run's screener must not
-    # show an operating industry for it; a name pattern alone never adds one.
+    # show an operating industry for it, unless the share still trades at trust value.
     if (sec_receipt and _issuer_key(sec_receipt.get("name")) == identity
-            and (listed_blank_check or value.casefold() in _UNCLASSIFIED)):
+            and (listed_blank_check or unclassified or at_trust_value)):
         return "spac-classification" if original in (None, "spac") else original
-    if listed_blank_check or sec_receipt:
+    # The remaining rules use the peer's own fields, so its name must be the same
+    # issue. An old SPAC ticker can already belong to a different operating company.
+    peer_name = _issuer_key(peer.get("name"))
+    if peer_name and (peer_name.startswith(identity) or identity.startswith(peer_name)) and original is None:
+        if value.casefold() == _FUND_INDUSTRY and not _REAL_ASSET_TRUST.search(name):
+            return "fund"
+        # Too new for the SEC screen: the label alone can outlive a merger, the trust price does not.
+        if listed_blank_check and sec_operating is False and at_trust_value:
+            return "spac-classification"
+    if peer_name != identity or listed_blank_check or sec_receipt:
         return original
     if original == "spac" and peer.get("sector") and peer.get("marketCap") and peer.get("lastSale"):
-        if value.casefold() not in _UNCLASSIFIED:
+        if not unclassified and not at_trust_value:
             return None  # corroborated operating issuer; a legacy name is not a listing type
     return original
 
@@ -659,11 +742,12 @@ def _confirmed_common(row, screener):
 
 
 def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=None, today=None,
-                    sec_blank_checks=None):
+                    sec_blank_checks=None, sec_operating=None):
     """
     nasdaqlisted.txt + otherlisted.txt → {symbol: {name, exchange}}。
     excluded（dict）累計排除原因：test / etf / symbol / 名稱規則的原因。
     sec_blank_checks：sec_blank_check_issuers() 的 SEC SIC 6770 收據，只在同次目錄新鮮時使用。
+    sec_operating：SEC 顯示為營運公司（非 6770）的代號；沒有 SEC 篩選資料時為空。
     """
     sec_blank_checks = sec_blank_checks or {}
     items = {}
@@ -683,6 +767,11 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
 
     corroborate = current_screener and _current_directory(nasdaq_text, today)
     corroborate_other = current_screener and _current_directory(other_text, today)
+
+    def exclusion(name, symbol, corroborated):
+        return _directory_exclusion(name, current_screener.get(symbol) or {} if corroborated else None,
+                                    sec_blank_checks.get(symbol), symbol in sec_operating if sec_operating else None)
+
     for row in nasdaq_rows:
         if row.get("Test Issue") == "Y":
             drop("test")
@@ -694,8 +783,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
 
         name = row.get("Security Name", "")
         symbol = normalize_us_symbol(row.get("Symbol", ""))
-        reason = _directory_exclusion(name, current_screener.get(symbol) if corroborate else None,
-                                      sec_blank_checks.get(symbol))
+        reason = exclusion(name, symbol, corroborate)
 
         if reason and not (reason == "when-issued" and corroborate and _confirmed_common(row, current_screener)):
             drop(reason)
@@ -724,8 +812,7 @@ def parse_us_listed(nasdaq_text, other_text, excluded=None, *, current_screener=
 
         name = row.get("Security Name", "")
         symbol = normalize_us_symbol(row.get("ACT Symbol") or row.get("CQS Symbol") or "")
-        reason = _directory_exclusion(name, current_screener.get(symbol) if corroborate_other else None,
-                                      sec_blank_checks.get(symbol))
+        reason = exclusion(name, symbol, corroborate_other)
 
         if reason:
             drop(reason)

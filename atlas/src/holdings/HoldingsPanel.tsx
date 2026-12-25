@@ -27,7 +27,7 @@ import './holdings.css';
 import { MexcPanel } from './MexcPanel';
 import { MexcFuturesPanel } from './MexcFuturesPanel';
 import { HoldingPosition } from './HoldingPosition';
-import { holdingChartTarget, mexcChartTarget, type HoldingChartTarget } from './chartTarget';
+import { holdingChartTarget, mexcChartTarget, targetLabel, type HoldingChartTarget } from './chartTarget';
 import { ALL_ACCOUNTS, holdingsViewPreference, resolveView } from './viewPreference';
 import { DividendCashflowCard } from './DividendCashflowCard';
 import { SwingCheckCard } from './SwingCheckCard';
@@ -35,7 +35,7 @@ import { PositionHistory } from './PositionHistory';
 import { MexcPrincipal } from './MexcPrincipal';
 import { exchangeMetrics } from './mexcMetrics';
 import { HoldingsTotals } from './HoldingsTotals';
-import { accountPrincipal, principalByCurrency } from './principal';
+import { accountPrincipal, adjustedPrincipal, principalByCurrency, sharedCapital, sharesCapital } from './principal';
 import { useOwnedCashLedgers } from './useOwnedCashLedgers';
 import { PrincipalSummary, PrincipalGroupSummary, PrincipalSettings } from './PrincipalSummary';
 import { retainQuotes, retainRates } from './quoteRetention';
@@ -168,16 +168,18 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
   const symbols = [...new Set(document.accounts.flatMap((entry) => entry.holdings.map((h) => h.symbol)))]
     .sort()
     .join(',');
+  // Contract equity is converted with the same rates, even when nothing is held in spot.
+  const needsRates = mexcSnapshot.state.connections.length > 0;
   useEffect(() => {
     const controller = new AbortController();
-    if (!symbols) {
+    if (!symbols && !needsRates) {
       setQuoteBook({ quotes: {}, retained: [] });
       setRates([]);
       setQuotesBusy(false);
       return;
     }
     setQuotesBusy(true);
-    void loadHoldingQuotes(symbols.split(','), controller.signal)
+    void loadHoldingQuotes(symbols ? symbols.split(',') : [], controller.signal)
       .then((result) => {
         if (!controller.signal.aborted) {
           setQuoteBook((previous) => retainQuotes(previous.quotes, result.quotes));
@@ -191,7 +193,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         if (!controller.signal.aborted) setQuotesBusy(false);
       });
     return () => controller.abort();
-  }, [symbols]);
+  }, [symbols, needsRates]);
   const validDiscount = /^(?:0(?:\.\d{1,4})?|1(?:\.0{1,4})?)$/.test(discount);
   const costs = {
     enabled: net && validDiscount,
@@ -249,10 +251,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       return [
         [
           c.accountId,
-          exchangeMetrics(account.principal, c, mexcSnapshot.accountFutures[c.accountId], {
+          exchangeMetrics(adjustedPrincipal(account), c, mexcSnapshot.accountFutures[c.accountId], {
             failed: mexcSnapshot.futuresErrors[c.accountId],
             spotFailed: !!mexcSnapshot.accountErrors[c.accountId],
-            uncapturedSpot: mexcSnapshot.accountSkippedAssets[c.accountId] !== 0,
+            skippedAssets: mexcSnapshot.accountSkippedAssets[c.accountId] ?? null,
+            skippedValue: mexcSnapshot.accountSkippedValues[c.accountId],
             retained: mexcSnapshot.accountRetainedQuotes[c.accountId],
             futuresAt: mexcSnapshot.futuresUpdatedAt[c.accountId],
             history: mexcSnapshot.accountHistory[c.accountId],
@@ -261,6 +264,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       ];
     }),
   );
+  const shared = sharedCapital(document.accounts);
   const principalGroups = principalByCurrency(
     document.accounts.map((entry) => entry.account).filter((a) => !exchangeAccounts.has(a.id)),
     all,
@@ -293,13 +297,13 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
     .sort((a, b) => a.holding.symbol.localeCompare(b.holding.symbol));
   // Chart prev/next follows what is on screen: the viewed account, or every account in 全部帳號.
   const chartListName = selected ? `${selected.account.name} 持股` : '全部帳號持股';
-  const openTarget = (target: HoldingChartTarget | null) => {
+  const openTarget = (target: HoldingChartTarget | null, fromTotal = false) => {
     if (!target) return;
     if (target.kind === 'world') navigate({ page: 'world', view: 'commodities' });
     else if (target.kind === 'mexc') navigate({ page: 'mexc', market: target.market, pair: target.pair });
     else {
       // Use the resolved stock tickers, not token/contract IDs; never include a crypto pair in the stock navigator.
-      const stocks = shownAccounts.flatMap(({ account }) => {
+      const stocks = (fromTotal ? document.accounts : shownAccounts).flatMap(({ account }) => {
         const futures = account.broker === 'mexc' &&
           mexcSnapshot.state.connections.some(c => c.accountId === account.id) && mexcSnapshot.accountFutures[account.id];
         const targets = [
@@ -308,7 +312,7 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
         ];
         return targets.flatMap(item => item?.kind === 'chart' ? [{ symbol: item.symbol }] : []);
       });
-      openChart({ symbol: target.symbol, list: chartList(chartListName, stocks) });
+      openChart({ symbol: target.symbol, list: chartList(fromTotal ? '全部帳號持股' : chartListName, stocks) });
     }
   };
   const blocked = snapshot.loading || !!snapshot.error || busy || mexcSnapshot.busy;
@@ -421,8 +425,9 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       {shownAccounts.map((entry) => {
         const accountRows = rowsOf(entry.account.id);
         const accountHidden = hiddenRows.filter((row) => row.holding.accountId === entry.account.id);
-        const principal = accountPrincipal(entry.account, accountRows, pendingAccounts,
-          cashLedgers.get(entry.account.id), evaluated);
+        // Shared Taiwan capital covers every Taiwan position, so it is only correct against all of them.
+        const principal = entry === shared?.owner ? principalGroups.get(entry.account.currency)
+          : accountPrincipal(entry.account, accountRows, pendingAccounts, cashLedgers.get(entry.account.id), evaluated);
         const exchange = exchangeAccounts.get(entry.account.id);
         return (
           <section
@@ -435,7 +440,12 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             </h3>
             {!exchange && principal && <PrincipalSummary account={entry.account} metrics={principal} disabled={blocked}
               confirmBoundary={(ref,since,included)=>store.confirmCashBoundary(entry.account.id,ref,since,included)}
-              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)} />}
+              initialize={(cash,id)=>store.initializeCash(entry.account.id,cash,id)}
+              setTotal={async (total) => {
+                setBusy(true);
+                try { await store.setPrincipal(entry.account.id, total); setMessage('已改用台股總資金計算。'); }
+                finally { setBusy(false); }
+              }} />}
             {entry.account.broker === 'mexc' &&
               mexcSnapshot.state.connections.some((c) => c.accountId === entry.account.id) && (
                 <MexcFuturesPanel
@@ -492,6 +502,12 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
             failed: mexcSnapshot.futuresErrors[c.accountId],
             at: mexcSnapshot.futuresUpdatedAt[c.accountId],
           }))}
+          renderContractSymbol={(pair) => {
+            const target = mexcChartTarget('futures', pair, mexcCatalog);
+            return target ? <button type="button" className="text-button holdings-symbol"
+              title={targetLabel(target)} aria-label={`持股總計：${pair}，${targetLabel(target)}`}
+              onClick={() => openTarget(target, true)}>{pair}</button> : pair;
+          }}
           pending={pendingAccounts.size > 0}
           hidden={hiddenRows.length}
           principalGroups={principalGroups}
@@ -917,6 +933,11 @@ export function HoldingsPanel({ openChart, navigate }: Pick<PageProps, 'openChar
       {selected && (
         <section className="console-card" aria-label="帳戶設定">
           <PrincipalSettings key={selected.account.id + ':' + (selected.account.principal ?? '')} account={selected.account}
+            sharedFrom={shared?.sharing.includes(selected) ? shared.owner.account.name : undefined}
+            alsoSet={sharesCapital(selected.account.currency) && selected.account.principal !== undefined
+              && document.accounts.some(({ account }) => account.id !== selected.account.id && sharesCapital(account.currency) && account.principal !== undefined)}
+            linked={cashLedgers.has(selected.account.id)}
+            exchange={exchangeAccounts.has(selected.account.id)}
             disabled={blocked || editing || creating || connecting || mexcSnapshot.loading}
             onAdjust={async (adjustment) => {
               setBusy(true);

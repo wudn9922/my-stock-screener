@@ -32,7 +32,7 @@ jobs:
     needs: delivery-slot
     if: ${{ !cancelled() && (needs.delivery-slot.result == 'skipped' || (needs.delivery-slot.result == 'success' && needs.delivery-slot.outputs.skip == 'false')) }}
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -71,6 +71,23 @@ jobs:
       - name: "Scheduled delivery receipt ${{ needs.delivery-slot.outputs.slot }}"
         if: needs.delivery-slot.outputs.slot != '' && steps.publish_margin.outcome == 'success'
         run: echo 'Scheduled delivery publication was verified.'
+      # 散戶正二買超要用上面剛更新的加權指數；放在最後，失敗時不影響融資溫度發布。
+      - name: Fetch and build retail leveraged ETF buying
+        run: python scripts/retail_leverage.py update
+      - name: Commit retail leveraged ETF buying
+        run: |
+          git add research_data/retail_leverage docs/report/retail-leverage.json
+          if git diff --cached --quiet; then
+            echo 'No data changes (holiday or already current).'
+            exit 0
+          fi
+          git commit -m 'data: update retail leveraged ETF buying'
+          for attempt in 1 2 3; do
+            git pull --rebase
+            if git push; then exit 0; fi
+            sleep $((attempt * 10))
+          done
+          exit 1
   notify-system-failure:
     needs: ["delivery-slot", "update"]
     if: ${{ always() && github.event_name != 'pull_request' && github.event_name != 'pull_request_target' && (failure() || cancelled()) }}

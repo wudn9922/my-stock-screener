@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Manually refresh public US 10-K segment evidence; daily AI reads only the cache."""
+"""Refresh public US 10-K segment evidence; the analysis itself reads only the cache.
+
+A full refresh is manual and local. The scheduled analysis runs `--due` first: only stocks
+without a filing, or whose financial statements moved to another fiscal year, are looked up,
+through the shared EDGAR client and its cooldown.
+"""
 from __future__ import annotations
 
 import argparse
@@ -98,6 +103,26 @@ class Client:
             return bytes(body)
 
 
+class EdgarClient(Client):
+    """The scheduled run's client: declared contact, paced requests and the shared cooldown."""
+    def __init__(self, http, budget, *, clock=time.monotonic):
+        super().__init__(None, None, budget, clock=clock)
+        self.http = http
+
+    def get(self, url):
+        from build_sec_radar import Cooldown, SourceError
+        self.remaining()
+        try:
+            body = self.http.get(url)
+        except Cooldown as error:
+            raise StopFetch(str(error)) from error
+        except SourceError as error:  # this request failed; the next one may not
+            raise pe.Invalid(str(error)) from error
+        if len(body) > MAX_BYTES:
+            raise pe.Invalid("SEC response exceeds size limit")
+        return body
+
+
 def read_existing(path):
     if not path.exists():
         return {}
@@ -118,7 +143,15 @@ def refresh_priority(symbol, company, rows):
         return (1, row["filed"], symbol)
     if row.get("parser", 1) < pe.SEGMENT_PARSER_VERSION and not pe.usable_segment_facts(row):
         return (2, row["filed"], symbol)
-    return (3, row["filed"], symbol)
+    if "productSales" not in row:  # read before sales by product were kept
+        return (3, row["filed"], symbol)
+    return (4, row["filed"], symbol)
+
+
+def due(selected, rows):
+    """US stocks whose filing row is missing, unreadable, from another fiscal year, or without sales by product."""
+    return {symbol: company for symbol, company in selected.items()
+            if company["market"] == "US" and refresh_priority(symbol, company, rows)[0] in (0, 1, 3)}
 
 
 def refresh(selected, ciks, path, client, current):
@@ -140,6 +173,7 @@ def refresh(selected, ciks, path, client, current):
                     continue
                 old = rows.get(symbol)
                 if (pe.valid_segment_row(old) and old["cik"] == cik and old["accession"] == row["accession"]
+                        and "productSales" in old
                         and (old.get("parser") == pe.SEGMENT_PARSER_VERSION
                              or old.get("parser") == 3 and pe.usable_segment_facts(old))):
                     print(f"{symbol}: unchanged {row['accession']}", flush=True)
@@ -156,6 +190,10 @@ def refresh(selected, ciks, path, client, current):
                 if result.reason is not None:
                     row["reason"] = result.reason
                 try:
+                    row["productSales"] = pe.product_sales(body, row["periodEnd"], company["baseline"]["currency"])
+                except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
+                    row["productSales"] = {}
+                try:
                     risks, risk_reason = pe.risk_factors(body)
                 except (ValueError, TypeError, etree.LxmlError, AttributeError, IndexError):
                     risks, risk_reason = [], "risk-parse-error"
@@ -166,7 +204,7 @@ def refresh(selected, ciks, path, client, current):
                     raise pe.Invalid("invalid parsed filing")
                 rows[symbol] = row
                 changed = True
-                print(f"{symbol}: {len(result.facts)} segment facts"
+                print(f"{symbol}: {len(result.facts)} segment facts, {len(row['productSales'].get('products', {}))} products"
                       + (f" ({result.reason})" if result.reason else ""), flush=True)
             except (pe.Invalid, requests.RequestException, ValueError, KeyError, TypeError, IndexError, etree.LxmlError) as error:
                 print(f"WARNING {symbol}: failed ({type(error).__name__}); previous cache kept", flush=True)
@@ -192,14 +230,36 @@ def refresh(selected, ciks, path, client, current):
     return 2 if stopped else 0
 
 
+def refresh_due(selector, budget, out):
+    sys.path.insert(0, str(pe.ROOT / "scripts"))
+    from build_sec_radar import SecHttp
+    current = pe.now()
+    selected = due(pe.select_public(selector, current), read_existing(out))
+    print(f"US stocks whose 10-K evidence is missing, from another year or without product sales: {len(selected)}", flush=True)
+    if not selected:
+        return 0
+    ciks = cik_map(json.loads(US_SEC.read_text(encoding="utf-8")))
+    before = out.read_bytes() if out.exists() else None
+    code = refresh(selected, ciks, out, EdgarClient(SecHttp({}), budget), current)
+    # Filings read before a cooldown or the time limit are worth publishing too.
+    if out.exists() and out.read_bytes() != before and (target := os.environ.get("GITHUB_OUTPUT")):
+        with open(target, "a", encoding="utf-8") as stream:
+            print("changed=true", file=stream)
+    return code
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--selector", required=True)
     parser.add_argument("--budget", type=int, default=900)
     parser.add_argument("--out", type=Path, default=pe.US_SEGMENTS, help="write the bounded, local receipt to a chosen file")
+    parser.add_argument("--due", action="store_true",
+                        help="scheduled: only stocks without a filing for their latest fiscal year, in CI too")
     args = parser.parse_args(argv)
     if args.budget <= 0:
         parser.error("--budget must be positive")
+    if args.due:
+        return refresh_due(args.selector, args.budget, args.out)
     # The existing local-only SEC policy and User-Agent implementation are shared.
     sys.path.insert(0, str(pe.ROOT / "atlas/scripts"))
     from seed_financials_sec import refusal_reason, resolve_user_agent, UserAgentError

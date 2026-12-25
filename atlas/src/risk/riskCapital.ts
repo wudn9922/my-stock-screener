@@ -1,9 +1,10 @@
 import type { MexcFutures } from '../../../supabase/functions/user-settings/mexcFuturesContract';
 import type { MexcConnection } from '../holdings/mexc';
+import type { SkippedValue } from '../../../supabase/functions/user-settings/mexcContract';
 import { exchangeMetrics } from '../holdings/mexcMetrics';
 import { Money, decimalText, valueHolding, type CashLedgerSource, type FxRate, type HoldingAccount, type HoldingAccountState, type HoldingQuote } from '../holdings/model';
 import { portfolioTotals } from '../holdings/portfolioTotals';
-import { accountPrincipal, type CashLedgerState } from '../holdings/principal';
+import { accountPrincipal, principalByCurrency, type CashLedgerState } from '../holdings/principal';
 import { getMarketProfile } from '../market-data/MarketProfile';
 
 export type RiskMarket = 'TW' | 'US';
@@ -42,13 +43,16 @@ const LEDGER_ESTIMATE: Partial<Record<CashLedgerState, string>> = {
   unlinked: '沒有連結對帳單，以本金推算，賣出獲利未計入',
 };
 /** Reuses the holdings page's account total; never fills in a missing price or cash balance. */
-export function brokerCapital(entry: HoldingAccountState, ledger: CashLedgerSource | undefined, quotes: CapitalQuotes | null): CapitalOption {
-  const { account, holdings } = entry;
+export function brokerCapital(entry: HoldingAccountState, ledger: CashLedgerSource | undefined, quotes: CapitalQuotes | null,
+  sharing: readonly HoldingAccountState[] = []): CapitalOption {
+  const { account } = entry, holdings = [entry, ...sharing].flatMap(item => item.holdings);
   if (account.principal === undefined) return option(entry, 'unusable', `還沒設定本金，${WHERE}設定。`);
   if (holdings.some(h => h.costCurrency !== account.currency || h.symbol.includes('/') || getMarketProfile(h.symbol).currency !== account.currency))
     return option(entry, 'unusable', `有不同幣別的持股，算不出總值，${WHERE}檢查。`);
   const rows = holdings.map(holding => ({ holding, result: valueHolding(holding, quotes?.get(holding.symbol)) }));
-  const metrics = accountPrincipal(account, rows, undefined, ledger)!;
+  const metrics = sharing.length
+    ? principalByCurrency([account, ...sharing.map(item => item.account)], rows, undefined, new Map(ledger ? [[account.id, ledger]] : [])).get(account.currency)!
+    : accountPrincipal(account, rows, undefined, ledger)!;
   if (metrics.ledgerStatus === 'loading') return option(entry, 'loading', '讀取中');
   if (metrics.ledgerStatus === 'basis') return option(entry, 'unusable', `尚未設定券商現金起點，${WHERE}設定。`);
   if (metrics.cash === null) return option(entry, 'unusable', metrics.ledgerStatus === 'unreconciled'
@@ -62,7 +66,7 @@ export function brokerCapital(entry: HoldingAccountState, ledger: CashLedgerSour
   const dated = holdings.some(h => quotes.get(h.symbol)?.dated);
   if (metrics.verifiedAccountTotal !== null && !dated)
     return option(entry, 'verified', '現金＋持股按收盤價估值', metrics.total, metrics.cash);
-  const reasons = [LEDGER_ESTIMATE[metrics.ledgerStatus], dated && '部分持股只有較早的收盤價'].filter(Boolean);
+  const reasons = [LEDGER_ESTIMATE[metrics.ledgerStatus], sharing.length && `含共用總資金的 ${sharing.length} 個台股帳戶，那些帳戶的賣出獲利未計入`, dated && '部分持股只有較早的收盤價'].filter(Boolean);
   return option(entry, 'estimated', reasons.join('；'), metrics.total, metrics.cash);
 }
 
@@ -75,6 +79,7 @@ export interface MexcCapitalState {
   spotFailed?: boolean;
   /** Assets the last sync could not price; unknown until this page has synced once. */
   skippedAssets?: number;
+  skippedValue?: SkippedValue | null;
   retainedQuotes?: readonly string[];
 }
 /** MEXC equity in USD. `rates` null = still loading; a missing USDT or USD rate never becomes 1:1. */
@@ -87,8 +92,8 @@ export function mexcCapital(entry: HoldingAccountState, state: MexcCapitalState,
   if (!futures && !state.futuresFailed) return option(entry, 'loading', '讀取中');
   if (futures?.status === 'no-permission') return option(entry, 'unusable', `MEXC 金鑰不能讀取合約權益，算不出總值，${WHERE}更新金鑰。`);
   if (state.futuresFailed || futures?.status !== 'ok') return option(entry, 'unusable', 'MEXC 合約權益讀取失敗，請稍後再試。');
-  if (state.skippedAssets) return option(entry, 'unusable', `MEXC 有 ${state.skippedAssets} 種資產無法估價，算不出總值。`);
-  const { total, cash } = exchangeMetrics(entry.account.principal, connection, futures, { retained: state.retainedQuotes });
+  if (state.skippedAssets && !state.skippedValue) return option(entry, 'unusable', `MEXC 有 ${state.skippedAssets} 種資產無法估價，算不出總值。`);
+  const { total, cash, skipped } = exchangeMetrics(entry.account.principal, connection, futures, { retained: state.retainedQuotes, skippedAssets: state.skippedAssets, skippedValue: state.skippedValue });
   if (total === null || cash === null) return option(entry, 'unusable', `MEXC 部分幣種缺少最新報價，${WHERE}重新同步。`);
   if (!rates) return option(entry, 'loading', '讀取中');
   const { factor } = portfolioTotals([], [], rates);
@@ -97,7 +102,8 @@ export function mexcCapital(entry: HoldingAccountState, state: MexcCapitalState,
   if (new Money(total).lte(0)) return option(entry, 'unusable', 'MEXC 總值是 0。');
   const synced = new Intl.DateTimeFormat('zh-TW', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: 'Asia/Taipei' })
     .format(Date.parse(connection.syncedAt));
-  return option(entry, 'estimated', `1 USDT ＝ ${new Money(factor).toFixed(4)} USD；現貨 ${synced} 同步${state.skippedAssets === undefined ? '，不支援的幣種未計入' : ''}`, usd(total), usd(cash));
+  return option(entry, 'estimated', `1 USDT ＝ ${new Money(factor).toFixed(4)} USD；現貨 ${synced} 同步${state.skippedAssets === undefined ? '，不支援的幣種未計入'
+    : skipped?.unpriced ? `，${skipped.unpriced} 種資產沒有報價、未計入` : ''}`, usd(total), usd(cash));
 }
 
 export const usable = (o: CapitalOption) => o.amount !== null && (o.status === 'verified' || o.status === 'estimated');

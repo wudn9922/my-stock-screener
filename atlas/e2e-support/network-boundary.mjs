@@ -50,6 +50,8 @@ export async function networkBoundary() {
   const violations = new Map();
   const refusedTunnels = new Map();
   const fixtureTraffic = new Map();
+  const unanswered = new Set();
+  const violating = new WeakSet();
   const servedByFixture = new WeakSet();
   const tally = (map, key) => map.set(key, (map.get(key) ?? 0) + 1);
   function record(label) {
@@ -94,6 +96,7 @@ export async function networkBoundary() {
     },
     async register(context) {
       await context.route(needsMock, async (route) => {
+        violating.add(route.request());
         record(label(new URL(route.request().url())));
         await route.abort('blockedbyclient');
       });
@@ -107,6 +110,15 @@ export async function networkBoundary() {
           if (url.protocol === 'https:' && !loopback.has(url.hostname)) tally(fixtureTraffic, url.host);
         } catch { /* unparsable URLs explain nothing */ }
       });
+      // A page that navigates away drops its mocked requests, although their speculative CONNECT may already
+      // have reached the proxy: Chromium reports nothing more about them, WebKit reports them as cancelled.
+      // What is left here at the end was taken by a route of the test: an unmocked request is a violation
+      // of its own (recorded above), and a mock that aborts has another error text.
+      context.on('request', (request) => unanswered.add(request));
+      context.on('requestfinished', (request) => unanswered.delete(request));
+      context.on('requestfailed', (request) => {
+        if (!/cancelled|net::ERR_ABORTED/i.test(request.failure()?.errorText ?? '')) unanswered.delete(request);
+      });
     },
     // WebKit and Chromium may speculatively CONNECT before Playwright completes
     // an HTTPS mock. A fixture actually served in this test can explain one
@@ -117,18 +129,21 @@ export async function networkBoundary() {
       if (base.protocol !== 'https:' || base.origin !== origin) throw new Error('Invalid HTTPS fixture origin');
       await target.route((url) => url.origin === origin && matches(url), async (route) => {
         const result = await respond(new URL(route.request().url()));
+        servedByFixture.add(route.request());
         if (result === 'abort') await route.abort('blockedbyclient');
-        else {
-          servedByFixture.add(route.request());
-          await route.fulfill(result);
-        }
+        else await route.fulfill(result);
         tally(fixtureTraffic, base.host);
       });
     },
     assertClean() {
       const unexplained = new Map(violations);
+      const leftBehind = new Map();
+      for (const request of unanswered) {
+        const url = new URL(request.url());
+        if (url.protocol === 'https:' && !violating.has(request) && !servedByFixture.has(request)) tally(leftBehind, url.host);
+      }
       for (const [authority, count] of refusedTunnels) {
-        const remaining = count - (fixtureTraffic.get(authority) ?? 0);
+        const remaining = count - (fixtureTraffic.get(authority) ?? 0) - (leftBehind.get(authority) ?? 0);
         if (remaining <= 0) continue;
         const host = safeHost(new URL('https://' + authority));
         const key = host + ' (TLS tunnel blocked before any path was sent)';

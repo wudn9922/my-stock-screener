@@ -335,6 +335,34 @@ class RefreshTest(unittest.TestCase):
         self.assertLess(stats["requested"], 10)
         self.assertEqual(stats["pending"], 10)
 
+    TTD_Q = [["2025-06-30", 18.0, 694039000], ["2025-09-30", 0.23, 739433000], ["2025-12-31", 39.0, 846791000],
+             ["2026-03-31", 8.0, 688857000], ["2026-06-30", 14.0, 715057000], ["2026-09-30", 0.08, 735965000]]
+
+    def ttd(self, sources="sec", eps=(0.18, 0.39, 0.08, 0.14)):
+        ends = ["2025-06-30", "2025-12-31", "2026-03-31", "2026-06-30"]
+        return growth.reported_eps({"currency": "USD", "quarterly": {
+            "end": ends, "src": [sources] * 4, "values": {"epsDiluted": list(eps), "epsBasic": list(eps)}}})
+
+    def test_eps_in_cents_is_corrected_in_stored_and_fetched_records(self):
+        stored = growth.build_growth_record(self.TTD_Q, "diluted", "2026-10-08")
+        fetched = {"timeseries": {"result": [{"meta": {"type": ["quarterlyDilutedEPS"]}, "quarterlyDilutedEPS": [
+            {"asOfDate": end, "currencyCode": "USD", "reportedValue": {"raw": eps}} for end, eps, _ in self.TTD_Q]}]}}
+        for symbols, items in ((["TTD"], {"TTD": stored}), (["TTD"], {})):
+            document, stats = growth.run_refresh(symbols, {"source": growth.SOURCE, "items": items}, lambda _: fetched, NOW, 10,
+                                                 delay=0, sleep=lambda _: None, reported=lambda _: self.ttd())
+            record = document["items"]["TTD"]
+            self.assertEqual([row[1] for row in record["q"]], [0.18, 0.23, 0.39, 0.08, 0.14, 0.08])
+            self.assertEqual(record["epsYoY"][:2], [-65.2, -22.2])
+            self.assertEqual(stats["corrected"], ["TTD"])
+
+    def test_cents_need_the_same_quarter_and_a_sec_figure(self):
+        stored = growth.build_growth_record(self.TTD_Q, "diluted", "2026-10-08")
+        dropped = growth.correct_cents(stored, self.ttd("yahoo"))
+        self.assertEqual([row[1] for row in dropped["q"]], [None, 0.23, None, None, None, 0.08])
+        self.assertEqual(dropped["checkedAt"], "2026-10-08")
+        for reported in ({}, self.ttd(eps=(18.0, 39.0, 8.0, 14.0)), self.ttd(eps=(9.0, 3.0, 1.0, -0.14)), self.ttd(eps=(0, None, 0, None))):
+            self.assertIs(growth.correct_cents(stored, reported), stored)
+
     def test_ignores_previous_from_other_source(self):
         previous = self.previous_doc()
         previous["source"] = "Something else"

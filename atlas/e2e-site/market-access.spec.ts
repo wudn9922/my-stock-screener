@@ -52,6 +52,22 @@ test('signed out: 自選, 市場, 選股 and 個股 never call market-chart; unp
   expect(requests.map((request) => request.url())).toEqual([]);
 });
 
+test('signed out: the header TTM P/E stays with its dated price when 5m and 1H have no candles', async ({ page }) => {
+  await mockSite(page);
+  await archives(page, ['2330.TW']);
+  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const figures = page.getByTestId('valuation').locator('dd');
+  const price = page.getByTestId('header-quote');
+  await expect(figures.last()).toHaveText('22.6');
+  const shown = await figures.allTextContents(), quoted = (await price.textContent())!;
+  for (const tf of ['5m', '1H']) {
+    await page.locator(`.timeframe-buttons button[aria-label="週期 ${tf}"]`).click();
+    await expect(page.locator('.market-login-overlay')).toBeVisible();
+    await expect(price).toHaveText(quoted);
+    await expect(figures).toHaveText(shown);
+  }
+});
+
 test('signed in: every market-chart request carries X-Atlas-Token', async ({ page }) => {
   await mockDeviceAccount(page);
   await mockSite(page);
@@ -110,4 +126,36 @@ test('401: treated as signed out; the login prompt shows and live polling stops'
   await page.clock.fastForward(5 * 60_000);
   await page.waitForTimeout(500);
   expect(requests.length).toBe(sent);
+});
+
+test('signed out: a symbol the directory rules out is reported as unknown, not as a login problem', async ({ page }) => {
+  await mockSite(page);
+  const overlay = page.locator('.chart-loading.error');
+  for (const symbol of ['ZZZZZZ', '9999.TW']) {
+    await page.goto(`./?page=chart&symbol=${symbol}&tf=1D`);
+    await expect(overlay).toContainText('查無此代號');
+    await expect(loginPrompt(page)).toHaveCount(0);
+  }
+  // An ETF or OTC ticker is not in the directory either, so its absence proves nothing.
+  await page.goto('./?page=chart&symbol=SPY&tf=1D');
+  await expect(page.locator('.market-login-overlay')).toContainText('登入 LINE 後可查看');
+});
+
+test('signed out: without the full directory an unknown symbol still asks for login', async ({ page }) => {
+  await mockSite(page);
+  await page.route('**/symbols/directory.json', route => route.fulfill({ status: 503 }));
+  await page.goto('./?page=chart&symbol=9999.TW&tf=1D');
+  await expect(page.locator('.market-login-overlay')).toContainText('登入 LINE 後可查看');
+  await expect(page.getByText('查無此代號')).toHaveCount(0);
+});
+
+test('a link with a Chinese name or a dotted share class opens that stock without an error', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockSite(page);
+  await page.goto(`./?page=chart&symbol=${encodeURIComponent('鴻海')}&tf=1D`);
+  await expect.poll(() => new URL(page.url()).searchParams.get('symbol')).toBe('2317.TW');
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
+  await expect(page.getByText(/請輸入有效的股票/)).toHaveCount(0);
+  await page.goto('./?page=chart&symbol=BRK.B&tf=1D');
+  await expect.poll(() => new URL(page.url()).searchParams.get('symbol')).toBe('BRK-B');
 });

@@ -119,6 +119,67 @@ class EvidenceRepairTests(unittest.TestCase):
                     self.assertEqual(provider.used, {"groq-qwen": 1 + expected})
                     self.assertIn(f"eligible=1, posted={expected}, validated=0, unresolved=1", m.provider_failure_summary(provider))
 
+    def test_an_answer_cut_at_the_output_limit_is_a_small_defect_unless_a_hard_failure_came_first(self):
+        cut = response(payload={"choices": [{"finish_reason": "length"}]})
+        full = response(payload={"candidates": [{"finishReason": "MAX_TOKENS"}]})
+        for outcomes, expected in (([cut, full], {"CUT": "incomplete:length"}), ([response(401), cut], {})):
+            with self.subTest(expected=expected), TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+                provider = self.setup_case(outcomes)
+                if not expected:  # the hard failure is the other provider's, asked first
+                    provider.rows = dict(reversed(provider.rows.items()))
+                counts = self.exercise("CUT", provider, Path(directory))
+                self.assertEqual(counts["failed"], 1)
+                self.assertEqual(counts.get("bounded_followup", {}), expected)
+                self.assertFalse(list(Path(directory).glob("*.json")))
+                busy = counts | {"attempted": 20, "written": 19}
+                self.assertEqual(m.analysis_outcome(busy), "bounded-followup" if expected else "failed")
+
+    def test_a_route_that_keeps_cutting_answers_is_left_out_of_the_rest_of_the_run(self):
+        cut = response(payload={"choices": [{"finish_reason": "length"}]})
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
+            good = model_answer("gemini", json.dumps(dict(ANSWER, riskEvidence=RISK)))
+            provider = self.setup_case([cut, good, cut, good, good])
+            counts = [self.exercise(symbol, provider, Path(directory)) for symbol in ("CUTA", "CUTB", "CUTC")]
+        # Each stock went on to the next route; the third no longer asks the one without room.
+        self.assertEqual([(count["written"], count["failed"]) for count in counts], [(1, 0)] * 3)
+        self.assertEqual([("groq" in call.args[0]) for call in self.session.post.call_args_list], [True, False, True, False, False])
+        self.assertIn("reason=answers-cut-at-output-limit", log.getvalue())
+
+    def test_a_stock_too_large_for_the_small_free_tiers_still_reaches_a_route_that_reads_long_inputs(self):
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            provider = self.setup_case([model_answer("gemini", json.dumps(dict(ANSWER, riskEvidence=RISK)))])
+            with patch.object(m, "MAX_PROMPT_BYTES", 10), patch.object(m, "FIRST_PROMPT_BYTES", 10):
+                counts = self.exercise("LONG", provider, Path(directory))
+        self.assertEqual((counts["written"], counts["skipped"], self.session.post.call_count), (1, 0, 1))
+
+    def test_groq_json_that_was_not_finished_goes_to_the_next_provider_and_keeps_the_route(self):
+        unfinished = response(400, payload={"error": {"code": "json_validate_failed", "type": "invalid_request_error",
+                                                      "failed_generation": PRIVATE}})
+        good = [model_answer(name, json.dumps(dict(ANSWER, riskEvidence=RISK))) for name in ("gemini", "groq")]
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()) as log:
+            provider = self.setup_case([unfinished, good[0], good[1]])
+            counts = [self.exercise(symbol, provider, Path(directory)) for symbol in ("PARTA", "PARTB")]
+        self.assertEqual([count["written"] for count in counts], [1, 1])
+        self.assertEqual([("groq" in call.args[0]) for call in self.session.post.call_args_list], [True, False, True])
+        self.assertIn("code=json_validate_failed", log.getvalue())
+        self.assertNotIn(PRIVATE, log.getvalue())
+        # Twice in a row leaves the route out; with every other route busy the run is still short of capacity only.
+        with TemporaryDirectory() as directory, redirect_stdout(StringIO()):
+            provider = self.setup_case([unfinished] + [response(503)] * 3 + [unfinished, good[0]])
+            counts = self.exercise("PARTC", provider, Path(directory))
+            self.assertEqual((counts["failed"], counts["capacity_failed"]), (1, 1))
+            self.assertEqual(m.analysis_outcome(counts), "capacity-only")
+            self.assertNotIn("groq-qwen", provider.disabled)
+            self.clock[0] += 1000
+            provider.deadline = 5000
+            self.assertEqual(self.exercise("PARTD", provider, Path(directory))["written"], 1)
+            self.assertIn("groq-qwen", provider.disabled)
+            # Any other 400 is our own request and stays a hard failure.
+            provider = self.setup_case([response(400, payload={"error": {"code": "model_not_found"}}), good[0]])
+            self.exercise("PARTE", provider, Path(directory))
+            self.assertIn("groq-qwen", provider.disabled)
+            self.assertIn("http-400", provider.failures["groq-qwen"])
+
     def test_analysis_outcome_limits_deferred_stocks_not_requests_and_rejects_other_failures(self):
         counts = dict(attempted=45, failed=0, capacity_failed=0,
                       validation_skips={"UMBF": (MISMATCHES[1][1], MISMATCHES[0][1])})

@@ -49,10 +49,10 @@ function IndustryComparison({ market }: { market: "TW" | "US" }) {
             onChange={(event) => setPeriod(event.target.value as typeof period)}
           >
             {[
-              ["d1", "1 日"],
-              ["w1", "1 週"],
-              ["m1", "1 個月"],
-              ["m3", "3 個月"],
+              ["d1", "1 個交易日"],
+              ["w1", "5 個交易日"],
+              ["m1", "21 個交易日"],
+              ["m3", "63 個交易日"],
             ].map(([value, label]) => (
               <option key={value} value={value}>
                 {label}

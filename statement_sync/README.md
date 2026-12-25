@@ -11,7 +11,7 @@
 
 ## 一次性設定（維護者）
 
-1. **Supabase**：[`supabase/manual/atlas_statement_sync.sql`](../supabase/manual/atlas_statement_sync.sql) 由「Deploy Supabase Edge Functions」workflow 在部署 `user-settings` 前自動套用（可重複執行），不必手動跑。
+1. **Supabase**：[`supabase/manual/atlas_statement_sync.sql`](../supabase/manual/atlas_statement_sync.sql) **不會自動套用**。第一次設定，以及之後這個檔案有更新時，由維護者手動執行「Deploy Supabase Edge Functions」workflow 並勾選 `apply_statement_sync_sql`（會先套用 SQL，再部署 `user-settings`），或在 Supabase SQL editor 執行；可重複執行。推送到 `main` 只部署函式；若這次推送改了 SQL，workflow 會顯示尚未套用的警告。
 2. **Secret Manager**（同一個 GCP 專案）：
    - `statement-shared-secret`：至少 32 字元的隨機字串（Cloud Shell：`openssl rand -hex 32`）。
    - `statement-pdf-passwords`：PDF 開啟密碼，一行一個（不同券商密碼不同時各一行）。

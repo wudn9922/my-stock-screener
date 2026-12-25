@@ -16,6 +16,7 @@ Prices are plain `{symbol: [(YYYY-MM-DD, close), ...]}` lists in ascending date 
 """
 import argparse
 import importlib
+import json
 import os
 import statistics
 import sys
@@ -278,7 +279,7 @@ def turnover_field(turnover, symbol, last_date):
     return {"turnover20": int(round(average))} if average else {}
 
 
-def build_payload(prices, config, today, turnover=None):
+def build_payload(prices, config, today, turnover=None, *, recent_sessions=()):
     """Theme rotation payload from downloaded prices. Raises InsufficientData instead of guessing.
 
     `turnover` ({symbol: [(date, close x volume)]}) adds each constituent's 20-session average turnover."""
@@ -298,7 +299,12 @@ def build_payload(prices, config, today, turnover=None):
     # Preserve interior benchmark sessions: deleting an outage would compress its multi-day move
     # into a false one-day recovery return. Only trim unsupported sessions at the end.
     calendar = [day for day, _ in bench_bars]
-    while calendar and present and coverage_by_day.get(calendar[-1], 0) * 2 < len(present):
+    # A missing interior SPY observation is a missing trading session, not a longer one-day move.
+    if recent_sessions:
+        calendar = sorted(set(calendar) | {d for d in recent_sessions if calendar[0] <= d <= calendar[-1]})
+    bench_days = {day for day, _ in bench_bars}
+    while calendar and (calendar[-1] not in bench_days or
+                        (present and coverage_by_day.get(calendar[-1], 0) * 2 < len(present))):
         day = calendar.pop()
         observed = coverage_by_day.get(day, 0)
         print(f"{bench_symbol} pruned {day}: {observed}/{len(present)} observed constituents "
@@ -308,8 +314,8 @@ def build_payload(prices, config, today, turnover=None):
     last_date = calendar[-1]
     last_day = parse_date(last_date)
 
-    bench_values = align(bench_bars, calendar, last_date)
-    bench_returns = all_returns(bench_values, calendar)
+    bench_values, bench_observed = align_with_observations(bench_bars, calendar, last_date)
+    bench_returns = all_returns(bench_values, calendar, bench_observed)
     dates = calendar[-SERIES_POINTS:]
 
     def usable(symbol):
@@ -508,7 +514,7 @@ def turnover_average(rows, last_date):
     return sum(window) / len(window) if len(window) >= TURNOVER_MIN_DAYS else None
 
 
-def download_prices(symbols, downloader=None, sleep=time.sleep, turnover=None):
+def download_prices(symbols, downloader=None, sleep=time.sleep, turnover=None, *, reference_symbols=(), now=None):
     """Downloads 1y of daily closes in batches; one retry round for symbols that came back empty.
 
     When `turnover` is a dict it is filled with {symbol: [(date, close x volume)]} from the same download."""
@@ -529,6 +535,8 @@ def download_prices(symbols, downloader=None, sleep=time.sleep, turnover=None):
             )
 
     prices = {}
+    now = now or datetime.now(timezone.utc)
+    refs = set(reference_symbols)
 
     def run(pending):
         for start in range(0, len(pending), BATCH_SIZE):
@@ -542,14 +550,22 @@ def download_prices(symbols, downloader=None, sleep=time.sleep, turnover=None):
                     print(f"batch {start // BATCH_SIZE + 1} attempt {attempt} failed: {type(exc).__name__}: {exc}")
                     sleep(5 * attempt)
             for symbol in batch:
-                bars = extract_bars(downloaded, symbol, single=len(batch) == 1)
+                single = len(batch) == 1
+                observed = downloaded
+                if symbol in refs:
+                    from scripts.index_daily import _extract
+                    from scripts.recent_daily_sessions import repair
+                    observed, _ = repair(symbol, _extract(downloaded, symbol, single), now,
+                                         exchange="XNYS", settle_minutes=SETTLE_MINUTES)
+                    single = True
+                bars = extract_bars(observed, symbol, single=single)
                 if bars:
                     prices[symbol] = bars
                     if turnover is not None:
-                        turnover[symbol] = extract_turnover(downloaded, symbol, single=len(batch) == 1)
+                        turnover[symbol] = extract_turnover(observed, symbol, single=single)
 
     run(list(symbols))
-    missing = [s for s in symbols if s not in prices]
+    missing = [s for s in symbols if s not in prices and s not in refs]
     if missing:
         print(f"retrying {len(missing)} symbols without data: {' '.join(missing)}")
         run(missing)
@@ -588,6 +604,20 @@ def all_symbols(config):
     return sorted(symbols)
 
 
+def unlisted_constituents(config, market, report_dir):
+    """Constituents absent from the published full-market list: delisted, renamed, or the ticker was reused."""
+    try:
+        with open(os.path.join(report_dir, "universe.json"), encoding="utf-8") as handle:
+            entry = json.load(handle)["markets"][market.upper()]
+        listed = {row[0] for row in entry["rows"]} if entry.get("scope") == "full" else set()
+    except (OSError, ValueError, KeyError, TypeError, IndexError):
+        return []
+    if not listed:
+        return []  # no full-market list to compare with
+    return [(theme["key"], symbol, name) for theme in config["themes"]
+            for symbol, name, _note in theme["tickers"] if symbol not in listed]
+
+
 def parse_args(argv):
     parser = argparse.ArgumentParser(description="Build the theme rotation file for one market.")
     parser.add_argument("--market", choices=MARKETS, help="us (default) or tw; env THEMES_MARKET is the fallback")
@@ -605,10 +635,22 @@ def main(argv=None):
     out_name = OUT_FILES[market]
     out_path = os.environ.get("THEMES_OUT_PATH") or os.path.join(os.path.dirname(DEFAULT_OUT), out_name)
     symbols = all_symbols(config)
+    for key, symbol, name in unlisted_constituents(config, market, os.path.dirname(out_path)):
+        print(f"::warning::{out_name} {key}: {symbol} ({name}) is not in the full-market list; "
+              "check for a delisting or a new ticker")
     print(f"[{market}] downloading {len(symbols)} symbols")
     turnover = {}
-    prices = download_prices(symbols, turnover=turnover)
     now = datetime.now(timezone.utc)
+    recent = []
+    if market == "us":
+        if ROOT not in sys.path:
+            sys.path.insert(0, ROOT)  # Direct execution: python scripts/build_themes.py
+        from scripts.recent_daily_sessions import completed_sessions
+        recent = completed_sessions("XNYS", now, settle_minutes=SETTLE_MINUTES).strftime("%Y-%m-%d").tolist()
+        refs = {config.get("benchmark", BENCHMARK)} | {t["etf"] for t in config["themes"] if t.get("etf")}
+        prices = download_prices(symbols, turnover=turnover, reference_symbols=refs, now=now)
+    else:
+        prices = download_prices(symbols, turnover=turnover)
     anchor = theme_session(now, market)
     bench = config.get("benchmark", BENCHMARK)
     before = (prices.get(bench) or [(None, None)])[-1][0]
@@ -616,7 +658,7 @@ def main(argv=None):
     after = (prices.get(bench) or [(None, None)])[-1][0]
     print(f"[{market}] completed={anchor}; {bench} benchmark {before} -> {after}", flush=True)
     try:
-        payload = build_payload(prices, config, now, turnover)
+        payload = build_payload(prices, config, now, turnover, recent_sessions=recent)
     except InsufficientData as exc:
         print(f"{out_name} not updated: {exc}")
         # a few raw series, to tell a data-source problem from a logic problem

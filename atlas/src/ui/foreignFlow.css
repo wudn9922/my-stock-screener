@@ -41,6 +41,9 @@
   right: -58px;
   bottom: -20px;
 }
+@media (max-width: 480px) {
+  .app-shell:has(.foreign-pane-readout) .chart-host #tv-attr-logo { right: -39px; }
+}
 
 
 /* On short, compact OTC phones retain a scrollable, full-size price pane. On

@@ -2,6 +2,7 @@
 import copy
 from datetime import date, datetime, timedelta, timezone
 import hashlib
+import json
 from pathlib import Path
 import sys
 import unittest
@@ -73,6 +74,27 @@ class ExpansionTests(_ArchiveCase):
             official.assert_called_once()
             result = daily.refresh(self.archive, self.cache, now=NOW, selected={'^TWOII': metadata('^TWOII')}, sleep=lambda _: None)
             self.assertEqual(result['appended'], 1)
+
+    def test_indices_are_read_first_and_the_quality_copy_is_written_once(self):
+        order = []
+        class Net:
+            def connect_yahoo(self): pass
+            def chart(self, symbol, range_):
+                order.append(symbol)
+                raise ValueError('synthetic')
+            def quote(self, symbols): return {}
+        selected = {s: metadata(s) for s in ('AAAU', 'SPY', '^GSPC')}
+        with patch.object(bu.Run, 'connect_yahoo', return_value=True), patch.object(bu.Run, 'quote_bars', return_value={}):
+            daily.refresh(self.archive, self.cache, now=NOW, net=Net(), selected=selected, sleep=lambda _: None)
+        self.assertEqual(order, ['^GSPC', 'SPY', 'AAAU'])
+        with patch.object(daily.integrity, 'write_log', wraps=daily.integrity.write_log) as write, daily.disposable_quality_log(self.cache):
+            write.reset_mock()  # the starting copy
+            for symbol in ('SPY', 'QQQ'):
+                daily.integrity.log_event(symbol, '2026-11-04', 'rejected', reason='synthetic')
+            self.assertEqual(write.call_count, 0)
+        self.assertEqual(write.call_count, 1)
+        saved = json.loads((self.cache / 'quality.json').read_text())
+        self.assertEqual({e['symbol'] for e in saved['events'] if e['reason'] == 'synthetic'}, {'SPY', 'QQQ'})
 
     def test_daily_command_line_gives_the_yahoo_reader_a_real_network(self):
         argv = ['refresh_archive_instruments.py', '--archive-dir', str(self.archive), '--cache-dir', str(self.cache)]
@@ -197,6 +219,62 @@ class ExpansionTests(_ArchiveCase):
             next_payload = self.root / 'next'
             next_plan = bf.backfill(self.archive, self.cache, next_payload, years=5, budget=60, markets='US', now=NOW, listing=listing, calendar_years=True, max_symbols=1, sleep=lambda _: None)
             self.assertEqual([x['symbol'] for x in next_plan['symbols']], ['MSFT'])
+
+    def test_stale_batch_quote_does_not_prevent_verified_native_chart_append(self):
+        symbol = '^GSPC'
+        ka.put_symbol(self.archive, symbol, [row('2026-12-21')])
+        ka.update_manifest(self.archive)
+        now = datetime(2026, 12, 23, 9, 40, tzinfo=timezone.utc)
+        # The vendor quote is the same date as the archive, even though the next session already closed.
+        stale = {symbol: {'date': '2026-12-21'}}
+        native = frame([row('2026-12-21'), row('2026-12-22', close=102)])
+        with patch.object(bu.Run, 'connect_yahoo', return_value=True), \
+             patch.object(bu.Run, 'quote_bars', return_value=stale), \
+             patch.object(bu.Run, 'fetch_chart', return_value=native) as chart:
+            result = daily.refresh(self.archive, self.cache, selected={symbol: metadata(symbol)},
+                                   now=now, sleep=lambda _: None)
+        self.assertEqual((result['charts'], result['appended'], result['failed']), (1, 1, 0))
+        chart.assert_called_once_with(symbol, '1mo', completed_market='US')
+        daily.stage(self.archive, self.cache, self.payload, now=now)
+        ka.apply_operations(self.archive, self.payload, now=now)
+        rows = ka.symbol_rows(self.archive, symbol)
+        self.assertEqual([(r[0], float(r[4])) for r in rows], [('2026-12-21', 100.), ('2026-12-22', 102.)])
+
+    def test_a_session_yahoo_leaves_empty_holds_the_archive_back_for_two_sessions_only(self):
+        symbol = '^GSPC'
+        ka.put_symbol(self.archive, symbol, [row('2026-12-18'), row('2026-12-21')])
+        ka.update_manifest(self.archive)
+
+        def run(now, quote, *days):
+            payload = self.payload.with_name(f'payload-{now:%d%H}')
+            with patch.object(bu.Run, 'connect_yahoo', return_value=True), \
+                 patch.object(bu.Run, 'quote_bars', return_value={symbol: {'date': quote}}), \
+                 patch.object(bu.Run, 'fetch_chart', return_value=frame([row(d) for d in days])) as chart:
+                result = daily.refresh(self.archive, self.cache, selected={symbol: metadata(symbol)}, now=now, sleep=lambda _: None)
+            daily.stage(self.archive, self.cache, payload, now=now)
+            ka.apply_operations(self.archive, payload, now=now)
+            return result, chart.call_count, [r[0] for r in ka.symbol_rows(self.archive, symbol)]
+
+        at = lambda day: datetime(2026, 12, day, 9, 40, tzinfo=timezone.utc)  # noqa: E731
+        # 12-22 is empty in the chart: no failure, and the sessions after it wait, as a past hole is never filled daily
+        result, _, stored = run(at(23), '2026-12-21', '2026-12-18', '2026-12-21')
+        self.assertEqual((result['failed'], stored[-1]), (0, '2026-12-21'))
+        result, _, stored = run(at(24), '2026-12-23', '2026-12-18', '2026-12-21', '2026-12-23')
+        self.assertEqual((result['failed'], stored[-1]), (0, '2026-12-21'))
+        # Never filled: two sessions later the archive goes on without it
+        result, _, stored = run(at(25), '2026-12-24', '2026-12-18', '2026-12-21', '2026-12-23', '2026-12-24')
+        self.assertEqual((result['appended'], stored), (1, ['2026-12-18', '2026-12-21', '2026-12-23', '2026-12-24']))
+
+    def test_gap_chart_on_another_basis_adds_nothing(self):
+        symbol = '^GSPC'
+        ka.put_symbol(self.archive, symbol, [row('2026-12-21')])
+        ka.update_manifest(self.archive)
+        with patch.object(bu.Run, 'connect_yahoo', return_value=True), \
+             patch.object(bu.Run, 'quote_bars', return_value={symbol: {'date': '2026-12-21'}}), \
+             patch.object(bu.Run, 'fetch_chart', return_value=frame([row('2026-12-21', close=50), row('2026-12-22', close=51)])):
+            result = daily.refresh(self.archive, self.cache, selected={symbol: metadata(symbol)},
+                                   now=datetime(2026, 12, 23, 9, 40, tzinfo=timezone.utc), sleep=lambda _: None)
+        self.assertEqual((result['appended'], result['failed']), (0, 1))
 
     def test_daily_batch_appends_etf_tw_index_global_without_changing_stock_cache_or_main_log(self):
         selected = {s: metadata(s) for s in ['SPY', '^TWII', '^N225']}

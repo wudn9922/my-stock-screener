@@ -1,4 +1,4 @@
-import { MarketsPage, WorldPage, ThemesPage, SentimentPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
+import { MarketsPage, WorldPage, ThemesPage, WarrantsPage, ScreenerPage, MexcMarketChart, FinancialsPage, ChartPage, ConsolePage } from './siteLazyPages';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
 import { takeConsoleListScroll } from './consoleListScroll';
 import { Plus, Search, Settings, X } from 'lucide-react';
@@ -10,6 +10,7 @@ import { useReport } from '../report/useReport';
 import type { Report } from '../report/schema';
 import { SymbolSearch, type LocalSymbol, type SearchResult } from '../ui/SymbolSearch';
 import { applyColorConvention, sitePreferences } from './sitePreferences';
+import { marketHeadDate } from '../report/marketDate';
 import { formatDateTime } from '../ui/format';
 import { MAINLAND_UNSUPPORTED_MESSAGE, unsupportedMainlandSymbol } from '../market-data/MarketProfile';
 import { PageState } from '../ui/PageState';
@@ -350,7 +351,6 @@ export function Site() {
       case 'warrants': return <WarrantsPage {...pageProps} symbol={shown.symbol} />;
       case 'world': return <WorldPage {...pageProps} view={shown.view} />;
       case 'themes': return <ThemesPage {...pageProps} theme={shown.theme} market={shown.market} view={shown.v} />;
-      case 'sentiment': return <SentimentPage />;
       case 'screener': return <ScreenerPage {...pageProps} group={shown.group} market={shown.market} f={shown.f} />;
       case 'watchlist': return <ConsolePage {...pageProps} section="lists" list={shown.list} />;
       case 'console':
@@ -394,7 +394,7 @@ export function Site() {
             <Search size={21} aria-hidden="true" />
           </button>}
           {reportDate && (route.page !== 'world' || route.view === 'indices') && (
-            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants' || route.page === 'sentiment'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
+            <span className="report-date" hidden={route.page === 'themes' || route.page === 'warrants'} title={report?.generatedAt ? `產生時間 ${formatDateTime(report.generatedAt)}` : undefined}>
               報告日 {formatDateTime(reportDate, false)}
             </span>
           )}
@@ -422,7 +422,7 @@ export function Site() {
         <div className="site-account-flow">{SCREENER_HOSTING && <StorageNotice variant={route.page === 'console' && !(mobile && route.view) ? 'full' : 'alerts'} />}<MarketQuotaNotice /></div>
         {marketSection &&
           <div className="market-head">
-            {route.page === 'markets' && reportDate && <span className="market-head-date">資料日 {formatDateTime(reportDate, false)}</span>}
+            {route.page === 'markets' && report && reportDate && <span className="market-head-date">{marketHeadDate(report, route.market)}</span>}
             <MarketSectionNav active={marketSection} routes={routeMemory.current.sections} navigate={navigate} />
           </div>}
         {KEPT_PAGES.filter((page) => visited.current.has(page)).map((page) => {
@@ -439,7 +439,9 @@ export function Site() {
           <RouteBoundary key={`mexc:${route.market}:${route.pair}`}>
             {route.market && route.pair
               ? <Suspense fallback={pageFallback}><MexcMarketChart market={route.market} pair={route.pair} onBack={chartBack} /></Suspense>
-              : <><button type="button" className="ghost-button" onClick={chartBack}>返回</button><p role="status">這個連結沒有有效的 MEXC 交易對，請返回持股重新選擇。</p></>}
+              : <PageState kind="empty" title="這個連結沒有有效的 MEXC 交易對" message="請返回持股重新選擇。">
+                <button type="button" className="ghost-button" onClick={chartBack}>返回</button>
+              </PageState>}
           </RouteBoundary>
         )}
         {unsupportedStock && <PageState kind="empty" title={`${stockSymbol}：${MAINLAND_UNSUPPORTED_MESSAGE}`}>
@@ -488,7 +490,7 @@ export function Site() {
           )}
           {/* Phones and tablets keep the storage mode and data health under 我的 › 資料狀態, not under every page. */}
           {!mobile && route.page === 'console' && <StorageModeNotice />}
-          {!mobile && route.page !== 'sentiment' && <DataHealthPanel report={reportState} />}
+          {!mobile && <DataHealthPanel report={reportState} />}
         </div>
       </main>
       <nav className="site-tabbar" aria-label="主要頁面">

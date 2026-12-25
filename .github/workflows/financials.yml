@@ -51,11 +51,17 @@ jobs:
       ${{ !cancelled() &&
           ((github.event_name != 'workflow_run' && needs.upstream.result == 'skipped') ||
            (needs.upstream.result == 'success' && needs.upstream.outputs.published == 'true')) }}
+    env:
+      ATLAS_BASIS_FACTS_DIR: ../.cache/financial-basis-facts
     runs-on: ubuntu-latest
-    # 各步驟時間上限合計約 28 分（Yahoo 600 秒、SEC EPS 90＋150 秒、全市場輪替 480 秒、補缺 195 秒、外國發行人 150 秒），
-    # 另加連線重試、還原與發布約 8 分。
-    timeout-minutes: ${{ (github.event_name == 'workflow_dispatch' && inputs.sec_fill_all) && 60 || 40 }}
+    # 各步驟時間上限合計約 64 分（Yahoo 600 秒、SEC 整包下載 420 秒、SEC EPS 90＋150 秒、全市場輪替 1500 秒、補缺 420 秒、
+    # 外國發行人 360 秒、分股別 EPS 300 秒），另加連線重試、還原與發布約 8 分。平日多半只有當天新申報的公司，約 15 分鐘。
+    # 第四季 EPS（新聞稿）只用前面步驟剩下的時間：最多 600 秒，工作開始滿 60 分鐘就停。
+    timeout-minutes: 75
     steps:
+      - name: Note when the job started
+        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
@@ -81,6 +87,15 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/build_financials.py
 
+      # SEC 每晚把所有公司的財報數據打包成一個檔（約 1.4 GB）：抓一次，後面的 SEC 步驟就不必一家一家問。
+      # 抓不到、太舊或不完整時只發警告，後面的步驟照舊逐家詢問（每次最多約 400 家）。
+      - name: Download SEC's nightly file of every company's statements
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '') }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/download_sec_facts.py "$RUNNER_TEMP/companyfacts.zip"
+
       # 美股 SEC EPS 空格：每日接在 Yahoo 更新後跑；手動觸發（不填 q4_fill）也會跑。
       # 只補「兩種 EPS 都空、SEC 直接申報且各版本一致、與淨利÷股數差 3% 內」的格子，不新增期別、不改任何已有值。
       # 手動勾 sec_fill_all：不限檔數，一次跑完整個佇列（約 40 分鐘預算）。
@@ -100,7 +115,7 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u atlas/scripts/fill_financial_q4.py --target "$Q4_TARGET"
 
-      # 只補缺的季度：SEC 已有新季的公司優先（市值大者先，保留名額給小公司與重試），每次最多 400 家，約一週多補完落後。
+      # 只補缺的季度：SEC 已有新季的公司優先（市值大者先，保留名額給小公司與重試），有 SEC 整包檔時一次補完，沒有時每次最多 400 家。
       - name: Rotate through full-market US SEC statements
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas
@@ -110,7 +125,7 @@ jobs:
         run: python -u scripts/refresh_financials_us_rotation.py
 
       # Yahoo 只給 EPS 的最新一季：用同一期 SEC 申報補空白金額；再依市值為全市場名單中沒有財報檔的公司建檔。
-      # 進度存在 financials/index.json 的 usSecCoverage，約 3 分鐘預算，SEC 拒絕時保留已寫入的檔案。
+      # 進度存在 financials/index.json 的 usSecCoverage，約 3～7 分鐘預算，SEC 拒絕時保留已寫入的檔案。
       - name: Fill empty US quarter amounts and create missing US files from SEC
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas
@@ -118,8 +133,8 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/fill_us_sec_coverage.py
 
-      # 外國發行人（20-F／40-F／6-K）：判斷季報／半年報／年報頻率，用 SEC 補空格與新期別；換申報幣別只比對 SEC 與 Yahoo 並標記，不改已存數字。
-      # 進度與「來源沒有／等待／需人工」分類存在 financials/index.json 的 foreignCoverage，約 150 秒預算。
+      # 外國發行人（20-F／40-F／6-K）：判斷季報／半年報／年報頻率，用 SEC 補空格、新期別與只在 6-K 申報的舊年度（同幣別、同會計準則）；換申報幣別只比對 SEC 與 Yahoo 並標記，不改已存數字。
+      # 進度與「來源沒有／等待／需人工」分類存在 financials/index.json 的 foreignCoverage，約 150～360 秒預算。
       - name: Refresh foreign issuers' statements and classify their gaps
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
         working-directory: atlas
@@ -127,12 +142,46 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/refresh_financials_foreign.py
 
+      # 有多種股票的公司（V、HSY、BRK、DELL 舊年度…）EPS 按股別申報，SEC 的 companyfacts 沒有這些數字；改讀 SEC 每季一份的
+      # Financial Statement Data Sets。每次由新到舊讀約 3.5 分鐘，約 3 天讀完 15 年後開始補，之後新的一季出來會自動讀。
+      # 只補空格，股別要能證明是這個代號的才填；讀過的季度與抽出的數字存在 .cache/us-class-eps.json。下載失敗只發警告，下次再試。
+      - name: Fill US EPS reported per share class from SEC's quarterly data sets
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/fill_us_class_eps.py
+
+      # 已存的每股數字若被 SEC 自己同一期的申報證明是錯的就更正：放成另一種股別、正負號相反、分割前的舊基準、被誤當分割的分拆。
+      # 沒有證據的保持原樣；舊值留在 quality.revisions。離線比對整包檔與上一步的 .cache/us-class-eps.json，任一個不完整就不做。
+      - name: Correct stored US EPS that SEC's own filings prove wrong
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/correct_us_eps.py
+
+      # 年報沒有第四季，EPS 只寫在公司自己的財報新聞稿（8-K 附件 99）。只有表格裡的淨利等於已存的第四季淨利，而且同一張表的
+      # 全年淨利與 EPS 也等於已存的（或前三季加上它等於全年）才補，不用淨利÷股數或全年減前三季推算。新的一季先問，再由新到舊補歷史。
+      # 問過的格子與沒補的原因存在 .cache/us-q4-eps.json，已存數字沒變就不重問。連不上 SEC 時只印訊息，下次再試。
+      - name: Fill US fourth-quarter EPS from the companies' own earnings releases
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/fill_us_q4_eps.py
+
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
         id: growth
         if: always()
         working-directory: atlas
         run: python -u scripts/build_growth.py
+
+      # 財報頁空白格的原因（來源沒有／等待／未確認）與半年報、年報公司：由 financials/index.json 離線整理成小檔給前端。
+      - name: Build the reasons for blank statement cells (offline)
+        if: ${{ !cancelled() && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' }}
+        run: python -u scripts/build_statement_gaps.py
 
       - name: Record financial consistency review without changing statements
         if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
@@ -149,6 +198,7 @@ jobs:
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
           git add -A docs/report/financials
+          [ ! -d docs/report/audits/financials ] || git add -f docs/report/audits/financials/basis-review{,-symbols}.json
           [ -f docs/report/growth.json ] && git add docs/report/growth.json
           git commit -m "Auto-update financial statement history" || { echo "No changes to commit"; exit 0; }
           # 每日報告與 Atlas workflow 也會推送到 main，失敗時重新 rebase 後重試

@@ -209,3 +209,18 @@ it('manual refresh supersedes a pending read without evicting another exchange o
   expect(await getDailyBarResult('2330.TWO')).toBe(other);
   expect(getBars).toHaveBeenCalledTimes(2);
 });
+
+it('reads the last traded archived close for a header without a live quote, never a private provider', async () => {
+  const bar = (date: string, close: number, noTrade?: true) => ({ time: Date.parse(`${date}T01:00:00Z`) / 1000, open: close, high: close, low: close, close, volume: noTrade ? 0 : 9, ...(noTrade ? { noTrade } : {}) });
+  const getDaily = vi.fn().mockResolvedValueOnce({ bars: [bar('2026-12-18', 100), bar('2026-12-21', 110), bar('2026-12-22', 110, true)] }).mockResolvedValueOnce(null);
+  const createScreenerMarketProvider = vi.fn();
+  vi.doMock('../src/market-data/KlineArchive', () => ({ isGlobalArchivedIndex: () => false, klineArchive: () => ({ getDaily }) }));
+  vi.doMock('../src/market-data/createScreenerMarketProvider', () => ({ createScreenerMarketProvider }));
+  const { getArchivedClose } = await import('../src/app/dataSources');
+  const close = await getArchivedClose('2330.TW');
+  expect(close).toMatchObject({ day: '2026-12-21', close: 110 });
+  expect(close!.changePercent).toBeCloseTo(10);
+  expect(getDaily.mock.calls[0]![1].from).toBeGreaterThan(0); // bounded: not the full history
+  expect(await getArchivedClose('9999.TW')).toBeNull();
+  expect(createScreenerMarketProvider).not.toHaveBeenCalled();
+});

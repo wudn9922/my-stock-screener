@@ -35,7 +35,8 @@ export function watchlistQuoteStatus(symbol: string, quote: Quote | undefined, b
   receivedAt: number, now = Date.now(), calendar: Calendar = marketCalendar): string {
   const profile = getMarketProfile(symbol);
   if (profile.market !== 'US' || indexZone(symbol) || quote?.dataState === 'simulated' || inRegularSession(profile, now, 0))
-    return quoteStatus(symbol, quote, receivedAt, now);
+    // This toolbar timestamps a multi-symbol batch, not one stock's price.
+    return quoteStatus(symbol, quote, receivedAt, now, 'batch');
   if (!bar || !Number.isFinite(bar.time) || bar.time > now / 1000 || quote?.cacheStatus === 'stale') return '已收盤';
   const day = calendarDate(bar.time, profile);
   const session = calendar.sessionForDate('US', day);

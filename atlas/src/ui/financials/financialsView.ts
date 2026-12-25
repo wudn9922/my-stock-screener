@@ -27,6 +27,7 @@ import {
   comparableValues,
 } from '../../fundamentals/financialMetrics';
 import { restatedEpsLabel, type EpsDisplayBasis } from '../../fundamentals/epsBasis';
+import type { StatementGaps } from '../../report/statementGaps';
 import { toneClass } from '../format';
 
 /**
@@ -250,6 +251,7 @@ export interface StripCell {
   change: ChipText;
   /** Why the value is missing (tooltip). */
   reason: string | null;
+  why?: string;
 }
 
 export interface QuarterStrip {
@@ -272,9 +274,24 @@ export function quarterStrip(view: FinancialsView, currency: string, index = lat
       unit: value === null ? '' : unitText(data.unit, currency, scale),
       change: index === null ? { text: '年增 —', tone: 'flat' } : stripChangeText(data.changes[index] ?? null),
       reason: value === null ? (index === null ? (view.labels.length ? '這檔股票沒有可用的季度主要數字' : '這檔股票沒有季度資料') : (data.results[index]?.reason ?? '沒有資料')) : null,
+      why: index === null ? undefined : data.results[index]?.why,
     };
   });
   return { index, period: index === null ? null : (view.labels[index]?.long ?? null), cells };
+}
+
+/** Adds why the source has no such figure to each blank metric: 「缺營收：銀行只申報細項，沒有總營收」. */
+export function explainView(view: FinancialsView, gaps: StatementGaps | null): FinancialsView {
+  if (!gaps) return view;
+  const ends = view.labels.map((label) => label.end);
+  const metrics = Object.fromEntries(Object.entries(view.metrics).map(([id, data]) => [id, {
+    ...data,
+    results: data.results.map((result, index) => {
+      const why = result.value === null ? gaps.why(view.kind, result.reason, ends, index) : null;
+      return why ? { ...result, why, reason: `${result.reason}：${why}` } : result;
+    }),
+  }])) as Record<MetricId, MetricView>;
+  return { ...view, metrics };
 }
 
 /** Share the same EPS-only fallback between the strip and quarterly key metrics. */
@@ -575,6 +592,22 @@ const factorText = (factor: number) => (Number.isInteger(factor) ? String(factor
 export function adrEpsNote(history: FinancialHistory): string | null {
   if (!history.adrRatio || history.adrRatio.epsFactor === 1) return null;
   return `EPS 以每單位 ADR 計（1 ADR ＝ ${factorText(history.adrRatio.epsFactor)} 股普通股，由 SEC 每股數字換算）`;
+}
+
+/** How a bank's revenue was obtained when it files only the two lines; null when none of the periods (or not `index`) needs it. */
+export function bankRevenueNote(history: FinancialHistory, kind: PeriodKind, index?: number): string | null {
+  const marks = history[kind].bankRevenue;
+  if (!(index === undefined ? marks?.includes(true) : marks?.[index])) return null;
+  return '銀行營收＝淨利息收入＋非利息收入（公司只申報細項，由本站相加）。';
+}
+
+/** What this site added up itself in the period (index) or anywhere in the series, else null. */
+export function addedUpNote(history: FinancialHistory, kind: PeriodKind, index?: number): string | null {
+  const marks = history[kind].addedEps;
+  const eps = index === undefined ? marks?.includes(true) : marks?.[index];
+  const note = `${bankRevenueNote(history, kind, index) ?? ''}${eps
+    ? `${index === undefined ? '部分期別的 ' : ''}EPS＝持續營業＋停業部門（公司分兩筆申報，由本站相加）。` : ''}`;
+  return note || null;
 }
 
 /** Honest depth line for the page head: how much history there is now and that it grows each quarter. */

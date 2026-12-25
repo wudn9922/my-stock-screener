@@ -3,13 +3,17 @@
 import math
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import NamedTuple
 
 from build_financials import (
     FIELDS, PER_SHARE_FIELDS, SAME_PERIOD_DAYS, adr_eps_factor, clean_value, eps_inconsistent,
     finite_number, parse_day, period, q4_eps, read_sections, share_basis,
 )
+import eps_sign
+import revenue_consistency
+import sec_bank_correction
+import sec_bank_revenue as bank
 
 # Yahoo labels 52/53-week year ends with month-end dates (AAPL: SEC 2022-09-24, Yahoo 2022-09-30), up to
 # ~7 days away from the SEC period end. Stored periods within this window of a SEC period are the same
@@ -197,6 +201,9 @@ _EPS_CONCEPTS = tuple(dict.fromkeys(concept for name in Q4_PER_SHARE_FIELDS for 
 _FIELD_OF_CONCEPT = {concept: name for name, pairs in reversed(CONCEPTS.items()) for concept, _ in pairs}
 
 _UNIT_OF_CONCEPT = {concept: FIELD_UNITS[name] for name, pairs in CONCEPTS.items() for concept, _ in pairs}
+# A bank's net interest + noninterest income (sec_bank_revenue.py). Like the EPS line below no CONCEPTS candidate: it is
+# indexed for the periods the other concepts establish and only fills a revenue none of them gives (_bank_revenue).
+_UNIT_OF_CONCEPT[bank.CONCEPT] = FIELD_UNITS["revenue"]
 # A partnership's income-statement EPS line (EPD 2012+, which tags no EarningsPerShareBasic from then on). Not a
 # CONCEPTS candidate, so it changes no concept choice, plausibility drop or derived Q4 of the extraction:
 # sec_merge.fill_lp_unit_eps puts it into epsBasic only where the finished period has none (lp_unit_eps).
@@ -271,6 +278,10 @@ class SecResult:
       EPS of the wrong sign, partial "totalDebt" balances (_suspect_debt), and "unitRefiled": filed
       versions passed over as another version's 10^(3k) scale error (_resolve_versions).
     lp_unit_eps: lp_unit_eps(companyfacts), for sec_merge.fill_lp_unit_eps.
+    bank_revenue: {"annual" | "quarterly": {end: net interest + noninterest income}} of a bank, whether or not the
+      period uses it (sec_bank_revenue.fits compares stored revenue with it).
+    bank_lines: {(frequency, end): (value, concepts)} of tagged bank revenue left out because it is a fee line or the
+      series is that sum; see sec_bank_correction.
     """
     annual: list = field(default_factory=list)
     quarterly: list = field(default_factory=list)
@@ -287,6 +298,8 @@ class SecResult:
     restatement_revisions: list = field(default_factory=list)
     prefer_latest_filing: bool = False
     lp_unit_eps: dict = field(default_factory=dict)
+    bank_revenue: dict = field(default_factory=lambda: {"annual": {}, "quarterly": {}})
+    bank_lines: dict = field(default_factory=dict)
 
 
 class _Fact(NamedTuple):
@@ -596,11 +609,15 @@ class _Facts:
                 )
                 if annual or quarterly:
                     kept.append(fact)
-                    end_counts[fact.end] += 1
-                    start_counts[fact.start] += 1
+                    if concept != bank.CONCEPT:
+                        end_counts[fact.end] += 1
+                        start_counts[fact.start] += 1
             usable[concept] = kept
         self.end_of = _cluster(end_counts)
         self.start_of = _cluster(start_counts)
+        if bank.CONCEPT in usable:
+            usable[bank.CONCEPT] = [fact for fact in usable[bank.CONCEPT]
+                                    if fact.end in self.end_of and fact.start in self.start_of]
 
         # Duration facts: annual[c][end], quarter[c][end] (3 months, 10-Q and 10-K-type forms),
         # cumulative[c][(start, end)] (10-Q only), annual_versions[c][end] (every annual fact)
@@ -611,16 +628,17 @@ class _Facts:
         for concept in sorted(usable):
             groups = {"annual": {}, "quarter": {}, "cumulative": {}}
             guard = concept in _REVENUE_CONCEPTS
+            ends = set() if concept == bank.CONCEPT else interim_ends
             for fact in usable[concept]:
                 end = self.end_of[fact.end]
                 if fact.form in ANNUAL_FORMS:
                     if _within(fact.days(), ANNUAL_DAYS):
                         groups["annual"].setdefault(end, []).append(fact)
                     else:
-                        interim_ends.add(end)
+                        ends.add(end)
                         groups["quarter"].setdefault(end, []).append(fact)
                     continue
-                interim_ends.add(end)
+                ends.add(end)
                 if _within(fact.days(), QUARTER_DAYS):
                     groups["quarter"].setdefault(end, []).append(fact)
                 groups["cumulative"].setdefault((self.start_of[fact.start], end), []).append(fact)
@@ -1451,7 +1469,8 @@ def extract_periods(companyfacts, reference=None, prefer_latest_filing=False, cu
         return result
     from sec_restatements import filings, select_rows
     def coherent_rows(payload):
-        extracted = _extract_periods(payload, reference)
+        # One filing cannot tell which definition the stored revenue has: the bank sum never counts as a restatement
+        extracted = _extract_periods(payload, reference, bank_revenue=False)
         for frequency in ("annual", "quarterly"):
             for item in getattr(extracted, frequency):
                 identity = (frequency, item["end"])
@@ -1489,7 +1508,105 @@ def extract_periods(companyfacts, reference=None, prefer_latest_filing=False, cu
     return result
 
 
-def _extract_periods(companyfacts, reference=None):
+def _reconcile_revenue(facts, result, order):
+    """
+    Revenue against the other lines of the same statements, after every field is chosen. A quarter filed in thousands
+    next to a cost + gross profit in dollars (PLXS 2025-06-28: 960,751) takes their scale. A year whose revenue is
+    below its gross profit, or more than YEAR_GAP under its four quarters, holds one line item (PFSI 2024: 26,868,000
+    of 1,593,731,000): another revenue concept filed for that year is used when it equals the quarters or
+    cost + gross profit, otherwise the year has no revenue. Kept as filed: a revenue its own cost + gross profit
+    confirm, one with another filed version equal to the quarters (a recast year), and one above its quarters (the
+    quarters are then the line item).
+    """
+    def row(item, frequency):
+        used = result.period_concepts[(frequency, item["end"])]
+        values = item["values"]
+        return {"item": item, "used": used, "end": date.fromisoformat(item["end"]), "rev": values.get("revenue"),
+                "cost": values.get("costOfRevenue"), "gross": values.get("grossProfit")}
+
+    quarterly = {q["end"]: q for q in (row(item, "quarterly") for item in result.quarterly)}
+    rescaled = set()
+    for day, quarter in quarterly.items():
+        if (total := revenue_consistency.scaled_revenue(quarter)) is not None:
+            quarter["rev"] = quarter["item"]["values"]["revenue"] = clean_value(total)
+            rescaled.add(day)
+    for year in (row(item, "annual") for item in result.annual):
+        end, revenue = year["end"], year["rev"]
+        if revenue is None:
+            continue
+        fact = next((found for concept in year["used"]["revenue"] if (found := _annual_flow(facts, concept, end))), None)
+        previous = facts.previous_quarter(end)
+        ends = facts.chain(previous, fact.start) if fact is not None and previous is not None else None
+        quarters = [quarterly.get(day) for day in [*ends, end]] if ends is not None and len(ends) == 3 else [None]
+        if None not in quarters and rescaled & set(ends):
+            rest = revenue - sum(q["rev"] or 0 for q in quarters[:3])
+            if revenue_consistency.close(rest, revenue_consistency.statement_total(quarters[3]), revenue_consistency.EXACT):
+                quarters[3]["rev"] = quarters[3]["item"]["values"]["revenue"] = clean_value(rest)
+        summed = None if None in quarters or any(q["rev"] is None for q in quarters) else sum(q["rev"] for q in quarters)
+        total = revenue_consistency.statement_total(year)
+        if revenue_consistency.close(revenue, total, revenue_consistency.SAME_TOTAL):
+            continue
+        below = year["gross"] is not None and year["gross"] > revenue
+        under = summed is not None and revenue < (1 - revenue_consistency.YEAR_GAP) * summed
+        if under and not below and any(
+                revenue_consistency.close(version.value, summed, CROSS_CHECK_TOLERANCE)
+                for concept in year["used"]["revenue"]
+                for version in facts.annual_versions.get(concept, {}).get(end, [])):
+            continue
+        if not (below or under):
+            continue
+        other = next(((concept, found.value) for concept in order if (found := _annual_flow(facts, concept, end))
+                      and found.value > revenue and any(
+                          revenue_consistency.close(found.value, witness, revenue_consistency.SAME_TOTAL)
+                          for witness in (summed, total))), None)
+        if other is not None:
+            year["used"]["revenue"], year["item"]["values"]["revenue"] = [other[0]], clean_value(other[1])
+        else:
+            del year["used"]["revenue"], year["item"]["values"]["revenue"]
+            facts.dropped["revenue"] += 1
+
+
+def _bank_revenue(facts, result, fill):
+    """Net interest + noninterest income as the revenue of a bank's periods without a tagged total, where it continues
+    the revenue the bank does tag (sec_bank_revenue.settle). The fourth quarter is the difference of two such sums.
+    A tagged fee line is never the revenue (sec_bank_correction), whether the sum may stand for it (fill) or not."""
+    if not facts.annual.get(bank.CONCEPT) and not facts.cumulative.get(bank.CONCEPT):
+        return
+    sections = {"annual": result.annual, "quarterly": result.quarterly}
+    derived = set()
+    for kind, items in sections.items():
+        for item in items:
+            end = date.fromisoformat(item["end"])
+            if kind == "annual":
+                fact = _annual_flow(facts, bank.CONCEPT, end)
+                found = None if fact is None else (fact.value, False)
+            else:
+                found = facts.quarter_value(bank.CONCEPT, end)
+            if found is None:
+                continue
+            result.bank_revenue[kind][item["end"]] = clean_value(found[0])
+            if found[1]:
+                derived.add(item["end"])
+    result.bank_lines = sec_bank_correction.strip(sections, result.period_concepts, result.bank_revenue)
+    if not fill:
+        return
+    for kind, items in sections.items():
+        for item in items:
+            total = result.bank_revenue[kind].get(item["end"])
+            if item["values"].get("revenue") is None and total is not None and total > 0:
+                item["values"]["revenue"], item["extra"][bank.COLUMN] = total, bank.CONCEPT
+    bank.settle(sections, result.bank_revenue)
+    for kind, items in sections.items():
+        for item in items:
+            if bank.computed(item):
+                result.period_concepts[kind, item["end"]]["revenue"] = [bank.CONCEPT]
+                if kind == "quarterly" and item["end"] in derived:
+                    item["extra"][DERIVED] = 1
+                    if date.fromisoformat(item["end"]) in facts.annual_set:
+                        result.period_issues[kind, item["end"]].add("q4-derived")
+
+
+def _extract_periods(companyfacts, reference=None, bank_revenue=True):
     """
     SEC companyfacts payload → SecResult (pure, deterministic; see the module docstring for the
     rules). When result.skip is set the payload must not produce a document; annual / quarterly may
@@ -1526,6 +1643,10 @@ def _extract_periods(companyfacts, reference=None):
         result.quarterly.append(item)
         result.period_concepts[("quarterly", item["end"])] = used
         result.period_issues[("quarterly", item["end"])] = issues
+    _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
+                                       if concept not in ARBITER_ONLY_CONCEPTS])
+    _bank_revenue(facts, result, bank_revenue)
+    eps_sign.correct_loss_signs(result.annual, result.quarterly)
     # Partial debt balances next to full ones (_suspect_debt): null
     for frequency, items in (("annual", result.annual), ("quarterly", result.quarterly)):
         series = [(item["end"], item["values"]["totalDebt"], result.period_concepts[(frequency, item["end"])]["totalDebt"])

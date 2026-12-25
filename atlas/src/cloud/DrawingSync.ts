@@ -1,11 +1,16 @@
 import type { SymbolState } from '../storage/schema';
+import { digest, drawingDigests, mergeDrawings, sameDigests, serialize, syncedDigests, type DrawingDigests } from './drawingMerge';
+
+export { digest };
 
 /**
  * Keeps each symbol's drawings in sync with the cloud copy (Supabase chart-drawings function, keyed by
- * the LINE user). One record per symbol holds every timeframe's drawings; the newest edit wins.
+ * the LINE user). One record per symbol holds every timeframe's drawings.
  *
- * - start(): downloads the cloud list once; applies records newer than the local edit, uploads local
- *   drawings the cloud does not have yet.
+ * - start(): downloads the cloud list once; merges each record into the local drawings, uploads local
+ *   edits the cloud does not have yet.
+ * - Two devices' edits are merged per drawing against the last synced state (drawingMerge.ts), both on
+ *   pull and when a save reports that the cloud record is no longer the version this device last saw.
  * - Afterwards every local drawings change is uploaded after a short debounce. Pointer movement never
  *   reaches here: AppStore publishes drawings only on commit.
  * - pull(): re-downloads (e.g. when the app returns to the foreground) to pick up other devices' edits.
@@ -23,12 +28,16 @@ export interface RemoteDrawings {
 
 export type SaveResult =
   | { ok: true; updatedAt: number }
-  /** The cloud holds a newer edit; it is returned so the caller can apply it. */
+  /** The cloud record is not the caller's base version; it is returned so the caller can merge it. */
   | { ok: false; conflict: RemoteDrawings };
 
 export interface DrawingCloudApi {
   list(): Promise<RemoteDrawings[]>;
-  save(symbol: string, drawings: unknown[], updatedAt: number): Promise<SaveResult>;
+  /**
+   * baseUpdatedAt is the cloud version these drawings build on, null when none was ever seen. A function
+   * deployed before it existed ignores it and lets the newer updatedAt win.
+   */
+  save(symbol: string, drawings: unknown[], updatedAt: number, baseUpdatedAt?: number | null): Promise<SaveResult>;
 }
 
 export class CloudAuthError extends Error {}
@@ -43,8 +52,12 @@ export interface SyncStore {
 export interface SyncMeta {
   /** Epoch ms of the last local edit not known to be older than the cloud copy. */
   editedAt?: number;
-  /** Digest of the drawings last confirmed equal to the cloud copy. */
+  /** Digest of the drawings last confirmed equal to the cloud copy (the only record in older metadata). */
   synced?: string;
+  /** The cloud copy's updatedAt when it was last synced. */
+  version?: number;
+  /** Digest of each drawing in the last synced cloud copy. */
+  base?: DrawingDigests;
 }
 
 export interface SyncMetaStore {
@@ -61,20 +74,8 @@ export interface DrawingSyncOptions {
   onStatus?: (status: DrawingSyncStatus) => void;
 }
 
-const serialize = (drawings: unknown[]) => JSON.stringify(drawings);
-
-/** cyrb53: short, stable digest so the sync metadata stays small in localStorage. */
-export function digest(text: string): string {
-  let h1 = 0xdeadbeef, h2 = 0x41c6ce57;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  return `${text.length.toString(36)}-${(4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36)}`;
-}
+/** Conflict → merge → save rounds in one push before it is reported as an error and retried later. */
+const MAX_SAVE_ATTEMPTS = 3;
 
 export class DrawingSync {
   private readonly debounceMs: number;
@@ -85,6 +86,10 @@ export class DrawingSync {
   private readonly seen = new Map<string, SymbolState['drawings']>();
   private readonly timers = new Map<string, ReturnType<typeof setTimeout>>();
   private readonly failed = new Set<string>();
+  /** Symbols with a save in progress: one at a time, so every save builds on the previous one's version. */
+  private readonly saving = new Set<string>();
+  /** Finished saves per symbol, to recognise a downloaded list that predates one. */
+  private readonly saves = new Map<string, number>();
   private inFlight = 0;
   private unsubscribe: (() => void) | null = null;
   private applyingRemote = false;
@@ -121,6 +126,7 @@ export class DrawingSync {
   async pull() {
     if (this.stopped) return;
     this.setStatus('syncing');
+    const savesBefore = new Map(this.saves);
     let remote: RemoteDrawings[];
     try {
       remote = await this.api.list();
@@ -128,15 +134,18 @@ export class DrawingSync {
       this.fail(error);
       return;
     }
+    if (this.stopped) return;
     const remoteSymbols = new Set<string>();
     for (const record of remote) {
       remoteSymbols.add(record.symbol);
+      // This copy may predate the save; the save itself reports a conflict if it has to be merged
+      if (this.saving.has(record.symbol) || this.saves.get(record.symbol) !== savesBefore.get(record.symbol)) continue;
       this.reconcile(record);
     }
     // Local drawings the cloud has never seen (e.g. drawn before sync existed)
     for (const [symbol, state] of Object.entries(this.store.getSnapshot().symbols)) {
       if (remoteSymbols.has(symbol) || !state.drawings.length) continue;
-      if (this.meta.get(symbol).synced === digest(serialize(state.drawings))) continue;
+      if (!this.isPending(symbol)) continue;
       const meta = this.meta.get(symbol);
       this.meta.set(symbol, { ...meta, editedAt: meta.editedAt ?? this.now() });
       this.schedule(symbol, 0);
@@ -145,32 +154,52 @@ export class DrawingSync {
   }
 
   private reconcile(record: RemoteDrawings) {
-    const local = this.store.getSnapshot().symbols[record.symbol]?.drawings ?? [];
-    const localDigest = digest(serialize(local)), remoteDigest = digest(serialize(record.drawings));
-    const meta = this.meta.get(record.symbol);
-    if (localDigest === remoteDigest) {
-      this.meta.set(record.symbol, { editedAt: record.updatedAt, synced: remoteDigest });
-      return;
+    const { symbol } = record;
+    if (this.merge(record)) {
+      this.failed.delete(symbol);
+      if (this.isPending(symbol)) this.schedule(symbol, 0);
+    } else if (this.isPending(symbol)) {
+      // Local edits cannot be combined with a copy this version cannot read; overwriting it would lose data
+      this.failed.add(symbol);
     }
-    const localPending = meta.synced !== localDigest && (meta.editedAt ?? 0) > record.updatedAt;
-    if (localPending) {
-      this.schedule(record.symbol, 0);
-      return;
-    }
-    this.applyRemote(record);
   }
 
-  private applyRemote(record: RemoteDrawings) {
-    this.applyingRemote = true;
-    let applied = false;
-    try {
-      applied = this.store.applyRemoteDrawings(record.symbol, record.drawings);
-    } finally {
-      this.applyingRemote = false;
+  private local(symbol: string): SymbolState['drawings'] {
+    return this.store.getSnapshot().symbols[symbol]?.drawings ?? [];
+  }
+
+  /** Whether this device has edits (or drawings of unknown origin) that are not in the last synced copy. */
+  private isPending(symbol: string) {
+    const local = this.local(symbol), meta = this.meta.get(symbol), base = syncedDigests(meta, local);
+    return base ? !sameDigests(base, drawingDigests(local)) : local.length > 0 || meta.editedAt !== undefined;
+  }
+
+  /**
+   * Merges one cloud copy into the local drawings and records it as the last synced state. What is left of
+   * the local edits stays pending. False, with nothing changed, when the cloud copy is invalid.
+   */
+  private merge(record: RemoteDrawings): boolean {
+    const { symbol } = record, meta = this.meta.get(symbol), local = this.local(symbol);
+    const localWins = (meta.editedAt ?? 0) > record.updatedAt;
+    const merged = mergeDrawings(syncedDigests(meta, local, record), local, record.drawings, localWins);
+    if (!merged) return false;
+    if (merged.changesLocal) {
+      this.applyingRemote = true;
+      try {
+        if (!this.store.applyRemoteDrawings(symbol, merged.drawings)) return false;
+      } finally {
+        this.applyingRemote = false;
+      }
+      this.seen.set(symbol, this.local(symbol));
     }
-    if (!applied) return;
-    this.seen.set(record.symbol, this.store.getSnapshot().symbols[record.symbol]?.drawings ?? []);
-    this.meta.set(record.symbol, { editedAt: record.updatedAt, synced: digest(serialize(record.drawings)) });
+    // Validation may normalize a cloud drawing; the stored form is what later edits are compared with
+    const stored = drawingDigests(this.local(symbol)), base = { ...merged.remote };
+    for (const id of merged.fromRemote) base[id] = stored[id];
+    const editedAt = sameDigests(base, stored) ? record.updatedAt : Math.max(meta.editedAt ?? 0, record.updatedAt + 1);
+    // The usual pull finds nothing new; skip rewriting the metadata of every symbol
+    if (meta.version === record.updatedAt && meta.editedAt === editedAt && meta.base && sameDigests(meta.base, base)) return true;
+    this.meta.set(symbol, { editedAt, synced: digest(serialize(record.drawings)), version: record.updatedAt, base });
+    return true;
   }
 
   private rememberCurrent() {
@@ -185,7 +214,11 @@ export class DrawingSync {
       this.seen.set(symbol, state.drawings);
       // A symbol opened for the first time has no drawings yet; that is not an edit
       if (serialize(previous) === serialize(state.drawings)) continue;
-      this.meta.set(symbol, { ...this.meta.get(symbol), editedAt: this.now() });
+      const meta = this.meta.get(symbol), base = syncedDigests(meta, previous);
+      // An edit made on top of a cloud version is newer than it, even when this device's clock is slow
+      const editedAt = Math.max(this.now(), (meta.version ?? 0) + 1);
+      // Without a trusted base this edit builds on no known cloud version
+      this.meta.set(symbol, base ? { ...meta, base, editedAt } : { editedAt });
       this.schedule(symbol, this.debounceMs);
     }
   }
@@ -202,34 +235,49 @@ export class DrawingSync {
   }
 
   private async push(symbol: string) {
-    if (this.stopped) return;
-    const drawings = this.store.getSnapshot().symbols[symbol]?.drawings ?? [];
-    const text = digest(serialize(drawings));
-    const meta = this.meta.get(symbol);
-    if (meta.synced === text) {
-      this.failed.delete(symbol);
-      this.settle();
-      return;
-    }
+    if (this.stopped || this.saving.has(symbol)) return; // the running save re-checks for newer edits
+    this.saving.add(symbol);
     this.inFlight++;
     try {
-      const result = await this.api.save(symbol, drawings, meta.editedAt ?? this.now());
+      await this.save(symbol);
       this.failed.delete(symbol);
-      if (result.ok) {
-        // A newer local edit may have landed while this request was in flight; it has its own timer.
-        this.meta.set(symbol, { editedAt: result.updatedAt, synced: text });
-      } else {
-        this.applyRemote(result.conflict);
-      }
     } catch (error) {
       this.failed.add(symbol);
       this.fail(error);
-      if (!(error instanceof CloudAuthError)) this.schedule(symbol, this.retryMs, true);
+      if (!this.stopped && !(error instanceof CloudAuthError)) this.schedule(symbol, this.retryMs, true);
       return;
     } finally {
+      this.saving.delete(symbol);
       this.inFlight--;
     }
+    if (this.stopped) return;
+    if (!this.timers.has(symbol) && this.isPending(symbol)) this.schedule(symbol, 0);
     this.settle();
+  }
+
+  /** Uploads one symbol's pending edits, merging and saving again while other devices got there first. */
+  private async save(symbol: string) {
+    for (let attempt = 0; this.isPending(symbol); attempt++) {
+      if (attempt === MAX_SAVE_ATTEMPTS) throw new Error(`Drawings of ${symbol} kept changing in the cloud`);
+      const drawings = this.local(symbol), sent = drawingDigests(drawings), meta = this.meta.get(symbol);
+      const version = syncedDigests(meta, drawings) ? meta.version : undefined;
+      const updatedAt = Math.max(meta.editedAt ?? this.now(), (meta.version ?? 0) + 1);
+      const result = await this.api.save(symbol, drawings, updatedAt, version ?? null);
+      if (result.ok) {
+        this.saves.set(symbol, (this.saves.get(symbol) ?? 0) + 1);
+        // A newer local edit may have landed while this request was in flight; it has its own timer.
+        const edited = !sameDigests(sent, drawingDigests(this.local(symbol)));
+        this.meta.set(symbol, {
+          editedAt: edited ? Math.max(this.meta.get(symbol).editedAt ?? 0, result.updatedAt + 1) : result.updatedAt,
+          synced: digest(serialize(drawings)),
+          version: result.updatedAt,
+          base: sent,
+        });
+        return;
+      }
+      if (this.stopped) return;
+      if (!this.merge(result.conflict)) throw new Error(`Cloud drawings of ${symbol} are invalid`);
+    }
   }
 
   private settle() {

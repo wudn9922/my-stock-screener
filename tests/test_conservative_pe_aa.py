@@ -100,6 +100,15 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(aa.free_openrouter_models(ranking(), rows),
                          [(52, "meta/muse-ember-1.1:free"), (30, "qwen/qwen3.8-27b:free")])
 
+    def test_a_model_we_tested_is_picked_and_ordered_without_an_aa_score(self):
+        tested = "particle-ai/particle-1:free"
+        free = {"prompt": "0", "completion": "0"}
+        rows = [{"id": "qwen/qwen3.8-27b:free", "pricing": free}, {"id": tested, "pricing": free}]
+        self.assertEqual(aa.free_openrouter_models(ranking(), rows)[0], (aa.TESTED_FREE[tested], tested))
+        self.assertEqual(aa.free_openrouter_models(ranking(), [{"id": tested, "pricing": free | {"completion": "0.1"}}]), [])
+        row = m.aa_openrouter_provider(tested, 50)
+        m.check_openrouter(row)
+        self.assertEqual(aa.provider_scores(ranking(), {m.AA_ROUTE: row}), {m.AA_ROUTE: aa.TESTED_FREE[tested]})
 
     def test_free_orcarouter_models_require_free_ids_and_zero_prices(self):
         self.assertEqual(aa.normalize("z-ai/glm-5.3-flash-free"), "glm-5-3-flash")
@@ -266,7 +275,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(session.post.call_args.args[0], "https://api.orcarouter.ai/v1/chat/completions")
         body = session.post.call_args.kwargs["json"]
         self.assertEqual(body["model"], "z-ai/glm-5.3-flash-free")
-        self.assertEqual(body["max_tokens"], 8192)
+        self.assertEqual(body["max_tokens"], 32768)
         self.assertNotIn("provider", body)
         self.assertEqual(session.post.call_args.kwargs["headers"], {"Authorization": "Bearer " + KEY})
         for payload in (orca_completion("other/model"), orca_completion(usage={"cost": 0.02})):
@@ -308,7 +317,7 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(answer["provider"], m.ZRO_ROUTE)
         self.assertEqual(session.post.call_args.args[0], "https://zro.moonmath.ai/v1/chat/completions")
         body = session.post.call_args.kwargs["json"]
-        self.assertEqual((body["model"], body["max_tokens"]), ("deepseek-v4.1-flash", 8192))
+        self.assertEqual((body["model"], body["max_tokens"]), ("deepseek-v4.1-flash", 32768))
         for payload in (orca_completion("glm-5.3"), orca_completion("deepseek-v4.1-flash", usage={"cost": "0.0004"})):
             with self.subTest(payload=payload):
                 providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ZRO_SECRET: KEY})
@@ -380,11 +389,11 @@ class MainTests(unittest.TestCase):
             output = Path(directory) / "reports"
             output.mkdir()
             answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="groq-qwen", model="qwen/qwen3.8-27b")
-            m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
+            m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                    "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test",
-                   "CONSERVATIVE_PE_AA_OPENROUTER_KEY": KEY}
+                   "CONSERVATIVE_PE_AA_OPENROUTER_KEY": KEY, "OPENROUTER_API_KEY": ""}  # the workflow sets it empty
             with (patch.dict(os.environ, env, clear=True),
                   patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
                   patch.object(m, "public_symbols", return_value=["AAA", "BBB"]),
@@ -573,7 +582,7 @@ class GeminiDiscoveryTests(unittest.TestCase):
             output.mkdir()
             if existing:
                 answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=existing[0], model=existing[1])
-                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=2), window=m.FIRST_LOOKBACK_DAYS)
+                m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
                        "GITHUB_STEP_SUMMARY": str(path), "ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "GEMINI_API_KEY": KEY}

@@ -1,0 +1,123 @@
+"""A bank's credit losses and interest margin, and an insurer's claims, back at the company's own bad year."""
+import json
+from datetime import date
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import Mock
+
+from scripts import build_conservative_pe as pe
+from scripts import conservative_pe_quantitative as q
+from scripts import conservative_pe_sec_losses as losses
+from scripts import conservative_pe_sec_releases as releases
+
+ENDS = ["2025-09-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"]
+TODAY = date(2026, 12, 24)
+CIK = "0000036270"
+FACTS = f"https://data.sec.gov/api/xbrl/companyfacts/CIK{CIK}.json"
+
+
+def bank(symbol="BANK", market="US"):
+    return {"symbol": symbol, "market": market, "companyName": "Test Bank", "baseline": dict(
+        eps=10, basis="ttm", end=ENDS[-1], annualEnd="2025-12-31", currency="USD", shareBasis="us-reported", adrRatio=None)}
+
+
+def flow(years, now, before):
+    """Fiscal years 2016-2025, then nine months of 2026 and of 2025 beside a lone quarter."""
+    rows = [dict(start=f"{y}-01-01", end=f"{y}-12-31", val=v, filed=f"{y + 1}-02-20") for y, v in zip(range(2016, 2026), years, strict=True)]
+    return {"units": {"USD": [*rows, dict(start="2026-01-01", end="2026-09-30", val=now, filed="2026-11-01"),
+                              dict(start="2025-01-01", end="2025-09-30", val=before, filed="2025-11-01"),
+                              dict(start="2026-07-01", end="2026-09-30", val=1e6, filed="2026-11-01")]}}
+
+
+def stock(value=100e9):
+    return {"units": {"USD": [*(dict(end=f"{y}-12-31", val=value, filed="x") for y in range(2016, 2026)),
+                              dict(end="2026-09-30", val=value, filed="2026-11-01")]}}
+
+
+LOST = [200e6] * 4 + [900e6, 100e6, 200e6, 700e6, 300e6, 300e6]
+BANK_FACTS = {"facts": {"us-gaap": {"Assets": stock(), "ProvisionForLoanLeaseAndOtherLosses": flow(LOST, 150e6, 250e6),
+                                    "InterestIncomeExpenseNet": flow([3.0e9] * 7 + [2.5e9] * 2 + [3.0e9], 2.3e9, 2.2e9)}}}
+INSURER_FACTS = {"facts": {"us-gaap": {"PremiumsEarnedNet": flow([10e9] * 10, 7.5e9, 7.5e9),
+                                       "PolicyholderBenefitsAndClaimsIncurredNet": flow([6e9] * 7 + [7e9] * 3, 4.5e9, 5e9)}}}
+
+
+class LossesTest(unittest.TestCase):
+    def setUp(self):
+        root = Path(self.enterContext(TemporaryDirectory()))
+        self.root, self.financials = root, root / "financials"
+        self.financials.mkdir()
+        self.write()
+
+    def write(self, **values):
+        values = dict(dict(revenue=[1.2e9] * 5, netIncome=[400e6] * 5, pretaxIncome=[500e6] * 5, totalAssets=[100e9] * 5,
+                           equity=[10e9] * 5), **values)
+        (self.financials / "BANK.json").write_text(json.dumps({"currency": "USD", "quarterly": {"end": ENDS, "values": values}}))
+
+    def rows(self, facts, **changes):
+        return losses.receipts(bank(**changes), losses.summary(facts), TODAY, financials=self.financials)
+
+    def test_four_quarters_come_from_the_last_year_and_the_year_to_date(self):
+        data = losses.summary(BANK_FACTS)
+        self.assertEqual(sorted(data), ["credit", "spread"])
+        self.assertEqual(data["credit"]["now"], ["2026-09-30", 200e6, 100e9])  # 300 + 150 - 250
+        self.assertEqual(len(data["credit"]["years"]), 10)
+        self.assertTrue(losses.valid(json.loads(json.dumps(data))))
+        self.assertFalse(losses.valid({"credit": dict(data["credit"], now=["2026-09-30", 1, 0])}))
+
+    def test_a_bank_s_own_bad_year_for_bad_loans_and_for_its_interest_margin(self):
+        loss, spread = self.rows(BANK_FACTS)
+        # The second worst of ten years is 0.70% of assets; 0.50% more on 100 billion, four fifths kept, of 1,600 million.
+        self.assertEqual((loss["kind"], loss["source"], loss["number"], loss["cap"]), ("loss-year", losses.LOSS_SOURCE, "25.0%", .25))
+        self.assertIn("呆帳提存占總資產 0.20%", loss["excerpt"])
+        self.assertIn("第二差的是 2023 年度的 0.70%", loss["excerpt"])
+        self.assertEqual((spread["kind"], spread["number"]), ("spread-year", "30.0%"))
+        self.assertIn("第二差的是 2024 年度的 2.50%", spread["excerpt"])
+        for row in (loss, spread):
+            self.assertTrue(q.contextual_number(row["excerpt"], row["number"]))
+            self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": row["cap"]}, [row])[0], row)
+        self.assertIn("A loss-year quantitativeSource", pe.build_prompt(bank(), q.EvidenceNews([], [loss]), None)[0])
+        sizes = q.own_size_receipts(bank(), TODAY, financials=self.financials, losses=losses.summary(BANK_FACTS))
+        self.assertEqual([row["kind"] for row in sizes][:2], ["loss-year", "spread-year"])
+
+    def test_an_insurer_s_claims_are_measured_on_its_premiums(self):
+        row, = self.rows(INSURER_FACTS)
+        self.assertEqual((row["kind"], row["number"]), ("loss-year", "25.0%"))  # half a billion more claims than now
+        self.assertIn("理賠占保費收入 65.0%", row["excerpt"])
+
+    def test_no_row_when_now_is_the_bad_year_or_the_figures_are_older(self):
+        now = {"facts": {"us-gaap": dict(BANK_FACTS["facts"]["us-gaap"], ProvisionForLoanLeaseAndOtherLosses=flow(LOST, 900e6, 250e6))}}
+        self.assertEqual([row["kind"] for row in self.rows(now)], ["spread-year"])
+        self.assertEqual(self.rows(BANK_FACTS, market="TW"), [])
+        old = losses.summary(BANK_FACTS)
+        old["credit"]["now"][0] = "2026-06-30"
+        self.assertEqual([row["kind"] for row in losses.receipts(bank(), old, TODAY, financials=self.financials)], ["spread-year"])
+        for facts in ({}, {"facts": {"us-gaap": {}}}, {"facts": {"us-gaap": {"Assets": stock()}}}, [], {"facts": {"us-gaap": {"Assets": {"units": {"USD": [{}]}}}}}):
+            self.assertEqual(losses.summary(facts), {})
+
+    def test_figures_are_read_once_a_quarter_and_only_for_banks_and_insurers(self):
+        cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"
+        reports.mkdir()
+        (reports / "BANK.json").write_text(json.dumps({"halfYearReviewedOn": "2026-12-20"}))
+        radar.write_text(json.dumps({"events": [], "checkedSymbols": {"BANK": {"cik": CIK}}}))
+        pages = {FACTS: json.dumps(BANK_FACTS).encode()}
+        http = Mock(get=Mock(side_effect=lambda url: pages[url]))
+        asked = lambda: [c.args[0] for c in http.get.call_args_list].count(FACTS)  # noqa: E731
+
+        def fetch(today=TODAY):
+            releases.fetch(cache, radar, reports, http=http, today=today, financials=self.financials)
+        fetch()
+        self.assertEqual(asked(), 1)
+        found = releases.load_losses(bank(), cache=cache)
+        self.assertEqual(sorted(found), ["credit", "spread"])
+        fetch()
+        self.assertEqual(asked(), 1)
+        self.write(costOfRevenue=[600e6] * 5)
+        self.assertIsNone(releases.lender_quarter("BANK", self.financials))
+        self.write(totalAssets=[15e9] * 5)
+        self.assertIsNone(releases.lender_quarter("BANK", self.financials))
+        self.assertEqual(releases.load_losses(bank(market="TW"), cache=cache), {})
+
+
+if __name__ == "__main__":
+    unittest.main()

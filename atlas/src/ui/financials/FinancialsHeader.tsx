@@ -1,6 +1,6 @@
 import { StockHeaderSymbol } from '../StockHeaderIdentity';
 import { getMarketProfile } from '../../market-data/MarketProfile';
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { ChevronLeft, Info } from 'lucide-react';
 import type { FinancialHistory, PeriodKind } from '../../fundamentals/FinancialHistory';
 import type { FinancialsDisplayMode } from '../../app/routes';
@@ -22,7 +22,8 @@ export interface FinancialsHeaderProps {
   history: FinancialHistory | null;
   kind: PeriodKind;
   showQuarterly: boolean;
-  futuHref: string | null;
+  /** Futu spells US share classes with a dot (BRK.B). */
+  futuSymbol: string | null;
   mode: FinancialsDisplayMode;
   localSymbols: readonly LocalSymbol[];
   /** Taiwan listing of the ADR being viewed: the header links to its financials. */
@@ -39,8 +40,28 @@ export interface FinancialsHeaderProps {
   onHomeListing?: (listing: TwAdrListing) => void;
 }
 
+type ArchivedClose = NonNullable<Awaited<ReturnType<typeof import('../../app/dataSources')['getArchivedClose']>>>;
+
+/** 「收盤 12/22」; a close from another year keeps its year. */
+export function archivedCloseLabel(day: string, today = new Date()): string {
+  return `收盤 ${(day.startsWith(`${today.getFullYear()}-`) ? day.slice(5) : day).replaceAll('-', '/')}`;
+}
+
+function useArchivedClose(symbol: string | undefined): ArchivedClose | null {
+  const [value, setValue] = useState<{ symbol: string; close: ArchivedClose | null }>();
+  useEffect(() => {
+    if (!symbol || !isLiveSymbol(symbol)) return;
+    const abort = new AbortController();
+    void import('../../app/dataSources').then(module => module.getArchivedClose(symbol, abort.signal))
+      .then(close => { if (!abort.signal.aborted) setValue({ symbol, close }); })
+      .catch(() => undefined); // The header then keeps 「報價暫未取得」.
+    return () => abort.abort();
+  }, [symbol]);
+  return value?.symbol === symbol ? value?.close ?? null : null;
+}
+
 export function FinancialsHeader({
-  symbol, name, history, kind, showQuarterly, futuHref, mode, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
+  symbol, name, history, kind, showQuarterly, futuSymbol, mode, localSymbols, homeListing, commonActions, onBack, onExit, stockViews = false, onKind, onMode, onSymbol, onHomeListing,
 }: FinancialsHeaderProps) {
   const [searching, setSearching] = useState(!symbol);
   const [qualityOpen, setQualityOpen] = useState(false);
@@ -50,6 +71,7 @@ export function FinancialsHeader({
   const quote = snapshot?.quote;
   const validQuote = quote && quote.symbol === symbol && quote.price > 0 && Number.isFinite(quote.price) &&
     quote.asOf > 0 && quote.asOf <= Date.now() / 1000 && quote.dataState !== 'simulated' ? quote : null;
+  const archived = useArchivedClose(symbol);
   const change = validQuote && Number.isFinite(validQuote.changePercent) ? validQuote.changePercent : null;
   const quoteLabel = symbol && validQuote ? quoteStatus(symbol, validQuote) : null;
   const shortQuoteLabel = quoteLabel?.replace(/^已收盤 · 最後成交 /, '收盤 ')
@@ -82,6 +104,12 @@ export function FinancialsHeader({
               {change !== null && <span className={toneClass(change)}>{formatPercent(change)}</span>}
             </span>
             <small title={quoteLabel ?? undefined}>{shortQuoteLabel}</small>
+          </> : archived ? <>
+            <span className="fin-quote-figures">
+              <strong>{formatPrice(archived.close)}</strong>
+              {archived.changePercent !== null && <span className={toneClass(archived.changePercent)}>{formatPercent(archived.changePercent)}</span>}
+            </span>
+            <small title={`日 K 封存收盤 ${archived.day}，非即時報價`}>{archivedCloseLabel(archived.day)}</small>
           </> : <small>報價暫未取得</small>}
         </div>}
         {symbol && (
@@ -93,12 +121,12 @@ export function FinancialsHeader({
       </div>
       <div className="fin-head-row">
         <div className="fin-head-tools">
-            {(futuHref && symbol || homeListing && onHomeListing) && (
+            {(futuSymbol || homeListing && onHomeListing) && (
               <FinancialNote label="其他財報查詢" className="fin-other-queries">
-                {futuHref && symbol && (
+                {futuSymbol && (
                   <div className="fin-outbound-row">
-                    <a className="fin-futu-link" href={futuHref} target="_blank" rel="noopener noreferrer">在富途網頁查看財報</a>
-                    <a className="fin-futu-link" href={`ftnn://quote/2/${encodeURIComponent(symbol)}/`}>在富途 App 開啟</a>
+                    <a className="fin-futu-link" href={`https://www.futunn.com/stock/${encodeURIComponent(futuSymbol)}-US`} target="_blank" rel="noopener noreferrer">在富途網頁查看財報</a>
+                    <a className="fin-futu-link" href={`ftnn://quote/2/${encodeURIComponent(futuSymbol)}/`}>在富途 App 開啟</a>
                   </div>
                 )}
                 {homeListing && onHomeListing && (
