@@ -142,7 +142,8 @@ KEEP_QUARTERLY = 60
 SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
-PROVEN_KINDS = ("bank-revenue", "eps-class", "share-count", "q4-eps-filed")     # quality.revisions of values SEC proved wrong: every old value stays
+ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
+PROVEN_KINDS = ("bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -720,7 +721,7 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         item = dict(item)
         frequency = item.get("period")
         item["end"] = (renamed.get(frequency) or {}).get(item["end"], item["end"])
-        if item["end"] not in ends.get(frequency, ()):
+        if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
         if item.get("kind") in ("restated", "basis-unrestated") and item.get("accn") and item.get("originalAccn"):

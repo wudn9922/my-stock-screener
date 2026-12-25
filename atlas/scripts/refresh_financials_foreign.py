@@ -6,7 +6,8 @@ A file whose reporting currency changed is only marked "currency-ready" when SEC
 agree: the rebuild replaces stored values, so it is written only with REBUILD_CURRENCY.
 
 With SEC's nightly archive on disk every file is then searched for annual years SEC has and the file lacks
-(foreign_older_years.py), gap or not, again after SETTLED_DAYS; never with a request.
+(foreign_older_years.py), gap or not, again after SETTLED_DAYS; never with a request. The same pass first corrects
+stored values that the filings prove wrong (foreign_corrections.py).
 
 Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERAGE_KEY, kept by its index rebuild):
   {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry}}
@@ -25,6 +26,7 @@ import time
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
+import foreign_corrections as corrections
 import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
@@ -168,7 +170,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         if rank is not None:
             queue.append((rank, entry.get("secAt") or "", -caps.get(key, 0), key))
     stats = {"listed": len(files), "due": len(queue), "requested": 0, "updated": 0, "rebuilt": 0, "cells": 0,
-             "periods": 0}
+             "periods": 0, "corrected": 0}
 
     def save(text):
         index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text,
@@ -189,7 +191,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             for kind in fin.PERIOD_TYPES:
                 stats["periods"] += len(after[kind]) - len(before[kind])
                 ends = {item["end"]: item["values"] for item in after[kind]}
-                stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"]) for item in before[kind])
+                stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"])
+                                      for item in before[kind] if item["end"] in ends)
         documents[key] = updated
         item = index["items"].get(key) or {}
         item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
@@ -247,10 +250,15 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         if clock() >= stop:
             break
         try:
-            updated, years = older_years.extend(documents[key], key, tickers[key],
-                                                archive.company_facts(tickers[key]), now)
+            facts = archive.company_facts(tickers[key])
+            updated, wrong = corrections.correct(documents[key], key, tickers[key], facts, now)
+            if updated:
+                stats["corrected"] += len(wrong)
+                store(key, updated, "corrected " + ", ".join(
+                    f"{end} {name} {old} -> {new} ({why})" for _, end, name, old, new, why in wrong))
+            updated, years = older_years.extend(documents[key], key, tickers[key], facts, now)
         except PAYLOAD_ERRORS as error:
-            print(f"::warning::{key}: older years not read ({type(error).__name__}); file kept")
+            print(f"::warning::{key}: archive not read ({type(error).__name__}); file kept")
             updated = None
         if updated:
             store(key, updated, described(years))
