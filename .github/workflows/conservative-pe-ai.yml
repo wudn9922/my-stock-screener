@@ -272,13 +272,15 @@ jobs:
         # (looked up again when a newer quarter is due), and the lawsuits/contingencies note of up to 40 stocks'
         # newest 10-Q or 10-K a run,
         # and the risk-factor headings of up to 40 10-Ks of stocks outside the segment file;
-        # a cooldown or missing contact never fails the job.
+        # up to 40 additional submissions for missing SICs and 60 companyfacts files.
+        # Analysis counts this time toward its minute-55 deadline, leaving 5 minutes to publish.
+        # A cooldown or missing contact never fails the job.
         env:
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           CONSERVATIVE_PE_FOCUS: ${{ github.event_name == 'workflow_dispatch' && inputs.symbols || '' }}
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
-        run: timeout 300 python -m scripts.conservative_pe_sec_releases fetch --selector /tmp/conservative-pe-selector.mjs || echo "SEC earnings releases were not read this run."
+        run: timeout 420 python -m scripts.conservative_pe_sec_releases fetch --selector /tmp/conservative-pe-selector.mjs || echo "SEC earnings releases were not read this run."
       - name: Read TSMC's quarterly management report (China revenue share)
         if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         # One page request a day; the PDF only when a newer quarter is listed. Kept with the SEC releases cache.

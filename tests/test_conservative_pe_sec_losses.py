@@ -118,6 +118,60 @@ class LossesTest(unittest.TestCase):
         for facts in ({}, {"facts": {"us-gaap": {}}}, {"facts": {"us-gaap": {"Assets": stock()}}}, [], {"facts": {"us-gaap": {"Assets": {"units": {"USD": [{}]}}}}}):
             self.assertEqual(losses.summary(facts), {})
 
+    def test_sic_backfill_sizes_a_cached_utility_in_the_same_sweep(self):
+        cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"
+        reports.mkdir()
+        self.write(costOfRevenue=[600e6] * 5)
+        (self.financials / "BANK.json").rename(self.financials / "MGEE.json")
+        radar.write_text(json.dumps({"events": [], "checkedSymbols": {"MGEE": {"cik": CIK}}}))
+        checked = TODAY.isoformat()
+        releases.keep(cache, "MGEE", None, TODAY, history_read_on=checked,
+                      legal_checked_on=checked, risks_checked_on=checked,
+                      loss_figures=dict(checkedOn=checked, data={}))
+        def amounts(old, new):
+            return {"units": {"USD": [dict(start=f"{y-1}-10-01", end=f"{y}-09-30", val=v)
+                                      for y, v in ((2025, old), (2026, new))]}}
+        facts = dict(Depreciation=amounts(400e6, 550e6), InterestExpense=amounts(100e6, 150e6))
+        url = f"https://data.sec.gov/submissions/CIK{CIK}.json"
+        pages = {url: {"cik": int(CIK), "sic": "4911"}, FACTS: {"facts": {"us-gaap": facts}}}
+        http = Mock(get=Mock(side_effect=lambda url: json.dumps(pages[url])))
+        def fetch():
+            return releases.fetch(cache, radar, reports, http=http, today=TODAY, financials=self.financials)
+
+        self.assertEqual(fetch(), (1, 0))
+        public = bank("MGEE")
+        data = releases.load_losses(public, cache=cache)
+        result, = losses.receipts(public, data, TODAY, financials=self.financials)
+        self.assertEqual((result["kind"], result["cap"]), ("rate-lag", .1))
+        self.assertEqual(releases.read_document(cache, "MGEE")["sic"], "4911")
+        self.assertEqual(fetch(), (0, 0))
+        self.assertEqual([call.args[0] for call in http.get.call_args_list], [url, FACTS])
+
+    def test_sic_backfill_has_40_extra_slots_and_remembers_non_utilities(self):
+        cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"
+        reports.mkdir()
+        symbols = [f"AA{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(41)]
+        ciks = {s: str(i).zfill(10) for i, s in enumerate(symbols, 1)}
+        radar.write_text(json.dumps({"checkedSymbols": {s: {"cik": cik} for s, cik in ciks.items()}}))
+        for symbol in symbols:
+            (self.financials / f"{symbol}.json").write_text("{}")
+            releases.keep(cache, symbol, None, TODAY, history_read_on=TODAY.isoformat(),
+                          legal_checked_on=TODAY.isoformat(), risks_checked_on=TODAY.isoformat())
+        def read(url):
+            return json.dumps({"cik": url.split("CIK")[1][:10], "sic": "3571"})
+        http = Mock(get=Mock(side_effect=read))
+        def fetch():
+            releases.fetch(cache, radar, reports, http=http, today=TODAY, financials=self.financials,
+                           us_sec=self.root / "none", focus=[symbols[-1]], planned=[symbols[-2]])
+        fetch()
+        self.assertEqual(http.get.call_count, 40)
+        self.assertEqual([c.args[0] for c in http.get.call_args_list[:2]],
+                         [f"https://data.sec.gov/submissions/CIK{ciks[s]}.json" for s in symbols[-2:][::-1]])
+        self.assertEqual(releases.read_document(cache, symbols[-1])["sic"], "3571")
+        fetch()
+        fetch()
+        self.assertEqual(http.get.call_count, 41)
+
     def test_planned_bank_gets_the_first_slot(self):
         radar = self.root / "radar.json"
         reports = self.root / "reports"

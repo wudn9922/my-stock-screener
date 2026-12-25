@@ -35,6 +35,7 @@ WINDOW_DAYS = 30
 HALF_YEAR_DAYS = 183
 KEEP_DAYS = 500  # four quarterly releases through the next reporting window
 HISTORY_SYMBOLS = 40
+SIC_BACKFILL_LIMIT = 40
 HISTORY_RECHECK_DAYS = 80  # a newer quarterly release is due about every quarter
 HISTORY_RECHECK_GAP = 14
 FINANCIALS = ROOT / "docs/report/financials"
@@ -377,8 +378,10 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
             and (today - iso_day(row["date"])).days <= KEEP_DAYS]
     rows = sorted([*([release] if release else []), *rows], key=lambda row: row["date"], reverse=True)[:4]
     payload = {"version": VERSION, "symbol": symbol, "releases": rows}
-    if sic or document.get("sic"):
-        payload["sic"] = sic or document["sic"]
+    # An empty string means a matching SEC submission supplied no classification.
+    # Keep that result until the next regular lookup, without repeating the backfill.
+    if sic is not None or "sic" in document:
+        payload["sic"] = sic if sic is not None else document["sic"]
     if history_read_on or iso_day(document.get("historyReadOn")):
         payload["historyReadOn"] = history_read_on or document["historyReadOn"]
     if legal is not None or valid_legal(document.get("legal")):
@@ -393,7 +396,10 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
         payload["risks"] = risks if risks is not None else document["risks"]
     if risks_checked_on or iso_day(document.get("risksCheckedOn")):
         payload["risksCheckedOn"] = risks_checked_on or document["risksCheckedOn"]
-    if loss_figures or isinstance(document.get("losses"), dict):
+    # A pre-SIC companyfacts lookup may have cached an empty lender summary for a utility.
+    was_utility = document.get("sic") in losses.UTILITY_SICS
+    is_utility = payload.get("sic") in losses.UTILITY_SICS
+    if loss_figures or (was_utility == is_utility and isinstance(document.get("losses"), dict)):
         payload["losses"] = loss_figures or document["losses"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -586,9 +592,19 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
         risk_todo = [symbol for symbol in risk_todo if symbol in named]
         waiting = [symbol for symbol in waiting if symbol in named]
         legal_todo = [symbol for symbol in legal_todo if symbol in named]
+    lookups = set(waiting) | set(legal_todo) | set(risk_todo)
+    extra = 0
+    for symbol in order:
+        if symbol in lookups or (focus_only and symbol not in focus):
+            continue
+        if "sic" not in read_document(cache, symbol):
+            lookups.add(symbol)
+            extra += 1
+            if extra >= SIC_BACKFILL_LIMIT:
+                break
     adr = [symbol for symbol in ADR_CIKS
            if (Path(reports) / f"{symbol}.json").is_file() and (not focus_only or symbol in focus)]
-    if not todo and not waiting and not legal_todo and not risk_todo and not losses_todo and not adr:
+    if not todo and not lookups and not losses_todo and not adr:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -605,14 +621,16 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             kept += 1
-        for symbol in dict.fromkeys([*waiting, *legal_todo, *risk_todo]):
+        for symbol in (s for s in order if s in lookups):
             try:
                 cik = ciks[symbol]
                 submissions = json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json"))
-                sic = str(submissions.get("sic", ""))
-                if sic in losses.UTILITY_SICS and str(submissions.get("cik", "")).lstrip("0") == str(int(cik)):
-                    keep(cache, symbol, None, today, sic=sic)
-                    if symbol not in losses_todo and losses_due(cache, symbol, today, financials):
+                if str(submissions.get("cik", "")).lstrip("0") == str(int(cik)):
+                    sic = str(submissions.get("sic") or "").strip()
+                    if sic or "sic" not in read_document(cache, symbol):
+                        keep(cache, symbol, None, today, sic=sic)
+                    if (sic in losses.UTILITY_SICS and symbol not in losses_todo
+                            and losses_due(cache, symbol, today, financials)):
                         losses_todo.append(symbol)
                 if symbol in legal_todo and read_legal(http, cache, symbol, submissions, cik, today):
                     kept += 1
