@@ -153,7 +153,7 @@ for (const [market, name, url] of scenarios) {
 
     // B. Pinch zooms without a crosshair.
     const left = point({ ...start, x: start.x - 20 }, 1), right = point({ ...start, x: start.x + 20 }, 2);
-    await send('touchStart', [left]); await send('touchStart', [left, right], [right]);
+    await gesture.beginPinch(left, right);
     for (const d of [10, 16, 20]) await send('touchMove', [{ ...left, x: left.x - d }, { ...right, x: right.x + d }]);
     await send('touchEnd', [], [left, right]);
     await idle();

@@ -45,7 +45,20 @@ export async function touchSequence(page: Page, chromium: boolean,
       ]);
     }
   }
-  return {point, send, beginSwipe, close: async () => { await cdp?.detach(); }};
+  // Both fingers land to begin a pinch. A round-trip between them would
+  // manufacture a stationary single-finger hold on a slow WebKit runner.
+  async function beginPinch(first: Contact, second: Contact) {
+    if (cdp) {
+      await send('touchStart', [first]);
+      await send('touchStart', [first, second], [second]);
+    } else {
+      await webKitSteps([
+        { type: 'touchStart', pts: [first], changed: [first] },
+        { type: 'touchStart', pts: [first, second], changed: [second] },
+      ]);
+    }
+  }
+  return {point, send, beginSwipe, beginPinch, close: async () => { await cdp?.detach(); }};
 }
 
 /** Press and hold one finger like a TradingView user: wait for the chart's own
