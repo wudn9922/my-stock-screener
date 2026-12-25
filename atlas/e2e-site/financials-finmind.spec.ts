@@ -66,3 +66,28 @@ test('FinMind statements page: cards, provenance, statement source row; desktop 
   await profit.screenshot({ path: testInfo.outputPath('finmind-phone-profit.png') });
   expect(errors).toEqual([]);
 });
+
+test('older TW filings open separately from all current-period financial metrics', async ({ page }) => {
+  let requests = 0;
+  await openFinmindPage(page);
+  await page.route('**/report/tw-legacy-income/9999.TW.json', route => {
+    requests++;
+    return route.fulfill({ json: { version: 1, symbol: '9999.TW', basis: 'ROC_GAAP', currency: 'TWD',
+      filedYtd: { '2012Q4': { scope: 'individual', revenueLabel: '營業收入', incomeLabel: '本期淨利(淨損)',
+        revenue: 50000000, netIncome: 3000000, epsBasic: 99.77 } },
+      providerQuarter: { '2012Q4': { revenue: 7000000, netIncome: 450000, epsBasic: 2.21 } },
+    } });
+  });
+  const summary = page.getByText('較早財報：2011–2012（ROC GAAP）', { exact: true });
+  await expect(summary).toBeVisible();
+  expect(requests).toBe(0);
+  const growth = page.locator('.fin-card[data-group="growth"]');
+  const before = await growth.innerText();
+  await summary.click();
+  const table = page.getByRole('region', { name: /舊制財報數字表/ });
+  await expect(table.getByRole('row', { name: /2012 全年・MOPS/ })).toContainText('99.77');
+  await expect(table.getByRole('row', { name: /2012Q4 單季・FinMind/ })).toContainText('2.21');
+  await expect(page.getByText(/不與 IFRS 混算成長率、平均或本益比/)).toBeVisible();
+  expect(await growth.innerText()).toBe(before);
+  expect(requests).toBe(1);
+});

@@ -32,6 +32,7 @@ import { SpanControl } from '../ui/financials/SpanControl';
 import { EpsBasisToggle, readEpsBasis, writeEpsBasis } from '../ui/financials/EpsBasisToggle';
 import { hasEpsRestatement, restatedEpsLabel, twSplitNote, type EpsDisplayBasis } from '../fundamentals/epsBasis';
 import { StatementTable } from '../ui/financials/StatementTable';
+import { eligibleLegacySymbol, TwLegacyIncome } from '../ui/financials/TwLegacyIncome';
 import { EarlierYearsSections } from '../ui/financials/EarlierYearsSections';
 import type { StatementId } from '../fundamentals/financialStatements';
 import { PeRiverCard } from '../ui/financials/PeRiverCard';
@@ -396,6 +397,8 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
           </>
         )}
         {effectiveKind === 'annual' && <EarlierYearsSections history={displayHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
+        {displayHistory.market === 'TW' && !displayHistory.foreignReporter && eligibleLegacySymbol(displayHistory.symbol, name) &&
+          <TwLegacyIncome key={displayHistory.symbol} symbol={displayHistory.symbol} />}
         <div className="fin-folds">
           <ConservativePeCard history={displayHistory} />
           <KeyMetrics history={displayHistory} view={view} />
