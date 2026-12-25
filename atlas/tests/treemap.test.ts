@@ -13,6 +13,7 @@ import {
   type GroupInput,
   type Rect,
   cellLabelFit,
+  cellPercentText,
   textWidth,
 } from '../src/pages/treemap';
 
@@ -246,6 +247,13 @@ it('fits a readable cell label on one line without splitting an identifier such 
     expect(fitted.text).not.toMatch(/GLP-(?:…|$)/);
     if (fitted.fit !== 'none') expect(textWidth(fitted.text, fitted.fontSize)).toBeLessThanOrEqual(34);
   }
+});
+
+it('drops the decimal only when the return would be cut at the edge of a narrow cell', () => {
+  expect(cellPercentText(35.3, 60, 11)).toBe('+35.3%');
+  expect(cellPercentText(14.3, 29, 10)).toBe('+14%');
+  expect(cellPercentText(-21.6, 29, 10)).toBe('-22%');
+  expect(cellPercentText(-0.4, 30, 10)).toBe('-0.4%');
 });
 
 describe('tipPositionInView', () => {
