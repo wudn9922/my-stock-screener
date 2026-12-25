@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_quantitative as q
@@ -117,6 +117,19 @@ class LossesTest(unittest.TestCase):
         self.assertEqual([row["kind"] for row in losses.receipts(bank(), old, TODAY, financials=self.financials)], ["spread-year"])
         for facts in ({}, {"facts": {"us-gaap": {}}}, {"facts": {"us-gaap": {"Assets": stock()}}}, [], {"facts": {"us-gaap": {"Assets": {"units": {"USD": [{}]}}}}}):
             self.assertEqual(losses.summary(facts), {})
+
+    def test_planned_bank_gets_the_first_slot(self):
+        radar = self.root / "radar.json"
+        reports = self.root / "reports"
+        reports.mkdir()
+        symbols = ["AAA", "BBB", "BANK"]
+        for symbol in symbols[:2]:
+            (self.financials / f"{symbol}.json").write_bytes((self.financials / "BANK.json").read_bytes())
+        radar.write_text(json.dumps({"events": [], "checkedSymbols": {s: {"cik": CIK} for s in symbols}}))
+        with patch.object(releases, "LOSSES_LIMIT", 1), patch.object(releases, "read_losses", return_value=True) as read:
+            releases.fetch(self.root / "cache", radar, reports, http=Mock(), today=TODAY, financials=self.financials,
+                           planned=["BANK"], history=0)
+            self.assertEqual(read.call_args.args[2], "BANK")
 
     def test_figures_are_read_once_a_quarter_and_only_for_banks_and_insurers(self):
         cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"

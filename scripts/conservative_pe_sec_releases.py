@@ -45,7 +45,7 @@ LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
-LOSSES_LIMIT = 25  # one companyfacts file a stock, once a quarter
+LOSSES_LIMIT = 60  # one companyfacts file a stock, once a quarter
 LOSSES_RECHECK_GAP = 14
 LOSSES_ASSETS = 2  # banks and insurers owe most of what they hold; a smaller insurer holds about three times its equity
 RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
@@ -535,8 +535,22 @@ def outside_segments(symbols):
     return [symbol for symbol in dict.fromkeys(symbols) if rows and not valid_segment_row(rows.get(symbol))]
 
 
+def planned_symbols(selector, focus):
+    """Use the analysis selector, holds, daily reservations and report priorities before applying SEC limits."""
+    from scripts import build_conservative_pe as pe
+
+    current, sec = pe.now(), pe.SecSegments()
+    holds = pe.load_input_holds(current)
+    selected = {s: c for s, c in pe.select_public(selector, current).items()
+                if not holds.active(c, current.date(), sec)}
+    state = pe.budget_state(pe.BUDGET, current)
+    named, _ = pe.resolve_focus(focus, selected)
+    chosen = pe.plan_reports(selected, state, pe.analysis_limit(os.environ), pe.OUTPUT, current, sec=sec, focus=named)
+    return [company["symbol"] for company in chosen]
+
+
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None):
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None, planned=()):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
 
     focus_only: read nothing but the named stocks (a manual comparison that needs their filings now)."""
@@ -551,7 +565,8 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     todo = [row for row in [*todo, *unread_releases(cache, sorted(covered_symbols), today)]
             if not focus_only or row["symbol"] in focus][:limit]
     ciks = sec_ciks(us_sec or US_SEC) | known_ciks(radar_data)
-    order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
+    rest = waiting_symbols(reports, financials, focus)
+    order = [symbol for symbol in dict.fromkeys([*focus, *planned, *rest]) if symbol in ciks]
     waiting = [symbol for symbol in order if history_due(symbol, today, cache)][:history]
     # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
     covered = [path.stem for path in sorted(Path(financials).glob("*.json"))
@@ -749,6 +764,7 @@ def load_risks(public, today, *, cache=CACHE):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("command", choices=["fetch"])
+    cli.add_argument("--selector")
     cli.add_argument("--limit", type=int, default=MAX_FILINGS)
     cli.add_argument("--focus-only", action="store_true", help="read only the stocks in CONSERVATIVE_PE_FOCUS")
     opts = cli.parse_args()
@@ -759,7 +775,8 @@ def main():
         if opts.focus_only and not focus:
             print("No named stocks; nothing read.")
             return
-        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus, focus_only=opts.focus_only)
+        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus, focus_only=opts.focus_only,
+                              planned=planned_symbols(opts.selector, focus) if opts.selector else ())
     except ValueError as error:  # e.g. no declared SEC contact: analysis goes on without releases
         print(f"SEC earnings releases not read: {type(error).__name__}")
         return
