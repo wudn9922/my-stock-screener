@@ -5,20 +5,30 @@ Correct the stored US EPS that SEC's own filings prove wrong (sec_eps_correction
   Env: SEC_USER_AGENT, SEC_FACTS_ARCHIVE (download_sec_facts.py), ATLAS_REPORT_DIR, US_CLASS_EPS_STORE.
 
 Runs after fill_us_class_eps.py, whose store it reads. Without the whole store or the nightly archive nothing is done:
-half the filings prove nothing. One request (the ticker list); the step never fails the job.
+half the filings prove nothing. A company with filings in the store is checked with its classes every time. One that
+the store read and found no per-class figure for has a single line of shares: companyfacts alone tells whether its
+values are on one share basis. It is checked again when its facts or its file change (LEDGER), as many a run as fit in
+BUDGET_SECONDS. One request (the ticker list); the step never fails the job.
 """
 from collections import Counter
 from datetime import datetime, timezone
+import json
 import os
 from pathlib import Path
+import time
+import zlib
 
 import build_financials as fin
-from build_valuation_us import write_atomic
+from build_valuation_us import read_json, write_atomic
 from fill_us_class_eps import STORE, company_files, load_store, quarters
 from refresh_sec_eps_gaps import eligible
 import sec_class_eps as classes
 import sec_client
 import sec_eps_correction
+
+RULES = 1                       # raise it when a change of sec_eps_correction can correct files it left as they were
+LEDGER = "../.cache/us-eps-checked.json"
+BUDGET_SECONDS = 150
 
 
 def complete(store, today):
@@ -26,15 +36,29 @@ def complete(store, today):
     return all(name in store["done"] for name in quarters(today)[2:])
 
 
-def correct_files(store, out, ciks_of, archive, now):
-    """→ [(symbol, kind, end, field, old, new, reason)] of the corrected cells."""
-    files, done = company_files(out, ciks_of), []
-    for cik in sorted(set(files) & set(store["companies"])):
-        filings, documents = store["companies"][cik], []
+def state_of(document, archive, cik):
+    """A checksum of what the check of one file without classes depends on."""
+    blocks = [{name: block.get(name) for name in ("end", "secEnd")} | {name: (block.get("values") or {}).get(name) for name in (
+        *classes.EPS, "dilutedShares", "netIncome")} for kind in classes.KINDS for block in (document.get(kind) or {},)]
+    return zlib.crc32(json.dumps([RULES, archive.checksum(cik), document.get("split"), blocks]).encode())
+
+
+def correct_files(store, out, ciks_of, archive, now, checked=None, clock=time.monotonic):
+    """→ [(symbol, kind, end, field, old, new, reason)] of the corrected cells; checked: {symbol: state_of()} of earlier runs."""
+    files, done, checked, stop, left = company_files(out, ciks_of), [], {} if checked is None else checked, clock() + BUDGET_SECONDS, 0
+    # Several tickers of one company without class facts: nothing tells whose EPS it is
+    alone = {cik for cik, symbols in files.items() if len(symbols) == 1 and cik in (store.get("newest") or {})}
+    for cik in [*sorted(set(files) & set(store["companies"])), *sorted(alone - set(store["companies"]))]:
+        filings, documents = store["companies"].get(cik) or {}, []
         for symbol in files[cik]:
             state, document = fin.load_document(out / f"{symbol}.json", symbol)
             if state == "ok" and eligible(document, symbol):
                 documents.append(document)
+        if not filings:
+            documents = [document for document in documents if checked.get(document["symbol"]) != state_of(document, archive, cik)]
+            if documents and clock() > stop:
+                left += 1
+                continue
         facts = archive.company_facts(cik) if documents else None
         if not facts:
             continue
@@ -52,6 +76,10 @@ def correct_files(store, out, ciks_of, archive, now):
                 updated["generatedAt"] = now.isoformat().replace("+00:00", "Z")
                 write_atomic(str(out / f"{symbol}.json"), updated)
                 done += [(symbol, *cell) for cell in cells]
+            if not filings:
+                checked[symbol] = state_of(updated or document, archive, cik)
+    if left:
+        print(f"US EPS correction: {left} companies left for the next run")
     return done
 
 
@@ -65,7 +93,12 @@ def main(environ):
     out = Path(environ.get("ATLAS_FINANCIALS_DIR", Path(environ.get("ATLAS_REPORT_DIR", "../docs/report")) / "financials"))
     try:
         client = sec_client.SecClient(sec_client.resolve_user_agent(environ), backoff=(), stop_on_forbidden=True)
-        done = correct_files(store, out, client.ticker_map(), archive, now)
+        ledger = Path(environ.get("US_EPS_LEDGER", LEDGER))
+        checked = read_json(ledger) if ledger.is_file() else None
+        checked = checked if isinstance(checked, dict) else {}
+        done = correct_files(store, out, client.ticker_map(), archive, now, checked)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        write_atomic(str(ledger), dict(sorted(checked.items())))
     except Exception as error:  # noqa: BLE001 - the other steps and the publication go on without it
         print(f"::warning::US EPS correction stopped ({type(error).__name__}: {error}); trying again on the next run")
         return
