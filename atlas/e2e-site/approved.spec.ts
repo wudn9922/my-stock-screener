@@ -235,6 +235,7 @@ test('global search verifies English issuer aliases before Enter', async ({ page
   await mockSite(page, { report: 'missing' });
   await page.goto('./?page=markets');
   const top = page.locator('.site-topbar');
+  await expect(top).toBeVisible(); // isVisible() below does not wait for the page shell to render.
   if (await page.locator('.site-tabbar').isVisible()) await top.getByRole('button', { name: '搜尋股票', exact: true }).click();
   const input = page.getByRole('combobox', { name: '搜尋股票', exact: true }).filter({ visible: true });
   await input.click();

@@ -215,8 +215,10 @@ it('cash and total use the two exchange wallets, even when spot cost review rema
   // One asset whose name cannot be stored: counted at its price instead of hiding the total.
   expect(exchangeMetrics('200', c, f, { skippedAssets: 2, skippedValue: { usdt: '10', unpriced: 1 } }))
     .toMatchObject({ total: '320', percent: '60', skipped: { usdt: '10', unpriced: 1 } });
-  // Not synced yet, or a server that does not report the value: no total rather than a wrong one.
-  expect(exchangeMetrics('200', c, f, { skippedAssets: null })).toMatchObject({ cash: '165', total: null });
+  // A reopened page shows the last synced spot value at once, marked as pending until its own first sync.
+  expect(exchangeMetrics('200', c, f, { skippedAssets: null })).toMatchObject({ cash: '165', total: '310', percent: '55', pending: true });
+  expect(exchangeMetrics('200', c, f, { skippedAssets: 0 }).pending).toBeUndefined();
+  // A server that does not report the value: no total rather than a wrong one.
   expect(exchangeMetrics('200', c, f, { skippedAssets: 1, skippedValue: null })).toMatchObject({ cash: '165', total: null });
   expect(exchangeMetrics('200', c, f, { retained: ['BTC/USDT'] })).toMatchObject({
     cash: '165',

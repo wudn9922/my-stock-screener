@@ -232,7 +232,10 @@ test('connected futures load on reopen, one sync completes the total, and a fail
   expect(reads()).toBe(1);
   // The connection was saved moments ago, so the exchange cooldown still holds the first sync back.
   expect(syncs()).toBe(0);
-  await expect(total).toHaveText('—');
+  // The total must not wait for that sync: it comes from the saved spot snapshot and today's equity.
+  await expect(total).toContainText('USDT');
+  const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
+  await expect(summary).toContainText('總值依上次同步的現貨計算');
   const time = region.getByTestId('mexc-futures-time');
   const firstTime = (await time.textContent())!;
   await region.locator('header').evaluate((el) => el.scrollIntoView({ block: 'center' }));
@@ -240,16 +243,19 @@ test('connected futures load on reopen, one sync completes the total, and a fail
   await page.screenshot({
     path: info.outputPath('mexc-futures-auto-load.png'),
   });
-  await tick(page, f, 61000);
+  await tick(page, f, 31000); // The cooldown, not the next minute tick.
   await expect.poll(syncs).toBe(1); // Well inside five minutes of the saved sync.
+  await expect(summary).not.toContainText('總值依上次同步的現貨計算');
   await expect(total).toContainText('USDT');
-  await expect(time).not.toHaveText(firstTime);
+  await tick(page, f, 61000);
+  await expect.poll(reads).toBe(2);
+  await expect(time).not.toHaveText(firstTime); // Shown to the minute.
   const successfulTime = (await time.textContent())!;
   const previousDocuments = structuredClone(f.documents),
     previousConnections = structuredClone(f.connections);
   f.setFutures({ ...preciseFuturesResponses(), [assetsPath]: null });
   await tick(page, f, 61000);
-  await expect.poll(reads).toBe(2);
+  await expect.poll(reads).toBe(3);
   await expect(region).toContainText('合約資料暫時無法讀取，保留上次成功資料。');
   await expect(region).toContainText('-0.12 USDT');
   await expect(time).toHaveText(successfulTime);
@@ -851,13 +857,16 @@ test('six compact futures fit the phone, total equity once, and keep connection 
   expect(boxes.every((b) => b.height <= 100)).toBe(true);
   expect(boxes[0]!.top).toBeGreaterThanOrEqual(0);
   if (info.project.name.includes('mobile') || info.project.name.includes('iphone')) {
-    expect(boxes[4]!.bottom).toBeLessThanOrEqual(await page.evaluate(() => innerHeight - 64));
+    // The return comes first, as the owner asked; the first contracts still follow on the same screen.
+    expect(boxes[1]!.bottom).toBeLessThanOrEqual(await page.evaluate(() => innerHeight - 64));
   }
   expect((await mexc(page).boundingBox())!.y).toBeGreaterThan((await region.boundingBox())!.y);
   const principal = panel(page).getByRole('region', { name: '帳戶本金摘要', exact: true });
   await expect(principal).toBeVisible();
   const positions = (await region.boundingBox())!;
-  expect((await principal.boundingBox())!.y).toBeGreaterThanOrEqual(positions.y + positions.height);
+  const top = (await principal.boundingBox())!;
+  expect(positions.y).toBeGreaterThanOrEqual(top.y + top.height);
+  await expect(principal.locator('dt').first()).toHaveText('本金報酬率');
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.screenshot({ path: info.outputPath('holdings-compact-futures.png') });
   await totals.scrollIntoViewIfNeeded();
@@ -1232,6 +1241,7 @@ test('[mexc-chart] a refused contract list still shows positions and the account
   const card = (pair: string) => panel(page).locator('article').filter({ has: page.getByRole('button', { name: pair, exact: true }) });
   await expect(card('TSTOCK_USDT')).toContainText('+3.00'); // 30 contracts × 0.1 × (21 − 20)
   await expect(card('BTC_USDT')).toContainText('數量（張）');
+  await expect(card('TSTOCK_USDT')).toContainText('數量（T）');
   await panel(page).getByRole('button', { name: 'TSTOCK_USDT', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toHaveText('T');
 });

@@ -19,6 +19,8 @@ export interface ExchangeMetrics {
   history?: MexcRealized;
   /** Assets counted in (or missing from) the total although they are not listed as holdings. */
   skipped?: SkippedValue;
+  /** This page has not synced yet, so assets missing from the holdings may still be missing from the total. */
+  pending?: true;
 }
 export function exchangeMetrics(
   principal: string | undefined,
@@ -26,7 +28,7 @@ export function exchangeMetrics(
   futures: MexcFutures | undefined,
   opts: {
     failed?: boolean;
-    /** Assets left out of the holdings; null until this page has synced once, which withholds the total. */
+    /** Assets left out of the holdings; null until this page has synced once, which marks the total as pending. */
     skippedAssets?: number | null;
     skippedValue?: SkippedValue | null;
     spotFailed?: boolean;
@@ -49,7 +51,7 @@ export function exchangeMetrics(
   const usdt = connection.balances.find((b) => b.asset === 'USDT');
   result.cash = decimalText(new Money(futures.account.available).plus(usdt?.quantity ?? 0));
   // An asset whose name cannot be stored still has a price: count it instead of hiding the whole total.
-  if (opts.skippedAssets === null || (opts.skippedAssets && !opts.skippedValue)) return result;
+  if (opts.skippedAssets && !opts.skippedValue) return result;
   const skipped = opts.skippedAssets ? opts.skippedValue! : undefined;
   let unpriced = 0;
   let value = new Money(futures.account.equity).plus(skipped?.usdt ?? 0);
@@ -69,6 +71,8 @@ export function exchangeMetrics(
     value = value.plus(new Money(b.quantity).times(quote.price));
   }
   result.total = decimalText(value);
+  // Every reopened page starts here, and the exchange cooldown can hold its first sync back for a while.
+  if (opts.skippedAssets === null) result.pending = true;
   result.skipped = unpriced ? { usdt: skipped?.usdt ?? '0', unpriced: (skipped?.unpriced ?? 0) + unpriced } : skipped;
   if (principal && new Money(principal).gt(0))
     result.percent = decimalText(value.minus(principal).div(principal).times(100));

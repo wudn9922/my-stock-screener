@@ -132,6 +132,11 @@ test('MEXC: USDT and dust rules plus a manual hide exclude holdings from every t
   await expect(hidden(page).getByRole('listitem', { name: 'BTC/USDT 已隱藏' })).toContainText('手動隱藏');
 
   // Sync still imports everything; hiding is display-only.
+  // A reopened page syncs by itself once the exchange cooldown ends; the button works after the next one.
+  const saved = [...f.connections.values()][0]!.syncedAt;
+  f.advance(31000);
+  await page.clock.fastForward(31000);
+  await expect.poll(() => [...f.connections.values()][0]!.syncedAt).not.toBe(saved);
   f.advance(31000);
   await page.clock.fastForward(31000);
   await mexc(page).getByRole('button', { name: /^同步餘額/ }).click();
