@@ -23,6 +23,7 @@ from breakout_alert.supabase_store import (
     SupabaseStore,
 )
 from breakout_alert.account_permissions import CloudStorageDenied
+from breakout_alert.volume_forecast import VolumeForecastReader
 from breakout_alert.web_push import with_web_push
 from breakout_alert.list_notifications import (
     drawing_allowed_tickers,
@@ -300,7 +301,8 @@ def run_moving_average_alerts(
 
     engine = BreakoutEngine(
         store=store,
-        notifier=notifier
+        notifier=notifier,
+        volume_reader=VolumeForecastReader()
     )
 
     results = engine.process_all(
