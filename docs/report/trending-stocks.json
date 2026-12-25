@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "source": "Yahoo Finance US trending · LINE 財經報告",
+  "fetchedAt": "2026-12-25T09:35:55.403707+00:00",
+  "sentAt": "2026-12-25T09:35:55.966165+00:00",
+  "symbols": [
+    "MRNA",
+    "AGLT",
+    "ONDS",
+    "GME",
+    "APP"
+  ]
+}
