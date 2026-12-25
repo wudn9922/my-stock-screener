@@ -166,6 +166,19 @@ export interface FinancialHistory {
     /** Values the builder saw change (restated) or kept from SEC over a differing Yahoo value; newest last. */
     revisions: Revision[];
   };
+  /** Older annual years under another accounting standard or currency, newest section first; absent without any. */
+  earlier?: EarlierYears[];
+}
+
+/**
+ * One block of `earlier` (atlas/scripts/foreign_breaks.py): years that must never be compared with the ones after them.
+ * They are a history of their own, in the currency they were filed in, so nothing that reads `annual` sees them.
+ */
+export interface EarlierYears {
+  /** What differs from the years right after this block. */
+  changed: ('standard' | 'currency')[];
+  standard: 'ifrs' | 'us-gaap';
+  history: FinancialHistory;
 }
 
 /** 1 ADR = `epsFactor` ordinary shares: the EPS in this file is per ADR (SEC per-share EPS × epsFactor). */
@@ -508,6 +521,27 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
   });
 }
 
+function parseEarlier(value: unknown, file: FinancialHistory): EarlierYears[] {
+  let next = file.annual.end[0], currency = file.currency;
+  return arrayOf(value).flatMap((item): EarlierYears[] => {
+    const raw = recordOf(item);
+    const changed = (['standard', 'currency'] as const).filter((what) => arrayOf(raw.changed).includes(what));
+    const standard = raw.standard === 'ifrs' || raw.standard === 'us-gaap' ? raw.standard : null;
+    const annual = parseSeries(raw.annual, 'annual');
+    const own = typeof raw.currency === 'string' && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency : null;
+    // A block that a rebuild of the file has overtaken says nothing true any more
+    if (!standard || !own || !changed.length || !next || !annual.end.length || annual.end.at(-1)! >= next ||
+        changed.includes('currency') === (own === currency)) return [];
+    next = annual.end[0]!;
+    currency = own;
+    return [{ changed, standard, history: {
+      ...file, currency: own, annual, quarterly: parseSeries(null, 'quarterly'),
+      split: { adjusted: true, events: [] },      // EPS is on today's share basis or blank
+      quality: { level: null, annualYears: annual.end.length, quarters: 0, issues: [], revisions: [] },
+    } }];
+  });
+}
+
 const historySchema = z
   .object({
     version: z.unknown().optional(),
@@ -528,6 +562,7 @@ const historySchema = z
     capitalReductions: z.unknown().optional(),
     twSplits: z.unknown().optional(),
     quality: z.unknown().optional(),
+    earlier: z.unknown().optional(),
   })
   .transform((raw) => {
     const symbol = (raw.symbol ?? '').toUpperCase();
@@ -578,6 +613,8 @@ const historySchema = z
         revisions: parseRevisions(quality.revisions),
       },
     };
+    const earlier = raw.earlier && history.foreignReporter ? parseEarlier(raw.earlier, history) : [];
+    if (earlier.length) history.earlier = earlier;
     if (market === 'US' && history.currency === 'USD' && !history.foreignReporter) {
       if (raw.q4EpsSources) markHistoricalQ4(history, raw.q4EpsSources);
       if (!history.split.adjusted && !history.split.events.length) {

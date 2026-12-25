@@ -203,6 +203,13 @@ class OlderYearsJobTest(TestCase):
         self.assertEqual(client.archive.company_facts.call_count, 2)
         self.assertEqual(self.run_job(client, NOW + timedelta(days=45))["periods"], 0)
         self.assertEqual((client.archive.company_facts.call_count, (self.out / "FPI.json").read_text()), (4, text))
+        # Raised rules ask every file again, whenever it was searched last
+        index = self.index()
+        index["foreignCoverage"]["olderRules"] -= 1
+        (self.out / "index.json").write_text(json.dumps(index))
+        self.run_job(client, NOW + timedelta(days=46))
+        self.assertEqual((client.archive.company_facts.call_count, self.index()["foreignCoverage"]["olderRules"]),
+                         (6, base.job.OLDER_RULES))
 
 
 if __name__ == "__main__":

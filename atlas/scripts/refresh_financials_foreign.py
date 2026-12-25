@@ -6,10 +6,13 @@ A file whose reporting currency changed is only marked "currency-ready" when SEC
 agree: the rebuild replaces stored values, so it is written only with REBUILD_CURRENCY.
 
 With SEC's nightly archive on disk every file is then searched for annual years SEC has and the file lacks
-(foreign_older_years.py), gap or not, again after SETTLED_DAYS; never with a request.
+(foreign_older_years.py), gap or not, again after SETTLED_DAYS; never with a request. The same pass first corrects
+stored values that the filings prove wrong (foreign_corrections.py), and last keeps the years under another accounting
+standard or currency in their own block (foreign_breaks.py).
 
 Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERAGE_KEY, kept by its index rebuild):
-  {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry}}
+  {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry},
+   "olderRules": OLDER_RULES behind the "olderAt" days}
   entry = {"freq": "quarterly" | "semiannual" | "annual" | null, "state", "gaps"?: {code: count}, "reason"?,
            "secAt"?: last SEC answer, "failedAt"?: last unanswered request, "olderAt"?: last search for older years}
   state: "ok" no gap; "pending" not asked yet, or the period may still be reported (weekly);
@@ -25,6 +28,8 @@ import time
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
+import foreign_breaks as breaks
+import foreign_corrections as corrections
 import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
@@ -37,6 +42,7 @@ MAX_FACTS = 180                      # about 0.85 s per company
 ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
+OLDER_RULES = 2                  # raised when the archive pass can find or correct more: every file is searched again
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
 NEW_REPORT_DAYS = 45
 FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
@@ -149,6 +155,9 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         return {"status": "no-index" if keys else "no-list"}
     previous = index.get(STATE)
     known = previous.get("files") if isinstance(previous, dict) and isinstance(previous.get("files"), dict) else {}
+    if known and previous.get("olderRules") != OLDER_RULES:
+        known = {key: {name: value for name, value in entry.items() if name != "olderAt"}
+                 for key, entry in known.items() if isinstance(entry, dict)}
     observations = index.get("currencyObservations") if isinstance(index.get("currencyObservations"), dict) else {}
     caps, newest = market_caps(report), newest_reports(report, today)
     documents, files, queue = {}, {}, []
@@ -168,10 +177,10 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         if rank is not None:
             queue.append((rank, entry.get("secAt") or "", -caps.get(key, 0), key))
     stats = {"listed": len(files), "due": len(queue), "requested": 0, "updated": 0, "rebuilt": 0, "cells": 0,
-             "periods": 0}
+             "periods": 0, "corrected": 0}
 
     def save(text):
-        index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text,
+        index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text, "olderRules": OLDER_RULES,
                         "states": dict(sorted(Counter(entry["state"] for entry in files.values()).items())),
                         "run": stats, "files": dict(sorted(files.items()))}
         write_atomic(str(out / "index.json"), index)
@@ -189,15 +198,22 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             for kind in fin.PERIOD_TYPES:
                 stats["periods"] += len(after[kind]) - len(before[kind])
                 ends = {item["end"]: item["values"] for item in after[kind]}
-                stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"]) for item in before[kind])
+                stats["cells"] += sum(len(ends[item["end"]]) - len(item["values"])
+                                      for item in before[kind] if item["end"] in ends)
         documents[key] = updated
         item = index["items"].get(key) or {}
         item.update(fin.index_item(updated, item.get("checkedAt"), item.get("lastListed") or today.isoformat()))
         index["items"][key] = item
 
     text, unreached, tickers = "checked" if client else "no-contact", 0, {}
+    archive = getattr(client, "archive", None)
+
+    def unsearched(key):
+        looked = fin.parse_day(files[key].get("olderAt"))
+        return not looked or (today - looked).days >= SETTLED_DAYS
+
     try:
-        tickers = client.ticker_map() if client and queue else {}
+        tickers = client.ticker_map() if client and (queue or archive and any(map(unsearched, files))) else {}
         for _, _, _, key in sorted(queue) if tickers else ():
             if clock() >= stop or stats["requested"] >= max_facts:
                 break
@@ -239,21 +255,29 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     except (FetchError, SecForbidden, TooManyFailures) as error:
         text = "source-hold"
         print(f"::warning::Foreign SEC refresh held ({type(error).__name__}); files already written kept")
-    archive = getattr(client, "archive", None)
     for key in sorted(files) if archive and tickers else ():
-        looked = fin.parse_day(files[key].get("olderAt"))
-        if key not in tickers or looked and (today - looked).days < SETTLED_DAYS:
+        if key not in tickers or not unsearched(key):
             continue
         if clock() >= stop:
             break
         try:
-            updated, years = older_years.extend(documents[key], key, tickers[key],
-                                                archive.company_facts(tickers[key]), now)
+            facts = archive.company_facts(tickers[key])
+            updated, wrong = corrections.correct(documents[key], key, tickers[key], facts, now)
+            if updated:
+                stats["corrected"] += len(wrong)
+                store(key, updated, "corrected " + ", ".join(
+                    f"{end} {name} {old} -> {new} ({why})" for _, end, name, old, new, why in wrong))
+            updated, years = older_years.extend(documents[key], key, tickers[key], facts, now)
+            if updated:
+                store(key, updated, described(years))
+            updated = breaks.extend(documents[key], tickers[key], facts, now)
         except PAYLOAD_ERRORS as error:
-            print(f"::warning::{key}: older years not read ({type(error).__name__}); file kept")
+            print(f"::warning::{key}: archive not read ({type(error).__name__}); file kept")
             updated = None
         if updated:
-            store(key, updated, described(years))
+            store(key, updated, "earlier years: " + ", ".join(
+                f"{block['annual']['end'][0]}..{block['annual']['end'][-1]} {block['standard']} {block['currency']}"
+                for block in updated[breaks.KEY]))
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
     save(text)
     return {"status": text, **stats, "states": index[STATE]["states"]}
