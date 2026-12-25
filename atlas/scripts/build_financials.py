@@ -73,6 +73,7 @@ import sys
 import time
 from collections import Counter
 from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
 
 from build_valuation_us import Yahoo, finite_number, read_json, write_atomic
 import revenue_consistency
@@ -246,8 +247,11 @@ SECTION_KEYS = ("end", "fy", "fq", "src", "values")
 
 
 def parse_day(value):
-    if not isinstance(value, str):
-        return None
+    return _parsed(value) if isinstance(value, str) else None
+
+
+@lru_cache(1 << 16)
+def _parsed(value):
     try:
         return datetime.strptime(value, "%Y-%m-%d").date()
     except ValueError:

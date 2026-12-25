@@ -396,8 +396,8 @@ class Issuer:
         """Splits the file does not list (V 2015, COKE and ODC 2025): two reports show the same periods and net income in one split ratio."""
         order, learned = sorted(self.filings, key=lambda name: (self.filings[name]["filed"], name)), []
         unclear, equal = [], []
-        near = sorted(((one, two) for i, one in enumerate(order) for two in order[i + 1:]),
-                      key=lambda pair: fin.days_between(*(self.filings[name]["filed"] for name in pair)))
+        days = {name: fin.parse_day(self.filings[name]["filed"]) for name in order}
+        near = sorted(((one, two) for i, one in enumerate(order) for two in order[i + 1:]), key=lambda pair: days[pair[1]] - days[pair[0]])
         for one, two in near:
             old, new = self.filings[one], self.filings[two]
             both = [(cell[1], value, new["members"][member][cell][0]) for member, cells in old["members"].items()
@@ -405,6 +405,8 @@ class Issuer:
             sizes = [(key, a, b) for key, a, b in both if min(abs(a), abs(b)) >= CLEAR and a * b > 0]
             if any(a == b for _, a, b in sizes):
                 equal.append((old["filed"], new["filed"]))
+                continue
+            if not sizes:
                 continue
             window = [event for event in (*self.events, *([day, ratio] for _, day, ratio in learned)) if days_before(old["filed"], SPLIT_LAG) < event[0]
                       <= days_before(new["filed"], -SPLIT_LAG)]

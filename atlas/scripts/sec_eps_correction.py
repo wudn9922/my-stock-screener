@@ -7,6 +7,7 @@ values for years. Next to the per-class facts (sec_class_eps) these rules tell, 
 - split-missed: the value is the one SEC received before a split (PAGP, COKE); the later report of the period, or the
   filed value over the split ratio, takes its place. The split itself must show in the reports: the same periods and
   net income with EPS in its ratio. A split nobody lists is learned that way (UA's and CWEN's new classes).
+- split-twice: the value was divided by a split ratio although its report already had it on the new basis (ISRG 2020).
 - no-split: the value was divided by the ratio of an event that left the shares as they were (DELL's spin-off).
 - other-class, sign, restated: the listed class has another EPS, in every filing with the row's net income.
 - share-count: the count is one of a small class (FOUR): with the EPS of any class it gives a fraction of the net income.
@@ -27,7 +28,9 @@ PART = 0.1                      # a count that explains less of the net income b
 AROUND_DAYS = 370
 ANY = float("inf")
 LATE_DAYS = 14                  # a report this soon after a split can still be on the old basis
+ONE_SPLIT = 0.05                # 1:49 read from rounded EPS is the listed 1:50 (STI)
 CLOSE = 0.15                    # no split is this small
+UNITS = (1000, 10 ** 6)         # EPS tagged in thousands or millions (ICE, BBSI), no split
 BELONGS = 0.1                   # EPS x shares this near the net income: the count is on the basis of this EPS
 
 
@@ -78,15 +81,23 @@ def near(a, b, limit):
     return a * b > 0 and abs(log(a / b)) <= limit
 
 
+def moved_by(old, ratio, new):
+    """Whether an EPS filed before a split is the one filed after it: both are rounded to the cent, a reverse split scales that up."""
+    return same(round(old / ratio, 4), new) or near(old / ratio, new, CLOSE) and abs(old / ratio - new) <= classes.CENT * (1 + 1 / ratio)
+
+
 class Evidence:
     """Every EPS SEC received for one stored file, with and without a class."""
 
     def __init__(self, document, filings, plain, cover, tickers, single_line, proven):
         self.statement = classes.Statement(document)
+        events = self.statement.events          # Yahoo lists some splits twice, days apart (CENN 2023-12-01 and 12-08)
+        self.statement.events = [event for i, event in enumerate(events) if not i or event[1] != events[i - 1][1]
+                                 or fin.days_between(events[i - 1][0], event[0]) > LATE_DAYS]
         self.issuer = classes.Issuer(self.statement, merged(filings, plain), cover, tickers, single_line, proven)
         self.filings = self.issuer.filings
         self.proofs = self.issuer.proofs()
-        self.unclear = []
+        self.unclear, self.open, self.agreeing = [], set(), {}
         rows = {(row["kind"], row["end"]): row["values"] for row in self.statement.rows.values()}
         self.corrected = {(item["period"], item["end"], item["field"]) for item in          # and not rebuilt since
                           (document.get("quality") or {}).get("revisions") or () if item.get("kind") == KIND
@@ -95,9 +106,14 @@ class Evidence:
         self.listed = [member for member in self.proofs if member and (member in cover or any(
             self.issuer.side_by_side(member, other) for other in cover))]       # NRC's class A became its common stock
         self.plain = plain
+        self.issuer.learned = [[day, ratio] for day, ratio in self.issuer.learned if self.same_ratio(day, ratio) and not any(
+            near(ratio, theirs, ONE_SPLIT) and abs(fin.days_between(listed, day)) <= AROUND_DAYS and not self.twice(listed, day, ratio)
+            for listed, theirs in self.issuer.events if [listed, theirs] not in self.issuer.learned)]       # FTLF: a report and its amendment
+        self.issuer.events = [event for event in self.issuer.events if event in self.statement.events or event in self.issuer.learned]
         self.false = [event for event in self.statement.events if self.issuer.no_split(*event) and self.kept_since(
             event[0], classes.days_before(event[0], -LATE_DAYS)) and not self.window(*event)[0]]
-        listed = [[day, ratio] for day, ratio in self.issuer.events if [day, ratio] not in self.issuer.learned]
+        listed = [event for event in self.statement.events if event not in self.false and (event in self.issuer.events or not any(
+            near(event[1], ratio, ONE_SPLIT) and abs(fin.days_between(event[0], day)) <= AROUND_DAYS for day, ratio in self.issuer.learned))]
         learned = []
         for lo, hi, ratio in sorted((*self.window(day, ratio), ratio) for day, ratio in self.issuer.learned if self.window(day, ratio)[0]):
             if learned and learned[-1][2] == ratio and lo <= learned[-1][1] and not self.twice(learned[-1][0], hi, ratio):
@@ -109,6 +125,7 @@ class Evidence:
         # (last day before, first day after, ratio, whether reports from both sides show it)
         self.events = sorted([*((day, day, ratio, self.window(day, ratio)[0] is not None) for day, ratio in listed),
                               *((lo, hi, ratio, True) for lo, hi, ratio in learned)], key=lambda event: event[1])
+        self.odd = self.jumps()
 
     def income(self, key):
         return self.statement.rows[key]["values"].get("netIncome")
@@ -119,8 +136,10 @@ class Evidence:
 
     def versions(self, cell, members, limit=EXACT):
         """[(filed, accession, member, value, tag)] of the filings with the row's net income, oldest first."""
+        if (key := (cell[1], limit)) not in self.agreeing:
+            self.agreeing[key] = [accession for accession in self.filings if self.agrees(accession, *key)]
         return sorted((filing["filed"], accession, member, *filing["members"][member][cell])
-                      for accession, filing in self.filings.items() if self.agrees(accession, cell[1], limit)
+                      for accession in self.agreeing[key] for filing in (self.filings[accession],)
                       for member in members if cell in (filing["members"].get(member) or {}))
 
     def class_side_by_side(self, cell, accession, value):
@@ -162,14 +181,27 @@ class Evidence:
                    for one in self.filings.values() if one["filed"] <= before for new in self.filings.values() if new["filed"] >= after
                    for member, cells in new["members"].items() for cell, (value, _) in (one["members"].get(member) or {}).items() if cell in cells)
 
+    def same_ratio(self, day, ratio):
+        """
+        Whether every EPS that moved between the reports around an unlisted split moved by its ratio. In a merger the
+        old shares can be counted anew twice (AAL: 14.98 to 7.52 for one year, 11.25 to 6.54 for the next).
+        """
+        first = min((old["filed"] for old in self.filings.values() if old["filed"] >= classes.days_before(day, 2 * AROUND_DAYS)), default=day)
+        moved = [(value, cells[cell][0]) for one, old in self.filings.items() if first <= old["filed"] < day
+                 for two, new in self.filings.items() if day <= new["filed"] <= classes.days_before(day, -AROUND_DAYS)
+                 for member, cells in new["members"].items() for cell, (value, _) in (old["members"].get(member) or {}).items()
+                 if cell in cells and min(abs(value), abs(cells[cell][0])) >= CLEAR and value * cells[cell][0] > 0
+                 and not near(value, cells[cell][0], CLOSE) and self.issuer.same_income(cell[1], one, two)]
+        return all(moved_by(value, ratio, new) or near(value / ratio, new, BELONGS) for value, new in moved)    # NHP's stock dividends
+
     def restated(self, accession, day, ratio):
         """Whether a report since the day shows a period and net income of this filing with its EPS in the split ratio."""
         if self.kept(accession, day):
             return False
         old = self.filings[accession]
         later = [prod(r for d, r in self.issuer.events if d > day and d <= new["filed"]) for new in self.filings.values()]
-        return any(new["filed"] >= day and cell in cells and abs(value) >= CLEAR / 2 and self.issuer.same_income(cell[1], accession, name)
-                   and any(not same(value, cells[cell][0]) and same(round(value / by, 4), cells[cell][0]) for by in (ratio, ratio * more))
+        return any(new["filed"] >= day and cell in cells and max(abs(value), abs(cells[cell][0])) >= CLEAR / 2 and self.issuer.same_income(cell[1], accession, name)
+                   and any(not same(value, cells[cell][0]) and moved_by(value, by, cells[cell][0]) for by in (ratio, ratio * more))
                    for (name, new), more in zip(self.filings.items(), later, strict=True) for member, held in old["members"].items()
                    for cells in (new["members"].get(member) or {},) for cell, (value, _) in held.items())
 
@@ -184,8 +216,36 @@ class Evidence:
         return max((filing["filed"] for accession, filing in self.filings.items()
                     if filing["filed"] < day and self.restated(accession, day, ratio)), default=None), day
 
+    def jumps(self):
+        """
+        {filing day of the later report} where the EPS of one period and net income changes for good by a split ratio
+        that is not known (SMTK 2023: -0.4 to -13.88, its 1:35 is not listed): what was filed before is on another basis.
+        """
+        shown, found = {}, {}
+        for accession, filing in sorted(self.filings.items(), key=lambda item: item[1]["filed"]):
+            for member, cells in filing["members"].items():
+                for cell, (value, _) in cells.items():
+                    shown.setdefault((member, cell), []).append((filing["filed"], accession, value))
+        for (_, cell), versions in shown.items():
+            for i, (two, second, new) in enumerate(versions[1:], 1):
+                one, first, old = versions[i - 1]
+                if old * new <= 0 or max(abs(old), abs(new)) < CLEAR or near(old, new, log(1.5)) or not (
+                        self.issuer.same_income(cell[1], first, second)) or any(same(old, value) for _, _, value in versions[i + 1:]):
+                    continue
+                between = [ratio for before, after, ratio, _ in self.events
+                           if classes.days_before(one, SPLIT_LAG) < after and before <= classes.days_before(two, -SPLIT_LAG)]
+                rest = [old / prod(between[lo:hi]) for lo in range(len(between) + 1) for hi in range(lo, len(between) + 1)]
+                times = min((max(value / new, new / value) for value in rest), default=1)
+                if 1.5 < times < UNITS[1] and round(times) != UNITS[0] and any(moved_by(value, by, new) for value in rest for by in (
+                        round(times), 1 / round(times))):
+                    found.setdefault(two, set()).add((cell[1], times > (3 if min(abs(old), abs(new)) >= 2 * SMALL else 20)))
+        # One alone can be a mistake (WY's twice too large, LCID's -0.05)
+        return {day for day, seen in found.items() if len({key for key, _ in seen}) >= MIN_MATCHES or any(clear for _, clear in seen)}
+
     def factor(self, filed, accession):
         """The splits since a filing as one ratio; None when they are not all shown or it is not clear which came later."""
+        if any(filed < day for day in self.odd):
+            return None
         whole = 1
         for before, after, ratio, shown in self.events:
             if filed >= after:
@@ -231,20 +291,65 @@ class Evidence:
             before = [version for version in versions if same(version[3], ours) and near(version[3], ours, CLOSE)]
             if not before and (receipt := self.receipt(cell)):
                 before = [(*receipt, "", ours, None)]
+            other = not before and not versions and self.versions(cell, [*self.listed, ""], ANY)
+            if other and (before := [version for version in other if same(version[3], ours)]):
+                versions = other        # filed so next to another net income (AZIO 2022-03)
             if before:
                 whole = self.factor(*before[-1][:2])
+                if whole is None:
+                    self.open.add(cell)
                 if not whole or near(whole, 1, classes.SAME) or same(ours / whole, ours):
                     continue
                 if abs(ours) < SMALL and self.statement.known.get(("epsBasic", cell[1]), ours) * (self.income(cell[1]) or 0) < 0:
                     self.unclear.append(cell)       # FFAI 2023: 0.01 next to a loss
+                elif other and abs(ours) < SMALL:
+                    self.open.add(cell)
                 elif (new := self.after(ours, whole, versions, before[-1])):
                     found[cell] = (new[0], "split-missed", new[1])
+            elif again := self.divided(cell, ours, versions):
+                found[cell] = again
             elif self.false:
                 for version in versions:
                     if any(same(round(version[3] / factor, 4), ours) for factor in fin.split_factors(self.false, version[0])):
                         found[cell] = (version[3], "no-split", version)
                         break
-        return self.between(found)
+        unclear = self.unclear
+        while True:
+            self.unclear = [*unclear]
+            result = self.between({**found})
+            alone = [cell for cell, (_, why, _) in result.items() if why == "split-twice" and not self.fits(cell, result)]
+            if not alone:
+                return result
+            for cell in alone:
+                del found[cell]
+
+    def fits(self, cell, found):
+        """Whether a new EPS gives the share count of the periods around it: the 2022 report of ISRG has some of 2020 from before its split."""
+        income, ours, new = self.income(cell[1]), self.statement.known[cell], found[cell][0]
+        known = self.statement.known | {other: value for other, (value, why, _) in found.items() if why != "split-twice"}
+        counts = sorted(self.income(other[1]) / value for other, value in known.items() if found.get(other, "  ")[1] != "split-twice"
+                        and self.income(other[1]) and abs(value) >= SMALL and self.income(other[1]) / value > 0 and abs(
+                            fin.days_between(classes.iso(other[1][1:]), classes.iso(cell[1][1:]))) <= AROUND_DAYS)
+        middle = counts[len(counts) // 2] if len(counts) >= MIN_MATCHES else None
+        return bool(middle and income / new > 0) and abs(log(income / new / middle)) < abs(log(new / ours)) / 2
+
+    def divided(self, cell, ours, versions):
+        """What basis() finds for a value that is a filed one over a split ratio, when that report shows other EPS moved by it already."""
+        whole = self.factor(*versions[-1][:2]) if versions else None
+        if not whole or any(same(version[3], ours) for version in self.versions(cell, [*self.listed, ""], ANY)):
+            return None
+        filed, accession, _, value, _ = versions[-1]
+        today = round(value / whole, 4) + 0.0
+        return next(((today, "split-twice", versions[-1]) for before, _, ratio, shown in self.events if shown and filed > before
+                     and near(ratio, today / ours, classes.SAME + 1e-4 / abs(ours)) and self.moved(accession, ratio)), None)
+
+    def moved(self, accession, ratio):
+        """Whether a report shows a period and net income with the EPS of an earlier report over the ratio."""
+        new = self.filings[accession]
+        return any(old["filed"] < new["filed"] and cell in cells and max(abs(value), abs(cells[cell][0])) >= CLEAR / 2
+                   and not same(value, cells[cell][0]) and moved_by(value, ratio, cells[cell][0]) and self.issuer.same_income(cell[1], name, accession)
+                   for name, old in self.filings.items() for member, held in old["members"].items()
+                   for cells in (new["members"].get(member) or {},) for cell, (value, _) in held.items())
 
     def between(self, found):
         """
@@ -254,16 +359,21 @@ class Evidence:
         ratios = {cell: self.statement.known[cell] / new for cell, (new, why, _) in found.items() if why == "split-missed" and new}
         last = {name: max((key[1:] for other, key in ratios if other == name), default="") for name in EPS}
         products = fin.split_factors([(after, ratio) for _, after, ratio, _ in self.events], "")
-        waiting = {cell for cell, ours in self.statement.known.items() if ours and cell not in found and cell[1][1:] <= last[cell[0]] and (
+        waiting = {cell for cell, ours in self.statement.known.items() if ours and cell not in found and (
+            cell in self.open or cell[1][1:] <= last[cell[0]]) and (
             self.statement.rows[cell[1]]["kind"], self.statement.rows[cell[1]]["end"], cell[0]) not in self.corrected}
-        for cell in sorted(waiting, key=lambda cell: cell[1][1:], reverse=True):        # from one to the one before it
+        for cell in sorted(waiting, key=lambda cell: (cell[1][1:], cell), reverse=True):        # from one to the one before it
             ours = self.statement.known[cell]
             around = [other for other in ratios if other[0] == cell[0] and abs(fin.days_between(
                 classes.iso(other[1][1:]), classes.iso(cell[1][1:]))) <= AROUND_DAYS]
-            if not around or any(same(version[3], ours) and version[0] >= self.events[-1][1] or (since := self.factor(*version[:2]))
-                                 and same(round(version[3] / since, 4), ours)
-                                 for version in self.versions(cell, [*self.listed, ""], ANY)):
+            if not around or self.settled(cell) or (year := self.rest_of_year(cell, self.statement.known)) and all(map(self.settled, year)):
+                if ratios and not around and cell in self.open:
+                    self.unclear.append(cell)
                 continue        # on today's basis already
+            if cell in self.open and any(version[0] < day for version in self.versions(cell, [*self.listed, ""], ANY)[-1:] for day in (
+                    *self.odd, *(before for before, _, _, shown in self.events if not shown))):
+                self.unclear.append(cell)       # also from before a split no report shows, or nobody lists: its neighbours do not tell (ELDN, ASTI)
+                continue
             wholes = {min(products, key=lambda one: abs(log(one / ratios[other]))) for other in around}
             whole = self.old_basis(cell, ours, around, ratios, wholes)
             if whole:
@@ -271,23 +381,53 @@ class Evidence:
                 ratios[cell] = whole
             elif whole is None and max(abs(ours), *(abs(ours / one) for one in wholes)) >= SMALL:
                 self.unclear.append(cell)
-        if self.unclear or len({how[1] for how in found.values()}) > 1:     # BURU never restated one of its splits
+        if self.unclear or self.shrinks(found) or len({how[1] for how in found.values()} - {"split-twice"}) > 1:     # BURU never restated one of its splits
             return {} if ratios else found
         return found
 
+    def shrinks(self, found):
+        """Whether a corrected EPS and the ones after it show a share count that falls by three quarters: another split is missed (QXO's 1:30 of 2015)."""
+        for name, quarters in {(name, key[0]) for (name, key), (_, why, _) in found.items() if why == "split-missed"}:
+            series = [(cell in found, income / value) for cell, ours in sorted(self.statement.known.items(), key=lambda item: item[0][1])
+                      if cell[0] == name and cell[1][0] == quarters and (income := self.income(cell[1]))
+                      and (value := found[cell][0] if cell in found else ours) and income / value > 0]
+            for i in range(1, len(series)):
+                if series[i - 1][0] and not series[i][0]:
+                    old, new = (sorted(count for _, count in part) for part in (series[max(0, i - 4):i], series[i:i + 4]))
+                    if new[len(new) // 2] < old[len(old) // 2] / 4:
+                        return True
+        return False
+
+    def settled(self, cell):
+        """Whether a report shows that a value is on today's basis."""
+        ours = self.statement.known[cell]
+        return any(same(version[3], ours) and version[0] >= self.events[-1][1] or (since := self.factor(*version[:2]))
+                   and same(round(version[3] / since, 4), ours) for version in self.versions(cell, [*self.listed, ""], ANY))
+
+    def rest_of_year(self, cell, among):
+        """The year and its first three quarters when this fourth quarter is what they leave, all of them among the given cells."""
+        (name, key), known = cell, self.statement.known
+        year = (name, "4" + key[1:])
+        nine = [other for other in among if other[0] == name and other[1][0] == "1" and 60 < fin.days_between(
+            classes.iso(other[1][1:]), classes.iso(key[1:])) < 300]
+        if key[0] == "1" and year in among and len(nine) == 3 and abs(
+                known[year] - sum(known[other] for other in nine) - known[cell]) <= 4 * classes.CENT:
+            return [year, *nine]
+        return []
+
     def old_basis(self, cell, ours, around, ratios, wholes):
         """The ratio of the split a value is from before, 0 when it is on today's basis, None when nothing tells."""
-        key, income = cell[1], self.income(cell[1])
+        income = self.income(cell[1])
         filed = [filing["filed"] for filing in self.filings.values() for value, _ in [
             (filing["members"].get("") or {}).get(cell) or (None, None)] if value == ours]
         if filed and len(wholes) == 1 and max(filed) <= min(before for before, *_ in self.events):
             return max(wholes)          # filed so, next to another net income
-        year = next((other for other in around if other[1][0] == "4" and key[0] == "1" and other[1][1:] == key[1:]), None)
-        nine = [other for other in around if other[1][0] == "1" and year and 60 < fin.days_between(
-            classes.iso(other[1][1:]), classes.iso(key[1:])) < 300]
-        if len(nine) == 3 and len(wholes) == 1 and abs(
-                self.statement.known[year] - sum(self.statement.known[other] for other in nine) - ours) <= 4 * classes.CENT:
+        if len(wholes) == 1 and self.rest_of_year(cell, around):
             return max(wholes)
+        shown = [whole for whole in wholes for version in self.versions(cell, [*self.listed, ""]) if version[0] >= self.events[-1][1]
+                 and max(abs(ours), abs(version[3])) >= CLEAR / 2 and moved_by(ours, whole, version[3])]
+        if shown:
+            return shown[-1]
         steps = {}
         for other in around:
             theirs = self.income(other[1])
@@ -395,9 +535,12 @@ class Evidence:
             for name in EPS:
                 new, why, _ = moved.get((name, key)) or (None, None, None)
                 ours = row["values"].get(name)
-                if why not in ("split-missed", "no-split") or not new or abs(ours * shares / income - 1) > (
-                        BELONGS + classes.CENT / abs(ours)) and why == "split-missed":
-                    continue
+                if why not in ("split-missed", "no-split") or not new or why == "split-missed" and abs(
+                        ours * shares / income - 1) > BELONGS + classes.CENT / abs(ours) and not any(
+                            (filing.get("shares") or {}).get(key) == shares and ours in [
+                                (cells.get((name, key)) or (None,))[0] for cells in filing["members"].values()]
+                            for filing in self.filings.values()):
+                    continue        # not the count of this EPS: neither by its size nor side by side in a report
                 factor = self.count_factor(key, shares, ours / new, why)
                 if factor:
                     found[key] = (fin.clean_value(round(shares * factor)), why, None)
@@ -458,7 +601,7 @@ def put(document, statement, evidence, cells, counts, seen):
         if not any({**item, "seen": seen} == entry for item in revisions):
             revisions.append(entry)
         fact = ((result.get("secQ4EpsFacts") or {}).get(end) or {}).get(name) if row["kind"] == "quarterly" else None
-        if fact and new and why == "split-missed":
+        if fact and new and why.startswith("split-"):
             fact.update(value=new, splitFactor=fin.clean_ratio((fact.get("splitFactor") or 1) * old / new))
         if (series.get("src") or ["yahoo"] * len(series["end"]))[i] != "sec":
             sources = series.setdefault("fieldSrc", [None] * len(series["end"]))
@@ -469,17 +612,20 @@ def put(document, statement, evidence, cells, counts, seen):
 
 def correct(document, filings, facts, seen, cover=None, tickers=1, single_line=False, proven=None):
     """→ (corrected document or None, [(kind, end, field, old, new, reason)])."""
-    changed, done, plain = document, [], plain_filings(facts)
+    changed, done, plain, settled = document, [], plain_filings(facts), False
     if again := refilled(document):
         changed = deepcopy(document)
         for kind, end, name, _ in again:
             changed[kind]["values"][name][changed[kind]["end"].index(end)] = None
         done += [(*cell, None, "refilled") for cell in again]
-    for step in ("basis", "classed"):           # a class can only be told apart on one share basis
+    for step in (*["basis"] * 4, "classed"):    # a corrected cell can prove its neighbour; a class can only be told apart on one share basis
+        if step == "basis" and settled:
+            continue
         evidence = Evidence(changed, filings, plain, cover, tickers, single_line, proven)
         cells = getattr(evidence, step)()
         counts = evidence.counts(cells) if step == "basis" else {}
         if not cells and not counts:
+            settled = True
             continue
         rows = evidence.statement.rows
         done += [(rows[key]["kind"], rows[key]["end"], name, rows[key]["values"][name], new, why)
