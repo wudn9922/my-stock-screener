@@ -272,20 +272,26 @@ NEWS_NOISE = {
 }
 
 
+# Quote, chart and auto-generated ticker pages are not news even when they say "earnings".
 QUOTE_PAGE = re.compile(
+    r"\bstock price,? news\b|\bstock price and data\b|\bstock price today\b|\blive (?:streaming )?share prices\b|"
+    r"\(\$?[A-Z0-9.]{1,10}\) stock chart\s*$|\bstock quote\s*$|"
+    r"【\s*\d{1,2}:\d{2}\s*即時新聞】|【[^】]{0,12}股價(?:漲幅|跌幅)】|即時股價變動|即時報價", re.I)
+
+QUOTE_WORDS = re.compile(
     r"\b(?:stocks?|shares?|prices?|quotes?|charts?|nasdaq|nyse|amex|twse|tpex|us|incorporated|inc|ltd|corp|corporation|"
     r"company|plc|co|today|live|streaming|data|news|and|history|trades)\b|即時|股價|走勢|報價|證交所|櫃買中心", re.I)
 
 
 def quote_page(title, source, alias, ticker):
     text = title.removesuffix(" - " + source) if source else title
+    if QUOTE_PAGE.search(text):
+        return True
     if SUBSTANTIVE_NEWS.search(text) or RISK_NEWS.search(text):
         return False
-    if re.search(r"【\s*\d{1,2}:\d{2}\s*即時新聞】|【[^】]{0,12}股價(?:漲幅|跌幅)】|即時股價變動", text):
-        return True
     text = text.lower().replace(alias.lower(), " ")
     text = re.sub(r"(?<![a-z0-9])" + re.escape(ticker.lower()) + r"(?![a-z0-9])", " ", text)
-    return not re.search(r"\w", QUOTE_PAGE.sub(" ", text))
+    return not re.search(r"\w", QUOTE_WORDS.sub(" ", text))
 
 
 # Law firms advertising for clients repeat one story for months and say nothing new about the company.
