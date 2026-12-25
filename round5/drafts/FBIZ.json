@@ -1,0 +1,10 @@
+{
+"concern": "FBIZ 的貸款多為商業不動產，若借款人還不出錢，呆帳提存增加，淨利會直接少。",
+"evidence": "FBIZ 10 月 29 日的新聞稿說，第三季淨利 16.4 百萬美元，創第三季新高。7 月 30 日的新聞稿說，不良資產減少 2.4 百萬美元，降幅 6.0%。呆帳提存會直接從獲利扣掉，若近四季 9 百萬美元的提存再增加，淨利就少。假設：呆帳提存回到 2016 年的 0.44% 水準，淨利約少 16.0%[Q1]，這是假設。不過核心存款占資金 76.7%，批發資金減少 103.1 百萬美元，若呆帳不再增加，風險就不會發生。",
+"affectedEarningsRatio": 0.16,
+"confidence": "low",
+"news": ["N1", "N2"],
+"segmentEvidence": null,
+"riskEvidence": "A significant portion of our loan and lease portfolio is comprised of commercial real estate loans, which involve risks specific to real estate values and the real estate markets in general.",
+"quantitativeEvidence": [{"id": "Q1", "number": "16.0%"}]
+}
