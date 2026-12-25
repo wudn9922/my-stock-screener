@@ -28,14 +28,6 @@ export function MexcPrincipal({ metrics: m, spotError }: { metrics: ExchangeMetr
           <dt>本金</dt>
           <dd>{amount(m.principal)}</dd>
         </div>
-        <div>
-          <dt>現金</dt>
-          <dd>{amount(m.cash)}</dd>
-        </div>
-        <div>
-          <dt>已實現損益（合約）</dt>
-          <dd>{amount(m.realized)}</dd>
-        </div>
       </dl>
       {m.skipped && m.skipped.usdt !== '0' && (
         <p className="holdings-muted">總值已含沒有列在持股的資產，約 {amount(m.skipped.usdt)}。</p>
@@ -47,20 +39,20 @@ export function MexcPrincipal({ metrics: m, spotError }: { metrics: ExchangeMetr
         <p className="holdings-muted">總值依上次同步的現貨計算；重新同步後，會再加上沒有列在持股的資產。</p>
       )}
       {spotError && <p role="status">現貨同步：{spotError}</p>}
-      {m.history?.error && <p role="status">合約歷史：{m.history.error}</p>}
       {m.total === null && <p className="holdings-muted">現貨報價或合約權益尚未完整，不用零補值。</p>}
       <details>
         <summary>計算說明與更新時間</summary>
         <p className="holdings-muted">
-          賺賠＝總值－本金；現金＝合約可用餘額＋現貨 USDT；總值＝合約權益＋全部現貨市值。合約損益已反映在權益，不另加總。
+          賺賠＝總值－本金；總值＝合約權益＋全部現貨市值。已平倉與未平倉的合約損益都已反映在合約權益，不另加總。
         </p>
         <p className="holdings-muted">
           現貨 {m.spotAt ? formatDateTime(m.spotAt) : '未同步'} · 合約{' '}
           {m.futuresAt ? formatDateTime(m.futuresAt) : '未同步'}。
         </p>
+        {m.history?.error && <p role="status">合約歷史：{m.history.error}</p>}
         {m.history?.syncedAt && (
           <p className="holdings-muted">
-            已實現損益採交易所可取得並已同步的合約紀錄；截至 {formatDateTime(m.history.syncedAt)}
+            持股總計裡的合約已實現損益採交易所可取得並已同步的合約紀錄；截至 {formatDateTime(m.history.syncedAt)}
             {!m.history.complete ? '（歷史尚未讀完，或未能核對未平倉部位的已實現損益）' : ''}。
           </p>
         )}
