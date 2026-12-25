@@ -165,6 +165,43 @@ class CorrectionTests(unittest.TestCase):
                     "2019-02-20": {2016: 4.0, 2018: 4.0}, "2021-02-20": {2018: 1.0, 2019: 1.0}})
                 self.assertEqual((found[2017], bool(cells)), (moved or derived, bool(moved)), derived)
 
+    REVERSE = [("2020-06-01", 0.1)]
+    LOSSES = {2016: -0.32, 2017: -0.46, 2018: -0.51}
+
+    def reverse(self, stored, events=REVERSE, after=None, plain=None):
+        rows = {"2019-02-20": self.LOSSES, "2021-02-20": {2018: -5.08, 2019: -5.5, 2020: -6.0} if after is None else after, **(plain or {})}
+        return self.corrected(statement(stored, income=-1e9, events=events), None, facts(rows, income=-1e9), cover=None)[:2]
+
+    def test_a_reverse_split_scales_the_rounding_up(self):
+        """-0.51 became -5.08; CENN's split stands in the list twice, a week apart."""
+        for events in (self.REVERSE, [*self.REVERSE, ("2020-06-08", 0.1)]):
+            found = self.reverse({**self.LOSSES, 2019: -5.5, 2020: -6.0}, events)[0]
+            self.assertEqual(found, {2016: -3.2, 2017: -4.6, 2018: -5.08, 2019: -5.5, 2020: -6.0})
+
+    def test_a_merger_that_counts_the_old_shares_anew_is_no_split(self):
+        """AAL 2013: one year went from 14.98 to 7.52, the next from 11.25 to 6.54."""
+        after = {2017: 2.0, 2018: 4.0, 2019: 1.0, 2020: 1.0}
+        self.assertEqual(self.split({2016: 4.0, 2017: 6.0, 2018: 8.0, 2019: 1.0}, after=after, events=())[1], {})
+
+    def test_values_from_before_a_jump_nobody_explains_hold_the_file(self):
+        """SMTK, ASTI: -0.4 became -13.88 between two reports, and no split of that ratio is listed."""
+        jump = {"2016-02-20": {2014: -0.2, 2015: -0.3}, "2017-02-20": {2015: -10.5}}
+        stored = {2015: -10.5, **self.LOSSES, 2019: -5.5}
+        self.assertEqual(self.reverse(stored, plain=jump)[0][2015], -105.0)
+        self.assertEqual(self.reverse({2014: -0.2, **stored}, plain=jump)[1], {})
+
+    def test_a_share_count_that_then_falls_shows_another_split(self):
+        """QXO: after the known split its values still gave 30 times the later share count."""
+        after = {2018: 2.0, 2019: 20.0, 2020: 20.0}
+        self.assertEqual(self.split({2016: 4.0, 2017: 6.0, 2018: 8.0, 2019: 20.0, 2020: 20.0}, after=after)[1], {})
+
+    def test_a_value_on_the_new_basis_divided_again(self):
+        """VFC, GE: the later report has 2018 after the split already, the file had it over the ratio once more."""
+        stored = {2016: 1.0, 2017: 1.5, 2018: 0.5, 2019: 1.6, 2020: 1.0}
+        found, cells = self.split(stored, after={2018: 2.0, 2019: 1.6, 2020: 1.0})[:2]
+        self.assertEqual((found, cells), ({**stored, 2018: 2.0}, {(2018, "epsDiluted"): (0.5, 2.0, "split-twice")}))
+        self.assertEqual(self.split({2016: 0.25, 2018: 0.5, 2019: 0.25})[1], {})         # not the share count of the years around it
+
     def test_a_spin_off_taken_for_a_split_is_undone(self):
         """DELL 2021: Yahoo's 1.973 divided the EPS and multiplied the shares of the older periods."""
         document = statement({2016: 2.0274, 2018: 4.0547, 2020: 5.0}, events=[("2020-06-01", 1.973)])
@@ -201,6 +238,32 @@ class StepTests(unittest.TestCase):
                 self.assertEqual(len(step.correct_files(store, Path(folder), {"HSY": "0000047111"}, archive, self.NOW)), expected)
             self.assertEqual(json.loads(path.read_text())["annual"]["values"]["epsDiluted"], [1.0])
 
+    def test_a_company_without_class_facts_is_checked_when_something_changed(self):
+        rows = {"2019-02-20": {2017: 6.0, 2018: 8.0}, "2021-02-20": {2018: 2.0, 2019: 1.0, 2020: 1.0}}
+        document = statement({2017: 6.0, 2018: 8.0, 2019: 1.0, 2020: 1.0}, symbol="ONE", events=CorrectionTests.EVENTS)
+        store = {"companies": {}, "covers": {}, "proven": {}, "newest": {"1": ["2021-02-20", "a"], "2": ["2021-02-20", "b"]}}
+        ciks = {"ONE": "0000000001", "TWO-A": "0000000002", "TWO-B": "0000000002", "NEW": "0000000003"}
+        with tempfile.TemporaryDirectory() as folder:
+            for symbol in ciks:
+                (Path(folder) / f"{symbol}.json").write_text(json.dumps({**document, "symbol": symbol}))
+            archive, checked = Mock(), {}
+            archive.company_facts.return_value, archive.checksum.return_value = facts(rows), 1
+
+            def run(clock=lambda: 0):
+                archive.company_facts.reset_mock()
+                with redirect_stdout(io.StringIO()):
+                    done = step.correct_files(store, Path(folder), ciks, archive, self.NOW, checked, clock)
+                return {cell[0] for cell in done}, archive.company_facts.call_count
+
+            self.assertEqual(run(iter((0, step.BUDGET_SECONDS + 1)).__next__), (set(), 0))      # left for the next run
+            self.assertEqual(run(), ({"ONE"}, 1))       # two tickers without a class: nothing tells whose EPS it is
+            self.assertEqual(json.loads((Path(folder) / "ONE.json").read_text())["annual"]["values"]["epsDiluted"], [1.5, 2.0, 1.0, 1.0])
+            self.assertEqual(run(), (set(), 0))
+            archive.checksum.return_value = 2
+            self.assertEqual(run(), (set(), 1))
+            (Path(folder) / "ONE.json").write_text(json.dumps(document))
+            self.assertEqual(run(), ({"ONE"}, 1))
+
     def test_nothing_is_done_without_the_whole_store_or_the_archive(self):
         whole = {name: {"on": "2026-12-24"} for name in step.quarters(self.NOW.date())}
         part = dict(list(whole.items())[:-1])
@@ -210,13 +273,17 @@ class StepTests(unittest.TestCase):
                     patch.object(step, "load_store", return_value={"done": done}), patch.object(step, "datetime") as clock, \
                     patch.object(step.sec_client, "SecClient"), patch.object(step, "correct_files", return_value=[]) as work:
                 clock.now.return_value = self.NOW
-                step.main({"SEC_USER_AGENT": "tests tests@example.com"})
+                with tempfile.TemporaryDirectory() as folder:
+                    step.main({"SEC_USER_AGENT": "tests tests@example.com", "US_EPS_LEDGER": folder + "/checked.json"})
+                    self.assertEqual((Path(folder) / "checked.json").exists(), runs)
                 self.assertEqual(work.called, runs)
 
     def test_the_workflow_runs_it_between_the_class_facts_and_the_growth_data(self):
         text = (Path(__file__).resolve().parents[1] / ".github/workflows/financials.yml").read_text()
         steps = [text.index("python -u scripts/" + name) for name in ("fill_us_class_eps.py", "correct_us_eps.py", "build_growth.py")]
         self.assertEqual(steps, sorted(steps))
+        paths = json.loads((Path(__file__).resolve().parents[1] / ".github/generated-paths.json").read_text())
+        self.assertIn(step.LEDGER.removeprefix("../"), paths["owners"]["financials"])
 
 
 if __name__ == "__main__":

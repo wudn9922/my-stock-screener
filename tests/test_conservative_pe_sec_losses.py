@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from scripts import build_conservative_pe as pe
 from scripts import conservative_pe_quantitative as q
@@ -57,6 +57,29 @@ class LossesTest(unittest.TestCase):
     def rows(self, facts, **changes):
         return losses.receipts(bank(**changes), losses.summary(facts), TODAY, financials=self.financials)
 
+    def test_utility_same_tag_both_years_and_sic_required(self):
+        def annual(a, b):
+            return {"units": {"USD": [dict(start=f"{y-1}-10-01", end=f"{y}-09-30", val=v)
+                                      for y, v in ((2025, a), (2026, b)) if v is not None]}}
+
+        def data(sic="4911", **tags):
+            return losses.summary({"facts": {"us-gaap": tags}}, sic)
+
+        tags = dict(Depreciation=annual(400e6, 550e6), InterestExpense=annual(100e6, 150e6))
+        self.write(costOfRevenue=[600e6]*5)
+        releases.keep(self.root, "BANK", None, TODAY, sic="4911")
+        self.assertTrue(releases.losses_due(self.root, "BANK", TODAY, self.financials))
+        result, = losses.receipts(bank(), data(**tags), TODAY, financials=self.financials)
+        self.assertEqual((result["kind"], result["cap"]), ("rate-lag", .1))
+        self.assertFalse(data("1234", **tags))
+        self.assertFalse(data(InterestExpense=tags["InterestExpense"]))
+        self.assertFalse(data(Depreciation=annual(1, None), DepreciationAndAmortization=annual(None, 2),
+                              InterestExpense=tags["InterestExpense"]))
+        lower = data(Depreciation=annual(2, 1), InterestExpense=annual(3, 1))
+        self.assertFalse(losses.receipts(bank(), lower, TODAY, financials=self.financials))
+        self.write(netIncome=[-1]*5)
+        self.assertFalse(losses.receipts(bank(), data(**tags), TODAY, financials=self.financials))
+
     def test_four_quarters_come_from_the_last_year_and_the_year_to_date(self):
         data = losses.summary(BANK_FACTS)
         self.assertEqual(sorted(data), ["credit", "spread"])
@@ -94,6 +117,73 @@ class LossesTest(unittest.TestCase):
         self.assertEqual([row["kind"] for row in losses.receipts(bank(), old, TODAY, financials=self.financials)], ["spread-year"])
         for facts in ({}, {"facts": {"us-gaap": {}}}, {"facts": {"us-gaap": {"Assets": stock()}}}, [], {"facts": {"us-gaap": {"Assets": {"units": {"USD": [{}]}}}}}):
             self.assertEqual(losses.summary(facts), {})
+
+    def test_sic_backfill_sizes_a_cached_utility_in_the_same_sweep(self):
+        cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"
+        reports.mkdir()
+        self.write(costOfRevenue=[600e6] * 5)
+        (self.financials / "BANK.json").rename(self.financials / "MGEE.json")
+        radar.write_text(json.dumps({"events": [], "checkedSymbols": {"MGEE": {"cik": CIK}}}))
+        checked = TODAY.isoformat()
+        releases.keep(cache, "MGEE", None, TODAY, history_read_on=checked,
+                      legal_checked_on=checked, risks_checked_on=checked,
+                      loss_figures=dict(checkedOn=checked, data={}))
+        def amounts(old, new):
+            return {"units": {"USD": [dict(start=f"{y-1}-10-01", end=f"{y}-09-30", val=v)
+                                      for y, v in ((2025, old), (2026, new))]}}
+        facts = dict(Depreciation=amounts(400e6, 550e6), InterestExpense=amounts(100e6, 150e6))
+        url = f"https://data.sec.gov/submissions/CIK{CIK}.json"
+        pages = {url: {"cik": int(CIK), "sic": "4911"}, FACTS: {"facts": {"us-gaap": facts}}}
+        http = Mock(get=Mock(side_effect=lambda url: json.dumps(pages[url])))
+        def fetch():
+            return releases.fetch(cache, radar, reports, http=http, today=TODAY, financials=self.financials)
+
+        self.assertEqual(fetch(), (1, 0))
+        public = bank("MGEE")
+        data = releases.load_losses(public, cache=cache)
+        result, = losses.receipts(public, data, TODAY, financials=self.financials)
+        self.assertEqual((result["kind"], result["cap"]), ("rate-lag", .1))
+        self.assertEqual(releases.read_document(cache, "MGEE")["sic"], "4911")
+        self.assertEqual(fetch(), (0, 0))
+        self.assertEqual([call.args[0] for call in http.get.call_args_list], [url, FACTS])
+
+    def test_sic_backfill_has_40_extra_slots_and_remembers_non_utilities(self):
+        cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"
+        reports.mkdir()
+        symbols = [f"AA{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(41)]
+        ciks = {s: str(i).zfill(10) for i, s in enumerate(symbols, 1)}
+        radar.write_text(json.dumps({"checkedSymbols": {s: {"cik": cik} for s, cik in ciks.items()}}))
+        for symbol in symbols:
+            (self.financials / f"{symbol}.json").write_text("{}")
+            releases.keep(cache, symbol, None, TODAY, history_read_on=TODAY.isoformat(),
+                          legal_checked_on=TODAY.isoformat(), risks_checked_on=TODAY.isoformat())
+        def read(url):
+            return json.dumps({"cik": url.split("CIK")[1][:10], "sic": "3571"})
+        http = Mock(get=Mock(side_effect=read))
+        def fetch():
+            releases.fetch(cache, radar, reports, http=http, today=TODAY, financials=self.financials,
+                           us_sec=self.root / "none", focus=[symbols[-1]], planned=[symbols[-2]])
+        fetch()
+        self.assertEqual(http.get.call_count, 40)
+        self.assertEqual([c.args[0] for c in http.get.call_args_list[:2]],
+                         [f"https://data.sec.gov/submissions/CIK{ciks[s]}.json" for s in symbols[-2:][::-1]])
+        self.assertEqual(releases.read_document(cache, symbols[-1])["sic"], "3571")
+        fetch()
+        fetch()
+        self.assertEqual(http.get.call_count, 41)
+
+    def test_planned_bank_gets_the_first_slot(self):
+        radar = self.root / "radar.json"
+        reports = self.root / "reports"
+        reports.mkdir()
+        symbols = ["AAA", "BBB", "BANK"]
+        for symbol in symbols[:2]:
+            (self.financials / f"{symbol}.json").write_bytes((self.financials / "BANK.json").read_bytes())
+        radar.write_text(json.dumps({"events": [], "checkedSymbols": {s: {"cik": CIK} for s in symbols}}))
+        with patch.object(releases, "LOSSES_LIMIT", 1), patch.object(releases, "read_losses", return_value=True) as read:
+            releases.fetch(self.root / "cache", radar, reports, http=Mock(), today=TODAY, financials=self.financials,
+                           planned=["BANK"], history=0)
+            self.assertEqual(read.call_args.args[2], "BANK")
 
     def test_figures_are_read_once_a_quarter_and_only_for_banks_and_insurers(self):
         cache, reports, radar = self.root / "cache", self.root / "reports", self.root / "radar.json"

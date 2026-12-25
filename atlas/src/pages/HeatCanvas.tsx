@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { formatPercent, toneClass } from '../ui/format';
 import { heatWithCap } from './themesView';
 import { toGroupInputs, type MapModel } from './themesMapModel';
-import { fitLayout, cellLabelFit, textWidth, tipPosition, tipPositionInView, type LayoutOptions, type Rect } from './treemap';
+import { fitLayout, cellLabelFit, cellPercentText, textWidth, tipPosition, tipPositionInView, type LayoutOptions, type Rect } from './treemap';
 
 /**
  * The treemap canvas shared by the industry map and its theme fallback: lays the cells out for the
@@ -281,7 +281,7 @@ export default function HeatCanvas({
                         onContextMenu={(event) => event.preventDefault()}
                       >
                         {fit !== 'none' && <b className="map-code">{text}</b>}
-                        {fit === 'full' && <span className="map-pct num">{formatPercent(cell.value, 1)}</span>}
+                        {fit === 'full' && <span className="map-pct num">{cellPercentText(cell.value, w - 1, fontSize)}</span>}
                       </button>
                     );
                   })}

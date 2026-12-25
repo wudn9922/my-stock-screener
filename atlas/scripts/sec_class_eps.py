@@ -78,6 +78,7 @@ CLEAR = 0.2                         # EPS large enough to show the ratio of a sp
 RECAST = 0.1
 SPLITS = [ratio for n in range(2, 51) for ratio in (float(n), 1 / n)] + [1.5, 2 / 3]
 NEAR = 8
+SAME_RATIO = 0.0002                 # a listed ratio has six decimals: 0.006536 is 1/153
 VERSIONS = 0.005
 EXACT = 0.001                       # the same net income up to its rounding
 MIXED_DAYS = 2 * 366                # stored EPS on another split basis this near leave a gap a gap
@@ -289,13 +290,19 @@ def differs(a, factor, b, other):
     return abs(a - b) > 2 * CENT / min(factor, other, 1) + VERSIONS * abs(b)
 
 
+def whole_split(ratio):
+    """1/30 where the file has 0.033333: rounded ratios show in every EPS they scale up (-17.9992)."""
+    parts = round(1 / ratio) if 0 < ratio < 1 else 0
+    return 1 / parts if parts and abs(1 / ratio / parts - 1) <= SAME_RATIO else ratio
+
+
 class Statement:
     """The EPS cells of one stored file by (field, quarters + month end)."""
 
     def __init__(self, document):
         self.document, self.symbol = document, document["symbol"]
         self.rows, self.known, self.newest = {}, {}, {}
-        self.events = fin.read_sections(document)["events"]
+        self.events = [[day, whole_split(ratio)] for day, ratio in fin.read_sections(document)["events"]]
         for kind, quarters in KINDS.items():
             block = document.get(kind) or {}
             ends, values = block.get("end") or [], block.get("values") or {}
@@ -396,8 +403,8 @@ class Issuer:
         """Splits the file does not list (V 2015, COKE and ODC 2025): two reports show the same periods and net income in one split ratio."""
         order, learned = sorted(self.filings, key=lambda name: (self.filings[name]["filed"], name)), []
         unclear, equal = [], []
-        near = sorted(((one, two) for i, one in enumerate(order) for two in order[i + 1:]),
-                      key=lambda pair: fin.days_between(*(self.filings[name]["filed"] for name in pair)))
+        days = {name: fin.parse_day(self.filings[name]["filed"]) for name in order}
+        near = sorted(((one, two) for i, one in enumerate(order) for two in order[i + 1:]), key=lambda pair: days[pair[1]] - days[pair[0]])
         for one, two in near:
             old, new = self.filings[one], self.filings[two]
             both = [(cell[1], value, new["members"][member][cell][0]) for member, cells in old["members"].items()
@@ -405,6 +412,8 @@ class Issuer:
             sizes = [(key, a, b) for key, a, b in both if min(abs(a), abs(b)) >= CLEAR and a * b > 0]
             if any(a == b for _, a, b in sizes):
                 equal.append((old["filed"], new["filed"]))
+                continue
+            if not sizes:
                 continue
             window = [event for event in (*self.events, *([day, ratio] for _, day, ratio in learned)) if days_before(old["filed"], SPLIT_LAG) < event[0]
                       <= days_before(new["filed"], -SPLIT_LAG)]

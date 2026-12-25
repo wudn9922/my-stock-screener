@@ -164,6 +164,32 @@ class ReportWindowTests(unittest.TestCase):
         plan = m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW)
         self.assertEqual([p["symbol"] for p in plan], ["NEW", "THIN", "AGED"])
 
+    def test_rules_refresh_before_upgrade_and_only_once_when_bank_data_arrives(self):
+        selected = {s: dict(PUBLIC, symbol=s, market="US") for s in ("NEW", "WEAK", "OWN", "BANK", "UP", "DONE")}
+        state = m.empty_budget(NOW)
+        def upgrade(old):
+            return 20 if old["symbol"] == "UP" else None
+
+        def plan():
+            return [c["symbol"] for c in m.plan_reports(selected, state, 30, self.output, NOW, upgrade=upgrade)]
+
+        for symbol in ("WEAK", "OWN", "UP", "BANK", "DONE"):
+            path = self.output / (symbol + ".json")
+            m.write_report(path, selected[symbol], self.answer, NOW, window=m.FIRST_LOOKBACK_DAYS)
+            old = json.loads(path.read_text())
+            if symbol in ("WEAK", "OWN"):
+                del old["scenarioRules"]
+                old.update(affectedEarningsRatio=.1, quantitativeCitations=[dict(kind="margin-now" if symbol == "OWN" else "earnings-history")])
+            if symbol == "BANK":
+                old["pendingLossFigures"] = True
+            path.write_text(json.dumps(old))
+        self.assertEqual(plan(), ["NEW", "WEAK", "OWN", "UP"])
+        state["attempted"]["WEAK"] = state["day"]
+        with patch.object(releases, "current_lender_figures", return_value=True):
+            self.assertEqual(plan(), ["NEW", "BANK", "OWN", "UP"])
+            m.write_report(self.output / "BANK.json", selected["BANK"], self.answer, NOW)
+            self.assertEqual(plan(), ["NEW", "OWN", "UP"])
+
     def test_named_stocks_are_redone_first_even_when_recent(self):
         selected = {s: dict(PUBLIC, symbol=s) for s in ("NEW", "DONE", "2330.TW")}
         for symbol in ("DONE", "2330.TW"):
@@ -173,6 +199,8 @@ class ReportWindowTests(unittest.TestCase):
         self.assertEqual((focus, unknown), (["2330.TW", "DONE"], ["NOPE"]))
         plan = m.plan_reports(selected, m.empty_budget(NOW), 2, self.output, NOW, focus=focus)
         self.assertEqual([p["symbol"] for p in plan], ["2330.TW", "DONE"])
+        self.assertEqual([p["symbol"] for p in m.plan_reports(selected, m.empty_budget(NOW), 30, self.output, NOW, focus=focus)],
+                         ["2330.TW", "DONE"])
         tried = m.empty_budget(NOW)
         tried["attempted"].update({"2330.TW": tried["day"], "NEW": tried["day"]})
         self.assertEqual([p["symbol"] for p in m.plan_reports(selected, tried, 30, self.output, NOW, focus=focus)],

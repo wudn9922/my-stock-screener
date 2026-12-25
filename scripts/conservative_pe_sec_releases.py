@@ -33,8 +33,9 @@ US_SEC = ROOT / "docs/report/fundamentals/us-sec.json"
 REPORTS = ROOT / "docs/report/conservative-pe"
 WINDOW_DAYS = 30
 HALF_YEAR_DAYS = 183
-KEEP_DAYS = 200
+KEEP_DAYS = 500  # four quarterly releases through the next reporting window
 HISTORY_SYMBOLS = 40
+SIC_BACKFILL_LIMIT = 40
 HISTORY_RECHECK_DAYS = 80  # a newer quarterly release is due about every quarter
 HISTORY_RECHECK_GAP = 14
 FINANCIALS = ROOT / "docs/report/financials"
@@ -45,7 +46,7 @@ LEGAL_RECHECK_DAYS = 80  # a newer 10-Q is due about every quarter
 LEGAL_RECHECK_GAP = 30
 MAX_FILINGS = 40
 VERSION = 1
-LOSSES_LIMIT = 25  # one companyfacts file a stock, once a quarter
+LOSSES_LIMIT = 60  # one companyfacts file a stock, once a quarter
 LOSSES_RECHECK_GAP = 14
 LOSSES_ASSETS = 2  # banks and insurers owe most of what they hold; a smaller insurer holds about three times its equity
 RISK_RECHECK_DAYS = 60  # a 10-K is due once a year; look again now and then
@@ -342,10 +343,17 @@ def lender_quarter(symbol, financials=FINANCIALS):
 
 def losses_due(cache, symbol, today, financials=FINANCIALS):
     """A bank or insurer whose newest quarter is not in the figures kept, unless it was looked up lately."""
-    end = lender_quarter(symbol, financials)
+    document = read_document(cache, symbol)
+    if document.get("sic") in losses.UTILITY_SICS:
+        try:
+            end = iso_day(json.loads((Path(financials) / (symbol + ".json")).read_text())["quarterly"]["end"][-1])
+        except (OSError, ValueError, KeyError, TypeError, IndexError):
+            return False
+    else:
+        end = lender_quarter(symbol, financials)
     if end is None:
         return False
-    row = read_document(cache, symbol).get("losses")
+    row = document.get("losses")
     checked = iso_day(row.get("checkedOn")) if isinstance(row, dict) else None
     if checked is None or not losses.valid(row.get("data")):
         return True
@@ -354,7 +362,8 @@ def losses_due(cache, symbol, today, financials=FINANCIALS):
 
 
 def read_losses(http, cache, symbol, cik, today):
-    data = losses.summary(json.loads(http.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json")))
+    facts = json.loads(http.get(f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"))
+    data = losses.summary(facts, read_document(cache, symbol).get("sic"))
     print(f"sec_losses symbol={symbol} rows={','.join(sorted(data)) or '-'}", flush=True)
     # A stock that is neither a bank nor an insurer is remembered too.
     keep(cache, symbol, None, today, loss_figures=dict(checkedOn=today.isoformat(), data=data))
@@ -362,13 +371,17 @@ def read_losses(http, cache, symbol, cik, today):
 
 
 def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, legal_checked_on=None,
-         risks=None, risks_checked_on=None, loss_figures=None):
+         risks=None, risks_checked_on=None, loss_figures=None, sic=None):
     document = read_document(cache, symbol)
     rows = [row for row in read_cache(cache, symbol)
             if (release is None or row["accession"] != release["accession"])
             and (today - iso_day(row["date"])).days <= KEEP_DAYS]
     rows = sorted([*([release] if release else []), *rows], key=lambda row: row["date"], reverse=True)[:4]
     payload = {"version": VERSION, "symbol": symbol, "releases": rows}
+    # An empty string means a matching SEC submission supplied no classification.
+    # Keep that result until the next regular lookup, without repeating the backfill.
+    if sic is not None or "sic" in document:
+        payload["sic"] = sic if sic is not None else document["sic"]
     if history_read_on or iso_day(document.get("historyReadOn")):
         payload["historyReadOn"] = history_read_on or document["historyReadOn"]
     if legal is not None or valid_legal(document.get("legal")):
@@ -383,7 +396,10 @@ def keep(cache, symbol, release, today, *, history_read_on=None, legal=None, leg
         payload["risks"] = risks if risks is not None else document["risks"]
     if risks_checked_on or iso_day(document.get("risksCheckedOn")):
         payload["risksCheckedOn"] = risks_checked_on or document["risksCheckedOn"]
-    if loss_figures or isinstance(document.get("losses"), dict):
+    # A pre-SIC companyfacts lookup may have cached an empty lender summary for a utility.
+    was_utility = document.get("sic") in losses.UTILITY_SICS
+    is_utility = payload.get("sic") in losses.UTILITY_SICS
+    if loss_figures or (was_utility == is_utility and isinstance(document.get("losses"), dict)):
         payload["losses"] = loss_figures or document["losses"]
     path = cache_file(cache, symbol)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -525,8 +541,22 @@ def outside_segments(symbols):
     return [symbol for symbol in dict.fromkeys(symbols) if rows and not valid_segment_row(rows.get(symbol))]
 
 
+def planned_symbols(selector, focus):
+    """Use the analysis selector, holds, daily reservations and report priorities before applying SEC limits."""
+    from scripts import build_conservative_pe as pe
+
+    current, sec = pe.now(), pe.SecSegments()
+    holds = pe.load_input_holds(current)
+    selected = {s: c for s, c in pe.select_public(selector, current).items()
+                if not holds.active(c, current.date(), sec)}
+    state = pe.budget_state(pe.BUDGET, current)
+    named, _ = pe.resolve_focus(focus, selected)
+    chosen = pe.plan_reports(selected, state, pe.analysis_limit(os.environ), pe.OUTPUT, current, sec=sec, focus=named)
+    return [company["symbol"] for company in chosen]
+
+
 def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, limit=MAX_FILINGS,
-          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None):
+          financials=FINANCIALS, history=HISTORY_SYMBOLS, focus=(), focus_only=False, us_sec=None, planned=()):
     """Bounded EDGAR read; returns (kept, skipped). Stops at the first cooldown.
 
     focus_only: read nothing but the named stocks (a manual comparison that needs their filings now)."""
@@ -541,7 +571,9 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
     todo = [row for row in [*todo, *unread_releases(cache, sorted(covered_symbols), today)]
             if not focus_only or row["symbol"] in focus][:limit]
     ciks = sec_ciks(us_sec or US_SEC) | known_ciks(radar_data)
-    order = [symbol for symbol in waiting_symbols(reports, financials, focus) if symbol in ciks]
+    rest = waiting_symbols(reports, financials, focus)
+    eligible = set(rest).intersection(ciks)
+    order = [symbol for symbol in dict.fromkeys([*focus, *planned, *rest]) if symbol in eligible]
     waiting = [symbol for symbol in order if history_due(symbol, today, cache)][:history]
     # Every covered US stock keeps a current contingencies note, named and waiting stocks first.
     covered = [path.stem for path in sorted(Path(financials).glob("*.json"))
@@ -551,7 +583,8 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                   if legal_due(cache, symbol, today)][:history]
     risk_todo = [symbol for symbol in outside_segments([*order, *covered])
                  if risks_due(cache, symbol, today)][:history]
-    losses_todo = [symbol for symbol in dict.fromkeys([*order, *covered])
+    loss_order = list(dict.fromkeys([*order, *covered]))
+    losses_todo = [symbol for symbol in loss_order
                    if losses_due(cache, symbol, today, financials)][:LOSSES_LIMIT]
     if focus_only:
         named = set(focus)
@@ -559,9 +592,19 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
         risk_todo = [symbol for symbol in risk_todo if symbol in named]
         waiting = [symbol for symbol in waiting if symbol in named]
         legal_todo = [symbol for symbol in legal_todo if symbol in named]
+    lookups = set(waiting) | set(legal_todo) | set(risk_todo)
+    extra = 0
+    for symbol in order:
+        if symbol in lookups or (focus_only and symbol not in focus):
+            continue
+        if "sic" not in read_document(cache, symbol):
+            lookups.add(symbol)
+            extra += 1
+            if extra >= SIC_BACKFILL_LIMIT:
+                break
     adr = [symbol for symbol in ADR_CIKS
            if (Path(reports) / f"{symbol}.json").is_file() and (not focus_only or symbol in focus)]
-    if not todo and not waiting and not legal_todo and not risk_todo and not losses_todo and not adr:
+    if not todo and not lookups and not losses_todo and not adr:
         return 0, 0
     if http is None:
         sys.path.insert(0, str(ROOT / "scripts"))
@@ -578,10 +621,17 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             kept += 1
-        for symbol in dict.fromkeys([*waiting, *legal_todo, *risk_todo]):
+        for symbol in (s for s in order if s in lookups):
             try:
                 cik = ciks[symbol]
                 submissions = json.loads(http.get(f"https://data.sec.gov/submissions/CIK{cik}.json"))
+                if str(submissions.get("cik", "")).lstrip("0") == str(int(cik)):
+                    sic = str(submissions.get("sic") or "").strip()
+                    if sic or "sic" not in read_document(cache, symbol):
+                        keep(cache, symbol, None, today, sic=sic)
+                    if (sic in losses.UTILITY_SICS and symbol not in losses_todo
+                            and losses_due(cache, symbol, today, financials)):
+                        losses_todo.append(symbol)
                 if symbol in legal_todo and read_legal(http, cache, symbol, submissions, cik, today):
                     kept += 1
                 if symbol in risk_todo and read_risks(http, cache, symbol, submissions, cik, today):
@@ -600,7 +650,7 @@ def fetch(cache=CACHE, radar=RADAR, reports=REPORTS, *, http=None, today=None, l
                 skipped += 1
                 continue
             keep(cache, symbol, None, today, history_read_on=today.isoformat())
-        for symbol in losses_todo:
+        for symbol in sorted(losses_todo, key=loss_order.index)[:LOSSES_LIMIT]:
             try:
                 kept += read_losses(http, cache, symbol, ciks[symbol], today)
             except Exception as error:  # noqa: BLE001 - optional figures, a cooldown stops the run
@@ -716,6 +766,12 @@ def load_losses(public, *, cache=CACHE):
     return row["data"] if isinstance(row, dict) and losses.valid(row.get("data")) else {}
 
 
+def current_lender_figures(public):
+    end = lender_quarter(public["symbol"])
+    return end is not None and any(abs((iso_day(row["now"][0]) - end).days) <= 7
+                                   for name, row in load_losses(public).items() if name in losses.KINDS)
+
+
 def load_risks(public, today, *, cache=CACHE):
     """The newest 10-K's risk-factor headings, offline, when they belong to the baseline's fiscal year."""
     if public.get("market") != "US":
@@ -733,6 +789,7 @@ def load_risks(public, today, *, cache=CACHE):
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("command", choices=["fetch"])
+    cli.add_argument("--selector")
     cli.add_argument("--limit", type=int, default=MAX_FILINGS)
     cli.add_argument("--focus-only", action="store_true", help="read only the stocks in CONSERVATIVE_PE_FOCUS")
     opts = cli.parse_args()
@@ -743,7 +800,8 @@ def main():
         if opts.focus_only and not focus:
             print("No named stocks; nothing read.")
             return
-        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus, focus_only=opts.focus_only)
+        kept, skipped = fetch(limit=max(0, min(opts.limit, MAX_FILINGS)), focus=focus, focus_only=opts.focus_only,
+                              planned=planned_symbols(opts.selector, focus) if opts.selector else ())
     except ValueError as error:  # e.g. no declared SEC contact: analysis goes on without releases
         print(f"SEC earnings releases not read: {type(error).__name__}")
         return
