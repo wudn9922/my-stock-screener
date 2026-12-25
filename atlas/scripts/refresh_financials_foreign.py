@@ -7,7 +7,8 @@ agree: the rebuild replaces stored values, so it is written only with REBUILD_CU
 
 With SEC's nightly archive on disk every file is then searched for annual years SEC has and the file lacks
 (foreign_older_years.py), gap or not, again after SETTLED_DAYS; never with a request. The same pass first corrects
-stored values that the filings prove wrong (foreign_corrections.py).
+stored values that the filings prove wrong (foreign_corrections.py), and last keeps the years under another accounting
+standard or currency in their own block (foreign_breaks.py).
 
 Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERAGE_KEY, kept by its index rebuild):
   {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry}}
@@ -26,6 +27,7 @@ import time
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
+import foreign_breaks as breaks
 import foreign_corrections as corrections
 import foreign_older_years as older_years
 import foreign_statements as foreign
@@ -257,11 +259,16 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
                 store(key, updated, "corrected " + ", ".join(
                     f"{end} {name} {old} -> {new} ({why})" for _, end, name, old, new, why in wrong))
             updated, years = older_years.extend(documents[key], key, tickers[key], facts, now)
+            if updated:
+                store(key, updated, described(years))
+            updated = breaks.extend(documents[key], tickers[key], facts, now)
         except PAYLOAD_ERRORS as error:
             print(f"::warning::{key}: archive not read ({type(error).__name__}); file kept")
             updated = None
         if updated:
-            store(key, updated, described(years))
+            store(key, updated, "earlier years: " + ", ".join(
+                f"{block['annual']['end'][0]}..{block['annual']['end'][-1]} {block['standard']} {block['currency']}"
+                for block in updated[breaks.KEY]))
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
     save(text)
     return {"status": text, **stats, "states": index[STATE]["states"]}

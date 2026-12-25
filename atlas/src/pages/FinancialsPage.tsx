@@ -32,6 +32,7 @@ import { SpanControl } from '../ui/financials/SpanControl';
 import { EpsBasisToggle, readEpsBasis, writeEpsBasis } from '../ui/financials/EpsBasisToggle';
 import { hasEpsRestatement, restatedEpsLabel, twSplitNote, type EpsDisplayBasis } from '../fundamentals/epsBasis';
 import { StatementTable } from '../ui/financials/StatementTable';
+import { EarlierYearsSections } from '../ui/financials/EarlierYearsSections';
 import type { StatementId } from '../fundamentals/financialStatements';
 import { PeRiverCard } from '../ui/financials/PeRiverCard';
 import { ConservativePeCard } from '../ui/financials/ConservativePeCard';
@@ -394,6 +395,7 @@ export default function FinancialsPage({ report, navigate, symbol, p, tf, view: 
             <div className="fin-cards">{leading.map(metricCard)}</div>
           </>
         )}
+        {effectiveKind === 'annual' && <EarlierYearsSections history={displayHistory} mode={mode} statement={routeStatement} onStatement={onStatement} />}
         <div className="fin-folds">
           <ConservativePeCard history={displayHistory} />
           <KeyMetrics history={displayHistory} view={view} />

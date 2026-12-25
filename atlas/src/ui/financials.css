@@ -658,6 +658,18 @@
   color: var(--warn);
 }
 
+/* -- Older years under another accounting standard or currency: a block of their own */
+.fin-earlier {
+  margin-top: 14px;
+}
+.fin-earlier > h2 {
+  margin: 0;
+  font-size: 15px;
+}
+.fin-earlier > .source-note {
+  margin: 4px 0 8px;
+}
+
 /* -- Table mode */
 .fin-table-card {
   overflow: hidden;
