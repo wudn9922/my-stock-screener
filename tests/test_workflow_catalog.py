@@ -1,5 +1,6 @@
 """Offline consistency checks for the workflow catalog and documented upstreams."""
 
+from collections import Counter
 from pathlib import Path
 import re
 import unittest
@@ -12,7 +13,39 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 CATALOG = ROOT / "docs" / "WORKFLOWS.md"
-ROW = re.compile(r"^\| \[\x60([^\x60]+\.yml)\x60\]", re.MULTILINE)
+ROW = re.compile(r"^\| \[\x60([^\x60]+\.ya?ml)\x60\]", re.MULTILINE)
+
+
+def cron_differences(document, folder=WORKFLOWS):
+    """Compare the trigger cell only (never historical prose or external dispatch slots)."""
+    documented = {}
+    for line in document.splitlines():
+        if match := ROW.match(line):
+            trigger = line.split("|")[4]
+            # Read labelled spans and grouped cron literals; ignore code spans
+            # containing paths, branch names and workflow_dispatch inputs.
+            documented[match[1]] = Counter(
+                " ".join(expr.split())
+                for label, expr in re.findall(r"(?:\b(cron)\s+)?`([^`]+)`", trigger)
+                if label or re.fullmatch(r"[0-9*/,-]+(?:\s+[A-Za-z0-9*/,-]+){4}", expr)
+            )
+
+    errors = []
+    for file in sorted(folder.iterdir()):
+        if file.suffix not in {".yml", ".yaml"}:
+            continue
+        events = yaml.load(file.read_text(encoding="utf-8"), Loader=yaml.BaseLoader)["on"]
+        entries = events.get("schedule", []) if isinstance(events, dict) else []
+        for entry in entries:
+            if entry.get("timezone", "UTC") not in {"UTC", "Etc/UTC"}:
+                errors.append(f'{file.name}: catalog assumes UTC, YAML sets {entry["timezone"]}')
+        expected = Counter(" ".join(entry["cron"].split()) for entry in entries)
+        actual = documented.get(file.name, Counter())
+        if expected != actual:
+            missing = sorted((expected - actual).elements())
+            extra = sorted((actual - expected).elements())
+            errors.append(f"{file.name}: missing={missing}; extra={extra}")
+    return errors
 
 
 class WorkflowCatalogTest(unittest.TestCase):
@@ -28,11 +61,40 @@ class WorkflowCatalogTest(unittest.TestCase):
         )
 
     def test_catalog_rows_match_workflow_files(self):
-        expected = {path.name for path in WORKFLOWS.glob("*.yml")}
+        expected = {p.name for p in WORKFLOWS.iterdir() if p.suffix in {".yml", ".yaml"}}
         rows = ROW.findall(self.document)
         self.assert_same_names(expected, set(rows), "Workflow catalog filenames")
         duplicates = sorted(name for name in set(rows) if rows.count(name) > 1)
         self.assertFalse(duplicates, f"Duplicate workflow catalog rows: {duplicates}")
+
+    def test_documented_crons_match_yaml(self):
+        errors = cron_differences(self.document)
+        self.assertFalse(errors, "\n".join(errors))
+
+    def test_cron_drift_identifies_the_workflow(self):
+        # Include a commented-out cron, a non-scheduled workflow, and a
+        # duplicate in docs: comparing only sets or grepping YAML would miss drift.
+        with TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "ticks.yml").write_text(
+                "on:\n  schedule:\n    - cron: '41 1 * * 2-6'\n"
+                "    - cron: '17 9 * * 1-5'\n    # - cron: '41 1 * * 1-6'\n"
+            )
+            (folder / "manual.yml").write_text("on: [workflow_dispatch]\n")
+            (folder / "local.yml").write_text(
+                "on:\n  schedule:\n    - cron: '0 8 * * *'\n      timezone: America/New_York\n"
+            )
+            docs = (
+                "| [`ticks.yml`](ticks.yml) | Ticks | jobs | cron `41 1 * * 1-6`; "
+                "cron `17 9 * * 1-5`、`17 9 * * 1-5` | purpose | no |\n"
+                "| [`manual.yml`](manual.yml) | Manual | jobs | cron `0 8 * * *` | purpose | no |\n"
+                "| [`local.yml`](local.yml) | Local | jobs | cron `0 8 * * *` | purpose | no |"
+            )
+            self.assertEqual(cron_differences(docs, folder), [
+                "local.yml: catalog assumes UTC, YAML sets America/New_York",
+                "manual.yml: missing=[]; extra=['0 8 * * *']",
+                "ticks.yml: missing=['41 1 * * 2-6']; extra=['17 9 * * 1-5', '41 1 * * 1-6']",
+            ])
 
     def test_removed_row_fails_with_filename(self):
         # Mutate a disposable copy, never the tracked catalog.
