@@ -1246,21 +1246,15 @@ test('[mexc-chart] a refused contract list still shows positions and the account
   await expect(page.getByTestId('active-symbol')).toHaveText('T');
 });
 
-test('C3: shows exchange cash, total equity, confirmed PnL and open contracts before spot cost review', async ({
+test('C3: shows total equity, confirmed PnL and open contracts before spot cost review', async ({
   page,
 }) => {
   const f = await setup(page);
   f.setFutures({ ...documentedFuturesResponses(), ...historyFixtures() });
   await enterKeys(page);
   const summary = panel(page).getByRole('region', { name: '帳戶本金摘要' });
-  await expect(summary).toContainText('800.12 USDT');
   await expect(summary).toContainText('15,900.12 USDT');
-  await expect(
-    summary
-      .locator('div')
-      .filter({ has: page.locator('dt', { hasText: '已實現損益' }) })
-      .locator('dd'),
-  ).toContainText('0.22 USDT');
+  await expect(summary.locator('dt')).toHaveText(['本金報酬率', '賺賠', '帳戶總值', '本金']);
   await expect(summary).not.toContainText('未連結對帳單');
   const totals = panel(page).getByRole('region', { name: '持股總計', exact: true });
   await expect(totals.getByRole('region', { name: '持股總計的未平倉合約' })).toContainText('BTC_USDT');

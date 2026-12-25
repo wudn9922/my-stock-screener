@@ -2,9 +2,8 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import { marketProvider } from '../app/dataSources';
 import { marketProxyAccess } from '../market-data/marketProxyAccess';
 import { isIndexSymbol } from '../market-data/MarketProfile';
-import { marketCalendar } from '../market-data/MarketCalendar';
 import type { Bar, Quote } from '../market-data/MarketDataProvider';
-import { confirmedRegularSessionPoints, queueSessionSeed, sessionPath, sessionSeed, watchlistClosePublication, watchlistPrint, type Sample } from './watchlistSession';
+import { queueSessionSeed, sessionPath, sessionSeed, watchlistPrint, type Sample } from './watchlistSession';
 import { formatDateTime, toneClass } from './format';
 
 /** Only the intraday line follows the row quote; a daily-history fallback represents its own period. */
@@ -38,32 +37,23 @@ export function WatchlistSessionSpark({
 }) {
   const visible = useSyncExternalStore(subscribeVisibility, () => document.visibilityState === 'visible', () => false);
   const access = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot, () => serverAccess);
+  const [, setClosedAt] = useState(0);
   const print =
     !isIndexSymbol(symbol) && access.status === 'ready'
       ? watchlistPrint(symbol, quote, Date.now() / 1000, dailyBar?.time)
       : null;
-  const reportedStamp = !isIndexSymbol(symbol) && !print && active && visible && access.status === 'ready' && quote?.market?.market === 'US'
-    ? quote.regularSessionPrint?.asOf : undefined;
-  const [calendarReadyFor, setCalendarReadyFor] = useState<number>();
-  useEffect(() => {
-    if (reportedStamp === undefined) return;
-    let current = true;
-    void marketCalendar.ensure(Date.now()).then(() => {
-      if (current) setCalendarReadyFor(reportedStamp);
-    });
-    return () => { current = false; };
-  }, [reportedStamp]);
-  const publication = reportedStamp !== undefined && calendarReadyFor === reportedStamp
-    ? watchlistClosePublication(symbol, quote, Date.now() / 1000, dailyBar) : null;
-  const bounds = print ?? publication;
   const [seen, setSeen] = useState<{ day: string; points: Sample[] }>();
-  const [seed, setSeed] = useState<{ symbol: string; day: string; late: boolean; points: Sample[] }>();
-  const day = bounds?.day,
-    open = bounds?.open,
-    close = bounds?.close,
-    late = !!publication,
+  const [seed, setSeed] = useState<{ symbol: string; day: string; points: Sample[] }>();
+  const day = print?.day,
+    open = print?.open,
+    close = print?.close,
     time = print?.time,
     price = print?.price;
+  useEffect(() => {
+    if (close === undefined) return; // Redraw at the bell even when no further quote arrives.
+    const timer = setTimeout(() => setClosedAt(close), Math.max(0, close * 1000 - Date.now()));
+    return () => clearTimeout(timer);
+  }, [close]);
   useEffect(() => {
     if (!day || time === undefined || price === undefined) return;
     setSeen((old) => ({
@@ -75,35 +65,29 @@ export function WatchlistSessionSpark({
   }, [day, time, price]);
   useEffect(() => {
     if (!active || !visible || !day || open === undefined || close === undefined
-      || seed?.symbol === symbol && seed.day === day && seed.late === late) return;
+      || seed?.symbol === symbol && seed.day === day) return;
     const abort = new AbortController();
     queueSessionSeed(async () => {
       const result = await marketProvider().getBars(symbol, '5m', { from: open, to: close }, abort.signal);
       if (!abort.signal.aborted && result.dataState !== 'simulated') {
         const bounds = { day, open, close }, now = Date.now() / 1000;
-        setSeed({ symbol, day, late, points: late
-          ? confirmedRegularSessionPoints(symbol, result, bounds, now)
-          : sessionSeed(result.bars, bounds, now) });
+        setSeed({ symbol, day, points: sessionSeed(result.bars, bounds, now) });
       }
     }, abort.signal);
     return () => abort.abort();
-  }, [active, visible, symbol, day, open, close, late, seed?.symbol, seed?.day, seed?.late]);
+  }, [active, visible, symbol, day, open, close, seed?.symbol, seed?.day]);
 
-  const points = seed?.symbol === symbol && seed.day === day && seed.late === late ? seed.points : [];
+  const points = seed?.symbol === symbol && seed.day === day ? seed.points : [];
   const path = print
     ? sessionPath(points.filter(p => p.time <= print.time), [...(seen?.day === day ? seen?.points ?? [] : []), print], print)
-    : publication && points.length ? sessionPath(points, [], publication) : null;
+    : null;
   const caption = path ? '分時走勢' : history?.points ? '近半年日線' : '暫無走勢';
-  const shownTime = print?.time ?? (path && publication ? points.at(-1)?.time : undefined);
+  const shownTime = print?.time;
   const capturedAt = shownTime === undefined ? '' : formatDateTime(shownTime) + ' 台北';
-  const reportedAt = publication ? formatDateTime(publication.reportedAt)
-    + ':' + String(publication.reportedAt % 60).padStart(2, '0') : '';
   const note = print
     ? (quote?.dataState === 'live' ? '最新點：證交所 MIS；歷史線：Yahoo' : 'Yahoo 成交（可能延遲）') +
       ' · ' + caption + ' · 最後成交 ' + capturedAt
-    : publication && path ? 'Yahoo 正常交易分 K · ' + caption + ' · 末根分 K 截至 ' + capturedAt
-      + ' · 來源收盤時間戳 ' + reportedAt + ' 台北（非成交時刻）'
-      : '沒有可驗證的分時成交；' + caption;
+    : '非正規交易時段，或沒有可驗證的分時成交；' + caption;
   return (
     <span className="wb-spark-cell" title={note}>
       <svg
@@ -118,7 +102,7 @@ export function WatchlistSessionSpark({
         {path?.last && <circle cx={path.last[0]} cy={path.last[1]} r="1.6" />}
       </svg>
       <small id={descriptionId}>{caption}</small>
-      {path && shownTime !== undefined && <time className="wb-spark-time" dateTime={new Date(shownTime * 1000).toISOString()}>{publication ? '分 K 至 ' : ''}{capturedAt.slice(5)}</time>}
+      {path && shownTime !== undefined && <time className="wb-spark-time" dateTime={new Date(shownTime * 1000).toISOString()}>{capturedAt.slice(5)}</time>}
     </span>
   );
 }
