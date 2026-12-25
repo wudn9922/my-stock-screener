@@ -181,6 +181,17 @@ jobs:
           FINMIND_TOKEN: ${{ secrets.FINMIND_TOKEN }}
         run: python -u atlas/scripts/build_stock_dividends_tw_finmind.py --budget 900
 
+      # One off-peak public market-period/day. Separate generated-only sidecars;
+      # include the existing external scheduled slot (it may precede the cron).
+      # Ordinary maintenance/upstream runs and notification routes are untouched.
+      - name: Archive Taiwan pre-IFRS reported income (2011–2012)
+        if: >-
+          (github.event_name == 'schedule' ||
+           (github.event_name == 'workflow_dispatch' && inputs.delivery && needs.delivery-slot.outputs.slot != '')) &&
+          vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' &&
+          steps.notice_soft_01.outputs.mops_transport_ok == 'true'
+        run: python -u atlas/scripts/backfill_tw_legacy_income.py
+
       # 即使上一步失敗，也用 repo 內已有的檔案重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
         if: always()
