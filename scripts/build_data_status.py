@@ -951,6 +951,9 @@ def mexc_catalog_status(report, now):
         reason = f'MEXC 圖表對照已 {age} 天未更新' if age >= 2 else f'最近可核實的公開對照：{day.isoformat()}'
         if details:
             reason += '；' + '、'.join(details)
+        # Catalogues before 2026-12-26 have no list of gaps. A gap is information, not a late publication.
+        if gaps := [row['pair'] for row in doc.get('unlinked') or [] if isinstance(row, dict) and isinstance(row.get('pair'), str)]:
+            reason += f'；{len(gaps)} 個股票或商品類合約還沒有本站圖表（' + '、'.join(gaps[:5]) + ('…' if len(gaps) > 5 else '') + '）'
         return dict(base, dataDate=day.isoformat(), status='stale' if age >= 2 or delayed else (
             'retained' if details else 'ok'), reason=reason + '。')
     except (OSError, ValueError, KeyError, AttributeError, TypeError):

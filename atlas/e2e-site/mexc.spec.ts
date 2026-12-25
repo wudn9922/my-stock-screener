@@ -98,23 +98,27 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
     { asset: 'ETH', free: '2', locked: '0' },
     { asset: 'USDT', free: '100', locked: '0' },
     { asset: 'AAPLX', free: '1', locked: '0' },
+    { asset: 'SOL', free: '3', locked: '0' },
   ]);
   f.setTickers([
     { symbol: 'BTCUSDT', price: '65000' },
     { symbol: 'ETHUSDT', price: '3500' },
     { symbol: 'AAPLXUSDT', price: '240' },
+    { symbol: 'SOLUSDT', price: '100' },
   ]);
   const futures = futuresResponses();
   const position = (futures[positionsPath] as Record<string, unknown>[])[0]!;
   f.setFutures({
     ...futures,
-    [positionsPath]: [position, { ...position, symbol: 'AAPLSTOCK_USDT' }],
+    [positionsPath]: ['BTC_USDT', 'SOL_USDT', 'AAPLSTOCK_USDT'].map(symbol => ({ ...position, symbol })),
     [detailPath]: [
       { symbol: 'BTC_USDT', contractSize: '0.0001' },
+      { symbol: 'SOL_USDT', contractSize: '0.1' },
       { symbol: 'AAPLSTOCK_USDT', contractSize: '1' },
     ],
     [tickerPath]: [
       { symbol: 'BTC_USDT', fairPrice: '59000' },
+      { symbol: 'SOL_USDT', fairPrice: '100' },
       { symbol: 'AAPLSTOCK_USDT', fairPrice: '240' },
     ],
   });
@@ -139,16 +143,26 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
     return route.fulfill({ json: upstream });
   });
   await enterKeys(page);
-  await confirmCosts(page, { AAPLX: '220' });
+  await confirmCosts(page, { AAPLX: '220', SOL: '90' });
   const confirmed = structuredClone(f.documents);
   const futuresPanel = panel(page).getByRole('region', { name: '合約部位', exact: true });
   const spot = (symbol: string) => panel(page).getByRole('button', { name: symbol, exact: true });
   const contract = (symbol: string) => futuresPanel.getByRole('button', { name: symbol, exact: true });
   await expect(spot('USDT/USDT')).toBeDisabled();
 
-  const details = page.getByRole('img', { name: 'BTC/USDT MEXC 現貨日 K 線圖' });
-  await spot('BTC/USDT').click();
-  await expect(page).toHaveURL(/page=mexc&market=spot&pair=BTC%2FUSDT/);
+  // BTC already has an Atlas chart; it opens there from spot and from the contract.
+  for (const entry of [spot('BTC/USDT'), contract('BTC_USDT')]) {
+    await expect(entry).toHaveAttribute('title', '開啟 BTC/USDT 圖表');
+    await entry.click();
+    await expect(page).toHaveURL(/page=chart/);
+    await expect(page.getByTestId('active-symbol')).toHaveText('BTC/USDT');
+    await expect(page.getByRole('navigation', { name: '清單切換' })).toHaveCount(0);
+    await page.goBack();
+  }
+
+  const details = page.getByRole('img', { name: 'SOL/USDT MEXC 現貨日 K 線圖' });
+  await spot('SOL/USDT').click();
+  await expect(page).toHaveURL(/page=mexc&market=spot&pair=SOL%2FUSDT/);
   await expect(details).toBeVisible();
   const quote = page.locator('.mexc-quote-header');
   await expect(quote.getByText('最新價 63,600 USDT', { exact: true })).toBeVisible();
@@ -156,18 +170,18 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.goBack();
-  await expect(spot('BTC/USDT')).toBeVisible();
+  await expect(spot('SOL/USDT')).toBeVisible();
 
-  await contract('BTC_USDT').click();
-  await expect(page).toHaveURL(/page=mexc&market=futures&pair=BTC_USDT/);
-  await expect(page.getByRole('img', { name: 'BTC_USDT MEXC 合約日 K 線圖' })).toBeVisible();
+  await contract('SOL_USDT').click();
+  await expect(page).toHaveURL(/page=mexc&market=futures&pair=SOL_USDT/);
+  await expect(page.getByRole('img', { name: 'SOL_USDT MEXC 合約日 K 線圖' })).toBeVisible();
   await expect(quote.getByText('最新價 63,400 USDT', { exact: true })).toBeVisible();
   await expect(quote.locator('.mexc-market-source')).toContainText('2026-10-28 · 擷取時尚未收盤');
   await expect(details).toHaveCount(0);
   await settleLayout(page);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
   await page.getByRole('button', { name: '返回', exact: true }).click();
-  await expect(contract('BTC_USDT')).toBeVisible();
+  await expect(contract('SOL_USDT')).toBeVisible();
 
   await spot('AAPLX/USDT').click();
   await expect(page).toHaveURL(/page=chart&symbol=AAPL/);
@@ -188,8 +202,8 @@ test('[mexc-chart] opens US stock charts and keeps spot and futures K-lines dist
   await page.getByRole('button', { name: '重新載入', exact: true }).click();
   await expect(page.getByRole('img', { name: 'ETH/USDT MEXC 現貨日 K 線圖' })).toBeVisible();
   expect(candles).toEqual([
-    { market: 'spot', pair: 'BTC/USDT' },
-    { market: 'futures', pair: 'BTC_USDT' },
+    { market: 'spot', pair: 'SOL/USDT' },
+    { market: 'futures', pair: 'SOL_USDT' },
     { market: 'spot', pair: 'ETH/USDT' },
     { market: 'spot', pair: 'ETH/USDT' },
   ]);
@@ -1077,8 +1091,12 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
   }
   expect(candles).toEqual([]);
 
-  for (const pair of ['BTC_USDT', 'NOK_USDT', 'ARGXSTOCK_USDT']) {
-    await expect(holding(pair)).toHaveAttribute('title', pair === 'BTC_USDT' ? '開啟 MEXC 圖表（此合約沒有上市股票）' : '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
+  await holding('BTC_USDT').click();
+  await expect(page.getByTestId('active-symbol')).toHaveText('BTC/USDT');
+  await expect(nav).toHaveCount(0);
+  await page.goBack();
+  for (const pair of ['NOK_USDT', 'ARGXSTOCK_USDT']) {
+    await expect(holding(pair)).toHaveAttribute('title', '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
     await holding(pair).click();
     await expect.poll(() => {
       const params = new URL(page.url()).searchParams;
@@ -1090,7 +1108,6 @@ test('new MEXC stock futures use the underlying charts and deduplicated holding 
     await expect(holding(pair)).toBeVisible();
   }
   expect(candles).toEqual([
-    { market: 'futures', pair: 'BTC_USDT' },
     { market: 'futures', pair: 'NOK_USDT' },
     { market: 'futures', pair: 'ARGXSTOCK_USDT' },
   ]);
@@ -1244,6 +1261,41 @@ test('[mexc-chart] a refused contract list still shows positions and the account
   await expect(card('TSTOCK_USDT')).toContainText('數量（T）');
   await panel(page).getByRole('button', { name: 'TSTOCK_USDT', exact: true }).click();
   await expect(page.getByTestId('active-symbol')).toHaveText('T');
+});
+
+test('[mexc-chart] a click before the public files arrive waits for them instead of opening the exchange chart', async ({ page }) => {
+  const f = await setup(page);
+  const fixtures = futuresResponses();
+  const position = (fixtures[positionsPath] as Record<string, unknown>[])[0]!;
+  const pairs = ['ALKSSTOCK_USDT', 'XAU_USDT', 'ETH_USDT'];
+  f.setFutures({
+    ...fixtures,
+    [positionsPath]: pairs.map(symbol => ({ ...position, symbol })),
+    [detailPath]: pairs.map(symbol => ({ symbol, contractSize: '1' })),
+    [tickerPath]: pairs.map(symbol => ({ symbol, fairPrice: '19' })),
+  });
+  let deliver = () => {};
+  const held = new Promise<void>(done => { deliver = done; });
+  await page.route('**/report/mexc-equity-catalog.json', async route => {
+    await held;
+    await route.fulfill({ json: { version: 1, asOf: '2026-10-28', rows: [{ market: 'futures', pair: 'ALKSSTOCK_USDT', symbol: 'ALKS' }] } });
+  });
+  await enterKeys(page);
+  await confirmCosts(page);
+  const symbol = (pair: string) => panel(page).getByRole('button', { name: pair, exact: true });
+  await expect(symbol('XAU_USDT')).toHaveAttribute('title', '開啟 黃金 圖表');
+  await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', /^開啟 MEXC 圖表/);
+  await symbol('ALKSSTOCK_USDT').click();
+  await expect(page).toHaveURL(/page=watchlist/);
+  deliver();
+  await expect(page.getByTestId('active-symbol')).toHaveText('ALKS');
+  await page.goBack();
+  await symbol('XAU_USDT').click();
+  await expect(page).toHaveURL(/page=chart/);
+  await expect(page.getByTestId('active-symbol')).toHaveText('GOLD');
+  await page.goBack();
+  await symbol('ETH_USDT').click(); // a coin without an Atlas chart
+  await expect(page).toHaveURL(/page=mexc&market=futures&pair=ETH_USDT/);
 });
 
 test('C3: shows total equity, confirmed PnL and open contracts before spot cost review', async ({

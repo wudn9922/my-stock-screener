@@ -67,6 +67,7 @@ def sources(now=NOW):
       <a href="/announcements/article/notice-only-17827791540002">Irrelevant product notice</a>'''
     return {
         mexc.SPOT: json.dumps(spot), mexc.FUTURES: json.dumps(futures), mexc.ONDO: json.dumps(tokens),
+        mexc.TICKERS: '{}',
         mexc.NYSE_NASDAQ + 'nasdaqlisted.txt': directory('Symbol', ['ALKS', 'NEW', 'OTHER', 'ARGX']),
         mexc.NYSE_NASDAQ + 'otherlisted.txt': directory('ACT Symbol', []),
         mexc.LISTINGS: index, mexc.LISTINGS + '?page=2': index,
@@ -173,6 +174,167 @@ class MexcCatalogueTest(unittest.TestCase):
         # A day without the contract list keeps the last sizes.
         inputs[mexc.FUTURES] = '{}'
         self.assertEqual(mexc.build(lambda url: inputs[url], NOW, built)['contractSizes'], built['contractSizes'])
+
+    @staticmethod
+    def priced(contracts, quotes, now=NOW):
+        """Sources plus stock-tagged contracts {pair: (base name, fair price)} and US quotes {ticker: (price, overrides)}."""
+        inputs = sources(now)
+        doc = json.loads(inputs[mexc.FUTURES])
+        doc['data'] = [row for row in doc['data'] if row['symbol'] not in contracts]
+        for index, (pair, (name, _)) in enumerate(contracts.items()):
+            doc['data'].append({
+                'symbol': pair, 'baseCoin': pair[:-5], 'baseCoinName': name, 'displayNameEn': name + '_USDT PERPETUAL',
+                'state': 0, 'futureType': 1, 'id': 70000 + index, 'quoteCoin': 'USDT', 'settleCoin': 'USDT',
+                'conceptPlate': ['mc-trade-zone-Stock', 'mc-trade-zone-tradfi', 'mc-trade-zone-usstocks']})
+        inputs[mexc.FUTURES] = json.dumps(doc)
+        inputs[mexc.TICKERS] = json.dumps({'success': True, 'code': 0, 'data': [
+            {'symbol': pair, 'fairPrice': price} for pair, (_, price) in contracts.items()
+        ] + [{'symbol': f'COIN{i}_USDT', 'fairPrice': '0.05'} for i in range(100)]})
+        inputs[mexc.NYSE_NASDAQ + 'otherlisted.txt'] += ''.join('\n' + row for row in (
+            'BB|BlackBerry Limited Common Stock|N|N', 'BRK.B|Berkshire Hathaway Inc. New Common Stock|N|N',
+            'KRE|State Street SPDR S&P Regional Banking ETF|Y|N', 'GLD|SPDR Gold Trust|Y|N'))
+        # Reduced from a live response of 2026-12-25: one response per symbol, order not kept.
+        spark = json.dumps({'spark': {'error': None, 'result': [{'symbol': ticker, 'response': [{'meta': {
+            'symbol': ticker, 'currency': 'USD', 'instrumentType': 'ETF', 'regularMarketTime': int(now.timestamp()) - 12000,
+            'regularMarketPrice': price, **change}}]} for ticker, (price, change) in reversed(quotes.items())]}})
+
+        def get(url):
+            if url.startswith(mexc.QUOTES):
+                asked = url.removeprefix(mexc.QUOTES).split(',')
+                assert len(asked) <= 20
+                return spark
+            return '<h1>No such product</h1>' if '/futures/' in url and url not in inputs else inputs[url]
+        return inputs, get
+
+    def futures_of(self, get, previous=EMPTY, now=NOW):
+        with patch('sys.stdout', new_callable=StringIO):
+            built = mexc.build(get, now, previous)
+        return {row['pair']: row['symbol'] for row in built['rows'] if row['market'] == 'futures'}, built
+
+    def test_bare_identifiers_link_on_the_first_day_by_price_and_a_coin_with_the_same_letters_never_does(self):
+        contracts = {'KRE_USDT': ('KRE', '61.6'), 'GLD_USDT': ('GLD', 331), 'BB_USDT': ('BB', '0.05'),
+                     'BLACKBERRY_USDT': ('BB', '13.1'), 'NEW_USDT': ('NEW', '8'), 'OTHER_USDT': ('OTHER', None)}
+        quotes = {'KRE': (61.54, {}), 'GLD': (332.44, {}), 'BB': (13.06, {}), 'NEW': (8, {'currency': 'EUR'}), 'OTHER': (5, {})}
+        inputs, get = self.priced(contracts, quotes)
+        linked, built = self.futures_of(get)
+        self.assertEqual(linked, {'ALKSSTOCK_USDT': 'ALKS', 'KRE_USDT': 'KRE', 'GLD_USDT': 'GLD', 'BLACKBERRY_USDT': 'BB'})
+        # Gaps are published; pairs the page links from its own lists (none here) and coins are not.
+        self.assertEqual([row['pair'] for row in built['unlinked']], ['BB_USDT', 'NEW_USDT', 'OTHER_USDT'])
+        self.assertEqual(built['unlinked'][0]['name'], 'BB')
+        # The same price without the exchange's stock tags is still a coin.
+        doc = json.loads(inputs[mexc.FUTURES])
+        for row in doc['data']:
+            row.pop('conceptPlate', None)
+        inputs[mexc.FUTURES] = json.dumps(doc)
+        untagged, built = self.futures_of(get)
+        self.assertEqual((untagged, built['unlinked']), ({'ALKSSTOCK_USDT': 'ALKS'}, []))
+
+    def tagged(self, contracts, quotes, tags):
+        """priced(), with each contract's own market tags and the Taiwan directories."""
+        inputs, get = self.priced(contracts, quotes)
+        doc = json.loads(inputs[mexc.FUTURES])
+        for row in doc['data']:
+            if row['symbol'] in tags:
+                row['conceptPlate'] = ['mc-trade-zone-' + tag for tag in tags[row['symbol']].split()]
+        inputs[mexc.FUTURES] = json.dumps(doc)
+        for _, url, code, name, _ in mexc.TAIWAN:
+            inputs[url] = json.dumps([{code: str(5000 + i), name: f'Company {i}'} for i in range(600)] + (
+                [{code: '2454', name: 'MediaTek'}, {code: '2330', name: 'TSMC'}] if 'twse' in url else [{code: '6488', name: 'GWC'}]))
+        return inputs, get
+
+    def test_contracts_mexc_names_after_themselves_and_funds_without_a_country_tag_are_linked(self):
+        # Live fields of 2026-12-25: CATSTOCK's base name is CATSTOCK, not CAT; ETFs carry no US tag.
+        us, fund = 'Stock tradfi usstocks', 'ETF Stock stockindex tradfi'
+        contracts = {'CATSTOCK_USDT': ('CATSTOCK', '588.59'), 'FSTOCK_USDT': ('FSTOCK', None), 'CSTOCK_USDT': ('CSTOCK', '5'),
+                     'SOXL_USDT': ('SOXL', '38.17'), 'BOTSTOCK_USDT': ('BOT', '24.54'), 'EWT_USDT': ('EWT', None),
+                     'HANMISTOCK_USDT': ('HANMI', '90')}
+        quotes = {'CAT': (588.78, {}), 'C': (112.22, {}), 'SOXL': (38.77, {}), 'BOT': (24.67, {}), 'EWT': (90, {})}
+        tags = dict.fromkeys(contracts, us) | dict.fromkeys(('SOXL_USDT', 'BOTSTOCK_USDT', 'EWT_USDT'), fund)
+        inputs, get = self.tagged(contracts, quotes, tags)
+        inputs[mexc.NYSE_NASDAQ + 'otherlisted.txt'] += ''.join(
+            f'\n{ticker}|{ticker} Holdings Common Stock|N|N' for ticker in ('CAT', 'F', 'C', 'SOXL', 'BOT', 'EWT'))
+        linked, built = self.futures_of(get)
+        # Without a price only MEXC's own US-stock tag and contract id decide; a fund or a contrary price never links.
+        self.assertEqual(linked, {'ALKSSTOCK_USDT': 'ALKS', 'CATSTOCK_USDT': 'CAT', 'FSTOCK_USDT': 'F',
+                                  'SOXL_USDT': 'SOXL', 'BOTSTOCK_USDT': 'BOT'})
+        self.assertEqual([row['pair'] for row in built['unlinked']], ['CSTOCK_USDT', 'EWT_USDT', 'HANMISTOCK_USDT'])
+        # The next day needs no price at all.
+        inputs[mexc.TICKERS] = '{}'
+        self.assertEqual(self.futures_of(get, built)[0]['SOXL_USDT'], 'SOXL')
+
+    def test_taiwan_contracts_link_by_registered_english_name_and_local_price(self):
+        contracts = {'MTKSTOCK_USDT': ('MEDIATEK', '106.95'), 'GWCSTOCK_USDT': ('GWC', '12'), 'TWSTOCK_USDT': ('TSMC', '324')}
+        local = {'currency': 'TWD', 'instrumentType': 'EQUITY'}
+        quotes = {'2454.TW': (3515, local), '6488.TWO': (398, local), '2330.TW': (2120, local),
+                  'TWD=X': (32.984, {'currency': 'TWD', 'instrumentType': 'CURRENCY'})}
+        inputs, get = self.tagged(contracts, quotes, dict.fromkeys(contracts, 'Stock tradfi twstocks'))
+        linked, built = self.futures_of(get)
+        # 324 is the US ADR's price (five shares), not TSMC's Taiwan share.
+        self.assertEqual(linked, {'ALKSSTOCK_USDT': 'ALKS', 'MTKSTOCK_USDT': '2454.TW', 'GWCSTOCK_USDT': '6488.TWO'})
+        # A day without prices or without the Taiwan lists keeps the links.
+        for gone in ((mexc.TICKERS,), tuple(source[1] for source in mexc.TAIWAN)):
+            with self.subTest(gone=gone):
+                later = self.futures_of(lambda url, down=gone: '{}' if url in down else get(url), built)
+                self.assertEqual({pair: later[0][pair] for pair in ('MTKSTOCK_USDT', 'GWCSTOCK_USDT')},
+                                 {'MTKSTOCK_USDT': '2454.TW', 'GWCSTOCK_USDT': '6488.TWO'})
+
+    def test_old_quotes_wrong_types_and_outages_are_no_price_evidence(self):
+        for change in ({'regularMarketTime': int(NOW.timestamp()) - 6 * 86400}, {'instrumentType': 'CRYPTOCURRENCY'},
+                       {'symbol': 'GLD'}, {'regularMarketPrice': 'NaN'}, {'regularMarketPrice': 66}):
+            with self.subTest(change=change):
+                _, get = self.priced({'KRE_USDT': ('KRE', '61.6')}, {'KRE': (61.54, change)})
+                self.assertNotIn('KRE_USDT', self.futures_of(get)[0])
+        _, get = self.priced({'KRE_USDT': ('KRE', '61.6')}, {'KRE': (61.54, {})})
+        def blocked(url):
+            if url.startswith(mexc.QUOTES):
+                raise TimeoutError('provider text should never be logged')
+            return get(url)
+        linked, built = self.futures_of(blocked)
+        self.assertNotIn('KRE_USDT', linked)
+        self.assertEqual(built['sourcesHeld']['us-prices'], 'request timed out')
+
+    def test_argx_links_only_at_the_nasdaq_dollar_price_and_stays_linked(self):
+        # 2026-12-24 closes: USD 1,157.28 on Nasdaq, EUR 1,088.50 in Brussels.
+        for price, expected in (('1159', 'ARGX'), ('1088.5', None), (None, None)):
+            with self.subTest(price=price):
+                _, get = self.priced({'ARGXSTOCK_USDT': ('ARGX', price)}, {'ARGX': (1157.28, {})})
+                linked, built = self.futures_of(get)
+                self.assertEqual(linked.get('ARGXSTOCK_USDT'), expected)
+                self.assertEqual([row['pair'] for row in built['unlinked']], [] if expected else ['ARGXSTOCK_USDT'])
+                if expected:
+                    _, later = self.priced({'ARGXSTOCK_USDT': ('ARGX', '900')}, {'ARGX': (1157.28, {})})
+                    self.assertEqual(self.futures_of(later, built)[0]['ARGXSTOCK_USDT'], 'ARGX')
+
+    def test_an_issuer_that_only_changes_its_listed_name_keeps_its_charts(self):
+        # Without fresh proof the old name tombstoned the pair, and the exchange chart opened from then on.
+        _, get = self.priced({'BRKBSTOCK_USDT': ('BRKB', '590')}, {'BRK-B': (587.84, {})})
+        linked, built = self.futures_of(get)
+        self.assertEqual(linked['BRKBSTOCK_USDT'], 'BRK-B')
+        def renamed(url):
+            raw = get(url)
+            return raw.replace('Berkshire Hathaway Inc. New', 'Berkshire Hathaway Inc.').replace(
+                'NEW|NEW - Ordinary Shares', 'NEW|New Holdings - Ordinary Shares') if mexc.NYSE_NASDAQ in url else raw
+        again, rebuilt = self.futures_of(renamed, built)
+        self.assertEqual(again['BRKBSTOCK_USDT'], 'BRK-B')
+        self.assertEqual({row['pair']: row['symbol'] for row in rebuilt['rows'] if row['market'] == 'spot'}, {'NEWON/USDT': 'NEW'})
+        # A different price means the ticker may now belong to another company.
+        def reused(url):
+            return renamed(url).replace('587.84', '12')
+        self.assertIsNone(self.futures_of(reused, built)[0]['BRKBSTOCK_USDT'])
+        self.assertEqual(self.futures_of(renamed, self.futures_of(reused, built)[1])[0]['BRKBSTOCK_USDT'], 'BRK-B')
+
+    def test_gaps_leave_out_the_page_lists_and_survive_an_outage(self):
+        known = mexc.client_links()
+        self.assertTrue({'TESLA_USDT', 'KINSUSSTOCK_USDT', 'US30_USDT', 'XAU_USDT', 'BTC_USDT'} <= known)
+        self.assertFalse({'ARGXSTOCK_USDT', 'BB_USDT', 'ETH_USDT', 'AAPLON_USDT'} & known)
+        _, get = self.priced({'KINSUSSTOCK_USDT': ('KINSUS', '1'), 'XAU_USDT': ('XAU', '1'),
+                              'BABAHKSTOCK_USDT': ('BABA<script>', '1')}, {})
+        built = self.futures_of(get)[1]
+        self.assertEqual(built['unlinked'], [{'pair': 'BABAHKSTOCK_USDT', 'name': None, 'tags': [
+            'mc-trade-zone-Stock', 'mc-trade-zone-tradfi', 'mc-trade-zone-usstocks']}])
+        for source in (mexc.FUTURES, mexc.NYSE_NASDAQ + 'otherlisted.txt'):
+            held = self.futures_of(lambda url, down=source: '{}' if url == down else get(url), built)[1]
+            self.assertEqual(held['unlinked'], built['unlinked'])
 
     def test_explicit_ambiguous_share_class_cannot_be_linked(self):
         inputs = sources()
@@ -370,7 +532,11 @@ class MexcCatalogueTest(unittest.TestCase):
             result = status.mexc_catalog_status(path, at)
             self.assertIn('已 3 天未更新', result['reason'])
             self.assertEqual(result['status'], 'stale')
-            built.update(asOf='2026-12-22')
+            built.update(asOf='2026-12-22', unlinked=[{'pair': f'X{i}STOCK_USDT', 'name': None, 'tags': []} for i in range(6)])
+            (path / 'mexc-equity-catalog.json').write_text(json.dumps(built))
+            result = status.mexc_catalog_status(path, at)
+            self.assertEqual(result['status'], 'ok')  # a gap is shown, never raised as a late publication
+            self.assertIn('6 個股票或商品類合約還沒有本站圖表（X0STOCK_USDT、', result['reason'])
             built['partitions']['spot'] = {'status': 'held', 'asOf': '2026-12-19'}
             (path / 'mexc-equity-catalog.json').write_text(json.dumps(built))
             result = status.mexc_catalog_status(path, at)

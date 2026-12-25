@@ -1,3 +1,4 @@
+import { WORLD_ASSETS } from '../src/market-data/worldAssets';
 import { describe, it, expect } from 'vitest';
 import { ALL_ACCOUNTS, resolveView, validateViewPreference, defaultViewPreference } from '../src/holdings/viewPreference';
 import { holdingChartTarget, mexcChartTarget, targetLabel } from '../src/holdings/chartTarget';
@@ -44,7 +45,12 @@ describe('holding symbol to chart', () => {
     expect(spot('USDT/USDT')).toBeNull();
     expect(spot('ETH_USDT')).toBeNull();
     expect(mexcChartTarget('futures', 'ETH/USDT')).toBeNull();
-    for (const [pair, symbol] of [['US30', '^DJI'], ['NAS100', '^NDX'], ['SPX500', '^GSPC'], ['JP225', '^N225'], ['HK50', '^HSI']]) {
+    for (const [pair, symbol] of [['TSMCSTOCK', '2330.TW'], ['FOXCONNSTOCK', '2317.TW'], ['NGAS', 'CMD-GAS'], ['EUR', 'FX-EURUSD'], ['PAXG', 'CMD-GOLD']]) {
+      const asset = WORLD_ASSETS.find(row => row.sourceSymbol === symbol);
+      expect(mexcChartTarget('futures', pair + '_USDT')).toEqual({ kind: 'chart', symbol: asset?.symbol ?? symbol });
+    }
+    expect(mexcChartTarget('futures', 'JPY_USDT')?.kind).toBe('mexc'); // USD per yen, not Atlas's yen per USD
+    for (const [pair, symbol] of [['US30', '^DJI'], ['NAS100', '^NDX'], ['SPX500', '^GSPC'], ['JP225', '^N225'], ['HK50', '^HSI'], ['KOSPI', '^KS11']]) {
       expect(mexcChartTarget('futures', pair + '_USDT')).toEqual({ kind: 'chart', symbol });
       expect(mexcChartTarget('spot', pair + '/USDT')?.kind).toBe('mexc');
     }

@@ -211,6 +211,12 @@ const FUTURES_UNDERLYINGS = new Map<string, string>([
   ['KINSUSSTOCK', '3189.TW'], ['YAGEOSTOCK', '2327.TW'], ['NANYAPLSTSTOCK', '1303.TW'],
   ['NANYAPCBSTOCK', '8046.TW'], ['ZHENDINGSTOCK', '4958.TW'], ['AVCSTOCK', '3017.TW'],
   ['INNOLUXSTOCK', '3481.TW'], ['GOLDCIRSTOCK', '2368.TW'], ['TUCSTOCK', '6274.TWO'],
+  // MEXC tags each as a Taiwan stock, and its price matched that day's close at the USD/TWD rate within 2%
+  // (2026-12-25; e.g. TSMC 64.25 × 32.984 = 2,119 against 2,120, so not the US ADR).
+  ['TSMCSTOCK', '2330.TW'], ['MEDIATEKSTOCK', '2454.TW'], ['FOXCONNSTOCK', '2317.TW'],
+  ['DELTAELECSTOCK', '2308.TW'], ['ASESTOCK', '3711.TW'], ['NANYATECHSTOCK', '2408.TW'],
+  ['WINBONDSTOCK', '2344.TW'], ['ALCHIPSTOCK', '3661.TW'], ['GUCSTOCK', '3443.TW'],
+  ['BIZLINKSTOCK', '3665.TW'], ['ELITEMATSTOCK', '2383.TW'],
 ]);
 
 export function mexcUnderlying(market: 'spot' | 'futures', pair: string): string | null {
