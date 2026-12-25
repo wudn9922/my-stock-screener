@@ -2,7 +2,7 @@ import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, use
 import { formatPercent, toneClass } from '../ui/format';
 import { heatWithCap } from './themesView';
 import { toGroupInputs, type MapModel } from './themesMapModel';
-import { fitLayout, cellLabelFit, textWidth, tipPosition, type LayoutOptions, type Rect } from './treemap';
+import { fitLayout, cellLabelFit, textWidth, tipPosition, tipPositionInView, type LayoutOptions, type Rect } from './treemap';
 
 /**
  * The treemap canvas shared by the industry map and its theme fallback: lays the cells out for the
@@ -31,20 +31,20 @@ function baseHeightFor(width: number, cellCount = 0): number {
   return Math.max(plain, Math.min(MAX_ROOMY_HEIGHT, Math.ceil((cellCount * AREA_PER_CELL) / Math.max(width, 1))));
 }
 
-/** One-screen map (desktop): never shorter than this, so on a low window it is scrolled into view instead of squashed. */
+/** One-screen map (desktop with a mouse: small cells give their name on hover): never shorter than this, so on a low window it is scrolled into view instead of squashed. */
 const MIN_ONE_SCREEN = 420;
 const SCREEN_GAP = 16;
 
 /**
- * Height left on a desktop screen between the map's top and the bottom of the window (null: phones and
- * tablets, or the caller did not ask for it). The page scrolls inside #main.
+ * Height left on a desktop screen between the map's top and the bottom of the window (null: phones, tablets
+ * and other screens without a mouse, or the caller did not ask for it). The page scrolls inside #main.
  */
 function useScreenRoom(node: HTMLElement | null, enabled: boolean): number | null {
   const [room, setRoom] = useState<number | null>(null);
   useLayoutEffect(() => {
     const main = node?.closest<HTMLElement>('#main');
     if (!enabled || !node || !main) return setRoom(null);
-    const desktop = window.matchMedia('(min-width: 1100px)');
+    const desktop = window.matchMedia('(min-width: 1100px) and (hover: hover)');
     const measure = () => {
       if (!node.offsetParent) return; // a page kept in the background has no position
       let top = 0; // offsets, not rects: neither the scroll position nor the page's entrance animation counts
@@ -157,6 +157,8 @@ export default function HeatCanvas({
   }, [layout]);
 
   const [tipId, setTipId] = useState<string | null>(null);
+  const tipRef = useRef<HTMLDivElement | null>(null);
+  const [tipView, setTipView] = useState<{ h: number; top: number; bottom: number } | null>(null);
   const press = useRef<{ timer: number | null; x: number; y: number; fired: boolean }>({ timer: null, x: 0, y: 0, fired: false });
   const hideTimer = useRef<number | null>(null);
   const clearPress = useCallback(() => {
@@ -183,6 +185,16 @@ export default function HeatCanvas({
     hideTimer.current = null;
     setTipId(null);
   }, []);
+
+  // On a one-screen map the tooltip can be as tall as half the map: place it by its real height and the part in sight.
+  useLayoutEffect(() => {
+    const tip = tipRef.current;
+    const main = tip?.closest<HTMLElement>('#main');
+    if (room === null || !tip || !main) return setTipView(null);
+    const canvas = tip.parentElement!.getBoundingClientRect();
+    const shown = main.getBoundingClientRect();
+    setTipView({ h: tip.offsetHeight, top: Math.max(0, shown.top - canvas.top), bottom: Math.min(canvas.height, shown.bottom - canvas.top) });
+  }, [tipId, room]);
 
   const onPointerDown = (event: ReactPointerEvent<HTMLButtonElement>, id: string) => {
     clearPress();
@@ -218,7 +230,9 @@ export default function HeatCanvas({
 
   const tipCell = tipId ? cellById.get(tipId) : undefined;
   const tipRect = tipId ? rectById.get(tipId) : undefined;
-  const tipAt = layout && tipRect ? tipPosition(tipRect, { w: layout.width, h: layout.height }, { w: TIP_WIDTH, h: TIP_HEIGHT }) : null;
+  const tipAt = !layout || !tipRect ? null
+    : tipView ? { ...tipPositionInView(tipRect, layout.width, tipView, { w: TIP_WIDTH, h: tipView.h }), above: false }
+      : tipPosition(tipRect, { w: layout.width, h: layout.height }, { w: TIP_WIDTH, h: TIP_HEIGHT });
 
   if (!groups.some((group) => group.cells.length)) {
     return (
@@ -284,6 +298,7 @@ export default function HeatCanvas({
             })}
             {tipCell && tipAt && (
               <div
+                ref={tipRef}
                 className="map-tip"
                 role="tooltip"
                 style={{ left: tipAt.left, top: tipAt.top, width: TIP_WIDTH, transform: tipAt.above ? 'translateY(-100%)' : undefined }}

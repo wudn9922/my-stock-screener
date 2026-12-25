@@ -46,6 +46,7 @@
 
   /* Tablet: rarely changed settings and the notes about the source open from 更多, beside the market switch. */
   .screener-head-date { margin-right: auto; }
+  .screener-more-toggle + .screener-market-switch { margin-left: 0; }
   .screener-more-toggle {
     display: inline-flex;
     align-items: center;
