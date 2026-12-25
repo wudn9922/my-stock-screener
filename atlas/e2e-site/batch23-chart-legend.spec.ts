@@ -140,8 +140,8 @@ for (const [market, name, url] of scenarios) {
 
     // B. A swipe pans without any crosshair flash.
     const plot = base.plot, mid = plot.y + plot.height * .43, start = { x: plot.x + plot.width * .45, y: mid };
-    await send('touchStart', [point(start, 1)]);
-    for (const dx of [32, 43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    await gesture.beginSwipe(point(start, 1), point({ ...start, x: start.x + 32 }, 1));
+    for (const dx of [43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
     // Rest before lifting: a fling keeps scrolling by however fast the runner sent these moves, and with
     // only 100 MEXC candles it could leave the one pressed below too near the right edge to drag.
     await page.waitForTimeout(150);
@@ -225,8 +225,8 @@ for (const [market, name, url] of scenarios) {
 
     // The very next swipe still pans: the cursor did not leave the chart in tracking mode.
     const atRest = (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)]);
-    await send('touchStart', [point(start, 1)]);
-    for (const dx of [-34, -49, -67, -85]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    await gesture.beginSwipe(point(start, 1), point({ ...start, x: start.x - 34 }, 1));
+    for (const dx of [-49, -67, -85]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
     await send('touchEnd', [], [point({ ...start, x: start.x - 85 }, 1)]);
     await idle();
     await expect.poll(async () => (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)])).not.toEqual(atRest);
