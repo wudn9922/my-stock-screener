@@ -34,7 +34,7 @@ function SignalStock({ stock, openChart }: { stock: MonitorStock; openChart: (op
       {stock.signals.map(signal => <li key={signal.maPeriod}>
         <b className={signal.direction === 'breakout_up' ? 'up' : 'down'}>{signal.direction === 'breakout_up' ? '突破' : '跌破'} MA{signal.maPeriod}</b>
         <span>{formatDateTime(signal.sentAt)}</span>
-        <small>觸發價 {formatPrice(signal.price)} · 均線 {formatPrice(signal.maValue)}{signal.volumeRatio !== null ? ` · 量比 ${formatRatio(signal.volumeRatio)}` : ''}</small>
+        <small>觸發價 {formatPrice(signal.price)} · 均線 {formatPrice(signal.maValue)}{signal.volumeRatio !== null ? ` · 昨日同時段量 ${formatRatio(signal.volumeRatio)} 倍` : ''}</small>
       </li>)}
     </ul>
     <div className="monitor-chart" aria-label={`${stock.ticker} 日 K 與成交量`}>
