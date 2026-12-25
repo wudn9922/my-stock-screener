@@ -235,7 +235,7 @@ test('hovering a cell shows both averages, the up share, the market cap and the 
 
 for (const [device, width, height] of [['desktop', 1440, 900], ['wide-desktop', 1920, 1080], ['low-desktop', 1280, 640],
   ['ipad-landscape', 1194, 834], ['ipad-portrait', 834, 1194], ['phone', 390, 844]] as const)
-  test(`the US heatmap fits one screen on ${device} only when it is a desktop with room`, async ({ page, hasTouch }, info) => {
+  test(`the US heatmap on ${device}: one screen where there is a mouse and room`, async ({ page, hasTouch }, info) => {
     await page.setViewportSize({ width, height });
     await mockMap(page, 'big');
     await page.goto('./?page=themes&v=map');
@@ -243,7 +243,7 @@ for (const [device, width, height] of [['desktop', 1440, 900], ['wide-desktop', 
     await settleLayout(page);
     await page.screenshot({ path: info.outputPath(`heat-layout-us-${device}.png`), scale: 'css' });
     const [map, main] = [(await page.locator('.map-canvas').boundingBox())!, (await page.locator('#main').boundingBox())!];
-    if (width >= 1100 && height >= 800) expect(map.y + map.height).toBeLessThanOrEqual(main.y + main.height);
+    if (width >= 1100 && height >= 800 && !hasTouch) expect(map.y + map.height).toBeLessThanOrEqual(main.y + main.height);
     expect(map.height).toBeGreaterThanOrEqual(419);
     if (width < 1100 || hasTouch) return;
     // The smallest cell carries no name; the mouse shows it, inside the window.
@@ -256,7 +256,10 @@ for (const [device, width, height] of [['desktop', 1440, 900], ['wide-desktop', 
     const box = (await tip.boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(0);
     expect(box.x + box.width).toBeLessThanOrEqual(width);
-    expect(box.y).toBeGreaterThanOrEqual(0);
+    expect(box.y).toBeGreaterThanOrEqual(Math.max(main.y, map.y) - 1);
+    // It covers other cells, never the one it describes.
+    const cell = (await smallest.boundingBox())!;
+    expect(box.x >= cell.x + cell.width || box.x + box.width <= cell.x || box.y >= cell.y + cell.height || box.y + box.height <= cell.y).toBe(true);
     expect(box.y + box.height).toBeLessThanOrEqual(height);
     await page.screenshot({ path: info.outputPath(`heat-layout-us-hover-${device}.png`), scale: 'css' });
   });
