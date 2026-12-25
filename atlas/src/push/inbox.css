@@ -12,4 +12,4 @@
   color: CanvasText;
   box-shadow: 0 2px 12px var(--shadow);
 }
-.atlas-inbox-toast small { display: block; }
+.atlas-inbox-toast small, .atlas-inbox-unread small { display: block; }

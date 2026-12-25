@@ -1,11 +1,12 @@
 """
 突破提醒的量能文字：與網站個股頁相同的「估量較昨／20日同期」。
 
-- 演算法與常數逐項對應 atlas/src/market-data/VolumeEstimator.ts 與 MarketSpecialDayCalendar.ts。
+- 演算法與常數逐項對應 supabase/functions/_shared/volumeEstimator.ts 與 marketSpecialDayCalendar.ts。
   tests/fixtures/volume-forecast/parity.json 由 TS 實作產生，兩邊測試共用；改其中一邊必須同時改另一邊。
 - 只在真的要發提醒時才為該檔多抓一次 5 分 K；逾時或任何錯誤都回傳 None，不影響提醒是否發送。
 - 美股：Yahoo 正式盤 5 分 K，與網站同來源、同條件。
-- 台股：網站估量只用富果整股資料，授權僅限本人，監控不使用。Yahoo 台股 5 分 K 固定缺收盤集合競價
+- 台股：網站估量只用富果整股資料，授權僅限本人，監控不使用；
+  收件人確認是本人時，由 user-settings/ownerVolume.ts 另外換上。Yahoo 台股 5 分 K 固定缺收盤集合競價
   （13:25 為空值），開盤集合競價（09:00）也時有時無，因此不能估全日量，也不能與昨日總量比較；
   09:05～13:25 的盤中各格完整，只用同一來源的相同時段算 20 日同期，並在文字註明範圍。
 - 指數與美股 ETF 沒有估量，沿用並標明昨日同時段量；美股個股讀不到估量時也一樣。
@@ -440,7 +441,7 @@ def _signed_percent(value):
 
 
 def volume_headline(forecast):
-    """與網站 StockVolumeForecast.tsx 的 headline() 相同順序；都算不出來時回傳 None。"""
+    """與網站 volumeForecastText.ts 的 volumeComparison() 相同順序；都算不出來時回傳 None。"""
     f = forecast
     if f.status == "special_day_skipped":
         return "特殊日略過估量"

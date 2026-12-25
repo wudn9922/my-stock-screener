@@ -12,6 +12,7 @@ on:
     branches: [main]
     paths:
       - 'atlas/**'
+      - 'supabase/functions/_shared/**'
       - 'scripts/retain_atlas_assets.py'
       - '.github/workflows/atlas.yml'
 
