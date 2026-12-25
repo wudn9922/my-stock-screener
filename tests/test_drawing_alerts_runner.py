@@ -151,7 +151,7 @@ class World:
                 return {c["ticker"]: object() for c in configs}
 
         class Engine:
-            def __init__(self, store, notifier):
+            def __init__(self, store, notifier, volume_reader):
                 pass
 
             def process_all(self, *, monitor_configs, quotes, analytics, due_decisions):

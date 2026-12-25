@@ -21,6 +21,7 @@ from zoneinfo import ZoneInfo
 
 import requests
 from breakout_alert.atlas_links import atlas_chart_url
+from breakout_alert.volume_forecast import alert_volume_text
 
 # Edge confirms its claim (normally well under a second, at most eight), offers to
 # the inbox for three seconds and then has an eight-second device deadline.
@@ -126,20 +127,21 @@ def _title(icon, ticker, display_name, action):
     return f"{icon} {ticker}{name} {action}"
 
 
-def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume_ratio, direction, **_):
+def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume_ratio, direction,
+                     volume_forecast=None, **_):
     up = direction == "breakout_up"
     period = int(ma_period)
     price = _number(price)
     ma_value = _number(ma_value)
-    volume_ratio = _number(volume_ratio)
+    volume_text = alert_volume_text(ticker, volume_ratio, volume_forecast)
     parts = []
     if price is not None:
         text = f"現價 {price:,.2f}"
         if ma_value:
             text += f"（距 MA{period} {(price / ma_value - 1) * 100:+.2f}%）"
         parts.append(text)
-    if volume_ratio is not None and volume_ratio > 0:
-        parts.append(f"量比 {volume_ratio:.2f}")
+    if volume_text:
+        parts.append(volume_text)
     return {
         "title": _title("🚨" if up else "⚠️", ticker, display_name, f"{'向上突破' if up else '向下跌破'} MA{period}"),
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",

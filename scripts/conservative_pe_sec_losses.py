@@ -9,7 +9,9 @@ earned premiums. `receipts` computes what net income loses when the ratio return
 from __future__ import annotations
 
 import datetime as dt
+import json
 import math
+from pathlib import Path
 
 from scripts import conservative_pe_quantitative as quantitative
 
@@ -133,6 +135,41 @@ def valid(data):
         for name, row in data.items())
 
 
+def spread_year_net_declined(public, stamp, financials=None):
+    """The selected SEC interest-margin year actually earned less than its preceding non-loss year.
+
+    Match an annual record by its real SEC end where present. Without that proof a display month-end
+    can differ by a few days (52-week fiscal years), just as for the current quarter in receipts.
+    A missing year is not permission to compare with an older year.
+    """
+    try:
+        doc = json.loads((Path(financials or quantitative.ROOT / "financials") / f"{public['symbol']}.json")
+                         .read_text(encoding="utf-8"))
+        annual = doc["annual"]
+        ends, nets = annual["end"], annual["values"]["netIncome"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return False
+    sec_ends = annual.get("secEnd")
+    target = day(stamp)
+    if (target is None or not isinstance(ends, list) or not isinstance(nets, list) or len(ends) != len(nets)
+            or (sec_ends is not None and (not isinstance(sec_ends, list) or len(sec_ends) != len(ends)))):
+        return False
+    rows = []
+    for end, exact, net in zip(ends, sec_ends if sec_ends is not None else [None] * len(ends), nets, strict=True):
+        period = day(exact) if exact is not None else day(end)
+        if period is not None:
+            value = net if type(net) in (int, float) and math.isfinite(net) else None
+            rows.append((period, exact is not None, value))
+    current = [row for row in rows if row[0] == target]
+    if not current:
+        current = [row for row in rows if not row[1] and abs((row[0] - target).days) <= 7]
+    if len(current) != 1:
+        return False
+    period, _, net = current[0]
+    previous = [value for past, _, value in rows if 350 <= (period - past).days <= 380]
+    return len(previous) == 1 and net is not None and previous[0] is not None and 0 <= previous[0] and net < previous[0]
+
+
 def receipts(public, data, today, *, financials=None):
     """At most one row for losses or claims and one for the interest margin back at the company's own bad year."""
     url, found = quantitative.trend_url(public), quantitative.quarter_columns(public, ("netIncome", "pretaxIncome"), financials)
@@ -172,6 +209,8 @@ def receipts(public, data, today, *, financials=None):
         ratios = [amount / base for _, amount, base in years]
         level = now[1] / now[2]
         last = sorted(range(len(ratios)), key=lambda i: -sign * ratios[i])[1]  # the second worst year: it came near this twice
+        if kind == "spread-year" and not spread_year_net_declined(public, years[last][0], financials):
+            continue  # a low interest/assets ratio in a year with higher earnings does not demonstrate a bad year
         bad = ratios[last]
         raw = sign * (bad - level) * now[2] * kept / sum(net)
         if raw < quantitative.MARGIN_MIN_SHARE or raw > quantitative.HISTORY_CAP and kind == "spread-year":

@@ -49,10 +49,14 @@ class LossesTest(unittest.TestCase):
         self.financials.mkdir()
         self.write()
 
-    def write(self, **values):
+    def write(self, *, annual=None, **values):
         values = dict(dict(revenue=[1.2e9] * 5, netIncome=[400e6] * 5, pretaxIncome=[500e6] * 5, totalAssets=[100e9] * 5,
                            equity=[10e9] * 5), **values)
-        (self.financials / "BANK.json").write_text(json.dumps({"currency": "USD", "quarterly": {"end": ENDS, "values": values}}))
+        if annual is None:
+            # The fixture's second-lowest interest/assets year is 2024, a genuine earnings decline.
+            annual = {"end": ["2022-12-31", "2023-12-31", "2024-12-31"], "values": {"netIncome": [900e6, 1.5e9, 1.2e9]}}
+        (self.financials / "BANK.json").write_text(json.dumps({"currency": "USD", "quarterly": {"end": ENDS, "values": values},
+                                                             "annual": annual}))
 
     def rows(self, facts, **changes):
         return losses.receipts(bank(**changes), losses.summary(facts), TODAY, financials=self.financials)
@@ -102,6 +106,40 @@ class LossesTest(unittest.TestCase):
         self.assertIn("A loss-year quantitativeSource", pe.build_prompt(bank(), q.EvidenceNews([], [loss]), None)[0])
         sizes = q.own_size_receipts(bank(), TODAY, financials=self.financials, losses=losses.summary(BANK_FACTS))
         self.assertEqual([row["kind"] for row in sizes][:2], ["loss-year", "spread-year"])
+
+    def test_spread_requires_the_selected_year_to_have_a_real_annual_earnings_decline(self):
+        loss, original = self.rows(BANK_FACTS)
+        cases = (
+            ([100, 200], False),       # rising earnings
+            ([100, 100], False),       # unchanged
+            ([100, 80], True),         # genuine decline; the old size and year are unchanged
+            ([-100, -200], False),     # preceding year was a loss
+            ([None, 80], False),       # no preceding earnings
+            ([100, None], False),      # no current earnings
+        )
+        for nets, keep in cases:
+            with self.subTest(nets=nets):
+                # 2023 itself was weaker than 2022. Do not move the selected 2024 reference to another year.
+                self.write(annual={"end": ["2022-12-31", "2023-12-31", "2024-12-31"],
+                                   "values": {"netIncome": [1000, *nets]}})
+                self.assertEqual(self.rows(BANK_FACTS), [loss, original] if keep else [loss])
+
+    def test_spread_does_not_skip_missing_annual_years_or_use_the_wrong_sec_end(self):
+        loss, original = self.rows(BANK_FACTS)
+        for annual, keep in (
+            ({"end": ["2022-12-31", "2024-12-31"], "values": {"netIncome": [100, 80]}}, False),
+            ({}, False),
+            ({"end": ["2023-12-31", "2024-12-31"], "secEnd": ["2023-12-29", "2024-12-31"],
+              "values": {"netIncome": [100, 80]}}, True),
+            ({"end": ["2023-12-31", "2024-12-30"], "secEnd": [None, "2024-12-31"],
+              "values": {"netIncome": [100, 80]}}, True),
+            ({"end": ["2023-12-31", "2024-12-31"], "secEnd": [None, "2024-12-17"],
+              "values": {"netIncome": [100, 80]}}, False),
+            ({"end": ["2023-12-31", "2024-12-30"], "values": {"netIncome": [100, 80]}}, True),
+        ):
+            with self.subTest(annual=annual):
+                self.write(annual=annual)
+                self.assertEqual(self.rows(BANK_FACTS), [loss, original] if keep else [loss])
 
     def test_an_insurer_s_claims_are_measured_on_its_premiums(self):
         row, = self.rows(INSURER_FACTS)
