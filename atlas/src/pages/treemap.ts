@@ -6,6 +6,8 @@
  * measures its container width and paints the rectangles returned here.
  */
 
+import { formatPercent } from '../ui/format';
+
 export interface Rect {
   x: number;
   y: number;
@@ -301,6 +303,13 @@ export function cellLabelFit(name: string, width: number, height: number, prefer
     if (abbreviated) return abbreviated;
   }
   return { fit: 'none' as const, fontSize: 10, text: name };
+}
+
+/** The return line of a cell: one decimal, or whole percent when the longer text would be cut at the cell's edge. */
+export function cellPercentText(value: number | null, width: number, fontSize: number): string {
+  const text = formatPercent(value, 1);
+  // `.map-pct` is set at 0.9em; keep 1px free on each side.
+  return textWidth(text, fontSize * 0.9) <= width - 2 ? text : formatPercent(value, 0);
 }
 
 /** Where the tooltip for a cell goes: above it, else below it, else inside the cell, always inside the canvas horizontally. */
