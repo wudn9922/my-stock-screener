@@ -2260,12 +2260,13 @@ def build_prompt(public, news, segments, row=None):
                   "never add them. Refer to its quarter by the end date in its excerpt. Input:\n" + delimiter)
     if any(fact["kind"] == "earnings-history" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix + " An earnings-history quantitativeSource is computed by the program from the company's own "
+        history_rule = (" An earnings-history quantitativeSource is computed by the program from the company's own "
                   "statements: how far yearly net earnings fall in its bad years. It is a size, not evidence "
                   "that your risk has happened. When another quantitativeSource measures your risk itself, cite only that "
                   "one; otherwise cite this one alone, use its number as the ratio, and say it is 公司過去壞年份的幅度. "
                   "If its excerpt first takes off 業外收益, say that too; the excerpt does not say what the income was. "
-                  "Never add two sources. Input:\n" + delimiter)
+                  "Never add two sources.")
+        prompt = prefix + history_rule + " Input:\n" + delimiter
     if any(fact["kind"] == "margin-now" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-now quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2415,6 +2416,11 @@ def build_prompt(public, news, segments, row=None):
             included["riskFactors"].pop()  # fifteen general headings must not push out the last few news items
         elif len(evidence["news"]) > 1:
             evidence["news"].pop()
+        elif (longest and longest.get("excerpt") and verified and verified[-1]["kind"] == "earnings-history"
+              and any(fact["kind"] in ("margin-year", "pretax-year") for fact in verified)):
+            # Keep the filing's figures alongside the specific margin scenario before the generic fallback.
+            verified.pop()
+            prompt = prompt.replace(history_rule, "", 1)
         elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
             text = longest["excerpt"]
             longest["excerpt"] = text[:max(ANNOUNCEMENT_EXCERPT_FLOOR, len(text) * 2 // 3)].rstrip() + "…"
