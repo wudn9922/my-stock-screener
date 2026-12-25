@@ -3073,6 +3073,23 @@ class Providers:
         self.publish(self.state)
 
     def analyze(self, public, news, segments, *, one_post=False):
+        before = {key: Counter(reasons) for key, reasons in self.failures.items()}
+        unsent = {}
+        try:
+            return self._analyze(public, news, segments, one_post=one_post, unsent=unsent)
+        except (Transient, ProviderInvalid):
+            # Only fixed request/validation codes from failure(), never exception text or response bodies.
+            codes = dict(unsent)
+            for key, reasons in self.failures.items():
+                delta = Counter(reasons) - before.get(key, Counter())
+                if delta:
+                    codes[key] = ",".join(delta.elements())
+            if codes:
+                detail = " ".join(f"{key}={code}" for key, code in codes.items())
+                print(f"stock_provider_errors symbol={normalize(public['symbol']) or '-'} {detail}", flush=True)
+            raise
+
+    def _analyze(self, public, news, segments, *, one_post, unsent):
         # Preserve the no-evidence skip before checking provider availability. A stock whose computed sizes and
         # instructions outgrow the small free tiers still goes to the routes that read long inputs.
         build_prompt(public, news, segments, {"secret": ORCA_SECRET})
@@ -3084,9 +3101,11 @@ class Providers:
 
         before_noncapacity = noncapacity_requests()
         errors = []
+        request_errors = []
         deferred = False
         cuts = []
         for provider in self.available(wait=True):
+            posts = self.used.get(provider, 0)
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
                 call_options = {"single_attempt": True} if one_post else {}
@@ -3103,6 +3122,10 @@ class Providers:
                 continue
             except (Transient, Skipped) as error:
                 errors.append(error)
+                if isinstance(error, (Exhausted, Skipped)) and self.used.get(provider, 0) == posts:
+                    unsent[provider] = "exhausted" if isinstance(error, Exhausted) else "skipped"
+                else:
+                    request_errors.append(error)
                 continue
             except ProviderInvalid as cut:
                 if str(cut) in CUT_ANSWERS:
@@ -3174,10 +3197,9 @@ class Providers:
             # The run may stop admitting new stocks without turning this
             # unfinished stock's observed failure into a normal skip.
             candidates = []
-        if errors and all(upstream_request_error(error) for error in errors):
+        if request_errors and all(upstream_request_error(error) for error in request_errors):
             raise UpstreamFailure(exhausted=not candidates,
-                                  capacity_only=all(isinstance(e, ProviderTransient) and str(e) in CAPACITY_ERRORS
-                                                    for e in errors)
+                                  capacity_only=all(str(e) in CAPACITY_ERRORS for e in request_errors)
                                   and noncapacity_requests() == before_noncapacity)
         if candidates:
             raise Transient("No provider completed this stock; remaining providers may recover")
