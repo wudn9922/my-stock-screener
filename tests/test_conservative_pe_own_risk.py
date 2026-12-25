@@ -87,6 +87,19 @@ class MarginTest(Base):
         self.assertEqual(q.margin_receipts(company("1234.TW", "TW"), TODAY, financials=self.folder), [])
 
 
+class OneOffTest(Base):
+    def test_only_current_disclosed_benefits_count_once(self):
+        self.write()
+        item = "Net income included a non-recurring benefit of $68 million, $0.15 per diluted share, for tariff refunds."
+        row = dict(url=TENK, date="2026-11-01", body=" ".join([
+            item, item, "Prior year tax benefit of $0.25 per share.", "One-time charge of $0.20 per share.",
+            "Year to date tax benefit of $0.45 per share.", "A discrete tax benefit of $0.05 per share."]))
+        result, = q.one_off_receipts(company(), TODAY, [row], financials=self.folder)
+        self.assertEqual(result["cap"], .02)
+        self.assertEqual(result["excerpt"].count("0.15"), 1)
+        self.assertFalse(q.one_off_receipts(company(eps=21.92), TODAY, [row], financials=self.folder))
+
+
 class InterestTest(Base):
     def rows(self, today=TODAY, **values):
         self.write(**dict(dict(totalDebt=[1000] * 5, equity=[500] * 5, totalAssets=[2000] * 5, costOfRevenue=[50] * 5), **values))

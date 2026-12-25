@@ -1010,6 +1010,55 @@ def operating_receipts(public, today, *, financials=None):
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
 
+ONE_OFF = re.compile(r"\b(?:one[- ]time|non[- ]?recurring|discrete tax|tax benefit|refunds?|gain on (?:the )?(?:sale|disposal))\b", re.I)
+BENEFIT = re.compile(r"\b(?:benefits?|gains?|refunds?|increased (?:net income|earnings))\b", re.I)
+PER_SHARE = re.compile(r"(?<![-(])\$\s*(\d+(?:\.\d{1,4})?)\s+per (?:diluted |common )*share\b", re.I)
+EXCLUDE_ITEM = re.compile(
+    r"\b(?:charges?|impairments?|loss(?:es)?|expenses?|costs?|decreased|reduced|negative|expects?|expected|forecast|"
+    r"prior|previous|last year|year[- ]ago|year[- ]to[- ]date|ytd|full[- ]year|fiscal year|year ended|annual|"
+    r"(?:six|nine|twelve|6|9|12) months|(?:24|36|52|53) weeks)\b", re.I)
+
+
+def one_off_receipts(public, today, releases, *, financials=None):
+    """Match cached 8-K benefits to reported quarters on the same EPS base."""
+    base = public.get("baseline") or {}
+    eps = base.get("eps")
+    if (not releases or public.get("market") != "US" or base.get("basis") != "ttm" or base.get("currency") != "USD"
+            or type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0):
+        return []
+    found = quarter_columns(public, (), financials)
+    if not found or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    ends = found[0][1:]
+    items = {}
+    for row in releases:
+        filed = iso_day(row["date"])
+        if row.get("form", "8-K") != "8-K" or not filed or filed > today:
+            continue
+        end = next((d for d in ends if 0 <= (filed - d).days <= 75), None)
+        if not end:
+            continue
+        for line in re.split(r"(?<=[.!?])\s+|\n+", row.get("body") or ""):
+            if not ONE_OFF.search(line) or not BENEFIT.search(line) or EXCLUDE_ITEM.search(line):
+                continue
+            if any(int(y) < end.year for y in re.findall(r"\b20\d\d\b", line)):
+                continue
+            # Ignore total EPS preceding the item, and ambiguous comparisons.
+            amounts = PER_SHARE.findall(line.split("included")[-1])
+            if len(amounts) == 1 and float(amounts[0]) > 0:
+                items[end, float(amounts[0])] = row["url"]
+    total = round(sum(amount for _, amount in items), 4)
+    if not .01 <= total / eps <= HISTORY_CAP:
+        return []
+    share = round(total / eps, 3)
+    number = f"{share * 100:.1f}%"
+    parts = "、".join(f"截至 {day} 的季度每股 {amount:g} 美元" for day, amount in sorted(items))
+    excerpt = (f"依財報新聞稿計算（程式計算）：{parts}，合計每股 {total:g} 美元，近四季每股盈餘 {eps:g} 美元。"
+               f"假設這些利益消失，淨利約少 {number}。這是已經入帳、不一定會再發生的利益；只包含公司在新聞稿寫明每股金額的項目。")
+    return [source_row("one-off", "official-quarterly-one-off", items[max(items)], ends[-1].isoformat(),
+                       excerpt, number, share, period=ends[-1].isoformat())]
+
+
 def own_size_receipts(public, today, *, financials=None, months=None, divested=False, losses=None):
     """The computed sizes of one company's own risks, the most specific first."""
     if sold := sold_business_receipts(public, today, financials=financials):

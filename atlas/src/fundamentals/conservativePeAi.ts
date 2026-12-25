@@ -107,8 +107,8 @@ const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).t
 
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'margin-year', 'demand-drop', 'other-income', 'interest-cost', 'product-loss', 'loss-year', 'spread-year']),
-  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-quarterly-margin-year', 'official-quarterly-demand', 'official-quarterly-other-income', 'official-quarterly-debt', 'official-quarterly-losses', 'official-quarterly-spread', 'official-product-sales', 'article']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'margin-year', 'demand-drop', 'other-income', 'interest-cost', 'product-loss', 'loss-year', 'spread-year', 'one-off']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-quarterly-margin-year', 'official-quarterly-demand', 'official-quarterly-other-income', 'official-quarterly-debt', 'official-quarterly-losses', 'official-quarterly-spread', 'official-quarterly-one-off', 'official-product-sales', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
@@ -144,6 +144,7 @@ const COMPUTED_ROWS: Partial<Record<QuantitativeCitation['kind'], { source: Quan
   'demand-drop': { source: 'official-quarterly-demand', days: 135, cap: 0.5 },
   'interest-cost': { source: 'official-quarterly-debt', days: 135, cap: 0.5 },
   'loss-year': { source: 'official-quarterly-losses', days: 135, cap: 0.5 },
+  'one-off': { source: 'official-quarterly-one-off', days: 135, cap: 0.5 },
   'spread-year': { source: 'official-quarterly-spread', days: 135, cap: 0.5 },
   'product-loss': { source: 'official-product-sales', days: 540, cap: 0.9 },
 };

@@ -1190,7 +1190,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -2271,6 +2271,10 @@ def build_prompt(public, news, segments, row=None):
                   "claims, cite the loss-year one alone; when it is lower lending rates or dearer deposits, the spread-year one. Use "
                   "its number as the ratio, say what the level is now and what it was in that bad year, and which loans, clients or "
                   "policies in the evidence could bring it back. Input:\n" + delimiter)
+    if any(fact["kind"] == "one-off" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A one-off quantitativeSource is computed by the program. Explain which disclosed per-share benefits may not recur. "
+                  "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
     if any(fact["kind"] == "other-income" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An other-income quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2413,6 +2417,7 @@ def build_prompt(public, news, segments, row=None):
 RISK_WORDS = (
     ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
     ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
+    ("one-off", r"一次性|退款|稅務利益"),
     ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
     ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
@@ -3724,6 +3729,8 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     swollen = quantitative.sold_business(public, current.date())
     monthly = monthly_revenue(public["symbol"], current.date()) if public["market"] == "TW" else None
     facts = ((quantitative.earnings_trend_receipts(public, current.date(), releases=releases) if swollen is None else [])
+             + (quantitative.one_off_receipts(public, current.date(), sec_releases.read_cache(
+                 sec_releases.CACHE, public["symbol"])) if swollen is None and public["market"] == "US" else [])
              + quantitative.own_size_receipts(public, current.date(), months=(monthly or {}).get("yoy"),
                                               divested=bool(why and discussion.sold_business_line(why["excerpt"])),
                                               losses=sec_releases.load_losses(public))
@@ -3798,7 +3805,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
