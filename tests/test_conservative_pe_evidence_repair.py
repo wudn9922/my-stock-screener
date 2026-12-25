@@ -181,11 +181,16 @@ class EvidenceRepairTests(unittest.TestCase):
             self.assertIn("http-400", provider.failures["groq-qwen"])
 
     def test_analysis_outcome_limits_deferred_stocks_not_requests_and_rejects_other_failures(self):
-        counts = dict(attempted=45, failed=0, capacity_failed=0,
+        counts = dict(attempted=45, written=3, failed=0, capacity_failed=0,
                       validation_skips={"UMBF": (MISMATCHES[1][1], MISMATCHES[0][1])})
         self.assertEqual(m.analysis_outcome(counts), "validation-skip")
         self.assertEqual(m.analysis_outcome(dict(counts, attempted=5)), "validation-skip")
-        self.assertEqual(m.analysis_outcome(dict(counts, attempted=4)), "failed")
+        self.assertEqual(m.analysis_outcome(dict(counts, attempted=4)), "validation-skip")
+        small = dict(counts, attempted=8, written=5, validation_skips=dict.fromkeys("AB"))
+        self.assertEqual(m.analysis_outcome(small), "validation-skip")
+        self.assertEqual(m.analysis_outcome(dict(small, written=0)), "failed")
+        self.assertEqual(m.analysis_outcome(dict(small, failed=1, validation_skips={"A": None})), "failed")
+        self.assertEqual(m.analysis_outcome(dict(small, attempted=40, validation_skips=dict.fromkeys("ABCDE"))), "validation-skip")
         self.assertEqual(m.analysis_outcome(dict(counts, failed=1, capacity_failed=1)), "validation-skip")
         self.assertEqual(m.analysis_outcome(dict(counts, failed=2, capacity_failed=1)), "failed")
 

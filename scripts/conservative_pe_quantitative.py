@@ -633,7 +633,7 @@ DEMAND_FALLING = {"TW": ((0.3, 0.3), (0.2, 0.2), (0.1, 0.15), (0.05, 0.11)), "US
 DEMAND_FALLING_LEVERAGE = 4  # costs that visibly shrink with revenue (Comcast's programming) make a larger sum mean nothing
 DEMAND_MAX = 0.3
 DEMAND_LICENSOR_MARGIN = 0.25
-DEMAND_LEVERAGE_MAX = 8  # above this, pre-tax income is too thin for the sum to mean anything
+DEMAND_LEVERAGE_MAX = 25
 # Backtest (2010-2026): when yearly revenue really fell 3-30%, the median fall in net income was 1.1-1.3 times
 # (revenue fall x gross profit / pre-tax income), in both markets and at every size.
 PRODUCT_SOURCE = "official-product-sales"
@@ -699,40 +699,48 @@ def quarter_columns(public, names, financials=None):
 
 
 def margin_receipts(public, today, *, financials=None):
+    return _margin_size(public, today, financials)[0]
+
+
+def _margin_size(public, today, financials):
     """One computed row when the latest margin fell well below its own recent level: a year at that margin.
 
     Gross margin, or for a US company that reports no gross profit its pre-tax margin."""
     url = trend_url(public)
     found = quarter_columns(public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
     if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
-        return []
+        return [], False
     days, (revenue, gross, net, pretax) = found
     whole = gross == [None] * 5 and public.get("market") == "US"
     if whole:
         gross = pretax
     if None in revenue + gross + net or min(revenue) <= 0:
-        return []
+        return [], False
     margins = [g / r for g, r in zip(gross, revenue, strict=True)]
     before, latest = sum(margins[:4]) / 4, margins[4]
     profit = sum(net[1:])
     # Services report almost no cost of revenue; their "gross margin" means nothing.
-    if (max(margins) >= .9 or before <= 0 or before - latest < max(MARGIN_DROP, MARGIN_RELATIVE * before)
+    if (max(margins) >= .9 or before <= 0 or latest >= before
             or latest >= margins[0] or profit <= 0):
-        return []
+        return [], False
     before_tax = sum(pretax[1:]) if None not in pretax[1:] else 0
     kept = min(1.0, max(.6, profit / before_tax)) if before_tax > 0 else .8
     raw = (sum(gross[1:]) - latest * sum(revenue[1:])) * kept / profit
     share = round(min(HISTORY_CAP, raw), 3)
+    large = before - latest >= max(MARGIN_DROP, MARGIN_RELATIVE * before)
+    if not large and (whole or not .05 <= raw <= .35):
+        return [], False
     if share < MARGIN_MIN_SHARE or whole and raw > PRETAX_MARGIN_MAX_SHARE:
-        return []
+        return [], False
     number, end = f"{share * 100:.1f}%", days[-1]
     name = "稅前利益率" if whole else "毛利率"
     excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：最近一季{name} {latest * 100:.1f}%，前四季平均 {before * 100:.1f}%，"
                f"去年同季 {margins[0] * 100:.1f}%；假設接下來一年{name}都停在最近一季、營收不變，淨利約少 {number}"
                + ("（以五成為上限）" if raw > HISTORY_CAP else "")
-               + f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。")
+               + (f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。"
+                  if large else "。回測中，下一季約七成仍低於原本水準，一年後約四成五的淨利實際跌得更多。"))
     return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
-                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")], large
 
 
 def recent_months(months, end):
@@ -779,7 +787,14 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
         (size for limit, size in DEMAND_FALLING["TW" if taiwan else "US"] if now >= limit), 0)
     falling = falling if falling > max(own, market) else 0
     fall = round(min(DEMAND_MAX, max(own, market, falling)), 3)
-    raw = fall * leverage
+    discount = 1
+    if leverage >= 12:
+        discount = .45 if taiwan else .65
+    elif leverage >= 8:
+        discount = .6 if taiwan else .7
+    elif taiwan and leverage >= 4:
+        discount = .75
+    raw = fall * leverage * discount
     share = round(min(HISTORY_CAP, raw), 3)
     number, end = f"{share * 100:.1f}%", found[0][-1]
     last = max((j for change, j in changes if -change >= max(own, market)), default=None)
@@ -788,8 +803,10 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
                f"營收每少 1%，淨利約少 {leverage:.1f}%；假設年營收少 {fall * 100:.1f}%"
                + (f"（{'最近一季營收已比去年同季' if since is None else '最近三個月營收平均已比去年同期'}少 {now * 100:.1f}%，這是過去同樣正在下滑的公司下一年較差的減幅）" if falling
                   else f"（公司自己較差年度的減幅{once}）" if own >= market else "（公司營收很少衰退，用同類公司較差年度的減幅）" if steady else "（全市場較差年度的減幅）")
-               + f"、毛利率不變，淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "")
-               + "。回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。"
+               + "、毛利率不變，"
+               + (f"利潤很薄的公司，費用也會跟著少，所以按過去實際跌幅打折，乘以 {discount:g} 後，" if discount < 1 else "")
+               + f"淨利約少 {number}" + ("（以五成為上限）" if raw > HISTORY_CAP else "") + "。"
+               + ("" if discount < 1 else "回測中，營收真的這樣下滑時，淨利實際跌幅的中位數約是這個算法的 1.1 到 1.3 倍。")
                + ("這是假設。" if falling else "這是假設，不代表營收已經下滑。"))
     return [source_row("demand-drop", DEMAND_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
@@ -993,16 +1010,78 @@ def operating_receipts(public, today, *, financials=None):
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
 
+ONE_OFF = re.compile(r"\b(?:one[- ]time|non[- ]?recurring|discrete tax|tax benefit|refunds?|gain on (?:the )?(?:sale|disposal))\b", re.I)
+BENEFIT = re.compile(r"\b(?:benefits?|gains?|refunds?|increased (?:net income|earnings))\b", re.I)
+PER_SHARE = re.compile(r"(?<![-(])\$\s*(\d+(?:\.\d{1,4})?)\s+per (?:diluted |common )*share\b", re.I)
+EXCLUDE_ITEM = re.compile(
+    r"\b(?:charges?|impairments?|loss(?:es)?|expenses?|costs?|decreased|reduced|negative|expects?|expected|forecast|"
+    r"prior|previous|last year|year[- ]ago|year[- ]to[- ]date|ytd|full[- ]year|fiscal year|year ended|annual|"
+    r"(?:six|nine|twelve|6|9|12) months|(?:24|36|52|53) weeks)\b", re.I)
+
+
+def one_off_receipts(public, today, releases, *, financials=None):
+    """Match cached 8-K benefits to reported quarters on the same EPS base."""
+    base = public.get("baseline") or {}
+    eps = base.get("eps")
+    if (not releases or public.get("market") != "US" or base.get("basis") != "ttm" or base.get("currency") != "USD"
+            or type(eps) not in (int, float) or not math.isfinite(eps) or eps <= 0):
+        return []
+    found = quarter_columns(public, (), financials)
+    if not found or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
+        return []
+    ends = found[0][1:]
+    items = {}
+    for row in releases:
+        filed = iso_day(row["date"])
+        if row.get("form", "8-K") != "8-K" or not filed or filed > today:
+            continue
+        end = next((d for d in ends if 0 <= (filed - d).days <= 75), None)
+        if not end:
+            continue
+        for line in re.split(r"(?<=[.!?])\s+|\n+", row.get("body") or ""):
+            if OTHER_PERIOD.search(line) or EXCLUDE_ITEM.search(line):
+                continue
+            if any(int(y) < end.year for y in re.findall(r"\b20\d\d\b", line)):
+                continue
+            # Ignore total EPS preceding the item, and ambiguous comparisons.
+            detail = re.split(r"\binclud(?:ed|es|ing)\b", line, flags=re.I)[-1]
+            for item in re.split(r";|\band (?=(?:a |an )?(?:one[- ]time|non[- ]?recurring|discrete tax|tax benefit|gain on))", detail, flags=re.I):
+                if not ONE_OFF.search(item) or not BENEFIT.search(item):
+                    continue
+                amounts = list(PER_SHARE.finditer(item))
+                if len(amounts) != 1:
+                    continue
+                match = amounts[0]
+                # An EPS total followed by a mention of a gain is not the gain per share.
+                if not BENEFIT.search(item[:match.start()]) and not re.match(
+                        r"\s+(?:for |from |of |in |related to )?(?:a |an )?(?:tariff |tax |one[- ]time |non[- ]?recurring )*(?:benefit|gain|refund)", item[match.end():], re.I):
+                    continue
+                if float(match[1]) > 0:
+                    items[end, float(match[1])] = row["url"]
+    total = round(sum(amount for _, amount in items), 4)
+    if not .01 <= total / eps <= HISTORY_CAP:
+        return []
+    share = round(total / eps, 3)
+    number = f"{share * 100:.1f}%"
+    parts = "、".join(f"截至 {day} 的季度每股 {amount:g} 美元" for day, amount in sorted(items))
+    excerpt = (f"依財報新聞稿計算（程式計算）：{parts}，合計每股 {total:g} 美元，近四季每股盈餘 {eps:g} 美元。"
+               f"假設這些利益消失，淨利約少 {number}。這是已經入帳、不一定會再發生的利益；只包含公司在新聞稿寫明每股金額的項目。")
+    return [source_row("one-off", "official-quarterly-one-off", items[max(items)], ends[-1].isoformat(),
+                       excerpt, number, share, period=ends[-1].isoformat())]
+
+
 def own_size_receipts(public, today, *, financials=None, months=None, divested=False, losses=None):
     """The computed sizes of one company's own risks, the most specific first."""
     if sold := sold_business_receipts(public, today, financials=financials):
         return sold
-    margin = (operating_receipts(public, today, financials=financials)
-              or margin_receipts(public, today, financials=financials))
+    margin = operating_receipts(public, today, financials=financials)
+    large = bool(margin)
+    if not margin:
+        margin, large = _margin_size(public, today, financials)
     from scripts.conservative_pe_sec_losses import receipts as loss_receipts
 
     lost = loss_receipts(public, losses or {}, today, financials=financials)
-    return [*margin, *lost, *([] if margin or lost else margin_year_receipts(public, today, financials=financials)
+    return [*margin, *lost, *([] if large or lost else margin_year_receipts(public, today, financials=financials)
                               or lender_year_receipts(public, today, financials=financials)),
             *demand_receipts(public, today, financials=financials, months=months, divested=divested), *other_income_receipts(public, today, financials=financials)]
 

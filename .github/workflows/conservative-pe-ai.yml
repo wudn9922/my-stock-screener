@@ -2,6 +2,7 @@ name: Conservative PE AI
 on:
   schedule:
     - cron: '17 3 * * *'
+    - cron: '17 9 * * *'
     - cron: '43 15 * * *'
   workflow_dispatch:
     inputs:
@@ -14,7 +15,7 @@ on:
         options: [normal, probe, comparison]
         default: normal
       symbols:
-        description: 'Normal mode only: up to 10 stock codes redone first, e.g. ZTS,MMS,2330,2308. Uses the same daily limit.'
+        description: 'Normal mode only: redo only the named stock codes (up to 10), e.g. ZTS,MMS,2330,2308. Uses the same daily limit.'
         type: string
         default: ''
       confirm_project:
@@ -88,7 +89,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-ai.yml
-      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') }}
+      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.symbols && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') }}
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -192,15 +193,54 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install requests lxml
       - run: python scripts/generated_branch.py restore
+      - name: Check remaining UTC budget for the last sweep
+        id: budget
+        if: (github.event.schedule || needs.delivery-slot.outputs.cron) == '43 15 * * *'
+        env:
+          CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
+          PROJECT_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_PROJECT_REVIEW != '' && secrets.GEMINI_API_KEY != '' && '1' || '0' }}
+          FREE_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_FREE_REVIEW != '' && '1' || '0' }}
+          OPENROUTER_KEY_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
+          CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.build_conservative_pe import BUDGET, followup_has_budget, now
+          available = followup_has_budget(BUDGET, now(), os.environ)
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+              print(f"analyze={str(available).lower()}", file=stream)
+          if not available:
+              print("No remaining UTC stock or provider budget; last sweep skipped.")
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+                  print("analysis_outcome=quota-exhausted", file=stream)
+          PY
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        if: steps.budget.outputs.analyze != 'false'
+        with:
+          package-manager-cache: false
+          node-version: '22'
+      - run: npm ci
+        if: steps.budget.outputs.analyze != 'false'
+        working-directory: atlas
+      - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
+        if: steps.budget.outputs.analyze != 'false'
+        working-directory: atlas
+      - name: Restore public evidence cooldown
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: .cache/conservative-pe-input-holds.json
+          key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: conservative-pe-input-holds-v1-
       - name: Restore official Taiwan announcement receipts
-        if: inputs.mode != 'probe'
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: .cache/conservative-pe/tw-mops/daily
           key: conservative-pe-tw-notices-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: conservative-pe-tw-notices-v1-
       - name: Record official Taiwan announcements (data.gov.tw open data)
-        if: inputs.mode != 'probe'
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         # Optional context: a missing list is a coverage gap the model is told about, never a job failure
         # (and so never an extra LINE notice).
         run: |
@@ -218,7 +258,7 @@ jobs:
           path: .cache/conservative-pe/tw-mops/daily
           key: conservative-pe-tw-notices-v1-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Restore SEC earnings releases and the shared EDGAR cooldown
-        if: inputs.mode != 'probe'
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -227,25 +267,28 @@ jobs:
           key: conservative-pe-sec-releases-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: conservative-pe-sec-releases-v1-
       - name: Read recent SEC earnings releases (8-K Exhibit 99.1)
-        if: inputs.mode != 'probe'
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         # Optional context, bounded to 40 recent filings plus the half-year lists of 40 stocks, those redone next first
         # (looked up again when a newer quarter is due), and the lawsuits/contingencies note of up to 40 stocks'
         # newest 10-Q or 10-K a run,
         # and the risk-factor headings of up to 40 10-Ks of stocks outside the segment file;
-        # a cooldown or missing contact never fails the job.
+        # up to 40 additional submissions for missing SICs and 60 companyfacts files.
+        # Analysis counts this time toward its minute-55 deadline, leaving 5 minutes to publish.
+        # A cooldown or missing contact never fails the job.
         env:
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
           CONSERVATIVE_PE_FOCUS: ${{ github.event_name == 'workflow_dispatch' && inputs.symbols || '' }}
-        run: python -m scripts.conservative_pe_sec_releases fetch || echo "SEC earnings releases were not read this run."
+          CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
+        run: timeout 420 python -m scripts.conservative_pe_sec_releases fetch --selector /tmp/conservative-pe-selector.mjs || echo "SEC earnings releases were not read this run."
       - name: Read TSMC's quarterly management report (China revenue share)
-        if: inputs.mode != 'probe'
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         # One page request a day; the PDF only when a newer quarter is listed. Kept with the SEC releases cache.
         run: |
           python -m pip install pypdf==6.17.0 >/dev/null && python -m scripts.conservative_pe_tsmc_report fetch \
             || echo "TSMC management report was not read this run."
       - name: Read TSMC's annual 20-F (China revenue share when the quarterly report is out of reach)
-        if: inputs.mode != 'probe'
+        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
         # One submissions request a day; the filing itself only when a newer 20-F is listed.
         env:
           SEC_EDGAR_THROTTLE_FILE: .cache/sec-edgar-cooldown.json
@@ -259,36 +302,6 @@ jobs:
             .cache/conservative-pe/sec-releases
             .cache/sec-edgar-cooldown.json
           key: conservative-pe-sec-releases-v1-${{ github.run_id }}-${{ github.run_attempt }}
-      - name: Check remaining UTC budget for the second sweep
-        id: budget
-        if: (github.event.schedule || needs.delivery-slot.outputs.cron) == '43 15 * * *'
-        env:
-          CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
-          PROJECT_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_PROJECT_REVIEW != '' && secrets.GEMINI_API_KEY != '' && '1' || '0' }}
-          FREE_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_FREE_REVIEW != '' && '1' || '0' }}
-          OPENROUTER_KEY_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
-          CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
-        run: |
-          python - <<'PY'
-          import os
-          from scripts.build_conservative_pe import BUDGET, followup_has_budget, now
-          available = followup_has_budget(BUDGET, now(), os.environ)
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
-              print(f"analyze={str(available).lower()}", file=stream)
-          if not available:
-              print("No remaining UTC stock or provider budget; second sweep skipped.")
-          PY
-      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
-        if: steps.budget.outputs.analyze != 'false'
-        with:
-          package-manager-cache: false
-          node-version: '22'
-      - run: npm ci
-        if: steps.budget.outputs.analyze != 'false'
-        working-directory: atlas
-      - run: npx esbuild scripts/select-conservative-pe.ts --bundle --platform=node --format=esm --define:import.meta.env='{}' --outfile=/tmp/conservative-pe-selector.mjs
-        if: steps.budget.outputs.analyze != 'false'
-        working-directory: atlas
       - name: Read new 10-Ks for stocks whose segment evidence is missing or a year old
         id: segments
         if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
@@ -299,13 +312,6 @@ jobs:
         run: |
           python -u scripts/build_us_segments.py --due --budget 240 --selector /tmp/conservative-pe-selector.mjs \
             || echo "Some 10-K segment evidence was not read this run."
-      - name: Restore public evidence cooldown
-        if: steps.budget.outputs.analyze != 'false' && inputs.mode != 'probe'
-        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
-        with:
-          path: .cache/conservative-pe-input-holds.json
-          key: conservative-pe-input-holds-v1-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: conservative-pe-input-holds-v1-
       - name: Analyze eligible public financial records
         id: analyze
         if: steps.budget.outputs.analyze != 'false'
@@ -365,9 +371,10 @@ jobs:
           fi
           case "$ANALYSIS_OUTCOME" in
             ok) ;;
-            validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred (at most 20%); see job summary for symbols, reasons and any capacity failures." ;;
+            quota-exhausted) echo "Free quota exhausted." ;;
+            validation-skip) echo "::warning::Published completed outputs. Evidence mismatches after repair were deferred; see job summary for symbols, reasons and any capacity failures." ;;
             capacity-only) echo "::warning::Completed outputs published. Remaining analysis failures were upstream HTTP 402, HTTP 429, HTTP 503 or provider timeouts only; see provider counts in the job summary." ;;
-            bounded-followup) echo "::warning::Valid outputs published. At most two known small failures (evidence mismatch or an answer cut at the output limit, at most 10%) need follow-up; see the named records in the job summary." ;;
+            bounded-followup) echo "::warning::Valid outputs published. Known small failures (evidence mismatch or an answer cut at the output limit) need follow-up; see the named records in the job summary." ;;
             news-outage) echo "::warning::The public news search was temporarily unavailable; the named stocks keep their published report and are read again by the next sweep." ;;
             *) echo "::error::Hard or unclassified analysis failure; see job summary."; exit 1 ;;
           esac

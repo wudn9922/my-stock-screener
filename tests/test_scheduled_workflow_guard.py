@@ -538,6 +538,8 @@ class WorkflowGuardTests(unittest.TestCase):
         cases = (
             ("research-data.yml", "2026-12-04T05:43:00Z", "23 5 * * 2-6"),
             ("research-data.yml", "2026-12-04T11:48:00Z", "23 11 * * 1-5"),
+            ("conservative-pe-ai.yml", "2026-12-04T03:30:00Z", "17 3 * * *"),
+            ("conservative-pe-ai.yml", "2026-12-04T09:30:00Z", "17 9 * * *"),
             ("conservative-pe-ai.yml", "2026-12-04T16:22:00Z", "43 15 * * *"),
         )
         for workflow, when, cron in cases:
