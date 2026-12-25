@@ -11,7 +11,8 @@ stored values that the filings prove wrong (foreign_corrections.py), and last ke
 standard or currency in their own block (foreign_breaks.py).
 
 Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERAGE_KEY, kept by its index rebuild):
-  {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry}}
+  {"version": 1, "checkedOn", "status", "states": {state: files}, "run": {...}, "files": {KEY: entry},
+   "olderRules": OLDER_RULES behind the "olderAt" days}
   entry = {"freq": "quarterly" | "semiannual" | "annual" | null, "state", "gaps"?: {code: count}, "reason"?,
            "secAt"?: last SEC answer, "failedAt"?: last unanswered request, "olderAt"?: last search for older years}
   state: "ok" no gap; "pending" not asked yet, or the period may still be reported (weekly);
@@ -41,6 +42,7 @@ MAX_FACTS = 180                      # about 0.85 s per company
 ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
+OLDER_RULES = 2                  # raised when the archive pass can find or correct more: every file is searched again
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
 NEW_REPORT_DAYS = 45
 FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
@@ -153,6 +155,9 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         return {"status": "no-index" if keys else "no-list"}
     previous = index.get(STATE)
     known = previous.get("files") if isinstance(previous, dict) and isinstance(previous.get("files"), dict) else {}
+    if known and previous.get("olderRules") != OLDER_RULES:
+        known = {key: {name: value for name, value in entry.items() if name != "olderAt"}
+                 for key, entry in known.items() if isinstance(entry, dict)}
     observations = index.get("currencyObservations") if isinstance(index.get("currencyObservations"), dict) else {}
     caps, newest = market_caps(report), newest_reports(report, today)
     documents, files, queue = {}, {}, []
@@ -175,7 +180,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
              "periods": 0, "corrected": 0}
 
     def save(text):
-        index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text,
+        index[STATE] = {"version": 1, "checkedOn": today.isoformat(), "status": text, "olderRules": OLDER_RULES,
                         "states": dict(sorted(Counter(entry["state"] for entry in files.values()).items())),
                         "run": stats, "files": dict(sorted(files.items()))}
         write_atomic(str(out / "index.json"), index)
@@ -201,8 +206,14 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
         index["items"][key] = item
 
     text, unreached, tickers = "checked" if client else "no-contact", 0, {}
+    archive = getattr(client, "archive", None)
+
+    def unsearched(key):
+        looked = fin.parse_day(files[key].get("olderAt"))
+        return not looked or (today - looked).days >= SETTLED_DAYS
+
     try:
-        tickers = client.ticker_map() if client and queue else {}
+        tickers = client.ticker_map() if client and (queue or archive and any(map(unsearched, files))) else {}
         for _, _, _, key in sorted(queue) if tickers else ():
             if clock() >= stop or stats["requested"] >= max_facts:
                 break
@@ -244,10 +255,8 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
     except (FetchError, SecForbidden, TooManyFailures) as error:
         text = "source-hold"
         print(f"::warning::Foreign SEC refresh held ({type(error).__name__}); files already written kept")
-    archive = getattr(client, "archive", None)
     for key in sorted(files) if archive and tickers else ():
-        looked = fin.parse_day(files[key].get("olderAt"))
-        if key not in tickers or looked and (today - looked).days < SETTLED_DAYS:
+        if key not in tickers or not unsearched(key):
             continue
         if clock() >= stop:
             break
