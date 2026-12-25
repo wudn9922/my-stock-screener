@@ -33,7 +33,7 @@ export async function touchSequence(page: Page, chromium: boolean,
   }
   // This finger is already moving, not waiting for a long press. Keep the
   // first move out of a second WebKit driver round-trip (which can take >240ms).
-  // Holds and taps still use send() separately and the chart's own real timers.
+  // Intentional holds still wait for the chart's real timer; taps use native tap().
   async function beginSwipe(from: Contact, firstMove: Contact) {
     if (cdp) {
       await send('touchStart', [from]);
@@ -74,13 +74,14 @@ export async function holdChart(page: Page, chromium: boolean, at: XY, id = 11) 
     release: async () => { await gesture.send('touchEnd', [], [last]); await gesture.close(); },
     /** Lift, see the cursor stay, then tap it away (elsewhere when a card covers the finger's spot). */
     finish: async (away?: XY) => {
-      const tap = away ? gesture.point(away, id) : last;
+      const tap = away ?? last;
       const host = page.locator('.chart-host').first();
       await gesture.send('touchEnd', [], [last]);
       await page.evaluate(() => new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
       await expect(host).toHaveAttribute('data-inspecting', '');
-      await gesture.send('touchStart', [tap]);
-      await gesture.send('touchEnd', [], [tap]);
+      // A slow driver round trip between down and up would turn this into
+      // a second long press and re-pin the cursor instead of dismissing it.
+      await page.touchscreen.tap(tap.x, tap.y);
       await gesture.close();
       await expect(host).not.toHaveAttribute('data-inspecting', '');
     },

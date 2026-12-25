@@ -188,8 +188,8 @@ for (const [market, name, url] of scenarios) {
     // Compare columns, not wick tops: the chart draws whichever series is under the crosshair on top.
     const still = (await candlePaint(page)).bars.map(b => b.x);
     const grip = { x: plot.x + plot.width * .75, y: plot.y + plot.height * .6 };
-    await send('touchStart', [point(grip, 1)]);
-    for (const dx of [-12, -28]) await send('touchMove', [point({ ...grip, x: grip.x + dx }, 1)]);
+    await gesture.beginSwipe(point(grip, 1), point({ ...grip, x: grip.x - 12 }, 1));
+    await send('touchMove', [point({ ...grip, x: grip.x - 28 }, 1)]);
     await frames(page);
     await holding(press.x);
     await expect(header).toHaveText(held!);
@@ -202,8 +202,7 @@ for (const [market, name, url] of scenarios) {
     expect(moved.length, 'columns moved: ' + moved.join(', ')).toBeLessThanOrEqual(2);
     // A tap elsewhere puts it away; the legend returns to the latest candle.
     const tapAway = async () => {
-      await send('touchStart', [point(grip, 1)]);
-      await send('touchEnd', [], [point(grip, 1)]);
+      await page.touchscreen.tap(grip.x, grip.y);
       await idle();
       await expect(header).toHaveText(latest);
     };
