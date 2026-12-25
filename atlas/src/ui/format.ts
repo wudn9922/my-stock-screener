@@ -1,5 +1,8 @@
 import { isPublishedIndex } from '../market-data/MarketProfile';
 import { worldAssetFor } from '../market-data/worldAssets';
+import { displayRounded, formatPercent } from '../../../supabase/functions/_shared/displayNumber';
+
+export { formatPercent };
 /** Display formatting shared by the site pages (zh-TW conventions, tabular numbers). */
 const priceFormats = new Map<number, Intl.NumberFormat>();
 function priceFormat(digits: number) {
@@ -25,23 +28,6 @@ export function formatHeaderChange(value: number, market: string): string {
   if (market !== 'TW') return formatPrice(value);
   if (!Number.isFinite(value)) return '—';
   return taiwanHeaderChange.format(Math.abs(value) < .005 ? 0 : value);
-}
-
-/** Decimal shifts avoid binary rounding at values such as 6.85 and 0.05. */
-function displayRounded(value: number, digits: number): number {
-  const shift = (n: number, by: number) => {
-    const [mantissa, exponent = '0'] = n.toString().split('e');
-    return Number(`${mantissa}e${Number(exponent) + by}`);
-  };
-  const shifted = shift(Math.abs(value), digits);
-  if (!Number.isFinite(shifted)) return value;
-  return Math.sign(value) * shift(Math.round(shifted), -digits);
-}
-
-export function formatPercent(value: number | null | undefined, digits = 2): string {
-  if (value === null || value === undefined || !Number.isFinite(value)) return '—';
-  const rounded = displayRounded(value, digits) || 0;
-  return `${rounded > 0 ? '+' : ''}${rounded.toFixed(digits)}%`;
 }
 
 export function formatCandleChange(change: number, previous: number, price: (value: number) => string): string {

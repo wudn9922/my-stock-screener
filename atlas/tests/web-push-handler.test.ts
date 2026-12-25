@@ -10,6 +10,7 @@ import * as lineIdToken from '../../supabase/functions/_shared/lineIdToken';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
 import { sendDigestWeb } from '../../supabase/functions/user-settings/eventDigest';
 import * as webPush from '../../supabase/functions/user-settings/webPush';
+import { createOwnerVolume } from '../../supabase/functions/user-settings/ownerVolume';
 import { sendLinePushResult } from '../../supabase/functions/user-settings/linePush';
 import { handleTradeReview } from '../../supabase/functions/user-settings/tradeReview';
 import * as breakoutLine from '../../supabase/functions/user-settings/breakoutLine';
@@ -41,7 +42,7 @@ const ENV: Record<string, string> = {
 function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((endpoint: string, headers: Record<string, string>) => number); reason?: (endpoint: string) => string; env?: Record<string, string>; lineResponse?: (key: string) => Response; lostReservation?: boolean; missingClaim?: boolean; beforePush?: () => Promise<void>;
   inboxEnabled?: boolean; clock?: () => number; failClaimRelease?: boolean; legacyNotifyRouter?: boolean;
   scopeGrantQuery?: boolean; beforeLineAdmission?: () => Promise<void>;
-  missingLineAdmission?: boolean } = {}) {
+  missingLineAdmission?: boolean; ownerVolume?: typeof createOwnerVolume } = {}) {
   const env = { ...ENV, ...options.env };
   const devices: Row[] = [];
   const rpcCalls: { operation: string; account: string; payload: Row }[] = [];
@@ -194,10 +195,11 @@ function fixture(options: { grants?: Row[]; links?: Row[]; status?: number | ((e
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       manageFugleSelfGrant, handleTradeReview,
     ...policy, ...accountIdentity, ...deviceSession, ...lineIdToken, ...lineHandoff, ...webPush,
-    sendLinePushResult, ...breakoutLine,
+    sendLinePushResult, ...breakoutLine, createOwnerVolume: options.ownerVolume ?? createOwnerVolume,
     handlePushNotify: (req: Request, body: Row, runtime: webPush.PushDeps,
-      requireCloud: Parameters<typeof webPush.handlePushNotify>[3], line: Parameters<typeof webPush.handlePushNotify>[4]) =>
-      webPush.handlePushNotify(req, body, { ...runtime, now: options.clock ?? (() => STABLE_NOW) }, requireCloud, line),
+      requireCloud: Parameters<typeof webPush.handlePushNotify>[3], line: Parameters<typeof webPush.handlePushNotify>[4],
+      volume: Parameters<typeof webPush.handlePushNotify>[5]) =>
+      webPush.handlePushNotify(req, body, { ...runtime, now: options.clock ?? (() => STABLE_NOW) }, requireCloud, line, volume),
     Deno: { env: { get: (name: string) => env[name] }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => db,
     // LINE verification for browser actions; every other fetch is a push service.
@@ -584,6 +586,25 @@ describe('push.notify server-to-server authentication', () => {
     expect(offline.sent).toHaveLength(1);
     expect(offline.inboxEvents.size).toBe(0);
     expect(offline.stableClaims.size).toBe(1);
+  });
+
+  it('offers the marked volume text of a stable alert to one reader for the whole isolate, tied to the configured owner', async () => {
+    const read = vi.fn(async (account: string) => account === OWNER ? '估量較昨 +35.2%' : null);
+    const ownerVolume = vi.fn((_deps: Parameters<typeof createOwnerVolume>[0]) => read);
+    const offline = fixture({ grants: [{ line_user_id: A, storage_mode: 'cloud', label: '', updated_at: '2026-11-01T00:00:00Z' }], scopeGrantQuery: true, ownerVolume });
+    offline.devices.push({ id: 'owner', account: OWNER, endpoint: subscription().endpoint, ...UA }, { id: 'a', account: A, endpoint: subscription().endpoint, ...UA });
+    const encrypt = vi.spyOn(pushCrypto, 'encryptPushPayload');
+    try {
+      const event = { stableDelivery: true, sessionStartAt: STABLE_START, volume: { symbol: '2330.TW', text: '量比 1.35' } };
+      for (const [index, account] of [OWNER, A].entries())
+        expect((await offline.request(notify({ ...event, line_user_id: account, eventId: STABLE_EVENT.slice(0, -1) + index }), bearer())).body.data.sent).toBe(1);
+      expect((await offline.request(notify({ line_user_id: OWNER, volume: event.volume }), bearer())).body.data.sent).toBe(1);
+      expect(encrypt.mock.calls.map(call => JSON.parse(new TextDecoder().decode(call[0])).body))
+        .toEqual(['現價 1,050.00｜估量較昨 +35.2%', '現價 1,050.00｜量比 1.35', '現價 1,050.00｜量比 1.35']);
+    } finally { encrypt.mockRestore(); }
+    expect(ownerVolume).toHaveBeenCalledTimes(1);
+    expect(ownerVolume.mock.calls[0][0].ownerId).toBe(OWNER);
+    expect(read.mock.calls.map(call => call.slice(0, 2))).toEqual([[OWNER, '2330.TW'], [A, '2330.TW']]);
   });
 
   it('does not reactivate read inbox-only events or report them as physical sends', async () => {

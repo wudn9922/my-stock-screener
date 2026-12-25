@@ -1,7 +1,10 @@
 import type { BarResult } from './MarketDataProvider';
-import { sessionDate, getMarketProfile, marketDateTime } from './MarketProfile';
+import { getMarketProfile, marketDateTime } from './MarketProfile';
 import { yahooOrigin } from './YahooSource';
 import type { VolumeEvidence } from './VolumeEstimator';
+import { isTwForecastSymbol } from '../../../supabase/functions/_shared/fugleVolumeEvidence';
+
+export * from '../../../supabase/functions/_shared/fugleVolumeEvidence';
 
 /** The receipt comes from the *native* chart response. Never infer the provider or last closed
  * bucket from a retrieval clock, unrelated realtime quote, adjusted daily volume, or UI label. */
@@ -14,7 +17,6 @@ export interface YahooVolumeReceipt {
 
 const market = getMarketProfile('AAPL');
 const ordinaryUs = /^[A-Z][A-Z0-9]{0,6}(?:[.-][A-Z0-9]{1,2})?$/;
-export const isTwForecastSymbol = (symbol: string) => /^[1-9]\d{3}\.TWO?$/.test(symbol);
 export const isForecastSymbol = (symbol: string) => isTwForecastSymbol(symbol) || ordinaryUs.test(symbol);
 
 interface NativeDescription {
@@ -97,45 +99,4 @@ export function prependUsHistory(current: VolumeEvidence, older: VolumeEvidence 
   const oldConflicts = (older.untrustedDates ?? []).filter(date => contributedDays.has(Date.parse(date + 'T00:00:00Z') / 86_400_000));
   return {...current, bars:[...oldBars, ...current.bars],
     untrustedDates:[...new Set([...(current.untrustedDates ?? []), ...oldConflicts])]};
-}
-
-export type TwForecastPacket = { evidence: VolumeEvidence; tradingHalted: boolean };
-/** Parse the dedicated entitled volume-only channel. The mixed chart is intentionally not a candidate. */
-export function fugleVolumeEvidence(raw: unknown, symbol: string, now: number): TwForecastPacket | null {
-  if (!raw || typeof raw !== 'object' || !isTwForecastSymbol(symbol)) return null;
-  const v = raw as Record<string, unknown>, asOf = v.asOf, completed = v.completedThrough;
-  if (v.version !== 1 || v.source !== 'fugle-tw-regular-lot-5m' || v.unit !== 'shares' || v.symbol !== symbol
-    || typeof asOf !== 'number' || !Number.isSafeInteger(asOf) || asOf <= 0 || asOf > now + 5
-    || v.date !== sessionDate(now,getMarketProfile(symbol)) || v.date !== sessionDate(asOf,getMarketProfile(symbol))
-    || !(completed === null || typeof completed === 'number' && Number.isSafeInteger(completed) && completed > 0 && completed <= asOf)
-    || (v.historyUnavailable !== undefined && typeof v.historyUnavailable !== 'boolean')
-    || !Array.isArray(v.bars) || v.bars.length > 60*54 || (v.tradingHalted !== undefined && typeof v.tradingHalted !== 'boolean')) return null;
-  let prior = 0;
-  const bars: {time:number;volume:number}[] = [];
-  const today = v.date as string;
-  const open = marketDateTime(today,540,getMarketProfile(symbol));
-  const quarantined = new Set<string>();
-  if (v.untrustedDates !== undefined) {
-    if (!Array.isArray(v.untrustedDates) || v.untrustedDates.length > 45) return null;
-    const first = new Date((open - 45 * 86400) * 1000).toISOString().slice(0, 10);
-    let previous = '';
-    for (const day of v.untrustedDates) {
-      if (typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(day) || day < first || day >= today || day <= previous
-        || !Number.isFinite(Date.parse(day)) || new Date(day).toISOString().slice(0, 10) !== day) return null;
-      quarantined.add(day);
-      previous = day;
-    }
-  }
-  for (const b of v.bars) {
-    if (!b || typeof b !== 'object' || !Number.isSafeInteger(b.time) || b.time <= prior || b.time % 300 !== 0
-      || b.time + 300 > asOf || b.time < open - 61*86400 || !Number.isSafeInteger(b.volume) || b.volume < 0
-      || (b.time >= open && (completed === null || b.time+300>completed))
-      // Regular Taiwan sessions fall on the same UTC date as their Taipei label. A quarantined
-      // date must have no rows; reject a contradictory receipt instead of treating them as zero.
-      || (quarantined.size > 0 && quarantined.has(new Date(b.time * 1000).toISOString().slice(0,10)))) return null;
-    bars.push({time:b.time,volume:b.volume}); prior=b.time;
-  }
-  return {tradingHalted:v.tradingHalted === true, evidence:{symbol,market:'TW',source:'fugle-regular-lots',asOf,
-    completedThrough:completed ?? Math.min(asOf,open-1), bars,
-    ...(quarantined.size ? {untrustedDates:[...quarantined]} : {}), ...(v.historyUnavailable ? {historyUnavailable:true} : {})}};
 }

@@ -21,10 +21,11 @@ from zoneinfo import ZoneInfo
 
 import requests
 from breakout_alert.atlas_links import atlas_chart_url
-from breakout_alert.volume_forecast import alert_volume_text
+from breakout_alert.volume_forecast import SUPPORTED, alert_volume_text
 
 # Edge confirms its claim (normally well under a second, at most eight), offers to
-# the inbox for three seconds and then has an eight-second device deadline.
+# the inbox for three seconds and then has an eight-second device deadline. The
+# owner's better volume text may only use time left over from a claim that was quick.
 PUSH_TIMEOUT_SECONDS = 25
 TAG_UNSAFE = re.compile(r"[^A-Za-z0-9._:^=-]")
 
@@ -147,6 +148,8 @@ def breakout_message(*, ticker, display_name, ma_period, ma_value, price, volume
         "body": "｜".join(parts) or "點開查看 Atlas 圖表",
         "url": push_chart_url(ticker),
         "tag": push_tag(ticker, f"ma{period}"),
+        # 標出內文中的量能文字；通知服務確認收件人是本人時，會在推播與站內通知換成網站的富果估量
+        **({"volume": {"symbol": ticker, "text": volume_text or ""}} if SUPPORTED["TW"].fullmatch(ticker) else {}),
     }
 
 

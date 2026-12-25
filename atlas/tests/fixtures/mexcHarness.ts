@@ -1,5 +1,6 @@
 import { historyPath } from './mexc/history';
 import { manageFugleSelfGrant } from '../../../supabase/functions/_shared/fugleSelfGrant';
+import { createOwnerVolume } from '../../../supabase/functions/user-settings/ownerVolume';
 import * as accountIdentity from '../../../supabase/functions/_shared/accountIdentity';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
@@ -497,7 +498,7 @@ export function createMexcFixture(mode: policy.StorageMode = 'cloud') {
     ).replace(/^import .*;\r?\n/gm, '');
     runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
       handlePushAction, WebPushError,
-      manageFugleSelfGrant,
+      manageFugleSelfGrant, createOwnerVolume,
       configuredBreakoutMonitor,
       ...policy,
       ...watchlists,

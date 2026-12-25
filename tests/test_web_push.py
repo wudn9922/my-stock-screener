@@ -173,7 +173,16 @@ class WebPushTests(unittest.TestCase):
             "body": "現價 1,050.00（距 MA20 +5.00%）｜20日同期 1.35 倍（不含集合競價）",
             "url": "https://wudn9922.github.io/my-stock-screener/atlas/?page=chart&tf=1D&symbol=2330.TW",
             "tag": "2330.TW:ma20",
+            "volume": {"symbol": "2330.TW", "text": "20日同期 1.35 倍（不含集合競價）"},
         })
+
+    def test_only_taiwan_stocks_mark_the_volume_text_the_owner_may_get_replaced(self):
+        for forecast in (BREAKOUT["volume_forecast"], None):
+            message = breakout_message(**{**BREAKOUT, "volume_forecast": forecast})
+            self.assertTrue(message["body"].endswith(message["volume"]["text"]))
+            self.assertEqual(bool(message["volume"]["text"]), forecast is not None)
+        for ticker in ("NVDA", "^TWII", "0050.TW"):
+            self.assertNotIn("volume", breakout_message(**{**BREAKOUT, "ticker": ticker, "volume_forecast": None}))
 
     def test_push_survives_discord_false_or_exception_without_exposing_error(self):
         for discord in (FakeDiscord(sent=False), FakeDiscord(error=RuntimeError("fixture-private-error"))):
