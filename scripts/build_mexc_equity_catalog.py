@@ -706,7 +706,10 @@ def refresh(path, getter=get, now=None):
     temp.write_text(body)
     temp.replace(path)
     print(f'MEXC stock catalogue verified: {sum(row["symbol"] is not None for row in result["rows"])} active mappings')
-    print('Stock-like contracts without an Atlas chart:', ', '.join(row['pair'] for row in result.get('unlinked', ())) or 'none')
+    # Public contract names and category tags: what a reviewer needs to close a gap.
+    print('Stock-like contracts without an Atlas chart:', '; '.join(
+        f"{row['pair']} [{row['name']}] {','.join(tag.removeprefix('mc-trade-zone-') for tag in row['tags'])}"
+        for row in result.get('unlinked', ())) or 'none')
     return True
 
 

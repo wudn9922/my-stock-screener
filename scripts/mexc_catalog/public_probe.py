@@ -13,6 +13,8 @@ from scripts import build_mexc_equity_catalog as c
 PAIRS = ('XAU_USDT', 'XAUT_USDT', 'SILVER_USDT', 'USOIL_USDT', 'UKOIL_USDT', 'COPPER_USDT', 'KOSPI_USDT', 'US30_USDT',
          'KRE_USDT', 'COINBASE_USDT', 'ARGXSTOCK_USDT', 'BB_USDT')
 
+SHORT = {pair + '_USDT' for pair in ('ARKK BITO EWJ EWT EWY EWZ SMH SOXL SOXS SOXX SQQQ TQQQ TSLL NVDL NVD DRAM INDA IBB IGV XBI XLE XLI '
+                                     'XLK XLU XLV VGT VT VUG VXX USO UVXY MAGS KORU MSTU MUU EUR JPY GBP AUD CHF BRL TRY NGAS XPT XPD PAXG').split()}
 
 def probe(entry):
     label, url, kind = entry
@@ -31,7 +33,8 @@ def probe(entry):
             detail = f'{len(result[0])} active USDT pairs'
         elif kind == 'prices':
             fair = c.fair_prices(json.loads(raw))
-            detail = f'{len(fair)} fair prices; ' + json.dumps({pair: fair.get(pair) for pair in PAIRS})
+            detail = f'{len(fair)} fair prices; ' + json.dumps({pair: fair.get(pair) for pair in PAIRS}) + '; stock names: ' + json.dumps(
+                {pair: price for pair, price in fair.items() if pair.endswith('STOCK_USDT') or pair in SHORT})
         elif kind == 'us-prices':
             detail = json.dumps(c.us_quotes(json.loads(raw), datetime.now(timezone.utc)))
         elif kind == 'issuer':
