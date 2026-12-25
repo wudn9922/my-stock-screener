@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta
 from pathlib import Path
 import unittest
+from zoneinfo import ZoneInfo
 
 import yaml
 
@@ -39,11 +40,25 @@ class WorkflowCadenceTests(unittest.TestCase):
                 if name == "market-extras.yml":
                     # Only 01:41 UTC belongs to the previous US calendar day.
                     expected = {t for t in expected if (t - timedelta(hours=5)).weekday() < 5}
-                    expected |= workflow_cadence.parse_cron("17 3 * * 2-6").times_for(day)
+                    expected |= workflow_cadence.parse_cron("17 9 * * 1-5").times_for(day)
                 if name == "warrant-data.yml" and day.weekday() >= 5:
                     expected = set()
                 self.assertEqual({tick for item in current for tick in item.times_for(day)},
                                  expected, (name, day))
+
+    def test_native_early_quotes_keep_both_later_pre_ticks_and_the_after_hours_tail(self):
+        ny = ZoneInfo("America/New_York")
+        # Both sides of the US DST transitions; Christmas Eve has the normal premarket open.
+        for date, expected in [("2026-03-06", "04:17"), ("2026-03-09", "05:17"),
+                               ("2026-10-30", "05:17"), ("2026-11-02", "04:17"), ("2026-12-24", "04:17")]:
+            day = at(date).date()
+            ticks = {ts for cron in workflow_cadence.SCHEDULES["market-extras.yml"][1]
+                     for ts in workflow_cadence.parse_cron(cron).times_for(day)}
+            early = next(t for t in ticks if t.hour == 9)
+            self.assertEqual(early.astimezone(ny).strftime("%H:%M"), expected)
+            self.assertTrue({(12, 41), (13, 41), (21, 41), (22, 41)} <= {(t.hour, t.minute) for t in ticks})
+            next_day = day + timedelta(days=1)
+            self.assertTrue(workflow_cadence.parse_cron("41 1 * * 2-6").times_for(next_day))
 
     def test_exact_thresholds_and_missing_vs_unknown(self):
         start = at("2026-12-03T09:00:00+00:00")
