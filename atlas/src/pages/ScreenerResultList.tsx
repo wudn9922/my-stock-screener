@@ -58,7 +58,7 @@ export function ScreenerResultList({columns,
   navigate: PageProps['navigate'];
   openChart: PageProps['openChart'];
 }) {
-  const { listRef, start, scroll, rowHeight, cards, density, phone } = viewport;
+  const { listRef, start, rowHeight, cards, density } = viewport;
   const { market, manualList, isHot, hotData, hot, retryHot, hotNotes, universe, sourceMarket,
     retryUniverse, universeMarket } = source;
   const reportRoster = !manualList && !isHot && !universeMarket && group.kind !== 'scan' &&
@@ -72,8 +72,6 @@ export function ScreenerResultList({columns,
   // The header names one MA only when every shown row measures against that same period.
   const groupFirstMa = group.maList[0];
   const firstMa = groupFirstMa !== undefined && items.every(item => !item.maList.length || item.maList[0] === groupFirstMa) ? groupFirstMa : undefined;
-  // Rows below the list's visible area (tablets show the count under the list).
-  const remaining = items.length - Math.min(items.length, Math.floor((scroll.top + scroll.height) / rowHeight));
 
   return (
     <>
@@ -143,7 +141,6 @@ export function ScreenerResultList({columns,
             openChart={options => openChart({ ...options, tf: '1D', maList: items.find(item => item.symbol === options.symbol)?.maList, list: chartListContext })} />
         </div>
       ) : (
-        <>
         <div className="screener-list card" ref={listRef} role="list" aria-label={`${group.name}篩選結果`}>
           {items.length ? (
             <div className="screener-rows" style={{ height: items.length * rowHeight }}>
@@ -206,10 +203,6 @@ export function ScreenerResultList({columns,
             </div>
           )}
         </div>
-        {compact && !phone && remaining > 0 && (
-          <p className="screener-more">往下還有 <span className="num">{remaining.toLocaleString('en-US')}</span> 檔</p>
-        )}
-        </>
       )}
     </>
   );

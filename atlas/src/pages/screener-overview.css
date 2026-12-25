@@ -12,6 +12,7 @@
   min-width: 0;
   padding: 0;
 }
+.screener-more .screener-watchlist-source { padding: 0; }
 .screener-context > details {
   width: auto;
   min-width: 0;
@@ -109,9 +110,7 @@
   .screener-page .screener-body:has(+ .screener-delta) { padding-bottom: 0; }
   .screener-page > .screener-delta + .screener-changes { margin-top: 6px; }
 }
-@media (max-width: 600px) {
-  /* Only phones use page scrolling. A tablet's virtual list still fills
-     the space up to its action dock when the comparison button is shown. */
+@media (max-width: 1099px) {
   .screener-page .screener-body:has(+ .screener-delta) { min-height: 0; }
 }
 
@@ -124,7 +123,4 @@
   .screener-notes > .screener-note.open { flex: 1 1 100%; }
   /* These lines start at the same edge as the toolbar and the list. */
   .screener-page :is(.screener-scope, .screener-result-scope) { padding-inline: 0; }
-  /* The list keeps room for its scrollbar; the header keeps the same room, so its labels stay over the numbers. */
-  .screener-body > :is(.screener-head, .screener-list) { scrollbar-gutter: stable; }
-  .screener-body > .screener-head { overflow: hidden; }
 }

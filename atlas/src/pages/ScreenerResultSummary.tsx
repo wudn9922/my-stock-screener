@@ -11,11 +11,63 @@ import type { Dispatch, SetStateAction } from 'react';
 import type { ScreenerSource } from './ScreenerGroups';
 import type { ScreenerResults } from './useScreenerResults';
 
+type SourceData = ScreenerSource['universeMarketData'];
+
+/** 精簡／詳細 and 欄位: beside the result count, or in the tablet's 更多 panel. */
+export function ScreenerViewControls({ density, displayMode, setDisplayMode }: {
+  density: ScreenerDensity;
+  displayMode: ScreenerDisplayMode;
+  setDisplayMode: (value: ScreenerDisplayMode) => void;
+}) {
+  return (
+    <>
+    <div className="segmented screener-density" role="group" aria-label="選股結果顯示方式">
+      {(['compact', 'detail'] as const).map(value => (
+        <button type="button" key={value} aria-pressed={value === density} className={value === density ? 'active' : ''}
+          onClick={() => sitePreferences.setScreenerDensity(value)}>{value === 'compact' ? '精簡' : '詳細'}</button>
+      ))}
+    </div>
+    {density === 'detail' && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
+    </>
+  );
+}
+
+/** Where the full-market list comes from and how many stocks it holds. */
+export function ScreenerSourceMeta({ data }: { data: SourceData }) {
+  if (!data) return null;
+  return (
+    <p className="screener-meta" title={data.universe}>
+      {data.rosterCounts
+        ? <>原始名單 {data.rosterCounts.listed.toLocaleString('en-US')} 檔 · 有資料 {data.rosterCounts.rows.toLocaleString('en-US')} 檔（含指標異常 {data.rosterCounts.anomalies.toLocaleString('en-US')} 檔） · 篩選前可用 {data.items.length.toLocaleString('en-US')} 檔</>
+        : <>{data.items.length.toLocaleString('en-US')} 檔</>}
+      {data.asOf ? ` · 資料日 ${formatDateTime(data.asOf, false)}` : ''} · 相對強弱基準{' '}
+      {data.benchmark === '^TWII' ? '加權指數' : data.benchmark} · {data.universe}
+    </p>
+  );
+}
+
+export function ScreenerSourceNote({ data, open, setOpen }: { data: SourceData; open: boolean; setOpen: Dispatch<SetStateAction<boolean>> }) {
+  if (!data?.note) return null;
+  return (
+    <button
+      type="button"
+      className={`screener-note ${open ? 'open' : ''}`}
+      aria-expanded={open}
+      aria-label={`名單範圍說明：${data.note}`}
+      onClick={() => setOpen((value) => !value)}
+    >
+      名單範圍說明{open && <span>{data.rosterCounts && '來源所稱「列出」是有資料的列數，不是套用條件後的結果。'}{data.note}</span>}
+    </button>
+  );
+}
+
 export function ScreenerResultSummary({
-  density, source, results, compact, filters, setFilters, setView, charts, displayMode, setDisplayMode, scopedResults,
+  tablet, density, source, results, compact, filters, setFilters, setView, charts, displayMode, setDisplayMode, scopedResults,
   fixedDailyGroup, reportDay, resultCount, groupDateText, universePending, noteOpen,
   setNoteOpen, openChart,
 }: {
+  /** 601–1099px: the view controls and the notes about the source sit in the 更多 panel instead. */
+  tablet: boolean;
   density: ScreenerDensity;
   source: ScreenerSource;
   results: ScreenerResults;
@@ -76,15 +128,7 @@ export function ScreenerResultSummary({
         <span className="result-count" aria-live="polite">{resultCount}</span>
         {fixedDailyGroup && <span className="screener-scope-note">日報符合 {counts.matched.toLocaleString('en-US')} 檔 · 日報日期 {reportDay}</span>}
       </div>}
-      {!charts && <>
-        <div className="segmented screener-density" role="group" aria-label="選股結果顯示方式">
-          {(['compact', 'detail'] as const).map(value => (
-            <button type="button" key={value} aria-pressed={value === density} className={value === density ? 'active' : ''}
-              onClick={() => sitePreferences.setScreenerDensity(value)}>{value === 'compact' ? '精簡' : '詳細'}</button>
-          ))}
-        </div>
-        {density === 'detail' && <ScreenerDisplaySelector mode={displayMode} onSelect={setDisplayMode} />}
-      </>}
+      {!charts && !tablet && <ScreenerViewControls density={density} displayMode={displayMode} setDisplayMode={setDisplayMode} />}
       </div>
       {chips.length > 0 && (
         <div className="active-filters" role="group" aria-label="已套用的篩選條件">
@@ -136,15 +180,7 @@ export function ScreenerResultSummary({
         </p>
       )}
       <div className="screener-notes">
-      {universeMarketData && (
-        <p className="screener-meta" title={universeMarketData.universe}>
-          {universeMarketData.rosterCounts
-            ? <>原始名單 {universeMarketData.rosterCounts.listed.toLocaleString('en-US')} 檔 · 有資料 {universeMarketData.rosterCounts.rows.toLocaleString('en-US')} 檔（含指標異常 {universeMarketData.rosterCounts.anomalies.toLocaleString('en-US')} 檔） · 篩選前可用 {universeMarketData.items.length.toLocaleString('en-US')} 檔</>
-            : <>{universeMarketData.items.length.toLocaleString('en-US')} 檔</>}
-          {universeMarketData.asOf ? ` · 資料日 ${formatDateTime(universeMarketData.asOf, false)}` : ''} · 相對強弱基準{' '}
-          {universeMarketData.benchmark === '^TWII' ? '加權指數' : universeMarketData.benchmark} · {universeMarketData.universe}
-        </p>
-      )}
+      {!tablet && <ScreenerSourceMeta data={universeMarketData} />}
       {/* Phone and tablet show this date in the page head instead. */}
       {compact && !universeMarketData && groupDateText && (
         <p className="screener-meta is-in-head">資料日 {groupDateText}</p>
@@ -154,17 +190,7 @@ export function ScreenerResultSummary({
           不同資料日分組排序；成交量、量比與 RS 條件只比較 {observationDate}，各列另標示不同日期。
         </p>
       )}
-      {universeMarketData?.note && (
-        <button
-          type="button"
-          className={`screener-note ${noteOpen ? 'open' : ''}`}
-          aria-expanded={noteOpen}
-          aria-label={`名單範圍說明：${universeMarketData.note}`}
-          onClick={() => setNoteOpen((open) => !open)}
-        >
-          名單範圍說明{noteOpen && <span>{universeMarketData.rosterCounts && '來源所稱「列出」是有資料的列數，不是套用條件後的結果。'}{universeMarketData.note}</span>}
-        </button>
-      )}
+      {!tablet && <ScreenerSourceNote data={universeMarketData} open={noteOpen} setOpen={setNoteOpen} />}
       </div>
       {!charts && density === 'detail' && displayMode === 'default' && growth && pills.some(isGrowthPill) && (
         <p className="screener-growth-legend">推＝含推算第 4 季，低＝低信心 EPS 排除，{LEVEL_TEXT.partial}／{LEVEL_TEXT.limited}＝財報品質。點成長率查看來源。</p>

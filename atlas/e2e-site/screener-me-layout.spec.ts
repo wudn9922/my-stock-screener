@@ -1,6 +1,6 @@
 import { expect, type Locator } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { expectNoSideScroll, picturePage } from './layout';
+import { expectNoSideScroll, openScreenerMore, picturePage, settleLayout } from './layout';
 import { buildLargeUniverse } from './largeUniverse';
 import { buildReport, mockSite } from './mocks';
 
@@ -40,13 +40,12 @@ for (const [device, width, height] of sizes) {
     await expectNoSideScroll(page);
     if (width > 600) {
       const [head, list] = [page.locator('.screener-head'), page.locator('.screener-list')];
-      for (const part of [head, list]) expect(await part.evaluate(node => getComputedStyle(node).scrollbarGutter)).toBe('stable');
       if (width >= 1100) {
         // Each label ends where its numbers end.
         const [label, price] = [await box(head.getByRole('button', { name: /收盤／漲跌/ })), await box(row.locator('.row-quote'))];
         expect(Math.abs(label.right - price.right)).toBeLessThanOrEqual(2);
       }
-      if (group === 'universe-tw') {
+      if (group === 'universe-tw' && width >= 1100) {
         const [meta, note] = [await box(page.locator('.screener-meta')), await box(page.locator('.screener-note'))];
         const left = (await box(list)).left;
         expect(Math.abs(meta.left - left)).toBeLessThanOrEqual(1);
@@ -59,7 +58,13 @@ for (const [device, width, height] of sizes) {
         await page.locator('.screener-note').click();
       }
     }
+    await page.locator('#main').evaluate(main => { main.scrollTop = 0; });
+    await settleLayout(page);
     await page.screenshot({ path: info.outputPath(`screener-layout-${group}-${device}.png`), scale: 'css' });
+    // A wheel turn over the list scrolls the page: the search stays, everything above it leaves.
+    await page.locator('#main').evaluate(main => { main.scrollTop = 600; });
+    await settleLayout(page);
+    await page.screenshot({ path: info.outputPath(`screener-layout-${group}-${device}-scrolled.png`), scale: 'css' });
   });
 
   test(`data status on ${device}`, async ({ page }, info) => {
@@ -119,6 +124,43 @@ for (const [device, width, height] of sizes) {
     await picturePage(page, info.outputPath(`parameters-layout-${device}.png`));
   });
 }
+
+test('a portrait tablet starts the list high and keeps every setting under 更多', async ({ page }, info) => {
+  await page.setViewportSize({ width: 834, height: 1194 });
+  await mockSite(page, { report: buildReport(60), universe: buildLargeUniverse() });
+  await page.goto('./?page=screener&group=universe-tw');
+  const row = page.locator('.screener-row').first(), more = page.getByRole('button', { name: '更多', exact: true });
+  await expect(row).toBeVisible();
+  const settings = [page.getByRole('group', { name: '選股結果顯示方式' }), page.getByRole('combobox', { name: '選股結果欄位' }),
+    page.getByRole('button', { name: '管理自選清單' }), page.locator('.screener-scope'), page.locator('.screener-meta'), page.locator('.screener-note')];
+  for (const setting of settings) await expect(setting).toHaveCount(0);
+  await expect(more).toHaveAttribute('aria-expanded', 'false');
+  const closed = (await row.boundingBox())!.y - (await page.locator('#main').boundingBox())!.y;
+  await info.attach('first-row', { body: String(closed) });
+  expect(closed).toBeLessThanOrEqual(300);
+  // The result count and the market switch stay in sight.
+  await expect(page.locator('.screener-result-scope .result-count')).toBeVisible();
+  await more.click();
+  await expect(more).toHaveAttribute('aria-expanded', 'true');
+  for (const setting of settings) await expect(setting).toBeVisible();
+  await expectNoSideScroll(page);
+  await page.screenshot({ path: info.outputPath('screener-layout-more-ipad-portrait.png'), scale: 'css' });
+  await page.getByRole('button', { name: '精簡', exact: true }).click();
+  await expect(page.locator('.screener-body')).toHaveAttribute('data-density', 'compact');
+  await page.locator('.screener-note').click();
+  await expect(page.locator('.screener-note > span')).toBeVisible();
+  await expectNoSideScroll(page);
+  await more.click();
+  await expect(page.locator('#screener-more')).toHaveCount(0);
+  // Phones and desktops have no such button: their settings stay where they were.
+  for (const [width, height] of [[390, 844], [1440, 900]] as const) {
+    await page.setViewportSize({ width, height });
+    await expect(more).toHaveCount(0);
+    for (const index of [0, 2, 3, 4, 5]) await expect(settings[index]!).toHaveCount(1);
+  }
+  await page.setViewportSize({ width: 834, height: 1194 });
+  await openScreenerMore(page);
+});
 
 test('a MEXC link without a pair keeps the page margins and a normal button', async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });

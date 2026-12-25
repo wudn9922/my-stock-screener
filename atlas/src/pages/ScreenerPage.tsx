@@ -28,11 +28,11 @@ import { accessState } from '../auth/access';
 import { getStorageContextKey } from '../auth/storage';
 import { CloudRestoreNotice } from '../watchlists/CloudRestoreNotice';
 import { useStockParameters } from '../cloud/useStockParameters';
-import { useCompactLayout } from '../ui/useCompactLayout';
+import { useCompactLayout, useWideCompactLayout } from '../ui/useCompactLayout';
 import { ScreenerGroups, useScreenerGroup } from './ScreenerGroups';
 import { useScreenerResults } from './useScreenerResults';
 import { screenerToolbar } from './ScreenerToolbar';
-import { ScreenerResultSummary } from './ScreenerResultSummary';
+import { ScreenerResultSummary, ScreenerSourceMeta, ScreenerSourceNote, ScreenerViewControls } from './ScreenerResultSummary';
 import { ScreenerResultList } from './ScreenerResultList';
 import '../ui/research.css';
 import './screener-overview.css';
@@ -87,11 +87,13 @@ function ScreenerView({
   const [listName, setListName] = useState('');
   const [saveError, setSaveError] = useState<string | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
   const [explainSymbol, setExplainSymbol] = useState("");
   const [draftNeedsGrowth, setDraftNeedsGrowth] = useState(false);
   const [pe, setPe] = useState<Record<string, PeFigures>>({});
   const filterButtonRef = useRef<HTMLButtonElement>(null);
   const compact = useCompactLayout();
+  const tablet = useWideCompactLayout();
   const pageActive = usePageActive();
   // The 台股｜美股 switch returns to the group last shown in that market.
   const lastGroupOf = useRef<Partial<Record<UniverseMarketKey, string>>>({});
@@ -210,6 +212,7 @@ function ScreenerView({
     setListName, saveError, setSaveError, filters, query, setQuery, navigate, filterButtonRef, sheetOpen,
     setSheetOpen, groupPending, headDate, scopedResults, resultCount, setSort: next => { columns.reset(); setSort(next); },
   });
+  const changeDisplay = (mode: ScreenerDisplayMode) => { columns.reset(); setDisplayMode(mode); };
   const changes = (
     <ScreenerComparison
       source={source} results={results} group={group} filters={filters} query={query}
@@ -224,11 +227,15 @@ function ScreenerView({
         source={source} group={group} compact={compact} headDate={headDate} reportDay={reportDay}
         filterText={filterText} fixedDailyGroup={fixedDailyGroup} scopedResults={scopedResults}
         switchMarket={switchMarket} changeGroup={changeGroup} navigate={navigate} changes={changes}
+        tablet={tablet} moreOpen={moreOpen} setMoreOpen={setMoreOpen}
+        viewControls={!charts && <ScreenerViewControls density={density} displayMode={displayMode} setDisplayMode={changeDisplay} />}
+        sourceNotes={<><ScreenerSourceMeta data={universeMarketData} />
+          <ScreenerSourceNote data={universeMarketData} open={noteOpen} setOpen={setNoteOpen} /></>}
       />
       {tools}
-      <ScreenerResultSummary density={density}
+      <ScreenerResultSummary tablet={tablet} density={density}
         source={source} results={results} compact={compact} filters={filters} setFilters={setFilters}
-        setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={mode=>{columns.reset();setDisplayMode(mode)}}
+        setView={setView} charts={charts} displayMode={displayMode} setDisplayMode={changeDisplay}
         scopedResults={scopedResults} fixedDailyGroup={fixedDailyGroup} reportDay={reportDay}
         resultCount={resultCount} groupDateText={groupDateText}
         universePending={universePending} noteOpen={noteOpen} setNoteOpen={setNoteOpen} openChart={openChart}
@@ -272,7 +279,7 @@ function ScreenerView({
         onClose={closeSheet}
       />
     </div>
-    {/* Phone and tablet: below the list (which fills the screen above the dock), before the page footer. */}
+    {/* Phone and tablet: below the list, before the page footer. */}
     {compact && changes}
     {compact && <SignalOutcomesCard market={market} />}
     </>

@@ -11,9 +11,7 @@ for (const short of [false, true]) test(`screener data health follows the virtua
   await page.goto('./?page=screener&group=tw_all');
   const list = resultScroller(page); await expect(list).toBeVisible();
   await expect(page.locator('.screener-row').first()).toBeVisible();
-  if (page.viewportSize()!.width <= 600) {
-    expect(await page.locator('.screener-list').evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
-  }
+  expect(await page.locator('.screener-list').evaluate(el => el.scrollHeight - el.clientHeight)).toBe(0);
   // The virtualized rows must remain reachable via their actual scroll owner.
   expect(await list.evaluate(el => el.scrollHeight)).toBeGreaterThan(await list.evaluate(el => el.clientHeight));
   await list.evaluate(el => { el.scrollTop = 2000; });
@@ -69,7 +67,7 @@ test('[b14-b] detailed desktop rows add RS, compact remains simpler', async ({ p
   await expect(row.locator('.row-rs')).toHaveCount(0);
 });
 
-test('screener comparison preserves usable portrait tablet list and the existing phone scroll owner', async ({ page }, info) => {
+test('the screener list scrolls with the page at every size and ends clear of the dock', async ({ page }, info) => {
   await mockSite(page, { report: buildReport(200) });
   await page.route('**/report/screener-history/index.json', route =>
     route.fulfill({ json: { version: 1, markets: { TW: ['2026-10-07', '2026-10-08'], US: [] } } }));
@@ -79,18 +77,35 @@ test('screener comparison preserves usable portrait tablet list and the existing
     await expect(page.locator('.screener-delta')).toBeVisible();
     await expect(page.locator('.screener-row').first()).toBeVisible();
     await settleLayout(page);
+    const main = page.locator('#main');
+    await main.evaluate(node => { node.scrollTop = 0; });
+    const first = await page.locator('.screener-row').first().boundingBox();
     const result = await page.locator('.screener-list').evaluate(node => ({
       height: Math.round(node.getBoundingClientRect().height), overflow: node.scrollHeight - node.clientHeight,
-      bottom: node.getBoundingClientRect().bottom, dock: document.querySelector('.screener-dock')?.getBoundingClientRect().top,
     }));
-    await info.attach(`screener-${width}x${height}-dimensions`, { body: JSON.stringify(result), contentType: 'application/json' });
-    if (width > 600 && width < 1100) {
-      expect(result.height).toBeGreaterThan(500);
-      expect(result.dock).toBeDefined();
-      expect(result.dock! - result.bottom).toBeGreaterThanOrEqual(0);
-      expect(result.dock! - result.bottom).toBeLessThan(30);
-      expect(result.overflow).toBeGreaterThan(0);
-    }
-    if (width <= 600) expect(result.overflow).toBe(0);
+    await info.attach(`screener-${width}x${height}-dimensions`, { body: JSON.stringify({ ...result, first: first!.y }), contentType: 'application/json' });
+    // No scroll box of its own: every row takes its place on the page.
+    expect(result.overflow).toBeLessThanOrEqual(0);
+    expect(result.height).toBeGreaterThan(height * 2);
+    await main.evaluate(node => { node.scrollTop = node.scrollHeight; });
+    await settleLayout(page);
+    const end = await page.evaluate(() => ({
+      list: document.querySelector('.screener-list')!.getBoundingClientRect().bottom,
+      last: [...document.querySelectorAll('.screener-row')].at(-1)!.getBoundingClientRect().bottom,
+      dock: document.querySelector('.screener-dock')?.getBoundingClientRect().top ?? innerHeight,
+    }));
+    // Phone cards keep a small gap after each row.
+    expect(Math.abs(end.list - end.last)).toBeLessThanOrEqual(6);
+    expect(end.last).toBeLessThanOrEqual(end.dock + 1);
+    // The search, the filters and the column names stay above the rows.
+    await main.evaluate(node => { node.scrollTop = 1500; });
+    await settleLayout(page);
+    const pinned = await page.evaluate(() => {
+      const rect = (selector: string) => document.querySelector(selector)!.getBoundingClientRect();
+      return { main: rect('#main').top, tools: rect('.screener-tools').top, toolsEnd: rect('.screener-tools').bottom, head: rect('.screener-head').top };
+    });
+    expect(Math.abs(pinned.tools - pinned.main)).toBeLessThanOrEqual(1);
+    expect(Math.abs(pinned.head - pinned.toolsEnd)).toBeLessThanOrEqual(1);
+    await main.evaluate(node => { node.scrollTop = 0; });
   }
 });
