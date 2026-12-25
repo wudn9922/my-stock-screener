@@ -29,7 +29,8 @@ const INDEX_FUTURES = new Map([
 const WORLD_FUTURES = new Map([
   // USD per troy ounce. One XAUT is one fine troy ounce of gold.
   // https://www.mexc.com/futures/XAU_USDT and https://www.mexc.com/tokens/XAUT
-  ['XAU_USDT', 'CMD-GOLD'], ['XAUT_USDT', 'CMD-GOLD'],
+  // PAXG is also one fine troy ounce: https://www.paxos.com/pax-gold
+  ['XAU_USDT', 'CMD-GOLD'], ['XAUT_USDT', 'CMD-GOLD'], ['PAXG_USDT', 'CMD-GOLD'],
   // https://defillama.com/rwa/perps/contract/mexc:silver_usdt
   ['SILVER_USDT', 'CMD-SILVER'],
   // USD per barrel: https://www.mexc.com/futures/USOIL_USDT (WTI) and
@@ -37,6 +38,10 @@ const WORLD_FUTURES = new Map([
   ['USOIL_USDT', 'CMD-WTI'], ['UKOIL_USDT', 'CMD-BRENT'],
   // USD per pound: https://www.mexc.com/futures/COPPER_USDT
   ['COPPER_USDT', 'CMD-COPPER'],
+  // USD per MMBtu, MEXC's GAS(NG): https://www.mexc.com/futures/NGAS_USDT
+  ['NGAS_USDT', 'CMD-GAS'],
+  // USD per euro. JPY_USDT is USD per yen, the inverse of Atlas's USD/JPY, so it keeps its own chart.
+  ['EUR_USDT', 'FX-EURUSD'],
   ['BTC_USDT', 'CRYPTO-BTCUSDT'],
 ]);
 // https://www.mexc.com/exchange/XAUT_USDT

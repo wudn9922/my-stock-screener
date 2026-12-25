@@ -36,7 +36,10 @@ def probe(entry):
             detail = f'{len(fair)} fair prices; ' + json.dumps({pair: fair.get(pair) for pair in PAIRS}) + '; stock names: ' + json.dumps(
                 {pair: price for pair, price in fair.items() if pair.endswith('STOCK_USDT') or pair in SHORT})
         elif kind == 'us-prices':
-            detail = json.dumps(c.us_quotes(json.loads(raw), datetime.now(timezone.utc)))
+            detail = json.dumps(c.last_quotes(json.loads(raw), datetime.now(timezone.utc)))
+        elif kind in ('.TW', '.TWO'):
+            _, _, code_field, name_field, _ = next(source for source in c.TAIWAN if source[4] == kind)
+            detail = json.dumps(list(c.taiwan_companies(raw, code_field, name_field, kind).items())[-12:], ensure_ascii=True)
         elif kind == 'issuer':
             detail = f'{len(c.issuer_tokens(json.loads(raw)))} verified token addresses'
         elif kind == 'listings':
@@ -65,6 +68,7 @@ if __name__ == '__main__':
         ('MEXC announcements', c.LISTINGS, 'listings'), ('Ondo issuer', c.ONDO, 'issuer'),
         ('Nasdaq market', c.NYSE_NASDAQ + 'nasdaqlisted.txt', 'directory'),
         ('Nasdaq other exchanges', c.NYSE_NASDAQ + 'otherlisted.txt', 'directory'),
+        *[(label, url, suffix) for label, url, _, _, suffix in c.TAIWAN],
         ('MEXC public ANT product', c.ORIGIN + '/futures/ANTHROPIC_USDT', 'product'),
     ]
     with ThreadPoolExecutor(max_workers=4) as pool:

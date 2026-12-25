@@ -26,6 +26,11 @@ TICKERS = 'https://api.mexc.com/api/v1/contract/ticker'
 QUOTES = 'https://query1.finance.yahoo.com/v7/finance/spark?range=1d&interval=1d&symbols='
 ONDO = 'https://raw.githubusercontent.com/ondoprotocol/ondo-global-markets-token-list/main/tokenlist.json'
 NYSE_NASDAQ = 'https://www.nasdaqtrader.com/dynamic/SymDir/'
+# Listed Taiwan companies with their registered English short names: source label, URL, code and name fields, suffix.
+TAIWAN = (
+    ('twse-directory', 'https://openapi.twse.com.tw/v1/opendata/t187ap03_L', '公司代號', '英文簡稱', '.TW'),
+    ('tpex-directory', 'https://www.tpex.org.tw/openapi/v1/mopsfin_t187ap03_O', 'SecuritiesCompanyCode', 'Symbol', '.TWO'),
+)
 PATH = Path('docs/report/mexc-equity-catalog.json')
 CLIENT = Path(__file__).resolve().parents[1] / 'atlas/src/holdings'
 ARTICLE = re.compile(r'/announcements/article/[a-z0-9-]{1,180}-[0-9]{8,20}')
@@ -43,13 +48,15 @@ AMBIGUOUS_FUTURES = {'ARGXSTOCK_USDT'}
 PRICE_LIMIT, AMBIGUOUS_PRICE_LIMIT = 0.05, 0.02
 MAX_QUOTE_AGE = 5 * 86400  # The longest US market closure, plus the hours until this job.
 US_STOCK = {'mc-trade-zone-Stock', 'mc-trade-zone-usstocks'}
+US_FUND = {'mc-trade-zone-Stock', 'mc-trade-zone-ETF'}  # No country tag: only the dollar price tells whose fund it is.
+TW_STOCK = {'mc-trade-zone-Stock', 'mc-trade-zone-twstocks'}
 STOCK_LIKE = {'mc-trade-zone-Stock', 'mc-trade-zone-tradfi'}
 CORE = {'spot': {'BTC/USDT', 'ETH/USDT', 'AAPLON/USDT'}, 'futures': {'BTC_USDT', 'ETH_USDT', 'AAPLSTOCK_USDT'}}
 MAX_ROWS = 3000
 MAX_SOURCE_BYTES = 16 * 1024 * 1024
 MAX_NOTICES = 12
 MAX_PRODUCTS = 12
-MAX_QUOTES = 200
+MAX_QUOTES = 400
 MAX_REPORT = 512_000
 
 
@@ -288,18 +295,18 @@ def positive(value):
     return number if 0 < number < 1e12 else None
 
 
-def us_quotes(doc, now):
-    """Last US trade of each symbol, in US dollars. Another currency, instrument type or an old trade is no evidence."""
+def last_quotes(doc, now, currency='USD', kinds=('EQUITY', 'ETF')):
+    """Last trade of each symbol. Another currency, instrument type or an old trade is no evidence."""
     spark = doc.get('spark') if isinstance(doc, dict) else None
     rows = spark.get('result') if isinstance(spark, dict) else None
     if not isinstance(rows, list):
-        raise InvalidSource('unrecognized US price list')
+        raise InvalidSource('unrecognized stock price list')
     result = {}
     for row in rows:
         try:
             meta = row['response'][0]['meta']
             symbol, when = meta['symbol'], meta['regularMarketTime']
-            if (symbol == row['symbol'] and meta['currency'] == 'USD' and meta['instrumentType'] in ('EQUITY', 'ETF')
+            if (symbol == row['symbol'] and meta['currency'] == currency and meta['instrumentType'] in kinds
                     and 0 <= now.timestamp() - when <= MAX_QUOTE_AGE and (price := positive(meta['regularMarketPrice']))):
                 result[symbol] = price
         except (KeyError, IndexError, TypeError):
@@ -314,6 +321,31 @@ def listed_ticker(name, listed):
     return next((ticker for ticker in (name, name.replace('.', '-'), f'{name[:-1]}-{name[-1:]}') if ticker in listed), None)
 
 
+def base_ticker(row, listed):
+    """The listed ticker a live contract names, by its base name or, when MEXC repeats the contract id there, by that id."""
+    name = row.get('baseCoinName')
+    if ticker := listed_ticker(name, listed):
+        return ticker
+    base = str(row.get('symbol')).removesuffix('_USDT')
+    return listed_ticker(base.removesuffix('STOCK'), listed) if name == base and base.endswith('STOCK') else None
+
+
+def english_key(name):
+    return re.sub(r'[^a-z0-9]', '', name.casefold()) if isinstance(name, str) else ''
+
+
+def taiwan_companies(raw, code_field, name_field, suffix):
+    rows = json.loads(raw)
+    result = {}
+    for row in rows if isinstance(rows, list) else ():
+        code, name = (row.get(code_field), row.get(name_field)) if isinstance(row, dict) else (None, None)
+        if isinstance(code, str) and TW_TICKER.fullmatch(code.strip() + suffix) and english_key(name):
+            result[code.strip() + suffix] = name.strip()[:250]
+    if len(result) < 500:
+        raise InvalidSource('partial Taiwan directory')
+    return result
+
+
 def client_links():
     """Contracts the page links from its own reviewed lists, so they are not reported as gaps."""
     try:
@@ -325,17 +357,21 @@ def client_links():
             | set(re.findall(r"\['([A-Z0-9]+_USDT)', '[^'_]+'\]", others)))
 
 
+def plates(row):
+    tags = row.get('conceptPlate')
+    return {tag for tag in tags if isinstance(tag, str)} if isinstance(tags, list) else set()
+
+
 def unlinked_contracts(rows, active, linked):
     """Open stock-like contracts with no Atlas chart, so a gap shows in the published file before anyone clicks it."""
     result = []
     for row in rows:
-        tags = row.get('conceptPlate')
-        tags = [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else []
-        if row.get('symbol') in active and row['symbol'] not in linked and STOCK_LIKE & set(tags):
+        tags = plates(row)
+        if row.get('symbol') in active and row['symbol'] not in linked and STOCK_LIKE & tags:
             name = row.get('baseCoinName')
             result.append({'pair': row['symbol'],
                            'name': name if isinstance(name, str) and re.fullmatch(r'[A-Za-z0-9.&() -]{1,30}', name) else None,
-                           'tags': sorted(tag for tag in set(tags) if re.fullmatch(r'mc-trade-zone-[A-Za-z0-9_-]{1,40}', tag))[:10]})
+                           'tags': sorted(tag for tag in tags if re.fullmatch(r'mc-trade-zone-[A-Za-z0-9_-]{1,40}', tag))[:10]})
     return sorted(result, key=lambda row: row['pair'])
 
 
@@ -417,7 +453,7 @@ SAFE_VERDICTS = frozenset({
     'MEXC catalogue omitted liquid baseline pairs', 'incomplete Ondo issuer list', 'invalid Ondo token row',
     'insufficient verified Ethereum Ondo issuer entries', 'invalid previous catalogue', 'invalid previous catalogue item',
     'invalid previous pair identity', 'no verified equity route evidence within the output budget',
-    'incomplete MEXC price list', 'unrecognized US price list',
+    'incomplete MEXC price list', 'unrecognized stock price list', 'partial Taiwan directory',
     'catalogue date regressed', 'verified catalogue exceeded the output budget', 'invalid previous verification date',
 })
 
@@ -542,36 +578,68 @@ def build(getter, now, previous):
     # Accept non-standard identifiers (e.g. ANTHROPIC instead of ANTSTOCK) only when the exchange tags the live
     # contract as a US stock, names one listed ticker twice, and either trades at that ticker's price or, without
     # a price to compare, has a product page with that ticker's unique listed issuer.
-    named, eligible = [], []
+    named, taiwan_named, eligible = [], [], []
     classes = {}
     for ticker, name in listed.items():
         if company := issuer_class(name):
             classes.setdefault(company, set()).add(ticker)
     for row in (fut_data[1] if fut_data else ()):
-        pair, name, tags = row.get('symbol'), row.get('baseCoinName'), row.get('conceptPlate')
-        ticker = listed_ticker(name, listed)
-        if (ticker is None or pair not in futures or ('futures', pair) in candidates
-                or row.get('displayNameEn') != f'{name}_USDT PERPETUAL'
-                or not isinstance(tags, list) or not US_STOCK.issubset(tag for tag in tags if isinstance(tag, str))):
+        pair, name = row.get('symbol'), row.get('baseCoinName')
+        tags = plates(row)
+        if pair not in futures or ('futures', pair) in candidates:
             continue
+        if TW_STOCK <= tags:
+            taiwan_named.append((pair, english_key(name)))
+            continue
+        ticker = base_ticker(row, listed)
+        if ticker is None or not (US_STOCK <= tags or US_FUND <= tags):
+            continue
+        own_name = pair == re.sub(r'[.-]', '', ticker) + 'STOCK_USDT' and US_STOCK <= tags and pair not in AMBIGUOUS_FUTURES
+        titled = (US_STOCK <= tags and listed_ticker(name, listed) == ticker
+                  and row.get('displayNameEn') == f'{name}_USDT PERPETUAL')
         # The exchange itself names this US ticker four ways: contract id, base name, title and market tags.
         # The product page adds nothing, and its 12-a-day budget left most stocks (AT&T) on the crypto chart.
-        if pair == re.sub(r'[.-]', '', ticker) + 'STOCK_USDT' and pair not in AMBIGUOUS_FUTURES:
+        if own_name and titled:
             candidates[('futures', pair)] = {(ticker, futures[pair], reference[ticker])}
             if ('futures', pair) not in prior:
                 continue
         old = prior.get(('futures', pair), {})
         if (old.get('symbol'), old.get('identity'), old.get('security')) != (ticker, futures[pair], reference[ticker]):
-            named.append((pair, ticker))
-    fair = (read('mexc-prices', TICKERS, lambda raw: fair_prices(json.loads(raw))) or {}) if named else {}
-    wanted = sorted({ticker for pair, ticker in named if pair in fair})[:MAX_QUOTES]
-    quotes = {}
-    for start in range(0, len(wanted), 20):
-        batch = read('us-prices', QUOTES + ','.join(wanted[start:start + 20]), lambda raw: us_quotes(json.loads(raw), now))
-        if batch is None:
-            break
-        quotes.update(batch)
-    for pair, ticker in named:
+            named.append((pair, ticker, own_name, titled))
+    taiwan, taiwan_down = {}, False
+    if taiwan_named or any(TW_TICKER.fullmatch(row['stock']) for row in prior.values()):
+        for label, url, code_field, name_field, suffix in TAIWAN:
+            found = read(label, url, lambda raw, f=(code_field, name_field, suffix): taiwan_companies(raw, *f))
+            taiwan_down |= found is None
+            taiwan.update(found or {})
+    reference.update(taiwan)
+    by_name = {}
+    for symbol, name in taiwan.items():
+        by_name.setdefault(english_key(name), []).append(symbol)
+    # A contract named exactly like one listed Taiwan company; its price in Taiwan dollars must agree below.
+    taiwan_named = [(pair, by_name[name][0]) for pair, name in taiwan_named if len(by_name.get(name, ())) == 1
+                    and (prior.get(('futures', pair), {}).get('symbol'), prior.get(('futures', pair), {}).get('identity'))
+                    != (by_name[name][0], futures[pair])]
+    fair = (read('mexc-prices', TICKERS, lambda raw: fair_prices(json.loads(raw))) or {}) if named or taiwan_named else {}
+
+    def prices(label, symbols, **kind):
+        result, wanted = {}, sorted(symbols)[:MAX_QUOTES]
+        for start in range(0, len(wanted), 20):
+            batch = read(label, QUOTES + ','.join(wanted[start:start + 20]), lambda raw: last_quotes(json.loads(raw), now, **kind))
+            if batch is None:
+                break
+            result.update(batch)
+        return result
+
+    if taiwan_named := [(pair, symbol) for pair, symbol in taiwan_named if pair in fair]:
+        rate = prices('usd-twd', {'TWD=X'}, currency='TWD', kinds=('CURRENCY',)).get('TWD=X')
+        local = prices('taiwan-prices', {symbol for _, symbol in taiwan_named}, currency='TWD') if rate else {}
+        for pair, symbol in taiwan_named:
+            if symbol in local and abs(fair[pair] * rate / local[symbol] - 1) <= PRICE_LIMIT:
+                candidates[('futures', pair)] = {(symbol, futures[pair], reference[symbol])}
+                proved.add(('futures', pair))
+    quotes = prices('us-prices', {ticker for pair, ticker, *_ in named if pair in fair})
+    for pair, ticker, own_name, titled in named:
         if pair in fair and ticker in quotes:
             # A different instrument with the same letters trades at a different price. After a sharp move or a
             # split the prices also differ: the contract stays unlinked until a later day agrees.
@@ -579,7 +647,9 @@ def build(getter, now, previous):
             if abs(fair[pair] / quotes[ticker] - 1) <= limit:
                 candidates[('futures', pair)] = {(ticker, futures[pair], reference[ticker])}
                 proved.add(('futures', pair))
-        elif (pair not in AMBIGUOUS_FUTURES and ('futures', pair) not in candidates
+        elif own_name:  # No price to contradict MEXC's own US-stock tag and contract id (CATSTOCK, named CATSTOCK).
+            candidates.setdefault(('futures', pair), {(ticker, futures[pair], reference[ticker])})
+        elif (titled and pair not in AMBIGUOUS_FUTURES and ('futures', pair) not in candidates
                 and prior.get(('futures', pair), {}).get('identity') != futures[pair]
                 and classes.get(issuer_class(listed[ticker])) == {ticker}):
             eligible.append((pair, ticker))
@@ -612,6 +682,13 @@ def build(getter, now, previous):
             candidates[key] = {(row['stock'], row['identity'], row['security'])}
         if market == 'spot' and pair in spot and spot[pair] in ('', row['identity']):
             add_spot(pair, row['identity'])
+
+    def directory_answers(stock):
+        """Whether the directory that would list this stock was read, so that its absence means something."""
+        if TW_TICKER.fullmatch(stock):
+            return stock in taiwan or not taiwan_down
+        return stock in listed or both_directories
+
     result, updated, held_rows = [], set(), {'futures': [], 'spot': []}
     as_of = now.astimezone(ZoneInfo('Asia/Taipei')).date().isoformat()
     for key in sorted(candidates.keys() | prior.keys()):
@@ -642,7 +719,7 @@ def build(getter, now, previous):
             contradicted = (len(evidence) > 1 or (has_exchange and (
                 pair not in exchange or exchange[pair] not in (
                     (old['identity'],) if market == 'futures' else ('', old['identity']))))
-                or (old['stock'] in listed or both_directories) and reference.get(old['stock']) != old['security']
+                or directory_answers(old['stock']) and reference.get(old['stock']) != old['security']
                 or market == 'spot' and issuer is not None and
                 {s.removesuffix('on').upper() for s in issuer.get(old['identity'], ())} != {old['stock']})
             if contradicted:

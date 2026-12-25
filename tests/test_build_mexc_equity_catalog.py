@@ -229,6 +229,55 @@ class MexcCatalogueTest(unittest.TestCase):
         untagged, built = self.futures_of(get)
         self.assertEqual((untagged, built['unlinked']), ({'ALKSSTOCK_USDT': 'ALKS'}, []))
 
+    def tagged(self, contracts, quotes, tags):
+        """priced(), with each contract's own market tags and the Taiwan directories."""
+        inputs, get = self.priced(contracts, quotes)
+        doc = json.loads(inputs[mexc.FUTURES])
+        for row in doc['data']:
+            if row['symbol'] in tags:
+                row['conceptPlate'] = ['mc-trade-zone-' + tag for tag in tags[row['symbol']].split()]
+        inputs[mexc.FUTURES] = json.dumps(doc)
+        for _, url, code, name, _ in mexc.TAIWAN:
+            inputs[url] = json.dumps([{code: str(5000 + i), name: f'Company {i}'} for i in range(600)] + (
+                [{code: '2454', name: 'MediaTek'}, {code: '2330', name: 'TSMC'}] if 'twse' in url else [{code: '6488', name: 'GWC'}]))
+        return inputs, get
+
+    def test_contracts_mexc_names_after_themselves_and_funds_without_a_country_tag_are_linked(self):
+        # Live fields of 2026-12-25: CATSTOCK's base name is CATSTOCK, not CAT; ETFs carry no US tag.
+        us, fund = 'Stock tradfi usstocks', 'ETF Stock stockindex tradfi'
+        contracts = {'CATSTOCK_USDT': ('CATSTOCK', '588.59'), 'FSTOCK_USDT': ('FSTOCK', None), 'CSTOCK_USDT': ('CSTOCK', '5'),
+                     'SOXL_USDT': ('SOXL', '38.17'), 'BOTSTOCK_USDT': ('BOT', '24.54'), 'EWT_USDT': ('EWT', None),
+                     'HANMISTOCK_USDT': ('HANMI', '90')}
+        quotes = {'CAT': (588.78, {}), 'C': (112.22, {}), 'SOXL': (38.77, {}), 'BOT': (24.67, {}), 'EWT': (90, {})}
+        tags = dict.fromkeys(contracts, us) | dict.fromkeys(('SOXL_USDT', 'BOTSTOCK_USDT', 'EWT_USDT'), fund)
+        inputs, get = self.tagged(contracts, quotes, tags)
+        inputs[mexc.NYSE_NASDAQ + 'otherlisted.txt'] += ''.join(
+            f'\n{ticker}|{ticker} Holdings Common Stock|N|N' for ticker in ('CAT', 'F', 'C', 'SOXL', 'BOT', 'EWT'))
+        linked, built = self.futures_of(get)
+        # Without a price only MEXC's own US-stock tag and contract id decide; a fund or a contrary price never links.
+        self.assertEqual(linked, {'ALKSSTOCK_USDT': 'ALKS', 'CATSTOCK_USDT': 'CAT', 'FSTOCK_USDT': 'F',
+                                  'SOXL_USDT': 'SOXL', 'BOTSTOCK_USDT': 'BOT'})
+        self.assertEqual([row['pair'] for row in built['unlinked']], ['CSTOCK_USDT', 'EWT_USDT', 'HANMISTOCK_USDT'])
+        # The next day needs no price at all.
+        inputs[mexc.TICKERS] = '{}'
+        self.assertEqual(self.futures_of(get, built)[0]['SOXL_USDT'], 'SOXL')
+
+    def test_taiwan_contracts_link_by_registered_english_name_and_local_price(self):
+        contracts = {'MTKSTOCK_USDT': ('MEDIATEK', '106.95'), 'GWCSTOCK_USDT': ('GWC', '12'), 'TWSTOCK_USDT': ('TSMC', '324')}
+        local = {'currency': 'TWD', 'instrumentType': 'EQUITY'}
+        quotes = {'2454.TW': (3515, local), '6488.TWO': (398, local), '2330.TW': (2120, local),
+                  'TWD=X': (32.984, {'currency': 'TWD', 'instrumentType': 'CURRENCY'})}
+        inputs, get = self.tagged(contracts, quotes, dict.fromkeys(contracts, 'Stock tradfi twstocks'))
+        linked, built = self.futures_of(get)
+        # 324 is the US ADR's price (five shares), not TSMC's Taiwan share.
+        self.assertEqual(linked, {'ALKSSTOCK_USDT': 'ALKS', 'MTKSTOCK_USDT': '2454.TW', 'GWCSTOCK_USDT': '6488.TWO'})
+        # A day without prices or without the Taiwan lists keeps the links.
+        for gone in ((mexc.TICKERS,), tuple(source[1] for source in mexc.TAIWAN)):
+            with self.subTest(gone=gone):
+                later = self.futures_of(lambda url, down=gone: '{}' if url in down else get(url), built)
+                self.assertEqual({pair: later[0][pair] for pair in ('MTKSTOCK_USDT', 'GWCSTOCK_USDT')},
+                                 {'MTKSTOCK_USDT': '2454.TW', 'GWCSTOCK_USDT': '6488.TWO'})
+
     def test_old_quotes_wrong_types_and_outages_are_no_price_evidence(self):
         for change in ({'regularMarketTime': int(NOW.timestamp()) - 6 * 86400}, {'instrumentType': 'CRYPTOCURRENCY'},
                        {'symbol': 'GLD'}, {'regularMarketPrice': 'NaN'}, {'regularMarketPrice': 66}):
