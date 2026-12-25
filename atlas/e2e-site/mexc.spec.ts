@@ -1125,7 +1125,8 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   });
   let state: 'missing' | 'valid' | 'invalid' | 'outage' = 'missing';
   const seen: string[] = [];
-  await page.route('**/report/mexc-equity-catalog.json', route => {
+  const catalogUrl = '**/report/mexc-equity-catalog.json';
+  await page.route(catalogUrl, route => {
     const request = route.request();
     expect(request.method()).toBe('GET');
     expect(new URL(request.url()).search).toBe('');
@@ -1152,7 +1153,13 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   await expect(symbol('ARGXSTOCK_USDT')).toHaveAttribute('title', '開啟 MEXC 圖表（尚無可確認的上市股票對照）');
   for (const status of ['invalid', 'outage'] as const) {
     state = status;
+    // The link already has the expected title. Wait for the body before advancing
+    // the clock again, or the next refresh can reuse the still-pending request.
+    const response = page.waitForResponse(catalogUrl);
     await tick(page, f, 5 * 60_000 + 10);
+    const result = await response;
+    expect(result.status()).toBe(status === 'invalid' ? 200 : 503);
+    if (status === 'invalid') expect(await result.finished()).toBeNull();
     await expect.poll(() => seen.at(-1)).toBe(status);
     await expect(symbol('ALKSSTOCK_USDT')).toHaveAttribute('title', '開啟 ALKS 個股圖表');
   }

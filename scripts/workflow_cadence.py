@@ -16,7 +16,7 @@ RESEARCH_SEC_ONLY_CRON = "23 9 * * 2-6"
 # the scheduled collector need not install a YAML dependency to read the catalog.
 SCHEDULES = {
     "breadth-calibration.yml": ("市場寬度參數校準", ("0 8 1 1,4,7,10 *",)),
-    "conservative-pe-ai.yml": ("保守本益比 AI", ("17 3 * * *", "43 15 * * *")),
+    "conservative-pe-ai.yml": ("保守本益比 AI", ("17 3 * * *", "17 9 * * *", "43 15 * * *")),
     "daily-watchdog.yml": ("每日報告健康檢查", ("23 17 * * *",)),
     "startup-failure-watchdog.yml": ("排程啟動失敗監控", ("43 */3 * * *",)),
     "data-status.yml": ("資料狀態", ("35 0 * * *", "35 10 * * *", "35 15 * * *")),

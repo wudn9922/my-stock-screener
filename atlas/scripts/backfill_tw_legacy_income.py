@@ -1,7 +1,7 @@
 """Append-only 2011/12 TW ROC GAAP sidecars. Never an input to IFRS series/valuation.
 
 One public MOPS market-period per Taipei day (16 total). After the first sweep
-of a venue, at most five anonymous FinMind calls/day, even when one table is late.
+of a venue, at most 40 anonymous FinMind calls/day (the roster takes weeks, not a year), even when one table is late.
 Nothing here updates financials/*.json, growth.json or a valuation file.
 """
 import argparse
@@ -26,7 +26,7 @@ YEARS = (2011, 2012)
 VENUES = {'sii': ('TW', '上市'), 'otc': ('TWO', '上櫃')}
 # Annual facts first; later load the remaining issued quarterly YTD statements.
 TABLES = [(m, y, q) for q in (4, 1, 2, 3) for y in YEARS for m in VENUES]
-DAILY = {'mops': 1, 'finmind': 5}
+DAILY = {'mops': 1, 'finmind': 40}
 QUERY_LIMIT = 5 * 1024 * 1024
 TAIPEI = ZoneInfo('Asia/Taipei')
 SYMBOL = re.compile(r'[1-9]\d{3}\.TW(?:O)?')
@@ -278,7 +278,7 @@ def run(root, now=None, fetch=source, sleep=time.sleep):
         if not grant('finmind', sym):
             break
         try:
-            sleep(15)  # anonymous single-issuer requests only, no retry within the run
+            sleep(8)  # anonymous single-issuer requests only, no retry within the run
             data = sidecar(directory / (sym + '.json'), sym, names[sym])
             items = matched_quarters(fetch(urllib.request.Request(fm_url(sym))), sym, data['filedYtd'])
             append(directory, sym, names[sym], 'providerQuarter', items)

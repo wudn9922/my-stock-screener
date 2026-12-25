@@ -205,11 +205,13 @@ describe('scenario PE', () => {
     expect(scenarioSchema.parse(input).affectedEarningsRatio).toBe(.235);
     expect(scenarioSchema.safeParse({ ...input, generatedAt: '2027-05-20T00:00:00Z' }).success).toBe(false);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...margin, source: 'official-quarterly' }] }).success).toBe(false);
+    expect(scenarioSchema.safeParse({ ...input, scenarioRules: 1, pendingLossFigures: true }).success).toBe(true);
+    expect(scenarioSchema.safeParse({ ...input, scenarioRules: 1.5 }).success).toBe(false);
     const demand = { ...margin, kind: 'demand-drop', source: 'official-quarterly-demand' };
     expect(scenarioSchema.parse({ ...input, quantitativeCitations: [demand] }).affectedEarningsRatio).toBe(.235);
     expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...demand, source: margin.source }] }).success).toBe(false);
     for (const [kind, source] of [['margin-year', 'official-quarterly-margin-year'], ['other-income', 'official-quarterly-other-income'],
-      ['loss-year', 'official-quarterly-losses'], ['spread-year', 'official-quarterly-spread']]) {
+      ['loss-year', 'official-quarterly-losses'], ['one-off', 'official-quarterly-one-off'], ['rate-lag', 'official-quarterly-rate-lag'], ['spread-year', 'official-quarterly-spread']]) {
       const row = { ...margin, kind, source };
       expect(scenarioSchema.parse({ ...input, quantitativeCitations: [row] }).affectedEarningsRatio).toBe(.235);
       expect(scenarioSchema.safeParse({ ...input, quantitativeCitations: [{ ...row, source: margin.source }] }).success).toBe(false);

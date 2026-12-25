@@ -125,6 +125,11 @@ class FactsArchive:
         self.members = zipfile.ZipFile(path)
         self.names = set(self.members.namelist())
 
+    def checksum(self, cik):
+        """The archive's own checksum of one CIK's payload."""
+        name = f"CIK{cik10(cik)}.json"
+        return self.members.getinfo(name).CRC if name in self.names else None
+
     def company_facts(self, cik):
         """The payload of one CIK, or None when the archive has none or an unreadable one."""
         name = f"CIK{cik10(cik)}.json"

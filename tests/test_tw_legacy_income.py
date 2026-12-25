@@ -96,7 +96,7 @@ class LegacyTest(unittest.TestCase):
     def test_finmind_quota_persisted_fail_closed_and_non_tw_ignored(self):
         with tempfile.TemporaryDirectory() as t:
             root=Path(t);r=root/'docs/report';r.mkdir(parents=True)
-            symbols={f'{n}.TW':str(n) for n in range(2000,2008)}
+            symbols={f'{n}.TW':str(n) for n in range(2000,2060)}
             data={'fields':['name','symbol'],'markets':{'TW':{'rows':[[n,s] for s,n in symbols.items()]+[['某公司-KY','3022.TW']]},
                                                         'US':{'rows':[['Other','AAPL']]}}}
             (r/'universe.json').write_text(json.dumps(data));self.assertEqual(mod.roster(data),symbols)

@@ -39,6 +39,7 @@ BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
 STRESS_OUTPUT = ROOT / "docs/report/conservative-pe-stress.json"
 STRESS_HAIRCUT = 0.30
 FILING_ONLY_MAX_SHARE = 0.5  # Frozen comparison contract; not the current report policy.
+SCENARIO_RULES = 1
 PROMPT_VERSION = 3  # Existing report freshness and replacement schedule.
 PRODUCTION_EVIDENCE_POLICY = 4  # New prompt is not the reviewed dynamic-provider v3 contract.
 PROVIDER_COOLDOWN = 300
@@ -276,6 +277,23 @@ QUOTE_PAGE = re.compile(
     r"\bstock price,? news\b|\bstock price and data\b|\bstock price today\b|\blive (?:streaming )?share prices\b|"
     r"\(\$?[A-Z0-9.]{1,10}\) stock chart\s*$|\bstock quote\s*$|"
     r"【\s*\d{1,2}:\d{2}\s*即時新聞】|【[^】]{0,12}股價(?:漲幅|跌幅)】|即時股價變動|即時報價", re.I)
+
+QUOTE_WORDS = re.compile(
+    r"\b(?:stocks?|shares?|prices?|quotes?|charts?|nasdaq|nyse|amex|twse|tpex|us|incorporated|inc|ltd|corp|corporation|"
+    r"company|plc|co|today|live|streaming|data|news|and|history|trades)\b|即時|股價|走勢|報價|證交所|櫃買中心", re.I)
+
+
+def quote_page(title, source, alias, ticker):
+    text = title.removesuffix(" - " + source) if source else title
+    if QUOTE_PAGE.search(text):
+        return True
+    if SUBSTANTIVE_NEWS.search(text) or RISK_NEWS.search(text):
+        return False
+    text = text.lower().replace(alias.lower(), " ")
+    text = re.sub(r"(?<![a-z0-9])" + re.escape(ticker.lower()) + r"(?![a-z0-9])", " ", text)
+    return not re.search(r"\w", QUOTE_WORDS.sub(" ", text))
+
+
 # Law firms advertising for clients repeat one story for months and say nothing new about the company.
 CLIENT_AD = re.compile(
     r"\b(?:lost|lose) money on\b|\b(?:shareholder|investor|stock market|class action|deadline|fraud) (?:alert|reminder|notice)\b|"
@@ -531,7 +549,7 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
         day = email.utils.parsedate_to_datetime(published).date()
     except (ValueError, TypeError, AttributeError):
         return None
-    if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or QUOTE_PAGE.search(title)
+    if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or quote_page(title, source, alias, ticker)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
     matches = names_taiwan_company(alias, title) if language else names_company(alias, ticker, title)
@@ -1190,7 +1208,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -2271,6 +2289,14 @@ def build_prompt(public, news, segments, row=None):
                   "claims, cite the loss-year one alone; when it is lower lending rates or dearer deposits, the spread-year one. Use "
                   "its number as the ratio, say what the level is now and what it was in that bad year, and which loans, clients or "
                   "policies in the evidence could bring it back. Input:\n" + delimiter)
+    if any(fact["kind"] == "one-off" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A one-off quantitativeSource is computed by the program. Explain which disclosed per-share benefits may not recur. "
+                  "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
+    if any(fact["kind"] == "rate-lag" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A rate-lag quantitativeSource is computed by the program. Explain how delayed utility rates could leave added depreciation and interest unrecovered for one year. "
+                  "Cite it alone and use its number as the ratio for this risk. Input:\n" + delimiter)
     if any(fact["kind"] == "other-income" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " An other-income quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2283,7 +2309,7 @@ def build_prompt(public, news, segments, row=None):
     if any(fact["kind"] == "demand-drop" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A demand-drop quantitativeSource is computed by the program: how much yearly net earnings fall if "
-                  "revenue drops while expenses stay. When your risk is fewer or later orders, a lost customer, tougher "
+                  "revenue drops. Use the stated discount when expenses also fall. When your risk is fewer or later orders, a lost customer, tougher "
                   "competition or weaker demand, cite it instead of earnings-history, use its number as the ratio, and write the "
                   "chain in plain words: who buys less and why, 營收少多少, 淨利少多少. Say which reported figure (orders, "
                   "backlog, monthly revenue, a customer's share) makes this company exposed. Input:\n" + delimiter)
@@ -2413,6 +2439,8 @@ def build_prompt(public, news, segments, row=None):
 RISK_WORDS = (
     ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
     ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
+    ("one-off", r"一次性|退款|稅務利益"),
+    ("rate-lag", r"費率|調價|公用事業委員會|監管機關核准"),
     ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
     ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
@@ -2450,8 +2478,13 @@ def draft_faults(answer, sources, supplied):
     for row in getattr(sources, "quantitative", ()):
         sizes.setdefault("margin" if row["kind"] in ("margin-now", "margin-year") else row["kind"], row)
     cited = {row["kind"] for row in answer["quantitativeCitations"]}
-    fitting = next((sizes[kind] for kind, words in RISK_WORDS if kind in sizes and re.search(words, concern)), None)
-    if fitting and (ratio is None or cited == {"earnings-history"}):
+    matches = [kind for kind, words in RISK_WORDS if re.search(words, concern)]
+    fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
+    mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
+                or ("demand-drop" in matches and "margin" not in matches and cited and cited <= {"margin-now", "margin-year"}))
+    if mismatch:
+        fitting = sizes.get("margin" if cited == {"demand-drop"} else "demand-drop")
+    if fitting and (ratio is None or cited == {"earnings-history"} or mismatch):
         faults.append(f"your risk has its own computed size: cite {fitting['id']} ({fitting['number']}) alone, use it as the ratio "
                       "and explain it with the figures in its excerpt")
     elif ratio is None and (row := next((sizes[kind] for kind in (*SCENARIO_KINDS, "earnings-history") if kind in sizes), None)):
@@ -3234,7 +3267,7 @@ def write_report(path, public, answer, current, *, window=REFRESH_DAYS, news_rea
     scenario = None if ratio is None else baseline["eps"] * (1 - ratio)
     if scenario is not None and (not math.isfinite(scenario) or scenario < 0):
         raise Invalid("Invalid calculated EPS")
-    result = dict(version=1, promptVersion=PROMPT_VERSION, symbol=public["symbol"], generatedAt=current.isoformat(),
+    result = dict(version=1, promptVersion=PROMPT_VERSION, scenarioRules=SCENARIO_RULES, symbol=public["symbol"], generatedAt=current.isoformat(),
                   baseline=baseline, scenarioEps=scenario, **answer)
     old = None
     try:
@@ -3244,6 +3277,11 @@ def write_report(path, public, answer, current, *, window=REFRESH_DAYS, news_rea
         old = None
     # Without the news nothing was reviewed: no stamp, so the next sweep reads half a year again.
     reviewed = None if not news_read else current.date() if window > REFRESH_DAYS else half_year_reviewed(old)
+    if public.get("market") == "US":
+        from scripts import conservative_pe_sec_releases as sec_releases
+
+        if sec_releases.lender_quarter(public["symbol"]) and not sec_releases.current_lender_figures(public):
+            result["pendingLossFigures"] = True
     result["evidenceWindowDays"] = window
     if reviewed:
         result["halfYearReviewedOn"] = reviewed.isoformat()
@@ -3520,10 +3558,18 @@ def resolve_focus(names, selected):
     return chosen, unknown
 
 
+def scenario_refresh(old, company):
+    from scripts import conservative_pe_sec_releases as sec_releases
+
+    rules = old.get("scenarioRules")
+    return (type(rules) is not int or rules < SCENARIO_RULES
+            or old.get("pendingLossFigures") and sec_releases.current_lender_figures(company))
+
+
 def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None, focus=()):
     """Missing, policy/baseline changes and REFRESH_DAYS-old reports first.
 
-    focus: symbols named for a manual run, redone ahead of everything even when recent or tried today.
+    focus: symbols named for a manual run, the only stocks redone, even when recent or tried today.
 
     upgrade(old_report) -> minimum AA score or None. A current report is only
     re-analyzed after all of those, and only by a provider reaching that score;
@@ -3535,6 +3581,8 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
     candidates = []
     thresholds = {}
     for symbol, company in selected.items():
+        if focus and symbol not in focus:
+            continue
         last_attempt = state["attempted"].get(symbol, "")
         # A stock named for a manual run is redone even if an earlier run tried it this UTC day.
         if last_attempt == state["day"] and symbol not in focus:
@@ -3544,18 +3592,23 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
             candidates.append((-2, focus.index(symbol), "", 0, symbol, company))
             continue
         if recent(path, current, company["baseline"]):
-            if upgrade is None:
-                continue
             try:
                 old = json.loads(path.read_text(encoding="utf-8"))
-                need = upgrade(old)
+                if scenario_refresh(old, company):
+                    computed = any(row.get("kind") in SCENARIO_KINDS for row in old.get("quantitativeCitations", [])
+                                   if isinstance(row, dict))
+                    priority = 4 if computed and old.get("affectedEarningsRatio") is not None else 3
+                    candidates.append((priority, 0, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
+                                       symbol, company))
+                    continue
+                need = upgrade(old) if upgrade else None
             except (OSError, ValueError, KeyError, TypeError):
                 need = None
             if need is None:
                 continue
             thresholds[symbol] = need
             # Biggest available gain first, then the oldest report.
-            candidates.append((3, need, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
+            candidates.append((5, need, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
                                symbol, company))
             continue
         try:
@@ -3721,6 +3774,8 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
     swollen = quantitative.sold_business(public, current.date())
     monthly = monthly_revenue(public["symbol"], current.date()) if public["market"] == "TW" else None
     facts = ((quantitative.earnings_trend_receipts(public, current.date(), releases=releases) if swollen is None else [])
+             + (quantitative.one_off_receipts(public, current.date(), sec_releases.read_cache(
+                 sec_releases.CACHE, public["symbol"])) if swollen is None and public["market"] == "US" else [])
              + quantitative.own_size_receipts(public, current.date(), months=(monthly or {}).get("yoy"),
                                               divested=bool(why and discussion.sold_business_line(why["excerpt"])),
                                               losses=sec_releases.load_losses(public))
@@ -3795,7 +3850,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "loss-year", "spread-year", "margin-year", "demand-drop", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
@@ -3930,6 +3985,9 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 providers.min_aa = None
                 continue
             if not providers.available(wait=True):
+                stamp_now = current()
+                if providers.rows and not any(provider_available(state, row, stamp_now) for row in providers.rows.values()):
+                    counts["quota_exhausted"] = True
                 break
         except StopRun:
             break
@@ -3994,7 +4052,10 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 reason, unread = str(error), True
                 counts.setdefault("news_unavailable", {})[symbol] = reason
                 # No model was asked, so a later sweep of the same day may try this stock again.
-                if last_attempt is None:
+                report = output / (symbol + ".json")
+                if recent(report, stamp, company["baseline"]) and scenario_refresh(json.loads(report.read_text()), company):
+                    pass  # A recent report being rewritten keeps its daily reservation.
+                elif last_attempt is None:
                     state["attempted"].pop(symbol, None)
                 else:
                     state["attempted"][symbol] = last_attempt
@@ -4023,7 +4084,7 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
 
 
 def analysis_outcome(counts, *, news_recent=True):
-    """At most 20% of attempted stocks may defer invalid evidence; never mask hard failures.
+    """Allow two isolated rejections after a success, then enforce both percentage limits.
 
     A temporary news outage is judged apart: it defers stocks, and fails the run only when no
     published report has read the news for NEWS_OUTAGE_DAYS."""
@@ -4034,16 +4095,22 @@ def analysis_outcome(counts, *, news_recent=True):
         return rest if rest == "failed" else "news-outage" if news_recent else "failed"
     reviewable = len(counts.get("bounded_followup", {}))
     deferred = len(counts.get("validation_skips", {}))
-    if (deferred + reviewable) * 100 > VALIDATION_SKIP_PERCENT * counts.get("attempted", 0):
+    attempted = counts.get("attempted", 0)
+    if counts["failed"] != counts.get("capacity_failed", 0) + reviewable:
         return "failed"
-    if counts["failed"] != counts.get("capacity_failed", 0):
-        if (not counts.get("written") or not reviewable or reviewable > MINOR_FAILURE_LIMIT
-                or counts["failed"] != counts.get("capacity_failed", 0) + reviewable
-                or reviewable * 100 > MINOR_FAILURE_PERCENT * counts.get("attempted", 0)):
+    if deferred + reviewable:
+        if not counts.get("written"):
             return "failed"
+        if deferred + reviewable > MINOR_FAILURE_LIMIT and (
+                (deferred + reviewable) * 100 > VALIDATION_SKIP_PERCENT * attempted
+                or reviewable * 100 > MINOR_FAILURE_PERCENT * attempted):
+            return "failed"
+    if reviewable:
         return "bounded-followup"
     if deferred:
         return "validation-skip"
+    if counts.get("quota_exhausted") and not counts.get("attempted") and not counts["failed"]:
+        return "quota-exhausted"
     return "capacity-only" if counts["failed"] else "ok"
 
 
@@ -4275,13 +4342,16 @@ def main():
     deferred = {symbol: hold for symbol, company in eligible.items()
                 if (hold := input_holds.active(company, current.date(), sec))}
     eligible = {symbol: company for symbol, company in eligible.items() if symbol not in deferred}
+    focused_run = bool(env.get("CONSERVATIVE_PE_FOCUS", "").strip())
     focus, unknown_focus = resolve_focus(focus_symbols(), eligible)
+    if focused_run:
+        eligible = {symbol: eligible[symbol] for symbol in focus}
     if unknown_focus:
         print("Named stocks not eligible for analysis now:", ", ".join(unknown_focus))
     if focus:
-        print("Named stocks redone first:", ", ".join(focus))
+        print("Only named stocks will be redone:", ", ".join(focus))
     chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader, focus=focus)
-    extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
+    extra = not focused_run and cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
         # Keep initial evidence ordering, but put all unpublished reports
         # ahead of age refresh and upgrades. Use normal evidence validation.
@@ -4301,6 +4371,8 @@ def main():
                              upgrade=eligible if extra and not private else None,
                              aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds,
                              focus=frozenset(focus))
+    if not counts["attempted"] and state["used"] >= cap and not extra:
+        counts["quota_exhausted"] = True
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '

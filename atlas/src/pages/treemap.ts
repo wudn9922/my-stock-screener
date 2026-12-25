@@ -6,6 +6,8 @@
  * measures its container width and paints the rectangles returned here.
  */
 
+import { formatPercent } from '../ui/format';
+
 export interface Rect {
   x: number;
   y: number;
@@ -303,6 +305,13 @@ export function cellLabelFit(name: string, width: number, height: number, prefer
   return { fit: 'none' as const, fontSize: 10, text: name };
 }
 
+/** The return line of a cell: one decimal, or whole percent when the longer text would be cut at the cell's edge. */
+export function cellPercentText(value: number | null, width: number, fontSize: number): string {
+  const text = formatPercent(value, 1);
+  // `.map-pct` is set at 0.9em; keep 1px free on each side.
+  return textWidth(text, fontSize * 0.9) <= width - 2 ? text : formatPercent(value, 0);
+}
+
 /** Where the tooltip for a cell goes: above it, else below it, else inside the cell, always inside the canvas horizontally. */
 export function tipPosition(
   rect: Rect,
@@ -313,4 +322,26 @@ export function tipPosition(
   if (rect.y - 6 >= tip.h) return { left, top: rect.y - 6, above: true };
   if (rect.y + rect.h + 6 + tip.h <= canvas.h) return { left, top: rect.y + rect.h + 6, above: false };
   return { left, top: Math.max(4, Math.min(rect.y + 6, canvas.h - tip.h - 4)), above: false };
+}
+
+/**
+ * The same for a map that fills the screen, where a tooltip is often taller than the room above or below the
+ * cell: then it goes beside the cell. `view` is the part of the canvas in sight, `tip` the measured size.
+ */
+export function tipPositionInView(
+  rect: Rect,
+  canvasWidth: number,
+  view: { top: number; bottom: number },
+  tip: { w: number; h: number },
+): { left: number; top: number } {
+  const within = (value: number, low: number, high: number) => Math.max(low, Math.min(high, value));
+  const centred = within(rect.x + rect.w / 2 - tip.w / 2, 4, canvasWidth - tip.w - 4);
+  if (rect.y - 6 - tip.h >= view.top + 4) return { left: centred, top: rect.y - 6 - tip.h };
+  if (rect.y + rect.h + 6 + tip.h <= view.bottom - 4) return { left: centred, top: rect.y + rect.h + 6 };
+  const right = rect.x + rect.w + 6;
+  const left = right + tip.w <= canvasWidth - 4 ? right : rect.x - 6 - tip.w;
+  return {
+    left: within(left, 4, canvasWidth - tip.w - 4),
+    top: within(rect.y + rect.h / 2 - tip.h / 2, view.top + 4, view.bottom - tip.h - 4),
+  };
 }
