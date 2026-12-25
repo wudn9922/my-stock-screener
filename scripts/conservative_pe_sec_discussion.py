@@ -228,9 +228,15 @@ def sold_business_line(text):
 
 
 def discussion_excerpt(body, limit=EXCERPT_LIMIT, *, bank=""):
-    """Ordinary excerpt and up to 700 additional bank characters, without duplicate evidence."""
+    """Reserve room in the existing excerpt budget for complete, non-duplicated bank evidence."""
     bank = bank if valid_bank_text(bank) else ""
-    reserved = bank.splitlines()
+    reserved, used = [], 0
+    for line in bank.splitlines():
+        cost = len(line) + bool(reserved)
+        if used + cost <= limit:
+            reserved.append(line)
+            used += cost
+    remaining = max(0, limit - used - bool(reserved))
     ordinary = heaviest([line for line in body.splitlines() if line
-                         and not any(item in line for item in reserved)], limit)
-    return "\n".join(filter(None, (ordinary, bank)))
+                         and not any(item in line for item in reserved)], remaining)
+    return "\n".join(filter(None, (ordinary, *reserved)))

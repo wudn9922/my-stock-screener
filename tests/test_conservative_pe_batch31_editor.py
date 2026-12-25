@@ -124,3 +124,31 @@ class EditorTests(unittest.TestCase):
         self.assertLess(len(trimmed[0]["excerpt"]), len(row["excerpt"]))
         self.assertTrue(trimmed[0]["excerpt"].endswith(credit))
         self.assertTrue(all(line in row["excerpt"].splitlines() for line in trimmed[0]["excerpt"].splitlines()))
+        self.assertEqual(json.loads(prompt.split(" Input:\n", 1)[1])["news"][0]["excerpt"], trimmed[0]["excerpt"])
+
+    def test_four_bank_sentences_survive_ranked_1500_char_excerpt_and_serialized_model_input(self):
+        from scripts import conservative_pe_sec_discussion as discussion
+        credit = ["Commercial real estate loans represented 45% of total loans at quarter end.",
+                  "Nonaccrual loans increased to $31 million from $25 million at year-end.",
+                  "Uninsured deposits represented 22% of customer deposits at the end of the quarter.",
+                  "Net charge-offs for the third quarter amounted to $1.4 million."]
+        ordinary = [f"Revenue decreased by {n}% this quarter due to fewer orders and lower sales volumes."
+                    for n in range(1, 41)]
+        paragraphs = "".join(f"<p>{s}</p>" for s in [*ordinary, *credit])
+        body, bank = discussion.discussion_parts(
+            "<p>Item 2. Management's Discussion and Analysis</p>" + paragraphs
+            + "<p>Item 3. Quantitative and Qualitative Disclosures About Market Risk</p>", "6022")
+        self.assertGreater(len(body), 1500)
+        self.assertEqual(bank.splitlines(), credit)
+        self.assertLessEqual(len(bank), 700)
+        excerpt = discussion.discussion_excerpt(body, bank=bank)
+        self.assertLessEqual(len(excerpt), 1500)
+        self.assertTrue(excerpt.startswith(ordinary[0]))
+        self.assertTrue(excerpt.endswith(bank))
+        self.assertTrue(all(part in ordinary + credit for part in excerpt.splitlines()))
+        row = dict(url=URL + "#mdna", date="2026-10-26", excerpt=excerpt,
+                   title="Example management's discussion", publisher="SEC EDGAR")
+        prompt, _, _ = pe.build_prompt(COMPANY, q.EvidenceNews([row], bank_discussion=row | {"bankExcerpt": bank}), None)
+        final_excerpt = json.loads(prompt.split(" Input:\n", 1)[1])["news"][0]["excerpt"]
+        self.assertLessEqual(len(final_excerpt), 1500)
+        self.assertEqual(final_excerpt.splitlines()[-4:], credit)

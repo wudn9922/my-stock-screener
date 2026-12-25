@@ -143,6 +143,17 @@ class BankCacheTests(unittest.TestCase):
                 def run():
                     return releases.fetch(cache, radar, reports, http=http, today=TODAY,
                                           financials=financials, history=1)
+                # Failure after fetching the index but before re-reading the unchanged filing:
+                # preserve the previous discussion AND its version, so the next bounded round can retry.
+                cached_before = releases.read_document(cache, "BANKA")
+                held_page = pages.pop(cached_before["legal"]["url"])
+                self.assertEqual(run(), (0, 1))
+                self.assertEqual(releases.read_document(cache, "BANKA"), cached_before)
+                self.assertEqual(releases.load_discussion(public, TODAY, cache=cache), before)
+                self.assertEqual(releases.read_document(cache, "BANKB")["legalReader"], 3)
+                self.assertEqual(http.get.call_count, 2)
+                pages[cached_before["legal"]["url"]] = held_page
+                http.get.reset_mock()
                 self.assertEqual(run(), (1, 0))
                 self.assertEqual(http.get.call_count, 2)
                 self.assertEqual(releases.read_document(cache, "BANKA")["legalReader"], releases.LEGAL_READER)
