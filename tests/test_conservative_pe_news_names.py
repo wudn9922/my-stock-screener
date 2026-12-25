@@ -44,6 +44,13 @@ class NewsNames(unittest.TestCase):
             with self.subTest(title):
                 self.assertIs(pe.names_company(alias, ticker, title), named)
 
+    def test_quote_only_titles_leave_event_words_and_numbers_alone(self):
+        for title, quote in (("MGE Energy Inc Stock, MGEE", True), ("MGEE Stock Price Quote - Example", True),
+                             ("MGE Energy Stock Falls After Rate Case Ruling", False),
+                             ("MGE Energy Reports Third-Quarter Earnings", False), ("MGEE Stock Price $45", False)):
+            self.assertEqual(pe.quote_page(title, "Example", "MGE Energy", "MGEE"), quote)
+        self.assertTrue(pe.quote_page("測試(2480)股價走勢", "", "測試", "2480"))
+
     def test_garmin_headline_is_kept(self):
         row = pe.headline_row("https://news.google.com/rss/articles/a", "Garmin cuts guidance as fitness sales slow",
                               "Example", "Mon, 21 Dec 2026 12:00:00 GMT", False,
