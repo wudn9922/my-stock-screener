@@ -3550,7 +3550,7 @@ def scenario_refresh(old, company):
 def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None, focus=()):
     """Missing, policy/baseline changes and REFRESH_DAYS-old reports first.
 
-    focus: symbols named for a manual run, redone ahead of everything even when recent or tried today.
+    focus: symbols named for a manual run, the only stocks redone, even when recent or tried today.
 
     upgrade(old_report) -> minimum AA score or None. A current report is only
     re-analyzed after all of those, and only by a provider reaching that score;
@@ -3562,6 +3562,8 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
     candidates = []
     thresholds = {}
     for symbol, company in selected.items():
+        if focus and symbol not in focus:
+            continue
         last_attempt = state["attempted"].get(symbol, "")
         # A stock named for a manual run is redone even if an earlier run tried it this UTC day.
         if last_attempt == state["day"] and symbol not in focus:
@@ -4321,13 +4323,16 @@ def main():
     deferred = {symbol: hold for symbol, company in eligible.items()
                 if (hold := input_holds.active(company, current.date(), sec))}
     eligible = {symbol: company for symbol, company in eligible.items() if symbol not in deferred}
+    focused_run = bool(env.get("CONSERVATIVE_PE_FOCUS", "").strip())
     focus, unknown_focus = resolve_focus(focus_symbols(), eligible)
+    if focused_run:
+        eligible = {symbol: eligible[symbol] for symbol in focus}
     if unknown_focus:
         print("Named stocks not eligible for analysis now:", ", ".join(unknown_focus))
     if focus:
-        print("Named stocks redone first:", ", ".join(focus))
+        print("Only named stocks will be redone:", ", ".join(focus))
     chosen = plan_reports(eligible, state, cap, OUTPUT, current, sec=sec, upgrade=upgrader, focus=focus)
-    extra = cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
+    extra = not focused_run and cap == DAILY_LIMIT and bool(pool.profile and pool.remaining or pool.project)
     if extra:
         # Keep initial evidence ordering, but put all unpublished reports
         # ahead of age refresh and upgrades. Use normal evidence validation.

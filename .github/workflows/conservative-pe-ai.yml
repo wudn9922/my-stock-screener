@@ -15,7 +15,7 @@ on:
         options: [normal, probe, comparison]
         default: normal
       symbols:
-        description: 'Normal mode only: up to 10 stock codes redone first, e.g. ZTS,MMS,2330,2308. Uses the same daily limit.'
+        description: 'Normal mode only: redo only the named stock codes (up to 10), e.g. ZTS,MMS,2330,2308. Uses the same daily limit.'
         type: string
         default: ''
       confirm_project:
@@ -89,7 +89,7 @@ jobs:
     uses: ./.github/workflows/scheduled-slot-guard.yml
     with:
       file: conservative-pe-ai.yml
-      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') }}
+      compatible-inputs: ${{ (inputs.mode || 'normal') == 'normal' && !inputs.symbols && !inputs.confirm_project && !inputs.project_observation && !inputs.confirm_comparison && !inputs.control_observation && !inputs.review_certificate && (!inputs.controls || inputs.controls == 'none') }}
   verify:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
