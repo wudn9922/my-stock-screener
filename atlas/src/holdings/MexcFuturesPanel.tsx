@@ -12,7 +12,7 @@ const text = (value: string) => {
 };
 const signed = formatHoldingPnl;
 // 盈虧顏色跟隨使用者的漲跌配色設定（紅漲綠跌或相反），多空方向仍用固定色
-const tone = (value: string) => toneClass(Number(value));
+const tone = (value: string | null) => (value === null ? '' : toneClass(Number(value)));
 
 export function futuresReturn(unrealized: string, margin: string): string {
   if (new Money(margin).isZero()) return '—';
@@ -90,16 +90,16 @@ export function MexcFuturesPanel({
                       </small>
                     </h5>
                     <div className={tone(p.unrealized)} aria-label="未實現盈虧／報酬率">
-                      <strong title={p.unrealized}>
-                        {signed(p.unrealized)} <small>USDT</small>
+                      <strong title={p.unrealized ?? undefined}>
+                        {p.unrealized === null ? '—' : signed(p.unrealized)} <small>USDT</small>
                       </strong>
-                      <small>{futuresReturn(p.unrealized, p.margin)}</small>
+                      <small>{p.unrealized === null ? '—' : futuresReturn(p.unrealized, p.margin)}</small>
                     </div>
                   </div>
                   <dl className="mexc-position-grid">
                     <div>
-                      <dt>數量（{p.symbol.slice(0, -5)}）</dt>
-                      <dd>{text(p.size)}</dd>
+                      <dt>數量（{p.size === null ? '張' : p.symbol.slice(0, -5)}）</dt>
+                      <dd>{text(p.size ?? p.contracts)}</dd>
                     </div>
                     <div>
                       <dt>開倉均價</dt>
@@ -107,7 +107,7 @@ export function MexcFuturesPanel({
                     </div>
                     <div>
                       <dt>標記價</dt>
-                      <dd title={p.markPrice}>{formatHoldingPrice(p.markPrice)}</dd>
+                      <dd title={p.markPrice ?? undefined}>{p.markPrice === null ? '—' : formatHoldingPrice(p.markPrice)}</dd>
                     </div>
                     <div>
                       <dt>強平價</dt>
@@ -116,7 +116,7 @@ export function MexcFuturesPanel({
                   </dl>
                   <details className="mexc-position-more">
                     <summary>更多</summary>
-                    <p className="holdings-muted">原始精度：未實現盈虧 {p.unrealized} USDT · 保證金 {p.margin} USDT；下列價格保留完整精度。</p>
+                    <p className="holdings-muted">原始精度：未實現盈虧 {p.unrealized ?? '—'} USDT · 保證金 {p.margin} USDT；下列價格保留完整精度。</p>
                     <dl className="mexc-futures-values">
                       <div>
                         <dt>張數</dt>
@@ -125,7 +125,7 @@ export function MexcFuturesPanel({
                       <div>
                         <dt>幣數</dt>
                         <dd>
-                          {text(p.size)} {p.symbol.slice(0, -5)}
+                          {p.size === null ? '—' : `${text(p.size)} ${p.symbol.slice(0, -5)}`}
                         </dd>
                       </div>
                       <div>
@@ -144,7 +144,7 @@ export function MexcFuturesPanel({
                       </div>
                       <div>
                         <dt>標記價</dt>
-                        <dd>{text(p.markPrice)} USDT</dd>
+                        <dd>{p.markPrice === null ? '—' : text(p.markPrice) + ' USDT'}</dd>
                       </div>
                       <div>
                         <dt>強平價</dt>

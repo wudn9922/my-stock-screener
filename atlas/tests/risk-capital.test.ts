@@ -71,11 +71,15 @@ describe('MEXC capital in USD', () => {
   it.each([[[]], [[rates[0]!]], [[rates[1]!]]])('never assumes 1:1 when a rate is missing', available => {
     expect(mexcCapital(mexc, ready, available)).toMatchObject({ status: 'unusable', amount: null, note: expect.stringContaining('匯率') });
   });
-  it('has no total without a connection, futures equity or a quote for every asset', () => {
+  it('leaves out and names a coin MEXC quotes nowhere, instead of having no total for as long as it is held', () => {
+    const btc = { ...connection, balances: [...connection.balances, { asset: 'DUST', symbol: 'DUST/USDT', free: '1', locked: '0', quantity: '1' }] };
+    expect(mexcCapital(mexc, { ...ready, connection: btc }, rates))
+      .toMatchObject({ status: 'estimated', amount: '990', note: expect.stringContaining('1 種資產沒有報價、未計入') });
+  });
+  it('has no total without a connection or futures equity', () => {
     expect(mexcCapital(mexc, ready, null).status).toBe('loading');
     expect(mexcCapital(mexc, { ...ready, futures: undefined }, rates).status).toBe('loading');
-    const btc = { ...connection, balances: [{ asset: 'BTC', symbol: 'BTC/USDT', free: '1', locked: '0', quantity: '1' }] };
-    for (const state of [{ connection: undefined }, { futures: { status: 'no-permission' } }, { futuresFailed: true }, { spotFailed: true }, { skippedAssets: 2 }, { connection: btc }] as Partial<MexcCapitalState>[])
+    for (const state of [{ connection: undefined }, { futures: { status: 'no-permission' } }, { futuresFailed: true }, { spotFailed: true }, { skippedAssets: 2 }] as Partial<MexcCapitalState>[])
       expect(mexcCapital(mexc, { ...ready, ...state }, rates)).toMatchObject({ status: 'unusable', amount: null });
   });
 });

@@ -11,12 +11,13 @@ export interface MexcFuturesPosition {
   symbol: string;
   side: 'long' | 'short';
   contracts: string;
-  size: string;
+  /** Null when the public contract list or price could not be read; the position itself is still real. */
+  size: string | null;
   entryPrice: string;
-  markPrice: string;
+  markPrice: string | null;
   leverage: string;
   margin: string;
-  unrealized: string;
+  unrealized: string | null;
   liquidationPrice: string | null;
   marginMode: 'isolated' | 'cross';
 }
@@ -76,12 +77,12 @@ export function validateMexcFutures(value: unknown): MexcFutures {
       side: p.side,
       marginMode: p.marginMode,
       contracts: futuresDecimal(p.contracts, false, true),
-      size: futuresDecimal(p.size, false, true),
+      size: p.size === null ? null : futuresDecimal(p.size, false, true),
       entryPrice: futuresDecimal(p.entryPrice, false, true),
-      markPrice: futuresDecimal(p.markPrice, false, true),
+      markPrice: p.markPrice === null ? null : futuresDecimal(p.markPrice, false, true),
       leverage,
       margin: futuresDecimal(p.margin),
-      unrealized: futuresDecimal(p.unrealized, true),
+      unrealized: p.unrealized === null ? null : futuresDecimal(p.unrealized, true),
       liquidationPrice: p.liquidationPrice === null ? null : futuresDecimal(p.liquidationPrice, false, true),
     };
   });

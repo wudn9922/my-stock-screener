@@ -2,6 +2,8 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { validateMexcFutures } from '../../supabase/functions/user-settings/mexcFuturesContract';
 import { MexcFuturesPanel, futuresReturn } from '../src/holdings/MexcFuturesPanel';
+import { completePositions } from '../src/holdings/mexcPositions';
+import { parseMexcCatalog } from '../src/holdings/mexcCatalog';
 
 const sample = () => ({
   status: 'ok' as const,
@@ -89,4 +91,34 @@ it('shows loading and last successful data time beside a failure while rounding 
   expect(html).toContain('-0.12');
   expect(html).toContain('title="-0.123456789012345679"');
   expect(html).toContain('BTC_USDT');
+});
+
+describe('positions the exchange answered only in part', () => {
+  const partial = (...changes: Partial<Record<'symbol' | 'size' | 'markPrice' | 'unrealized' | 'contracts' | 'side', string | null>>[]) =>
+    validateMexcFutures({ ...sample(), positions: changes.map((change) => ({ ...sample().positions[0], ...change })) });
+  it('still lists the position with its contracts, and dashes for what is unknown', () => {
+    const html = renderToStaticMarkup(<MexcFuturesPanel futures={partial({ size: null, markPrice: null, unrealized: null, contracts: '7' })} />);
+    expect(html).toContain('BTC_USDT');
+    expect(html).toContain('數量（張）');
+    expect(html).toContain('<dd>7</dd>');
+    expect(html).not.toMatch(/null|NaN|0\.00 <small>USDT/);
+  });
+  it('fills size and PnL from published contract sizes', () => {
+    const result = completePositions(
+      partial({ size: null, unrealized: null, contracts: '5' }, { size: null, unrealized: null, contracts: '5', side: 'short' }),
+      new Map([['BTC_USDT', '0.0001']]));
+    expect(result).toMatchObject({ positions: [{ size: '0.0005', unrealized: '-0.5' }, { size: '0.0005', unrealized: '0.5' }] });
+  });
+  it('takes the last unknown PnL from the account total, and never splits it between two', () => {
+    expect(completePositions(partial({ size: null, unrealized: null }))).toMatchObject({ positions: [{ size: null, unrealized: '-2' }] });
+    expect(completePositions(partial({ unrealized: '-0.5' }, { size: null, unrealized: null }))).toMatchObject({ positions: [{ unrealized: '-0.5' }, { unrealized: '-1.5' }] });
+    expect(completePositions(partial({ size: null, unrealized: null }, { size: null, unrealized: null })))
+      .toMatchObject({ positions: [{ unrealized: null }, { unrealized: null }] });
+    expect(completePositions({ ...partial({ size: null, unrealized: null }), skippedPositions: 1 } as never)).toMatchObject({ positions: [{ unrealized: null }] });
+  });
+  it('reads only well-formed contract sizes from the catalogue', () => {
+    const catalog = parseMexcCatalog({ version: 1, asOf: '2026-12-25', rows: [{ market: 'futures', pair: 'TSTOCK_USDT', symbol: 'T' }],
+      contractSizes: { TSTOCK_USDT: '0.1', BTC_USDT: 0.0001, ETH_USDT: '-1', SOL_USDT: '0' } }, Date.parse('2026-12-25T12:00:00Z'));
+    expect([...catalog!.contractSizes]).toEqual([['TSTOCK_USDT', '0.1']]);
+  });
 });
