@@ -208,6 +208,38 @@ describe('NasdaqTrader directory parsing', () => {
     expect(cleanUsName('Shopify Inc. Class A Subordinate Voting Shares')).toBe('Shopify Inc.');
   });
 
+  it('lists Texas Stock Exchange shares, receipts and operating trusts the stock roster also keeps', () => {
+    const rows = [
+      ['ET', 'Energy Transfer LP Common Units', 'F'],
+      ['CFR', 'Cullen/Frost Bankers, Inc. Common Stock', 'F'],
+      ['CFR$B', 'Cullen/Frost Bankers, Inc. Preferred Stock', 'F'],
+      ['DDT', "Dillard's Capital Trust I", 'F'],
+      ['UNKNOWN', 'Ordinary Company Common Stock', '?'],
+      ['AMX', 'America Movil, S.A.B. de C.V. American Depositary Shares (each representing the right to receive twenty (20) Series B Shares', 'N'],
+      ['KOF', 'Coca Cola Femsa S.A.B. de C.V.  American Depositary Shares, each representing 10 Units (each Unit consists of 3 Series B Shares and 5 Series L Shares)', 'N'],
+      ['CODI', 'D/B/A Compass Diversified Holdings Shares of Beneficial Interest', 'N'],
+      ['NEN', 'New England Realty Associates Limited Partnership Class A Depositary Receipts Evidencing Units of Limited Partnership', 'A'],
+      ['BAD', 'Example Rights to purchase American Depositary Shares, each representing the right to receive one (1) Class A ordinary share', 'N'],
+      ['SUBU', 'InvestCo Subscription Units - Depositary Units representing Limited Partner Interests', 'N'],
+    ];
+    const text = ['ACT Symbol|Security Name|Exchange|ETF|Test Issue', ...rows.map(([symbol, name, exchange]) => `${symbol}|${name}|${exchange}|N|N`)].join('\n');
+    const items = usItemsFromOtherListed(text);
+    expect(items).toEqual([
+      ['ET', 'Energy Transfer LP', 'TXSE'],
+      ['CFR', 'Cullen/Frost Bankers, Inc.', 'TXSE'],
+      ['AMX', 'America Movil, S.A.B. de C.V.', 'NYSE'],
+      ['KOF', 'Coca Cola Femsa S.A.B. de C.V.', 'NYSE'],
+      ['CODI', 'Compass Diversified Holdings', 'NYSE'],
+      ['NEN', 'New England Realty Associates Limited Partnership', 'NYSE American'],
+    ]);
+    // The page must accept the new exchange too, or the rows vanish again on load.
+    expect(parseSymbolDirectoryDocument({ version: 1, generatedAt: '2026-12-25T00:00:00Z', items }).map((entry) => entry.symbol))
+      .toEqual(['ET', 'CFR', 'AMX', 'KOF', 'CODI', 'NEN']);
+    expect(usExclusionReason('Diversified Healthcare Trust  - Common Shares of Beneficial Interest')).toBeNull();
+    expect(usExclusionReason('Icahn Enterprises L.P. - Depositary Units representing Limited Partner Interests')).toBeNull();
+    expect(usExclusionReason('Diversified Credit Trust  - Common Shares of Beneficial Interest')).toBe('fund');
+  });
+
   it('assembles a compact, de-duplicated document', () => {
     const document = buildDirectoryDocument(
       {

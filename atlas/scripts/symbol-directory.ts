@@ -3,7 +3,7 @@
  *
  * Included: Taiwan listed (TWSE, .TW) and OTC (TPEx, .TWO) common shares — 4-digit codes whose CFI code
  * is an equity share (ES****), including foreign "-KY" primary listings; US-listed operating companies
- * from NasdaqTrader (NASDAQ, NYSE, NYSE American, NYSE Arca, Cboe BZX, IEX), including ADRs/ADSs of real
+ * from NasdaqTrader (NASDAQ, NYSE, NYSE American, NYSE Arca, Cboe BZX, IEX, TXSE), including ADRs/ADSs of real
  * companies (TSM, NVO, ASML) and MLP common units.
  * Excluded: ETFs/ETNs, warrants (權證), rights, units, preferred shares (特別股), notes/bonds/debentures,
  * closed-end and other fund-like products, SPAC blank-check shells, test issues, and Taiwan depositary
@@ -12,7 +12,7 @@
 
 import type { SymbolCatalogDocument, SymbolCatalogEntry, SymbolCatalogSource } from '../src/market-data/SymbolCatalog';
 
-export type DirectoryExchange = 'TWSE' | 'TPEx' | 'NASDAQ' | 'NYSE' | 'NYSE American' | 'NYSE Arca' | 'Cboe BZX' | 'IEX';
+export type DirectoryExchange = 'TWSE' | 'TPEx' | 'NASDAQ' | 'NYSE' | 'NYSE American' | 'NYSE Arca' | 'Cboe BZX' | 'IEX' | 'TXSE';
 export type DirectoryItem = [symbol: string, name: string, exchange: DirectoryExchange];
 
 export interface DirectoryDocument {
@@ -273,23 +273,40 @@ const EXCLUDE_NAME_PATTERNS: readonly [RegExp, string][] = [
 /** Closed-end funds usually trade as "Shares of Beneficial Interest"; REITs and royalty trusts are kept. */
 const BENEFICIAL_INTEREST = /\bbeneficial interest\b/i;
 const REAL_ASSET_TRUST = /realty|reit|royalty|propert|real estate|residential|apartment|hotel|lodging|mortgage/i;
+// The three rules below and TXSE follow us_exclusion_reason() in scripts/universe_sources.py; keep them in step.
+/** Exact exchange titles of operating companies organised as trusts (DHC, CODI). */
+const OPERATING_TRUST_EQUITY = new Set([
+  'diversified healthcare trust - common shares of beneficial interest',
+  'd/b/a compass diversified holdings shares of beneficial interest',
+]);
+/** Limited-partner equity held through depositary receipts (IEP, NEN) and ADSs over units of plain share classes (KOF). */
+const EQUITY_UNITS = [
+  /\b(?:l\.p\.?|limited partnership)\s*(?:-\s*)?(?:class [a-z0-9]+\s+)?(?:depositary units? representing limited partner interests|depositary receipts? evidencing units? of limited partnership)$/i,
+  /\bamerican depositary shares?, each representing \d+ units? \(each unit consists of \d+ (?:series|class) [a-z0-9]+ shares? and \d+ (?:series|class) [a-z0-9]+ shares?\)$/i,
+] as const;
+/** "ADSs, each representing the right to receive one Class A share" (AMX, RLX) is a share, not a rights issue. */
+const ADS_EQUITY_RIGHT =
+  /\bamerican depositary shares?\s*[, (]+each representing the right to receive (?:[a-z]+\s+)?(?:\(\d+\)|\d+) (?:series|class) [a-z0-9]+ (?:ordinary )?shares?\s*\)?$/i;
 
 /** Reason a US security is excluded from the directory, or null for an operating company's equity. */
 export function usExclusionReason(name: string): string | null {
   for (const [pattern, reason] of EXCLUDE_NAME_PATTERNS) if (pattern.test(name)) return reason;
-  if (BENEFICIAL_INTEREST.test(name) && !REAL_ASSET_TRUST.test(name)) return 'fund';
+  if (BENEFICIAL_INTEREST.test(name) && !REAL_ASSET_TRUST.test(name)
+    && !OPERATING_TRUST_EQUITY.has(name.trim().toLowerCase().split(/\s+/).join(' '))) return 'fund';
   // Units: SPAC units are excluded, MLP "Common Units" (EPD, ET, MPLX) are operating equities.
-  if (/\bunits?\b/i.test(name) && !/\bcommon units?\b|\blimited partnership units?\b|\bpartnership units?\b/i.test(name)) return 'unit';
-  if (/\brights?\b/i.test(name) && !/\bcommon (?:stock|shares)\b|\bordinary shares\b/i.test(name)) return 'right';
+  const units = EQUITY_UNITS.reduce((text, pattern) => text.replace(pattern, ''), name.trim());
+  if (/\bunits?\b/i.test(units) && !/\bcommon units?\b|\bpartnership units?\b/i.test(units)) return 'unit';
+  const rights = name.trim().replace(ADS_EQUITY_RIGHT, '');
+  if (/\brights?\b/i.test(rights) && !/\bcommon (?:stock|shares)\b|\bordinary shares\b/i.test(rights)) return 'right';
   return null;
 }
 
 const NAME_SUFFIX =
-  /\s*[,-]?\s*(?:new\s+)?(?:(?:class|series)\s+[a-z0-9]+\s+)?(?:common\s+(?=shares of beneficial interest|units?\b))?(?:common stock|common shares?|ordinary shares?|common units?(?:\s+representing.*)?|limited partnership units?.*|subordinate voting shares?|voting shares?|shares of beneficial interest|american depositary shares?.*|american depository shares?.*|american depositary receipts?.*|sponsored adr.*|depositary shares?.*|ads|adr|shares|stock)\s*$/i;
+  /\s*[,-]?\s*(?:new\s+)?(?:(?:class|series)\s+[a-z0-9]+\s+)?(?:common\s+(?=shares of beneficial interest|units?\b))?(?:common stock|common shares?|ordinary shares?|common units?(?:\s+representing.*)?|limited partnership units?.*|subordinate voting shares?|voting shares?|shares of beneficial interest|american depositary shares?.*|american depository shares?.*|american depositary receipts?.*|depositary receipts? evidencing.*|sponsored adr.*|depositary shares?.*|ads|adr|shares|stock)\s*$/i;
 
 /** "Apple Inc. - Common Stock" → "Apple Inc."; "Agilent Technologies, Inc. Common Stock" → "Agilent Technologies, Inc." */
 export function cleanUsName(raw: string): string {
-  let name = raw.trim();
+  let name = raw.trim().replace(/^d\/b\/a\s+/i, '');
   const dash = name.indexOf(' - ');
   if (dash > 0) name = name.slice(0, dash);
   for (let i = 0; i < 2; i++) name = name.replace(NAME_SUFFIX, '').trim();
@@ -302,6 +319,7 @@ const OTHER_EXCHANGES: Readonly<Record<string, DirectoryExchange>> = {
   P: 'NYSE Arca',
   Z: 'Cboe BZX',
   V: 'IEX',
+  F: 'TXSE', // Texas Stock Exchange (M is NYSE Texas)
 };
 
 /** https://www.nasdaqtrader.com/dynamic/SymDir/nasdaqlisted.txt */
@@ -315,7 +333,7 @@ export function usItemsFromNasdaqListed(text: string): DirectoryItem[] {
   });
 }
 
-/** https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt (NYSE, NYSE American, Arca, Cboe, IEX). */
+/** https://www.nasdaqtrader.com/dynamic/SymDir/otherlisted.txt (NYSE, NYSE American, Arca, Cboe, IEX, TXSE). */
 export function usItemsFromOtherListed(text: string): DirectoryItem[] {
   return parsePipeTable(text).rows.flatMap((row): DirectoryItem[] => {
     if (row['Test Issue'] === 'Y' || row.ETF === 'Y') return [];
@@ -323,6 +341,8 @@ export function usItemsFromOtherListed(text: string): DirectoryItem[] {
     if (!exchange) return [];
     const name = row['Security Name'] ?? '';
     if (usExclusionReason(name)) return [];
+    // TXSE also lists unlabelled capital-trust debt (DDT): keep only titles that say what share they are.
+    if (exchange === 'TXSE' && !/\bcommon (?:stock|shares|units?)\b|\bordinary shares\b|\bpartnership units?\b|\bamerican depositary shares?\b/i.test(name)) return [];
     const symbol = normalizeUsSymbol(row['ACT Symbol'] ?? row['CQS Symbol'] ?? '');
     return symbol ? [[symbol, cleanUsName(name), exchange]] : [];
   });
