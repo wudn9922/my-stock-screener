@@ -1,6 +1,6 @@
 import { expect, type Locator, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
-import { chartExamples } from '../e2e-support/chart-inspection-fixture';
+import { chartExamples, settleTaiwanInspectionHeader } from '../e2e-support/chart-inspection-fixture';
 import { candlePaint } from '../e2e-support/candle-paint';
 import { touchSequence } from '../e2e-support/candle-touch';
 import { yahooChart } from './mocks';
@@ -89,6 +89,7 @@ for (const [market, name, url] of scenarios) {
     await expect(legend).toContainText(market === 'mexc' ? /成交量 \S+ · MA20 量 \S+/ : /成交量|來源量/);
     if (market !== 'mexc') await expect(legend.locator('[data-volume-average]')).toHaveText(/\d/);
     await expect(legend).toContainText(market === 'index' ? /[ES]MA ?\d+/ : /EMA ?20/);
+    if (market === 'tw') await settleTaiwanInspectionHeader(page);
     const base = await candlePaint(page);
     const quiet = await legendText(legend);
     expect(quiet.bad).toEqual([]);
@@ -139,8 +140,8 @@ for (const [market, name, url] of scenarios) {
 
     // B. A swipe pans without any crosshair flash.
     const plot = base.plot, mid = plot.y + plot.height * .43, start = { x: plot.x + plot.width * .45, y: mid };
-    await send('touchStart', [point(start, 1)]);
-    for (const dx of [32, 43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    await gesture.beginSwipe(point(start, 1), point({ ...start, x: start.x + 32 }, 1));
+    for (const dx of [43, 60]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
     // Rest before lifting: a fling keeps scrolling by however fast the runner sent these moves, and with
     // only 100 MEXC candles it could leave the one pressed below too near the right edge to drag.
     await page.waitForTimeout(150);
@@ -152,7 +153,7 @@ for (const [market, name, url] of scenarios) {
 
     // B. Pinch zooms without a crosshair.
     const left = point({ ...start, x: start.x - 20 }, 1), right = point({ ...start, x: start.x + 20 }, 2);
-    await send('touchStart', [left]); await send('touchStart', [left, right], [right]);
+    await gesture.beginPinch(left, right);
     for (const d of [10, 16, 20]) await send('touchMove', [{ ...left, x: left.x - d }, { ...right, x: right.x + d }]);
     await send('touchEnd', [], [left, right]);
     await idle();
@@ -187,8 +188,8 @@ for (const [market, name, url] of scenarios) {
     // Compare columns, not wick tops: the chart draws whichever series is under the crosshair on top.
     const still = (await candlePaint(page)).bars.map(b => b.x);
     const grip = { x: plot.x + plot.width * .75, y: plot.y + plot.height * .6 };
-    await send('touchStart', [point(grip, 1)]);
-    for (const dx of [-12, -28]) await send('touchMove', [point({ ...grip, x: grip.x + dx }, 1)]);
+    await gesture.beginSwipe(point(grip, 1), point({ ...grip, x: grip.x - 12 }, 1));
+    await send('touchMove', [point({ ...grip, x: grip.x - 28 }, 1)]);
     await frames(page);
     await holding(press.x);
     await expect(header).toHaveText(held!);
@@ -201,8 +202,7 @@ for (const [market, name, url] of scenarios) {
     expect(moved.length, 'columns moved: ' + moved.join(', ')).toBeLessThanOrEqual(2);
     // A tap elsewhere puts it away; the legend returns to the latest candle.
     const tapAway = async () => {
-      await send('touchStart', [point(grip, 1)]);
-      await send('touchEnd', [], [point(grip, 1)]);
+      await page.touchscreen.tap(grip.x, grip.y);
       await idle();
       await expect(header).toHaveText(latest);
     };
@@ -224,8 +224,8 @@ for (const [market, name, url] of scenarios) {
 
     // The very next swipe still pans: the cursor did not leave the chart in tracking mode.
     const atRest = (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)]);
-    await send('touchStart', [point(start, 1)]);
-    for (const dx of [-34, -49, -67, -85]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
+    await gesture.beginSwipe(point(start, 1), point({ ...start, x: start.x - 34 }, 1));
+    for (const dx of [-49, -67, -85]) await send('touchMove', [point({ ...start, x: start.x + dx }, 1)]);
     await send('touchEnd', [], [point({ ...start, x: start.x - 85 }, 1)]);
     await idle();
     await expect.poll(async () => (await candlePaint(page)).bars.map(b => [b.x, Math.round(b.top)])).not.toEqual(atRest);

@@ -1,4 +1,4 @@
-import { expect, type Page, type Request } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 import { test } from '../e2e-support/test';
 import { mockDeviceAccount } from './account-fixture';
 import { openListActions } from './archive-fixture';
@@ -336,15 +336,16 @@ test('visible LINE watchlist rows pace one shared protected extended request at 
     row.indicators.quote = [{ open: [132.75], high: [132.75], low: [132.75], close: [132.75], volume: [20] }];
     return route.fulfill({ json: value });
   });
-  const open = new Set<Request>();
-  page.on('request', request => { open.add(request); });
-  page.on('requestfinished', request => { open.delete(request); });
-  page.on('requestfailed', request => { open.delete(request); });
-  // Jumping over an unanswered request times it out: a login check cut short that way cancels the list request.
-  const forward = async (ms: number) => {
-    await expect.poll(() => open.size).toBe(0);
-    await page.evaluate(() => new Promise(done => setTimeout(done)));
+  // The account is reverified every virtual minute. Waiting for a momentarily empty
+  // request set races a fetch whose promise has not reached the network yet: the
+  // next jump can abort that grant (15s timeout), then cancel the rotating quote.
+  const advanceToRefresh = async (ms: number) => {
+    const grant = page.waitForResponse(response => response.url().endsWith('/functions/v1/user-settings')
+      && response.request().method() === 'POST' && response.request().postDataJSON()?.action === 'access.get');
     await page.clock.fastForward(ms);
+    const response = await grant;
+    expect(response.status()).toBe(200);
+    expect(await response.finished()).toBeNull();
   };
   await page.goto('./?page=watchlist');
   const rows = page.getByRole('list', { name: '自選行情列表' }).locator('.wb-row');
@@ -352,15 +353,22 @@ test('visible LINE watchlist rows pace one shared protected extended request at 
   await expect.poll(() => polls).toEqual(['ANT']);
   await expect(rows.first().getByTestId('board-extended-quote')).toContainText('132.75');
   // One shared list request roughly every three minutes in the postmarket, whatever the row count.
-  await forward(61_000);
+  await advanceToRefresh(60_000);
   expect(polls).toEqual(['ANT']);
-  await forward(90_000);
+  await advanceToRefresh(60_000);
+  await page.clock.fastForward(31_000);
   expect(polls).toEqual(['ANT']);
-  await forward(30_000);
+  await advanceToRefresh(29_000);
   await expect.poll(() => polls.length).toBe(2);
   expect(polls[1]).not.toBe('ANT');
-  await forward(181_000);
+  const updatedRows = rows.filter({ has: page.getByTestId('board-extended-quote').filter({ hasText: '132.75' }) });
+  await expect(updatedRows).toHaveCount(2);
+  await advanceToRefresh(60_000);
+  await advanceToRefresh(60_000);
+  expect(polls).toHaveLength(2);
+  await advanceToRefresh(60_000);
   await expect.poll(() => polls.length).toBe(3);
+  await expect(updatedRows).toHaveCount(3);
   expect(new Set(polls).size).toBe(3);
 });
 

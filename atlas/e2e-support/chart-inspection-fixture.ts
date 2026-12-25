@@ -1,4 +1,5 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
+import { settleLayout } from '../e2e-site/layout';
 import { mockMarketLogin } from '../e2e-site/account-fixture';
 import { mockSite, yahooChart } from '../e2e-site/mocks';
 
@@ -23,4 +24,23 @@ export async function chartExamples(page: Page) {
     }
     return route.fallback();
   });
+}
+
+/** A Taiwan candle can paint before security classification, valuation and the
+ * quote fill the header. Its height then changes independently of any gesture.
+ * Take the reference from the actual 2330 header, not that transient layout. */
+export async function settleTaiwanInspectionHeader(page: Page) {
+  const quote = page.getByTestId('header-quote');
+  await expect(quote.locator('b')).toHaveText(/\d/);
+  await expect(quote).not.toContainText('報價載入中…');
+  await expect(page.getByTestId('valuation').locator('dd')).toHaveText([/\d/, /\d/]);
+  await settleLayout(page);
+  // Native autoSize floors the host height to an even CSS pixel, then paints.
+  // In WebKit the new header can already be visible while the native table
+  // still has the old height. Wait for that resize, not a guessed frame count.
+  await expect.poll(() => page.locator('.chart-host').evaluate(host => {
+    const height = host.getBoundingClientRect().height;
+    const table = host.querySelector<HTMLTableElement>('.tv-lightweight-charts table');
+    return height > 0 && table?.style.height === `${2 * Math.floor(height / 2)}px`;
+  }), { message: 'native candle table has fitted the settled stock header' }).toBe(true);
 }
