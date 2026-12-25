@@ -15,9 +15,18 @@ export type HoldingChartTarget =
 // https://www.ssga.com/us/en/institutional/etfs/state-street-spdr-dow-jones-industrial-average-etf-trust-dia
 const INDEX_BY_BENCHMARK_ETF = new Map([['IWM', '^RUT'], ['SPY', '^GSPC'], ['IVV', '^GSPC'], ['DIA', '^DJI']]);
 
+// MEXC stock-index perpetuals, by exact contract identifier, on the cash index each one tracks.
+// https://defillama.com/rwa/perps/contract/mexc:us30_usdt (also nas100, spx500, jp225)
+// https://www.mexc.com/learn/article/trade-the-asian-pulse-hk50-hang-seng-index-usdt-futures-live-on-mexc/1
+const INDEX_FUTURES = new Map([
+  ['US30_USDT', '^DJI'], ['NAS100_USDT', '^NDX'], ['SPX500_USDT', '^GSPC'], ['JP225_USDT', '^N225'], ['HK50_USDT', '^HSI'],
+]);
+
 /** Compare complete exchange identifiers, never infer an equity from a coin's name or suffix. */
 export function mexcChartTarget(market: MexcMarket, pair: string, catalog?: MexcCatalog | null): HoldingChartTarget | null {
   if (!validMexcPair(market, pair)) return null;
+  const index = market === 'futures' ? INDEX_FUTURES.get(pair) : undefined;
+  if (index) return { kind: 'chart', symbol: index };
   const published = catalog?.byPair[market].get(pair);
   if (published === null) return catalog?.exchangeOnly?.[market].has(pair)
     ? { kind: 'mexc', market, pair } : null; // Never route a recycled or unverified instrument to either chart.
