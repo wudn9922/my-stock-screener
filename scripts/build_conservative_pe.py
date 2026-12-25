@@ -3964,6 +3964,9 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 providers.min_aa = None
                 continue
             if not providers.available(wait=True):
+                stamp_now = current()
+                if providers.rows and not any(provider_available(state, row, stamp_now) for row in providers.rows.values()):
+                    counts["quota_exhausted"] = True
                 break
         except StopRun:
             break
@@ -4081,6 +4084,8 @@ def analysis_outcome(counts, *, news_recent=True):
         return "bounded-followup"
     if deferred:
         return "validation-skip"
+    if counts.get("quota_exhausted") and not counts["failed"]:
+        return "quota-exhausted"
     return "capacity-only" if counts["failed"] else "ok"
 
 
@@ -4338,6 +4343,8 @@ def main():
                              upgrade=eligible if extra and not private else None,
                              aa_thresholds=upgrader.thresholds if upgrader else None, input_holds=input_holds,
                              focus=frozenset(focus))
+    if not counts["attempted"] and state["used"] >= cap and not extra:
+        counts["quota_exhausted"] = True
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '

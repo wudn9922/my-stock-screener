@@ -13,6 +13,10 @@ from test_conservative_pe_ai import ANSWER, NEWS, NOW, PUBLIC, SEGMENTS, configu
 
 
 class ThroughputTests(unittest.TestCase):
+    def test_zero_free_quota_is_a_normal_stop(self):
+        self.assertEqual(m.analysis_outcome(dict(attempted=0, written=0, failed=0, quota_exhausted=True)),
+                         "quota-exhausted")
+
     def test_second_sweep_uses_reloaded_budget_then_stops(self):
         selected = {s: PUBLIC | {"symbol": s} for s in ("AAA", "BBB", "CCC")}
         self.assertEqual(m.DAILY_LIMIT, 200)
