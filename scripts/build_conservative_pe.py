@@ -39,6 +39,7 @@ BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
 STRESS_OUTPUT = ROOT / "docs/report/conservative-pe-stress.json"
 STRESS_HAIRCUT = 0.30
 FILING_ONLY_MAX_SHARE = 0.5  # Frozen comparison contract; not the current report policy.
+SCENARIO_RULES = 1
 PROMPT_VERSION = 3  # Existing report freshness and replacement schedule.
 PRODUCTION_EVIDENCE_POLICY = 4  # New prompt is not the reviewed dynamic-provider v3 contract.
 PROVIDER_COOLDOWN = 300
@@ -3247,7 +3248,7 @@ def write_report(path, public, answer, current, *, window=REFRESH_DAYS, news_rea
     scenario = None if ratio is None else baseline["eps"] * (1 - ratio)
     if scenario is not None and (not math.isfinite(scenario) or scenario < 0):
         raise Invalid("Invalid calculated EPS")
-    result = dict(version=1, promptVersion=PROMPT_VERSION, symbol=public["symbol"], generatedAt=current.isoformat(),
+    result = dict(version=1, promptVersion=PROMPT_VERSION, scenarioRules=SCENARIO_RULES, symbol=public["symbol"], generatedAt=current.isoformat(),
                   baseline=baseline, scenarioEps=scenario, **answer)
     old = None
     try:
@@ -3257,6 +3258,11 @@ def write_report(path, public, answer, current, *, window=REFRESH_DAYS, news_rea
         old = None
     # Without the news nothing was reviewed: no stamp, so the next sweep reads half a year again.
     reviewed = None if not news_read else current.date() if window > REFRESH_DAYS else half_year_reviewed(old)
+    if public.get("market") == "US":
+        from scripts import conservative_pe_sec_releases as sec_releases
+
+        if sec_releases.lender_quarter(public["symbol"]) and not sec_releases.current_lender_figures(public):
+            result["pendingLossFigures"] = True
     result["evidenceWindowDays"] = window
     if reviewed:
         result["halfYearReviewedOn"] = reviewed.isoformat()
@@ -3533,6 +3539,14 @@ def resolve_focus(names, selected):
     return chosen, unknown
 
 
+def scenario_refresh(old, company):
+    from scripts import conservative_pe_sec_releases as sec_releases
+
+    rules = old.get("scenarioRules")
+    return (type(rules) is not int or rules < SCENARIO_RULES
+            or old.get("pendingLossFigures") and sec_releases.current_lender_figures(company))
+
+
 def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=None, focus=()):
     """Missing, policy/baseline changes and REFRESH_DAYS-old reports first.
 
@@ -3557,18 +3571,23 @@ def plan_reports(selected, state, limit, output, current, *, sec=None, upgrade=N
             candidates.append((-2, focus.index(symbol), "", 0, symbol, company))
             continue
         if recent(path, current, company["baseline"]):
-            if upgrade is None:
-                continue
             try:
                 old = json.loads(path.read_text(encoding="utf-8"))
-                need = upgrade(old)
+                if scenario_refresh(old, company):
+                    computed = any(row.get("kind") in SCENARIO_KINDS for row in old.get("quantitativeCitations", [])
+                                   if isinstance(row, dict))
+                    priority = 4 if computed and old.get("affectedEarningsRatio") is not None else 3
+                    candidates.append((priority, 0, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
+                                       symbol, company))
+                    continue
+                need = upgrade(old) if upgrade else None
             except (OSError, ValueError, KeyError, TypeError):
                 need = None
             if need is None:
                 continue
             thresholds[symbol] = need
             # Biggest available gain first, then the oldest report.
-            candidates.append((3, need, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
+            candidates.append((5, need, last_attempt, dt.datetime.fromisoformat(old["generatedAt"]).timestamp(),
                                symbol, company))
             continue
         try:
@@ -4009,7 +4028,10 @@ def refresh_reports(chosen, output, state, session, sec, providers, publish, cur
                 reason, unread = str(error), True
                 counts.setdefault("news_unavailable", {})[symbol] = reason
                 # No model was asked, so a later sweep of the same day may try this stock again.
-                if last_attempt is None:
+                report = output / (symbol + ".json")
+                if recent(report, stamp, company["baseline"]) and scenario_refresh(json.loads(report.read_text()), company):
+                    pass  # A recent report being rewritten keeps its daily reservation.
+                elif last_attempt is None:
                     state["attempted"].pop(symbol, None)
                 else:
                     state["attempted"][symbol] = last_attempt

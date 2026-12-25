@@ -173,6 +173,8 @@ function eligibleCitation(row: QuantitativeCitation, generatedDay: string, lookb
 
 export const scenarioSchema = z.object({
   version: z.literal(1),
+  scenarioRules: z.number().int().nonnegative().optional(),
+  pendingLossFigures: z.boolean().optional(),
   promptVersion: z.number().int().positive().optional(),
   riskEvidence: z.string().min(1).refine(value => Array.from(value).length <= 250).nullable().optional(),
   riskSource: z.union([annualRiskSchema, secRiskSchema]).optional(),

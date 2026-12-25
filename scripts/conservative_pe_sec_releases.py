@@ -747,6 +747,12 @@ def load_losses(public, *, cache=CACHE):
     return row["data"] if isinstance(row, dict) and losses.valid(row.get("data")) else {}
 
 
+def current_lender_figures(public):
+    end = lender_quarter(public["symbol"])
+    return end is not None and any(abs((iso_day(row["now"][0]) - end).days) <= 7
+                                   for name, row in load_losses(public).items() if name in losses.KINDS)
+
+
 def load_risks(public, today, *, cache=CACHE):
     """The newest 10-K's risk-factor headings, offline, when they belong to the baseline's fiscal year."""
     if public.get("market") != "US":
