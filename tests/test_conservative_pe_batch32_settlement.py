@@ -102,7 +102,7 @@ class SettlementTest(unittest.TestCase):
             f"Litigation settlement. We recognized a gain of $240 million {DATE_TEXT.replace('three', 'nine')}.",
             f"Litigation settlement. We recognized a gain of $240 million {DATE_TEXT.replace('October 31', 'October 30')}.",
             f"Litigation settlement. We recognized a gain of $240 million {DATE_TEXT.replace('2026', '2025')}.",
-            f"Litigation settlement. We recognized a gain of $240 million on September 30, 2026.",
+            "Litigation settlement. We recognized a gain of $240 million on September 30, 2026.",
             "We were sued.\n" + valid.replace(" from the settlement", ""),
             "The Company paid the plaintiffs under the settlement. " + valid,
             "The Company made a $240 million payment to settle litigation. " + valid,
