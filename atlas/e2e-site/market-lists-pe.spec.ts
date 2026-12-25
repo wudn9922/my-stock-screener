@@ -540,15 +540,16 @@ test('historical P/E is opt-in below price and coexists with OTC foreign flow on
   await control.check();
   await closePanel(page);
   await expect(valuation).toContainText(/週收盤.*\d{4}\/\d{2}\/\d{2} 當週 · \d+\.\d+ 倍/);
-  await expect(panes).toHaveCount(2);
-  for (const timeframe of ['1M', '5m']) {
-    await page.getByRole('button', { name: `週期 ${timeframe}`, exact: true }).click();
-    await expect(valuation).toHaveCount(0);
-    await expect(panes).toHaveCount(1);
-    await openPanel(page, 'indicators');
-    await expect(control).toBeDisabled();
-    await closePanel(page);
-  }
+  await expect(panes).toHaveCount(3); // price with volume, foreign flow, P/E
+  await page.getByRole('button', { name: '週期 1M', exact: true }).click();
+  await expect(valuation).toContainText(/月收盤.*\d{4}\/\d{2} 當月 · \d+\.\d+ 倍/);
+  await expect(panes).toHaveCount(3);
+  await page.getByRole('button', { name: '週期 5m', exact: true }).click();
+  await expect(valuation).toHaveCount(0);
+  await expect(panes).toHaveCount(1);
+  await openPanel(page, 'indicators');
+  await expect(control).toBeDisabled();
+  await closePanel(page);
   await page.getByRole('button', { name: '週期 1D', exact: true }).click();
   await expect(valuation).toContainText(/日收盤.*倍/);
   await page.goto('./?page=chart&symbol=AAPL&tf=1D');

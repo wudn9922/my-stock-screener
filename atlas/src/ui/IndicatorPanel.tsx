@@ -15,6 +15,7 @@ import {
 } from '../indicators/IndicatorRegistry';
 import type { Timeframe } from '../market-data/MarketDataProvider';
 import { stockMaSync, useStockMaSyncState } from '../app/useStockMaSync';
+import { FLOW_UNIT, flowPaneTimeframe } from '../chart/ForeignFlowPeriods';
 import { canAddParameterSma, isForeignLockedSma, parameterChartPeriods } from '../app/stockMaSync';
 import {
   INDEX_DAILY_REQUIRED_MESSAGE, INDEX_READ_ONLY_MESSAGE, MA_PARAMETER_LABEL, MAX_PARAMETER_PERIOD, parameterLimitMessage, parameterRangeMessage,
@@ -36,7 +37,7 @@ export function IndicatorPanel({
   timeframe: Timeframe;
   indicators: IndicatorInstance[];
   peHistory?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
-  foreignFlow?: { enabled: boolean; supportedTimeframe: boolean; onToggle: () => void };
+  foreignFlow?: { enabled: boolean; onToggle: () => void };
   maReturnOverlay?: { excursionEnabled: boolean; wickEnabled: boolean; onToggle: (kind: 'close' | 'wick') => void; min: number; onMin: (value: number) => void };
 }) {
   const periodId = useId();
@@ -235,8 +236,8 @@ export function IndicatorPanel({
       </form>
       {foreignFlow && (
         <label className="foreign-flow-control">
-          <input type="checkbox" checked={foreignFlow.enabled} disabled={!foreignFlow.supportedTimeframe} onChange={foreignFlow.onToggle} />
-          外資買賣超（{foreignFlow.supportedTimeframe ? '日線副圖' : '僅日線'}）
+          <input type="checkbox" checked={foreignFlow.enabled} disabled={!flowPaneTimeframe(timeframe)} onChange={foreignFlow.onToggle} />
+          外資買賣超（{flowPaneTimeframe(timeframe) ? `${FLOW_UNIT[timeframe]}線副圖` : '僅日、週、月線'}）
         </label>
       )}
       {peHistory && (
@@ -245,7 +246,7 @@ export function IndicatorPanel({
             <input type="checkbox" checked={peHistory.enabled} disabled={!peHistory.supportedTimeframe} onChange={peHistory.onToggle} />
             歷史本益比（副圖）
           </label>
-          {!peHistory.supportedTimeframe && <p className="muted small">歷史本益比請切至日 K 或週 K 查看。</p>}
+          {!peHistory.supportedTimeframe && <p className="muted small">歷史本益比請切至日 K、週 K 或月 K 查看。</p>}
         </div>
       )}
       {maReturnOverlay && (

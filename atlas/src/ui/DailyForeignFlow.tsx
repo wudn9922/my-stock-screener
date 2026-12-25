@@ -4,7 +4,9 @@ import { reserveForeignFlowSpace, retainForeignTimeWindow, useCompactForeignFlow
 import { HistogramSeries, LineStyle, type IChartApi, type ISeriesApi, type UTCTimestamp } from 'lightweight-charts';
 import { upDownColors, type ColorConvention } from '../app/sitePreferences';
 import type { Bar } from '../market-data/MarketDataProvider';
-import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
+import { closedMarketDates, loadMarketClosures } from '../market-data/MarketClosures';
+import { marketCalendar } from '../market-data/MarketCalendar';
+import { FLOW_UNIT, foreignFlowPoints, type FlowPoint, type FlowTimeframe } from '../chart/ForeignFlowPeriods';
 import { institutionsSchema, researchUrl, type Institutions } from '../report/research';
 import { fetchMarketRecord } from '../report/researchStore';
 import { chartReadoutSession, foreignSessionSelection } from './foreignSessionSelection';
@@ -14,7 +16,7 @@ import { loadListedFlow, type ListedHistory } from '../market-data/listedForeign
 import { ListedFlowLoading, ListedFlowNotice } from './ForeignFlowRegion';
 import { chipsForSymbol, isForeignStale, loadStockChips, type TwChipsLoadResult } from '../report/twChips';
 
-type Props = { symbol: string; bars: Bar[]; chart: IChartApi; colors: ColorConvention; onListedPane?: (symbol?: string) => void };
+type Props = { symbol: string; timeframe: FlowTimeframe; bars: Bar[]; chart: IChartApi; colors: ColorConvention; onListedPane?: (symbol?: string) => void };
 const source = 'https://data.gov.tw/dataset/11856';
 
 // PaneApi.moveTo checks painted widgets; on reload a newly mounted P/E pane can
@@ -28,13 +30,26 @@ function otcShares(rows: Institutions['rows']) {
     Number.isSafeInteger(buy) && Number.isSafeInteger(sell) && buy - sell === net ? [[date, net] as const] : []));
 }
 
-function dailyFlow(bars: Bar[], shares: Map<string, number>, symbol: string) {
-  const market = getMarketProfile(symbol);
-  return bars.map(({ time }) => {
-    const date = sessionDate(time, market);
-    return { time: time as UTCTimestamp, date, value: shares.get(date) };
-  });
+/** Weekdays the exchange did not open, so a holiday week is not reported as missing days. */
+function useClosedDays(symbol: string, needed: boolean) {
+  const [closed, setClosed] = useState<(date: string) => boolean>();
+  useEffect(() => {
+    if (!needed) return;
+    let active = true;
+    const now = Date.now();
+    void Promise.all([loadMarketClosures(fetch, now), marketCalendar.ensure(now)]).then(([policy]) => {
+      const days = closedMarketDates(symbol, policy);
+      if (active) setClosed(() => (date: string) => days.has(date) || marketCalendar.sessionForDate('TW', date) === null);
+    });
+    return () => { active = false; };
+  }, [symbol, needed]);
+  return closed;
 }
+
+const flowName = (timeframe: FlowTimeframe) => timeframe === '1D' ? '外資 ' : `外資（${FLOW_UNIT[timeframe]}）`;
+/** The amount with what a week/month sum still lacks, e.g. 「+12,345 張（至 12/24）」. */
+const flowAmount = ({ value, note }: Pick<FlowPoint, 'value' | 'note'>) =>
+  value === undefined ? '無資料' : formatSignedLots(value) + (note && `（${note}）`);
 
 /** TPEx publishes per-security percentages under OGDL (dataset 20214).
  * Never infer a position from trades or use the all-market TWSE ownership feed here. */
@@ -59,6 +74,9 @@ function ForeignOwnership({ position, old, report, retry }: ReturnType<typeof us
       : report.status === 'ok' ? '未收錄' : <>暫無資料 <button type="button" onClick={retry}>重讀持股比例</button></>}
   </span>;
 }
+
+const netTitle = (timeframe: FlowTimeframe) =>
+  timeframe === '1D' ? '每日淨買賣張數（不含外資自營商）' : `每${FLOW_UNIT[timeframe]}淨買賣張數：加總已公布的每日資料（不含外資自營商）`;
 
 export default function DailyForeignFlow(props: Props) {
   return props.symbol.endsWith('.TW') ? <ListedFlow {...props} /> : <OtcFlow {...props} />;
@@ -157,14 +175,14 @@ function OtcFlow(props: Props) {
     stale={data?.status !== 'ok'} retry={() => setAttempt(n => n + 1)}
     details={<>
       <a href={source} target="_blank" rel="noreferrer" title="櫃買中心 · 上櫃股票三大法人買賣明細資訊 · 政府資料開放授權條款第1版">櫃買中心 · 外資買賣超</a>
-      <span>每日淨買賣張數（不含外資自營商）</span>
+      <span>{netTitle(props.timeframe)}</span>
       <ForeignOwnership {...ownership} />
     </>}
     trend={(selection, histogram, legend) => <ForeignOwnershipTrend key={`shares:${symbol}`} {...props}
       selection={selection} histogram={histogram} legend={legend} />} />;
 }
 
-function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details, trend, stale, error, retry, holdingDate, onListedPane }: Props & {
+function FlowPane({ symbol, timeframe, bars, chart, colors, shares, market, ratio, details, trend, stale, error, retry, holdingDate, onListedPane }: Props & {
   shares: Map<string, number> | null; market: '上市' | '櫃買'; ratio: string; details: ReactNode; holdingDate?: string;
   trend: (selection: ReturnType<typeof foreignSessionSelection>, histogram: ISeriesApi<'Histogram'> | null,
     legend: ForeignPaneLegend | null) => ReactNode;
@@ -184,35 +202,44 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   const [ownershipHistogram, setOwnershipHistogram] = useState<{
     chart: IChartApi; series: ISeriesApi<'Histogram'>; legend: ForeignPaneLegend;
   } | null>(null);
-  const points = useMemo(() => shares ? dailyFlow(bars, shares, symbol) : [], [bars, shares, symbol]);
+  const daily = timeframe === '1D';
+  const unit = FLOW_UNIT[timeframe];
+  const closed = useClosedDays(symbol, !daily);
+  // Bars are empty while another timeframe of this stock loads.
+  const pending = !shares || !bars.length || (!daily && !closed);
+  const points = useMemo(() => shares && (daily || closed) ? foreignFlowPoints(bars, shares, symbol, timeframe, closed) : [],
+    [bars, shares, symbol, timeframe, daily, closed]);
   const available = useMemo(() => points.filter((p): p is typeof p & { value: number } => p.value !== undefined), [points]);
   const hasValues = available.length > 0;
   const byTime = useMemo(() => new Map(points.map(p => [Number(p.time), p])), [points]);
   const recorded = useMemo(() => [...(shares?.keys() ?? [])].sort(), [shares]);
   const newest = available.at(-1);
-  const unpublished = points.at(-1)?.value === undefined && newest !== undefined && points.at(-1)!.date > newest.date;
+  // A week or month without any record says so; only a day may borrow the previous dated readout.
+  const unpublished = daily && points.at(-1)?.value === undefined && newest !== undefined && points.at(-1)!.date > newest.date;
   const recent = unpublished ? newest : undefined;
-  const model = useRef({ byTime, latest: points.at(-1), recent, colors });
+  const model = useRef({ byTime, latest: points.at(-1), recent, colors, timeframe });
   const paint = useCallback(() => {
-    const { byTime, latest, recent, colors } = model.current;
+    const { byTime, latest, recent, colors, timeframe } = model.current;
     const selected = selection.get();
     const point = selected === undefined ? latest : byTime.get(selected);
     const fallback = selected === undefined ? recent : undefined;
     const value = fallback?.value ?? point?.value;
-    const amount = point?.value === undefined ? '無資料' : formatSignedLots(point.value);
+    const amount = point ? flowAmount(point) : '無資料';
+    const name = flowName(timeframe);
     // The in-pane legend follows the crosshair (press and hold on a phone) like the price legend.
     const { up, down } = upDownColors(colors);
     legend.current?.setFlow(point ? {
-      text: `外資 ${fallback ? formatSignedLots(fallback.value) : amount}`, date: (fallback ?? point).date,
+      text: `${name}${fallback ? formatSignedLots(fallback.value) : amount}`, date: (fallback ?? point).date,
+      period: timeframe === '1D' ? undefined : point.label,
       isDataDate: !!fallback,
       color: !value ? palette.secondary : value > 0 ? up : down,
-    } : { text: '外資 無對應交易日', color: palette.secondary });
-    if (label.current) label.current.textContent = fallback ? `資料至 ${fallback.date} · ${formatSignedLots(fallback.value)}` : point ? `${point.date} · ${amount}` : '無對應交易日';
+    } : { text: `${name}無對應交易日`, color: palette.secondary });
+    if (label.current) label.current.textContent = fallback ? `資料至 ${fallback.date} · ${formatSignedLots(fallback.value)}` : point ? `${point.label} · ${amount}` : '無對應交易日';
   }, [selection]);
   useLayoutEffect(() => {
-    model.current = { byTime, latest: points.at(-1), recent, colors };
+    model.current = { byTime, latest: points.at(-1), recent, colors, timeframe };
     paint();
-  }, [byTime, points, recent, colors, paint]);
+  }, [byTime, points, recent, colors, timeframe, paint]);
   useLayoutEffect(() => selection.subscribe(paint), [selection, paint]);
   useLayoutEffect(() => {
     if ((narrow || listed) && hasValues) return retainForeignTimeWindow(chart);
@@ -233,7 +260,8 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       priceFormat: lotAxisFormat,
     }, pane.paneIndex());
     placeForeignPane(chart, pane.paneIndex());
-    pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed ? 0.19 : 0.27));
+    // Weeks and months keep volume inside the price pane, which leaves room for a two-row caption.
+    pane.setStretchFactor(chart.panes()[0]!.getStretchFactor() * (listed && daily ? 0.19 : 0.27));
     // The phone gets the same in-pane caption for both listed and OTC stocks.
     series.createPriceLine({ price: 0, color: palette.axis, lineWidth: 1, lineStyle: LineStyle.Solid, axisLabelVisible: false });
     const paneLegend = new ForeignPaneLegend(text => { if (mirror.current) mirror.current.textContent = text; },
@@ -262,11 +290,11 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
       histogram.current = null;
       if (mirror.current) mirror.current.textContent = '';
     };
-  }, [chart, hasValues, paint, market, listed]);
+  }, [chart, hasValues, paint, market, listed, daily]);
   useLayoutEffect(() => {
     const { up, down } = upDownColors(colors);
     histogram.current?.setData(available.map(({ time, value }) => ({
-      time, value: toLots(value), color: value === 0 ? palette.axis : value > 0 ? up : down,
+      time: time as UTCTimestamp, value: toLots(value), color: value === 0 ? palette.axis : value > 0 ? up : down,
     })));
     paint();
   }, [colors, available, paint]);
@@ -308,7 +336,7 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
   // Keep the mobile header independent of the selected candle; pointer moves only
   // update the mounted detail readout, so they never reflow the price pane.
   const flowStatus = error ? (error.includes('尚未收錄') ? '未收錄' : '無法取得')
-    : !shares ? '載入中' : !hasValues ? '區間無資料' : datedFlow(newest) ?? (stale ? '沿用快照' : '');
+    : pending ? '載入中' : !hasValues ? '區間無資料' : !daily ? `${newest!.label} ${flowName(timeframe)}${flowAmount(newest!)}` : datedFlow(newest) ?? (stale ? '沿用快照' : '');
   return <>
     <span ref={mirror} className={listed && hasValues && !compact ? 'foreign-pane-readout listed-readout' : 'sr-only foreign-pane-readout'}
       data-native-pane={compact && hasValues || undefined} />
@@ -327,15 +355,15 @@ function FlowPane({ symbol, bars, chart, colors, shares, market, ratio, details,
     <div id={detailsId} className="foreign-flow-details" data-expanded={expanded}>
       {market === '櫃買' && details}
       {error ? <><span title={error}>{error.includes('尚未收錄') ? '此股尚無外資資料' : '資料無法取得'}</span><button type="button" onClick={retry}>重試</button></>
-        : !shares ? <span>載入中…</span> : available.length ? <>
+        : pending ? <span>載入中…</span> : available.length ? <>
           <span ref={label} className="foreign-flow-value sr-only" />
           {market === '上市'
-            ? <small className="foreign-listed-summary" data-testid="listed-flow-summary" title="每日淨買賣張數（不含外資自營商）；資料日期採台北時間">
-              {details}<span>資料至 {recorded.at(-1) ?? newest!.date} · {available.length} 日
+            ? <small className="foreign-listed-summary" data-testid="listed-flow-summary" title={`${netTitle(timeframe)}；資料日期採台北時間`}>
+              {details}<span>{!daily && `資料自 ${recorded[0]} · `}資料至 {recorded.at(-1) ?? newest!.date} · {available.length} {unit}
                 {holdingDate && ratio !== '未提供' && <> · 持股 {ratio}{holdingDate !== recorded.at(-1) && `（${holdingDate}）`}</>}
               </span>
             </small>
-            : <small>{recorded[0] && `資料自 ${recorded[0]} · `}買賣超資料至 {recorded.at(-1) ?? newest!.date} · {available.length} 日{stale && ' · 沿用快照'}</small>}
+            : <small>{recorded[0] && `資料自 ${recorded[0]} · `}買賣超資料至 {recorded.at(-1) ?? newest!.date} · {available.length} {unit}{stale && ' · 沿用快照'}</small>}
           <small className="foreign-scale-key">{compact
             ? '柱：買賣超（張） · 右軸：有持股線時為持股張數，否則為買賣超張數'
             : <>{listed && narrow ? '柱：買賣超（移動十字線查看張數）' : '左軸：買賣超（張）'} · 右軸：持股（張）</>}</small>

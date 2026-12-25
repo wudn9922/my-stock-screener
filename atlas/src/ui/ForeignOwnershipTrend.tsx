@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { LineSeries, type IChartApi, type ISeriesApi, type AutoscaleInfoProvider, type UTCTimestamp } from 'lightweight-charts';
 import type { Bar } from '../market-data/MarketDataProvider';
 import { getMarketProfile, sessionDate } from '../market-data/MarketProfile';
+import { FLOW_UNIT, flowPeriodStart, type FlowTimeframe } from '../chart/ForeignFlowPeriods';
 import './foreignOwnershipTrend.css';
 import { useCompactForeignFlow, useNarrowForeignFlow } from './mobileForeignFlow';
 import type { ForeignSession } from './foreignSessionSelection';
@@ -14,21 +15,27 @@ const lineColor = palette.accent;
 export const holdingAxisFormat = { ...lotAxisFormat, formatter: (value: number) => value < 0 ? '' : lotAxisFormat.formatter(value) };
 type Point = { time: UTCTimestamp; value: number; date: string };
 
-/** A missing observation lifts the pen. Only dates that already belong to the daily candle axis are plotted. */
-export function ownershipSegments(bars: readonly Pick<Bar, 'time'>[], holding: ForeignShareChips, symbol: string): Point[][] {
+/** A missing observation lifts the pen. Only dates that already belong to the candle axis are plotted;
+ * a week or month shows the last holding published inside it, never a sum. */
+export function ownershipSegments(bars: readonly Pick<Bar, 'time'>[], holding: ForeignShareChips, symbol: string,
+  timeframe: FlowTimeframe = '1D'): Point[][] {
   const market = getMarketProfile(symbol);
-  const snapshots = new Map(holding.dates.map((date, i) => [date, holding.series[i]]));
+  const snapshots = new Map<string, Omit<Point, 'time'>>();
+  holding.dates.forEach((date, i) => {
+    const value = holding.series[i];
+    if (value !== null && value !== undefined && Number.isFinite(value) && value >= 0)
+      snapshots.set(flowPeriodStart(date, timeframe), { date, value });
+  });
   const segments: Point[][] = [];
   let segment: Point[] | undefined;
   for (const { time } of bars) {
-    const date = sessionDate(time, market);
-    const value = snapshots.get(date);
-    if (value === null || value === undefined || !Number.isFinite(value) || value < 0) {
+    const snapshot = snapshots.get(flowPeriodStart(sessionDate(time, market), timeframe));
+    if (!snapshot) {
       segment = undefined;
       continue;
     }
     if (!segment) segments.push(segment = []);
-    segment.push({ time: time as UTCTimestamp, date, value });
+    segment.push({ time: time as UTCTimestamp, ...snapshot });
   }
   return segments;
 }
@@ -48,6 +55,7 @@ export const sparseHoldingScale: AutoscaleInfoProvider = original => {
 
 type Props = {
   symbol: string;
+  timeframe: FlowTimeframe;
   bars: Bar[];
   chart: IChartApi;
   selection: ForeignSession;
@@ -73,7 +81,7 @@ export default function ForeignOwnershipTrend(props: Props) {
   return <OwnershipPlot {...props} holding={holding} stale={!!stale} missing={report ? '尚無已收錄快照' : '讀取中…'} />;
 }
 
-export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
+export function OwnershipPlot({ symbol, timeframe, bars, chart, histogram, legend, selection, holding, stale, missing, listed = false }:
   Props & { holding: (ForeignShareChips & { pct?: number | null }) | null; stale: boolean; missing: string; listed?: boolean }) {
   const compact = useCompactForeignFlow();
   const narrow = useNarrowForeignFlow();
@@ -81,11 +89,12 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
   // Shown by default; the button hides the line.
   const [enabled, setEnabled] = useState(true);
   const readout = useRef<HTMLOutputElement>(null);
-  const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol) : [], [bars, holding, symbol]);
+  const segments = useMemo(() => holding ? ownershipSegments(bars, holding, symbol, timeframe) : [], [bars, holding, symbol, timeframe]);
   const points = useMemo(() => segments.flat(), [segments]);
   const hasTrend = segments.some(segment => segment.length >= 2);
   const canPlot = Boolean(histogram) && hasTrend;
-  const firstHoldingDate = points[0]?.date;
+  // A week/month point carries its last holding date; the range starts at the first one published.
+  const firstHoldingDate = timeframe === '1D' ? points[0]?.date : holding?.dates.find((_, i) => holding.series[i] !== null);
   useLayoutEffect(() => {
     if (!histogram) return;
     const showHoldingSeries = enabled && segments.length > 0;
@@ -142,13 +151,13 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       legend?.setHolding({ text: point
         ? `持股 ${formatLots(point.value)}${holding?.asOf === point.date && holding.pct != null ? `（${holding.pct.toFixed(2)}%）` : ''}`
         : '持股 無紀錄', date: point?.date, color: lineColor });
-      if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : '該交易日無總持股紀錄';
+      if (readout.current) readout.current.value = point ? `${point.date} · ${formatLots(point.value)}` : `該${timeframe === '1D' ? '交易日' : FLOW_UNIT[timeframe]}無總持股紀錄`;
     });
     return () => {
       unsubscribe();
       legend?.setHolding(null);
     };
-  }, [selection, canPlot, enabled, points, legend, holding]);
+  }, [selection, canPlot, enabled, points, legend, holding, timeframe]);
 
   const latest = holding && `${formatLots(holding.count)}（${holding.asOf}${stale ? '，較舊快照' : ''}）`;
   // An invisible grid measuring cell reserves the widest real amount and full date before toggling.
@@ -175,7 +184,7 @@ export function OwnershipPlot({ symbol, bars, chart, histogram, legend, selectio
       </button></>
       : <>{' '}<small>{points.length < 2 ? '目前區間不足兩筆快照，尚無趨勢' : !hasTrend ? '快照之間有缺漏，尚無連續趨勢' : '買賣超圖表尚無資料'}</small></>}
       {!listed && firstHoldingDate && <small className="foreign-holding-range" data-testid="otc-holding-range">
-        {' '}持股自 {firstHoldingDate}{segments.length > 1 && ' · 缺日不連線'}
+        {' '}持股自 {firstHoldingDate}{segments.length > 1 && ` · 缺${FLOW_UNIT[timeframe]}不連線`}
       </small>}
     </> : missing}
   </span>;

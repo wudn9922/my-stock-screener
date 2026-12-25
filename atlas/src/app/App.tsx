@@ -20,6 +20,7 @@ import { quoteStatus, staleDailyBarStatus, taiwanSessionQuoteLabel } from '../ma
 import { referenceQuoteSource } from '../ui/referenceQuoteSource';
 import { isUsIndexDailyHeadline, newestIndexQuote, usIndexHeadlineStatus } from '../market-data/usIndexHeadline';
 import { pePaneTimeframe } from '../chart/PePaneData';
+import { flowPaneTimeframe } from '../chart/ForeignFlowPeriods';
 import { DailyForeignFlow, StockResearch, RelativeStrengthPanel } from './chartLazyPanels';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
@@ -186,6 +187,7 @@ const cloudTitles: Record<CloudSyncState, string | undefined> = {
   error: '雲端同步失敗，畫線已存在這台裝置，稍後會自動重試',
   expired: 'LINE 登入已過期，畫線已存在這台裝置；從 LINE 重新開啟即可同步',
 };
+const NO_BARS: BarResult['bars'] = [];
 const chartRuntime = createChartRuntime();
 const { providers } = chartRuntime;
 const providerLabels: Record<ProviderId, string> = {
@@ -1258,14 +1260,18 @@ export function App({
   }));
   const foreignFlowSupported = providerId !== 'demo' && /^[1-9]\d{3}\.TWO?$/.test(symbol);
   const foreignFlowEnabled = s.preferences.dailyForeignFlow !== false;
+  // Keep the flow panel (and its single private request) while another timeframe of the same stock loads.
+  const [flowSymbol, setFlowSymbol] = useState<string>();
+  if (currentSeries && flowSymbol !== symbol) setFlowSymbol(symbol);
+  const flowBars = currentSeries?.bars ?? (flowSymbol === symbol ? NO_BARS : null);
   const narrowFlow = useNarrowForeignFlow();
   const compactFlow = useCompactForeignFlow() && (isIndex || /\.TWO?$/.test(symbol));
   // The native axes align across all panes. Use stable plot columns on
   // narrow OTC charts so showing or hiding foreign flow does not zoom candles.
   const [listedPane, setListedPane] = useState<string>();
-  const listedLayout = listedPane === symbol && tf === '1D' && foreignFlowEnabled && stockView === 'chart';
+  const listedLayout = listedPane === symbol && flowPaneTimeframe(tf) && foreignFlowEnabled && stockView === 'chart';
   const reserveOtcFlowAxes = narrowFlow && symbol.endsWith('.TWO');
-  const flowAxes = !compactFlow && tf === '1D' && foreignFlowSupported && (reserveOtcFlowAxes
+  const flowAxes = !compactFlow && flowPaneTimeframe(tf) && foreignFlowSupported && (reserveOtcFlowAxes
     || (stockView === 'chart' && foreignFlowEnabled && symbol.endsWith('.TWO'))
     || (listedLayout && !narrowFlow));
   useLayoutEffect(() => {
@@ -1288,7 +1294,6 @@ export function App({
       peHistory={pePaneSupported ? { enabled: pePaneEnabled && pePaneTimeframe(tf), supportedTimeframe: pePaneTimeframe(tf), onToggle: togglePePane } : undefined}
       foreignFlow={foreignFlowSupported ? {
         enabled: foreignFlowEnabled,
-        supportedTimeframe: tf === '1D',
         onToggle: () => store.updateSymbol(symbol, current => ({
           ...current, preferences: { ...current.preferences, dailyForeignFlow: current.preferences.dailyForeignFlow === false },
         })),
@@ -2039,25 +2044,25 @@ export function App({
           </div>
           <div className="chart-workspace">
             <div className="chart-stage">
-              {tf === '1D' && showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
+              {flowPaneTimeframe(tf) && showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
                 <ForeignFlowRegion>
                     {symbol.endsWith('.TW') ? (
                       <ListedSession quote={entryQuote} status={quoteAccess.status}>
-                        {currentSeries && engine.current &&
+                        {flowBars && engine.current &&
                           catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
                           ? <Suspense fallback={<ListedFlowLoading />}>
-                              <DailyForeignFlow key={symbol} symbol={symbol} bars={currentSeries.bars} onListedPane={setListedPane}
+                              <DailyForeignFlow key={symbol} symbol={symbol} timeframe={tf} bars={flowBars} onListedPane={setListedPane}
                                 chart={engine.current.chart} colors={colorConvention} />
                             </Suspense>
                           : <ListedFlowLoading />}
                       </ListedSession>
                     )
-                    : currentSeries && result && engine.current
+                    : flowBars && engine.current
                       ? <Suspense fallback={<span>載入外資買賣超…</span>}>
-                          <DailyForeignFlow key={symbol} symbol={symbol} bars={result.bars}
+                          <DailyForeignFlow key={symbol} symbol={symbol} timeframe={tf} bars={currentSeries && result ? result.bars : flowBars}
                             chart={engine.current.chart} colors={colorConvention} />
                         </Suspense>
-                      : <span>外資買賣超 · 等待日 K 線</span>}
+                      : <span>外資買賣超 · 等待 K 線</span>}
                 </ForeignFlowRegion>
               )}
               <div className="chart-plot-frame">

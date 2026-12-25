@@ -1,7 +1,7 @@
 import { palette } from '../../app/palette';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createTextWatermark, LineSeries, type IChartApi, type ISeriesApi, type Time, type UTCTimestamp } from 'lightweight-charts';
-import { peObservationTime, pePaneSegments, pePaneStrokes, tradedPeCandles } from '../../chart/PePaneData';
+import { peObservationTime, pePaneSegments, pePaneStrokes, tradedPeCandles, type PeTimeframe } from '../../chart/PePaneData';
 import { loadFinancials, type FinancialsLoadResult } from '../../fundamentals/FinancialHistory';
 import { peAtPrices } from '../../fundamentals/peRiver';
 import type { BarResult } from '../../market-data/MarketDataProvider';
@@ -9,12 +9,13 @@ import { chartReadoutSession } from '../foreignSessionSelection';
 import { useCompactForeignFlow } from '../mobileForeignFlow';
 import { marketCalendar } from '../../market-data/MarketCalendar';
 import { getMarketProfile } from '../../market-data/MarketProfile';
+import type { PeSessionCalendar } from '../../market-data/peSessionTiming';
 
-const TITLES = { '1D': '歷史本益比 · 日收盤（倍）', '1W': '歷史本益比 · 週收盤（倍）' } as const;
+const TITLES = { '1D': '歷史本益比 · 日收盤（倍）', '1W': '歷史本益比 · 週收盤（倍）', '1M': '歷史本益比 · 月收盤（倍）' } as const;
 const COLOR = palette.accent;
 
 export default function ChartPePane({ symbol, timeframe, result, chart }: {
-  symbol: string; timeframe: '1D' | '1W'; result: BarResult; chart: IChartApi;
+  symbol: string; timeframe: PeTimeframe; result: BarResult; chart: IChartApi;
 }) {
   const title = TITLES[timeframe];
   const [attempt, setAttempt] = useState(0);
@@ -23,22 +24,24 @@ export default function ChartPePane({ symbol, timeframe, result, chart }: {
   const readout = useRef<HTMLSpanElement>(null);
   useEffect(() => {
     let cancelled = false;
-    const calendar = getMarketProfile(symbol).market === 'US' ? marketCalendar.ensure(Date.now()) : Promise.resolve();
+    const calendar = getMarketProfile(symbol).market === 'US' || timeframe === '1M' ? marketCalendar.ensure(Date.now()) : Promise.resolve();
     void Promise.all([loadFinancials(symbol, attempt > 0), calendar]).then(([loaded]) => {
       if (!cancelled) setFinancials(loaded);
     }).catch(() => {
       if (!cancelled) setFailed(true);
     });
     return () => { cancelled = true; };
-  }, [symbol, attempt]);
+  }, [symbol, timeframe, attempt]);
   const series = useMemo(() => {
     if (financials?.status !== 'ok') return null;
     const market = getMarketProfile(symbol);
     const asOf = Math.min(Date.now() / 1000, ...[result.quote?.asOf, result.asOf].filter((value): value is number => typeof value === 'number' && value > 0));
-    // Weekly candles keep the old rule (any non-placeholder week); daily closes must be real trades.
+    // Weekly and monthly candles keep the old rule (any non-placeholder period); daily closes must be real trades.
     const candles = timeframe === '1D' ? tradedPeCandles(result.bars) : result.bars.filter(bar => !bar.noTrade);
+    const calendar: PeSessionCalendar = { sessionForDate: (exchange, day) =>
+      result.closedSessions?.includes(day) ? null : marketCalendar.sessionForDate(exchange, day) };
     const prices = candles.map(bar => ({
-      time: bar.time, close: bar.close, observedAt: peObservationTime(bar.time, timeframe, market, asOf, marketCalendar),
+      time: bar.time, close: bar.close, observedAt: peObservationTime(bar.time, timeframe, market, asOf, timeframe === '1M' ? calendar : marketCalendar),
     }));
     return peAtPrices(financials.data, prices, result.priceBasis);
   }, [financials, result, timeframe, symbol]);

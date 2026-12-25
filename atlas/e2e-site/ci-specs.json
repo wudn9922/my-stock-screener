@@ -3,6 +3,7 @@
     "approved.spec.ts",
     "entry-risk.spec.ts",
     "foreign-flow.spec.ts",
+    "foreign-flow-periods.spec.ts",
     "listed-plot.spec.ts",
     "b15-stock-chart.spec.ts",
     "batch17-warning-year.spec.ts",
