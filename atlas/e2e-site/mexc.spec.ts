@@ -1161,6 +1161,49 @@ test('[mexc-chart] held stock link updates from a public map without reconnectin
   await expect(page.getByTestId('active-symbol')).toHaveText('ALKS');
 });
 
+test('[mexc-chart] open held stock contracts from portfolio totals as well as the account rows', async ({ page }) => {
+  const f = await setup(page);
+  const fixtures = futuresResponses();
+  const position = (fixtures[positionsPath] as Record<string, unknown>[])[0]!;
+  const pairs = ['WOLFSTOCK_USDT', 'ATISTOCK_USDT', 'VXUS_USDT', 'IVV_USDT', 'ALKSSTOCK_USDT', 'BB_USDT', 'PCVXSTOCK_USDT'];
+  f.setFutures({
+    ...fixtures,
+    [positionsPath]: pairs.map(symbol => ({ ...position, symbol })),
+    [detailPath]: pairs.map(symbol => ({ symbol, contractSize: '1' })),
+    [tickerPath]: pairs.map(symbol => ({ symbol, fairPrice: '19' })),
+  });
+  await page.route('**/report/mexc-equity-catalog.json', route => route.fulfill({ json: {
+    version: 1, asOf: '2026-10-28', rows: [
+      { market: 'futures', pair: 'ALKSSTOCK_USDT', symbol: 'ALKS' },
+      { market: 'futures', pair: 'PCVXSTOCK_USDT', symbol: null },
+    ],
+  } }));
+  await enterKeys(page);
+  await confirmCosts(page);
+  const totals = panel(page).getByRole('region', { name: '持股總計的未平倉合約' });
+  const summary = (pair: string) => totals.getByRole('button', { name: new RegExp(`^持股總計：${pair}，`) });
+  await expect(totals.getByText('PCVXSTOCK_USDT', { exact: false })).toBeVisible();
+  await expect(summary('PCVXSTOCK_USDT')).toHaveCount(0);
+  await expect(summary('BB_USDT')).toHaveAttribute('title', /開啟 MEXC 圖表/);
+  for (const [pair, ticker] of [['WOLFSTOCK_USDT','WOLF'], ['ATISTOCK_USDT','ATI'], ['VXUS_USDT','VXUS'],
+    ['IVV_USDT','^GSPC'], ['ALKSSTOCK_USDT','ALKS']] as const) {
+    const label = `開啟 ${ticker} ${ticker.startsWith('^') ? '指數' : '個股'}圖表`;
+    await expect(summary(pair)).toHaveAttribute('title', label);
+    await expect(panel(page).getByRole('button', { name: pair, exact: true })).toHaveAttribute('title', label);
+  }
+  // Exercise the rendered button, not just a helper or href. The public dynamic
+  // receipt and the reviewed bare ETF ID share the same navigator/back behavior.
+  for (const [pair, ticker] of [['ALKSSTOCK_USDT', 'ALKS'], ['VXUS_USDT', 'VXUS']] as const) {
+    await summary(pair).click();
+    await expect.poll(() => { const url = new URL(page.url()); return [url.searchParams.get('page'),url.searchParams.get('symbol')]; })
+      .toEqual(['chart',ticker]);
+    await expect(page.getByTestId('active-symbol')).toHaveText(ticker);
+    await page.goBack();
+    await expect(page).toHaveURL(/page=watchlist(?:&|$)/);
+    await expect(summary(pair)).toBeVisible();
+  }
+});
+
 test('C3: shows exchange cash, total equity, confirmed PnL and open contracts before spot cost review', async ({
   page,
 }) => {

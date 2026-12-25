@@ -16,6 +16,7 @@ export function HoldingsTotals({
   hidden,
   principalGroups,
   exchangeAccounts = [],
+  renderContractSymbol,
   children,
 }: {
   rows: { holding: Holding; result: HoldingValue }[];
@@ -25,6 +26,7 @@ export function HoldingsTotals({
   hidden: number;
   exchangeAccounts?: ExchangeMetrics[];
   principalGroups?: ReadonlyMap<HoldingCurrency, PrincipalMetrics>;
+  renderContractSymbol?: (pair: string) => ReactNode;
   children?: ReactNode;
 }) {
   const total = portfolioTotals(rows, futures, rates);
@@ -90,7 +92,7 @@ export function HoldingsTotals({
                   !f.failed && f.data?.status === 'ok'
                     ? f.data.positions.map((p, i) => (
                         <li key={f.id + ':' + p.symbol + ':' + i}>
-                          {p.symbol} · {p.side === 'long' ? '多' : '空'} · {p.contracts} 口 · 未實現{' '}
+                          {renderContractSymbol?.(p.symbol) ?? p.symbol} · {p.side === 'long' ? '多' : '空'} · {p.contracts} 口 · 未實現{' '}
                           {formatAmount(p.unrealized)} USDT
                         </li>
                       ))
