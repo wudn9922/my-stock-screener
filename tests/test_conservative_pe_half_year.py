@@ -178,7 +178,10 @@ class ReportWindowTests(unittest.TestCase):
             m.write_report(path, selected[symbol], self.answer, NOW, window=m.FIRST_LOOKBACK_DAYS)
             old = json.loads(path.read_text())
             if symbol in ("WEAK", "OWN"):
-                del old["scenarioRules"]
+                if symbol == "OWN":
+                    old["scenarioRules"] = 1
+                else:
+                    del old["scenarioRules"]
                 old.update(affectedEarningsRatio=.1, quantitativeCitations=[dict(kind="margin-now" if symbol == "OWN" else "earnings-history")])
             if symbol == "BANK":
                 old["pendingLossFigures"] = True

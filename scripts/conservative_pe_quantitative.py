@@ -813,6 +813,7 @@ def demand_receipts(public, today, *, financials=None, months=None, divested=Fal
 
 
 MARGIN_YEAR_SOURCE = "official-quarterly-margin-year"
+PRETAX_YEAR_SOURCE = "official-quarterly-pretax-year"
 OTHER_INCOME_SOURCE = "official-quarterly-other-income"
 OTHER_INCOME_MIN = 0.15
 # Backtest (2010-2026, about 29,800 Taiwan and 17,100 US quarters): the margin fell at least this much within a year
@@ -882,43 +883,62 @@ def lender_year_receipts(public, today, *, financials=None):
 
 
 def margin_year_receipts(public, today, *, financials=None):
-    """One computed row: the company's own bad year for its gross margin happens again, revenue unchanged."""
+    """A bad year for gross margin, or pretax margin for US services without meaningful gross profit."""
     url = trend_url(public)
-    found = quarter_columns(public, ("revenue",), financials)
+    found = quarter_columns(public, ("grossProfit", "costOfRevenue", "totalAssets", "equity"), financials)
     if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
         return []
     days, (revenue, gross, net, pretax) = quarter_history(
         public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
-    if None in (revenue[-1], gross[-1], net[-1], pretax[-1]) or min(revenue[-1], gross[-1], net[-1], pretax[-1]) <= 0:
+    if None in (revenue[-1], net[-1], pretax[-1]) or min(revenue[-1], net[-1], pretax[-1]) <= 0:
         return []
-    margins = [g / r if g is not None and r is not None and r > 0 else None for g, r in zip(gross, revenue, strict=True)]
+    profit, cost, assets, equity = found[1]
+    service = gross[-1] is None or gross[-1] >= .9 * revenue[-1]
+    if service:
+        # Do not turn a single gap in an otherwise reported gross margin into a new business model.
+        if (public.get("market") != "US" or equity[-1] is None
+                or equity[-1] > 0 and (assets[-1] is None or assets[-1] > LENDER_LEVERAGE * equity[-1])
+                or gross[-1] is None and any(v is not None for v in profit[-4:] + cost[-4:])):
+            return []
+    elif gross[-1] <= 0:
+        return []
+    income = pretax if service else gross
+    label = "稅前利益率" if service else "毛利率"
+    margins = [p / r if p is not None and r is not None and r > 0 else None for p, r in zip(income, revenue, strict=True)]
     changes = [(margins[j] - margins[j - 4], j) for j in range(max(4, len(days) - HISTORY_QUARTERS), len(days))
                if margins[j] is not None and margins[j - 4] is not None and 350 < (days[j] - days[j - 4]).days < 380]
-    # Services report almost no cost of revenue; their "gross margin" means nothing.
-    if len(changes) < HISTORY_MIN or max(m for m in margins[-20:] if m is not None) >= .9:
+    if len(changes) < HISTORY_MIN or (not service and max(m for m in margins[-20:] if m is not None) >= .9):
         return []
     drop = -low_fifth([change for change, _ in changes])
     kept = min(1.0, max(.6, net[-1] / pretax[-1]))
-    raw = drop * revenue[-1] * kept / net[-1]
-    # Above half, profit is too thin for the sum to mean anything.
-    if drop <= 0 or drop >= margins[-1] or not MARGIN_MIN_SHARE <= raw <= HISTORY_CAP:
+    raw = drop * revenue[-1] / pretax[-1] if service else drop * revenue[-1] * kept / net[-1]
+    minimum = .05 if service else MARGIN_MIN_SHARE
+    # The company-specific median never rescues an out-of-range calculation.
+    if drop <= 0 or drop >= margins[-1] or not minimum <= raw <= HISTORY_CAP:
         return []
-    # A company that earned more in those same years (contract makers and utilities that pass costs on) is not hurt by
-    # a lower margin: its net income then fell 0.9 times this size in Taiwan, against 2.4 times for the others.
-    bad = [net[j] / net[j - 4] - 1 for change, j in changes if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
+    bad = [net[j] / net[j - 4] - 1 for change, j in changes
+           if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
     if bad and statistics.median(bad) >= 0:
         return []
-    share = round(raw, 3)
+    observed = -statistics.median(bad) if len(bad) >= 3 else 0
+    share = round(min(HISTORY_CAP, max(raw, observed)), 3)
     number, end = f"{share * 100:.1f}%", days[-1]
     last = max(j for change, j in changes if change <= -drop)
-    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利率 {margins[-1] * 100:.1f}%；"
-               f"過去 {len(changes)} 次「近四季毛利率和前一年相比」中，最差的五分之一少 {drop * 100:.1f} 個百分點以上，"
+    if observed > raw:
+        estimate = (f"公司過去這樣的 {len(bad)} 個時點，淨利的中位數實際年減 {observed * 100:.1f}%；"
+                    f"假設再發生一次，淨利約少 {number}" + ("（以五成為上限）" if observed > HISTORY_CAP else "") + "。")
+    else:
+        estimate = f"假設再發生一次、營收不變，按{label}降幅換算，淨利約少 {number}。"
+        if not service:
+            estimate += "回測中，毛利率一年內真的少這麼多的約有兩成；發生時，淨利實際跌幅的中位數是這個算法的 1.5 倍以上。"
+    if service:
+        estimate += "回測中，稅前利益率一年內真的少這麼多的約有三成；發生時，淨利實際跌幅的中位數約為 43%。"
+    excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季{label} {margins[-1] * 100:.1f}%；"
+               f"過去 {len(changes)} 次「近四季{label}和前一年相比」中，最差的五分之一少 {drop * 100:.1f} 個百分點以上，"
                f"最近一次是截至 {quarter_label(days[last])}，由 {margins[last - 4] * 100:.1f}% 降到 {margins[last] * 100:.1f}%；"
-               + (f"公司在那些時候淨利的中位數實際年減 {-statistics.median(bad) * 100:.1f}%；" if bad else "")
-               + f"假設再發生一次、營收不變，淨利約少 {number}"
-               "。回測中，毛利率一年內真的少這麼多的約有兩成；發生時，淨利實際跌幅的中位數是這個算法的 1.5 倍以上。"
-               "這是假設，不代表毛利率已經下滑。")
-    return [source_row("margin-year", MARGIN_YEAR_SOURCE, url, end.isoformat(), excerpt, number, share,
+               f"{estimate}這是假設，不代表{label}已經下滑。")
+    kind, source = ("pretax-year", PRETAX_YEAR_SOURCE) if service else ("margin-year", MARGIN_YEAR_SOURCE)
+    return [source_row(kind, source, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 
 

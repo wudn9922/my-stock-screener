@@ -39,7 +39,7 @@ BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
 STRESS_OUTPUT = ROOT / "docs/report/conservative-pe-stress.json"
 STRESS_HAIRCUT = 0.30
 FILING_ONLY_MAX_SHARE = 0.5  # Frozen comparison contract; not the current report policy.
-SCENARIO_RULES = 1
+SCENARIO_RULES = 2
 PROMPT_VERSION = 3  # Existing report freshness and replacement schedule.
 PRODUCTION_EVIDENCE_POLICY = 4  # New prompt is not the reviewed dynamic-provider v3 contract.
 PROVIDER_COOLDOWN = 300
@@ -348,6 +348,8 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
     # The feed ranks by relevance across the whole window; spread_by_month keeps every month represented.
     # Either feed is enough; both together also give some headlines the article's own extract.
     second = [bing_rows(session, words, language, alias, ticker, today, days) for words in BING_QUERIES[language]]
+    if language:
+        second[4] = {url: row for url, row in second[4].items() if "法說" in row["title"]}
     try:
         found = news_feed(session, query + f" when:{days}d", language, alias, ticker, today, days)
     except (RssUnavailable, requests.Timeout) as error:
@@ -403,7 +405,20 @@ def news_items(session, symbol, market, name, today, *, days=REFRESH_DAYS):
         ordered = readable_first([row for row in rest if row not in notices]) + notices
     else:
         ordered = readable_first(rest)
-    return add_extracts(session, (risk + ordered)[:size], language, alias, ticker, today, days)
+    kept = add_extracts(session, (risk + ordered)[:size], language, alias, ticker, today, days)
+    if language:
+        # Reserve one ordinary slot after the risk picks. Do not make another extract request for this search.
+        calls = (row for feed in (second[4], found, risky) for row in feed.values() if "法說" in row["title"])
+        latest = max(calls, key=lambda row: ("snippet" in row, row["date"]), default=None)
+        if latest:
+            for i, row in enumerate(kept):
+                if row["url"] == latest["url"] or same_story(row["title"], latest["title"]):
+                    if "snippet" in latest and "snippet" not in row:
+                        kept[i] = latest
+                    break
+            else:
+                kept.insert(len(risk), latest)
+    return kept[:size]
 
 
 MONTHLY_NOTICE = re.compile(r"\d{1,2}\s*月(?:份|合併)*營收|[一二三四五六七八九十]+月營收|營收速報|營收公告|月營收(?:公告|快訊)")
@@ -459,7 +474,7 @@ def news_feed(session, query, language, alias, ticker, today, days):
 
 # A second free feed: it answers when Google refuses the runner, and its short extract says more than a title.
 # Plain words find more here than an OR query does. Results, courts, rivals, then what is going wrong or anything at all.
-BING_QUERIES = {True: ("{} 財報 營收", "{} 訴訟 調查", "{} 競爭 市占", "{} 毛利率 衰退"),
+BING_QUERIES = {True: ("{} 財報 營收", "{} 訴訟 調查", "{} 競爭 市占", "{} 毛利率 衰退", "{} 法說會"),
                 False: ("{} earnings guidance", "{} lawsuit investigation", "{} competition risk", '"{}"')}
 SNIPPET_CHARS = {True: 130, False: 260}
 
@@ -552,6 +567,11 @@ def headline_row(url, title, source, published, language, alias, ticker, today, 
     if (re.search(r"排行榜|股市爆料|成交量\s*TOP|\bstocks? to watch\b", title, re.I) or quote_page(title, source, alias, ticker)
             or CLIENT_AD.search(title) or news_noise_reason(title)):
         return None
+    if language and "法說" in title:
+        # A calendar entry can mention the company and the meeting but tell us nothing about the business.
+        subject = title.removesuffix(" - " + source).replace(alias, "").replace("法說會", "").replace("法說", "")
+        if re.fullmatch(r"[\d\W_年月日時分]*", subject):
+            return None
     matches = names_taiwan_company(alias, title) if language else names_company(alias, ticker, title)
     finance = re.search(r"股|財報|公司|營收|營業|盈餘|訂單|展望|獲利|產品|工廠|資本", title) if language else re.search(
         r"\b(?:stock|shares?|earnings|profits?|revenue|sales|market|outlook|billion|invests?|quarter|forecast|business)\b|\b" + re.escape(ticker) + r"\b", title, re.I)
@@ -1208,7 +1228,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "rate-lag", "margin-year", "pretax-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -2260,12 +2280,13 @@ def build_prompt(public, news, segments, row=None):
                   "never add them. Refer to its quarter by the end date in its excerpt. Input:\n" + delimiter)
     if any(fact["kind"] == "earnings-history" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
-        prompt = (prefix + " An earnings-history quantitativeSource is computed by the program from the company's own "
+        history_rule = (" An earnings-history quantitativeSource is computed by the program from the company's own "
                   "statements: how far yearly net earnings fall in its bad years. It is a size, not evidence "
                   "that your risk has happened. When another quantitativeSource measures your risk itself, cite only that "
                   "one; otherwise cite this one alone, use its number as the ratio, and say it is 公司過去壞年份的幅度. "
                   "If its excerpt first takes off 業外收益, say that too; the excerpt does not say what the income was. "
-                  "Never add two sources. Input:\n" + delimiter)
+                  "Never add two sources.")
+        prompt = prefix + history_rule + " Input:\n" + delimiter
     if any(fact["kind"] == "margin-now" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-now quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2275,6 +2296,11 @@ def build_prompt(public, news, segments, row=None):
                   "this company's biggest risk: unless the evidence shows a larger one, build the concern on it, give its "
                   "supplied cause (raw material, price, product mix, exchange rate, credit losses, claims, interest cost), say whether that cause is still there, "
                   "and cite this source alone. Input:\n" + delimiter)
+    if any(fact["kind"] == "pretax-year" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A pretax-year quantitativeSource measures a repeat of a bad year for 稅前利益率. "
+                  "For contract pricing, personnel costs or shrinking profitability, cite it alone, use its ratio and "
+                  "explain whether it uses the margin change or the actual median net income decline. Input:\n" + delimiter)
     if any(fact["kind"] == "margin-year" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-year quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2367,6 +2393,10 @@ def build_prompt(public, news, segments, row=None):
                   "earnings, with its figure; for an insurer or lender, gains from unusually low catastrophes, claims or credit losses, or from "
                   "released reserves, can fall away: name that with its figure), or the lawsuits and contingencies note (amounts, settlements, rulings, reserves); "
                   "read it before the headlines and cite its id like any news item. Input:\n" + delimiter)
+    if public["market"] == "TW" and any("法說" in row["title"] for row in news):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " When citing 法說會, look for pressures the company itself acknowledges (lower gross margins, "
+                  "depreciation, customer delays or exchange rates). If it names none, do not turn the briefing into a risk. Input:\n" + delimiter)
     if any(row.get("snippet") for row in news):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A news snippet is a short extract of that article: take the cause, dates and reported figures "
@@ -2410,6 +2440,11 @@ def build_prompt(public, news, segments, row=None):
             included["riskFactors"].pop()  # fifteen general headings must not push out the last few news items
         elif len(evidence["news"]) > 1:
             evidence["news"].pop()
+        elif (longest and longest.get("excerpt") and verified and verified[-1]["kind"] == "earnings-history"
+              and any(fact["kind"] in ("margin-year", "pretax-year") for fact in verified)):
+            # Keep the filing's figures alongside the specific margin scenario before the generic fallback.
+            verified.pop()
+            prompt = prompt.replace(history_rule, "", 1)
         elif longest and len(longest.get("excerpt", "")) > ANNOUNCEMENT_EXCERPT_FLOOR + 1:
             text = longest["excerpt"]
             longest["excerpt"] = text[:max(ANNOUNCEMENT_EXCERPT_FLOOR, len(text) * 2 // 3)].rstrip() + "…"
@@ -2436,14 +2471,15 @@ def build_prompt(public, news, segments, row=None):
                                                 announcement_coverage=coverage, window=window), included
 
 
+MARGIN_KINDS = {"margin-now", "margin-year", "pretax-year"}
 RISK_WORDS = (
     ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
     ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
     ("one-off", r"一次性|退款|稅務利益"),
     ("rate-lag", r"費率|調價|公用事業委員會|監管機關核准"),
-    ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
+    ("interest-cost", r"利息|(?<!毛)(?<!淨)利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
-    ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
+    ("margin", r"毛利|稅前利益率|稅前淨利率|利潤率|合約報價|人事費用|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
     ("demand-drop", r"需求|訂單|客戶|銷量|銷售|營收|出貨|競爭|市占|庫存|來客"),
 )
 COUNTERPOINT = re.compile(r"不過|但是?|然而|若[^。]{0,40}(?:回升|改善|維持|成長|恢復|沒有|未)|不成立|沒有發生|抵銷|減輕|風險就")
@@ -2476,12 +2512,12 @@ def draft_faults(answer, sources, supplied):
     concern, evidence, ratio = answer["concern"], answer["evidence"], answer["affectedEarningsRatio"]
     sizes = {}
     for row in getattr(sources, "quantitative", ()):
-        sizes.setdefault("margin" if row["kind"] in ("margin-now", "margin-year") else row["kind"], row)
+        sizes.setdefault("margin" if row["kind"] in MARGIN_KINDS else row["kind"], row)
     cited = {row["kind"] for row in answer["quantitativeCitations"]}
     matches = [kind for kind, words in RISK_WORDS if re.search(words, concern)]
     fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
     mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
-                or ("demand-drop" in matches and "margin" not in matches and cited and cited <= {"margin-now", "margin-year"}))
+                or ("demand-drop" in matches and "margin" not in matches and cited and cited <= MARGIN_KINDS))
     if mismatch:
         fitting = sizes.get("margin" if cited == {"demand-drop"} else "demand-drop")
     if fitting and (ratio is None or cited == {"earnings-history"} or mismatch):
@@ -3073,6 +3109,23 @@ class Providers:
         self.publish(self.state)
 
     def analyze(self, public, news, segments, *, one_post=False):
+        before = {key: Counter(reasons) for key, reasons in self.failures.items()}
+        unsent = {}
+        try:
+            return self._analyze(public, news, segments, one_post=one_post, unsent=unsent)
+        except (Transient, ProviderInvalid):
+            # Only fixed request/validation codes from failure(), never exception text or response bodies.
+            codes = dict(unsent)
+            for key, reasons in self.failures.items():
+                delta = Counter(reasons) - before.get(key, Counter())
+                if delta:
+                    codes[key] = ",".join(delta.elements())
+            if codes:
+                detail = " ".join(f"{key}={code}" for key, code in codes.items())
+                print(f"stock_provider_errors symbol={normalize(public['symbol']) or '-'} {detail}", flush=True)
+            raise
+
+    def _analyze(self, public, news, segments, *, one_post, unsent):
         # Preserve the no-evidence skip before checking provider availability. A stock whose computed sizes and
         # instructions outgrow the small free tiers still goes to the routes that read long inputs.
         build_prompt(public, news, segments, {"secret": ORCA_SECRET})
@@ -3084,9 +3137,11 @@ class Providers:
 
         before_noncapacity = noncapacity_requests()
         errors = []
+        request_errors = []
         deferred = False
         cuts = []
         for provider in self.available(wait=True):
+            posts = self.used.get(provider, 0)
             try:
                 prompt, sources, included = build_prompt(public, news, segments, self.rows[provider])
                 call_options = {"single_attempt": True} if one_post else {}
@@ -3103,6 +3158,10 @@ class Providers:
                 continue
             except (Transient, Skipped) as error:
                 errors.append(error)
+                if isinstance(error, (Exhausted, Skipped)) and self.used.get(provider, 0) == posts:
+                    unsent[provider] = "exhausted" if isinstance(error, Exhausted) else "skipped"
+                else:
+                    request_errors.append(error)
                 continue
             except ProviderInvalid as cut:
                 if str(cut) in CUT_ANSWERS:
@@ -3174,10 +3233,9 @@ class Providers:
             # The run may stop admitting new stocks without turning this
             # unfinished stock's observed failure into a normal skip.
             candidates = []
-        if errors and all(upstream_request_error(error) for error in errors):
+        if request_errors and all(upstream_request_error(error) for error in request_errors):
             raise UpstreamFailure(exhausted=not candidates,
-                                  capacity_only=all(isinstance(e, ProviderTransient) and str(e) in CAPACITY_ERRORS
-                                                    for e in errors)
+                                  capacity_only=all(str(e) in CAPACITY_ERRORS for e in request_errors)
                                   and noncapacity_requests() == before_noncapacity)
         if candidates:
             raise Transient("No provider completed this stock; remaining providers may recover")
@@ -3850,7 +3908,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "rate-lag", "margin-year", "pretax-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))
