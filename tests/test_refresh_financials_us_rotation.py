@@ -373,9 +373,8 @@ class MarketRotationTests(unittest.TestCase):
             self.assertEqual((second["healed"], second["updated"], second["gaps"]["unchecked"]), (1, 2, 0))
             self.assertEqual(json.loads((out / "HOLE.json").read_text())["annual"]["values"]["epsDiluted"], [1, 1])
             saved = json.loads((out / "index.json").read_text())[fin.SEC_GAPS_KEY]
-            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "lineRules": 1, "gaps": {
-                "no-concept": [f"{kind}:*:{name}" for kind in "qa" for name in ("totalAssets", "equity",
-                                                                               "operatingCashFlow")]}})
+            self.assertEqual(saved["items"]["HOLE"], {"on": NOW.date().isoformat(), "lineRules": rotation.history.RULES["lineRules"][0], "gaps": {
+                "no-concept": [f"{kind}:*:totalAssets,equity,operatingCashFlow" for kind in "aq"]}})
             self.assertEqual(list(saved["items"]["NOCIK"]["gaps"]), ["no-sec-ticker"])
             self.assertGreater(second["gaps"]["needsPerson"], 0)
 
@@ -421,6 +420,17 @@ class MarketRotationTests(unittest.TestCase):
                 items = json.loads((out / "index.json").read_text())["items"]
                 self.assertEqual(items["CASE0"][rotation.OUTCOME], "advanced")
                 self.assertNotIn(rotation.ATTEMPT, items["CASE1"])      # still due next time
+
+    def test_a_file_that_gained_figures_is_asked_again_until_nothing_is_added(self):
+        with TemporaryDirectory() as tmp:
+            report, out, sec = self.market(tmp, {"CASE0": ("0000000001", 9, END)})
+            sec.archive = Mock(spec=rotation.FactsArchive, names=set())
+            asked = []
+            for _ in range(3):
+                rotation.run(report, out, NOW, sec)
+                asked.append((sec.company_facts.call_count, json.loads(
+                    (out / "index.json").read_text())[rotation.fin.OLDER_PERIODS_KEY]["asked"]))
+            self.assertEqual(asked, [(1, []), (2, ["CASE0"]), (2, ["CASE0"])])
 
     def test_a_run_killed_midway_keeps_finished_files_and_checkpoints(self):
         companies = {f"CASE{i}": (f"{i + 1:010d}", 9 - i, END) for i in range(5)}

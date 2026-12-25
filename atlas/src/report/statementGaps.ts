@@ -17,7 +17,7 @@ const schema = z.object({
 export type StatementGapsFile = z.infer<typeof schema>;
 export const parseStatementGaps = (raw: unknown): StatementGapsFile | null => schema.safeParse(raw).data ?? null;
 
-/** Periods a "*" target covers (sec_history_heal.py RECENT_CELLS). */
+/** Periods a "*" target covers (sec_history_heal.py AUDITED). */
 const RECENT: Record<PeriodKind, number> = { quarterly: 12, annual: 10 };
 /** The metrics' own words for a blank field → the field name of the file. */
 const FIELD_OF_REASON: Record<string, string> = {
@@ -39,12 +39,17 @@ export function statementGapsFor(file: StatementGapsFile | null, key: string): S
   if (!file || !entry) return null;
   const textOf = (code: string) => (Object.hasOwn(file.texts, code) ? file.texts[code]! : null);
   const reasons = new Map<string, string>();
+  const runs: { column: string; from: string; to: string; text: string }[] = [];
   for (const [code, targets] of Object.entries(entry.gaps ?? {})) {
     const text = textOf(code);
     if (!text) continue;
     for (const target of targets) {
       const [kind, ends = '', fields = ''] = target.split(':');
-      for (const end of ends.split(',')) for (const field of fields.split(',')) reasons.set(`${kind}:${end}:${field}`, text);
+      for (const end of ends.split(',')) for (const field of fields.split(',')) {
+        const [from = '', to] = end.split('~');
+        if (to) runs.push({ column: `${kind}:${field}`, from, to, text });
+        else reasons.set(`${kind}:${end}:${field}`, text);
+      }
     }
   }
   const frequency = entry.freq ? textOf(entry.freq) : null;
@@ -54,7 +59,8 @@ export function statementGapsFor(file: StatementGapsFile | null, key: string): S
       const field = reason && FIELD_OF_REASON[reason];
       if (!field) return null;
       const recent = index >= ends.length - RECENT[kind] ? reasons.get(`${kind[0]}:*:${field}`) : undefined;
-      return reasons.get(`${kind[0]}:${ends[index]}:${field}`) ?? recent ?? (kind === 'quarterly' ? frequency : null);
+      const run = runs.find(({ column, from, to }) => column === `${kind[0]}:${field}` && from <= ends[index]! && ends[index]! <= to);
+      return reasons.get(`${kind[0]}:${ends[index]}:${field}`) ?? run?.text ?? recent ?? (kind === 'quarterly' ? frequency : null);
     },
     holes(kind, ends) {
       const found: { from: string; to: string; text: string }[] = [];

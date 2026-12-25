@@ -5,8 +5,8 @@ two ledgers of financials/index.json (usSecGaps, foreignCoverage) and the foreig
   {"version": 1, "asOf": newest ledger day, "texts": {code: Chinese reason}, "companies": {KEY: {"freq"?: code, "gaps"?:
    {code: [target]}}}}
   Fields are those of the statements, with one "eps" for a period that has neither EPS.
-  target: "q:<end>[,<end>...]:<field>[,<field>...]" blank cells ("a:" annual), "q:*:<field>" blank in the whole recent
-  window (sec_history_heal.RECENT_CELLS), "q:<end>/<end>" a period missing between two stored ones.
+  target: "q:<end>[,<end>~<end>...]:<field>[,<field>...]" blank cells ("a:" annual; ~: every period from one to the
+  other), "q:*:<field>" blank in the last 12 quarters / 10 years, "q:<end>/<end>" a period missing between two stored ones.
 Only answered gaps are listed: a blank that no source was asked about yet has no reason and stays a plain blank.
 """
 from __future__ import annotations
@@ -60,20 +60,16 @@ def one_eps(codes):
     return result
 
 
-def packed(targets):
-    """The targets of one code with equal fields, then equal periods, merged."""
-    holes, periods, fields = [], {}, {}
-    for target in targets:
-        if target.startswith("d:"):         # two rows too close together: nothing is blank
-            continue
+def listed(targets, document, recent=False):
+    """Single targets, a whole column ("*") as the periods the gap search looked at."""
+    found = []
+    for target in history_heal.unpacked(targets, document):
         short, end, name = (*target.split(":"), None)[:3]
-        if name is None:
-            holes.append(target)
-        else:
-            periods.setdefault((short, end), []).append(name)
-    for (short, end), names in periods.items():
-        fields.setdefault((short, ",".join(names)), []).append(end)
-    return sorted(holes) + sorted(f"{short}:{','.join(sorted(ends))}:{names}" for (short, names), ends in fields.items())
+        kind = "quarterly" if short == "q" else "annual"
+        ends = ((document or {}).get(kind) or {}).get("end") if end == "*" else None
+        count = history_heal.AUDITED[kind][1] if recent else history_heal.WINDOW[kind]
+        found += [f"{short}:{day}:{name}" for day in ends[-count:]] if ends else [target]
+    return found
 
 
 def foreign_gaps(document, entry, today):
@@ -82,7 +78,7 @@ def foreign_gaps(document, entry, today):
     if not fin.parse_day(asked) or entry.get("state") not in ("none", "pending", "person"):
         return {}
     found = {}
-    for target in history_heal.gaps(document):
+    for target in listed(history_heal.gaps(document, recent=True), document, recent=True):
         if target.startswith("d:") or target.startswith("q:") and entry.get("freq") != "quarterly":
             continue
         end = target.split(":")[1].split("/")[-1]
@@ -97,10 +93,11 @@ def foreign_gaps(document, entry, today):
     return found
 
 
-def company(gaps, freq=None):
-    codes = one_eps({target: code for code, targets in gaps.items() if code in TEXTS for target in targets})
+def company(gaps, document, freq=None):
+    codes = one_eps({target: code for code, targets in gaps.items() if code in TEXTS for target in listed(targets, document)})
     lists = {code: targets for code in sorted({*codes.values()})
-             if (targets := packed(sorted(target for target, given in codes.items() if given == code)))}
+             if (targets := history_heal.packed(sorted(target for target, given in codes.items() if given == code
+                                                       and not target.startswith("d:")), document))}
     return {**({"freq": freq} if freq else {}), **({"gaps": lists} if lists else {})}
 
 
@@ -117,7 +114,8 @@ def build(report, today):
     companies, days = {}, []
     for key, entry in (known or {}).items():
         if isinstance(entry, dict) and isinstance(entry.get("gaps"), dict) and key not in (files or {}):
-            companies[key] = company(entry["gaps"])
+            state, document = fin.load_document(str(report / "financials" / f"{key}.json"), key) if entry["gaps"] else ("", None)
+            companies[key] = company(entry["gaps"], document if state == "ok" else None)
             days.append(entry.get("on"))
     for key, entry in (files or {}).items():
         if not isinstance(entry, dict):
@@ -130,7 +128,7 @@ def build(report, today):
         if freq == "semiannual" and document and any(
                 map(foreign.has_profit, fin.read_sections(document)["quarterly"])):
             freq = SEMIANNUAL_PART
-        companies[key] = company(foreign_gaps(document, entry, today) if document else {}, freq)
+        companies[key] = company(foreign_gaps(document, entry, today) if document else {}, document, freq)
     companies = {key: value for key, value in sorted(companies.items()) if value}
     used = {code for value in companies.values() for code in (value.get("freq"), *value.get("gaps", ()))}
     days = [day for day in (*days, (abroad or {}).get("checkedOn")) if fin.parse_day(day)]

@@ -117,6 +117,7 @@ SEC_MARKET_HELD_REASONS = (
 # {"version": 1, "items": {KEY: {"on": day of the check, "gaps": {code: [targets]}}}}, targets as sec_history_heal.gaps
 SEC_GAPS_KEY = "usSecGaps"
 CORRECTION_RULES_KEY = "usCorrectionRules"      # number of the rules the files in usParentIncome were checked with
+OLDER_PERIODS_KEY = "usOlderPeriods"    # {"rules": n, "asked": [KEY]}: short files SEC was asked for older years (sec_older_periods.py)
 PARENT_INCOME_KEY = "usParentIncome"    # {KEY: day SEC was asked for the shareholders' net income} (sec_parent_income.py)
 SHARE_GAPS_KEY = "usShareGaps"          # {KEY: [day Yahoo was asked, today's share count / the filed one]} (split_follow.carry)
 SPLIT_CHECKS_KEY = "usSplitChecks"      # {KEY: day Yahoo was asked about a split-sized share jump} (split_follow.py)
@@ -1127,6 +1128,8 @@ Q4_EPS_SOURCE = "sec"           # only SEC periods take a derived Q4 EPS (and on
 # Per-period column: the us-gaap concept of an epsBasic that sec_merge.fill_lp_unit_eps filled from a partnership's
 # per-unit net income (never a piece of a derived Q4: fill_q4_eps leaves such a field alone)
 EPS_BASIC_CONCEPT = "epsBasicConcept"
+# Per-period column of an older SEC period (sec_older_periods.py) whose share basis is not proven: its EPS stay blank
+BASIS_UNPROVEN = "shareBasisUnproven"
 LINE_TOTALS = "lineTotals"      # {field: "tag" or "tag+tag"} of a period, see sec_line_totals.py
 Q4_ISSUE = "q4-derived"
 DERIVED_COLUMN = "derived"      # per-period quarterly column: 1 when a value of the period was subtracted
@@ -2465,6 +2468,7 @@ def run_refresh(symbols, out_dir, fetch, now, budget_seconds, fetch_chart=None,
         **({SEC_GAPS_KEY: index[SEC_GAPS_KEY]} if isinstance(index.get(SEC_GAPS_KEY), dict) else {}),
         **({SPLIT_CHECKS_KEY: index[SPLIT_CHECKS_KEY]} if isinstance(index.get(SPLIT_CHECKS_KEY), dict) else {}),
         **({SHARE_GAPS_KEY: index[SHARE_GAPS_KEY]} if isinstance(index.get(SHARE_GAPS_KEY), dict) else {}),
+        **({OLDER_PERIODS_KEY: index[OLDER_PERIODS_KEY]} if isinstance(index.get(OLDER_PERIODS_KEY), dict) else {}),
         **({PARENT_INCOME_KEY: index[PARENT_INCOME_KEY]} if isinstance(index.get(PARENT_INCOME_KEY), dict) else {}),
         **({CORRECTION_RULES_KEY: index[CORRECTION_RULES_KEY]} if CORRECTION_RULES_KEY in index else {}),
         **({FOREIGN_COVERAGE_KEY: index[FOREIGN_COVERAGE_KEY]}

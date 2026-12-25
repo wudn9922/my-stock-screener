@@ -240,7 +240,7 @@ class HealTests(unittest.TestCase):
 
     def test_a_yahoo_row_that_is_secs_quarter_is_filled_and_followed(self):
         doc = self.yahoo_last(revenue=None, netIncome=None, equity=None, totalAssets=None)
-        result, reason, _ = self.heal(doc, company(FILED, YEARS))
+        result, reason, _ = self.heal(doc, company(FILED[6:], YEARS))
         self.assertIsNone(reason)
         q = result["quarterly"]
         self.assertEqual((q["end"], q["src"]), ([row["end"] for row in ROWS[8:]], ["sec", "yahoo", "sec"]))
@@ -250,7 +250,7 @@ class HealTests(unittest.TestCase):
 
     def test_a_yahoo_row_that_contradicts_sec_still_ends_the_walk(self):
         doc = self.yahoo_last(revenue=None, epsDiluted=1.4, epsBasic=1.4)
-        result, reason, codes = self.heal(doc, company(FILED, YEARS))
+        result, reason, codes = self.heal(doc, company(FILED[6:], YEARS))
         self.assertEqual((result, reason, codes["q:2026-06-30:revenue"]), (doc, "anchor-not-sec", "conflict"))
 
     def test_an_unreconcilable_fourth_quarter_is_named_and_the_next_quarters_follow(self):
@@ -557,6 +557,30 @@ class HealTests(unittest.TestCase):
         other = {**company(FILED, YEARS), "cik": 43}
         self.untouched(cut, other, "q:2025-03-31/2025-09-30", "identity-mismatch")
         self.untouched({**cut, "currency": "CAD"}, other, "q:2025-03-31/2025-09-30", "unsupported-basis")
+
+    def test_the_ledger_packs_fifteen_years_of_cells_and_gives_every_one_back(self):
+        document, today = stored(WITH_Q4, YEARS), NOW.date()
+        values, ends = document["quarterly"]["values"], document["quarterly"]["end"]
+        values["revenue"][:3] = [None] * 3
+        values["equity"] = [None] * len(ends)
+        values["epsBasic"][-2] = None
+        found = history.gaps(document)
+        self.assertIn(f"q:{ends[0]}:revenue", found)
+        self.assertNotIn(f"q:{ends[0]}:revenue", history.gaps(document, recent=True))
+        codes = {target: "not-reported" for target in found}
+        entry = history.gap_entry(document, codes, today)
+        packed = entry["gaps"]["not-reported"]
+        self.assertIn(f"q:{ends[0]}~{ends[2]}:revenue", packed)
+        self.assertLess(len(packed), len(found))
+        self.assertEqual({target: history.codes_of(entry, document).get(target) for target in found}, codes)
+        self.assertFalse(history.due(document, entry, today))
+        # The audit still counts the last 12 quarters / 10 years: a column blank there but not before has its answer
+        long = {**document, "quarterly": {"end": [f"{year}-{month}-28" for year in range(2016, 2026) for month in ("03", "06", "09", "12")]}}
+        long["quarterly"]["values"] = {name: [1] * 40 for name in history.WATCHED}
+        long["quarterly"]["values"]["revenue"] = [1] * 25 + [None] * 15
+        entry = history.gap_entry(long, dict.fromkeys(history.gaps(long), "not-reported"), today)
+        self.assertIn("q:*:revenue", history.gaps(long, recent=True))
+        self.assertEqual(history.codes_of(entry, long)["q:*:revenue"], "not-reported")
 
     def test_settled_gaps_wait_long_and_new_ones_do_not(self):
         cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
