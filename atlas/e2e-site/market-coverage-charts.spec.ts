@@ -117,18 +117,22 @@ test('world index rows have native chart links and preserve comparison navigatio
     await context.route(url => url.searchParams.get('page') === 'chart' && url.searchParams.get('symbol') === '^N225',
       route => route.fulfill({ contentType: 'text/html', body: '<title>chart destination</title>' }));
     // Native Ctrl+click creates a sibling tab; Chromium may not expose an opener.
-    const newTab = context.waitForEvent('page');
+    // Shorter than the test's own limit, so a click that opened no tab is told apart from a click that hung.
+    const newTab = context.waitForEvent('page', { timeout: 30_000 });
     // Click a price cell, not just the name: the entire row used to hijack Ctrl+click.
     await settleLayout(page);
     // The row's stretched chart link covers the price cell. Click that link at the cell's
     // offset: Playwright waits for it to be stable and to receive the pointer, and an offset
     // within the link survives the table moving after measurement (absolute page
-    // coordinates did not, so the click could miss and no tab opened).
+    // coordinates did not, so the click could miss and no tab opened). Measure both boxes in
+    // one step: if the page moved between two reads, the offset would point outside the row.
     const price = row.locator('td').first();
     await price.scrollIntoViewIfNeeded();
-    const cell = (await price.boundingBox())!, box = (await link.boundingBox())!;
-    await link.click({ modifiers: ['Control'],
-      position: { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y } });
+    const position = await link.evaluate(element => {
+      const box = element.getBoundingClientRect(), cell = element.closest('tr')!.querySelector('td')!.getBoundingClientRect();
+      return { x: cell.x + cell.width / 2 - box.x, y: cell.y + cell.height / 2 - box.y };
+    });
+    await link.click({ modifiers: ['Control'], position });
     const chart = await newTab;
     expect(chart).not.toBe(page);
     await expect(chart).toHaveURL(isNikkeiChart);
