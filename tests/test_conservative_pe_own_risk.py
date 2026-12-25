@@ -330,6 +330,35 @@ class OwnYearTest(Base):
         self.assertIn("按毛利率降幅換算", row["excerpt"])
         self.assertIn("1.5 倍以上", row["excerpt"])
 
+    def test_pretax_bad_year_uses_tax_fallback_and_actual_loss_despite_negative_equity(self):
+        low = [i // 4 % 2 for i in range(43)]
+        self.long([None] * 43, equity=[-10] * 43, totalAssets=[900] * 43, pretaxIncome=[None] * 43,
+                  netIncome=[10 if v else 18 for v in low], taxProvision=[6 if v else 2 for v in low])
+        row, = [r for r in self.rows() if r["kind"] in ("pretax-year", "margin-year")]
+        self.assertEqual((row["kind"], row["number"], row["source"]), ("pretax-year", "25.0%", q.PRETAX_YEAR_SOURCE))
+        self.assertIn("稅前利益率", row["excerpt"])
+        self.assertNotIn("毛利率", row["excerpt"])
+        self.assertIn("約有三成", row["excerpt"])
+        self.assertIn("43%", row["excerpt"])
+        self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": .25}, [row])[0], row)
+        self.assertIn("A pretax-year quantitativeSource", pe.build_prompt(company(), q.EvidenceNews([], [row]), None)[0])
+
+    def test_pretax_year_requires_us_missing_or_nominal_gross_and_at_most_five_times_equity(self):
+        low = [i // 4 % 2 for i in range(43)]
+        for gross, assets, market, expected in ((None, 500, "US", True), (90, 500, "US", True),
+                                                (89, 500, "US", False), (None, 501, "US", False),
+                                                (None, 500, "TW", False)):
+            with self.subTest(gross=gross, assets=assets, market=market):
+                self.long([gross] * 43, equity=[100] * 43, totalAssets=[assets] * 43,
+                          pretaxIncome=[16 if v else 20 for v in low])
+                rows = q.margin_year_receipts(company(market=market), TODAY, financials=self.folder)
+                self.assertEqual([r["kind"] for r in rows], ["pretax-year"] if expected else [])
+                if expected:
+                    self.assertEqual(rows[0]["number"], "10.5%")
+        self.long([None] * 43, equity=[-10] * 43, pretaxIncome=[19 if v else 20 for v in low],
+                  netIncome=[10 if v else 18 for v in low])
+        self.assertFalse(q.margin_year_receipts(company(), TODAY, financials=self.folder))
+
     def test_a_bank_without_gross_profit_uses_its_own_bad_year_of_return_on_assets(self):
         n = len(self.ENDS)
         low = [bool(i // 4 % 3 == 2) for i in range(n)]
@@ -436,6 +465,12 @@ class DraftTest(unittest.TestCase):
                                      ("成本和訂單", "margin-now", False)):
             faults = pe.draft_faults(self.answer(sources, kind, concern=risk), sources, self.SUPPLIED)
             self.assertEqual("own computed size" in str(faults), expected)
+
+    def test_contract_pricing_and_pretax_margin_have_their_own_size(self):
+        sources = self.sources("pretax-year", "interest-cost", "earnings-history")
+        for concern in ("政府合約報價下滑", "稅前利益率下滑", "稅前淨利率下降"):
+            answer = self.answer(sources, "earnings-history", concern=concern)
+            self.assertIn("cite Q1", str(pe.draft_faults(answer, sources, self.SUPPLIED)))
 
     def test_rate_delay_has_its_own_size(self):
         sources = self.sources("rate-lag", "earnings-history")

@@ -39,7 +39,7 @@ BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
 STRESS_OUTPUT = ROOT / "docs/report/conservative-pe-stress.json"
 STRESS_HAIRCUT = 0.30
 FILING_ONLY_MAX_SHARE = 0.5  # Frozen comparison contract; not the current report policy.
-SCENARIO_RULES = 1
+SCENARIO_RULES = 2
 PROMPT_VERSION = 3  # Existing report freshness and replacement schedule.
 PRODUCTION_EVIDENCE_POLICY = 4  # New prompt is not the reviewed dynamic-provider v3 contract.
 PROVIDER_COOLDOWN = 300
@@ -1208,7 +1208,7 @@ def citation_shape(refs):
 WHOLE_COMPANY = "single reportable segment"
 
 
-SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
+SCENARIO_KINDS = ("earnings-trend", "margin-now", "loss-year", "spread-year", "rate-lag", "margin-year", "pretax-year", "demand-drop", "one-off", "other-income", "interest-cost", "product-loss")
 
 
 def chosen_scenario(answer, facts):
@@ -2275,6 +2275,11 @@ def build_prompt(public, news, segments, row=None):
                   "this company's biggest risk: unless the evidence shows a larger one, build the concern on it, give its "
                   "supplied cause (raw material, price, product mix, exchange rate, credit losses, claims, interest cost), say whether that cause is still there, "
                   "and cite this source alone. Input:\n" + delimiter)
+    if any(fact["kind"] == "pretax-year" for fact in verified):
+        prefix, delimiter = prompt.rsplit(" Input:\n", 1)
+        prompt = (prefix + " A pretax-year quantitativeSource measures a repeat of a bad year for 稅前利益率. "
+                  "For contract pricing, personnel costs or shrinking profitability, cite it alone, use its ratio and "
+                  "explain whether it uses the margin change or the actual median net income decline. Input:\n" + delimiter)
     if any(fact["kind"] == "margin-year" for fact in verified):
         prefix, delimiter = prompt.rsplit(" Input:\n", 1)
         prompt = (prefix + " A margin-year quantitativeSource is computed by the program: how much yearly net earnings fall if "
@@ -2436,14 +2441,15 @@ def build_prompt(public, news, segments, row=None):
                                                 announcement_coverage=coverage, window=window), included
 
 
+MARGIN_KINDS = {"margin-now", "margin-year", "pretax-year"}
 RISK_WORDS = (
     ("loss-year", r"呆帳|壞帳|違約|信用損失|備抵|理賠|損失率|天災|巨災"),
     ("spread-year", r"利差|淨利息|存款成本|放款利率|降息"),
     ("one-off", r"一次性|退款|稅務利益"),
     ("rate-lag", r"費率|調價|公用事業委員會|監管機關核准"),
-    ("interest-cost", r"利息|利率|借款|負債|舉債|再融資"),
+    ("interest-cost", r"利息|(?<!毛)(?<!淨)利率|借款|負債|舉債|再融資"),
     ("other-income", r"業外|匯兌|投資收益|股利收入|一次性利益|賣掉|出售|分拆"),
-    ("margin", r"毛利|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
+    ("margin", r"毛利|稅前利益率|稅前淨利率|利潤率|合約報價|人事費用|成本|原料|原物料|銅價|工資|降價|價格戰|殺價|匯率|關稅|產品組合"),
     ("demand-drop", r"需求|訂單|客戶|銷量|銷售|營收|出貨|競爭|市占|庫存|來客"),
 )
 COUNTERPOINT = re.compile(r"不過|但是?|然而|若[^。]{0,40}(?:回升|改善|維持|成長|恢復|沒有|未)|不成立|沒有發生|抵銷|減輕|風險就")
@@ -2476,12 +2482,12 @@ def draft_faults(answer, sources, supplied):
     concern, evidence, ratio = answer["concern"], answer["evidence"], answer["affectedEarningsRatio"]
     sizes = {}
     for row in getattr(sources, "quantitative", ()):
-        sizes.setdefault("margin" if row["kind"] in ("margin-now", "margin-year") else row["kind"], row)
+        sizes.setdefault("margin" if row["kind"] in MARGIN_KINDS else row["kind"], row)
     cited = {row["kind"] for row in answer["quantitativeCitations"]}
     matches = [kind for kind, words in RISK_WORDS if re.search(words, concern)]
     fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
     mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
-                or ("demand-drop" in matches and "margin" not in matches and cited and cited <= {"margin-now", "margin-year"}))
+                or ("demand-drop" in matches and "margin" not in matches and cited and cited <= MARGIN_KINDS))
     if mismatch:
         fitting = sizes.get("margin" if cited == {"demand-drop"} else "demand-drop")
     if fitting and (ratio is None or cited == {"earnings-history"} or mismatch):
@@ -3872,7 +3878,7 @@ def evidence_for(public, session, sec, current, *, window=REFRESH_DAYS):
                                                              for row in news])
     # Ahead of the size of past bad years, which is only for a risk nothing else measures.
     place = next((i for i, fact in enumerate(facts) if fact["kind"] in (
-        "loss-year", "spread-year", "rate-lag", "margin-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
+        "loss-year", "spread-year", "rate-lag", "margin-year", "pretax-year", "demand-drop", "one-off", "other-income", "interest-cost", "earnings-history")), len(facts))
     facts[place:place] = sized
     facts.extend(quantitative.prose_receipts(public, retrieved, current.date(), days=window))
     facts.extend(quantitative.earnings_charge_receipts(public, retrieved, current.date()))

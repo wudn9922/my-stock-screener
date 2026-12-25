@@ -107,8 +107,8 @@ const taipeiDay = (value: string) => new Date(Date.parse(value) + 8 * 3600000).t
 
 const quantitativeCitationSchema = z.object({
   id: z.string().regex(/^Q[1-8]$/),
-  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'margin-year', 'demand-drop', 'other-income', 'interest-cost', 'product-loss', 'loss-year', 'rate-lag', 'spread-year', 'one-off']),
-  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-quarterly-margin-year', 'official-quarterly-demand', 'official-quarterly-other-income', 'official-quarterly-debt', 'official-quarterly-losses', 'official-quarterly-spread', 'official-quarterly-rate-lag', 'official-quarterly-one-off', 'official-product-sales', 'article']),
+  kind: z.enum(['segment', 'product', 'geography', 'customer', 'revenue-proxy', 'earnings-charge', 'earnings-trend', 'earnings-history', 'margin-now', 'margin-year', 'pretax-year', 'demand-drop', 'other-income', 'interest-cost', 'product-loss', 'loss-year', 'rate-lag', 'spread-year', 'one-off']),
+  source: z.enum(['official-filing', 'official-issuer-release', 'official-mops-annual', 'official-issuer-annual', 'official-monthly', 'official-quarterly', 'official-quarterly-trend', 'official-quarterly-history', 'official-quarterly-margin', 'official-quarterly-margin-year', 'official-quarterly-pretax-year', 'official-quarterly-demand', 'official-quarterly-other-income', 'official-quarterly-debt', 'official-quarterly-losses', 'official-quarterly-spread', 'official-quarterly-rate-lag', 'official-quarterly-one-off', 'official-product-sales', 'article']),
   url: https, date,
   excerpt: z.string().min(1).max(2000),
   number: z.string().min(1).max(48).regex(/^[0-9,.]+[%％]?$/),
@@ -139,6 +139,7 @@ const COMPUTED_ROWS: Partial<Record<QuantitativeCitation['kind'], { source: Quan
   'earnings-trend': { source: 'official-quarterly-trend', days: 135, cap: 0.5 },
   'earnings-history': { source: 'official-quarterly-history', days: 200, cap: 0.5 },
   'margin-now': { source: 'official-quarterly-margin', days: 135, cap: 0.5 },
+  'pretax-year': { source: 'official-quarterly-pretax-year', days: 135, cap: 0.5 },
   'margin-year': { source: 'official-quarterly-margin-year', days: 135, cap: 0.5 },
   'other-income': { source: 'official-quarterly-other-income', days: 135, cap: 0.8 },
   'demand-drop': { source: 'official-quarterly-demand', days: 135, cap: 0.5 },
