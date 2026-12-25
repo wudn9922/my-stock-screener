@@ -903,21 +903,22 @@ def margin_year_receipts(public, today, *, financials=None):
     # Above half, profit is too thin for the sum to mean anything.
     if drop <= 0 or drop >= margins[-1] or not MARGIN_MIN_SHARE <= raw <= HISTORY_CAP:
         return []
-    # A company that earned more in those same years (contract makers and utilities that pass costs on) is not hurt by
-    # a lower margin: its net income then fell 0.9 times this size in Taiwan, against 2.4 times for the others.
-    bad = [net[j] / net[j - 4] - 1 for change, j in changes if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
-    if bad and statistics.median(bad) >= 0:
-        return []
-    share = round(raw, 3)
+    bad = [net[j] / net[j - 4] - 1 for change, j in changes
+           if change <= -drop and net[j] is not None and (net[j - 4] or 0) > 0]
+    observed = -statistics.median(bad) if len(bad) >= 3 else 0
+    share = round(min(HISTORY_CAP, max(raw, observed)), 3)
     number, end = f"{share * 100:.1f}%", days[-1]
     last = max(j for change, j in changes if change <= -drop)
+    if observed > raw:
+        estimate = (f"公司過去這樣的 {len(bad)} 個時點，淨利的中位數實際年減 {observed * 100:.1f}%；"
+                    f"假設再發生一次，淨利約少 {number}" + ("（以五成為上限）" if observed > HISTORY_CAP else "") + "。")
+    else:
+        estimate = (f"假設再發生一次、營收不變，按毛利率降幅換算，淨利約少 {number}。"
+                    "回測中，毛利率一年內真的少這麼多的約有兩成；發生時，淨利實際跌幅的中位數是這個算法的 1.5 倍以上。")
     excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：近四季毛利率 {margins[-1] * 100:.1f}%；"
                f"過去 {len(changes)} 次「近四季毛利率和前一年相比」中，最差的五分之一少 {drop * 100:.1f} 個百分點以上，"
                f"最近一次是截至 {quarter_label(days[last])}，由 {margins[last - 4] * 100:.1f}% 降到 {margins[last] * 100:.1f}%；"
-               + (f"公司在那些時候淨利的中位數實際年減 {-statistics.median(bad) * 100:.1f}%；" if bad else "")
-               + f"假設再發生一次、營收不變，淨利約少 {number}"
-               "。回測中，毛利率一年內真的少這麼多的約有兩成；發生時，淨利實際跌幅的中位數是這個算法的 1.5 倍以上。"
-               "這是假設，不代表毛利率已經下滑。")
+               f"{estimate}這是假設，不代表毛利率已經下滑。")
     return [source_row("margin-year", MARGIN_YEAR_SOURCE, url, end.isoformat(), excerpt, number, share,
                        period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
 

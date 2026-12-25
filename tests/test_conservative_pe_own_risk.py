@@ -300,10 +300,35 @@ class OwnYearTest(Base):
         self.assertEqual(pe.chosen_scenario({"affectedEarningsRatio": .25}, [row])[0], row)
         self.assertIn("A margin-year quantitativeSource", pe.build_prompt(company(), q.EvidenceNews([], [row]), None)[0])
 
-    def test_a_company_that_earned_more_in_its_low_margin_years_gets_no_margin_size(self):
+    def test_use_the_larger_historical_loss_only_after_the_original_gate(self):
+        low = [bool(i // 4 % 2) for i in range(43)]
+        net = [10 if v else 18 for v in low]
+        self.long([46 if v else 50 for v in low], netIncome=net)
+        row, = q.margin_year_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual(row["number"], "25.0%")  # two points on a 20% pretax margin alone would give 10%
+        self.assertIn("14 個時點，淨利的中位數實際年減 25.0%", row["excerpt"])
+        self.assertNotIn("1.5 倍", row["excerpt"])
+        self.long([49 if v else 50 for v in low], netIncome=net)  # only 2.5% before the adjustment
+        self.assertFalse(q.margin_year_receipts(company(), TODAY, financials=self.folder))
+        self.long([40 if v else 50 for v in low], netIncome=[17 if v else 18 for v in low])
+        row, = q.margin_year_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual(row["number"], "25.0%")
+        self.assertIn("按毛利率降幅換算", row["excerpt"])
+
+    def test_fewer_than_three_usable_declines_keep_the_calculation(self):
+        low = [bool(i // 4 % 2) for i in range(43)]
+        self.long([46 if v else 50 for v in low], netIncome=[None] * 32 + [10 if v else 18 for v in low[32:]])
+        row, = q.margin_year_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual(row["number"], "10.0%")
+        self.assertIn("1.5 倍以上", row["excerpt"])
+
+    def test_a_company_that_earned_more_in_its_low_margin_years_keeps_the_calculation(self):
         low = [bool(i // 4 % 2) for i in range(43)]
         self.long([40 if v else 50 for v in low], netIncome=[18 if v else 10 for v in low])
-        self.assertNotIn("margin-year", [row["kind"] for row in self.rows()])
+        row, = q.margin_year_receipts(company(), TODAY, financials=self.folder)
+        self.assertEqual(row["number"], "25.0%")
+        self.assertIn("按毛利率降幅換算", row["excerpt"])
+        self.assertIn("1.5 倍以上", row["excerpt"])
 
     def test_a_bank_without_gross_profit_uses_its_own_bad_year_of_return_on_assets(self):
         n = len(self.ENDS)
