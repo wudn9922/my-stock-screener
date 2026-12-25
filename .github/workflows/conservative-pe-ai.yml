@@ -1,4 +1,5 @@
 name: Conservative PE AI
+run-name: ${{ github.event_name == 'workflow_dispatch' && inputs.symbols && !inputs.delivery && 'Conservative PE AI [manual-symbols]' || 'Conservative PE AI' }}
 on:
   schedule:
     - cron: '17 3 * * *'
