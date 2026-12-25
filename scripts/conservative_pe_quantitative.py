@@ -699,40 +699,48 @@ def quarter_columns(public, names, financials=None):
 
 
 def margin_receipts(public, today, *, financials=None):
+    return _margin_size(public, today, financials)[0]
+
+
+def _margin_size(public, today, financials):
     """One computed row when the latest margin fell well below its own recent level: a year at that margin.
 
     Gross margin, or for a US company that reports no gross profit its pre-tax margin."""
     url = trend_url(public)
     found = quarter_columns(public, ("revenue", "grossProfit", "netIncome", "pretaxIncome"), financials)
     if url is None or found is None or not 0 <= (today - found[0][-1]).days <= TREND_MAX_AGE_DAYS:
-        return []
+        return [], False
     days, (revenue, gross, net, pretax) = found
     whole = gross == [None] * 5 and public.get("market") == "US"
     if whole:
         gross = pretax
     if None in revenue + gross + net or min(revenue) <= 0:
-        return []
+        return [], False
     margins = [g / r for g, r in zip(gross, revenue, strict=True)]
     before, latest = sum(margins[:4]) / 4, margins[4]
     profit = sum(net[1:])
     # Services report almost no cost of revenue; their "gross margin" means nothing.
-    if (max(margins) >= .9 or before <= 0 or before - latest < max(MARGIN_DROP, MARGIN_RELATIVE * before)
+    if (max(margins) >= .9 or before <= 0 or latest >= before
             or latest >= margins[0] or profit <= 0):
-        return []
+        return [], False
     before_tax = sum(pretax[1:]) if None not in pretax[1:] else 0
     kept = min(1.0, max(.6, profit / before_tax)) if before_tax > 0 else .8
     raw = (sum(gross[1:]) - latest * sum(revenue[1:])) * kept / profit
     share = round(min(HISTORY_CAP, raw), 3)
+    large = before - latest >= max(MARGIN_DROP, MARGIN_RELATIVE * before)
+    if not large and (whole or not .05 <= raw <= .35):
+        return [], False
     if share < MARGIN_MIN_SHARE or whole and raw > PRETAX_MARGIN_MAX_SHARE:
-        return []
+        return [], False
     number, end = f"{share * 100:.1f}%", days[-1]
     name = "稅前利益率" if whole else "毛利率"
     excerpt = (f"依公司截至 {end} 的季報計算（程式計算）：最近一季{name} {latest * 100:.1f}%，前四季平均 {before * 100:.1f}%，"
                f"去年同季 {margins[0] * 100:.1f}%；假設接下來一年{name}都停在最近一季、營收不變，淨利約少 {number}"
                + ("（以五成為上限）" if raw > HISTORY_CAP else "")
-               + f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。")
+               + (f"。回測中，{name}這樣下滑後，約{'七成' if whole else '四分之三'}下一季仍低於原本水準；一年後約有四成實際比這個算法更差。"
+                  if large else "。回測中，下一季約七成仍低於原本水準，一年後約四成五的淨利實際跌得更多。"))
     return [source_row("margin-now", MARGIN_SOURCE, url, end.isoformat(), excerpt, number, share,
-                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")]
+                       period=f"{end.year}Q{(end.month - 1) // 3 + 1}")], large
 
 
 def recent_months(months, end):
@@ -997,12 +1005,14 @@ def own_size_receipts(public, today, *, financials=None, months=None, divested=F
     """The computed sizes of one company's own risks, the most specific first."""
     if sold := sold_business_receipts(public, today, financials=financials):
         return sold
-    margin = (operating_receipts(public, today, financials=financials)
-              or margin_receipts(public, today, financials=financials))
+    margin = operating_receipts(public, today, financials=financials)
+    large = bool(margin)
+    if not margin:
+        margin, large = _margin_size(public, today, financials)
     from scripts.conservative_pe_sec_losses import receipts as loss_receipts
 
     lost = loss_receipts(public, losses or {}, today, financials=financials)
-    return [*margin, *lost, *([] if margin or lost else margin_year_receipts(public, today, financials=financials)
+    return [*margin, *lost, *([] if large or lost else margin_year_receipts(public, today, financials=financials)
                               or lender_year_receipts(public, today, financials=financials)),
             *demand_receipts(public, today, financials=financials, months=months, divested=divested), *other_income_receipts(public, today, financials=financials)]
 

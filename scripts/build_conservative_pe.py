@@ -2450,8 +2450,11 @@ def draft_faults(answer, sources, supplied):
     for row in getattr(sources, "quantitative", ()):
         sizes.setdefault("margin" if row["kind"] in ("margin-now", "margin-year") else row["kind"], row)
     cited = {row["kind"] for row in answer["quantitativeCitations"]}
-    fitting = next((sizes[kind] for kind, words in RISK_WORDS if kind in sizes and re.search(words, concern)), None)
-    if fitting and (ratio is None or cited == {"earnings-history"}):
+    matches = [kind for kind, words in RISK_WORDS if re.search(words, concern)]
+    fitting = next((sizes[kind] for kind in matches if kind in sizes), None)
+    mismatch = (("margin" in matches and "demand-drop" not in matches and cited == {"demand-drop"})
+                or ("demand-drop" in matches and "margin" not in matches and cited and cited <= {"margin-now", "margin-year"}))
+    if fitting and (ratio is None or cited == {"earnings-history"} or mismatch):
         faults.append(f"your risk has its own computed size: cite {fitting['id']} ({fitting['number']}) alone, use it as the ratio "
                       "and explain it with the figures in its excerpt")
     elif ratio is None and (row := next((sizes[kind] for kind in (*SCENARIO_KINDS, "earnings-history") if kind in sizes), None)):

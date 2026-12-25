@@ -44,8 +44,20 @@ class MarginTest(Base):
         self.assertTrue(q.contextual_number(row["excerpt"], "37.5%"))
         self.assertIn("40.0%", row["excerpt"])
 
+    def test_small_drop_with_material_earnings_effect(self):
+        for gross, profit, expected in (([13.8, 13.7, 12.6, 12.7, 12.3], 6.73, .078),
+                                        ([38.9, 39.8, 39.1, 37.7, 36.7], 26.2, .062)):
+            self.write(grossProfit=gross, pretaxIncome=[profit]*5, netIncome=[profit*.8]*5)
+            row, = self.receipts()
+            self.assertEqual(row["cap"], expected)
+            self.assertIn("四成五", row["excerpt"])
+            with patch.object(q, "margin_year_receipts", return_value=[{"kind": "margin-year"}]):
+                self.assertIn({"kind": "margin-year"}, q.own_size_receipts(company(), TODAY, financials=self.folder))
+        self.write(grossProfit=[36.4, 40, 40, 40, 37.2])
+        self.assertEqual(self.receipts(), [])
+
     def test_no_row_without_a_clear_and_recent_drop(self):
-        for case in (dict(grossProfit=[50, 50, 50, 50, 47]),  # small
+        for case in (dict(grossProfit=[50, 50, 50, 50, 49]),  # below 5%
                      dict(grossProfit=[38, 50, 50, 50, 40]),  # the same season was no better a year ago
                      dict(grossProfit=[95, 95, 95, 95, 80]),  # a service company
                      dict(grossProfit=[50, 50, None, 50, 40]), dict(netIncome=[16, -60, 16, 16, 16], grossProfit=[50] * 4 + [40]),
@@ -359,6 +371,13 @@ class DraftTest(unittest.TestCase):
     def test_a_complete_draft_is_left_alone(self):
         sources = self.sources("margin-year", "earnings-history")
         self.assertEqual(pe.draft_faults(self.answer(sources, "margin-year"), sources, self.SUPPLIED + "10.0%"), [])
+
+    def test_margin_and_demand_must_match_unless_both_are_discussed(self):
+        sources = self.sources("margin-now", "demand-drop")
+        for risk, kind, expected in (("成本", "demand-drop", True), ("訂單", "margin-now", True),
+                                     ("成本和訂單", "margin-now", False)):
+            faults = pe.draft_faults(self.answer(sources, kind, concern=risk), sources, self.SUPPLIED)
+            self.assertEqual("own computed size" in str(faults), expected)
 
     def test_each_gap_gets_its_own_sentence(self):
         sources = self.sources("margin-year", "earnings-history")
