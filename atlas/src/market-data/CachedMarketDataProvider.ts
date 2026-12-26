@@ -1,4 +1,4 @@
-import { usGridStart } from './usIntradayGrid';
+import { usGridStart, usGridMinutes } from './usIntradayGrid';
 import { carryYahooVolumeBound } from './YahooVolumeCarry';
 import { supportsTwRealtime } from './twRealtime';
 import { isTaiwanNativeInterval } from './taiwanIntradayClock';
@@ -105,6 +105,11 @@ function makeIdentity(
   // Unchecked US 5m entries cannot be used for RVOL, even via the offline fallback.
   if (kind === 'bars' && timeframe === '5m' && US_SYMBOL_REGEX.test(symbol) && getMarketProfile(symbol).market === 'US')
     version.push('us-volume-bound-v1');
+  // Otherwise stale/offline Yahoo results could still show yesterday's post-close stub.
+  // Leave daily, index, TW and non-Yahoo caches alone.
+  if (kind === 'bars' && usGridMinutes(timeframe) && getMarketProfile(symbol).market === 'US' &&
+      US_SYMBOL_REGEX.test(symbol) && /^(?:yahoo|edge-yahoo|screener|snapshot)(?::|$)/.test(providerId))
+    version.push('us-session-end-v1');
   // Old tabs treat unknown volume as zero. Never share their normalized TW 5m bars in IndexedDB.
   const capability = kind === 'bars' ? twVolumeCapability(symbol, timeframe) : undefined;
   const key = JSON.stringify([providerId, symbol, kind, timeframe, range.from, range.to, ...version, ...(capability ? [capability] : []),
