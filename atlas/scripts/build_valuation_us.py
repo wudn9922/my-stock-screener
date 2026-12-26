@@ -445,10 +445,10 @@ def reconcile_ttm_signs(items, financials_dir, observation):
     for symbol, record in items.items():
         quoted = finite_number(record.get("epsTtm"))
         # A previously reconciled snapshot preserves its result until a fresh quote is built.
-        if not quoted or record.get("method") or record.get("ttmSign"):
+        if not quoted or record.get("ttmSign"):
             continue
         path = os.path.join(financials_dir, symbol.replace(".", "-") + ".json")
-        evidence = sign_evidence(read_json(path), quoted, observation)
+        evidence = sign_evidence(read_json(path), quoted, observation, vendor_adr=bool(record.get("method")))
         if evidence is not None:
             record["epsTtm"], record["ttmSign"] = evidence
             changed.append(symbol)
@@ -720,12 +720,14 @@ def main():
 
 
 if __name__ == "__main__":
+    retained_only = sys.argv[1:] == ["--reconcile-retained-ttm"]
     try:
-        main()
+        reconcile_retained_ttm() if retained_only else main()
     except Exception as error:  # noqa: BLE001
         print(f"::warning::US valuation not rebuilt (previous quotes kept): {error}")
-        try:
-            reconcile_retained_ttm()
-        except Exception as retained_error:  # noqa: BLE001 - preserve the last published snapshot
-            print(f"Retained US TTM sign check failed: {retained_error}")
+        if not retained_only:
+            try:
+                reconcile_retained_ttm()
+            except Exception as retained_error:  # noqa: BLE001 - preserve the last published snapshot
+                print(f"Retained US TTM sign check failed: {retained_error}")
         sys.exit(1)

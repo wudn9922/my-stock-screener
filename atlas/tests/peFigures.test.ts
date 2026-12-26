@@ -103,9 +103,10 @@ it('uses the published US sign decision for a stock header and the whole screene
     HLIT: { ...block, ttmSign: unavailable },
     RDZN: { ...block, ttmSign: { ...unavailable, yahooEps: .2 } },
     AMBQ: { ...block, epsTtm: -1.69, ttmSign: { ...unavailable, status: 'verified', reason: 'opposite-sign', yahooEps: .06 } },
+    ADRLOSS: { ...block, ttmSign: { ...unavailable, status: 'verified-loss', reason: 'opposite-sign' } },
     PD: { ...block, epsTtm: 2.02 },
   } })) });
-  const items = ['FLY', 'HLIT', 'RDZN', 'AMBQ', 'PD'].map(symbol => ({ symbol, close: 100 }));
+  const items = ['FLY', 'HLIT', 'RDZN', 'AMBQ', 'ADRLOSS', 'PD'].map(symbol => ({ symbol, close: 100 }));
   const listed = await getScreenerPeFigures(items, 'US', provider);
   for (const { symbol, close } of items) {
     // Even a separately loaded four-quarter history must not re-introduce an
@@ -122,7 +123,7 @@ it('uses the published US sign decision for a stock header and the whole screene
     expect(row).toMatchObject({ peTtm, peTtmLoss, peTtmMissing });
     if (symbol === 'PD') expect(screenerPeValue(row)).toBe(49.50);
     else expect(screenerPeValue(row)).toBeNull();
-    if (symbol === 'AMBQ') expect(row).toMatchObject({ peTtmLoss: true, peTtmMissing: false });
+    if (symbol === 'AMBQ' || symbol === 'ADRLOSS') expect(row).toMatchObject({ peTtmLoss: true, peTtmMissing: false });
     else if (symbol !== 'PD') expect(row).toMatchObject({ pe: 25, peTtmLoss: false, peTtmMissing: true, reason: '近四季 EPS 來源不一致' });
   }
 });

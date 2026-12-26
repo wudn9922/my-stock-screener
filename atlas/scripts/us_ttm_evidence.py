@@ -88,27 +88,38 @@ def prior_window_matches(quoted, rows):
             and abs(prior - quoted) <= tolerance + 1e-9 and abs(latest - quoted) > 2 * tolerance)
 
 
-def sign_evidence(document, quoted, observation):
+def sign_evidence(document, quoted, observation, vendor_adr=False):
     """(accepted filed EPS or None, evidence) only for a fresh, four-quarter sign disagreement.
 
     Source quality, recent splits and unproven share units may suppress a conflicting quote but never
     establish a loss. A missing or stale quarter does not even establish a disagreement.
     """
-    if (not isinstance(document, dict) or document.get("market") != "US"
-            or document.get("currency") != "USD" or document.get("foreignReporter") or document.get("adrRatio")):
+    if not isinstance(document, dict) or document.get("market") != "US":
         return None
     quoted = _number(quoted)
     through = _day(observation)
     if not quoted or through is None:
         return None
     issues = set((document.get("quality") or {}).get("issues") or [])
-    if issues & {"foreign-filer", "foreign-currency", "currency-changed"}:
+    ratio = document.get("adrRatio") or {}
+    foreign = bool(vendor_adr or document.get("foreignReporter") or ratio
+                   or issues & {"foreign-filer", "foreign-currency"})
+    usd = document.get("currency") == "USD"
+    if not usd and not foreign:
         return None
     rows = quarters(document, through)
     window = rows[-4:]
     total = window_total(window)
     if total is None or total * quoted >= 0 or (through - window[-1]["end"]).days > FRESH_DAYS:
         return None
+    adr_proof = (ratio.get("basis") == "ADR" and (_number(ratio.get("epsFactor")) or 0) > 0
+                 and (_number(ratio.get("pairs")) or 0) >= 3)
+    # A positive currency / ADR conversion cannot reverse four losses. Mixed signs need a
+    # known per-ADR basis even to bracket a disagreement; never publish a foreign-currency EPS as dollars.
+    all_losses = quoted > 0 and all(row["eps"] <= 0 for row in window)
+    if foreign and not adr_proof and not all_losses:
+        return None
+    same_units = usd and (not foreign or adr_proof) and "currency-changed" not in issues
     reason = basis_problem(document, window, through)
     if reason is None and ("quarterly-ytd-suspected" in issues or any(
             row["field"] != "epsDiluted" or row["grade"] in BAD_GRADES
@@ -116,10 +127,13 @@ def sign_evidence(document, quoted, observation):
             or (row["filed"] is not None and row["filed"] < row["end"])
             for row in window)):
         reason = "source-quality"
-    lag = prior_window_matches(quoted, rows)
-    # The current reported sign wins only when the four quarters and their share basis are trustworthy.
-    return (None if reason else total), {
-        "status": "unavailable" if reason else "verified",
+    if reason is None and ("currency-changed" in issues or not same_units and not all_losses):
+        reason = "currency-basis"
+    lag = same_units and prior_window_matches(quoted, rows)
+    # For four directly filed losses in another currency / unit, the sign is enough, not an amount.
+    status = "unavailable" if reason else "verified" if same_units else "verified-loss"
+    return (total if status == "verified" else None), {
+        "status": status,
         "periodEnd": window[-1]["end"].isoformat(),
         "reason": reason or ("older-window" if lag else "opposite-sign"),
         "yahooEps": quoted,

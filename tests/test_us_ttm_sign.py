@@ -89,8 +89,22 @@ class SignEvidenceTests(unittest.TestCase):
         self.assertIsNone(sign_evidence(skipped, .69, OBSERVED))
         self.assertIsNone(sign_evidence(fixture(), .69, "2027-03-01"))
         self.assertIsNone(sign_evidence(dict(fixture(), currency="CAD"), .69, OBSERVED))
-        self.assertIsNone(sign_evidence(dict(fixture(), foreignReporter=True), .69, OBSERVED))
         self.assertIsNone(sign_evidence(dict(fixture(), market="TW"), .69, OBSERVED))
+
+    def test_foreign_and_adr_guards_never_substitute_native_currency_eps(self):
+        ratio = {"basis": "ADR", "epsFactor": 5, "pairs": 6}
+        us_listed = dict(fixture(), foreignReporter=True, adrRatio=ratio)
+        self.assertEqual(sign_evidence(us_listed, .69, OBSERVED)[0], -2.0)  # Already USD per ADR.
+        eu = dict(us_listed, currency="EUR")
+        value, receipt = sign_evidence(eu, .69, OBSERVED, vendor_adr=True)
+        self.assertIsNone(value)  # Four real losses allow a negative sign, not EUR EPS / USD price.
+        self.assertEqual(receipt["status"], "verified-loss")
+        self.assertIsNone(sign_evidence(eu, -.69, OBSERVED, vendor_adr=True))  # No change when both lose.
+        eu["quarterly"]["values"]["epsDiluted"][0] = .1
+        self.assertEqual(sign_evidence(eu, .69, OBSERVED, vendor_adr=True)[1]["reason"], "currency-basis")
+        self.assertIsNone(sign_evidence(dict(eu, adrRatio=None), .69, OBSERVED, vendor_adr=True))
+        eu["quarterly"]["src"][-1] = "yahoo"
+        self.assertEqual(sign_evidence(eu, .69, OBSERVED)[1]["status"], "unavailable")
 
     def test_missing_grade_a_reported_release_and_filing_date_rules(self):
         doc = fixture()

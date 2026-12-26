@@ -87,6 +87,7 @@ test('[VALUATION-BASIS] labels positive TTM beside an annual loss without changi
 });
 
 test('[VALUATION-BASIS] US TTM sign evidence agrees across filtering, chart and financials', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-10-08T18:00:00Z')); // Regular session of the mocked market bars.
   await mockDeviceAccount(page);
   await mockMarketLogin(page);
   const data = fixture('US', 3);

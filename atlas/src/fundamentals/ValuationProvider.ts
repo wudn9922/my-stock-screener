@@ -58,9 +58,9 @@ export function describePe(price: number | null | undefined, eps: number | null 
 }
 
 const usTtmSignSchema = z.object({
-  status: z.enum(['verified', 'unavailable']),
+  status: z.enum(['verified', 'verified-loss', 'unavailable']),
   periodEnd: z.iso.date(),
-  reason: z.enum(['opposite-sign', 'older-window', 'split-basis', 'share-basis', 'source-quality']),
+  reason: z.enum(['opposite-sign', 'older-window', 'split-basis', 'share-basis', 'currency-basis', 'source-quality']),
   yahooEps: z.number().finite(),
 });
 export type UsTtmSignEvidence = z.infer<typeof usTtmSignSchema>;
@@ -70,6 +70,9 @@ export const TTM_SIGN_CONFLICT = '近四季 EPS 來源不一致';
 export function reconciledUsTtm(valuation: Valuation | null, price: number | null | undefined): PeResult | null {
   if (valuation?.market !== 'US' || !valuation.ttmSign) return null;
   const eps = valuation.epsTtm;
+  if (valuation.ttmSign.status === 'verified-loss' && valuation.ttmSign.yahooEps > 0 && eps === null) {
+    return { pe: null, negativeEarnings: true, reason: 'negative-earnings' };
+  }
   return describePe(price, valuation.ttmSign.status === 'verified' && eps !== null &&
     eps * valuation.ttmSign.yahooEps < 0 ? eps : null);
 }

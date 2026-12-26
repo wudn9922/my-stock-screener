@@ -73,8 +73,8 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
     ...(taiwan && valuation.epsNote ? { epsNote: valuation.epsNote } : {}),
     ...(stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · ${evidence?.annualEps != null ? 'SEC 年報' : valuation.annualSource ?? valuation.source}${annualPeriodEnd ? ` · 年度期末 ${annualPeriodEnd}` : ''} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
     ...(stock ? { ttmExplanation: ttmConflict ? TTM_SIGN_CONFLICT
-      : reconciled && valuation.epsTtm != null && valuation.ttmSign
-      ? `EPS ${valuation.epsTtm.toFixed(2)} · 財報近四季稀釋 EPS · 期末 ${valuation.ttmSign.periodEnd} · 股價資料日 ${stock.priceDay}`
+      : reconciled && valuation.ttmSign
+      ? `${valuation.epsTtm == null ? '財報近四季皆未獲利，未換算幣別或股數' : `EPS ${valuation.epsTtm.toFixed(2)} · 財報近四季稀釋 EPS`} · 期末 ${valuation.ttmSign.periodEnd} · 股價資料日 ${stock.priceDay}`
       : evidence
       ? `EPS ${evidence.eps.toFixed(2)} · ${evidence.basis} · ${evidence.range} · 股價資料日 ${stock.priceDay}`
       : calculated !== undefined ? `EPS ${calculated.toFixed(2)} · 股價資料日 ${stock.priceDay} · 財報區間未提供`
