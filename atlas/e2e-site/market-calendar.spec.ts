@@ -98,8 +98,9 @@ for (const mode of ['holiday', 'early-close', 'fallback'] as const) test(`D1 int
   await page.goto('./?page=chart&symbol=AAPL&tf=5m');
   await expect(page.getByTestId('chart')).toBeVisible();
   await expect.poll(() => intervals).toBe(1);
-  // Chart mounting precedes the effect that owns its existing interval. Wait
-  // for that effect's calendar request, then let its response/JSON settle.
+  // Other components can warm the calendar before the 5m response arrives.
+  // The refresh clock starts only once the first series is loaded.
+  await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect.poll(() => calendarReads).toBe(1);
   await page.clock.runFor(1000);
   await page.clock.fastForward(61_000);
