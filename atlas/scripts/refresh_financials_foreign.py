@@ -20,6 +20,7 @@ Ledger: financials/index.json "foreignCoverage" (build_financials.FOREIGN_COVERA
          no automatic fill (same slow recheck). An annual report newer than the file makes any of them due again.
 """
 from collections import Counter
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -30,6 +31,7 @@ import build_financials as fin
 from build_valuation_us import read_json, write_atomic
 import foreign_breaks as breaks
 import foreign_corrections as corrections
+import foreign_filing_basis as filing_basis
 import foreign_older_years as older_years
 import foreign_statements as foreign
 from refresh_financials_us_rotation import MARKET_SEC_GAP, cohort, market_caps
@@ -42,7 +44,7 @@ MAX_FACTS = 180                      # about 0.85 s per company
 ARCHIVE_LIMITS = {"max_facts": 1000, "budget": 360}     # SEC's nightly archive on disk: no request per company
 PENDING_DAYS = 7
 SETTLED_DAYS = 45
-OLDER_RULES = 2                  # raised when the archive pass can find or correct more: every file is searched again
+OLDER_RULES = 3                  # raised when the archive pass can find or correct more: every file is searched again
 EVIDENCE_DAYS = 3                    # SEC frames show a newer annual report
 NEW_REPORT_DAYS = 45
 FRAMES_DAYS = 14                     # the foreign part of us-sec.json is refreshed weekly
@@ -124,6 +126,14 @@ def due(entry, document, newer, switched, today):
     return 2 if asked >= (PENDING_DAYS if entry["state"] == "pending" else SETTLED_DAYS) else None
 
 
+def apply_basis(document, facts, cik, today):
+    if not facts or not (basis := foreign.basis_of(document)):
+        return None
+    checked = deepcopy(document)
+    changes = filing_basis.apply(checked, facts, basis, cik, today.isoformat())
+    return (checked, changes) if changes else None
+
+
 def described(done):
     return ", ".join(f"{'+' if new else ''}{kind} {end} {'/'.join(names)}" for kind, end, names, new in done)
 
@@ -142,6 +152,10 @@ def check(key, document, cik, facts, target, fetch, now):
             rebuilt, reason = foreign.rebuild_currency(document, key, cik, facts, payload, target, now)
         return rebuilt, rebuilt and f"rebuilt {document['currency']} -> {target}", reason
     updated, done, reason = foreign.refresh(document, key, cik, facts, now)
+    if not reason and (result := apply_basis(updated or document, facts, cik, now.date())):
+        updated, changes = result
+        updated["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+        done += [(r["period"], r["end"], [r["field"]], False) for r in changes]
     return updated, described(done), reason
 
 
@@ -260,6 +274,7 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             continue
         if clock() >= stop:
             break
+        facts = None
         try:
             facts = archive.company_facts(tickers[key])
             updated, wrong = corrections.correct(documents[key], key, tickers[key], facts, now)
@@ -278,6 +293,16 @@ def run(report, out, now, client, fetch, clock=time.monotonic, max_facts=MAX_FAC
             store(key, updated, "earlier years: " + ", ".join(
                 f"{block['annual']['end'][0]}..{block['annual']['end'][-1]} {block['standard']} {block['currency']}"
                 for block in updated[breaks.KEY]))
+        try:
+            basis_changes = apply_basis(documents[key], facts, tickers[key], today)
+        except PAYLOAD_ERRORS as error:
+            print(f"::warning::{key}: basis evidence unusable ({type(error).__name__}); file remains due")
+            continue
+        if basis_changes:
+            checked, changes = basis_changes
+            checked["generatedAt"] = now.isoformat().replace("+00:00", "Z")
+            stats["corrected"] += len(changes)
+            store(key, checked, f"filing basis: {len(changes)} monetary cells")
         files[key] = assess(documents[key], {**files[key], "olderAt": today.isoformat()}, today)
     save(text)
     return {"status": text, **stats, "states": index[STATE]["states"]}

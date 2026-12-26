@@ -1,6 +1,6 @@
 import type { FinancialHistory } from './FinancialHistory';
 /** Shared valuation math, usable by browser pages and the Node watchlist collector. */
-import { describePe, getValuation, valuationProvider, type Valuation, type ValuationProvider } from './ValuationProvider';
+import { describePe, getValuation, reconciledUsTtm, TTM_SIGN_CONFLICT, valuationProvider, type Valuation, type ValuationProvider } from './ValuationProvider';
 import { getMarketProfile } from '../market-data/MarketProfile';
 
 export interface PeFigures {
@@ -12,7 +12,7 @@ export interface PeFigures {
   peLoss: boolean;
   /** True when TTM EPS is zero or negative. */
   peTtmLoss: boolean;
-  /** Taiwan TTM EPS is unknown: do not fall back to annual EPS for screening. */
+  /** Taiwan TTM EPS is unknown, or US sources disagree: do not fall back to annual EPS for screening. */
   peTtmMissing: boolean;
   /** Why a figure is missing, for the tooltip. */
   reason: string | null;
@@ -56,9 +56,11 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
       ? valuation.exchangePeTtm
       : null;
   const calculated = evidence?.eps ?? (taiwan ? valuation.epsTtmCalculated : undefined);
-  const ttm = calculated !== undefined ? describePe(price, calculated)
-    : exchangeTtm !== null ? { pe: exchangeTtm, negativeEarnings: false } : describePe(price, valuation.epsTtm);
-  const ttmMissing = taiwan && calculated === undefined && exchangeTtm === null && valuation.epsTtm == null;
+  const reconciled = reconciledUsTtm(valuation, price);
+  const ttm = reconciled ?? (calculated !== undefined ? describePe(price, calculated)
+    : exchangeTtm !== null ? { pe: exchangeTtm, negativeEarnings: false } : describePe(price, valuation.epsTtm));
+  const ttmConflict = reconciled?.reason === 'missing-eps';
+  const ttmMissing = ttmConflict || (taiwan && calculated === undefined && exchangeTtm === null && valuation.epsTtm == null);
   const reasonOf = (result: { pe: number | null; negativeEarnings: boolean; reason?: string }) =>
     result.pe !== null ? null : result.negativeEarnings ? '虧損，本益比不適用' : result.reason === 'missing-price' ? '暫無股價' : '暫無 EPS 資料';
   return {
@@ -67,10 +69,13 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
     peLoss: annual.negativeEarnings,
     peTtmLoss: ttm.negativeEarnings,
     peTtmMissing: ttmMissing,
-    reason: ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
+    reason: ttmConflict ? TTM_SIGN_CONFLICT : ttmMissing ? '近四季 EPS 資料不足' : annual.negativeEarnings || ttm.negativeEarnings ? '虧損，本益比不適用' : reasonOf(annual) ?? reasonOf(ttm),
     ...(taiwan && valuation.epsNote ? { epsNote: valuation.epsNote } : {}),
     ...(stock && annualEps != null ? { annualExplanation: `EPS ${annualEps.toFixed(2)} · ${evidence?.annualEps != null ? 'SEC 年報' : valuation.annualSource ?? valuation.source}${annualPeriodEnd ? ` · 年度期末 ${annualPeriodEnd}` : ''} · 股價資料日 ${stock.priceDay}${evidence?.annualNote ? ` · ${evidence.annualNote}` : ''}` } : {}),
-    ...(stock ? { ttmExplanation: evidence
+    ...(stock ? { ttmExplanation: ttmConflict ? TTM_SIGN_CONFLICT
+      : reconciled && valuation.ttmSign
+      ? `${valuation.epsTtm == null ? '財報近四季皆未獲利，未換算幣別或股數' : `EPS ${valuation.epsTtm.toFixed(2)} · 財報近四季稀釋 EPS`} · 期末 ${valuation.ttmSign.periodEnd} · 股價資料日 ${stock.priceDay}`
+      : evidence
       ? `EPS ${evidence.eps.toFixed(2)} · ${evidence.basis} · ${evidence.range} · 股價資料日 ${stock.priceDay}`
       : calculated !== undefined ? `EPS ${calculated.toFixed(2)} · 股價資料日 ${stock.priceDay} · 財報區間未提供`
       : exchangeTtm !== null ? `沿用 ${valuation.source} ${valuation.asOf ?? '資料日不明'} 公布的比值，未用當日股價重算（無可核對的四季 EPS）。`
@@ -83,7 +88,7 @@ export async function getPeFigures(symbol: string, price: number | null | undefi
   };
 }
 
-/** The chart may use published per-symbol financials. Stock screeners keep their existing snapshot rules. */
+/** Stock header can use per-symbol evidence where the shared US snapshot has no sign decision. */
 export async function getStockPeFigures(symbol: string, price: number | null, priceDay: string | null): Promise<PeFigures> {
   if (!priceDay || price === null || symbol.startsWith('^')) return getPeFigures(symbol, price);
   const valuation = await getValuation(symbol).catch(() => null);

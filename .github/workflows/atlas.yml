@@ -120,7 +120,11 @@ jobs:
         continue-on-error: true
         working-directory: atlas
         run: |
-          pip install --quiet 'curl_cffi>=0.7,<1'
+          if ! pip install --quiet 'curl_cffi>=0.7,<1'; then
+            # Same local-only guard for an older seed even if the quote dependency cannot install.
+            python scripts/build_valuation_us.py --reconcile-retained-ttm
+            exit 1
+          fi
           python scripts/build_valuation_us.py
 
       # 選股篩選器的美股基本面（季 EPS／營收 YoY）：股票來源為 docs/report 的 universe／報告群組／題材，

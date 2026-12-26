@@ -319,6 +319,13 @@ class TestGrossProfit(unittest.TestCase):
                 gate.main(args + ["--apply"])
                 self.assertEqual(p.read_bytes(), first)
                 self.assertIsNone(json.loads(first)["annual"]["values"]["grossProfit"][0])
+                # One unreadable statement keeps its file and must not stop the companies after it.
+                broken = files/"1101.TW.json"
+                broken.write_text(json.dumps({**d, "symbol": "1101.TW", "annual": {**d["annual"], "values": None}}))
+                kept = broken.read_bytes()
+                p.write_text(json.dumps(d))
+                gate.main(args + ["--apply"])
+                self.assertEqual((broken.read_bytes(), p.read_bytes()), (kept, first))
         for flow, producer in (("financials", "refresh_financials_us_rotation.py"), ("fundamentals", "build_financials_tw_finmind.py")):
             text = (Path(__file__).resolve().parents[1]/f".github/workflows/{flow}.yml").read_text()
             self.assertLess(text.index(producer), text.index("review_gross_profit.py"))

@@ -354,8 +354,13 @@ def main(argv=None):
                 continue
             cik = ciks.get(path.stem)
             sic = (sics.get(str(cik).lstrip("0")) or [None, None])[1]
-            report, changed = review(doc, industries.get(path.stem, ""), cik, archive, mops,
-                                     datetime.now(timezone.utc).date().isoformat(), sic, formats.get(path.stem))
+            try:
+                report, changed = review(doc, industries.get(path.stem, ""), cik, archive, mops,
+                                         datetime.now(timezone.utc).date().isoformat(), sic, formats.get(path.stem))
+            except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
+                # Publication waits for this step: one unusual file keeps its figures, the other companies go on.
+                print(f"::warning::{path.stem}: gross profit not reviewed ({type(error).__name__}); file kept")
+                continue
             rows.extend(report)
             changes += changed
             if changed and args.apply:

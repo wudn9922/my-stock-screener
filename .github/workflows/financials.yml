@@ -197,11 +197,11 @@ jobs:
         run: python -u scripts/financial_basis_review.py
 
       - name: Publish owned outputs to generated and durable records to main
-        if: (always()) && steps.gross_review.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+        if: (always()) && (steps.gross_review.outcome == 'success' || steps.gross_review.outcome == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish financials
 
       - name: Commit and Push changes
-        if: (always()) && steps.gross_review.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
+        if: (always()) && (steps.gross_review.outcome == 'success' || steps.gross_review.outcome == 'skipped') && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"
