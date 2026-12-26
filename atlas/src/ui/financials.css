@@ -1328,7 +1328,7 @@
 .fin-head-tools .fin-quality,
 .fin-head-tools .fin-other-queries > summary { font-size: .8rem; min-height: 40px; }
 .fin-yoy-beyond { fill: currentColor; stroke: var(--panel, #101a28); stroke-width: 1px; }
-.fin-yoy-overflow { font-size: 10px; font-weight: 700; fill: currentColor; paint-order: stroke; stroke: var(--panel, #101a28); stroke-width: 2px; }
+.fin-yoy-overflow { pointer-events: none; font-size: 10px; font-weight: 700; fill: currentColor; paint-order: stroke; stroke: var(--panel, #101a28); stroke-width: 2px; }
 
 /* Give the two period/display groups their full width at all mobile sizes.
    The secondary control labels may wrap inside their own 40px controls;

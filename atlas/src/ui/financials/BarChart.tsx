@@ -149,13 +149,15 @@ export function BarChart({ values, texts, axis, ariaLabels, labelMode, selected,
                 <text className="fin-axis" x={clampX(visibleAxis[bar.index]?.main ?? '', 10, bar.cx)} y={axisTop + 12} textAnchor="middle">
                   {visibleAxis[bar.index]?.main}
                 </text>
-                {visibleAxis[bar.index]?.sub && (
-                  <text className="fin-axis sub" x={clampX(visibleAxis[bar.index]!.sub!, 10, bar.cx)} y={axisTop + 25} textAnchor="middle">
-                    {visibleAxis[bar.index]!.sub}
-                  </text>
-                )}
               </g>
             );
+          })}
+        </g>
+        {/* Outside the buttons: moved in at the edge, a wide label would enlarge the first one over its neighbour. */}
+        <g pointerEvents="none" aria-hidden="true">
+          {layout.bars.map((bar) => {
+            const sub = visibleAxis[bar.index]?.sub;
+            return sub && <text key={viewport.start + bar.index} className="fin-axis sub" x={clampX(sub, 10, bar.cx)} y={axisTop + 25} textAnchor="middle">{sub}</text>;
           })}
         </g>
         {line && overlay && (
