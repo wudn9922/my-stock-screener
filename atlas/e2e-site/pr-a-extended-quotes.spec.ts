@@ -28,7 +28,10 @@ async function separate(elements: Locator[]) {
   const boxes = await Promise.all(elements.map(async e => { await expect(e).toBeVisible(); return (await e.boundingBox())!; }));
   for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) {
     const a = boxes[i]!, b = boxes[j]!;
-    expect(Math.max(0, Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x)) * Math.max(0, Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y))).toBe(0);
+    const across = Math.min(a.x + a.width, b.x + b.width) - Math.max(a.x, b.x);
+    const down = Math.min(a.y + a.height, b.y + b.height) - Math.max(a.y, b.y);
+    // Touching boxes can differ by one browser layout unit (1/64 px) of rounding; anything more is a real overlap.
+    expect(Math.min(across, down)).toBeLessThanOrEqual(1 / 64 + 1e-3);
   }
 }
 // market-chart needs a LINE login; these tests are about the market data it returns.
