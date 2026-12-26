@@ -399,12 +399,18 @@ def verify_share_basis(document, rows, new, facts, parsed, view):
     raise Held("anchor-not-sec")
 
 
+# Below this share of the vendor's total, the tagged borrowings are one part of the debt (MAR, HOOD), not the total
+PARTIAL_DEBT = 0.5
+
+
 def replace_yahoo(document, rows, facts, parsed, today, view):
     """Write one validated quarter in place. Keep the vendor key and identify every fallback."""
     old = rows[-1]
     new, receipt = provisional_quarter(rows, facts, parsed, today)
     verify_share_basis(document, rows, new, facts, parsed, view)
     values, end = new["values"], new["end"]
+    if values.get("totalDebt") is not None and values["totalDebt"] < PARTIAL_DEBT * (old["values"].get("totalDebt") or 0):
+        del values["totalDebt"]
     series = document["quarterly"]
     count = len(series["end"])
     sources = old["extra"].get("fieldSrc") or {}

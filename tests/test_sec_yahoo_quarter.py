@@ -63,6 +63,16 @@ class ProvisionalTests(unittest.TestCase):
                                  {k: (yahoo[k], filed[k]) for k in yahoo.keys() & filed.keys() if yahoo[k] != filed[k]})
                 self.assertIsNone(apply(updated, "MET", "0001099219", facts, NOW)[0])
 
+    def test_a_tagged_part_of_the_debt_does_not_replace_the_total(self):
+        for debt, kept in ((23_000_000, True), (9_000_000_000, False)):
+            with self.subTest(debt=debt):
+                yahoo, filed = dict(Q3, totalDebt=17_678_000_000), dict(Q3, totalDebt=debt)
+                result, reason = append_quarters(provisional(Q2, yahoo), "TEST", CIK, company([Q2, filed], YEARS), NOW)
+                self.assertIsNone(reason)
+                q = result["quarterly"]
+                self.assertEqual(q["values"]["totalDebt"][-1], 17_678_000_000 if kept else debt)
+                self.assertEqual(((q.get("fieldSrc") or [None])[-1] or {}).get("totalDebt"), "yahoo" if kept else None)
+
     def test_gpcr_share_count_follows_sec_neighbour(self):
         prior = dict(Q2, dilutedShares=217957000)
         yahoo = dict(Q3, epsDiluted=-1.98, epsBasic=-1.98, dilutedShares=72861333, netIncome=-144757000)
