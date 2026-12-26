@@ -126,7 +126,13 @@ test("FX lists a pending close with the last verified date, not a source failure
     });
     return route.fulfill({ json: snapshot });
   });
-  await page.goto("./?page=world&view=fx");
+  // The FX module is lazy loaded after navigation. Wait for its actual
+  // manifest before checking the DOM, rather than spending the assertion
+  // timeout resolving unrelated startup modules on a cold browser.
+  await Promise.all([
+    page.waitForResponse(response => response.ok() && new URL(response.url()).pathname.endsWith("/research/world-assets.json")),
+    page.goto("./?page=world&view=fx", { waitUntil: "domcontentloaded" }),
+  ]);
   const yen = page.getByRole("region", { name: "匯率清單" }).getByRole("button", { name: /USD\/JPY/ });
   await expect(yen).toContainText("資料日 2026-10-22");
   await expect(yen).toContainText("來源尚未提供 2026-10-23 收盤價");
