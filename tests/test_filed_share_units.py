@@ -99,7 +99,7 @@ class FiledShareTests(TestCase):
         for html in [extension(ctx="12345"), extension(unit="iso4217:USD"), extension(tag="demo:OptionsOutstanding"),
                      extension(dim='<xbrldi:explicitMember dimension="Class">A</xbrldi:explicitMember>'),
                      extension(scale="3"), extension(value="1,000")]:
-            org = units.Originals(lambda u: INDEX if u.endswith("-index.htm") else html, {})
+            org = units.Originals(lambda u, body=html: INDEX if u.endswith("-index.htm") else body, {})
             self.assertEqual(check(stock(), raw(), org), [None])
         bad = Mock(side_effect=units.FetchError("SEC declined", 429))
         org = units.Originals(bad, {})
