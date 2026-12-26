@@ -106,6 +106,9 @@ export interface SecIncomeFiling {
   filedAt?: string;
 }
 
+/** doubtful: net income over the quarter's own shares says something else. */
+export type Q4EpsDifference = 'plain' | 'doubtful';
+
 export interface FinancialSeries {
   /** Period end dates, ascending (YYYY-MM-DD). */
   end: string[];
@@ -134,6 +137,8 @@ export interface FinancialSeries {
   src: PeriodSource[];
   /** Per-period EPS grade and filing dates; absent in files written before grading. */
   epsQuality?: (EpsQuality | null)[];
+  /** The fourth quarter's EPS is the year minus the first three quarters, not a figure of the company (markQ4Difference). */
+  q4EpsDifference?: (Q4EpsDifference | null)[];
   values: Record<RawField, (number | null)[]>;
 }
 
@@ -532,6 +537,39 @@ function markHistoricalStatement(history: FinancialHistory, raw: unknown, kind: 
   });
 }
 
+/**
+ * US fourth quarters whose diluted EPS is the year minus the first three quarters and nothing else. Same rules and
+ * limits as derived_eps() and doubtful() in atlas/scripts/fill_us_q4_eps.py, which replaces them by the filed values.
+ */
+function markQ4Difference(history: FinancialHistory, file: { quarterly: unknown; quality: unknown; q4EpsSources: unknown; secQ4EpsFacts: unknown }): void {
+  const block = recordOf(file.quarterly);
+  const { quarterly, annual } = history;
+  const stored = new Map(arrayOf(block.end).map((end, index) => [end, index]));
+  const corrected = new Set(arrayOf(recordOf(file.quality).revisions).map(recordOf)
+    .flatMap((item) => (item.period === 'quarterly' && item.field === 'epsDiluted' ? [item.end] : [])));
+  const marks = quarterly.end.map((end, index): Q4EpsDifference | null => {
+    const at = stored.get(end), eps = quarterly.values.epsDiluted[index] ?? null, fiscal = quarterly.fy[index] ?? null;
+    if (at === undefined || eps === null || fiscal === null || quarterly.fq[index] !== 4) return null;
+    const noted = (name: string) => arrayOf(block[name])[at];
+    if (noted('derived') !== 1 || recordOf(noted('epsQuality')).epsDiluted !== 'Y' || corrected.has(end) ||
+        ['epsFiling', 'epsClass', 'fieldSrc'].some((name) => Object.keys(recordOf(noted(name))).length > 0) ||
+        recordOf(file.q4EpsSources)[end] !== undefined || recordOf(recordOf(file.secQ4EpsFacts)[end]).epsDiluted !== undefined) return null;
+    const year = annual.fy.indexOf(fiscal);
+    const quarters = [1, 2, 3].map((fq) => quarterly.fy.findIndex((value, i) => value === fiscal && quarterly.fq[i] === fq));
+    if (year < 0 || annual.fy.lastIndexOf(fiscal) !== year || quarters.includes(-1)) return null;
+    const rest = (field: 'epsDiluted' | 'dilutedShares', times: number) => {
+      const values = [annual.values[field][year] ?? null, ...quarters.map((i) => quarterly.values[field][i] ?? null)];
+      return values.reduce((sum, value, i) => (sum === null || value === null ? null : i ? sum - value : value * times), 0);
+    };
+    const difference = rest('epsDiluted', 1);
+    if (difference === null || Math.abs(difference - eps) >= 0.0006) return null;
+    const shares = rest('dilutedShares', 4), income = quarterly.values.netIncome[index] ?? null;
+    return shares !== null && shares > 0 && income !== null && Math.abs(income / shares - eps) > Math.max(0.02, 0.05 * Math.abs(eps))
+      ? 'doubtful' : 'plain';
+  });
+  if (marks.some(Boolean)) quarterly.q4EpsDifference = marks;
+}
+
 function parseEarlier(value: unknown, file: FinancialHistory): EarlierYears[] {
   let next = file.annual.end[0], currency = file.currency;
   return arrayOf(value).flatMap((item): EarlierYears[] => {
@@ -569,6 +607,7 @@ const historySchema = z
     annual: z.unknown().optional(),
     quarterly: z.unknown().optional(),
     q4EpsSources: z.unknown().optional(),
+    secQ4EpsFacts: z.unknown().optional(),
     split: z.unknown().optional(),
     stockDividends: z.unknown().optional(),
     capitalReductions: z.unknown().optional(),
@@ -634,6 +673,7 @@ const historySchema = z
         markHistoricalStatement(history, raw.annual, 'annual');
       }
     }
+    if (market === 'US') markQ4Difference(history, raw as Parameters<typeof markQ4Difference>[1]);
     return onAdsBasis(history);
   });
 

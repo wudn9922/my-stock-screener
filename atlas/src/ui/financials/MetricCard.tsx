@@ -131,6 +131,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
               <span className={`fin-chip ${chip.tone}`}>{chip.text}</span>
               <span className={`fin-chip ${second.tone}`}>{second.text}{epsCagrPeriod && ` · ${epsCagrPeriod}`}</span>
               {latest.abnormal && <span className="fin-chip warn">異常</span>}
+              {latest.doubtful && <span className="fin-chip warn">可能不準</span>}
               {latest.basis !== 'reported' && <span className="fin-chip basis">{BASIS_TEXT[latest.basis]}</span>}
             </div>
           </>
@@ -146,7 +147,7 @@ export function MetricCard({ group, history, view, metric, onMetric, note, defau
                 <span className="fin-legend-bar" aria-hidden="true" />
                 {data.label}
                 <span className="fin-legend-line" aria-hidden="true" />
-                年增率（右軸，%）· 同期比較{epsOverlay && '；超過 ±300% 以箭頭標示實值'}
+                年增率（右軸，%）· 同期比較{epsOverlay && '；超過 ±300% 以箭頭標示，點長條看數字'}
               </>
             ) : (
               '年增率：此區間沒有可計算的點（去年同期缺值或 ≤ 0）'

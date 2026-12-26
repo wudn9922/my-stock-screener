@@ -14,7 +14,7 @@ those stored figures or the rules change, or while the release may still come. N
 
 Last in the queue are the fourth quarters that hold the year minus the first three quarters. That is not what the company
 filed (its share counts differ, every quarter is rounded): the filed value replaces it, under the same rules, and the old
-one stays in quality.revisions.
+one stays in quality.revisions. First among them are those that a second calculation does not agree with (doubtful).
 """
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -42,6 +42,7 @@ JOB_SECONDS = 60 * 60           # of the job's 75 minutes: the steps after this 
 SAVE_EVERY = 25
 WAIT_DAYS, RETRY_DAYS = 3, 30
 COARSE = 0.1                    # a smaller full-year EPS cannot show that the file has the right split basis
+DOUBT, DOUBT_SHARE = 0.02, 0.05  # what two ways to compute the quarter may differ by (also in FinancialHistory.ts)
 MAX_FAILURES = 3                # companies in a row: SEC is not reachable, or answers something else
 RELEASED_DAYS = releases.FILING_DAYS[1] + 10
 NO_YEAR, NO_RELEASE, NO_TICKER, UNREADABLE = "no-year-eps", "no-release", "no-sec-ticker", "exhibit-unavailable"
@@ -111,6 +112,25 @@ def derived_eps(document, index, name):
     return None not in (year, *first) and len(first) == 3 and abs(year - sum(first) - column[index]) < .0006
 
 
+def doubtful(document, index):
+    """
+    Whether a derived Q4 EPS is far from the quarter's net income over its own shares (four times the year's average less
+    the first three quarters'). Next to 3,063 fourth quarters that 10-Ks printed, one in seven differs this much, and
+    these are three quarters of the derived values that were wrong. Neither figure is ever a filed one: this only says
+    which quarters to ask for first.
+    """
+    quarterly, annual = document["quarterly"], document["annual"]
+    fiscal, name = quarterly["fy"][index], "dilutedShares"
+    first = [shares for shares, of, number in zip(quarterly["values"].get(name) or [], quarterly["fy"], quarterly["fq"], strict=False)
+             if of == fiscal and number in (1, 2, 3)]
+    year = ((annual.get("values") or {}).get(name) or [None] * len(annual["fy"]))[annual["fy"].index(fiscal)]
+    if len(first) != 3 or None in (year, *first) or 4 * year - sum(first) <= 0:
+        return False
+    eps = quarterly["values"]["epsDiluted"][index]
+    other = quarterly["values"]["netIncome"][index] / (4 * year - sum(first))
+    return abs(other - eps) > max(DOUBT, DOUBT_SHARE * abs(eps))
+
+
 def cells(document):
     """
     The fourth quarters with net income that no release was the source of yet: with an empty EPS, or ("filled") with a
@@ -127,6 +147,7 @@ def cells(document):
         cell = {**quarter, "eps": None if "epsDiluted" in old else held["epsDiluted"],
                 "basic": None if "epsBasic" in old else held["epsBasic"],
                 "year": year_of(document, index), "old": old, "filled": None not in held.values()}
+        cell["doubt"] = cell["filled"] and "epsDiluted" in old and cell["year"] is not None and doubtful(document, index)
         if not cell["filled"] or "epsDiluted" in old and cell["year"]:
             yield cell
 
@@ -218,8 +239,8 @@ def ask_company(sec, cik, document, asked, note, today=None):
 
 def queue(out, ledger, today):
     """
-    [(symbol, quarters to ask)]: the empty ones, then the derived ones, each with the newest quarter first. Drops what is
-    neither from the ledger.
+    [(symbol, quarters to ask)]: the empty ones, then the derived ones a second calculation disagrees with, then the other
+    derived ones, each with the newest quarter first. Drops what is none of these from the ledger.
     """
     waiting, items = [], ledger["items"]
     present = set()
@@ -240,11 +261,12 @@ def queue(out, ledger, today):
                 if due(old.get(end), mark, end, today):
                     asked.append(cell)
         items[symbol] = kept
-        for part in ([cell for cell in asked if not cell["filled"]], [cell for cell in asked if cell["filled"]]):
+        for part in ([cell for cell in asked if not cell["filled"]], [cell for cell in asked if cell["doubt"]],
+                     [cell for cell in asked if cell["filled"] and not cell["doubt"]]):
             if part:
                 waiting.append((symbol, sorted(part, key=lambda cell: cell["end"], reverse=True)))
     ledger["items"] = {symbol: found for symbol, found in items.items() if found and symbol in present}
-    return sorted(waiting, key=lambda item: (not item[1][0]["filled"], item[1][0]["end"]), reverse=True)
+    return sorted(waiting, key=lambda item: (not item[1][0]["filled"], item[1][0]["doubt"], item[1][0]["end"]), reverse=True)
 
 
 def run(sec, out, ledger, save, now):
@@ -253,7 +275,8 @@ def run(sec, out, ledger, save, now):
     waiting = queue(out, ledger, today)
     left = sum(len(asked) for _, asked in waiting)
     derived = sum(len(asked) for _, asked in waiting if asked[0]["filled"])
-    print(f"US Q4 EPS from earnings releases: {left - derived} empty quarters to ask, then {derived} derived ones")
+    print(f"US Q4 EPS from earnings releases: {left - derived} empty quarters to ask, then {derived} derived ones, "
+          f"{sum(len(asked) for _, asked in waiting if asked[0]['doubt'])} of them doubtful and first")
     ciks = releases.seed.parse_ticker_map(sec.get_json(releases.TICKERS_URL) or {}) if waiting else {}
     if waiting and not ciks:
         return done, reasons, left, "no ticker list"
