@@ -1511,3 +1511,5 @@
 {"kind":"source","id":"world-usdkrw","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T10:59:32.824610+00:00"}
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"success","lastSuccessAt":"2026-12-26T11:36:12+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T11:49:34.093343+00:00"}
 {"kind":"source","id":"world-usdcny","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T14:44:40.563106+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"in_progress","lastSuccessAt":"2026-12-26T14:40:40+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T15:43:13.534973+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-26T10:37:48+00:00","reasonCode":"schedule-late","observedAt":"2026-12-26T15:43:13.534973+00:00"}
