@@ -340,7 +340,7 @@ def build_world_candles(out, data_dir=None, http=None, now=None, *, reference_fe
                     reason = f'{latest_source_date} 的來源日線未通過驗證，顯示最後有效報價。'
             elif fresh[-1][0] < asof:
                 reason = "來源回傳較早的日線，保留已驗證的報價。"
-            elif (local_today - date.fromisoformat(asof)).days > 10:
+            elif not cny and (local_today - date.fromisoformat(asof)).days > 10:
                 reason = "最近有效日線已超過十天。"
             assets[key] = dict(
                 meta(
@@ -416,8 +416,13 @@ def build_world_candles(out, data_dir=None, http=None, now=None, *, reference_fe
                         assets[key] = retain(None, "Yahoo Finance daily OHLC", url, exc)
         if cny:
             assets[key].pop("stalledThrough", None)
+            assets[key]["stagnantDates"] = stagnant
+            if assets[key].get("asOf"):
+                assets[key]["marketLateAt"] = world_next_due(
+                    assets[key]["asOf"], ASSET_LAG + 1, cny_market_session
+                ).isoformat()
             if stagnant:
-                assets[key].update(stagnantDates=stagnant, stagnantTail=stagnant_tail)
+                assets[key]["stagnantTail"] = stagnant_tail
                 if stagnant[-1] > (assets[key].get("asOf") or ""):
                     assets[key]["stalledThrough"] = stagnant[-1]
             if reference_fetch is not None:

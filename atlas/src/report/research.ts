@@ -225,6 +225,7 @@ const asset = meta.extend({
   cnyReference: cnyReference.optional().catch(undefined),
   stagnantDates: z.array(day).optional(),
   stalledThrough: day.optional(),
+  marketLateAt: z.iso.datetime({ offset: true }).optional(),
   pendingClose: z.object({
     date: day, dueAt: z.iso.datetime({ offset: true }), lateAt: z.iso.datetime({ offset: true }).optional(),
   }).optional(),

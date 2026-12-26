@@ -56,7 +56,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
   const verified = snapshot.candlePath ? loaded : undefined;
   const asset = verified?.asset ?? snapshot;
   const cryptoClose = id === 'btcusdt' ? completedCryptoDayAt(asset.asOf) : null;
-  const quoteNotice = (id === 'btcusdt' || asset.pendingClose || asset.stalledThrough) && worldAssetNotice(asset);
+  const quoteNotice = (id === 'btcusdt' || asset.pendingClose || asset.stalledThrough || asset.marketLateAt) && worldAssetNotice(asset);
   return (
     <article ref={ref} className="card world-candle-card">
       <h3>{asset.name ?? id}</h3>
@@ -159,8 +159,10 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
   const previous = loaded ? loaded.bars.at(-2)?.close : cached?.previous;
   const latest = loaded ? loaded.bars.at(-1)?.close : cached?.latest;
   const reference = id === 'usdtwd' && quote && !error ? currentTaiwanFxReference(quote) : undefined;
-  const repeated = id === 'usdcny' && (!!quote?.stalledThrough || (loaded
-    ? repeatedDailyCandle(loaded.bars.at(-2), loaded.bars.at(-1)) : cached?.repeated));
+  // The comparison of two adjacent chart bars is only for older manifests.
+  // For current ones, the collector knows which dates were consecutive sessions.
+  const repeated = id === 'usdcny' && (!!quote?.stalledThrough || (quote?.stagnantDates === undefined &&
+    (loaded ? repeatedDailyCandle(loaded.bars.at(-2), loaded.bars.at(-1)) : cached?.repeated)));
   const precision = definition.precision;
   const base = reference ? latest : previous;
   const price = reference?.price ?? latest;

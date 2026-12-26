@@ -5,7 +5,7 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
-type WorldFreshness = Pick<WorldAsset, 'asOf' | 'symbol' | 'status' | 'pendingClose' | 'stalledThrough'>;
+type WorldFreshness = Pick<WorldAsset, 'asOf' | 'symbol' | 'status' | 'pendingClose' | 'stalledThrough' | 'marketLateAt'>;
 
 export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Date.now()) {
   // Binance labels a completed 24/7 session by the UTC date on which it opened.
@@ -24,6 +24,8 @@ export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Da
   // dueAt is the first due session, still inside the monitor's normal delay.
   if (asset.status === 'ok' && asset.pendingClose?.lateAt && now >= Date.parse(asset.pendingClose.lateAt))
     return '日線資料落後';
+  if (asset.status === 'ok' && asset.symbol === 'FX-USDCNY' && asset.marketLateAt)
+    return now >= Date.parse(asset.marketLateAt) ? '日線資料落後' : '';
   if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
 }
@@ -122,7 +124,8 @@ export class WorldAssetProvider implements MarketDataProvider {
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
       researchSession: { asOf: asset.asOf, status: asset.status,
         ...(asset.pendingClose && { pendingClose: asset.pendingClose }),
-        ...(asset.stalledThrough && { stalledThrough: asset.stalledThrough }) },
+        ...(asset.stalledThrough && { stalledThrough: asset.stalledThrough }),
+        ...(asset.marketLateAt && { marketLateAt: asset.marketLateAt }) },
       asOf: last.time, retrievedAt: sourceRetrievedAt(asset), source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {

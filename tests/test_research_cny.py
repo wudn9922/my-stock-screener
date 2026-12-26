@@ -105,7 +105,7 @@ class YuanWorldTests(unittest.TestCase):
         asset = self.run_build(non_stalled)
         self.assertEqual(asset["asOf"], "2026-12-25")
         self.assertEqual(asset["cnyReference"]["asOf"], "2026-12-24")
-        self.assertNotIn("stagnantDates", asset)
+        self.assertEqual(asset["stagnantDates"], [])
         self.assertEqual(read_csv(self.record), non_stalled)
 
     def test_real_mainland_holiday_rows_are_not_new_observations(self):
@@ -114,11 +114,22 @@ class YuanWorldTests(unittest.TestCase):
         asset = self.run_build([sept, *placeholder], now=NOW.replace(month=10, day=5))
         self.assertEqual(asset["asOf"], "2026-09-30")
         self.assertEqual(asset["status"], "ok")
-        self.assertNotIn("stagnantDates", asset)
+        self.assertEqual(asset["stagnantDates"], [])
         self.assertEqual(read_csv(self.record), [sept])
         self.assertFalse(cny_market_session(date(2027, 2, 12)))
         self.assertFalse(cny_market_session(date(2027, 2, 14)))  # makeup Sunday
         self.assertTrue(cny_market_session(date(2027, 2, 15)))
+
+    def test_long_spring_festival_uses_open_sessions_not_calendar_age(self):
+        before_break = ["2027-02-04", 6.70, 6.71, 6.69, 6.70, 0]
+        now = datetime(2027, 2, 15, 9, tzinfo=timezone.utc)
+        asset = self.run_build([before_break], now=now)
+        self.assertEqual(asset["status"], "ok")
+        self.assertEqual(asset["marketLateAt"], "2027-02-17T08:00:00+00:00")
+        source = next(s for s in SOURCES if s.id == "world-usdcny")
+        health = evaluate(source, read(self.out), now)
+        self.assertEqual((health["dataDate"], health["expectedDate"], health["status"], health["lagTradingDays"]),
+                         ("2027-02-04", "2027-02-04", "ok", 0))
 
     def test_publisher_rejects_even_a_valid_ohlc_rewrite_of_the_cny_archive(self):
         save_csv(self.record, GOOD, now=NOW)
