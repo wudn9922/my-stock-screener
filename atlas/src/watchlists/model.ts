@@ -67,6 +67,11 @@ export function evaluateWatchlist(
   monthlyRevenue?: MonthlyRevenueFile | null,
   insiderBuys?: InsiderBuys | null,
 ): WatchlistMember[] {
+  // A hand-picked list without conditions is exactly its symbols; the market data (common shares only) decides nothing.
+  if (list.kind === 'manual' && !list.filters) {
+    const names = new Map(items.map((item) => [item.symbol, item.name]));
+    return list.symbols.map((ticker) => ({ symbol: ticker, name: names.get(ticker) ?? ticker }));
+  }
   if (items.some((item) => item.status === 'failed')) throw new Error('部分股票行情載入失敗，暫不判定新入選或出榜；保留上次基準。');
   const filters = parseFilters(list.filters);
   if (filters.ema20 && fixedMAs === undefined) throw new Error('固定均線參數尚未取得，保留上次清單，待資料恢復後再比較。');
