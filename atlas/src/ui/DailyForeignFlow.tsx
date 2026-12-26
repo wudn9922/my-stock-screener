@@ -12,8 +12,7 @@ import { fetchMarketRecord } from '../report/researchStore';
 import { chartReadoutSession, foreignSessionSelection } from './foreignSessionSelection';
 import ForeignOwnershipTrend, { OwnershipPlot } from './ForeignOwnershipTrend';
 import { ForeignPaneLegend, FOREIGN_INFO_SPACE, datedFlow, formatSignedLots, lotAxisFormat, toLots } from './ForeignPaneLegend';
-import { loadListedFlow, type ListedHistory } from '../market-data/listedForeignFlow';
-import { ListedFlowLoading, ListedFlowNotice } from './ForeignFlowRegion';
+import { ListedFlowLoading, type ListedResult } from './ForeignFlowRegion';
 import { chipsForSymbol, isForeignStale, loadStockChips, type TwChipsLoadResult } from '../report/twChips';
 
 type Props = { symbol: string; timeframe: FlowTimeframe; bars: Bar[]; chart: IChartApi; colors: ColorConvention; onListedPane?: (symbol?: string) => void };
@@ -78,27 +77,16 @@ function ForeignOwnership({ position, old, report, retry }: ReturnType<typeof us
 const netTitle = (timeframe: FlowTimeframe) =>
   timeframe === '1D' ? '每日淨買賣張數（不含外資自營商）' : `每${FLOW_UNIT[timeframe]}淨買賣張數：加總已公布的每日資料（不含外資自營商）`;
 
-export default function DailyForeignFlow(props: Props) {
-  return props.symbol.endsWith('.TW') ? <ListedFlow {...props} /> : <OtcFlow {...props} />;
+export default function DailyForeignFlow(props: Props & { listed?: ListedResult }) {
+  if (!props.symbol.endsWith('.TW')) return <OtcFlow {...props} />;
+  return props.listed ? <ListedFlow {...props} {...props.listed} /> : <ListedFlowLoading />;
 }
 
 const listedSource = 'https://finmind.github.io/tutor/TaiwanMarket/Chip/';
 const attribution = 'FinMind · 臺灣證券交易所（TWSE）· 僅供本人研究';
 
-function ListedFlow(props: Props) {
-  const [data, setData] = useState<ListedHistory | 'denied' | null>();
-  const [attempt, setAttempt] = useState(0);
-  useEffect(() => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 22000);
-    let active = true;
-    void loadListedFlow(props.symbol, controller.signal)
-      .then(value => { if (active) setData(value); })
-      .catch(() => { if (active) setData(null); })
-      .finally(() => clearTimeout(timer));
-    return () => { active = false; clearTimeout(timer); controller.abort(); };
-  }, [props.symbol, attempt]);
-  const history = data && data !== 'denied' ? data : undefined;
+function ListedFlow({ data, retry, ...props }: Props & ListedResult) {
+  const history = data;
   const shares = useMemo(() => new Map(history?.status === 'ok' ? history.flow.map(row => [row.date, row.net]) : []), [history]);
   const positions = history?.status === 'ok' ? history.holdings : null;
   const holding = useMemo(() => {
@@ -107,9 +95,6 @@ function ListedFlow(props: Props) {
     return last ? { asOf: last.date, count: last.count, pct: last.pct,
       dates: positions.map(row => row.date), series: positions.map(row => row.count) } : null;
   }, [positions]);
-  const retry = () => { setData(undefined); setAttempt(n => n + 1); };
-  if (data === undefined) return <ListedFlowLoading />;
-  if (data === 'denied') return <ListedFlowNotice />;
   if (data === null) return <>
     <a href={listedSource} target="_blank" rel="noreferrer">{attribution}</a>
     <span>上市外資買賣超暫時無法讀取</span>
