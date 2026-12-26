@@ -698,21 +698,21 @@ export function App({
   const quoteAccess = useSyncExternalStore(marketProxyAccess.subscribe, marketProxyAccess.getSnapshot);
   const useTaiwanQuoteFeed = active && symbolReady && providerId === 'market' && !!defaultMarketProxyUrl()
     && getMarketProfile(symbol).market === 'TW' && isLiveSymbol(symbol);
-  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; intradayPrint?: Quote; listedFlow?: true; failed?: true } | null>(null);
+  const [taiwanQuote, setTaiwanQuote] = useState<{ symbol: string; quote?: Quote; intradayPrint?: Quote } | null>(null);
   useEffect(() => {
     if (!useTaiwanQuoteFeed || quoteAccess.status !== 'ready') return;
     setTaiwanQuote(null);
     return liveQuotes().subscribe(symbol, value => {
       setFullDaily(value);
-      const { quote, listedFlow } = value;
+      const { quote } = value;
       setTaiwanQuote(previous => ({
-        symbol, quote, listedFlow,
+        symbol, quote,
         intradayPrint: retainTaiwanPrint(previous?.symbol === symbol ? previous.intradayPrint : undefined, quote),
       }));
     }, {
       freshOnSubscribe: true,
       onError: () => setTaiwanQuote(previous => ({
-        symbol, failed: true, intradayPrint: previous?.symbol === symbol ? previous.intradayPrint : undefined,
+        symbol, intradayPrint: previous?.symbol === symbol ? previous.intradayPrint : undefined,
       })),
     });
   }, [symbol, useTaiwanQuoteFeed, quoteAccess.status]);
@@ -2047,11 +2047,11 @@ export function App({
               {flowPaneTimeframe(tf) && showForeignFlow(stockView, active, foreignFlowSupported, foreignFlowEnabled) && (
                 <ForeignFlowRegion>
                     {symbol.endsWith('.TW') ? (
-                      <ListedSession quote={entryQuote} status={quoteAccess.status}>
-                        {flowBars && engine.current &&
-                          catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE')
+                      <ListedSession status={quoteAccess.status}
+                        symbol={useTaiwanQuoteFeed && catalogEntries.some(e => e.symbol === symbol && e.kind === 'stock' && e.market === 'TWSE') ? symbol : null}>
+                        {listed => flowBars && engine.current
                           ? <Suspense fallback={<ListedFlowLoading />}>
-                              <DailyForeignFlow key={symbol} symbol={symbol} timeframe={tf} bars={flowBars} onListedPane={setListedPane}
+                              <DailyForeignFlow key={symbol} listed={listed} symbol={symbol} timeframe={tf} bars={flowBars} onListedPane={setListedPane}
                                 chart={engine.current.chart} colors={colorConvention} />
                             </Suspense>
                           : <ListedFlowLoading />}
