@@ -7,7 +7,7 @@ import { worldAssetFor } from './worldAssets';
 
 type WorldFreshness = Pick<WorldAsset, 'asOf' | 'symbol' | 'status' | 'pendingClose'>;
 
-export function worldAssetFreshness(asset: WorldFreshness, now = Date.now()) {
+export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Date.now()) {
   // Binance labels a completed 24/7 session by the UTC date on which it opened.
   // An OK fetch (or today's fetchedAt) does not prove yesterday's bar was published.
   if (asset.symbol === 'CRYPTO-BTCUSDT' && asset.asOf && (asset.status === 'ok' || asset.status === 'stale')) {
