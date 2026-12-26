@@ -120,7 +120,7 @@ def snapshot_progress(db, indices, target):
     return docs, coverage, len(full_recent)
 
 
-def publish_verified_window(db, *, report, indices, expected, previous, symbols, cursor=None):
+def publish_verified_window(db, *, report, indices, expected, previous, symbols, cursor=None, pending_filings=()):
     docs, coverage, counted = snapshot_progress(db, indices, expected)
     write(report.with_name(PROGRESS), {
         "version": 1, "state": "collecting", "targetDate": expected.isoformat(), "generatedAt": stamp(),
@@ -141,12 +141,14 @@ def publish_verified_window(db, *, report, indices, expected, previous, symbols,
     result = {"version": 1, "source": "SEC Form 4", "sourceUrl": "https://www.sec.gov/Archives/edgar/daily-index/",
               "asOf": as_of.isoformat(), "generatedAt": stamp(), "incomplete": True, "coverage": coverage,
               "stocks": aggregate(list(docs.values()), symbols, as_of)}
+    if pending_filings:
+        result["pendingFilings"] = pending_filings
     write(report, result)
     return result
 
 
 def collection_note(progress, published, today):
-    if not isinstance(progress, dict) or progress.get("state") not in ("collecting", "awaiting-verification"):
+    if not isinstance(progress, dict) or progress.get("state") not in ("collecting", "awaiting-verification", "pending-filings"):
         return ""
     try:
         target = date.fromisoformat(progress["targetDate"])
@@ -154,6 +156,10 @@ def collection_note(progress, published, today):
             return ""
         if progress["state"] == "awaiting-verification":
             return f" 截至 {target:%m/%d} 收集中：本輪預算已用完，尚未核實本期完整索引或更正申報。"
+        if progress["state"] == "pending-filings":
+            count = progress.get("pendingFilings")
+            return (f" 尚有 {count} 份 Form 4 因暫時連線問題待補，下次優先重試。"
+                    if type(count) is int and count > 0 else "")
         covered, expected = progress["coveredTradingDays"], progress["expectedTradingDays"]
         if type(covered) is not int or type(expected) is not int or not 0 <= covered <= expected <= 30:
             return ""
