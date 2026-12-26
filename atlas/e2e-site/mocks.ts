@@ -111,6 +111,11 @@ export function weeklyBars(symbol: string, count = 522) {
 /** A `market-chart?quotes=` answer with no rows: the live refresh leaves the page as loaded. */
 export const NO_LIVE_QUOTES = { asOf: 0, results: {}, errors: {} };
 
+/** Price-only overrides must leave private queries (e.g. listedFlow) to their own handler. */
+export const isPriceChartRequest = (url: URL) => url.origin === 'https://edge.test'
+  && url.pathname === '/functions/v1/market-chart'
+  && (url.searchParams.has('quotes') || (url.searchParams.has('symbol') && url.searchParams.has('interval')));
+
 export function yahooChart(symbol: string, interval: string) {
   const taiwan = TAIWAN(symbol);
   const bars = dailyBars(symbol);

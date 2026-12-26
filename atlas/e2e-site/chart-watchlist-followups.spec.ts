@@ -5,7 +5,7 @@ import { settleLayout } from './layout';
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { mockSite, buildReport, yahooChart, NO_LIVE_QUOTES } from './mocks';
+import { mockSite, buildReport, yahooChart, NO_LIVE_QUOTES, isPriceChartRequest } from './mocks';
 import { searchSymbol } from '../e2e/site-helpers';
 import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
 import { openListActions } from './archive-fixture';
@@ -29,7 +29,7 @@ async function candlePixels(page: Page) {
 test('switching from a manually scaled low-price stock to a high-price stock shows its candles', async ({ page }) => {
   await mockMarketLogin(page); // market-chart needs a LINE login
   await mockSite(page);
-  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+  await page.route(isPriceChartRequest, route => {
     const url = new URL(route.request().url()), symbol = url.searchParams.get('symbol')!;
     if (url.searchParams.has('quotes')) return route.fulfill({ json: NO_LIVE_QUOTES });
     const payload = yahooChart(symbol, url.searchParams.get('interval') ?? '1d');
@@ -174,7 +174,7 @@ test('the mobile financials back button exits a direct stock link to the watchli
 test('stock OHLC, default EMA and volume remain readable on narrow charts', async ({ page }) => {
   await mockMarketLogin(page);
   await mockSite(page);
-  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+  await page.route(isPriceChartRequest, route => {
     if (new URL(route.request().url()).searchParams.has('quotes')) return route.fulfill({ json: NO_LIVE_QUOTES });
     const payload = yahooChart('2330.TW', '1d');
     const data = payload.chart.result[0]!, quote = data.indicators.quote[0]!;
