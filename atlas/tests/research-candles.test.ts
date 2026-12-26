@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -29,6 +30,35 @@ function csvBars(csv: string) {
     return [day!, ...values.map(v => v === "" ? null : Number(v))];
   });
 }
+// USD/CNY retains closed days and stalled prints in the immutable CSV. Use the market
+// calendar, then independently identify repeats instead of trusting the publisher's list.
+function cnyBars(rows: ReturnType<typeof csvBars>, stagnantDates: unknown) {
+  const next: Record<string, string> = JSON.parse(execFileSync("python3", ["-c", `
+import json, sys
+from datetime import date
+from research_freshness import cny_market_session, world_next_session
+days = map(date.fromisoformat, sys.argv[1:])
+print(json.dumps({d.isoformat(): world_next_session(d, cny_market_session).isoformat()
+                  for d in days if cny_market_session(d)}))
+`, ...rows.map(r => String(r[0]))], {
+    cwd: resolve(import.meta.dirname, "../../scripts"), encoding: "utf8", timeout: 5000,
+  }));
+  const sessions = rows.filter(row => Object.hasOwn(next, String(row[0])));
+  const repeats: string[] = [];
+  const published = sessions.filter((row, i) => {
+    const last = sessions[i - 1];
+    if (last && next[String(last[0])] === row[0] && [1, 2, 3, 4].every(j => last[j] === row[j])) {
+      repeats.push(String(row[0]));
+      return false;
+    }
+    return true;
+  });
+  // Rejected fresh observations may never have entered the retained CSV.
+  const stored = new Set(rows.map(row => row[0]));
+  expect(Array.isArray(stagnantDates)).toBe(true);
+  expect((stagnantDates as string[]).filter(day => stored.has(day))).toEqual(repeats);
+  return published;
+}
 function verifyPublished(id: string, symbol: string, manifest: Record<string, unknown>,
   snapshot: string, matchedCsv: string, checkoutCsv: string) {
   const { bars, symbol: actual } = researchCandlesSchema.parse(JSON.parse(snapshot));
@@ -39,10 +69,12 @@ function verifyPublished(id: string, symbol: string, manifest: Record<string, un
     asOf: bars.at(-1)![0], latest: bars.at(-1)![4],
   });
   // Always compare every date and OHLCV field with the records of *that publication*.
-  expect(bars).toEqual(csvBars(matchedCsv));
+  const records = csvBars(matchedCsv);
+  const cny = id === "usdcny" && "stagnantDates" in manifest;
+  expect(bars).toEqual(cny ? cnyBars(records, manifest.stagnantDates) : records);
   if (matchedCsv !== checkoutCsv) {
     // A later publication can include source corrections; it cannot lose a retained day.
-    const dates = new Set(bars.map(b => b[0]));
+    const dates = new Set(records.map(b => b[0]));
     expect(csvBars(checkoutCsv).filter(([d]) => !dates.has(String(d)))).toEqual([]);
   }
 }
@@ -114,6 +146,20 @@ describe("Research candle contracts", () => {
     expect(() => check(snapshot, csv, { ...item, observations: 1 })).toThrow();
     expect(() => check(snapshot, csv, item, csv + "2026-12-03,84,88,83,85,88\n")).toThrow(); // stale tail
     expect(() => check(snapshot, csv, item, old.replace("2026-12-01", "2026-11-30"))).toThrow(); // lost historical date
+  });
+  it("checks each USD/CNY exclusion, including the first genuine print after a holiday", () => {
+    const csv = "Date,Open,High,Low,Close,Volume\n" +
+      "2026-09-30,7,7,7,7,0\n2026-10-01,7,7,7,7,0\n2026-10-08,6,7,6,7,0\n2026-10-09,6,7,6,7,1\n";
+    const bars = [["2026-09-30", 7, 7, 7, 7, 0], ["2026-10-08", 6, 7, 6, 7, 0]];
+    const snapshot = JSON.stringify({ version: 1, interval: "1D", symbol: assets.usdcny, bars });
+    const item = { symbol: assets.usdcny, candlePath: "candles/usdcny.json", candleSha256: digest(snapshot),
+      csvSha256: digest(csv), coverageFrom: "2026-09-30", asOf: "2026-10-08", observations: 2, latest: 7 };
+    const check = (stagnantDates: string[], baseline = csv) =>
+      verifyPublished("usdcny", assets.usdcny, { ...item, stagnantDates }, snapshot, csv, baseline);
+    check(["2026-10-09"]);
+    expect(() => check([])).toThrow();
+    expect(() => check(["2026-10-08", "2026-10-09"])).toThrow();
+    expect(() => check(["2026-10-09"], csv.replace("2026-10-01", "2026-10-02"))).toThrow();
   });
   if (process.env.ATLAS_RESEARCH_DIR) {
     const root = process.env.ATLAS_RESEARCH_DIR;
