@@ -16,6 +16,7 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "atlas/scripts"))
 import build_financials as fin  # noqa: E402
+import sec_q4_repair  # noqa: E402
 import build_financials_tw_finmind as statements  # noqa: E402
 import build_fundamentals_tw as tw  # noqa: E402
 from build_valuation_us import finite_number, read_json  # noqa: E402
@@ -111,6 +112,13 @@ def american(document, record, market_cap, price, per_ads=1):
         for name, label in (("revenue", "營收"), ("netIncome", "淨利")):
             total, parts = annual.value(name, i), [quarterly.value(name, j) for j in quarters]
             if total is not None and len(parts) == 4 and None not in parts:
+                marker = quarterly.label("secFilingBasis", quarters[-1]) or {}
+                if (marker.get("q4Evidence") and [quarterly.label("fq", j) for j in quarters] == [1, 2, 3, 4]
+                        and sec_q4_repair.explained(marker, name, total, parts,
+                                [quarterly.label("secEnd", j) or quarterly.ends[j] for j in quarters],
+                                annual.label("secEnd", i) or year)):
+                    note("us-year", None)
+                    continue
                 floor = max(1e6, 0.01 * abs(annual.value("revenue", i) or 0))
                 note("us-year", off(total, sum(parts), 0.05, floor) and f"{year} {label}：全年 {money(total)}，四季 {money(sum(parts))}")
     record = record if isinstance(record, dict) else {}

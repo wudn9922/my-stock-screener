@@ -241,6 +241,22 @@ class FiscalQ4Test(unittest.TestCase):
 
 
 class IntegrationTest(unittest.TestCase):
+    def test_domestic_recast_and_foreign_history_flags_independently_block_derived_eps(self):
+        def row(end, values, fq=None):
+            return {**fin.period(end, values, "sec"), "fy": 2023, "fq": fq}
+        year = [row(ENDS[-1], {"netIncome": 40, "dilutedShares": 10, "epsDiluted": 4})]
+        qs = [row(end, {"netIncome": 10, "dilutedShares": 10, **({"epsDiluted": 1} if i<4 else {})}, i)
+              for i, end in enumerate(ENDS, 1)]
+        self.assertEqual(fin.fill_q4_eps(year, deepcopy(qs)), [(ENDS[-1], "epsDiluted")])
+        for guard in ({"foreignHistoryFill": {"fields": {"netIncome": {}}}},
+                      {"secFilingBasis": {"nineMonthAccn": ACC[2]}},
+                      {"foreignHistoryFill": {"fields": {"netIncome": {}}}, "secFilingBasis": {"nineMonthAccn": ACC[2]}}):
+            sample = deepcopy(qs)
+            sample[-1]["extra"].update(guard)
+            self.assertEqual(fin.fill_q4_eps(year, sample), [])
+            self.assertIsNone(sample[-1]["values"].get("epsDiluted"))
+
+
     def test_actual_schedule_archive_and_second_run_no_report_write(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
