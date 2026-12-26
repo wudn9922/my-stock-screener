@@ -1,5 +1,5 @@
 """
-Append the filed SEC quarters a stored domestic statement is missing, oldest first; stored cells never change.
+Append the filed SEC quarters a stored domestic statement is missing, oldest first; only a provisional Yahoo tail can be replaced.
 
 Each quarter needs its own original filing: a 10-Q (Q1-Q3), or the 10-K of the year (Q4, by subtraction as in
 sec_parse: year minus the three stored quarters, checked field by field). The walk stops at the first quarter that
@@ -283,6 +283,156 @@ def only_appended(before, after):
     return True
 
 
+def filed_value(facts, tags, name, receipt):
+    """One 10-Q, one quarter (or closing balance). Never attribute a YTD subtraction to this filing."""
+    parts = []
+    for tag in tags:
+        points = facts["facts"]["us-gaap"][tag]["units"][sec_parse.FIELD_UNITS[name]]
+        values = {p["val"] for p in points if p.get("accn") == receipt["accession"]
+                  and p.get("form") == receipt["form"] and p.get("filed") == receipt["filed"]
+                  and p.get("end") == receipt["end"] and not p.get("segment")
+                  and p.get("start") == (None if name in sec_parse.INSTANT_FIELDS else receipt["start"])
+                  and fin.finite_number(p.get("val")) is not None}
+        if len(values) > 1:
+            raise Held("filing-conflict")
+        if not values:
+            return None
+        parts.append(values.pop())
+    if parts:
+        value = sum(parts)
+        return fin.clean_value(abs(value) if name in sec_parse.OUTFLOW_FIELDS else value)
+    return None
+
+
+def provisional_quarter(rows, facts, parsed, today):
+    """Match the vendor date to one original 10-Q, including 52/53-week fiscal calendars."""
+    old, prior = rows[-1], rows[:-1]
+    fy, fq = old["fy"], old["fq"]
+    if type(fy) is not int or fq not in (1, 2, 3, 4):
+        raise Held("period-label")
+    if fq == 4:
+        raise Held("no-direct-quarter")  # a 10-K minus nine months is not a filed quarter
+    if any(old["extra"].get(k) for k in ("epsClass", "secKeepAsReported", "secRestatementIssues", fin.BASIS_UNPROVEN)):
+        raise Held("reviewed-row")
+    window = 0 if old["extra"].get("secEnd") else sec_merge.YAHOO_QUARTER_MATCH_DAYS
+    candidates = [row for row in parsed.quarterly if abs(fin.days_between(actual_end(old), row["end"])) <= window]
+    if not candidates:
+        raise Held("quarter-not-filed")
+    if len(candidates) != 1:
+        raise Held("period-label")
+    new = deepcopy(candidates[0])
+    end = new["end"]
+    if any(row["end"] == end for row in parsed.annual) or any(
+            actual_end(row) == end or (row["fy"], row["fq"]) == (fy, fq) for row in prior):
+        raise Held("period-label")
+    new.update(fy=fy, fq=fq)
+    concepts = parsed.period_concepts["quarterly", end]
+    gaap = facts["facts"]["us-gaap"]
+    # Older history may be mapped to income available to common shareholders.
+    # That mapping does not establish the parent amount for a new 10-Q.
+    if (concepts.get("netIncome") != ["NetIncomeLoss"]
+            or gaap.get("NetIncomeLoss") is gaap.get("NetIncomeLossAvailableToCommonStockholdersBasic")):
+        raise Held("parent-unverified")
+    check_scope(prior, "quarterly", new, parsed)
+    if prior and type(prior[-1]["fy"]) is not int:
+        raise Held("period-label")
+    offset = filer_year_offset(facts, parsed, prior[-1]) if prior else 0
+    receipt = filed_receipt(facts, parsed, "quarterly", new, fy + offset, fq, today)
+    if fin.days_between(end, receipt["filed"]) > ORIGINAL_DAYS:
+        raise Held("filing-unverified")
+    if prior:
+        last = prior[-1]
+        if last["fq"] not in (1, 2, 3, 4) or (last["fy"], last["fq"]) != (fy - int(fq == 1), (fq - 2) % 4 + 1):
+            raise Held("period-label")
+        gap = fin.days_between(actual_end(last), receipt["start"])
+        if gap != 1 and (last["src"] == "sec" or abs(gap - 1) > sec_merge.YAHOO_QUARTER_MATCH_DAYS):
+            raise Held("quarter-gap")
+
+    values = new["values"]
+    if "epsDiluted" not in values:
+        raise Held("diluted-eps-unverified")
+    for name in list(values):
+        direct = filed_value(facts, concepts.get(name, []), name, receipt)
+        if direct != values[name]:
+            if direct is not None or name in (*CORE, *fin.PER_SHARE_FIELDS):
+                raise Held("filing-conflict")
+            del values[name]
+    if values["epsDiluted"] and values["netIncome"] * values["epsDiluted"] <= 0:
+        raise Held("parent-unverified")
+    if any(name in candidates[0]["values"] and name not in values for name in fin.PER_SHARE_FIELDS):
+        raise Held("filing-conflict")
+    return new, receipt
+
+
+def verify_share_basis(document, rows, new, facts, parsed, view):
+    old, prior = rows[-1], rows[:-1]
+    end = new["end"]
+    # Compare to previous SEC counts, not to a provisional ADS count (GPCR). Rebase only
+    # after proving the raw figures, and never undo a split carried by the stored history.
+    split = document.get("split") or {}
+    events = [day for day, _ in fin.known_splits(split) if day > end]
+    if events:
+        if not split.get("adjusted") or (split.get("carried") or "") < max(events):
+            raise Held("share-basis")
+        if view is None:
+            from sec_history_heal import View
+            view = View(document, parsed, facts)
+        view.check_basis()
+        view.rebase("quarterly", new)
+        if not share_level(old):
+            raise Held("share-basis")
+        check_shares([old], new)
+    if not share_level(new):
+        raise Held("share-basis")
+    if not new["values"].get("dilutedShares"):
+        # An implied count is a check only. Do not carry over incompatible Yahoo shares.
+        if events or not share_level(old):
+            raise Held("share-basis")
+        check_shares([old], new)
+    # Entirely Yahoo histories and unproven older backfills have no SEC share anchor.
+    for candidates in (prior, rows_of(document, "annual")):
+        previous = [row for row in candidates if row["src"] == "sec" and not row["extra"].get(fin.BASIS_UNPROVEN)
+                    and 0 < fin.days_between(actual_end(row), end) <= fin.SHARE_GAP_DAYS and share_level(row)]
+        if previous:
+            (view.check_shares if view else check_shares)(previous, new)
+            return
+    raise Held("anchor-not-sec")
+
+
+def replace_yahoo(document, rows, facts, parsed, today, view):
+    """Write one validated quarter in place. Keep the vendor key and identify every fallback."""
+    old = rows[-1]
+    new, receipt = provisional_quarter(rows, facts, parsed, today)
+    verify_share_basis(document, rows, new, facts, parsed, view)
+    values, end = new["values"], new["end"]
+    series = document["quarterly"]
+    count = len(series["end"])
+    sources = old["extra"].get("fieldSrc") or {}
+    fallback = {name: sources.get(name, "yahoo") for name in old["values"] if name not in values}
+    grade = {}
+    for name in EPS:
+        if name in values:
+            grade.update({name: "A", name + "Filed": receipt["filed"], name + "End": end})
+    for name, value in values.items():
+        column = series["values"].setdefault(name, [None] * count)
+        if column[-1] is not None and column[-1] != value:
+            change = fin.revision("sec-quarter", "quarterly", old["end"], name, column[-1], value, today)
+            change.update(source=sources.get(name, "yahoo"), accession=receipt["accession"], filed=receipt["filed"])
+            document["quality"].setdefault("revisions", []).append(change)
+        column[-1] = value
+    columns = {"src": "sec", "secEnd": end, "epsFiling": receipt, "epsQuality": grade, "fieldSrc": fallback or None,
+               "derived": None, "secQuarterVerified": True}
+    if "revenue" in values:
+        columns[bank.COLUMN] = new["extra"].get(bank.COLUMN)
+    for name, value in columns.items():
+        if value is not None or name in series:
+            series.setdefault(name, [None] * count)[-1] = value
+    document["source"] = fin.SOURCE_MIXED
+    from fill_us_sec_coverage import regrade  # imports the rotation, so load after module initialization
+    regrade(document, parsed.period_issues["quarterly", end])
+    return new
+
+
 def append_quarters(doc, key, cik, facts, now, view=None):
     """→ (updated document or None, why the file is still not at SEC's newest quarter or None)."""
     if not eligible(doc, key):
@@ -300,11 +450,28 @@ def append_quarters(doc, key, cik, facts, now, view=None):
     rows, years = (list(view.rows[kind]) if view else rows_of(doc, kind) for kind in ("quarterly", "annual"))
     share_check = view.check_shares if view else check_shares
     added, reason, left_out = [], None, None
+    baseline = doc
     try:
         anchor = actual_end(rows[-1])
         newer = sorted(end for end in {*current["quarterly"], *current["annual"]}
                        if fin.days_between(anchor, end) > fin.SAME_PERIOD_DAYS)
+        stored = view.stored["quarterly"] if view else rows
+        if stored[-1]["src"] == "yahoo":
+            newer = [day for day in newer if fin.days_between(anchor, day) > sec_merge.YAHOO_QUARTER_MATCH_DAYS]
+            # An incomplete anchor followed by a newer SEC quarter still uses the
+            # existing conservative gap-fill and append path.
+            if not newer or (len(stored) > 1 and stored[-1]["fq"] != 4
+                             and all(name in stored[-1]["values"] for name in CORE)):
+                new = replace_yahoo(result, stored, facts, parsed, today, view)
+                anchor = new["end"]
+                rows[-1] = new
+                added.append(("quarterly", anchor, new["values"]))
+                baseline = deepcopy(result)
         if not newer:
+            if added:
+                if result.get("annual"):
+                    receipt_annual_end(result, current["annual"], parsed, facts, now)
+                return finish(result, baseline, key, added, parsed, now), None
             raise Held("no-newer-quarter")
         if rows[-1]["src"] != "sec":
             raise Held("anchor-not-sec")
@@ -389,6 +556,10 @@ def append_quarters(doc, key, cik, facts, now, view=None):
     receipted = receipt_annual_end(result, current["annual"], parsed, facts, now) if result.get("annual") else False
     if not added and not receipted:
         return None, reason
+    return finish(result, baseline, key, added, parsed, now), reason
+
+
+def finish(result, baseline, key, added, parsed, now):
     concepts = result.setdefault("secConcepts", {})
     for kind, end, values in added:
         for name, tags in parsed.period_concepts[kind, end].items():
@@ -396,6 +567,6 @@ def append_quarters(doc, key, cik, facts, now, view=None):
                 concepts[name] = sorted(set(concepts.get(name, [])) | set(tags))
     result["generatedAt"] = now.isoformat().replace("+00:00", "Z")
     fin.read_sections(result)
-    if not only_appended(doc, result):
+    if not only_appended(baseline, result):
         raise ValueError(f"{key}: the append would change a stored value")
-    return result, reason
+    return result

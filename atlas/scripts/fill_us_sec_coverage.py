@@ -53,7 +53,7 @@ CELL_UNFILED_RECHECK_DAYS = 3
 NOT_FILED = "not filed yet"
 MONEY = tuple(name for name in sec_parse.CONCEPTS if name not in fin.PER_SHARE_FIELDS)
 CELL_FIELDS = ("revenue", "netIncome", "operatingCashFlow", "equity", "totalAssets", "cash")
-PROTECTED = ("secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
+PROTECTED = ("secQuarterVerified", "secKeepAsReported", "secRestatementIssues", "yahooAnnualBackfill")
 SAME_CENT = 0.005
 STEP_DAYS = {"annual": (350, 380), "quarterly": (75, 120)}
 # Issues that quality() derives from the periods themselves; the others keep their stored verdict
@@ -155,7 +155,7 @@ def same_scope(name, earlier, rows, kind):
     return value is not None and fin.relative_change(known["values"][name], value) <= fin.RESTATE_TOLERANCE
 
 
-def fill_cells(document, key, cik, facts, now):
+def fill_cells(document, key, cik, facts, now, *, hold_tail=False):
     """→ (document or None, [(kind, end, fields)], reason when nothing was filled)."""
     if not eligible(document, key) or not facts:
         return None, [], "no-sec-facts"
@@ -169,6 +169,9 @@ def fill_cells(document, key, cik, facts, now):
     filled, reasons, issues, concepts = [], [], set(), {}
     for kind in empty_cells(document, now.date()):
         target, prior = stored[kind][-1], stored[kind][-2]
+        if hold_tail and kind == "quarterly" and target["src"] == "yahoo":
+            reasons.append("quarterly: held by SEC rotation")
+            continue
         rows = getattr(parsed, kind)
         row, before = sec_row(rows, target, kind), sec_row(rows, prior, kind)
         if row is None:
@@ -279,7 +282,8 @@ def run_cells(out, index, state, listed, now, client, clock, max_facts=MAX_CELL_
             raise
         path = out / f"{key}.json"
         try:
-            updated, filled, reason = fill_cells(read_json(path), key, cik, facts, now)
+            held = bool(index["items"][key].get(fin.SEC_MARKET_HELD_KEY))
+            updated, filled, reason = fill_cells(read_json(path), key, cik, facts, now, hold_tail=held)
         except PAYLOAD_ERRORS as error:
             updated, filled, reason = None, [], f"unusable SEC facts ({type(error).__name__})"
         if updated:
