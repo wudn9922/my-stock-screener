@@ -56,7 +56,7 @@ jobs:
     runs-on: ubuntu-latest
     # 各步驟時間上限合計約 64 分（Yahoo 600 秒、SEC 整包下載 420 秒、SEC EPS 90＋150 秒、全市場輪替 1500 秒、補缺 420 秒、
     # 外國發行人 360 秒、分股別 EPS 300 秒），另加連線重試、還原與發布約 8 分。平日多半只有當天新申報的公司，約 15 分鐘。
-    # 第四季 EPS（新聞稿）只用前面步驟剩下的時間：最多 600 秒，工作開始滿 60 分鐘就停。
+    # 第四季 EPS（新聞稿）與外國公司舊季度（6-K 公告）只用前面步驟剩下的時間：最多 600／1200 秒，工作開始滿 60 分鐘就停。
     timeout-minutes: 75
     steps:
       - name: Note when the job started
@@ -173,6 +173,17 @@ jobs:
         env:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/fill_us_q4_eps.py
+
+      # 季報型外國公司（ASML、SAP、BABA…）：Yahoo 只有最近五季，SEC 結構化資料只有年報，舊季度只寫在公司自己的財報公告（6-K）。
+      # 只補營收與歸屬母公司淨利的空格，且要能證明：四季加起來等於已存的全年，或前三季等於公告的前九個月、隔年公告也印同一個數，
+      # 第四季才用全年減前九個月。EPS 不推算。大公司先做，問過沒補成的年度與原因存在 .cache/foreign-release-quarters.json。
+      # 只用前面步驟剩下的時間：最多 1200 秒，工作開始滿 60 分鐘就停；全部補過一輪後只剩新年度。
+      - name: Fill foreign issuers' older quarters from their own announcements
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && (github.event_name != 'workflow_dispatch' || (!inputs.sec_fill_all && inputs.q4_fill == '')) }}
+        working-directory: atlas
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+        run: python -u scripts/fill_foreign_release_quarters.py
 
       - name: Verify gross profit after all US imports and rotations (offline)
         id: gross_review
