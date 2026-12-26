@@ -332,10 +332,11 @@ def lane(lane_id, day, stocks, warnings):
     reasons = {group: Counter(verdict.text for _, verdict in stocks.values() if verdict.group == group)
                for group in GROUPS[:-1]}
     stuck = sorted((-cap, key, verdict.text) for key, (cap, verdict) in stocks.items() if verdict.group == STUCK)
+    short = sorted((-cap, key, *verdict.depth) for key, (cap, verdict) in stocks.items() if verdict.depth)
     return {
         "id": lane_id, "checkedOn": day.isoformat(), "total": len(stocks),
         "groups": {**{group: groups[group] for group in GROUPS}, **({"short": groups["short"]} if groups["short"] else {})},
-        **({"shortHistory": [[key, *v.depth] for key, (_, v) in sorted(stocks.items()) if v.depth]}
+        **({"shortHistory": [[key, quarters, years] for _, key, quarters, years in short[:MAX_STUCK]]}
            if groups["short"] else {}),
         "reasons": {group: [[text, count] for text, count in sorted(counts.items(), key=lambda item: (-item[1], item[0]))]
                     for group, counts in reasons.items()},

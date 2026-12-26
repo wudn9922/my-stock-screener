@@ -9,6 +9,7 @@ const groups = [
   ["none", "來源沒有"],
   ["stuck", "卡住"],
 ] as const;
+const shortShown = 50;
 const number = (value: number) => value.toLocaleString("zh-TW");
 
 function Lane({ lane }: { lane: FinancialsAudit["lanes"][number] }) {
@@ -26,10 +27,11 @@ function Lane({ lane }: { lane: FinancialsAudit["lanes"][number] }) {
           {groups.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{number(lane.groups![key])}</dd></div>)}
           {!!lane.groups.short && <div><dt>歷史太短</dt><dd>{number(lane.groups.short)}</dd></div>}
         </dl>
-        {!!lane.shortHistory?.length && <HelpDisclosure label="歷史太短的季報公司">
-          <p>至少需有 12 份季報、3 份年報；只計有營收及淨利的期間。</p>
+        {!!lane.shortHistory?.length && <HelpDisclosure label={lane.groups.short! > shortShown
+          ? `歷史太短的季報公司（市值最大的 ${shortShown} 家）` : `歷史太短的季報公司（${lane.groups.short} 家）`}>
+          <p>不到 12 季或不到 3 年就算太短，只計有營收和淨利的期間。系統會從公司公告慢慢補。</p>
           <ul className="financials-audit-stuck">
-            {lane.shortHistory.map(([symbol, q, y]) => <li key={symbol}><b>{symbol}</b><span>{q} 季、{y} 年</span></li>)}
+            {lane.shortHistory.slice(0, shortShown).map(([symbol, q, y]) => <li key={symbol}><b>{symbol}</b><span>{q} 季、{y} 年</span></li>)}
           </ul>
         </HelpDisclosure>}
         <p>
