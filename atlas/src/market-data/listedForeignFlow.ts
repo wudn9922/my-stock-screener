@@ -38,8 +38,9 @@ export async function loadListedFlow(symbol: string, epoch: number, signal: Abor
       signal, cache: 'no-store', redirect: 'error', credentials: 'omit',
     });
   } catch (error) {
-    // The shared gate turns a server 401 into this error and re-verifies the token.
-    if (isMarketLoginRequired(error)) return denied();
+    // The shared gate turns a server 401 into this error, blocks that token and re-verifies the account. Not remembered:
+    // a renewed token of the same account keeps the epoch, and an expired one says nothing about permission.
+    if (isMarketLoginRequired(error)) return 'denied';
     throw error;
   }
   if (response.status === 403) return denied();

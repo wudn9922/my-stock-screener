@@ -14,10 +14,19 @@ function activeSession(initialEpoch: number) {
   return { account, request: vi.spyOn(marketProxyAccess, 'fetch'), signal: new AbortController().signal };
 }
 
-it.each([401, 403])('reuses a %i denial, not an account grant or the private rows', async status => {
+it('asks again after an expired token was renewed within the same session', async () => {
+  const { account, request, signal } = activeSession(401);
+  request.mockRejectedValueOnce(new MarketLoginRequiredError());
+  expect(await loadListedFlow('2330.TW', account.epoch, signal)).toBe('denied');
+  expect(listedFlowDenied(account.epoch)).toBe(false);
+  request.mockResolvedValueOnce(Response.json({ symbol: '2330.TW', status: 'empty' }));
+  expect(await loadListedFlow('2330.TW', account.epoch, signal)).toMatchObject({ status: 'empty' });
+});
+
+it('reuses a 403 denial, not an account grant or the private rows', async () => {
+  const status = 403;
   const { account, request, signal } = activeSession(status);
-  if (status === 401) request.mockRejectedValueOnce(new MarketLoginRequiredError());
-  else request.mockResolvedValueOnce(new Response(null, { status }));
+  request.mockResolvedValueOnce(new Response(null, { status }));
   expect(await loadListedFlow('2330.TW', status, signal)).toBe('denied');
   expect(await loadListedFlow('2317.TW', status, signal)).toBe('denied');
   expect(request).toHaveBeenCalledTimes(1);
