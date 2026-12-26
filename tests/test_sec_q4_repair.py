@@ -139,6 +139,23 @@ class StoredQ4Tests(unittest.TestCase):
         points(facts, "revenue")[-1]["accn"] = "0000000042-22-987654"
         self.assertEqual(repair.repair_document(doc, facts, TODAY), original)
 
+    def test_later_direct_revenue_cannot_bypass_the_whole_quarter_repair(self):
+        doc, facts = sample()
+        rows = points(facts, "revenue")
+        rows.append({**rows[3], "val": 20_367*M, "start": "2020-10-01"})
+        first, _, _ = history.heal(doc, "TEST", CIK, facts, NOW)
+        self.assertTrue(first["quarterly"]["secFilingBasis"][3]["asReported"])
+        add_recast_quarters(facts, [13_000*M, 14_000*M, 13_000*M])
+        rows.append({**rows[5], "val": 15_179*M, "start": "2020-10-01"})
+        second, _, _ = history.heal(first, "TEST", CIK, facts, NOW)
+        q = second["quarterly"]
+        self.assertEqual(q["values"]["revenue"][:4], [13_000*M, 14_000*M, 13_000*M, 15_179*M])
+        self.assertTrue(all(m["accn"] == rows[5]["accn"] for m in q["secFilingBasis"][:4]))
+        self.assertNotIn("quarterly-as-reported", second["quality"]["issues"])
+        self.assertIsNone(q["values"]["netIncome"][3])
+        self.assertTrue(all(r["kind"] == repair.KIND for r in second["quality"]["revisions"]))
+        self.assertIsNone(history.heal(second, "TEST", CIK, facts, NOW)[0])
+
     def test_only_the_exact_explained_difference_is_excluded(self):
         doc, facts = sample()
         fixed = repair.repair_document(doc, facts, TODAY)
