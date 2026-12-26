@@ -844,6 +844,17 @@ class DeferredFilingTest(unittest.TestCase):
         self.assertEqual(recovered["stocks"]["EXMP"]["totalAmount"], 3 * 1785)
         self.assertEqual(self.pending(), [])
 
+    def test_transient_gap_does_not_bypass_ordinary_404_or_bad_date_holds(self):
+        bad_date = FORM.read_bytes().replace(b"<value>2026-11-24", b"<value>2026-02-30")
+        for other_defect in (404, bad_date):
+            with self.subTest(other_defect=type(other_defect)):
+                self.cache.unlink(missing_ok=True)
+                client, _ = self.source({2: 502, 3: other_defect})
+                with self.assertRaisesRegex(CollectionPending, "incomplete filing coverage"):
+                    self.collect(client)
+                self.assertEqual(self.report.read_bytes(), self.baseline)
+                self.assertEqual(self.pending(), [(self.accession(2), DAY.isoformat())])
+
     def test_verified_non_purchase_with_transient_gap_is_not_a_complete_zero(self):
         no_purchases = FORM.read_bytes().replace(b"<transactionCode>P", b"<transactionCode>S")
         client, _ = self.source({1: no_purchases, 2: 502}, count=2)
@@ -913,6 +924,19 @@ class DeferredFilingTest(unittest.TestCase):
         self.assertNotIn("incomplete", complete)
         self.assertEqual(complete["stocks"]["EXMP"]["totalAmount"], count * 1785)
         self.assertEqual(self.pending(), [])
+
+    def test_overflow_retries_from_cache_when_no_newer_index_was_published(self):
+        self.report.write_bytes(self.baseline.replace(b"2026-11-25", b"2026-11-27"))
+        client, _ = self.source({n: 502 for n in range(2, 8)}, count=8)
+        with self.assertRaisesRegex(SourceError, "backlog exceeds 5"):
+            self.collect(client)
+        self.assertNotIn("pendingFilings", json.loads(self.report.read_text()))
+        client, calls = self.source(count=8)
+        recovered = self.collect(client, date(2026, 11, 30))
+        self.assertEqual(recovered["asOf"], DAY.isoformat())
+        self.assertNotIn("incomplete", recovered)
+        filings = [u.rsplit("/", 1)[1] for u in calls if u.endswith(".txt")]
+        self.assertEqual(filings, [self.accession(n) + ".txt" for n in range(2, 9)])
 
     def test_403_429_or_server_wait_abort_before_another_filing(self):
         for fault in (403, 429, lambda: http_error(503, "4")):

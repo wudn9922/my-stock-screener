@@ -343,12 +343,17 @@ def _collection_window(client, db, expected, previous):
     actual = days[-1]
     if actual < expected:
         print(f"::warning::EDGAR expected {expected}; latest listed index {actual}")
-        if previous and (previous.get("asOf", "") > actual.isoformat() or (
-                previous.get("asOf") == actual.isoformat() and not previous.get("pendingFilings")
-                and not (previous.get("coverage") or {}).get("partialWindow"))):
-            raise CollectionPending("no newer published EDGAR index")
-        # Preserve the full window even if the fallback crosses a quarter.
         first = actual - timedelta(days=93)
+        if previous:
+            pending = previous.get("pendingFilings") or db.execute(
+                "SELECT 1 FROM pending_filing WHERE indexed_day BETWEEN ? AND ? LIMIT 1",
+                (first.isoformat(), actual.isoformat()),
+            ).fetchone()
+            if previous.get("asOf", "") > actual.isoformat() or (
+                    previous.get("asOf") == actual.isoformat() and not pending
+                    and not (previous.get("coverage") or {}).get("partialWindow")):
+                raise CollectionPending("no newer published EDGAR index")
+        # Preserve the full window even if the fallback crosses a quarter.
         if quarter_path(first) != quarter_path(start):
             if not published_index_days(client, first, start - timedelta(days=1), formats=formats):
                 raise SourceError("cannot establish complete EDGAR lookback")
@@ -612,10 +617,12 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
         # A transport gap and otherwise verified non-purchases are publishable
         # only as an explicitly unknown/partial result, not a complete zero.
         raise FormError("no verifiable purchases after filing quarantine; previous report retained")
-    if incomplete and previous and not (pending or previous.get("pendingFilings")):
-        # Keep the old baseline policy for other defects. The only exception
-        # permits a bounded transport gap (or clearing a previously marked gap)
-        # after traversing the whole index window and passing the other guards.
+    transport_update = (pending or (previous or {}).get("pendingFilings")) and not (audit.skipped or failures["notFound"])
+    if incomplete and previous and not transport_update:
+        # Keep the old baseline policy for unverified dates and ordinary 404s.
+        # A bounded transport gap (including recovery) may coexist with an
+        # isolated malformed document as in the recorded 502 run, but only
+        # after traversing the entire index window and passing its defect limits.
         if (previous.get("coverage") or {}).get("partialWindow"):
             with closing(sqlite3.connect(cache)) as db:
                 update = publish_verified_window(db, report=report, indices=index_days,
