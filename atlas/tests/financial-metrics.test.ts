@@ -8,6 +8,7 @@ import {
   cagr,
   consecutiveQuarters,
   contextOf,
+  costOfRevenue,
   debtToEquity,
   effectiveTaxRate,
   eps,
@@ -17,6 +18,7 @@ import {
   fiscalYearOf,
   freeCashFlow,
   grossMargin,
+  grossProfit,
   inferFyEndMonth,
   interestCoverage,
   metricSeries,
@@ -565,5 +567,31 @@ describe('fixtures', () => {
     expect(roes[3]!.basis).toBe('approx');
     expect(roes[4]!.basis).toBe('ttm');
     expect(metricSeries(ctx, 'roic')[4]!.value).toBeGreaterThan(20);
+  });
+});
+
+describe('filed gross profit review', () => {
+  const reviewedContext = (extra: Record<string, unknown>, category?: string) => {
+    const parsed = parseFinancials({ version: 1, symbol: 'TEST', ...extra,
+      annual: { end: ['2025-12-31'], values: { revenue: [100], costOfRevenue: [60], grossProfit: [null] },
+        ...(category ? { grossReview: [{ category }] } : {}) }, quarterly: { end: [], values: {} } });
+    if (parsed.status !== 'ok') throw new Error(parsed.message);
+    return contextOf(parsed.data, 'annual');
+  };
+  it('does not reverse-engineer a foreign filing hold', () => {
+    const held = quarterlyCtx([], { quarterly: { end: ['2025-12-31'], values: {
+      revenue: [100], grossProfit: [50], costOfRevenue: [null],
+    }, grossReview: [{ category: 'basis-unverified', held: ['costOfRevenue'] }] } });
+    expect(costOfRevenue(held, 0).value).toBeNull();
+    expect(grossMargin(held, 0).value).toBeNull();
+    expect(grossProfit(held, 0).value).toBe(50); // a directly filed line is not itself a guess
+  });
+  it('never recreates held or inapplicable gross amounts or percentages', () => {
+    for (const ctx of [reviewedContext({ grossProfitNotApplicable: true }), reviewedContext({}, 'unverified')]) {
+      expect(grossProfit(ctx, 0).value).toBeNull();
+      expect(grossMargin(ctx, 0).value).toBeNull();
+    }
+    expect(grossProfit(reviewedContext({}), 0).value).toBe(40);
+    expect(grossMargin(reviewedContext({}), 0).value).toBe(40);
   });
 });

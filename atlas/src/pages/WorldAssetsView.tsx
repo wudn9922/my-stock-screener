@@ -17,6 +17,7 @@ import { formatDateTime, formatPrice, formatPercent, toneClass } from '../ui/for
 import { completedCryptoDayAt, fxDirectionLabel } from '../ui/marketPresentation';
 import { fetchBtcSpotTicker } from '../market-data/binanceTicker';
 import { repeatedDailyCandle } from './worldPerformance';
+import { TimeChart, RATES_COLORS } from '../ui/rates/TimeChart';
 import { assetSnapshotDates, currentTaiwanFxReference } from './worldAssetDates';
 const keys = {
   commodities: ["wti", "brent", "gas", "gold", "silver", "copper"],
@@ -55,7 +56,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
   const verified = snapshot.candlePath ? loaded : undefined;
   const asset = verified?.asset ?? snapshot;
   const cryptoClose = id === 'btcusdt' ? completedCryptoDayAt(asset.asOf) : null;
-  const quoteNotice = (id === 'btcusdt' || asset.pendingClose) && worldAssetNotice(asset);
+  const quoteNotice = (id === 'btcusdt' || asset.pendingClose || asset.stalledThrough || asset.marketLateAt) && worldAssetNotice(asset);
   return (
     <article ref={ref} className="card world-candle-card">
       <h3>{asset.name ?? id}</h3>
@@ -96,6 +97,8 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
           筆開高低收不一致，已排除並保留缺口。
         </p>
       )}
+      {id === 'usdcny' && !!asset.stagnantDates?.length &&
+        <p className="source-note">有 {asset.stagnantDates.length} 個來源日疑似停滯，不計入圖表；原始封存保留。</p>}
       <Provenance data={asset} />
     </article>
   );
@@ -156,8 +159,10 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
   const previous = loaded ? loaded.bars.at(-2)?.close : cached?.previous;
   const latest = loaded ? loaded.bars.at(-1)?.close : cached?.latest;
   const reference = id === 'usdtwd' && quote && !error ? currentTaiwanFxReference(quote) : undefined;
-  const repeated = id === 'usdcny' && (loaded
-    ? repeatedDailyCandle(loaded.bars.at(-2), loaded.bars.at(-1)) : cached?.repeated);
+  // The comparison of two adjacent chart bars is only for older manifests.
+  // For current ones, the collector knows which dates were consecutive sessions.
+  const repeated = id === 'usdcny' && (!!quote?.stalledThrough || (quote?.stagnantDates === undefined &&
+    (loaded ? repeatedDailyCandle(loaded.bars.at(-2), loaded.bars.at(-1)) : cached?.repeated)));
   const precision = definition.precision;
   const base = reference ? latest : previous;
   const price = reference?.price ?? latest;
@@ -171,6 +176,25 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
       {error ? ` · K 線無法核對${quote ? '，沿用上次報價' : ''}` : freshness && ` · ${freshness}`}</small>
   </button>;
 }
+function UsdCnyReference({ rate }: { rate: NonNullable<WorldAsset['cnyReference']> }) {
+  const last = rate.history?.at(-1);
+  return <article className="card world-reference-card" aria-label="美元／人民幣 ECB 參考匯率">
+    <h3>USD/CNY 參考匯率</h3>
+    {last && <p className="world-reference-value"><strong>{formatPrice(last[1], 4)}</strong>
+      <small>1 美元兌人民幣 · 參考匯率資料日 {last[0]}</small></p>}
+    <p className="source-note">歐洲央行（ECB）每日公布，由兩組歐元匯率換算；非市場收盤價。</p>
+    {rate.status !== 'ok' && <p className="source-note" role="status">{rate.missingReason ?? '暫無 ECB 參考匯率。'}</p>}
+    {rate.history && rate.history.length > 1 && <TimeChart
+      ariaLabel="ECB 美元／人民幣參考匯率折線"
+      className="world-reference-plot"
+      lines={[{ id: 'ecb-usdcny', color: RATES_COLORS[0],
+        points: rate.history.map(([time, value]) => ({ time, value })) }]}
+      format={value => formatPrice(value, 4)}
+    />}
+    <Provenance data={rate} />
+  </article>;
+}
+
 export default function WorldAssetsView({
   view,
   openChart,
@@ -238,6 +262,7 @@ export default function WorldAssetsView({
           ),
         )}
       </div>}
+      {view === 'fx' && data.series.usdcny?.cnyReference && <UsdCnyReference rate={data.series.usdcny.cnyReference} />}
       {view === 'commodities' && <section className="world-crypto" aria-label="加密現貨">
         <h2>加密現貨 · 24 小時交易</h2>
         <p className="source-note">BTC/USDT 為 Binance 現貨。24 小時快照與下方的已完成日 K 分開顯示。</p>

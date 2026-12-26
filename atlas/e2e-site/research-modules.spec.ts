@@ -143,11 +143,69 @@ for (const [label, time, late] of [
   await expect(yen).not.toContainText("沿用有效報價");
   if (late) await expect(yen).toContainText("日線資料落後");
   else await expect(yen).not.toContainText("日線資料落後");
-  await yen.click();
+  // The chart has its own lazy request; the list's already-rendered candle is
+  // not evidence that the chart header can be asserted yet.
+  const [candle] = await Promise.all([
+    page.waitForResponse(response => response.ok() &&
+      new URL(response.url()).pathname.endsWith("/research/candles/usdjpy.json")),
+    yen.click(),
+  ]);
+  expect(await candle.finished()).toBeNull();
   await expect(page.getByTestId("world-quote-stamp")).toHaveText(
     "資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價" + (late ? " · 日線資料落後" : ""),
   );
 });
+test("USD/CNY keeps held Yahoo candles separate from the ECB reference line", async ({ page }) => {
+  await setup(page);
+  await page.clock.setFixedTime(new Date("2026-12-26T11:00:00Z"));
+  let failed = false;
+  await page.route("**/my-stock-screener/report/research/world-assets.json", route => {
+    const snapshot = JSON.parse(researchFixtureBody("world-assets.json").toString());
+    const yuan = snapshot.series.usdcny;
+    Object.assign(yuan, {
+      status: "stale", stalledThrough: "2026-12-24", stagnantDates: ["2026-12-23", "2026-12-24"],
+      cnyReference: {
+        methodVersion: "research-v1", basis: "ecb-eur-cross", unit: "CNY/USD",
+        source: "European Central Bank (ECB)", sourceUrl: "https://www.ecb.europa.eu/stats/eurofxref/",
+        asOf: "2026-12-24", publishedAt: null, fetchedAt: "2026-12-26T09:00:00Z",
+        status: failed ? "stale" : "ok",
+        missingReason: failed ? "ECB 參考匯率暫時無法取得。" : null,
+        history: [["2026-12-23", 7.1575 / 1.0678], ["2026-12-24", 7.1433 / 1.0695]],
+      },
+    });
+    return route.fulfill({ json: snapshot });
+  });
+  await page.goto("./?page=world&view=fx", { waitUntil: "domcontentloaded" });
+  const rows = page.getByRole("region", { name: "匯率清單" });
+  const yuan = rows.getByRole("button", { name: /USD\/CNY/ });
+  const yen = rows.getByRole("button", { name: /USD\/JPY/ });
+  const reference = page.getByRole("article", { name: "美元／人民幣 ECB 參考匯率" });
+  const line = reference.getByRole("img", { name: "ECB 美元／人民幣參考匯率折線" });
+  await expect(yuan).toContainText("資料日 2026-10-22");
+  await expect(yuan).toContainText("疑似停滯（截至 2026-12-24）");
+  await expect(yuan).not.toContainText("6.6791");
+  await expect(yen).not.toContainText("疑似停滯");
+  await expect(reference).toContainText("非市場收盤價");
+  await expect(reference).toContainText("6.6791");
+  await expect(reference).toContainText("參考匯率資料日 2026-12-24");
+  await expect(line).toHaveAttribute("data-chart-series", "ecb-usdcny:right");
+  await expect(line.locator("canvas").first()).toBeVisible();
+  // The line needs room to move, and the text stays inside the card's padding.
+  expect((await line.boundingBox())!.height).toBeGreaterThanOrEqual(180);
+  const [card, heading] = [(await reference.boundingBox())!, (await reference.getByRole("heading").boundingBox())!];
+  expect(heading.x - card.x).toBeGreaterThanOrEqual(12);
+  await expect(reference.getByTestId("research-candle-host")).toHaveCount(0);
+  expect(await noOverflow(page)).toBeLessThanOrEqual(1);
+  failed = true;
+  await page.getByRole("button", { name: "重新讀取快照" }).click();
+  await expect(reference).toContainText("ECB 參考匯率暫時無法取得。");
+  await expect(reference).toContainText("6.6791");
+  await yuan.click();
+  await expect(page.getByTestId("world-quote-stamp")).toHaveText(
+    "資料日 2026-10-22 · 來源日 K 疑似停滯（截至 2026-12-24） · 沿用有效報價",
+  );
+});
+
 test("Taiwan real chips, institutional units, volume structure and symbol separation", async ({
   page,
 }, info) => {

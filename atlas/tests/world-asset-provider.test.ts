@@ -24,6 +24,14 @@ function fetcher(change?: (path: string, payload: Record<string, unknown>) => vo
   });
 }
 describe('read-only world asset workbench provider', () => {
+  it('counts only known USD/CNY sessions through a long market holiday', () => {
+    const yuan = { asOf: '2027-02-04', status: 'ok' as const, marketLateAt: '2027-02-17T08:00:00+00:00' };
+    expect(worldQuoteStamp('FX-USDCNY', yuan, Date.parse('2027-02-15T12:00Z')))
+      .toBe('資料日 2027-02-04 · 日線快照');
+    expect(worldQuoteStamp('FX-USDCNY', yuan, Date.parse('2027-02-17T08:00Z')))
+      .toBe('資料日 2027-02-04 · 日線資料落後');
+  });
+
   it('preserves every old drawing identity, source identity and human label without collisions', () => {
     expect(new Set(WORLD_ASSETS.map(asset => asset.symbol)).size).toBe(12);
     for (const asset of WORLD_ASSETS) {

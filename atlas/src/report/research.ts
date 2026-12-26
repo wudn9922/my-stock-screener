@@ -195,6 +195,15 @@ export const secSchema = meta.extend({
   coverageNote: z.string(),
 });
 export type SecRadar = z.infer<typeof secSchema>;
+const cnyReference = meta.extend({
+  basis: z.literal("ecb-eur-cross"),
+  unit: z.literal("CNY/USD"),
+  history: z.array(z.tuple([day, n.positive()])).min(1).max(91).optional(),
+}).refine(value => value.history
+  ? value.history.at(-1)?.[0] === value.asOf
+    && value.history.every(([date], index, rows) => index === 0 || rows[index - 1]![0] < date)
+  : value.asOf === null && value.status === "unavailable");
+
 const asset = meta.extend({
   name: z.string().optional(),
   symbol: z.string().optional(),
@@ -212,6 +221,11 @@ const asset = meta.extend({
   instrumentType: z.string().optional(),
   latest: n.optional(),
   referenceQuote: z.object({ price: n.positive(), asOf: day, observedAt: z.iso.datetime({ offset: true }) }).optional(),
+  // An independent series; never validated as or routed to world OHLC.
+  cnyReference: cnyReference.optional().catch(undefined),
+  stagnantDates: z.array(day).optional(),
+  stalledThrough: day.optional(),
+  marketLateAt: z.iso.datetime({ offset: true }).optional(),
   pendingClose: z.object({
     date: day, dueAt: z.iso.datetime({ offset: true }), lateAt: z.iso.datetime({ offset: true }).optional(),
   }).optional(),
