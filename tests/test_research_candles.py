@@ -98,40 +98,58 @@ def holiday_replay(tmp, key):
 
 class CandleSources(unittest.TestCase):
     def test_single_close_pending_then_arrives_for_fx_and_futures(self):
-        for key in ("usdjpy", "gold"):
+        from build_data_status import SOURCES, evaluate
+
+        # Replay the same successful response through publication *and* the health monitor.
+        times = (("2026-12-26T05:30:00+00:00", 0, "ok"), ("2026-12-26T09:25:45+00:00", 1, "ok"),
+                 ("2026-12-27T09:25:45+00:00", 1, "ok"), ("2026-12-29T08:00:00+00:00", 2, "late"),
+                 ("2026-12-30T08:00:00+00:00", 3, "stale"), ("2026-12-31T08:00:00+00:00", 4, "stale"))
+        for key in ("usdtwd", "usdjpy", "eurusd", "usdcny", "usdkrw", "wti", "gold"):
             with self.subTest(key=key), tempfile.TemporaryDirectory() as tmp:
                 out, records, item, http = holiday_replay(tmp, key)
-                now = datetime(2026, 12, 26, 5, 30, tzinfo=timezone.utc)
+                source = next(s for s in SOURCES if s.id == f"world-{key}")
                 with patch.dict(ASSETS, {key: ASSETS[key]}, clear=True):
-                    with patch("builtins.print") as log:
-                        build_world_candles(out, records, http, now)
-                    asset = read(out)["series"][key]
-                    self.assertEqual((asset["asOf"], asset["latest"], asset["status"]), ("2026-12-24", 11, "ok"))
-                    self.assertEqual(asset["pendingClose"], {
-                        "date": "2026-12-25", "dueAt": "2026-12-26T08:00:00+00:00",
-                    })
-                    self.assertNotIn("lastFailureDate", asset)
-                    self.assertIsNone(asset["missingReason"])
-                    log.assert_not_called()
-                    self.assertEqual(read_csv(records / (ASSETS[key][2] + ".csv")), [["2026-12-24", 10, 12, 9, 11, 100]])
-                    self.assertEqual(read(out.parent / asset["candlePath"])["bars"][-1][0:5], ["2026-12-24", 10, 12, 9, 11])
+                    for at, lag, status in times:
+                        now = datetime.fromisoformat(at)
+                        with patch("builtins.print") as log:
+                            build_world_candles(out, records, http, now)
+                        doc = read(out)
+                        asset = doc["series"][key]
+                        self.assertEqual((asset["asOf"], asset["latest"], asset["status"]), ("2026-12-24", 11, "ok"))
+                        self.assertEqual(asset["pendingClose"], {
+                            "date": "2026-12-25", "dueAt": "2026-12-26T08:00:00+00:00", "lateAt": "2026-12-29T08:00:00+00:00",
+                        })
+                        self.assertNotIn("lastFailureDate", asset)
+                        self.assertEqual(asset["missingReason"], "來源尚未提供 2026-12-25 收盤價。")
+                        log.assert_not_called()
+                        result = evaluate(source, doc, now)
+                        self.assertEqual((result["status"], result["lagTradingDays"]), (status, lag), result["reason"])
+                        self.assertIn(asset["missingReason"], result["reason"])
+                        self.assertNotIn("失敗", result["reason"])
+                        if status != "ok":
+                            self.assertIn(f"落後 {lag} 個交易日", result["reason"])
+                        self.assertEqual(read_csv(records / (ASSETS[key][2] + ".csv")), [["2026-12-24", 10, 12, 9, 11, 100]])
+                        self.assertEqual(read(out.parent / asset["candlePath"])["bars"][-1][0:5], ["2026-12-24", 10, 12, 9, 11])
                     # The published row, not O/H/L or the metadata quote, becomes the close.
                     item["indicators"]["quote"][0]["close"][1] = 11.5
                     build_world_candles(out, records, http, now + timedelta(days=1))
                     repaired = read(out)["series"][key]
                     self.assertEqual((repaired["asOf"], repaired["latest"], repaired["status"]), ("2026-12-25", 11.5, "ok"))
                     self.assertNotIn("pendingClose", repaired)
+                    self.assertIsNone(repaired["missingReason"])
                     self.assertEqual(read_csv(records / (ASSETS[key][2] + ".csv"))[-1][0:5], ["2026-12-25", 11, 13, 10, 11.5])
 
-    def test_late_and_repeated_missing_close_remain_failures(self):
+    def test_intervening_gap_repeated_missing_close_and_bad_prices_remain_failures(self):
         key = "usdjpy"
-        for case in ("expired", "consecutive", "bad-bounds", "missing-open", "invalid-close", "bad-volume"):
+        for case in ("missing-middle", "consecutive", "bad-bounds", "missing-open", "invalid-close", "bad-volume"):
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp, patch.dict(ASSETS, {key: ASSETS[key]}, clear=True):
                 out, records, item, http = holiday_replay(tmp, key)
                 now = datetime(2026, 12, 26, 5, 30, tzinfo=timezone.utc)
                 quote = item["indicators"]["quote"][0]
-                if case == "expired":
-                    now = now.replace(hour=8, minute=0)
+                if case == "missing-middle":
+                    # 12/24 is missing entirely between the last valid 12/23 and the null 12/25.
+                    item["timestamp"][0] -= 86_400
+                    now = now.replace(hour=9, minute=25)
                 elif case == "consecutive":
                     # Friday is still the latest due weekday, but two
                     # consecutive completed source dates are not one pending close.
@@ -171,7 +189,7 @@ class CandleSources(unittest.TestCase):
                     return reply
                 raise SourceError("offline")
             http.json.side_effect = offline
-            build_world_candles(out, records, http, now)
+            build_world_candles(out, records, http, now.replace(hour=9, minute=25))
             asset = read(out)["series"][key]
             self.assertEqual((asset["asOf"], asset["status"], asset["missingReason"]), ("2026-12-24", "stale", "offline"))
             self.assertEqual(asset["lastFailureDate"], "2026-12-26")

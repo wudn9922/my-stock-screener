@@ -25,11 +25,19 @@ def world_expected_date(now, publish_hours=PUBLISH_HOURS):
     return day.isoformat()
 
 
-def world_next_due(asof):
-    """When a newer weekday candle first becomes due under the same policy."""
-    day = date.fromisoformat(asof) + timedelta(days=1)
+def world_next_session(day):
+    """Next expected 24/5 session label (not evidence a candle exists)."""
+    day += timedelta(days=1)
     while day.weekday() >= 5:
         day += timedelta(days=1)
+    return day
+
+
+def world_next_due(asof, sessions=1):
+    """When the given number of newer weekday candles is due under the monitor policy."""
+    day = date.fromisoformat(asof)
+    for _ in range(sessions):
+        day = world_next_session(day)
     return datetime.combine(day + timedelta(days=1), time(PUBLISH_HOURS), tzinfo=timezone.utc)
 
 

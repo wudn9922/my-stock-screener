@@ -14,7 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from research_io import ROOT, Http, SourceError, meta, read, retain, stamp, write
-from research_freshness import world_expected_date, world_next_due
+from research_freshness import ASSET_LAG, world_next_due, world_next_session, world_pending_close_note
 import kline_integrity as kline
 
 ASSETS = {
@@ -289,9 +289,12 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             latest_source_date = info["latestCompletedDate"]
             if fresh[-1][0] < latest_source_date:
                 trailing_gaps = {day: gap for day, gap in info["sourceGaps"].items() if day > asof}
-                if (asof == fresh[-1][0] and asof >= world_expected_date(clock)
+                # A successful source response does not become a failed fetch at the
+                # deadline. Do not extend that exception across an intervening gap.
+                if (asof == fresh[-1][0] and latest_source_date <= world_next_session(date.fromisoformat(asof)).isoformat()
                         and trailing_gaps == {latest_source_date: "missing-source-close"}):
-                    pending_close = {"date": latest_source_date, "dueAt": world_next_due(asof).isoformat()}
+                    pending_close = {"date": latest_source_date, "dueAt": world_next_due(asof).isoformat(),
+                                     "lateAt": world_next_due(asof, ASSET_LAG + 1).isoformat()}
                 else:
                     reason = f'{latest_source_date} 的來源日線未通過驗證，顯示最後有效報價。'
             elif fresh[-1][0] < asof:
@@ -304,7 +307,7 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                     "https://finance.yahoo.com/quote/" + quote(ticker, safe=""),
                     asof,
                     status="stale" if reason else "ok",
-                    reason=reason,
+                    reason=world_pending_close_note(latest_source_date) if pending_close else reason,
                     fetched=stamp(),
                 ),
                 name=name,

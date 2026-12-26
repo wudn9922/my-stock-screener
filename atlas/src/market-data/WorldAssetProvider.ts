@@ -18,7 +18,8 @@ export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Da
     if (lag > 0) return `已落後 ${lag} 根 UTC 日 K，非即時報價`;
   }
   if (asset.status === 'stale') return '沿用有效報價';
-  if (asset.status === 'ok' && asset.pendingClose && now >= Date.parse(asset.pendingClose.dueAt))
+  // dueAt is the first due session, still inside the monitor's normal delay.
+  if (asset.status === 'ok' && asset.pendingClose?.lateAt && now >= Date.parse(asset.pendingClose.lateAt))
     return '日線資料落後';
   if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
@@ -26,9 +27,9 @@ export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Da
 
 export function worldAssetNotice(asset: WorldFreshness, now = Date.now()) {
   const freshness = worldAssetFreshness(asset, now);
-  if (freshness) return freshness;
-  return asset.status === 'ok' && asset.pendingClose && asset.asOf && asset.pendingClose.date > asset.asOf
-    ? `來源尚未提供 ${asset.pendingClose.date} 收盤價` : '';
+  if (asset.status === 'ok' && asset.pendingClose && asset.asOf && asset.pendingClose.date > asset.asOf)
+    return [`來源尚未提供 ${asset.pendingClose.date} 收盤價`, freshness].filter(Boolean).join(' · ');
+  return freshness;
 }
 
 export function worldQuoteStamp(symbol: string, session: Quote['researchSession'], now = Date.now()) {
