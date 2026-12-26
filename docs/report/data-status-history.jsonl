@@ -1490,3 +1490,6 @@
 {"kind":"workflow","id":"insider-buys-us.yml","status":"success","lastSuccessAt":"2026-12-25T16:20:36+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-25T16:23:01.952890+00:00"}
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"in_progress","lastSuccessAt":"2026-12-25T04:45:19+00:00","reasonCode":"schedule-late","observedAt":"2026-12-25T16:46:00.301510+00:00"}
 {"kind":"workflow","id":"conservative-pe-ai.yml","status":"success","lastSuccessAt":"2026-12-25T17:22:20+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-25T17:52:32.649177+00:00"}
+{"kind":"workflow","id":"nightly-market-slices.yml","status":"skipped","lastSuccessAt":"2026-12-25T15:59:37+00:00","reasonCode":"run-observed","observedAt":"2026-12-26T04:22:23.616844+00:00"}
+{"kind":"workflow","id":"breadth-calibration.yml","status":"skipped","lastSuccessAt":"2026-12-25T15:59:29+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T04:22:23.616844+00:00"}
+{"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-26T01:46:08+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T04:22:23.616844+00:00"}
