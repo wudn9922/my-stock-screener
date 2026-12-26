@@ -454,6 +454,11 @@ def append_quarters(doc, key, cik, facts, now, view=None):
     result = deepcopy(doc)
     current = {kind: {p["end"]: p for p in getattr(parsed, kind)} for kind in ("annual", "quarterly")}
     rows, years = (list(view.rows[kind]) if view else rows_of(doc, kind) for kind in ("quarterly", "annual"))
+    # An annual-only file (e.g. XLAB or NVA) is valid, but there is no
+    # verified quarterly calendar/share anchor from which to append.
+    # The caller can still audit and repair the annual section.
+    if not rows:
+        return None, "anchor-not-sec"
     share_check = view.check_shares if view else check_shares
     added, reason, left_out = [], None, None
     baseline = doc
