@@ -133,7 +133,7 @@ def stale_sum(document, ends, annual, quarters, ytd):
 def restatement(code, year, quarters, ytd, read):
     """Original Q1 + actual Q2 do not tie to H1. Require the next year's Q1 comparative."""
     if (quarters[0] != ytd[0] or total(quarters[:2])[:2] == ytd[1][:2]
-            or total(quarters[2:])[:2] != tuple(a - b for a, b in zip(ytd[3][:2], ytd[1][:2]))):
+            or total(quarters[2:])[:2] != tuple(a - b for a, b in zip(ytd[3][:2], ytd[1][:2], strict=True))):
         return None
     roc = tw.roc_year(year)
     half = read(code, year, 2)
@@ -197,7 +197,7 @@ def reconcile(documents, evidence, financial, read, now, log):
                 continue
             indices = [i] + [quarterly["end"].index(e) for e in ends]
             stored, has_official = [], False
-            for section, at in zip([annual] + [quarterly] * 4, indices):
+            for section, at in zip([annual] + [quarterly] * 4, indices, strict=True):
                 sources = section.get("fieldSrc") or [None] * len(section["end"])
                 if not isinstance(sources, list) or len(sources) != len(section["end"]):
                     break

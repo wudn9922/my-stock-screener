@@ -25,7 +25,7 @@ def page(year, q, labels, values):
     columns = "".join(f"<th>{label}</th>" for label in labels)
     header = "<th>金額</th><th>%</th>" * len(labels)
     rows = ""
-    for name, amounts in zip(("營業收入合計", "母公司業主（淨利∕損）", "基本每股盈餘"), values):
+    for name, amounts in zip(("營業收入合計", "母公司業主（淨利∕損）", "基本每股盈餘"), values, strict=True):
         cells = "".join(f"<td>{n:,}</td><td></td>" for n in amounts)
         rows += f"<tr><td>{name}</td>{cells}</tr>"
     return (f"<html><a href='?CO_ID={CODE}&SYEAR={year}&SSEASON={q}&REPORT_ID=C'>合併綜合損益表</a>"
