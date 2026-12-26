@@ -52,12 +52,12 @@ class StatementGapTests(unittest.TestCase):
             "BBB": {"no-concept": ["q:*:epsBasic"], "not-reported": ["q:2026-06-30:epsDiluted"]},
             "ONE": {"not-reported": ["q:2026-06-30:epsBasic"]}, "NEW": {"code-from-the-future": ["q:*:revenue"]}, "OK": {}})
         self.assertEqual(result["companies"], {
-            "AAA": {"gaps": {"no-filed-period": ["q:2025-03-31/2025-09-30"],
+            "AAA": {"gaps": {"filing-list-pending": ["q:2025-03-31/2025-09-30"],
                              "not-reported": ["a:2025-12-31:equity", "q:2026-03-31,2026-06-30:revenue"],
                              "q4-eps-underivable": ["q:2025-12-31:eps"]}},
             "BBB": {"gaps": {"not-reported": ["q:2026-06-30:eps"]}}})
         self.assertEqual(result["asOf"], "2026-12-21")
-        self.assertEqual(set(result["texts"]), {"no-filed-period", "not-reported", "q4-eps-underivable"})
+        self.assertEqual(set(result["texts"]), {"filing-list-pending", "not-reported", "q4-eps-underivable"})
 
     def test_foreign_frequency_and_answered_gaps(self):
         def half(key, profit):

@@ -302,7 +302,11 @@ def repair_document(document, facts, seen):
             continue
         start, ten_k, ten_q, recast, lines, checks, _ = plan
         changes = list(_changes(document["quarterly"], js, plan))
-        if not changes:
+        # Unlike a legacy residual, a value recovered from an original instance (possibly absent
+        # from companyfacts) or same-accession cumulative pair already has its own filing basis.
+        # The plan is atomic: do not replace any part of it if it contradicts a filed receipt.
+        if not changes or any(name in ((_at(document["quarterly"], "filedQuarter", j) or {}).get("fields") or {})
+                              for j, name, _, _ in changes):
             continue
         if result is None:
             result = deepcopy(document)
