@@ -1225,8 +1225,8 @@ def fill_q4_eps(annual, quarterly):
         item = _single(found) if fq == 4 else None
         year = _single(years.get(fy, []))
         pieces = [_single(quarters.get((fy, number), [])) for number in (1, 2, 3)]
-        if item is None or year is None:
-            continue
+        if item is None or year is None or (item.get("extra") or {}).get("foreignHistoryFill"):
+            continue  # audited foreign Q4 adds amounts only; never synthesize EPS on a later rebuild
         from sec_restatements import BLOCKED, REASON, same_basis
         if any(piece is None for piece in pieces):
             if (year.get("extra", {}).get("secFilingBasis") or {}).get("restated"):
@@ -1284,7 +1284,7 @@ def repair_q4_document(document):
         items = [
             {
                 "end": end, "fy": fys[index], "fq": fqs[index], "src": sources[index],
-                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT)
+                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT, "foreignHistoryFill")
                           if isinstance(block.get(key), list) and len(block[key]) == count},
                 "values": {field: column[index] for field, column in columns.items()},
             }
