@@ -46,8 +46,8 @@
     "secret": "GEMINI_API_KEY",
     "daily_limit": 18,
     "min_interval_seconds": 15,
-    "max_output_tokens": 8192,
-    "thinking_level": "LOW",
+    "max_output_tokens": 16000,
+    "thinking_level": "HIGH",
     "timeout_seconds": 180,
     "counts_failed_requests": true
   }

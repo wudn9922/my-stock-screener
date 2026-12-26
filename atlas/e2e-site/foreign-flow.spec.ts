@@ -975,6 +975,38 @@ test('[foreign-flow] B18 K1: licensed flow caption fits a line without repeating
   } finally { await page.close(); }
 });
 
+test('[foreign-flow] on a phone the listed holding line stays below the readout in its pane', async ({ browser, baseURL }) => {
+  const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: { width: 390, height: 844 } });
+  try {
+    await mockDeviceAccount(page);
+    await mockSite(page);
+    const days = dailyBars('2330.TW').slice(-200).map(bar => new Date(bar.time * 1000).toISOString().slice(0, 10));
+    // The highest holdings are the latest ones, to the right of the readout's text.
+    await page.route('**/market-chart?listedFlow=2330.TW', route => route.fulfill({ json: {
+      symbol: '2330.TW', status: 'ok',
+      flow: days.map((date, i) => ({ date, net: i % 2 ? 9502000 : -9502000 })),
+      holdings: days.map((date, i) => ({ date, count: i < 160 ? 17000000000 : 18000000000, pct: 67.39 })),
+    } }));
+    await openPersonalChart(page);
+    await expect(page.getByRole('region', { name: '外資買賣超' }).locator('.foreign-pane-readout')).toContainText('持股');
+    await settleLayout(page);
+    const lineTop = () => page.locator('[data-atlas-pane="foreign"]').evaluate(row => {
+      let top = Infinity;
+      for (const canvas of row.querySelectorAll<HTMLCanvasElement>('td:nth-child(2) canvas')) {
+        const left = Math.floor(canvas.width * .88), width = canvas.width - left;
+        const { data } = canvas.getContext('2d')!.getImageData(left, 0, width, canvas.height);
+        for (let i = 0; i < data.length; i += 4) {
+          // Only the holding line is this blue; grid lines are far darker.
+          if (data[i + 3]! > 200 && data[i + 2]! > 200 && data[i + 2]! - data[i]! > 80) top = Math.min(top, Math.floor(i / 4 / width) / canvas.height);
+        }
+      }
+      return top;
+    });
+    await expect.poll(lineTop).toBeLessThan(1);
+    expect(await lineTop()).toBeGreaterThan(.28);
+  } finally { await page.close(); }
+});
+
 test('[foreign-flow] B18 K2/CH5: OTC price, flow and volume use distinct pane bounds', async ({ browser, baseURL, browserName }, info) => {
   const page = await browser.newPage({ baseURL, deviceScaleFactor: 1, viewport: batch18Viewports[0] });
   try {

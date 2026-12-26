@@ -119,7 +119,8 @@ export function OwnershipPlot({ symbol, timeframe, bars, chart, histogram, legen
         ...(segment.length <= 3 ? { autoscaleInfoProvider: sparseHoldingScale } : {}),
         priceFormat: holdingAxisFormat,
       }, pane.paneIndex());
-      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: listed ? 0.12 : 0.34, bottom: 0.12 }, borderVisible: false });
+      // On a phone the readout is drawn inside the pane, for a listed stock as well: keep the line below it.
+      series.priceScale().applyOptions({ entireTextOnly: true, scaleMargins: { top: listed && !compact ? 0.12 : 0.34, bottom: 0.12 }, borderVisible: false });
       series.setData(segment.map(({ time, value }) => ({ time, value: toLots(value) })));
       return series;
     });

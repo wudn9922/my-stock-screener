@@ -144,7 +144,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -718,7 +718,10 @@ def keep_filed_loss_signs(document, seen, previous=None):
     if (document and document.get("market") == "US" and
             any(r.get("kind") == "filed-loss-sign" for r in (document.get("quality") or {}).get("revisions") or [])):
         from filed_eps_sign import restore_document
-        return restore_document(document, seen) or document
+        document = restore_document(document, seen) or document
+    if document and any(r.get("kind") == "filed-share-unit" for r in (document.get("quality") or {}).get("revisions") or []):
+        from filed_share_units import restore
+        document = restore(document, seen) or document
     return document
 
 
