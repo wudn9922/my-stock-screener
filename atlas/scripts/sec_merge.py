@@ -413,7 +413,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
                                     factor=adr_eps_factor(previous))
         info.update(issues=document.get("quality", {}).get("issues", []),
                     level=document.get("quality", {}).get("level"))
-        return keep_filed_loss_signs(document, now.date().isoformat()), info
+        return keep_filed_loss_signs(document, now.date().isoformat(), previous), info
 
     # The newest 20 annual / 60 quarterly SEC periods (copies: the SecResult is never modified)
     new = {
@@ -605,7 +605,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         info["issues"] = list(document["quality"]["issues"])
     if transition:
         document["fiscalCalendarFiling"] = transition
-    return keep_filed_loss_signs(document, now.date().isoformat()), info
+    return keep_filed_loss_signs(document, now.date().isoformat(), previous), info
 
 
 def reference_from_document(document):

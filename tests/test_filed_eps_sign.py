@@ -334,3 +334,31 @@ class FiledSignTests(TestCase):
         self.assertEqual(f.load_notes(fetch, cache), {})
         self.assertNotEqual(fetch.call_args.args[0], first)  # an unavailable accession cannot starve the next one
         self.assertEqual(fetch.call_count, 2)
+
+    def test_fresh_source_cannot_erase_a_preexisting_signed_value_without_new_evidence(self):
+        import build_financials as fin
+
+        before = doc("TMC", "2025-12-31", -0.83, -319844000, 384512470)
+        before["quality"]["revisions"] = [
+            {
+                "kind": "sign-corrected",
+                "period": "annual",
+                "end": "2025-12-31",
+                "field": "epsDiluted",
+                "old": 0.83,
+                "new": -0.83,
+            }
+        ]
+        raw = deepcopy(before)
+        raw["annual"]["values"].update(epsDiluted=[0.83], epsBasic=[0.83])
+        fixed = fin.keep_filed_loss_signs(raw, TODAY, before)
+        self.assertEqual(fixed, before)
+        self.assertEqual(raw["annual"]["values"]["epsDiluted"], [0.83])  # raw input untouched
+        for key, change in (("netIncome", -300000000), ("dilutedShares", 400000000)):
+            new = deepcopy(raw)
+            new["annual"]["values"][key] = [change]
+            self.assertEqual(fin.keep_filed_loss_signs(new, TODAY, before), new)
+        changed_filing = deepcopy(raw)
+        changed_filing["annual"]["epsFiling"] = [{"accession": "0000000001-26-000001"}]
+        self.assertEqual(fin.keep_filed_loss_signs(changed_filing, TODAY, before), changed_filing)
+        self.assertEqual(fin.keep_filed_loss_signs(raw, TODAY, None), raw)

@@ -391,3 +391,61 @@ def restore_document(doc, seen):
             fixed[kind]["values"][FIELD][i] = -eps
             break
     return fixed
+
+
+def retain_previous_revisions(previous, incoming):
+    """Do not undo historical published corrections when a refresh repeats precisely its rejected source value.
+    This is NOT new sign evidence. Only carry a value already present in this exact cell; a changed income, share
+    count, filing, split basis, fiscal end, or negative/positive pair is left for the independent SEC pass.
+    Older receipts omitted the basic EPS when it changed identically, so check both old AND new cell pairs."""
+    if (
+        not previous
+        or not incoming
+        or previous.get("market") != "US"
+        or incoming.get("market") != "US"
+        or any(
+            previous.get(k) != incoming.get(k)
+            for k in ("symbol", "currency", "foreignReporter", "adrRatio", "currencyHistory")
+        )
+        or previous.get("currency") != "USD"
+        or previous.get("foreignReporter")
+        or previous.get("adrRatio")
+        or (previous.get("split") or {}).get("events", []) != (incoming.get("split") or {}).get("events", [])
+        or bool((previous.get("split") or {}).get("adjusted")) != bool((incoming.get("split") or {}).get("adjusted"))
+    ):
+        return incoming
+    fixed = None
+    for r in (previous.get("quality") or {}).get("revisions") or []:
+        kind, field, end = r.get("period"), r.get("field"), r.get("end")
+        if r.get("kind") != "sign-corrected" or kind not in ("annual", "quarterly") or field not in (FIELD, "epsBasic"):
+            continue
+        before, after = previous.get(kind) or {}, incoming.get(kind) or {}
+        old_ends, new_ends = before.get("end") or [], after.get("end") or []
+        if end not in old_ends or end not in new_ends or old_ends.count(end) != 1 or new_ends.count(end) != 1:
+            continue
+        a, b = old_ends.index(end), new_ends.index(end)
+        if any(
+            at(before.get(k), a) != at(after.get(k), b) for k in ("secEnd", "epsFiling", "secFilingBasis", "epsClass")
+        ):
+            continue
+        old, new = before.get("values") or {}, after.get("values") or {}
+        ni = at(old.get("netIncome"), a)
+        if (
+            not finite(ni)
+            or ni >= 0
+            or not same(ni, at(new.get("netIncome"), b))
+            or at(old.get("dilutedShares"), a) != at(new.get("dilutedShares"), b)
+        ):
+            continue
+        if not same(at(old.get(field), a), r.get("new")) or not same(at(new.get(field), b), r.get("old")):
+            continue
+        if fixed is None:
+            fixed = deepcopy(incoming)
+        fixed[kind]["values"][field][b] = at(old.get(field), a)
+        if (
+            field == FIELD
+            and same(at(old.get("epsBasic"), a), r.get("new"))
+            and same(at(new.get("epsBasic"), b), r.get("old"))
+        ):
+            fixed[kind]["values"]["epsBasic"][b] = at(old.get("epsBasic"), a)
+    return fixed or incoming

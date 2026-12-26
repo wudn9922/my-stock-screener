@@ -710,8 +710,11 @@ def revision(kind, frequency, end, field, old, new, seen):
     return {"kind": kind, "period": frequency, "end": end, "field": field, "old": old, "new": new, "seen": seen}
 
 
-def keep_filed_loss_signs(document, seen):
+def keep_filed_loss_signs(document, seen, previous=None):
     """Protect same-basis verified cells during source refresh, even when tonight's SEC archive is unavailable."""
+    if previous and any(r.get("kind") == "sign-corrected" for r in (previous.get("quality") or {}).get("revisions") or []):
+        from filed_eps_sign import retain_previous_revisions
+        document = retain_previous_revisions(previous, document)
     if (document and document.get("market") == "US" and
             any(r.get("kind") == "filed-loss-sign" for r in (document.get("quality") or {}).get("revisions") or [])):
         from filed_eps_sign import restore_document
@@ -1830,7 +1833,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     elif changed:
         info["status"] = "currency-changed"
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
-    return keep_filed_loss_signs(document, today_iso), info
+    return keep_filed_loss_signs(document, today_iso, previous), info
 
 
 # ---------------------------------------------------------------------------------------------
