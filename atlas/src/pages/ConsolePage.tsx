@@ -1,6 +1,7 @@
 import { backupAvailability } from '../watchlists/backupDomains';
 import {categories,downloadBackup,parseBackup,restoreBackup,type Category} from '../watchlists/backup';
 import { MarketReportDates } from '../ui/PreviousReportDate';
+import { loadChartPatterns } from '../report/chartPatterns';
 import { loadInsiderBuys } from '../report/insiderBuys';
 import { loadMonthlyRevenue } from '../report/monthlyRevenue';
 import { DataFacts, DisplaySettings } from '../ui/DisplaySettings';
@@ -284,7 +285,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       const filters = parseFilters(selected.filters);
       const monthlyRevenue = selected.market === 'TW' && (filters.mrev || filters.mrev3 != null) ? await loadMonthlyRevenue() : undefined;
       const insiderBuys = selected.market === 'US' && filters.insiderCluster ? await loadInsiderBuys() : undefined;
-      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys);
+      const chartPatterns = filters.kp ? await loadChartPatterns() : undefined;
+      const members = evaluateWatchlist(selected, items, growth, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys, chartPatterns);
       if (!active) return;
       const latest = store.getSnapshot().document.lists.find((entry) => entry.id === selected.id);
       if (!latest || latest.filters !== selected.filters || latest.group !== selected.group) return;
@@ -303,7 +305,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
         members,
         dataDate.slice(0, 10),
       );
-      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue, insiderBuys });
+      const reasons = explainWatchlistChanges(result, latest, items, { market: selected.market, growth, fixedMAs, pe, monthlyRevenue, insiderBuys, chartPatterns });
       store.save(result.list);
       setVisit({ ...result, reasons });
       try {

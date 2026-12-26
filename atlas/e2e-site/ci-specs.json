@@ -105,7 +105,8 @@
     "web-push.spec.ts",
     "push-chart-navigation.spec.ts",
     "network-boundary.spec.ts",
-    "insider-buys.spec.ts"
+    "insider-buys.spec.ts",
+    "chart-patterns.spec.ts"
   ],
   "focused": {
     "themes-layout.spec.ts": {
