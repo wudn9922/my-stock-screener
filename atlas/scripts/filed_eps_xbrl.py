@@ -10,7 +10,8 @@ from filed_eps_sign import verified
 
 
 class Inline(HTMLParser):
-    def __init__(self):
+    def __init__(self, *, allow_plain=False):
+        self.allow_plain = allow_plain
         super().__init__(convert_charrefs=True)
         self.context = self.unit = self.text_tag = self.row = None
         self.contexts, self.units, self.rows, self.numbers = {}, {}, [], []
@@ -80,7 +81,8 @@ class Inline(HTMLParser):
                 self.row is not None
                 and not self.hidden
                 and not a.get("continuedat")
-                and a.get("format", "").split(":")[-1] == "num-dot-decimal"
+                and (a.get("format", "").split(":")[-1] == "num-dot-decimal"
+                     or self.allow_plain and not a.get("format") and "," not in "".join(text))
             ):
                 digits = "".join(text).strip().replace(",", "")
                 if (

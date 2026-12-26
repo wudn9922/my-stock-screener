@@ -25,6 +25,7 @@ from build_valuation_us import read_json, write_atomic
 from fill_us_class_eps import STORE, company_files, fetch_text, load_store, quarters
 from refresh_sec_eps_gaps import eligible
 import filed_eps_sign as sign
+import filed_share_units
 import sec_class_eps as classes
 import sec_client
 import sec_eps_correction
@@ -107,6 +108,9 @@ def main(environ):
         reviewed = sign.audit_files(out, ciks, archive, now, notes, write=write_atomic, pending=pending)
         checked["_filed_loss_pending"] = pending
         checked["_filed_loss_review"] = reviewed
+        originals = filed_share_units.Originals(lambda url: fetch_text(client, url), checked.setdefault("_filed_share_originals", {}))
+        share_units = filed_share_units.audit_files(out, ciks, archive, now, originals, write_atomic)
+        print(f"US SEC diluted share units: {len(share_units)} proven cells")
         counts = Counter(d["reason"] for rows in reviewed.values() for d in rows)
         print(f"US SEC loss signs: {len(reviewed)} issuers / {sum(counts.values())} cells: {dict(counts)}")
         ledger.parent.mkdir(parents=True, exist_ok=True)
