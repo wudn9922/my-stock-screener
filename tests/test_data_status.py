@@ -474,6 +474,26 @@ class DataStatusTests(unittest.TestCase):
             p.write_text(json.dumps({**progress, "targetDate": "2027-12-22"}))
             self.assertNotIn("收集中", row()["reason"])
 
+    def test_insider_pending_filing_is_incomplete_not_zero_or_current(self):
+        at = now("2026-12-23T13:00:00Z")
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder) / "docs/report"
+            out.mkdir(parents=True)
+            pending = {"accession": "0001090001-26-000002", "indexDate": "2026-12-22"}
+            doc = {"asOf": "2026-12-22", "generatedAt": at.isoformat(), "stocks": {}}
+            report, progress = (out / name for name in ("insider-buys-us.json", "insider-buys-us-progress.json"))
+            report.write_text(json.dumps({**doc, "incomplete": True, "pendingFilings": [pending]}))
+            progress.write_text(json.dumps({"state": "pending-filings", "targetDate": "2026-12-22", "pendingFilings": 1}))
+            source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
+            self.assertEqual(source["status"], "late")
+            self.assertIn("未列出不代表沒有買進", source["reason"])
+            self.assertIn("1 份 Form 4 因暫時連線問題待補", source["reason"])
+            report.write_text(json.dumps(doc))
+            progress.write_text(json.dumps({"state": "finished", "targetDate": "2026-12-22"}))
+            source = next(row for row in build(folder, at)["sources"] if row["id"] == "us-insider-buys")
+            self.assertEqual(source["status"], "ok")
+            self.assertNotIn("待補", source["reason"])
+
     def test_missing_field_invalid_date_and_unreadable_file(self):
         for doc in [{}, {"asOf": "2026-02-30"}, {"asOf": "20261027"}, {"asOf": "2027-01-01"}]:
             row = evaluate(self.tw, doc, now("2026-10-28T12:00:00Z"))

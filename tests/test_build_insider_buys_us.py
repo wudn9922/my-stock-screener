@@ -7,6 +7,7 @@ import json
 from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 import socket
+import sqlite3
 import ssl
 import sys
 from tempfile import TemporaryDirectory
@@ -16,7 +17,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from build_insider_buys_us import (
-    ARCHIVES, DAILY_INDEX, REQUEST_BUDGET, REQUEST_MAX_BYTES, Client, CollectionPending,
+    ARCHIVES, DAILY_INDEX, MAX_PENDING_FILINGS, REQUEST_BUDGET, REQUEST_MAX_BYTES, Client, CollectionPending,
     FilingNotFound, SourceError, build, main, previous_edgar_date, published_index_days,
 )
 
@@ -650,7 +651,12 @@ class TransportTest(unittest.TestCase):
                 self.assertEqual(resumed.requests, 4)
                 self.assertEqual(self.calls[-1][1], self.calls[-2][1])
                 self.assertAlmostEqual(self.calls[-1][0] - self.calls[-2][0], 1.0)
-                self.assertEqual(log.getvalue(), f"EDGAR filing: {label}; one bounded retry allowed\n" * 2)
+                retry_message = f"EDGAR filing: {label}; one bounded retry allowed"
+                self.assertEqual(log.getvalue().splitlines(), [
+                    retry_message,
+                    f"EDGAR filing deferred accession=0001090001-26-000001: EDGAR filing: {label} after retry",
+                    retry_message,
+                ])
 
     def test_retry_after_is_a_minimum_and_never_ignored(self):
         for header in ["4", "Thu, 01 Jan 1970 00:00:04 GMT"]:
@@ -733,3 +739,231 @@ class TransportTest(unittest.TestCase):
             result = build(client=resumed, cache=cache, universe=universe, report=report, as_of=DAY)
             self.assertEqual(resumed.requests, 3)
             self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 1785)
+
+
+class DeferredFilingTest(unittest.TestCase):
+    def setUp(self):
+        work = TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.cache, self.universe, self.report = (self.root / n for n in ("cache", "universe.json", "report.json"))
+        self.universe.write_text(json.dumps({"fields": ["symbol"], "markets": {"US": {"rows": [["EXMP"], ["KEEP"]]}}}))
+        self.baseline = b'{"version":1,"asOf":"2026-11-25","stocks":{}}'
+        self.report.write_bytes(self.baseline)
+        for redirect in (redirect_stderr, redirect_stdout):
+            self.enterContext(redirect(io.StringIO()))
+
+    @staticmethod
+    def accession(n):
+        return f"0001090001-26-{n:06d}"
+
+    def source(self, faults=None, *, count=4, next_day=False, amendment=False):
+        now, calls = 0.0, []
+        faults = faults or {}
+        line = INDEX.splitlines()[-1]
+        index = INDEX + b"".join(line.replace(b"000001", f"{n:06d}".encode()) + b"\n" for n in range(2, count + 1))
+        raw_form = FORM.read_bytes()
+        amended_form = raw_form.replace(b"<documentType>4</documentType>", b"<documentType>4/A</documentType>"
+                                       b"<dateOfOriginalSubmission>2026-11-27</dateOfOriginalSubmission>")
+        amended_form = amended_form.replace(b"<transactionCode>P", b"<transactionCode>S")
+        if amendment:
+            other = line.replace(b"1090001", b"1090002")
+            amendment_row = line.replace(b"4 ", b"4/A ", 1).replace(b"-26-000001", b"-26-000002")
+            index = INDEX + other + b"\n" + amendment_row + b"\n" + amendment_row.replace(
+                b" 1090001", b" 1970001").replace(b"data/1090001/", b"data/1970001/") + b"\n"
+
+        def advance(delay):
+            nonlocal now
+            now += delay
+
+        def opener(request, timeout):
+            url = request.full_url
+            calls.append(url)
+            if url.endswith("QTR3/index.json"):
+                return response(b'{"directory":{"item":[{"name":"form.20260930.idx"}]}}')
+            if url.endswith("QTR4/index.json"):
+                days = ["20261127", "20261130"] if next_day else ["20261127"]
+                return response(json.dumps({"directory": {"item": [{"name": f"form.{d}.idx"} for d in days]}}).encode())
+            if url.endswith("form.20260930.idx"):
+                return response(b"".join(INDEX.splitlines(keepends=True)[:3]))
+            if url.endswith("form.20261127.idx"):
+                return response(index)
+            if url.endswith("form.20261130.idx"):
+                return response(INDEX.replace(b"20261127", b"20261130").replace(b"000001", b"000099"))
+            n = int(url.rsplit("-", 1)[1].removesuffix(".txt"))
+            fault = faults.get(n)
+            if isinstance(fault, int):
+                raise http_error(fault)
+            if callable(fault):
+                raise fault()
+            if isinstance(fault, bytes):
+                return response(fault)
+            if url.endswith("0001090002-26-000001.txt"):
+                return response(raw_form.replace(b"EXMP", b"KEEP").replace(b"1090001", b"1090002"))
+            return response(amended_form if amendment and n == 2 else raw_form)
+
+        return Client("Test contact@example.invalid", opener=opener, clock=lambda: now, sleep=advance, wall_clock=lambda: 0), calls
+
+    def collect(self, client, day=DAY):
+        return build(client=client, cache=self.cache, universe=self.universe, report=self.report,
+                     as_of=day, observed_on=day)
+
+    def pending(self):
+        with sqlite3.connect(self.cache) as db:
+            return list(db.execute("SELECT accession, indexed_day FROM pending_filing ORDER BY accession"))
+
+    def test_502_and_existing_document_defect_publish_explicitly_incomplete_via_cli(self):
+        from insider_collection import PROGRESS, collection_note
+
+        # The December 25 run also had one malformed filing before the 502.
+        client, calls = self.source({2: 502, 3: b"<invalid/>"})
+        out = self.root / "outputs"
+        with patch("build_insider_buys_us.Client", return_value=client), \
+             patch("build_insider_buys_us.previous_edgar_date", return_value=DAY):
+            self.assertEqual(main(["--cache", str(self.cache), "--report", str(self.report),
+                                   "--universe", str(self.universe), "--github-output", str(out)]), 0)
+        result = json.loads(self.report.read_text())
+        self.assertEqual(out.read_text(), "complete=false\npublishable=true\n")
+        self.assertEqual(result["asOf"], DAY.isoformat())
+        self.assertTrue(result["incomplete"])
+        self.assertEqual(result["pendingFilings"], [{"accession": self.accession(2), "indexDate": DAY.isoformat()}])
+        self.assertEqual(self.pending(), [(self.accession(2), DAY.isoformat())])
+        self.assertEqual(result["filingsSkipped"], {"malformed": 1})
+        self.assertEqual(result["stocks"]["EXMP"]["totalAmount"], 2 * 1785)
+        filings = [url for url in calls if url.endswith(".txt")]
+        self.assertEqual(len(filings), 5)
+        self.assertTrue(all(filings[pos].endswith(self.accession(2) + ".txt") for pos in (1, 2)))
+        progress = json.loads(self.report.with_name(PROGRESS).read_text())
+        self.assertIn("1 份 Form 4 因暫時連線問題待補", collection_note(progress, result, DAY))
+
+        # Clearing the recovered transport gap must still reflect the unrelated malformed filing.
+        client, _ = self.source({3: b"<invalid/>"})
+        recovered = self.collect(client)
+        self.assertTrue(recovered["incomplete"])
+        self.assertNotIn("pendingFilings", recovered)
+        self.assertEqual(recovered["stocks"]["EXMP"]["totalAmount"], 3 * 1785)
+        self.assertEqual(self.pending(), [])
+
+    def test_transient_gap_does_not_bypass_ordinary_404_or_bad_date_holds(self):
+        bad_date = FORM.read_bytes().replace(b"<value>2026-11-24", b"<value>2026-02-30")
+        for other_defect in (404, bad_date):
+            with self.subTest(other_defect=type(other_defect)):
+                self.cache.unlink(missing_ok=True)
+                client, _ = self.source({2: 502, 3: other_defect})
+                with self.assertRaisesRegex(CollectionPending, "incomplete filing coverage"):
+                    self.collect(client)
+                self.assertEqual(self.report.read_bytes(), self.baseline)
+                self.assertEqual(self.pending(), [(self.accession(2), DAY.isoformat())])
+
+    def test_verified_non_purchase_with_transient_gap_is_not_a_complete_zero(self):
+        no_purchases = FORM.read_bytes().replace(b"<transactionCode>P", b"<transactionCode>S")
+        client, _ = self.source({1: no_purchases, 2: 502}, count=2)
+        result = self.collect(client)
+        self.assertEqual(result["stocks"], {})
+        self.assertTrue(result["incomplete"])
+        self.assertEqual(result["pendingFilings"][0]["accession"], self.accession(2))
+
+    def test_retries_queue_first_and_never_duplicates_after_recovery(self):
+        for cold_cache in (False, True):
+            with self.subTest(cold_cache=cold_cache):
+                self.cache.unlink(missing_ok=True)
+                self.report.write_bytes(self.baseline)
+                client, _ = self.source({2: TimeoutError, 3: ConnectionResetError})
+                partial = self.collect(client)
+                self.assertTrue(partial["incomplete"])
+                self.assertEqual([row["accession"] for row in partial["pendingFilings"]], [self.accession(2), self.accession(3)])
+                if cold_cache:
+                    self.cache.unlink()
+                # Prior pending filings precede any new day / normal filing, even on a cold cache.
+                client, calls = self.source(next_day=True)
+                complete = self.collect(client, date(2026, 11, 30))
+                filings = [url.rsplit("/", 1)[1] for url in calls if url.endswith(".txt")]
+                self.assertEqual(filings[:2], [self.accession(2) + ".txt", self.accession(3) + ".txt"])
+                self.assertEqual(complete["stocks"]["EXMP"]["totalAmount"], 5 * 1785)
+                self.assertNotIn("incomplete", complete)
+                self.assertNotIn("pendingFilings", complete)
+                self.assertEqual(self.pending(), [])
+                before = self.report.read_bytes()
+                client, calls = self.source(next_day=True)
+                self.assertEqual(self.collect(client, date(2026, 11, 30))["stocks"], complete["stocks"])
+                self.assertTrue(all(url.endswith("index.json") for url in calls), calls)
+                self.assertEqual(self.report.read_bytes(), before)
+
+    def test_retries_even_if_the_index_date_has_not_advanced(self):
+        client, _ = self.source({2: 502})
+        self.assertTrue(self.collect(client)["incomplete"])
+        client, calls = self.source()
+        recovered = self.collect(client, date(2026, 11, 30))
+        self.assertEqual(recovered["asOf"], DAY.isoformat())
+        self.assertNotIn("incomplete", recovered)
+        self.assertEqual([u.rsplit("/", 1)[1] for u in calls if u.endswith(".txt")], [self.accession(2) + ".txt"])
+
+    def test_five_pending_allowed_six_stop_and_next_run_retries_before_expanding(self):
+        count = MAX_PENDING_FILINGS + 3
+        allowed = {n: 502 for n in range(2, MAX_PENDING_FILINGS + 2)}
+        client, _ = self.source(allowed, count=count)
+        partial = self.collect(client)
+        self.assertEqual(len(partial["pendingFilings"]), 5)
+        self.assertEqual(partial["stocks"]["EXMP"]["totalAmount"], 3 * 1785)
+        self.cache.unlink()
+        prior = self.report.read_bytes()
+        overflow = {**allowed, MAX_PENDING_FILINGS + 2: 503}
+        client, calls = self.source(overflow, count=count)
+        with self.assertRaisesRegex(SourceError, "backlog exceeds 5"):
+            self.collect(client)
+        self.assertEqual(len(self.pending()), 6)
+        self.assertEqual(self.report.read_bytes(), prior)
+        self.assertFalse(any(url.endswith(self.accession(count) + ".txt") for url in calls))
+        client, calls = self.source(overflow, count=count)
+        with self.assertRaisesRegex(SourceError, "backlog exceeds 5"):
+            self.collect(client)
+        self.assertTrue(all(not url.endswith(self.accession(n) + ".txt") for url in calls for n in (1, count)))
+        self.assertEqual(self.report.read_bytes(), prior)
+        client, calls = self.source({}, count=count)
+        complete = self.collect(client)
+        self.assertNotIn("incomplete", complete)
+        self.assertEqual(complete["stocks"]["EXMP"]["totalAmount"], count * 1785)
+        self.assertEqual(self.pending(), [])
+
+    def test_overflow_retries_from_cache_when_no_newer_index_was_published(self):
+        self.report.write_bytes(self.baseline.replace(b"2026-11-25", b"2026-11-27"))
+        client, _ = self.source({n: 502 for n in range(2, 8)}, count=8)
+        with self.assertRaisesRegex(SourceError, "backlog exceeds 5"):
+            self.collect(client)
+        self.assertNotIn("pendingFilings", json.loads(self.report.read_text()))
+        client, calls = self.source(count=8)
+        recovered = self.collect(client, date(2026, 11, 30))
+        self.assertEqual(recovered["asOf"], DAY.isoformat())
+        self.assertNotIn("incomplete", recovered)
+        filings = [u.rsplit("/", 1)[1] for u in calls if u.endswith(".txt")]
+        self.assertEqual(filings, [self.accession(n) + ".txt" for n in range(2, 9)])
+
+    def test_403_429_or_server_wait_abort_before_another_filing(self):
+        for fault in (403, 429, lambda: http_error(503, "4")):
+            with self.subTest(fault=fault):
+                self.cache.unlink(missing_ok=True)
+                cooldown = self.root / "cooldown.json"
+                cooldown.unlink(missing_ok=True)
+                with patch.dict("os.environ", {"SEC_EDGAR_THROTTLE_FILE": str(cooldown)}):
+                    client, calls = self.source({2: fault})
+                    with self.assertRaisesRegex(SourceError, "previous report retained") as caught:
+                        self.collect(client)
+                self.assertIs(type(caught.exception), SourceError)
+                self.assertEqual(self.report.read_bytes(), self.baseline)
+                self.assertEqual(self.pending(), [])
+                self.assertGreaterEqual(json.loads(cooldown.read_text())["cooldownUntil"], 1800)
+                self.assertEqual([u.rsplit("/", 1)[1] for u in calls if u.endswith(".txt")],
+                                 [self.accession(1) + ".txt", self.accession(2) + ".txt"])
+
+    def test_amendment_pending_quarantines_named_issuer_then_reconciles_once(self):
+        client, _ = self.source({2: 502}, amendment=True)
+        pending = self.collect(client)
+        self.assertTrue(pending["incomplete"])
+        self.assertEqual(list(pending["stocks"]), ["KEEP"])
+        self.assertEqual(pending["pendingFilings"][0]["accession"], self.accession(2))
+        client, calls = self.source(amendment=True)
+        complete = self.collect(client)
+        self.assertEqual([u.rsplit("/", 1)[1] for u in calls if u.endswith(".txt")], [self.accession(2) + ".txt"])
+        self.assertNotIn("incomplete", complete)
+        self.assertEqual(complete["stocks"]["KEEP"]["totalAmount"], 1785)
+        self.assertNotIn("EXMP", complete["stocks"])
