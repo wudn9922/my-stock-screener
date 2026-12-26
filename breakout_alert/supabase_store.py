@@ -66,6 +66,8 @@ INDEX_MARKETS = {
 # 均線孤兒清理必須排除這些列。
 ATLAS_STATE_GROUP_PREFIX = "atlas_"
 ATLAS_LINES_GROUP_ID = "atlas_lines"
+POSTGREST_PAGE_SIZE = 1000
+ATLAS_MAX_DRAWING_RECORDS = 2000
 
 # 狀態表寫入遭拒（4xx）時的後備位置：
 # chart_drawings 的一列；Atlas 的 atlas.list 只讀 timeframe='atlas'。
@@ -412,6 +414,34 @@ class SupabaseStore:
                 f"Supabase {table_name} "
                 "回傳非 JSON 格式"
             ) from exc
+
+    def _read_pages(self, table, params, *, key, max_rows=None):
+        """Read on a stable unique key; do not return partially read rows."""
+        rows, seen = [], set()
+        cursor = None
+        while True:
+            remaining = None if max_rows is None else max_rows - len(rows)
+            limit = POSTGREST_PAGE_SIZE if remaining is None else min(POSTGREST_PAGE_SIZE, remaining or 1)
+            page_params = {**params, "order": f"{key}.asc", "limit": str(limit)}
+            if cursor is not None:
+                page_params[key] = f"gt.{cursor}"
+            page = self._request("GET", table, params=page_params)
+            if not isinstance(page, list) or len(page) > limit:
+                raise SupabaseRequestError(f"Supabase {table} 回傳無效的分頁資料")
+            if remaining == 0:
+                if page:
+                    raise SupabaseRequestError(f"Supabase {table} 超過 {max_rows} 筆上限")
+                return rows
+            for row in page:
+                value = row.get(key) if isinstance(row, dict) else None
+                if ((type(value) is not int and not (isinstance(value, str) and value))
+                        or value in seen):
+                    raise SupabaseRequestError(f"Supabase {table} 分頁鍵無效或重複")
+                seen.add(value)
+                cursor = value
+            rows.extend(page)
+            if len(page) < limit:
+                return rows
 
     def get_groups(self):
         rows = self._request(
@@ -1350,21 +1380,11 @@ class SupabaseStore:
         if not stock_keys:
             return 0
 
-        rows = self._request(
-            "GET",
+        rows = self._read_pages(
             "breakout_alert_state",
-            params={
-                "select": (
-                    "id,group_id,ticker,ma_period"
-                ),
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                )
-            }
+            {"select": "id,group_id,ticker,ma_period", "line_user_id": f"eq.{self.user_id}"},
+            key="id",
         )
-
-        if not isinstance(rows, list):
-            return 0
 
         # Atlas 畫線狀態列由 prune_drawing_states 管理，
         # 不列入均線孤兒判斷與刪除比例。
@@ -1450,24 +1470,7 @@ class SupabaseStore:
             )
             return 0
 
-        id_list = ",".join(
-            str(row_id)
-            for row_id in orphan_ids
-        )
-
-        self._request(
-            "DELETE",
-            "breakout_alert_state",
-            params={
-                "id": f"in.({id_list})",
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                )
-            },
-            extra_headers={
-                "Prefer": "return=minimal"
-            }
-        )
+        self._delete_state_ids(orphan_ids)
 
         print(
             f"🧹 已清除孤兒狀態列（{label}）："
@@ -1480,48 +1483,22 @@ class SupabaseStore:
         """
         讀取 Atlas 的畫線（每檔股票一列，timeframe='atlas'）。
         """
-        rows = self._request(
-            "GET",
+        # Owner + timeframe are fixed, so the existing unique key leaves only ticker.
+        return self._read_pages(
             "chart_drawings",
-            params={
-                "select": (
-                    "ticker,drawings,updated_at"
-                ),
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "timeframe": "eq.atlas",
-                "limit": "2000"
-            }
+            {"select": "ticker,drawings,updated_at", "line_user_id": f"eq.{self.user_id}",
+             "timeframe": "eq.atlas"},
+            key="ticker",
+            max_rows=ATLAS_MAX_DRAWING_RECORDS,
         )
-
-        return rows if isinstance(
-            rows,
-            list
-        ) else []
 
     def get_drawing_states(self):
-        rows = self._request(
-            "GET",
+        return self._read_pages(
             "breakout_alert_state",
-            params={
-                "select": (
-                    "id,ticker,market,metadata,"
-                    "last_checked_at"
-                ),
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "group_id": (
-                    f"eq.{ATLAS_LINES_GROUP_ID}"
-                )
-            }
+            {"select": "id,ticker,market,metadata,last_checked_at",
+             "line_user_id": f"eq.{self.user_id}", "group_id": f"eq.{ATLAS_LINES_GROUP_ID}"},
+            key="id",
         )
-
-        return rows if isinstance(
-            rows,
-            list
-        ) else []
 
     def upsert_drawing_states(self, payloads):
         """
@@ -1642,21 +1619,14 @@ class SupabaseStore:
             for ticker in valid_tickers
         }
 
-        rows = self._request(
-            "GET",
+        rows = self._read_pages(
             "breakout_alert_state",
-            params={
-                "select": "id,ticker",
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "group_id": (
-                    f"eq.{ATLAS_LINES_GROUP_ID}"
-                )
-            }
+            {"select": "id,ticker", "line_user_id": f"eq.{self.user_id}",
+             "group_id": f"eq.{ATLAS_LINES_GROUP_ID}"},
+            key="id",
         )
 
-        if not isinstance(rows, list) or not rows:
+        if not rows:
             return 0
 
         orphan_ids = [
@@ -1671,33 +1641,24 @@ class SupabaseStore:
         if not orphan_ids:
             return 0
 
-        id_list = ",".join(
-            str(row_id)
-            for row_id in orphan_ids
-        )
-
-        self._request(
-            "DELETE",
-            "breakout_alert_state",
-            params={
-                "id": f"in.({id_list})",
-                "line_user_id": (
-                    f"eq.{self.user_id}"
-                ),
-                "group_id": (
-                    f"eq.{ATLAS_LINES_GROUP_ID}"
-                )
-            },
-            extra_headers={
-                "Prefer": "return=minimal"
-            }
-        )
+        self._delete_state_ids(orphan_ids, group_id=ATLAS_LINES_GROUP_ID)
 
         print(
             f"🧹 已清除畫線狀態列：{len(orphan_ids)} 筆"
         )
 
         return len(orphan_ids)
+
+    def _delete_state_ids(self, ids, *, group_id=None):
+        # Keep URL length bounded now that a scan can find >1,000 rows.
+        for offset in range(0, len(ids), 100):
+            id_list = ",".join(str(row_id) for row_id in ids[offset:offset + 100])
+            self._request(
+                "DELETE", "breakout_alert_state",
+                params={"id": f"in.({id_list})", "line_user_id": f"eq.{self.user_id}",
+                        **({"group_id": f"eq.{group_id}"} if group_id is not None else {})},
+                extra_headers={"Prefer": "return=minimal"},
+            )
 
     def close(self):
         self.session.close()
