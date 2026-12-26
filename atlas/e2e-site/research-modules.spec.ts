@@ -143,7 +143,14 @@ for (const [label, time, late] of [
   await expect(yen).not.toContainText("沿用有效報價");
   if (late) await expect(yen).toContainText("日線資料落後");
   else await expect(yen).not.toContainText("日線資料落後");
-  await yen.click();
+  // The chart has its own lazy request; the list's already-rendered candle is
+  // not evidence that the chart header can be asserted yet.
+  const [candle] = await Promise.all([
+    page.waitForResponse(response => response.ok() &&
+      new URL(response.url()).pathname.endsWith("/research/candles/usdjpy.json")),
+    yen.click(),
+  ]);
+  expect(await candle.finished()).toBeNull();
   await expect(page.getByTestId("world-quote-stamp")).toHaveText(
     "資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價" + (late ? " · 日線資料落後" : ""),
   );
