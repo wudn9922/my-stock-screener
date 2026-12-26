@@ -104,7 +104,7 @@ export function Row({
   const ttmMissing = pe?.peTtmMissing;
   const hasPe = !!pe && (ttmMissing || pe.pe !== null || pe.peTtm !== null || pe.peTtmLoss || pe.peLoss);
   const peBasis = ttmMissing || pe?.peTtmLoss || pe?.peTtm != null ? '近四季' : '年度';
-  const peDescription = pe && (ttmMissing ? '近四季 EPS 資料不足' : hasPe ? [
+  const peDescription = pe && (ttmMissing ? pe.reason ?? '近四季 EPS 資料不足' : hasPe ? [
     `近四季本益比：${pe.peTtmLoss ? '虧損，不適用' : pe.peTtm === null ? '暫無資料' : formatRatio(pe.peTtm)}`,
     `${pe.fiscalYear == null ? '' : `${pe.fiscalYear} `}年度本益比：${pe.peLoss ? '虧損，不適用' : pe.pe === null ? '暫無資料' : formatRatio(pe.pe)}`,
   ].join('；') : pe.reason);

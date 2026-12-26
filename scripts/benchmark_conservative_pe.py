@@ -652,7 +652,11 @@ def summary(rows, profile, *, durable=False):
 
 
 def main(argv=None):
-    rows = pe.load_providers() + [pe.openrouter_provider()]
+    # Keep the historical configured comparison cells; daily tuning must not
+    # change the control timeouts, token caps, or quota/retry accounting.
+    rows = [dict(row, max_output_tokens=16000, timeout_seconds=180)
+            if row["id"] in ("gemini-hydrogen", "gemini-flash") else row
+            for row in pe.load_providers()] + [pe.openrouter_provider()]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--provider", choices=["all"] + [r["id"] for r in rows], default="all")
     parser.add_argument("--effort", choices=("supported", "default", *EFFORTS), default="supported")

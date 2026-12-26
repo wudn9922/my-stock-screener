@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useMemo, useState, type ReactNode } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { type FinancialHistory } from '../../fundamentals/FinancialHistory';
+import { getValuation, reconciledUsTtm, TTM_SIGN_CONFLICT, type Valuation } from '../../fundamentals/ValuationProvider';
 import { ZONE_TEXT, buildPeRiver, formatMultiple, zoneOf, type PriceBar } from '../../fundamentals/peRiver';
 import { marketCalendar } from '../../market-data/MarketCalendar';
 import { peObservationTime } from '../../market-data/peSessionTiming';
@@ -59,27 +60,33 @@ export async function loadWeeklyPrices(symbol: string, signal: AbortSignal): Pro
 export function PeRiverCard({ history, defaultOpen = false }: { history: FinancialHistory; defaultOpen?: boolean }) {
   const symbol = history.symbol;
   const [attempt, setAttempt] = useState(0);
-  const [loaded, setLoaded] = useState<{ symbol: string; attempt: number; load: PriceLoad } | null>(null);
+  const [loaded, setLoaded] = useState<{ symbol: string; attempt: number; load: PriceLoad; valuation: Valuation | null } | null>(null);
   useEffect(() => {
     const controller = new AbortController();
-    void loadWeeklyPrices(symbol, controller.signal).then((load) => {
-      if (!controller.signal.aborted) setLoaded({ symbol, attempt, load });
+    void Promise.all([
+      loadWeeklyPrices(symbol, controller.signal),
+      history.market === 'US' ? getValuation(symbol, controller.signal).catch(() => null) : null,
+    ]).then(([load, valuation]) => {
+      if (!controller.signal.aborted) setLoaded({ symbol, attempt, load, valuation });
     });
     return () => controller.abort();
-  }, [symbol, attempt]);
-  const load: PriceLoad = loaded && loaded.symbol === symbol && loaded.attempt === attempt ? loaded.load : { status: 'loading' };
-  return <PeRiverPanel history={history} load={load} onRetry={() => setAttempt((n) => n + 1)} defaultOpen={defaultOpen} />;
+  }, [symbol, attempt, history.market]);
+  const current = loaded?.symbol === symbol && loaded.attempt === attempt ? loaded : null;
+  return <PeRiverPanel history={history} load={current?.load ?? { status: 'loading' }} valuation={current?.valuation}
+    onRetry={() => setAttempt((n) => n + 1)} defaultOpen={defaultOpen} />;
 }
 
 /** The card itself (no fetching), so every state can be rendered and tested. The chart mounts once it is opened. */
 export function PeRiverPanel({
   history,
   load,
+  valuation,
   onRetry,
   defaultOpen = false,
 }: {
   history: FinancialHistory;
   load: PriceLoad;
+  valuation?: Valuation | null;
   onRetry?: () => void;
   defaultOpen?: boolean;
 }) {
@@ -93,6 +100,13 @@ export function PeRiverPanel({
 
   const dataDate = load.status === 'ok' && load.asOfSec > 0 ? calendarDate(load.asOfSec, market) : null;
   const priceDate = dataDate ? '股價至 ' + dataDate : '股價日期未確認';
+  // Only the current summary uses the shared sign decision. Historical
+  // weekly points and ranks retain their own filing dates and EPS.
+  const sign = valuation?.symbol === history.symbol
+    ? reconciledUsTtm(valuation, load.status === 'ok' ? load.bars.at(-1)?.close : null) : null;
+  const ttmSummary = sign ? `近四季本益比：${sign.negativeEarnings ? '虧損，本益比不適用'
+    : sign.pe !== null ? formatMultiple(sign.pe)
+    : sign.reason === 'missing-eps' ? `—（${TTM_SIGN_CONFLICT}）` : '—（暫無股價）'}` : null;
   let body;
   if (load.status === 'loading') {
     body = (
@@ -119,7 +133,8 @@ export function PeRiverPanel({
     const detail = unavailableDetail(result.reason, result);
     body = (
       <div className="pe-river-empty" role="status" data-reason={result.reason}>
-        <b>{result.message}</b>
+        <b>{ttmSummary ?? result.message}</b>
+        {ttmSummary && <p>{result.message}</p>}
         {detail && <p>{detail}</p>}
         {result.notes.map((note) => (
           <p key={note}>{note}</p>
@@ -129,7 +144,7 @@ export function PeRiverPanel({
     );
   } else if (result && chartData) {
     const { model } = result;
-    const { current } = model;
+    const current = ttmSummary ? null : model.current;
     const warning = shortWarning(model);
     body = (
       <div className="pe-river-body">
@@ -150,7 +165,7 @@ export function PeRiverPanel({
             <p className="pe-river-zone">{ZONE_TEXT[zoneOf(current.percentile)]}。</p>
           </>
         ) : (
-          <p className="fin-card-note pe-river-nocurrent">{model.currentReason}</p>
+          <p className="fin-card-note pe-river-nocurrent">{ttmSummary ?? model.currentReason}</p>
         )}
         {model.pendingQuarter && <p className="fin-warn pe-river-warn" data-testid="pe-river-pending">{pendingText(model.pendingQuarter)}</p>}
         <PeRiverChartBoundary>
@@ -215,7 +230,7 @@ export function PeRiverPanel({
     <FoldCard
       className="pe-river"
       title="本益比河流圖"
-      summary={riverSummary(load, result, priceDate, history.market)}
+      summary={ttmSummary ?? riverSummary(load, result, priceDate, history.market)}
       defaultOpen={defaultOpen}
       lazy
       dataAttributes={{ 'data-group': 'pe-river', 'data-state': state }}

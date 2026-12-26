@@ -1520,6 +1520,7 @@ def load_providers(path=CONFIG, *, env=None):
         if not isinstance(row, dict) or not required <= row.keys() or row.keys() - required - optional:
             raise Invalid("Invalid provider configuration")
         key, model, url = row["id"], row["model"], row["base_url"]
+        output_limit = GEMINI_DAILY_OUTPUT if row["type"] == "gemini" else 16384
         if (not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,39}", key)
                 or key in ids or not isinstance(model, str) or not re.fullmatch(r"[@A-Za-z0-9][A-Za-z0-9._/@-]{0,119}", model)
                 or ".." in model or "//" in model or (url, model) in models
@@ -1528,7 +1529,7 @@ def load_providers(path=CONFIG, *, env=None):
                 or type(row["counts_failed_requests"]) is not bool
                 or type(row["daily_limit"]) is not int or not 1 <= row["daily_limit"] <= 1000
                 or type(row["min_interval_seconds"]) is not int or not 1 <= row["min_interval_seconds"] <= 120
-                or type(row.get("max_output_tokens", 1400)) is not int or not 1 <= row.get("max_output_tokens", 1400) <= 16384
+                or type(row.get("max_output_tokens", 1400)) is not int or not 1 <= row.get("max_output_tokens", 1400) <= output_limit
                 or type(row.get("timeout_seconds", 90)) is not int or not 10 <= row.get("timeout_seconds", 90) <= 300
                 or row.get("thinking_level") not in (None, "MINIMAL", "LOW", "MEDIUM", "HIGH")
                 or row.get("reasoning_effort") not in (None, "none", "low", "medium", "high")):
@@ -1851,18 +1852,19 @@ def capacity_error(provider, reason):
 
 
 GEMINI_AA_ROUTE = "gemini-aa"
+GEMINI_DAILY_ROUTES = {GEMINI_AA_ROUTE, "gemini-hydrogen", "gemini-flash"}
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_AA_PROBES = 4  # Paid-only checks per run before giving up on a new Gemini model
 GEMINI_AA_DAILY = 18  # Same own cap as the configured Gemini rows (free tier, quota per model)
 # The cap counts HIGH thinking too: with half a year of evidence, 8192 cut off 7 of 14 answers on 2026-12-21.
-GEMINI_AA_OUTPUT = 32768
+GEMINI_DAILY_OUTPUT = 32768
 
 
 def aa_gemini_provider(model, daily_limit=GEMINI_AA_DAILY):
     """Daily route on the best AA-rated Gemini API model the key lists that no configured row uses."""
     row = dict(id=GEMINI_AA_ROUTE, type="gemini", secret="GEMINI_API_KEY", base_url=GEMINI_BASE, model=model,
-               daily_limit=daily_limit, min_interval_seconds=15, max_output_tokens=GEMINI_AA_OUTPUT,
-               thinking_level="HIGH", timeout_seconds=180, counts_failed_requests=True)
+               daily_limit=daily_limit, min_interval_seconds=15, max_output_tokens=GEMINI_DAILY_OUTPUT,
+               thinking_level="HIGH", timeout_seconds=300, counts_failed_requests=True)
     check_aa_gemini(row)
     return row
 
@@ -1872,7 +1874,7 @@ def check_aa_gemini(row):
             or row.get("base_url") != GEMINI_BASE or not isinstance(row.get("model"), str)
             or not re.fullmatch(r"gemini-[a-z0-9][a-z0-9.-]{0,63}", row["model"]) or ".." in row["model"]
             or row.get("thinking_level") != "HIGH" or row.get("counts_failed_requests") is not True
-            or type(row.get("max_output_tokens")) is not int or not 8192 <= row["max_output_tokens"] <= GEMINI_AA_OUTPUT
+            or type(row.get("max_output_tokens")) is not int or not 8192 <= row["max_output_tokens"] <= GEMINI_DAILY_OUTPUT
             or type(row.get("daily_limit")) is not int or not 1 <= row["daily_limit"] <= GEMINI_AA_DAILY):
         raise Invalid("Invalid AA Gemini route")
 
@@ -3293,6 +3295,7 @@ class Providers:
         retry_token_wait = 0
         last_error = None
         transient_failures = 0
+        read_timeouts = 0
         retried_rate_limit = False
         for attempt in range(4):  # up to two transient retries and one rate-limit retry
             # A Retry-After/backoff never overrides the provider's rate-limit pacing.
@@ -3355,9 +3358,11 @@ class Providers:
             rate_headers, token_reset = {}, None
             try:
                 response = self.session.post(url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
-            except requests.Timeout:
+            except requests.Timeout as error:
                 reason = status = "timeout"
                 retryable = True
+                if not isinstance(error, requests.ConnectTimeout):
+                    read_timeouts += 1
             except requests.ConnectionError:
                 reason = status = "connection"
                 retryable = True
@@ -3526,8 +3531,10 @@ class Providers:
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
+            # Daily Gemini routes stop after two read timeouts, even with another error in between.
             if (single_attempt or row["secret"] in ("OPENROUTER_API_KEY", ORCA_SECRET, ZRO_SECRET, SANDBASE_SECRET)
                     or transient_failures == 3
+                    or (row["type"] == "gemini" and provider in GEMINI_DAILY_ROUTES and read_timeouts >= 2)
                     or reason == "http-408"):
                 self.cool_down(provider, symbol)
                 raise last_error

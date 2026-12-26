@@ -12,6 +12,8 @@ export interface Valuation {
   market: 'US' | 'TW';
   /** Trailing-twelve-month EPS (US: latest four quarters; TW: close / exchange P/E). */
   epsTtm: number | null;
+  /** US only: strip the vendor fallback when the published, recent four-quarter evidence disagrees. */
+  ttmSign?: UsTtmSignEvidence;
   /** Latest full fiscal-year EPS. */
   epsAnnual: number | null;
   /** Taiwan only: TTM from four financial-report quarters, on current share basis when available. */
@@ -55,6 +57,26 @@ export function describePe(price: number | null | undefined, eps: number | null 
   return { pe: Math.round((price / eps) * 100) / 100, negativeEarnings: false };
 }
 
+const usTtmSignSchema = z.object({
+  status: z.enum(['verified', 'verified-loss', 'unavailable']),
+  periodEnd: z.iso.date(),
+  reason: z.enum(['opposite-sign', 'older-window', 'split-basis', 'share-basis', 'currency-basis', 'source-quality']),
+  yahooEps: z.number().finite(),
+});
+export type UsTtmSignEvidence = z.infer<typeof usTtmSignSchema>;
+export const TTM_SIGN_CONFLICT = '近四季 EPS 來源不一致';
+
+/** All market-file consumers use the producer's decision; a blocked figure cannot fall back to a vendor or a year. */
+export function reconciledUsTtm(valuation: Valuation | null, price: number | null | undefined): PeResult | null {
+  if (valuation?.market !== 'US' || !valuation.ttmSign) return null;
+  const eps = valuation.epsTtm;
+  if (valuation.ttmSign.status === 'verified-loss' && valuation.ttmSign.yahooEps > 0 && eps === null) {
+    return { pe: null, negativeEarnings: true, reason: 'negative-earnings' };
+  }
+  return describePe(price, valuation.ttmSign.status === 'verified' && eps !== null &&
+    eps * valuation.ttmSign.yahooEps < 0 ? eps : null);
+}
+
 export interface ValuationSummary {
   valuation: Valuation;
   peTtm: PeResult;
@@ -65,7 +87,7 @@ export interface ValuationSummary {
 export function summarizeValuation(valuation: Valuation, price: number | null | undefined): ValuationSummary {
   return {
     valuation,
-    peTtm: describePe(price, valuation.epsTtm),
+    peTtm: reconciledUsTtm(valuation, price) ?? describePe(price, valuation.epsTtm),
     peAnnual: describePe(price, valuation.epsAnnual),
   };
 }
@@ -73,6 +95,7 @@ export function summarizeValuation(valuation: Valuation, price: number | null | 
 const nullableNumber = z.number().finite().nullable().optional();
 const recordSchema = z.object({
   epsTtm: nullableNumber,
+  ttmSign: usTtmSignSchema.optional(),
   epsAnnual: nullableNumber,
   epsTtmCalculated: z.number().finite().optional(),
   epsTtmCalculation: z.enum(['restated', 'reported']).optional(),
@@ -155,6 +178,7 @@ export class ValuationProvider {
       symbol,
       market,
       epsTtm: record.epsTtm ?? null,
+      ...(market === 'US' && record.ttmSign ? { ttmSign: record.ttmSign } : {}),
       epsAnnual: record.epsAnnual ?? null,
       ...(record.epsTtmCalculated === undefined ? {} : { epsTtmCalculated: record.epsTtmCalculated }),
       ...(record.epsTtmCalculation === undefined ? {} : { epsTtmCalculation: record.epsTtmCalculation }),

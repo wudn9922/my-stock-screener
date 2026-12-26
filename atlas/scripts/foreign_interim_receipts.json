@@ -1,0 +1,64 @@
+[
+  {
+    "cik": 1578453,
+    "accession": "0001317861-26-000046",
+    "end": "2026-06-30",
+    "currency": "USD",
+    "reportedRevenue": 41761000,
+    "rounding": 1000,
+    "basis": "6-K Appendix A, consolidated three months: voyage revenues 41,188 + related party operating revenue 573 (USD thousands); no filed gross profit subtotal",
+    "contradicts": [
+      "revenue",
+      "grossProfit"
+    ],
+    "url": "https://www.sec.gov/Archives/edgar/data/1578453/000131786126000046/f090926dlng6k.htm"
+  },
+  {
+    "cik": 1866501,
+    "accession": "0001193125-25-267065",
+    "end": "2025-09-30",
+    "currency": "EUR",
+    "reportedRevenue": 35500000,
+    "rounding": 100000,
+    "basis": "6-K consolidated quarterly revenue EUR 35.5m, gross margin 39.8%; rounded disclosure is not an exact XBRL value",
+    "contradicts": [
+      "revenue",
+      "grossProfit",
+      "costOfRevenue"
+    ],
+    "url": "https://www.sec.gov/Archives/edgar/data/1866501/000119312525267065/wbx_6k__q3_results.htm",
+    "grossMarginPct": 39.8
+  },
+  {
+    "cik": 1866501,
+    "accession": "0001193125-26-091896",
+    "end": "2025-12-31",
+    "currency": "EUR",
+    "reportedRevenue": 33700000,
+    "rounding": 100000,
+    "basis": "6-K consolidated quarterly revenue EUR 33.7m and gross margin 37.3%; rounded disclosure is not an exact XBRL value",
+    "contradicts": [
+      "revenue",
+      "grossProfit",
+      "costOfRevenue"
+    ],
+    "url": "https://www.sec.gov/Archives/edgar/data/1866501/000119312526091896/wbx_6-k_q4_results.htm",
+    "grossMarginPct": 37.3
+  },
+  {
+    "cik": 1866501,
+    "accession": "0001193125-26-447416",
+    "end": "2026-09-30",
+    "currency": "EUR",
+    "reportedRevenue": 24200000,
+    "rounding": 100000,
+    "basis": "6-K consolidated quarterly revenue EUR 24.2m, gross margin 36.5%; rounded disclosure is not an exact XBRL value",
+    "contradicts": [
+      "revenue",
+      "grossProfit",
+      "costOfRevenue"
+    ],
+    "url": "https://www.sec.gov/Archives/edgar/data/1866501/000119312526447416/6-k_q3_results.htm",
+    "grossMarginPct": 36.5
+  }
+]

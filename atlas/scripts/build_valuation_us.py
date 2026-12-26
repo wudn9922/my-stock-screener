@@ -26,8 +26,10 @@ curl_cffi (Chrome TLS impersonation, the same library yfinance uses for the dail
   (newer_annual; annualSource names the origin).
 - An EPS TTM above the share price is kept only when reported EPS supports it (ttm_supported); otherwise
   epsTtm is null, on a share count from before a reverse split it says nothing about the P/E.
+- Opposite EPS signs: compare the latest four contiguous financial quarters. A proven same-basis
+  report wins; otherwise withhold the P/E and label the inconsistency (ttmSign).
 
-A failure keeps the previous us.json and exits 1 so the workflow shows a warning.
+A failure keeps previous quotes (but checks their TTM signs against local financials) and exits 1.
 """
 import json
 import math
@@ -38,6 +40,7 @@ from datetime import datetime, timedelta, timezone
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 from scripts import jsonio  # noqa: E402
+from atlas.scripts.us_ttm_evidence import sign_evidence  # noqa: E402
 
 QUOTE_URL = "https://query1.finance.yahoo.com/v7/finance/quote"
 TIMESERIES_URL = (
@@ -423,7 +426,7 @@ def drop_unsupported_ttm(items, quotes, financials_dir):
     dropped = []
     for symbol, record in items.items():
         price = (quotes.get(symbol) or {}).get("price")
-        if record["epsTtm"] is None or price is None or record["epsTtm"] <= price:
+        if record.get("ttmSign") or record["epsTtm"] is None or price is None or record["epsTtm"] <= price:
             continue
         document = read_json(os.path.join(financials_dir, symbol.replace(".", "-") + ".json"))
         if not ttm_supported(record["epsTtm"], price, record.get("epsAnnual"), trailing_quarters(document)):
@@ -434,6 +437,40 @@ def drop_unsupported_ttm(items, quotes, financials_dir):
                 record.pop("annualSource", None)
             dropped.append(symbol)
     return dropped
+
+
+def reconcile_ttm_signs(items, financials_dir, observation):
+    """One published decision for all US readers. Recheck retained, still-unmarked quotes as well."""
+    changed = []
+    for symbol, record in items.items():
+        quoted = finite_number(record.get("epsTtm"))
+        # A previously reconciled snapshot preserves its result until a fresh quote is built.
+        if not quoted or record.get("ttmSign"):
+            continue
+        path = os.path.join(financials_dir, symbol.replace(".", "-") + ".json")
+        evidence = sign_evidence(read_json(path), quoted, observation, vendor_adr=bool(record.get("method")))
+        if evidence is not None:
+            record["epsTtm"], record["ttmSign"] = evidence
+            changed.append(symbol)
+    return changed
+
+
+def reconcile_retained_ttm():
+    """The ordinary scheduled job also checks retained quotes if Yahoo fails before producing a file."""
+    out_dir = os.environ.get("ATLAS_VALUATION_OUT_DIR") or "public/valuation"
+    path = os.path.join(out_dir, "us.json")
+    financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
+    doc = read_json(path)
+    if not isinstance(doc, dict) or doc.get("market") != "US" or doc.get("version") != 1:
+        return
+    items = doc.get("items")
+    if not isinstance(items, dict):
+        return
+    # Retain the vendor's original asOf and document timestamp, even when a conflict is newly recognized.
+    changed = reconcile_ttm_signs(items, financials_dir, datetime.now(timezone.utc).date().isoformat())
+    if changed:
+        write_atomic(path, doc)
+    print(json.dumps({"retainedTtmSignConflicts": changed}))
 
 
 def build_record(eps_ttm, annual, previous, today_iso, annual_checked, adr=False):
@@ -641,6 +678,7 @@ def main():
     items = dict(sorted(items.items()))
     financials_dir = os.environ.get("ATLAS_FINANCIALS_DIR") or "../docs/report/financials"
     newer = apply_newer_annuals(items, quotes, financials_dir)
+    sign_conflicts = reconcile_ttm_signs(items, financials_dir, today_iso)
     unsupported = drop_unsupported_ttm(items, quotes, financials_dir)
 
     check_shrink(items, previous_items)
@@ -657,7 +695,7 @@ def main():
             "and its share basis is verified. Foreign-currency reporters (ADRs, method field): EPS per ADR = "
             "net income in USD at today's rate / (market cap / price); epsTtm kept only when Yahoo's "
             "quote agrees within 35%. An epsTtm above the price that no reported EPS supports is null. "
-            "asOf = data date."
+            "ttmSign records a sign disagreement, using validated filed EPS or no figure. asOf = data date."
         ),
         "items": items,
     }
@@ -668,6 +706,7 @@ def main():
         "withAnnual": sum(1 for item in items.values() if item.get("epsAnnual") is not None),
         "annualFromFinancials": newer,
         "ttmUnsupported": unsupported,
+        "ttmSignConflicts": sign_conflicts,
         "adr": len(adr),
         "adrSkipped": adr_skipped,
         "adrNotChecked": len(foreign) - len(adr) - adr_skipped,
@@ -681,8 +720,14 @@ def main():
 
 
 if __name__ == "__main__":
+    retained_only = sys.argv[1:] == ["--reconcile-retained-ttm"]
     try:
-        main()
+        reconcile_retained_ttm() if retained_only else main()
     except Exception as error:  # noqa: BLE001
-        print(f"::warning::US valuation not rebuilt (previous file kept): {error}")
+        print(f"::warning::US valuation not rebuilt (previous quotes kept): {error}")
+        if not retained_only:
+            try:
+                reconcile_retained_ttm()
+            except Exception as retained_error:  # noqa: BLE001 - preserve the last published snapshot
+                print(f"Retained US TTM sign check failed: {retained_error}")
         sys.exit(1)
