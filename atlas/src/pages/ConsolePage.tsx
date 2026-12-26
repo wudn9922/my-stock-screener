@@ -51,8 +51,7 @@ import '../ui/research.css';
 import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
 
-import { getDailyBars, getScreenerPeFigures } from '../app/dataSources';
-import { loadSymbolDirectory, resolveDirectoryInput } from '../market-data/SymbolCatalog';
+import { getDailyBars, getScreenerPeFigures, resolveTaiwanCodes } from '../app/dataSources';
 import { loadScreenerFixedMAs } from './screenerFixedMAs';
 import { HoldingsPanel } from '../holdings/HoldingsPanel';
 import { getStorageContextKey } from '../auth/storage';
@@ -414,11 +413,12 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     event.preventDefault();
     let symbols = manual.split(/[\s,，、]+/).filter(Boolean).map((symbol) => symbol.toUpperCase());
     // Bare Taiwan codes (2330) get their market suffix from the directory; an unknown code is named, never guessed.
-    if (market === 'TW' && symbols.some((symbol) => /^\d/.test(symbol) && !symbol.includes('.'))) {
+    const bare = market === 'TW' ? symbols.filter((symbol) => /^\d[0-9A-Z]*$/.test(symbol)) : [];
+    if (bare.length) {
       setResolving(true);
       try {
-        const { entries } = await loadSymbolDirectory();
-        symbols = symbols.map((symbol) => /^\d/.test(symbol) ? resolveDirectoryInput(symbol, entries) : symbol);
+        const resolved = await resolveTaiwanCodes(bare);
+        symbols = symbols.map((symbol) => resolved.get(symbol) ?? symbol);
       } catch (caught) {
         setError(caught instanceof Error ? caught.message : '股票代號讀取失敗，請加上 .TW 或 .TWO 再試。');
         return;
