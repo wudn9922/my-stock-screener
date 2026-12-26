@@ -199,9 +199,15 @@ def deepseek_v41(model):
 def proven_1214_report(report):
     # The upstream echo alone establishes a family for audit, not proof of effort.
     # Never substitute today's route/model configuration for a prior receipt.
-    return (report.get("provider") == "orcarouter-aa" and report.get("model") in (ORCA_1214_ID, ORCA_1214_ECHO)
-            and report.get("modelRevision") in ("1214", "261214", "20261214", "2026-12-14")
-            and report.get("modelEffort") in ("low", "medium", "high", "max"))
+    if report.get("modelEffort") not in ("low", "medium", "high", "max"):
+        return False
+    if report.get("provider") == "orcarouter-aa":
+        return (report.get("model") in (ORCA_1214_ID, ORCA_1214_ECHO)
+                and report.get("modelRevision") in ("1214", "261214", "20261214", "2026-12-14"))
+    from scripts.build_conservative_pe import SANDBASE_1214_MODEL, SANDBASE_ROUTE, sandbase_model_matches
+
+    return (report.get("provider") == SANDBASE_ROUTE and report.get("modelRevision") == "1214"
+            and sandbase_model_matches(report.get("model"), SANDBASE_1214_MODEL))
 
 
 def verified_1214_score(report, exact_scores):

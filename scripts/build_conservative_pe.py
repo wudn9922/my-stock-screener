@@ -55,7 +55,7 @@ US_SEGMENTS = ROOT / "docs/report/fundamentals/us-segments.json"
 BASELINE_FIELDS = ("eps", "basis", "end", "annualEnd", "currency", "shareBasis", "adrRatio")
 # Every route also stops at its own free quota (config/conservative-pe-providers.json), so no route can be
 # overrun; this total only bounds a day's work.
-DAILY_LIMIT = 200
+DAILY_LIMIT = 300
 VALIDATION_SKIP_PERCENT = 20
 SLOW_FLASH_SECONDS = 100
 REFRESH_DAYS = 30  # Frontend scenarioIsCurrent: REFRESH_DAYS + 7 days.
@@ -1757,6 +1757,84 @@ def aa_zro_provider(daily_limit=ZRO_DAILY):
                 counts_failed_requests=True)
 
 
+SANDBASE_ROUTE = "sandbase-aa"
+SANDBASE_BASE = "https://api.sandbase.ai/v1"
+SANDBASE_SECRET = "SANDBASE_API_KEY"
+SANDBASE_1214_MODEL = "deepseek/deepseek-v4.1-flash-1214:free"
+SANDBASE_MODELS = (SANDBASE_1214_MODEL, "deepseek/deepseek-v4.1-flash:free")
+SANDBASE_DAILY = 180
+SANDBASE_DAILY_HOLD = "sandbase-daily-limit"
+
+
+def aa_sandbase_provider(model, daily_limit=SANDBASE_DAILY):
+    row = dict(id=SANDBASE_ROUTE, type="openai-compatible", secret=SANDBASE_SECRET, base_url=SANDBASE_BASE,
+               model=model, max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit,
+               min_interval_seconds=7, counts_failed_requests=True)
+    check_aa_sandbase(row)
+    return row
+
+
+def check_aa_sandbase(row):
+    if (not ORCA_ROUTE_FIELDS <= row.keys() <= ORCA_ROUTE_FIELDS | {"reasoning_effort"}
+            or row["id"] != SANDBASE_ROUTE or row["type"] != "openai-compatible"
+            or row["secret"] != SANDBASE_SECRET or row["base_url"] != SANDBASE_BASE
+            or row["model"] not in SANDBASE_MODELS or row["counts_failed_requests"] is not True):
+        raise Invalid("Invalid AA free route")
+    check_free_route_limits(row, SANDBASE_DAILY)
+
+
+def sandbase_free_model(session, key):
+    """Choose only an explicitly listed free model on the authenticated catalog."""
+    if not key:
+        return None
+    try:
+        response = session.get(SANDBASE_BASE + "/models", params={"type": "llm"},
+                               headers={"Authorization": "Bearer " + key}, timeout=15, allow_redirects=False)
+        if response.status_code != 200:
+            return None
+        rows = response.json().get("data")
+    except (requests.RequestException, ValueError, AttributeError):
+        return None
+    if not isinstance(rows, list) or any(not isinstance(row, dict) or not isinstance(row.get("id"), str) for row in rows):
+        return None
+    listed = {row["id"] for row in rows}
+    return next((model for model in SANDBASE_MODELS if model in listed), None)
+
+
+def sandbase_model_matches(actual, requested):
+    if not isinstance(actual, str) or requested not in SANDBASE_MODELS:
+        return False
+    name = actual.removeprefix("deepseek/").removesuffix(":free")
+    date = r"-(?:1214|261214|20261214)" if requested == SANDBASE_1214_MODEL else ""
+    return re.fullmatch(r"deepseek-v4[.-]1-flash" + date, name) is not None
+
+
+def sandbase_zero_cost(payload):
+    # Accept absent cost fields. Decode numbers as Decimal before checking so a tiny positive charge cannot round to zero.
+    usage = payload.get("usage")
+    for source in (payload, usage if isinstance(usage, dict) else {}):
+        for field in ("cost", "cost_usd", "total_cost"):
+            if field in source and not (
+                    type(source[field]) in (int, Decimal) and source[field] == 0
+                    or isinstance(source[field], str) and re.fullmatch(r"0+(?:\.0+)?", source[field])):
+                return False
+    return True
+
+
+def sandbase_allowance_spent(response):
+    try:
+        error = response.json().get("error")
+    except (ValueError, AttributeError):
+        return False
+    return (isinstance(error, dict) and isinstance(error.get("message"), str)
+            and "free model daily limit reached" in error["message"].casefold())
+
+
+def capacity_error(provider, reason):
+    return reason in CAPACITY_ERRORS or (provider == SANDBASE_ROUTE and (
+        reason in ("http-401", "http-403", "connection") or re.fullmatch(r"http-5[0-9]{2}", reason) is not None))
+
+
 GEMINI_AA_ROUTE = "gemini-aa"
 GEMINI_BASE = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_AA_PROBES = 4  # Paid-only checks per run before giving up on a new Gemini model
@@ -1800,14 +1878,17 @@ def safe_label(value):
     return re.sub(r"[^A-Za-z0-9._/:@-]", "?", text)[:80] or "-"
 
 
-def free_error_code(response):
+def free_error_code(response, *, secret=None):
     try:
         error = response.json().get("error")
     except (ValueError, AttributeError):
         error = None
     error = error if isinstance(error, dict) else {}
-    return (f"code={safe_label(error.get('code'))} type={safe_label(error.get('type'))} "
-            f"retry_after={safe_label(response.headers.get('Retry-After'))}")
+    def label(value):
+        return "-" if secret and secret in str(value) else safe_label(value)
+
+    return (f"code={label(error.get('code'))} type={label(error.get('type'))} "
+            f"retry_after={label(response.headers.get('Retry-After'))}")
 
 
 def openrouter_allowance_spent(response):
@@ -1833,6 +1914,9 @@ def zro_model_matches(actual):
 def check_openrouter(row):
     # Explicit benchmark configs bypass load_providers(). Pin routing and
     # accounting without permitting arbitrary :suffixes in the daily config.
+    if row.get("id") == SANDBASE_ROUTE or row.get("secret") == SANDBASE_SECRET or row.get("base_url") == SANDBASE_BASE:
+        check_aa_sandbase(row)
+        return
     if row.get("id") == AA_ROUTE:
         check_aa_openrouter(row)
         return
@@ -1937,7 +2021,7 @@ def parse_provider_holds(data):
             if (not isinstance(key, str) or not re.fullmatch(
                     r"[A-Z][A-Z0-9_]{0,49}(?::[@A-Za-z0-9][A-Za-z0-9._/@-]{0,199}(?::free)?)?", key)
                     or not isinstance(value, dict) or set(value) != {"until", "cause"}
-                    or value["cause"] not in ("http-402", "long-retry-after")):
+                    or value["cause"] not in ("http-402", "long-retry-after", SANDBASE_DAILY_HOLD)):
                 raise ValueError
             until = dt.datetime.fromisoformat(value["until"])
             if until.utcoffset() != dt.timedelta(0):
@@ -2019,7 +2103,7 @@ LONG_GEMINI = (GEMINI_AA_ROUTE, "gemini-hydrogen", "gemini-flash")
 
 
 def long_context(row):
-    return (row is not None and (row.get("secret") in (ORCA_SECRET, ZRO_SECRET) or row.get("id") == AA_ROUTE
+    return (row is not None and (row.get("secret") in (ORCA_SECRET, ZRO_SECRET, SANDBASE_SECRET) or row.get("id") == AA_ROUTE
                                  or row.get("id") in LONG_GEMINI and row.get("type") == "gemini"))
 
 
@@ -3121,6 +3205,7 @@ class Providers:
         minimum_budget = (configured_timeout if project else MIN_REQUEST_SECONDS) + REQUEST_CLEANUP_SECONDS
         model = row["model"]
         pinned_1214 = row["secret"] == ORCA_SECRET and model == ORCA_1214_FREE_MODEL
+        sandbase = row["secret"] == SANDBASE_SECRET
         url = row["base_url"]
         if row["type"] == "gemini":
             url += f"/models/{model}:generateContent"
@@ -3147,7 +3232,7 @@ class Providers:
                 if row.get("reasoning_effort"):
                     body["reasoning"] = {"effort": row["reasoning_effort"], "exclude": True}
             else:
-                body["max_tokens" if row["secret"] in ("CLOUDFLARE_API_TOKEN", ORCA_SECRET, ZRO_SECRET)
+                body["max_tokens" if row["secret"] in ("CLOUDFLARE_API_TOKEN", ORCA_SECRET, ZRO_SECRET, SANDBASE_SECRET)
                      else "max_completion_tokens"] = row.get("max_output_tokens", 1400)
                 if row.get("reasoning_effort"):
                     body["reasoning_effort"] = row["reasoning_effort"]
@@ -3242,6 +3327,9 @@ class Providers:
                     break
                 reason = status
                 provider_wait = retry_seconds(response.headers.get("Retry-After"), self.current())
+                if sandbase:
+                    code = free_error_code(response, secret=self.env[row["secret"]])
+                    print(f"provider_error provider={provider} status={status} {code}", flush=True)
                 if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
                     print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
                     # Manual free fills honor the upstream wait; the daily run only cools down.
@@ -3269,10 +3357,14 @@ class Providers:
                     self.slow_flash = True
                 print(f"provider_request provider={provider} symbol={normalize(symbol) or '-'} "
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt) or single_attempt).lower()}", flush=True)
-            if reason == "http-402" or (provider_wait is not None and provider_wait >= PROVIDER_DAY_HOLD_SECONDS):
+            sandbase_daily = sandbase and reason == "http-429" and sandbase_allowance_spent(response)
+            if (reason == "http-402" or sandbase_daily
+                    or not sandbase and provider_wait is not None and provider_wait >= PROVIDER_DAY_HOLD_SECONDS):
                 held = self.state.setdefault("providerHolds", {})
-                until = provider_hold_deadline(row, self.current(), provider_wait).isoformat()
-                if reason == "http-402":
+                until = provider_hold_deadline(row, self.current(), None if sandbase else provider_wait).isoformat()
+                if sandbase:
+                    account_hold = True
+                elif reason == "http-402":
                     account_hold = confirmed_account_quota_402(row, response)
                 else:
                     # Preserve the existing scope for lengthy Retry-After.
@@ -3280,8 +3372,8 @@ class Providers:
                 scope = provider_hold_scope(row, account=account_hold)
                 prior = held.get(scope)
                 if not prior or dt.datetime.fromisoformat(prior["until"]) < dt.datetime.fromisoformat(until):
-                    held[scope] = {"until": until,
-                                   "cause": "http-402" if reason == "http-402" else "long-retry-after"}
+                    cause = SANDBASE_DAILY_HOLD if sandbase_daily else "http-402" if reason == "http-402" else "long-retry-after"
+                    held[scope] = {"until": until, "cause": cause}
                 self.disabled.add(provider)
                 self.publish(self.state)
                 print(f"provider_hold provider={provider} until={held[scope]['until']} cause={held[scope]['cause']}", flush=True)
@@ -3337,11 +3429,12 @@ class Providers:
                 backoff = min(PROVIDER_COOLDOWN, row["min_interval_seconds"] * factor)
                 self.cooling[provider] = self.clock() + max(backoff, wait)
                 raise last_error
-            if reason == "http-429" and provider == AA_ROUTE:
+            if reason == "http-429" and provider in (AA_ROUTE, SANDBASE_ROUTE):
                 # Free models are often briefly busy upstream (owner-run fills have their own waits).
                 # Only a spent request allowance ends the route for this run.
-                print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
-                if openrouter_allowance_spent(response):
+                if not sandbase:
+                    print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
+                if not sandbase and openrouter_allowance_spent(response):
                     self.disabled.add(provider)
                     raise last_error
                 busy = max(OPENROUTER_BUSY_WAIT * (attempt + 1), provider_wait or 0)
@@ -3360,7 +3453,8 @@ class Providers:
             refund_provider(self.state, row, reserved_at, self.publish)
             # Cloudflare has already spent its upstream timeout on this stock.
             # Refund our reservation but keep the gross physical-attempt cap.
-            if (single_attempt or row["secret"] in ("OPENROUTER_API_KEY", ORCA_SECRET, ZRO_SECRET) or transient_failures == 3
+            if (single_attempt or row["secret"] in ("OPENROUTER_API_KEY", ORCA_SECRET, ZRO_SECRET, SANDBASE_SECRET)
+                    or transient_failures == 3
                     or reason == "http-408"):
                 self.cool_down(provider, symbol)
                 raise last_error
@@ -3373,7 +3467,7 @@ class Providers:
                 if payload is None:
                     self.halt_pool(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
-            elif pinned_1214:
+            elif pinned_1214 or sandbase:
                 # Decode decimal numbers without float rounding/underflow.
                 payload = response.json(parse_float=Decimal, object_pairs_hook=orca_1214_json_object)
             else:
@@ -3400,6 +3494,17 @@ class Providers:
                 if not accepted:
                     self.disabled.add(provider)
                     raise self.failure(provider, "unverified-free-response", ProviderInvalid)
+            elif sandbase:
+                actual = payload.get("model") if isinstance(payload, dict) else None
+                if not sandbase_model_matches(actual, model) or not sandbase_zero_cost(payload):
+                    key = self.env[row["secret"]]
+                    label = "-" if isinstance(actual, str) and key in actual else safe_label(actual)
+                    print(f"provider_receipt provider={provider} code=unverified-free-response model={label}", flush=True)
+                    self.disabled.add(provider)
+                    raise self.failure(provider, "unverified-free-response", ProviderInvalid)
+                usage = payload.get("usage")
+                code = "usage-cost-zero" if isinstance(usage, dict) and "cost" in usage else "usage-cost-absent"
+                print(f"provider_receipt provider={provider} code={code} model={safe_label(actual)}", flush=True)
             elif row["secret"] in (ORCA_SECRET, ZRO_SECRET):
                 usage = payload.get("usage") if isinstance(payload, dict) else None
                 cost = usage.get("cost") if isinstance(usage, dict) else None
@@ -3431,9 +3536,10 @@ class Providers:
             if not isinstance(raw, str):
                 raise self.failure(provider, "invalid-json", ProviderInvalid)
         except (ValueError, KeyError, IndexError, TypeError, AttributeError, InvalidOperation):
-            if pinned_1214:
+            if pinned_1214 or sandbase:
                 self.disabled.add(provider)
-            raise self.failure(provider, "invalid-json", ProviderInvalid) from None
+            code = "unverified-free-response" if sandbase else "invalid-json"
+            raise self.failure(provider, code, ProviderInvalid) from None
         actual = payload.get("modelVersion" if row["type"] == "gemini" else "model")
         if project and actual != model:
             self.disabled.add(provider)
@@ -3498,8 +3604,8 @@ class Providers:
         # A known final status cannot hide an earlier unknown failure on this
         # stock, even inside one provider's retries.
         def noncapacity_requests():
-            return sum(count for reasons in self.failures.values() for reason, count in reasons.items()
-                       if reason not in CAPACITY_ERRORS)
+            return sum(count for key, reasons in self.failures.items() for reason, count in reasons.items()
+                       if not capacity_error(key, reason))
 
         before_noncapacity = noncapacity_requests()
         errors = []
@@ -3527,7 +3633,7 @@ class Providers:
                 if isinstance(error, (Exhausted, Skipped)) and self.used.get(provider, 0) == posts:
                     unsent[provider] = "exhausted" if isinstance(error, Exhausted) else "skipped"
                 else:
-                    request_errors.append(error)
+                    request_errors.append((provider, error))
                 continue
             except ProviderInvalid as cut:
                 if str(cut) in CUT_ANSWERS:
@@ -3581,6 +3687,9 @@ class Providers:
                 # Identity was checked with the response, not inferred from a generic model name.
                 # modelEffort is the request parameter, not an upstream effective effort attestation.
                 result.update(modelRevision="1214", modelEffort=self.rows[provider].get("reasoning_effort"))
+            if (provider == SANDBASE_ROUTE and self.rows[provider]["model"] == SANDBASE_1214_MODEL
+                    and sandbase_model_matches(result["model"], SANDBASE_1214_MODEL)):
+                result.update(modelRevision="1214", modelEffort=self.rows[provider].get("reasoning_effort"))
             rating = self.pool.score(provider, int(self.current().timestamp())) if self.pool else None
             if rating and self.observed.get(provider) == rating.model:
                 result.update(modelRevision=rating.revision, modelEffort=rating.effort)
@@ -3599,9 +3708,12 @@ class Providers:
             # The run may stop admitting new stocks without turning this
             # unfinished stock's observed failure into a normal skip.
             candidates = []
-        if request_errors and all(upstream_request_error(error) for error in request_errors):
+        if request_errors and all(
+                upstream_request_error(error)
+                or key == SANDBASE_ROUTE and isinstance(error, ProviderTransient) and capacity_error(key, str(error))
+                for key, error in request_errors):
             raise UpstreamFailure(exhausted=not candidates,
-                                  capacity_only=all(str(e) in CAPACITY_ERRORS for e in request_errors)
+                                  capacity_only=all(capacity_error(key, str(error)) for key, error in request_errors)
                                   and noncapacity_requests() == before_noncapacity)
         if candidates:
             raise Transient("No provider completed this stock; remaining providers may recover")
@@ -3952,7 +4064,9 @@ def followup_has_budget(path, current, env):
             and env.get("OPENROUTER_KEY_PRESENT") == "1" and env.get("FREE_REVIEW_PRESENT") == "1"
             and not state.get("poolHalted") and state["providers"].get("openrouter-free", 0) < 50)
     cap = analysis_limit(env)
-    return ((state["used"] < cap and any(provider_available(state, row, current) for row in load_providers()))
+    sandbase = (env.get("SANDBASE_PRESENT") == "1"
+                and provider_available(state, aa_sandbase_provider(SANDBASE_1214_MODEL), current))
+    return ((state["used"] < cap and (sandbase or any(provider_available(state, row, current) for row in load_providers())))
             or (cap == DAILY_LIMIT and (hint or env.get("PROJECT_REVIEW_PRESENT") == "1")))
 
 
@@ -4662,6 +4776,16 @@ def stress_report(selected, sec, current):
     return dict(version=1, generatedAt=current.isoformat(), haircut=STRESS_HAIRCUT, rows=rows)
 
 
+def add_ranked_sandbase(providers, ranking):
+    key = providers.env.get(SANDBASE_SECRET, "").strip()
+    if (not ranking or not key or SANDBASE_ROUTE in providers.rows
+            or not provider_available(providers.state, aa_sandbase_provider(SANDBASE_1214_MODEL), providers.current())):
+        return
+    model = sandbase_free_model(providers.session, key)
+    if model and ranking.score(model) is not None:
+        providers.add_route(aa_sandbase_provider(model))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--selector", required=True)
@@ -4733,6 +4857,7 @@ def main():
             orca_picks = aa.free_orcarouter_models(ranking, aa.orcarouter_catalog(session))
             if orca_picks and state["providers"].get(ORCA_ROUTE, 0) < ORCA_DAILY:
                 providers.add_route(aa_orcarouter_provider(orca_picks[0][1]))
+        add_ranked_sandbase(providers, ranking)
         if (ranking and env.get(ZRO_SECRET, "").strip() and ZRO_ROUTE not in providers.rows
                 and ranking.score(ZRO_MODEL) is not None and state["providers"].get(ZRO_ROUTE, 0) < ZRO_DAILY):
             providers.add_route(aa_zro_provider())
