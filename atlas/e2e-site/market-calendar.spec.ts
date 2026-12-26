@@ -167,7 +167,16 @@ test('US early-close NVDA hourly legend uses the native 12:30 half hour, never t
         low:rows.map(r=>r[3]),close:rows.map(r=>r[4]),volume:rows.map(r=>r[5])}]},
     }]}}});
   });
-  await page.goto('./?page=chart&symbol=NVDA&tf=1H');
+  // On WebKit the route and the lazy chart can mount at different times. Begin
+  // checking the painted legend after its actual missing-half-hour response, not at navigation.
+  await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === 'https://edge.test' && url.searchParams.get('symbol') === 'NVDA'
+        && url.searchParams.get('interval') === '30m' && response.ok();
+    }),
+    page.goto('./?page=chart&symbol=NVDA&tf=1H'),
+  ]);
   const legend = page.getByTestId('ohlc-header');
   await expect(legend).toContainText('O 141.52');
   await expect(legend).toContainText('C 141.83');
