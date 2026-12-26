@@ -15,6 +15,7 @@ from sec_restatements import BASIS, BLOCKED, REASON
 
 KIND = "q4-filing-basis"
 CORE = ("revenue", "netIncome")
+SAME_TOTAL = 0.002          # quarters rounded one by one still make up their year
 TAGS = {name: tuple(tag for tag, _ in sec.CONCEPTS[name]) for name in sorted(sec.ADDITIVE_FIELDS)}
 
 
@@ -155,6 +156,16 @@ class Plan(NamedTuple):
     recast: Filing
     lines: dict
     checks: dict
+    kept: frozenset = frozenset()   # unproven lines that nothing restated: their stored quarters stay
+
+
+def _never_restated(years, name, total, parts):
+    """Every 10-K gives this line one figure and the four stored quarters add up to the year: no version was mixed."""
+    if not finite(total) or not all(finite(p) for p in parts) or not sec._close(sum(parts), total, SAME_TOTAL):
+        return False
+    filed = [{row[tag] for key, row in years.items() if key.form.startswith("10-K") and tag in row} for tag in TAGS[name]]
+    filed = [values for values in filed if values]
+    return bool(filed) and all(len(values) == 1 and None not in values for values in filed)
 
 
 def _plan(doc, periods, i, js, ends):
@@ -221,8 +232,10 @@ def _plan(doc, periods, i, js, ends):
                       and years[recast][t] == _at(a["values"], name, i)]
                for name, tags in allowed.items()}
     newer = _recast_lines(years[recast], quarters, periods[start, ends[2]].get(recast, {}), recast, allowed)
+    kept = frozenset(name for name in TAGS if name in q["values"] and name not in triggers and _never_restated(
+        years, name, _at(a["values"], name, i), [q["values"][name][j] for j in js]))
     if triggers.keys() <= newer.keys():
-        return Plan(start, ten_k, ten_q, recast, newer, {})
+        return Plan(start, ten_k, ten_q, recast, newer, {}, kept)
     if evidence:  # already repaired, still waiting for a complete comparative
         return None
     checks = {}
@@ -230,7 +243,7 @@ def _plan(doc, periods, i, js, ends):
         if name in CORE and tag in allowed[name] and annual[tag] != years[recast][tag]:
             checks[name] = dict(tag=tag, original=annual[tag], nine=nine[tag], annual=years[recast][tag],
                                 quarters=list(values))
-    return Plan(start, ten_k, ten_q, recast, lines, checks)
+    return Plan(start, ten_k, ten_q, recast, lines, checks, kept)
 
 
 def _changes(q, js, plan):
@@ -239,7 +252,7 @@ def _changes(q, js, plan):
         if not column:
             continue
         if name not in plan.lines:
-            if column[js[-1]] is not None:
+            if column[js[-1]] is not None and name not in plan.kept:
                 yield js[-1], name, None, None
             continue
         tag, values = plan.lines[name]
@@ -287,7 +300,7 @@ def repair_document(document, facts, seen):
         plan = _plan(document, periods, i, js, ends)
         if not plan:
             continue
-        start, ten_k, ten_q, recast, lines, checks = plan
+        start, ten_k, ten_q, recast, lines, checks, _ = plan
         changes = list(_changes(document["quarterly"], js, plan))
         if not changes:
             continue

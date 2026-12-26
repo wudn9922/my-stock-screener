@@ -125,6 +125,21 @@ class StoredQ4Tests(unittest.TestCase):
         fin.repair_q4_document(fixed)
         self.assertIsNone(actual["epsDiluted"][-1])
 
+    def test_a_line_no_filing_restated_keeps_its_quarter(self):
+        # PNC 2018, FUL 2017: only the other line was recast, and nine months of this one were filed under another tag
+        for later, stays in ((400*M, True), (390*M, False)):
+            with self.subTest(later=later):
+                doc, facts = sample()
+                facts["facts"]["us-gaap"][TAGS["netIncome"]]["units"]["USD"] = [
+                    row for row in points(facts, "netIncome") if row["form"].startswith("10-K")]
+                points(facts, "netIncome").append({**points(facts, "revenue")[5], "val": later})
+                parts = doc["quarterly"]["values"]["netIncome"]
+                self.assertEqual((sum(parts), doc["annual"]["values"]["netIncome"][0]), (400*M, 400*M))
+                fixed = repair.repair_document(doc, facts, TODAY)
+                self.assertEqual(fixed["quarterly"]["values"]["revenue"][-1], 20_367*M)
+                self.assertEqual(fixed["quarterly"]["values"]["netIncome"][-1], parts[-1] if stays else None)
+                self.assertIsNone(repair.repair_document(fixed, facts, TODAY))
+
     def test_complete_later_comparative_wins_now_or_on_a_later_rotation(self):
         doc, facts = sample()
         original = repair.repair_document(doc, facts, TODAY)
@@ -152,7 +167,7 @@ class StoredQ4Tests(unittest.TestCase):
         self.assertEqual(q["values"]["revenue"][:4], [13_000*M, 14_000*M, 13_000*M, 15_179*M])
         self.assertTrue(all(m["accn"] == rows[5]["accn"] for m in q["secFilingBasis"][:4]))
         self.assertNotIn("quarterly-as-reported", second["quality"]["issues"])
-        self.assertIsNone(q["values"]["netIncome"][3])
+        self.assertEqual(q["values"]["netIncome"][3], 100*M)        # every 10-K gives the same net income
         self.assertTrue(all(r["kind"] == repair.KIND for r in second["quality"]["revisions"]))
         self.assertIsNone(history.heal(second, "TEST", CIK, facts, NOW)[0])
 
@@ -209,7 +224,7 @@ class StoredQ4Tests(unittest.TestCase):
             {**rows[i], "val": v*M} for i, v in [(5, 140), (-3, 10), (-2, 20), (-1, 30)]]}}
         fixed = repair.repair_document(doc, facts, TODAY)
         self.assertEqual(fixed["quarterly"]["values"]["operatingIncome"], [10*M, 20*M, 30*M, 80*M])
-        self.assertIsNone(fixed["quarterly"]["values"]["netIncome"][-1])
+        self.assertEqual(fixed["quarterly"]["values"]["netIncome"][-1], 100*M)      # the same in every 10-K
         self.assertNotIn("netIncome", fixed["quarterly"]["secFilingBasis"][-1]["reportedFields"])
         self.assertEqual(fixed["quarterly"]["secFilingBasis"][-1]["start"], "2020-10-01")
 
