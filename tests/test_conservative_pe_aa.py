@@ -90,6 +90,22 @@ class MatchTests(unittest.TestCase):
         max_only.overrides = {m.ZRO_MODEL: REVISIONS[0]["slug"]}
         self.assertEqual(max_only.score(m.ZRO_MODEL, "max"), 40)  # An explicit pin wins over automatic name matching.
 
+    def test_only_previously_verified_1214_date_spellings_are_equivalent(self):
+        prior = dict(provider=m.ORCA_ROUTE, model=aa.ORCA_1214_ECHO, modelEffort="max", modelRevision="1214")
+        for revision in ("261214", "20261214", "2026-12-14"):
+            named = "DeepSeek V4.1 Flash " + revision + " (Max)"
+            slug = "deepseek-v4-1-flash-" + revision + "-max"
+            for args in ((slug, REVISIONS[0]["name"]), ("deepseek-v4-1-flash", named)):
+                ranked = aa.Ranking(entries=aa.parse_entries([item(*args, 40)]))
+                self.assertEqual(ranked.score(m.ORCA_1214_FREE_MODEL, "max"), 40)
+                self.assertEqual(aa.report_score(ranked, prior, {}), 40)
+                self.assertIsNone(ranked.score(m.ZRO_MODEL, "max"))
+        for revision in ("0910", "20251214"):
+            mismatched = aa.Ranking(entries=aa.parse_entries([item("deepseek-v4-1-flash-" + revision + "-max",
+                                                                  REVISIONS[0]["name"], 99)]))
+            self.assertIsNone(mismatched.score(m.ORCA_1214_FREE_MODEL, "max"))
+            self.assertIsNone(aa.report_score(mismatched, prior, {}))
+
     def test_openrouter_and_provider_rank_match_when_efforts_change(self):
         rows = [
             dict(id="test/example:free", max_completion_tokens=65536, pricing={"prompt": "0", "completion": "0"}, reasoning={"supported_efforts": ["low", "high"]}),
@@ -99,7 +115,7 @@ class MatchTests(unittest.TestCase):
             item("example-max", "Example (Max)", 88), item("example-high", "Example (High)", 35),
             item("second-max", "Second (Max)", 42)]))
         self.assertEqual(aa.free_openrouter_models(rank, rows), [(42, "test/second:free"), (35, "test/example:free")])
-        for score, row in zip((35, 42), rows):
+        for score, row in zip((35, 42), rows, strict=True):
             candidate = m.aa_openrouter_provider(row["id"], 20, row)
             self.assertEqual(aa.provider_scores(rank, {"rt": candidate}), {"rt": score})
         self.assertEqual(aa.free_openrouter_models(rank, [rows[0], rows[0] | {"pricing": {"prompt": "1"}}]), [])
@@ -147,12 +163,14 @@ class MatchTests(unittest.TestCase):
     def test_a_model_we_tested_is_picked_and_ordered_without_an_aa_score(self):
         tested = "particle-ai/particle-1:free"
         free = {"prompt": "0", "completion": "0"}
-        rows = [{"id": "qwen/qwen3.8-27b:free", "pricing": free}, {"id": tested, "pricing": free}]
+        rows = [{"id": "qwen/qwen3.8-27b:free", "pricing": free}, {"id": tested, "pricing": free, "reasoning": {"supported_efforts": ["max"]}}]
         self.assertEqual(aa.free_openrouter_models(ranking(), rows), [])  # No published output limit.
         rows = [r | {"max_completion_tokens": 64000} for r in rows]
         self.assertEqual(aa.free_openrouter_models(ranking(), rows)[0], (aa.TESTED_FREE[tested], tested))
         self.assertEqual(aa.free_openrouter_models(ranking(), [rows[-1] | {"pricing": free | {"completion": "0.1"}}]), [])
-        row = m.aa_openrouter_provider(tested, 50)
+        row = m.aa_openrouter_provider(tested, 50, rows[-1])
+        self.assertEqual(aa.model_score(ranking(), tested, "high"), (None, None))
+        self.assertEqual(aa.model_score(ranking(), tested, None), (None, None))
         m.check_openrouter(row)
         self.assertEqual(aa.provider_scores(ranking(), {m.AA_ROUTE: row}), {m.AA_ROUTE: aa.TESTED_FREE[tested]})
 

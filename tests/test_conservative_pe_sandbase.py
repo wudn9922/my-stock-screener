@@ -241,6 +241,7 @@ class SandBaseTests(unittest.TestCase):
                     row = compare.call_args.args[5][name].rows[ROUTE]
                     self.assertEqual(row["model"], ALIAS)
                     self.assertNotIn("json_mode", row)
+                    self.assertNotIn("reasoning_effort", row)
                 http.get.assert_called_once()
                 http.post.assert_not_called()
 

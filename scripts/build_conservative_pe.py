@@ -1781,10 +1781,10 @@ SANDBASE_DAILY = 180
 SANDBASE_DAILY_HOLD = "sandbase-daily-limit"
 
 
-def aa_sandbase_provider(model, daily_limit=SANDBASE_DAILY):
+def aa_sandbase_provider(model, daily_limit=SANDBASE_DAILY, *, effort="max"):
     row = dict(id=SANDBASE_ROUTE, type="openai-compatible", secret=SANDBASE_SECRET, base_url=SANDBASE_BASE,
-               model=model, reasoning_effort="max", max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit,
-               min_interval_seconds=7, counts_failed_requests=True)
+               model=model, **({"reasoning_effort": effort} if effort else {}), max_output_tokens=FREE_ROUTE_OUTPUT,
+               timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7, counts_failed_requests=True)
     check_aa_sandbase(row)
     return row
 

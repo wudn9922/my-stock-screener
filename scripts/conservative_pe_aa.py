@@ -53,8 +53,18 @@ RELEASE = re.compile(r"(?:^|[-_.\s])((?:20\d{2}-?\d{2}-?\d{2}|\d{6}|\d{4}))$")
 EFFORT_ORDER = ("max", "xhigh", "high", "medium", "low", "minimal", "none")
 
 
+# These four forms of this particular release are already verified by the 1214 receipt.
+# Do not shorten dates on other models/years to an ambiguous month and day.
+KNOWN_1214_SPELLING = re.compile(
+    r"(deepseek[-_.\s]v4[-_.]1[-_.\s]flash[-_.\s])(?:261214|20261214|2026-12-14)(?=$|[-_.\s:(])", re.I)
+
+
+def release_label(label):
+    return KNOWN_1214_SPELLING.sub(r"\g<1>1214", str(label or ""))
+
+
 def release_tag(label):
-    text = str(label or "").lower().rsplit("/", 1)[-1].removesuffix(":free").removesuffix("-free")
+    text = release_label(label).lower().rsplit("/", 1)[-1].removesuffix(":free").removesuffix("-free")
     text = re.sub(r"\s*\([^()]*\)$", "", text).strip()
     if text.rsplit("-", 1)[-1] in EFFORT_WORDS:
         text = text.rsplit("-", 1)[0]
@@ -101,24 +111,25 @@ class Ranking:
         if pinned:
             entry = next((e for e in self.entries if e.slug == pinned), None)
             return entry if entry and entry.effort in (None, wanted) else None
-        key = normalize(model)
+        key = normalize(release_label(model))
         if not key:
             return None
         revision = release_tag(model)
         matches = []
         for entry in self.entries:
-            slug = normalize(entry.slug)
+            slug = normalize(release_label(entry.slug))
+            base, _ = split_name(release_label(entry.name))
             # A generic catalog slug can point at a named release (e.g. 1214 Max). Even an
             # exact slug match cannot identify that release on an unversioned provider route.
             if any(tag and tag != revision for tag in (release_tag(entry.name), release_tag(entry.slug))):
                 continue
-            if (entry.base == key or slug == key
+            if (base == key or normalize(release_label(entry.base)) == key or slug == key
                     or slug.startswith(key + "-") and slug[len(key) + 1:] in EFFORT_WORDS):
                 matches.append(entry)
         # Some AA rows specify effort only in the slug. Never let Max satisfy High or a
         # request with no effort. An unqualified row is still a usable model-wide rating.
         def rated_effort(entry):
-            suffix = normalize(entry.slug).removeprefix(key + "-")
+            suffix = normalize(release_label(entry.slug)).removeprefix(key + "-")
             return entry.effort or (suffix if suffix in EFFORT_WORDS else None)
 
         exact = [e for e in matches if rated_effort(e) == wanted]
@@ -244,7 +255,8 @@ def report_score(ranking, report, rows):
     if deepseek_v41(report.get("model")):
         # Same exact-effort aggregation as the replacement planner. Never borrow Max for High.
         return verified_1214_score(report, ((entry.effort, entry.score) for entry in ranking.entries
-                                            if EXACT_1214_AA.match(entry.slug) or EXACT_1214_AA.match(entry.name)))
+                                            if (EXACT_1214_AA.match(entry.slug) or EXACT_1214_AA.match(entry.name))
+                                            and all(release_tag(v) in (None, "1214") for v in (entry.name, entry.slug))))
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
     model = report.get("model")
     # A different model may be selected tomorrow; never score a past report as today's route.
@@ -266,7 +278,8 @@ def known_effort(report):
 
 
 # Self-tested, not an AA score: same 2026-12-23 rubric, Particle ~78 on 8 stocks vs DeepSeek 1214
-# ~71 on 6. Place it two points above the 1214 Max rating at the time of this change, below MIN_GAIN.
+# ~71 on 6. Owner's placement for today's Max route: two above 1214 Max, below MIN_GAIN. The
+# old comparison used the model default, not an AA evaluation or a verified per-effort benchmark.
 TESTED_FREE = {"particle-ai/particle-1:free": 42.0}
 
 
@@ -276,7 +289,7 @@ def model_score(ranking, model, effort):
     official = ranking.score(model, effort)
     if official is not None:
         return official, "AA"
-    if model in TESTED_FREE:
+    if model in TESTED_FREE and effort == "max":
         return TESTED_FREE[model], "自測"
     return None, None
 

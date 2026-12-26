@@ -116,7 +116,7 @@ class EffortTransportTests(unittest.TestCase):
                 session.post.side_effect = [response(400, {"error": error}), compatible(pe.ZRO_MODEL),
                                             compatible(pe.ZRO_MODEL)]
                 published = []
-                p = runner(pe.aa_zro_provider(), session, publish=lambda s: published.append(s["providers"].copy()))
+                p = runner(pe.aa_zro_provider(), session, publish=lambda s, log=published: log.append(s["providers"].copy()))
                 p.aa_scores[pe.ZRO_ROUTE] = 99
                 result = p.analyze(PUBLIC, NEWS, SEGMENTS)
                 self.assertEqual(session.post.call_count, 2)
@@ -133,6 +133,21 @@ class EffortTransportTests(unittest.TestCase):
                 self.assertEqual(result["modelEffort"], aa.UNVERIFIED_EFFORT)
                 self.assertNotIn("reasoning_effort", session.post.call_args.kwargs["json"])
                 self.assertEqual(session.post.call_count, 3)
+
+    def test_zro_failed_unrated_retry_never_sends_a_third_request(self):
+        import requests
+
+        for final, disabled in ((response(503), False), (response(429), True), (requests.Timeout(), False)):
+            with self.subTest(final=final):
+                session = Mock()
+                session.post.side_effect = [response(400, {"error": {"code": "unsupported_reasoning_effort"}}), final]
+                p = runner(pe.aa_zro_provider(), session)
+                with self.assertRaises(pe.ProviderTransient):
+                    p.call(pe.ZRO_ROUTE, "fixture")
+                self.assertEqual(session.post.call_count, 2)
+                self.assertNotIn("reasoning_effort", session.post.call_args.kwargs["json"])
+                # Normal 429 handling, where disabled means this run only. No effort-failure circuit breaker.
+                self.assertEqual(pe.ZRO_ROUTE in p.disabled, disabled)
 
     def test_zro_effort_error_respects_retry_after(self):
         for wait, expected_posts in ((25, 2), (90, 1)):
