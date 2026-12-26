@@ -1509,3 +1509,4 @@
 {"kind":"source","id":"world-eurusd","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T10:59:32.824610+00:00"}
 {"kind":"source","id":"world-usdcny","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T10:59:32.824610+00:00"}
 {"kind":"source","id":"world-usdkrw","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T10:59:32.824610+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"success","lastSuccessAt":"2026-12-26T11:36:12+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T11:49:34.093343+00:00"}
