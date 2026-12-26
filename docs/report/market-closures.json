@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-25T09:44:33.178295+00:00",
+  "generatedAt": "2026-12-26T03:27:19.223425+00:00",
   "threshold": 0.95,
   "method": "calendar-session-guard-v3",
   "markets": {
@@ -3434,14 +3434,14 @@
     }
   },
   "scan": {
-    "archiveCommit": "6e4e39071f5b243e85049ffae02143b1adc73d42",
-    "symbols": 8004,
-    "rows": 10115795,
-    "yearFiles": 42053,
+    "archiveCommit": "ed9366d363f8e341b2398cf51265f22898b164e7",
+    "symbols": 8011,
+    "rows": 10118262,
+    "yearFiles": 42067,
     "invalidRows": 0,
     "errors": [],
     "suspectedDatesWithRows": 0,
     "suspectedRows": 0,
-    "seconds": 60.358
+    "seconds": 36.684
   }
 }
