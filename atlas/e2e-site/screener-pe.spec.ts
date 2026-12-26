@@ -1,7 +1,8 @@
 import { test } from '../e2e-support/test';
 import { expect, type Page } from '@playwright/test';
-import { mockDeviceAccount } from './account-fixture';
-import { buildReport, mockSite } from './mocks';
+import { mockDeviceAccount, mockMarketLogin } from './account-fixture';
+import { buildReport, directory, mockSite } from './mocks';
+import { readFileSync } from 'node:fs';
 
 function fixture(market: 'TW' | 'US', count = 6) {
   const report = buildReport(20);
@@ -83,6 +84,49 @@ test('[VALUATION-BASIS] labels positive TTM beside an annual loss without changi
   await expect(aamePe.locator('.pe-value')).toHaveText('4.4');
   await expect(annualPe.locator('.pe-value')).toHaveText('5.0');
   await expect(negativeTtm).toHaveCount(0);
+});
+
+test('[VALUATION-BASIS] US TTM sign evidence agrees across filtering, chart and financials', async ({ page }) => {
+  await mockDeviceAccount(page);
+  await mockMarketLogin(page);
+  const data = fixture('US', 3);
+  const rows = data.group.items as { symbol: string }[];
+  rows[0]!.symbol = 'FLY';
+  rows[1]!.symbol = 'AMBQ';
+  rows[2]!.symbol = 'NVDA';
+  const sign = { periodEnd: '2026-09-30', status: 'unavailable', reason: 'source-quality', yahooEps: .69 };
+  const quote = { source: 'Yahoo Finance', epsAnnual: 20, fiscalYear: 2025, asOf: '2026-10-08' };
+  const items = {
+    FLY: { ...quote, epsTtm: null, ttmSign: sign },
+    AMBQ: { ...quote, epsTtm: -1.69, ttmSign: { ...sign, status: 'verified', reason: 'opposite-sign', yahooEps: .06 } },
+    NVDA: { ...quote, epsTtm: 20 },
+  };
+  await setup(page, { ...data, valuation: { ...data.valuation, items } });
+  await page.route('**/atlas/symbols/directory.json', route => route.fulfill({ json: {
+    ...directory, items: [...directory.items, ['FLY', 'Firefly Aerospace', 'NASDAQ'], ['AMBQ', 'Ambiq Micro', 'NYSE']],
+  } }));
+  const history = JSON.parse(readFileSync(new URL('../tests/fixtures/financials/us-full.json', import.meta.url), 'utf8'));
+  // The financials fixture alone can show a positive historical current point.
+  // Its current headline must respect the same sign decision as the chart header.
+  await page.route('**/report/financials/FLY.json', route => route.fulfill({ json: { ...history, symbol: 'FLY' } }));
+  await page.goto(`./?page=screener&group=${data.group.key}`);
+  const fly = page.locator('.screener-row', { hasText: 'FLY' }).locator('.row-pe');
+  await expect(fly).toHaveAttribute('title', '近四季 EPS 來源不一致');
+  await expect(fly.locator('.row-pe-none')).toHaveText('—');
+  await expect(page.locator('.screener-row', { hasText: 'AMBQ' }).locator('.row-pe .pe-loss')).toHaveText('虧損');
+  await page.goto(`./?page=screener&group=${data.group.key}&f=pe::20`);
+  await expect(page.locator('.screener-row')).toHaveCount(1);
+  await expect(page.locator('.screener-row')).toContainText('NVDA');
+
+  await page.goto('./?page=chart&symbol=FLY&tf=1D');
+  await expect(page.getByTestId('header-quote').locator('b')).not.toHaveText('—');
+  await page.getByTestId('valuation-help-toggle').click();
+  await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('近四季 EPS 來源不一致');
+  await expect(page.getByTestId('valuation').locator('div').filter({ hasText: 'TTM' }).locator('dd')).toHaveText('—');
+
+  await page.goto('./?page=financials&symbol=FLY');
+  const river = page.locator('details[data-group="pe-river"] > summary');
+  await expect(river).toContainText('近四季本益比：—（近四季 EPS 來源不一致）');
 });
 
 for (const market of ['TW', 'US'] as const) {

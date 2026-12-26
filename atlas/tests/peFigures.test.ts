@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { getPeFigures, screenerPeValue } from '../src/app/dataSources';
+import { getPeFigures, getScreenerPeFigures, screenerPeValue } from '../src/app/dataSources';
 import { ValuationProvider } from '../src/fundamentals/ValuationProvider';
+import { parseFinancials } from '../src/fundamentals/FinancialHistory';
 
 // Record shapes as deployed in docs/atlas/valuation/{us,tw}.json (2026-10-09), plus 2317.TW after the
 // annual EPS supplement (annualSource) has been merged.
@@ -91,4 +92,37 @@ it('uses optional build-time financial EPS for all consumers and preserves legac
   expect(legacy).toMatchObject({ pe: 20, peTtm: 12, reason: null });
   expect(legacy.peTtmMissing).toBe(false);
   expect(screenerPeValue(legacy)).toBe(12);
+});
+
+it('uses the published US sign decision for a stock header and the whole screener, never the annual fallback', async () => {
+  const asOf = '2026-12-26';
+  const block = { epsTtm: null, epsAnnual: 4, asOf, source: 'Yahoo Finance', fiscalYear: 2025 };
+  const unavailable = { status: 'unavailable', periodEnd: '2026-09-30', reason: 'source-quality', yahooEps: .41 };
+  const provider = new ValuationProvider('/valuation/', { fetcher: async () => new Response(JSON.stringify({ version: 1, market: 'US', items: {
+    FLY: { ...block, ttmSign: { ...unavailable, yahooEps: .69 } },
+    HLIT: { ...block, ttmSign: unavailable },
+    RDZN: { ...block, ttmSign: { ...unavailable, yahooEps: .2 } },
+    AMBQ: { ...block, epsTtm: -1.69, ttmSign: { ...unavailable, status: 'verified', reason: 'opposite-sign', yahooEps: .06 } },
+    PD: { ...block, epsTtm: 2.02 },
+  } })) });
+  const items = ['FLY', 'HLIT', 'RDZN', 'AMBQ', 'PD'].map(symbol => ({ symbol, close: 100 }));
+  const listed = await getScreenerPeFigures(items, 'US', provider);
+  for (const { symbol, close } of items) {
+    // Even a separately loaded four-quarter history must not re-introduce an
+    // unverified sign/annual fallback after the producer publishes its decision.
+    const local = parseFinancials({ symbol, market: 'US', currency: 'USD', quarterly: {
+      end: ['2025-12-31', '2026-03-31', '2026-06-30', '2026-09-30'],
+      fy: [2025, 2026, 2026, 2026], fq: [4, 1, 2, 3], src: ['sec', 'sec', 'sec', 'sec'],
+      values: { epsDiluted: [.9, .9, .9, .9] },
+    } });
+    if (local.status !== 'ok') throw new Error(local.status);
+    const { peTtm, peTtmLoss, peTtmMissing } = await getPeFigures(symbol, close, provider.getValuation.bind(provider),
+      { priceDay: '2026-12-24', history: symbol === 'PD' ? null : local.data });
+    const row = listed?.[symbol];
+    expect(row).toMatchObject({ peTtm, peTtmLoss, peTtmMissing });
+    if (symbol === 'PD') expect(screenerPeValue(row)).toBe(49.50);
+    else expect(screenerPeValue(row)).toBeNull();
+    if (symbol === 'AMBQ') expect(row).toMatchObject({ peTtmLoss: true, peTtmMissing: false });
+    else if (symbol !== 'PD') expect(row).toMatchObject({ pe: 25, peTtmLoss: false, peTtmMissing: true, reason: '近四季 EPS 來源不一致' });
+  }
 });
