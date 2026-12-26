@@ -180,7 +180,8 @@ def calendar_for(name, year):
 
 def expected_date(source, now):
     if source.path == research.WORLD_PATH and source.calendar == "24/5":
-        return research.world_expected_date(now, source.publish_minutes / 60)
+        is_session = research.cny_market_session if source.id == "world-usdcny" else research.weekday_session
+        return research.world_expected_date(now, source.publish_minutes / 60, is_session)
     cal = calendar_for(source.calendar, now.year)
     today = now.astimezone(cal.tz).date()
     sessions = cal.sessions_in_range(today - timedelta(days=40), today)
@@ -226,7 +227,10 @@ def lag_days(source, data_date, expected):
     cal = calendar_for(source.calendar, date.fromisoformat(expected).year)
     if data_date >= expected:
         return 0
-    return len(cal.sessions_in_range(date.fromisoformat(data_date) + timedelta(days=1), expected))
+    sessions = cal.sessions_in_range(date.fromisoformat(data_date) + timedelta(days=1), expected)
+    if source.id == "world-usdcny":
+        return sum(research.cny_market_session(day.date()) for day in sessions)
+    return len(sessions)
 
 
 def select(document, field):
@@ -446,7 +450,14 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                                         f"正常容許 {source.normal_delay} 個交易日）。")
                 else:
                     result["status"] = "stale"
-                    result["reason"] = "來源本次更新失敗，沿用舊資料；" + result["reason"]
+                    if source.id == "world-usdcny" and not series.get("checkedAt"):
+                        stalled = series.get("stalledThrough")
+                    else:
+                        stalled = None
+                    if isinstance(stalled, str) and day < stalled <= today and date.fromisoformat(stalled).isoformat() == stalled:
+                        result["reason"] = research.cny_stagnation_note(stalled) + result["reason"]
+                    else:
+                        result["reason"] = "來源本次更新失敗，沿用舊資料；" + result["reason"]
             elif upstream == "unavailable":
                 history_reason = "upstream-unavailable"
                 result["status"] = "missing"

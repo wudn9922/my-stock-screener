@@ -45,7 +45,7 @@ export interface Quote {
    * Must be freshly observed in this same symbol's current session by the supplying adapter. */
   tradingPause?: { reason: 'TW_LIMIT_LOCKED' | 'US_LULD_HALTED'; observedAt: number };
   /** Validated daily research manifest; neither its calendar anchor nor fetchedAt is a trade time. */
-  researchSession?: Pick<WorldAsset, 'asOf' | 'status' | 'pendingClose'>;
+  researchSession?: Pick<WorldAsset, 'asOf' | 'status' | 'pendingClose' | 'stalledThrough'>;
   indexObservation?: IndexObservation;
   symbol: string;
   price: number;

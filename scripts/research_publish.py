@@ -207,6 +207,9 @@ def overlay(artifacts, dest, records_root=None):
                 name = asset["symbol"] + ".csv"
                 existing = Path(records_root or ROOT / "data" / "world") / name
                 candidate = folder / "_records" / name
+                if (name == "FX-USDCNY.csv" and existing.exists()
+                        and not candidate.read_bytes().startswith(existing.read_bytes())):
+                    raise ValueError("Refusing to rewrite retained USD/CNY CSV rows")
                 if existing.exists() and not {r[0] for r in read_csv(existing)} <= {
                     r[0] for r in read_csv(candidate)
                 }:

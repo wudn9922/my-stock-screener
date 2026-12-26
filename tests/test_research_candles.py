@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 import _test_paths  # noqa: F401  (legacy unittest and fixture CLIs)
 import research_candles
+from research_freshness import cny_market_session
 from research_candles import ASSETS, parse_ohlc, save_csv, read_csv, build_world_candles
 from research_io import SourceError, read
 from research_publish import stage, overlay
@@ -522,7 +523,10 @@ class CandleSources(unittest.TestCase):
                 record = read_csv(data / (asset[2] + ".csv"))
                 bars = json.loads((out.parent / f"candles/{key}.json").read_text())["bars"]
                 dates = [r[0] for r in record]
-                self.assertEqual(latest in dates, asset[2].startswith("FX-"), key)
+                is_fx_day = asset[2].startswith("FX-") and (
+                    key != "usdcny" or cny_market_session(date.fromisoformat(latest))
+                )
+                self.assertEqual(latest in dates, is_fx_day, key)
                 self.assertEqual(bars, record, key)
 
     def test_london_finished_session_invalid_latest_and_weekend_carry(self):
@@ -616,7 +620,13 @@ class CandleSources(unittest.TestCase):
             self.assertEqual(hashlib.sha256(body).hexdigest(), a["candleSha256"])
             rows = json.loads(body)["bars"]
             self.assertGreater(len(rows), 1000)
-            self.assertEqual(rows, read_csv(root / "data/world" / (symbol + ".csv")))
+            archived = read_csv(root / "data/world" / (symbol + ".csv"))
+            if key == "usdcny" and "stagnantDates" in a:
+                # Source marks alter only the derived view, never the recorded CSV.
+                self.assertEqual(rows, [r for r in archived if r[0] not in a["stagnantDates"]
+                                        and cny_market_session(date.fromisoformat(r[0]))])
+            else:
+                self.assertEqual(rows, archived)
             for _, o, h, l, c, _ in rows:
                 self.assertGreaterEqual(h, max(o, c, l))
                 self.assertLessEqual(l, min(o, c, h))
