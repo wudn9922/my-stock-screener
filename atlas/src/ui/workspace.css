@@ -2321,6 +2321,8 @@
     color: var(--text-2);
     font-family: var(--font-ui);
   }
+  /* An ETF has only the help button behind the stamp: no dot before nothing. */
+  .ws-header-compact .ws-meta-item:has(+ .ws-help-only)::after { content: none; }
   /* The delayed source timestamp already follows the delayed-quote badge. Keep the quote
      time, Taipei zone and both valuation figures together without consuming a chart row. */
   .ws-header-compact .ws-delayed-stamp .ws-meta-item::after,

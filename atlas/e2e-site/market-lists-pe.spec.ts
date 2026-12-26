@@ -392,6 +392,10 @@ test('confirmed Taiwan ETF does not fetch company EPS or promise a stock P/E cha
   const fund = page.getByRole('region', { name: '0050.TW 本益比走勢' });
   await expect(fund).toHaveCount(0);
   await expect(fund.getByRole('button', { name: '重新載入本益比' })).toHaveCount(0);
+  // Only the help button follows the quote time, so no separator dot is drawn for it.
+  await expect(page.getByTestId('valuation-help-toggle')).toBeVisible();
+  expect(await page.locator('.ws-price-meta .ws-meta-item').evaluateAll(items => items.map(item => getComputedStyle(item, '::after').content)
+    .slice(-2).filter(content => content.includes('·')))).toEqual([]);
   await page.getByTestId('valuation-help-toggle').click();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toBeVisible();
   await expect(page.getByRole('region', { name: '本益比說明', exact: true })).toContainText('ETF 持有一籃子資產');

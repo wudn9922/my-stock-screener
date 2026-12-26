@@ -264,7 +264,8 @@ test('340px quarterly statements and cash flow explain horizontal scrolling and 
   for (const statement of ['損益表', '資產負債', '現金流']) {
     await page.getByRole('group', { name: '報表', exact: true }).getByRole('button', { name: statement, exact: true }).click();
     await expect(hint).toContainText('左右滑動查看其他季度');
-    await hint.scrollIntoViewIfNeeded();
+    // Scrolling "if needed" stops at a whole pixel: a hint 0.33 px below the edge would stay there and measure 0.990.
+    await hint.evaluate(element => element.scrollIntoView({ block: 'center' }));
     await expect(hint).toBeInViewport({ ratio: 1 });
     await expect(scroller).toHaveAttribute('aria-describedby', (await hint.getAttribute('id'))!);
     await expect(table.locator('thead th').nth(1)).toContainText('Q');
