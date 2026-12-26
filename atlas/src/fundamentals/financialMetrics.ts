@@ -49,6 +49,8 @@ export interface MetricResult {
   reported?: number | null;
   /** Source of the directly used diluted EPS (of the original input when this metric is adjusted). */
   epsDisclosure?: EpsDisclosure;
+  /** EPS only: the year minus three quarters, and another calculation says something clearly different. */
+  doubtful?: boolean;
 }
 
 export interface MetricContext {
@@ -271,6 +273,7 @@ function result(
     notes: extra.notes ?? [],
     ...(extra.reason ? { reason: extra.reason } : {}),
     ...(extra.abnormal ? { abnormal: true } : {}),
+    ...(extra.doubtful ? { doubtful: true } : {}),
     ...(extra.oiField ? { oiField: extra.oiField } : {}),
     ...(extra.comparable !== undefined ? { comparable: extra.comparable } : {}),
     ...(extra.reported !== undefined ? { reported: extra.reported } : {}),
@@ -421,6 +424,7 @@ export function eps(ctx: MetricContext, index: number): MetricResult {
     comparable: restated,
     reported: reported.value,
     epsDisclosure: reported.epsDisclosure,
+    doubtful: reported.doubtful,
   });
 }
 
@@ -429,6 +433,9 @@ export function epsReported(ctx: MetricContext, index: number): MetricResult {
   return reportedEps(ctx, index);
 }
 
+const DIFFERENCE_Q4_NOTE = '還沒取得公司公布的第四季 EPS，先用全年減前三季推算，可能差一兩美分';
+const DOUBTFUL_Q4_NOTE = '這格可能不準：還沒取得公司公布的第四季 EPS，先用全年減前三季推算，但和「淨利 ÷ 股數」的結果差距偏大。會優先改用公司公布的數字';
+
 function reportedEps(ctx: MetricContext, index: number): MetricResult {
   const diluted = at(ctx, 'epsDiluted', index);
   if (diluted !== null) {
@@ -436,6 +443,13 @@ function reportedEps(ctx: MetricContext, index: number): MetricResult {
     const epsDisclosure = quality?.epsDilutedSource
       ? { source: quality.epsDilutedSource, end: quality.epsDilutedEnd ?? null }
       : undefined;
+    const difference = ctx.kind === 'quarterly' ? ctx.series.q4EpsDifference?.[index] : null;
+    if (difference)
+      return result(diluted, '全年稀釋 EPS − 前三季稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], {
+        basis: 'derived',
+        notes: [difference === 'doubtful' ? DOUBTFUL_Q4_NOTE : DIFFERENCE_Q4_NOTE],
+        doubtful: difference === 'doubtful',
+      });
     return result(diluted, '稀釋 EPS', [input(FIELD_LABELS.epsDiluted, diluted, 'eps')], { epsDisclosure });
   }
   const basic = at(ctx, 'epsBasic', index);

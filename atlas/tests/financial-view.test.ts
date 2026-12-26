@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseFinancials } from '../src/fundamentals/FinancialHistory';
-import { barLayout, barPath, labelPlan, labelWidth } from '../src/ui/financials/barGeometry';
+import { barLayout, barPath, labelPlan, labelsThatFit, labelWidth } from '../src/ui/financials/barGeometry';
 import {
   buildView,
   cagrText,
@@ -190,6 +190,12 @@ describe('bar geometry', () => {
     expect(labelPlan(wide, 30, 'all', [-12345, 12345, 22345], null).indices).toEqual(new Set([2, 0]));
     const quarterly = labelPlan(['1', '5', '2', '9', '3'], 28, 'extremes', [1, 5, 2, 9, 3], 1);
     expect([...quarterly.indices].sort()).toEqual([0, 1, 3, 4]);
+  });
+
+  it('leaves out a label that would touch a more important one', () => {
+    const labels = [0, 20, 40, 100].map((x) => ({ x, width: 30 }));
+    expect(labelsThatFit(labels, [3, 2, 1, 0])).toEqual(new Set([3, 2, 0]));
+    expect(labelsThatFit(labels, [1, 3, 2, 0])).toEqual(new Set([1, 3]));
   });
 });
 
