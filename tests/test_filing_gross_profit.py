@@ -128,6 +128,16 @@ class TestGrossProfit(unittest.TestCase):
         self.assertNotIn("grossReview", d["annual"])
         self.assertEqual(len(rev), 2)
 
+    def test_verified_filing_replaces_vendor_field_source_and_preserves_other_cells(self):
+        d = doc()
+        d["annual"]["src"] = ["yahoo"]
+        d["annual"]["fieldSrc"] = [{"revenue": "sec", "grossProfit": "yahoo"}]
+        raw = payload(1839285, Revenues=[fact(13891000)], CostOfRevenue=[fact(12001000)], GrossProfit=[fact(1235000000)])
+        apply(d,raw)
+        self.assertEqual(d["annual"]["fieldSrc"], [{"revenue": "sec", "grossProfit": "sec"}])
+        self.assertEqual(d["annual"]["src"], ["yahoo"])
+        self.assertFalse(apply(d,raw)[1])
+
     def test_taiwan_financial_formats_ordinary_no_gross_or_fallback(self):
         for symbol in ("6005.TW", "2855.TW", "6016.TWO"):
             with self.subTest(symbol=symbol):
@@ -143,6 +153,15 @@ class TestGrossProfit(unittest.TestCase):
         self.assertIn(("grossProfit", 0), fm.hits_of("pl", "GrossProfit", "營業毛利(毛損)"))
         self.assertTrue(gate.noncommercial("Investment Bankers/Brokers/Service", "US", "6211"))
         self.assertFalse(gate.noncommercial("Investment Bankers/Brokers/Service", "US", "6231"))
+        # Nasdaq includes many actual insurance agencies in Specialty Insurers.
+        self.assertFalse(gate.noncommercial("Specialty Insurers", "US", None))
+        self.assertFalse(gate.noncommercial("Specialty Insurers", "US", "6411"))
+        self.assertTrue(gate.noncommercial("Specialty Insurers", "US", "6361"))
+        for cik in ("913760", "1954269", "1997464"):
+            self.assertTrue(gate.noncommercial("Investment Bankers/Brokers/Service", "US", "6200", cik=cik))
+            self.assertTrue(gate.BROKER_FILING[cik].startswith("https://www.sec.gov/Archives/edgar/data/"))
+        self.assertFalse(gate.noncommercial("Investment Bankers/Brokers/Service", "US", "6200", cik="1674310"))  # an exchange
+        self.assertFalse(gate.noncommercial("Investment Bankers/Brokers/Service", "US", "6221"))  # not alone proof of securities brokerage
 
     def test_insurance_agency_with_filed_gross_is_not_an_insurer(self):
         pages = {"2025Q4:otc": {"5878": {"revenue": [213, "營業收入"], "costOfRevenue": [111, "營業成本"],
@@ -310,5 +329,31 @@ class TestGrossProfit(unittest.TestCase):
         with TemporaryDirectory() as td:
             path = Path(td)/"q.zip"
             with zipfile.ZipFile(path, "w") as z:
-                z.writestr("sub.txt", "cik\tfiled\tform\tsic\n123\t20260502\t10-Q\t6211\n123\t20250210\t10-K\t1111\n")
-            self.assertEqual(issuer_sics(path), {"123": ["20260502", "6211"]})
+                z.writestr("sub.txt", "cik\tfiled\tform\tsic\n123\t20260502\t10-Q\t6211\n123\t20250210\t10-K\t1111\n"
+                           "456\t20260630\t6-K\t6211\n")
+            self.assertEqual(issuer_sics(path), {"123": ["20260502", "6211"], "456": ["20260630", "6211"]})
+
+
+class SicBootstrapTest(unittest.TestCase):
+    def test_latest_year_fills_one_archive_per_idle_run_without_reprocessing_eps(self):
+        import fill_us_class_eps as step
+        from datetime import datetime, timezone
+        now = datetime(2026, 12, 26, tzinfo=timezone.utc)
+        names = step.quarters(now.date())
+        store = step.empty_store()
+        store["done"] = {n: {"on":"2026-11-01", "companies":123} for n in names}
+        ask = []
+        def fetch(url, _who, target, *_):
+            ask.append(url.split("/")[-1])
+            with zipfile.ZipFile(target,"w") as z:
+                z.writestr("sub.txt", "cik\tfiled\tform\tsic\n123\t20260630\t6-K\t6211\n")
+        with patch.object(step,"download",side_effect=fetch), patch.object(step.classes,"read_quarter") as eps:
+            for expected in names[:4]:
+                prior = len(ask)
+                step.read_new_quarters(store, {}, "test", now, lambda:None)
+                self.assertEqual(ask[prior:], [expected + ".zip"])
+                self.assertEqual(store["done"][expected], {"on":"2026-11-01", "companies":123,"sicRead":True})
+            step.read_new_quarters(store,{}, "test",now,lambda:None)
+            self.assertEqual(len(ask),4)
+            eps.assert_not_called()
+        self.assertEqual(store["industrySic"],{"123":["20260630","6211"]})

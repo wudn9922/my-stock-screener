@@ -82,7 +82,7 @@ def issuer_sics(quarter):
             return out
         for line in lines:
             row = line.decode("utf-8", "replace").rstrip("\r\n").split("\t")
-            if row[at["form"]].removesuffix("/A") not in {"10-Q", "10-K", "20-F", "40-F"}:
+            if row[at["form"]].removesuffix("/A") not in {"10-Q", "10-K", "20-F", "40-F", "6-K"}:
                 continue
             cik, sic, filed = (row[at[k]] for k in ("cik", "sic", "filed"))
             if cik.isdigit() and sic.isdigit() and len(sic) == 4:
@@ -95,12 +95,14 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
     """Read the data sets the store does not know → how many. The first real failure ends the run's downloads."""
     stop, read, names = clock() + budget, 0, quarters(now.date())
     slowest = 0
-    # Bootstrap just the newest already-published quarter once. Do not reset the
-    # class-EPS ledger or request the 15-year history again. Same time budget.
-    bootstrap = None if "industrySic" in store else next((n for n in names if n in store["done"]), None)
-    for name in names:
-        if name in store["done"] and name != bootstrap:
-            continue
+    # The 20-F for many brokers arrives only once per year. Reuse newly read
+    # SEC sets first; for a long-established EPS cache populate at most one
+    # of the most recent four quarters on an otherwise idle run, never all 15 years.
+    unseen = [n for n in names if n not in store["done"]]
+    bootstrap = next((n for n in names[:4] if n in store["done"] and not store["done"][n].get("sicRead")), None)
+    for name in unseen + ([bootstrap] if bootstrap else []):
+        if name == bootstrap and read:
+            break
         started = clock()
         if started + slowest >= stop:
             break
@@ -108,7 +110,7 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
             target = Path(folder) / "quarter.zip"
             try:
                 download(DATA_URL.format(quarter=name), user_agent, target, opener, clock)
-                found, newest = classes.read_quarter(target, ciks)
+                found, newest = classes.read_quarter(target, ciks) if name != bootstrap else ({}, {})
                 sics = issuer_sics(target)
             except urllib.error.HTTPError as error:
                 error.close()
@@ -123,12 +125,16 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
         registry = store.setdefault("industrySic", {})
         for cik, receipt in sics.items():
             registry[cik] = max(registry.get(cik, ["", ""]), receipt)
-        bootstrap = None
+        if name == bootstrap:
+            # Don't change when the EPS data were read or how many companies it yielded.
+            store["done"][name]["sicRead"] = True
+            save()
+            break
         for cik, filings in found.items():
             store["companies"].setdefault(str(cik), {}).update(filings)
         for cik, report in newest.items():
             store["newest"][str(cik)] = max(store["newest"].get(str(cik), ["", ""]), report)
-        store["done"][name] = {"on": now.date().isoformat(), "companies": len(found)}
+        store["done"][name] = {"on": now.date().isoformat(), "companies": len(found), "sicRead": True}
         save()
         read += 1
         slowest = max(slowest, clock() - started)

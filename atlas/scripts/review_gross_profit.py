@@ -63,7 +63,17 @@ def mops_formats(pages):
     return out
 
 
-def noncommercial(industry, market, sic=None, tw_format=None):
+# SEC SIC 6200 mixes exchanges, brokers and infrastructure firms: unlike 6211 it
+# cannot determine the format by itself. Only classify these reviewed consolidated
+# issuer businesses, with the original 10-K/20-F as the auditable receipt.
+BROKER_FILING = {
+    "913760": "https://www.sec.gov/Archives/edgar/data/913760/000091376026000049/intl-20260930.htm",
+    "1954269": "https://www.sec.gov/Archives/edgar/data/1954269/000121390026083626/ea0298842-20f_garden.htm",
+    "1997464": "https://www.sec.gov/Archives/edgar/data/1997464/000199746426000018/mar-20251231.htm",
+}
+
+
+def noncommercial(industry, market, sic=None, tw_format=None, cik=None):
     # Never use the financial-sector-format quality flag: it can mean only that
     # operating income was missing. Real estate, financial technology etc. have gross profit.
     if market == "TW":
@@ -72,6 +82,8 @@ def noncommercial(industry, market, sic=None, tw_format=None):
         return ("金融保險" in industry and tw_format == "financial") or industry in {
             "證券", "證券業", "金融控股", "金融控股業", "保險業"}
     if sic:
+        if sic == "6200" and str(cik).lstrip("0") in BROKER_FILING:
+            return True
         # SEC 6211 = security brokers/dealers; 6712 = bank holding companies;
         # don't classify farms or exchange/data vendors from a name or the very
         # broad Nasdaq "Investment Bankers/Brokers/Service" category.
@@ -80,7 +92,7 @@ def noncommercial(industry, market, sic=None, tw_format=None):
             return True
         if sic in {"6411", "6231"}:   # insurance agents and exchange operators can file real gross profit
             return False
-    return industry in ("Life Insurance", "Specialty Insurers", "Property-Casualty Insurers",
+    return industry in ("Life Insurance", "Property-Casualty Insurers",
                         "Accident &Health Insurance", "Major Banks", "Commercial Banks", "Banks",
                         "Savings Institutions")
 
@@ -159,8 +171,8 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
     symbol, market = document["symbol"], document["market"]
     unresolved_format = (not industry and not sic) or (
         market == "TW" and "金融保險" in industry and tw_format is None) or (
-        market == "US" and industry == "Investment Bankers/Brokers/Service" and sic is None)
-    finance = noncommercial(industry, market, sic, tw_format) or (
+        market == "US" and industry in ("Investment Bankers/Brokers/Service", "Specialty Insurers") and sic is None)
+    finance = noncommercial(industry, market, sic, tw_format, cik) or (
         unresolved_format and document.get("grossProfitNotApplicable", False))
     changed, events = False, []
     if finance and not document.get("grossProfitNotApplicable"):
@@ -189,6 +201,7 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         blocked = tuple(f for f, v in zip(gp.FIELDS, current, strict=True) if v is None and (kind, end, f) in quarantined)
         if finance:
             d = gp.Decision("format", "financial-statement-no-gross-line", source="; ".join(x for x in (industry, f"SEC SIC {sic}" if sic else "",
+                             BROKER_FILING.get(str(cik).lstrip("0"), "") if sic == "6200" else "",
                              "MOPS financial format" if tw_format == "financial" else "") if x))
         elif blocked:
             # Do not resurrect any cross-version/currency field, even if a
@@ -268,6 +281,13 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
             if before == new:
                 continue
             sec["values"].setdefault(field, [None] * len(sec["end"]))[i] = new
+            if gp.number(new) and d.category in ("revenue", "cost", "gross"):
+                # A proved correction must not continue to advertise the
+                # vendor of the superseded number as its field-level source.
+                origin = "sec" if d.source.startswith("https://www.sec.gov/") else "mops" if d.source == "MOPS/t163sb04" else None
+                field_src = gp.cell(sec, "fieldSrc", i) or {}
+                if origin and field_src.get(field, gp.cell(sec, "src", i) or "yahoo") != origin:
+                    sec.setdefault("fieldSrc", [None] * len(sec["end"]))[i] = {**field_src, field: origin}
             changed = True
             ledger = document.setdefault("quality", {}).setdefault("revisions", [])
             receipt = {"kind": gp.KIND, "period": kind, "end": end, "field": field, "old": before,
