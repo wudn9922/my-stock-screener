@@ -37,6 +37,20 @@ describe("financial statement audit", () => {
     expect(financialsAuditSchema.safeParse({ ...audit, lanes: [lane("us"), { ...foreign, shortHistory: [] }, unchecked] }).success).toBe(false);
   });
 
+  it("lists the 50 largest of a long short-history list", () => {
+    const row = (_: unknown, i: number): [string, number, number] => [`S${i}`, 6, 11];
+    const foreign = { ...lane("foreign"), groups: { ...lane("foreign").groups, complete: 0, short: 503 } };
+    const total = foreign.groups.complete + foreign.groups.queued + foreign.groups.none + foreign.groups.stuck + 503;
+    const at = (n: number) => ({ ...audit, lanes: [lane("us"), { ...foreign, total, shortHistory: Array.from({ length: n }, row) }, unchecked] });
+    for (const listed of [50, 503]) {     // a report made before the limit lists all 503
+      const html = render(at(listed));
+      expect(html).toContain("歷史太短的季報公司（市值最大的 50 家）");
+      expect(html).toContain("<b>S49</b>");
+      expect(html).not.toContain("<b>S50</b>");
+    }
+    expect(financialsAuditSchema.safeParse(at(49)).success).toBe(false);
+  });
+
   it("shows an unchecked market as unchecked, never as zero gaps", () => {
     const html = render({ ...audit, lanes: [unchecked, { ...unchecked, id: "us" }, { ...unchecked, id: "foreign", total: null }] });
     expect(html.match(/尚未檢查/g)).toHaveLength(3);
