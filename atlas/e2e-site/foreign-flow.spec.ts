@@ -1042,7 +1042,9 @@ test('[foreign-flow] quota and empty do not appear as zero; hidden listed indica
   if (!await control.isVisible()) await page.locator('.chart-toolbar').getByRole('button', { name: '管理指標', exact: true }).click();
   await control.uncheck();
   await expect(flow).toHaveCount(0);
-  await page.reload();
+  // A document reload alone is not a mounted, signed-in chart. Wait for its own
+  // fresh quote, not the private request the disabled indicator must never send.
+  await Promise.all([page.waitForResponse('**/market-chart?quotes=*'), page.reload()]);
   await expect(page.getByTestId('ohlc-header')).toContainText('O ');
   await expect(flow).toHaveCount(0);
   expect(requests).toBe(2);
@@ -1150,7 +1152,10 @@ test('[foreign-flow] a denial follows the signed-in account across stocks, not t
   }, [id, token] as const);
   const flow = page.getByRole('region', { name: '外資買賣超' });
   try {
-    await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+    // Establish A's real response and chart before checking its readout or changing
+    // identity. A document load alone can precede the lazy chart and pane.
+    await Promise.all([page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.goto('./?page=chart&symbol=2330.TW&tf=1D')]);
+    await expect(page.getByTestId('ohlc-header')).toContainText('O ');
     await expect(flow.locator('.foreign-pane-readout')).toContainText('+65,432 張');
     await Promise.all([page.waitForRequest('**/market-chart?listedFlow=2330.TW'), identity(SECOND_USER_ID, 'token-B')]);
     await expect(flow.getByRole('status')).toHaveText('上市外資買賣超載入中…');
@@ -1178,7 +1183,8 @@ test('[foreign-flow] a private endpoint 401 shows the permission notice without 
     return route.fulfill({ status: 401, json: { code: 'LOGIN_REQUIRED' } });
   });
   const flow = page.getByRole('region', { name: '外資買賣超' });
-  await page.goto('./?page=chart&symbol=2330.TW&tf=1D');
+  const [refused] = await Promise.all([page.waitForResponse('**/market-chart?listedFlow=2330.TW'), page.goto('./?page=chart&symbol=2330.TW&tf=1D')]);
+  expect(refused.status()).toBe(401);
   await expect(flow).toContainText('授權待確認');
   await expect(flow.getByRole('button', { name: '重試' })).toHaveCount(0);
   await switchStock(page, '2317.TW');
