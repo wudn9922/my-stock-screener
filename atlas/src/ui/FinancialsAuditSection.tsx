@@ -24,7 +24,14 @@ function Lane({ lane }: { lane: FinancialsAudit["lanes"][number] }) {
       {!lane.groups || !lane.reasons ? <p>第一次檢查還沒完成，目前不知道有沒有缺口。</p> : <>
         <dl className="financials-audit-counts">
           {groups.map(([key, label]) => <div key={key}><dt>{label}</dt><dd>{number(lane.groups![key])}</dd></div>)}
+          {!!lane.groups.short && <div><dt>歷史太短</dt><dd>{number(lane.groups.short)}</dd></div>}
         </dl>
+        {!!lane.shortHistory?.length && <HelpDisclosure label="歷史太短的季報公司">
+          <p>至少需有 12 份季報、3 份年報；只計有營收及淨利的期間。</p>
+          <ul className="financials-audit-stuck">
+            {lane.shortHistory.map(([symbol, q, y]) => <li key={symbol}><b>{symbol}</b><span>{q} 季、{y} 年</span></li>)}
+          </ul>
+        </HelpDisclosure>}
         <p>
           補件紀錄 {lane.checkedOn}
           {lane.before && ` · 排隊 ${lane.before.date.slice(5).replace("-", "/")} 時 ${number(lane.before.queued)} 檔，現在 ${number(lane.groups.queued)} 檔`}
