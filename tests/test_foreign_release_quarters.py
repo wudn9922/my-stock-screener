@@ -152,7 +152,7 @@ class FillTests(unittest.TestCase):
         self.proven = read(filings())[0]
 
     def test_missing_quarters_are_added_and_marked(self):
-        document, filled, refused = step.fill(stored([("2020-03-31", 1848 * M, 1 * M)]), "SPOT", self.proven, NOW)
+        document, filled, refused = step.fill(stored([("2020-03-31", 1848 * M, 1 * M)]), "SPOT", self.proven, NOW, self.proven)
         quarterly = document["quarterly"]
         self.assertEqual(refused, {})
         self.assertEqual(len(filled), 8)
@@ -163,22 +163,35 @@ class FillTests(unittest.TestCase):
         self.assertNotIn("subtracted", quarterly[step.COLUMN][6])
         self.assertIsNone(quarterly[step.COLUMN][8])
         self.assertNotIn("epsDiluted", quarterly["values"])
-        self.assertEqual(step.fill(document, "SPOT", self.proven, NOW)[1], [])
+        self.assertEqual(step.fill(document, "SPOT", self.proven, NOW, self.proven)[1], [])
+        only = step.fill(stored(), "SPOT", self.proven, NOW, {"2018-12-31"})[1]
+        self.assertEqual({end[:4] for end, _ in only}, {"2018"})
 
     def test_a_stored_number_never_changes(self):
         rows = [("2019-06-30", 1667 * M, None), ("2018-06-30", 1300 * M, -394 * M)]
-        document, _, refused = step.fill(stored(sorted(rows)), "SPOT", self.proven, NOW)
+        document, _, refused = step.fill(stored(sorted(rows)), "SPOT", self.proven, NOW, self.proven)
         self.assertEqual(refused, {"2018-12-31": "stored-differs"})
         at = document["quarterly"]["end"].index("2019-06-30")
         self.assertEqual(document["quarterly"]["values"]["netIncome"][at], -76 * M)
         self.assertEqual(document["quarterly"]["fieldSrc"][at], {"netIncome": "sec"})
         self.assertEqual(document["quarterly"]["end"].count("2018-03-31"), 0)
 
+    def test_years_with_the_profit_before_minorities_are_not_mixed_with_quarters_of_the_owners(self):
+        """JD: the announcements prove the stored year, but every stored quarter is another profit."""
+        rows = [("2019-06-30", 1667 * M, -90 * M), ("2019-09-30", 1731 * M, 220 * M)]
+        document, _, refused = step.fill(stored(rows), "SPOT", self.proven, NOW, self.proven)
+        self.assertIsNone(document)
+        self.assertEqual(set(refused.values()), {"income-basis-differs"})
+        whole = {**stored(), "secConcepts": {"netIncome": ["NetIncomeLoss", "ProfitLoss"]}}
+        self.assertEqual(set(step.fill(whole, "SPOT", self.proven, NOW, self.proven)[2].values()), {"income-basis-unproven"})
+        whole["quarterly"] = stored([("2019-06-30", None, -76 * M)])["quarterly"]
+        self.assertEqual(len(step.fill(whole, "SPOT", self.proven, NOW, self.proven)[1]), 8)
+
     def test_a_value_that_filings_refuted_does_not_come_back(self):
         document = stored([("2019-03-31", None, None)])
         document["quality"]["revisions"] = [{"kind": "foreign-filing-basis", "period": "quarterly", "end": "2019-03-31",
                                              "field": "revenue", "old": 1511 * M, "new": None, "seen": "2026-12-01"}]
-        self.assertEqual(step.fill(document, "SPOT", self.proven, NOW)[2], {"2019-12-31": "refuted"})
+        self.assertEqual(step.fill(document, "SPOT", self.proven, NOW, self.proven)[2], {"2019-12-31": "refuted"})
 
 
 class Site:

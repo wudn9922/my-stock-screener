@@ -153,22 +153,49 @@ def due(entry, of, today):
     return not entry or entry.get("of") != of or (today - date.fromisoformat(entry["on"])).days >= RETRY_DAYS
 
 
+def close(old, value, quarters):
+    return abs(old - value) <= max(SAME * abs(value), 2e-4 * abs(quarters[0][1]) + 1)
+
+
 def agrees(document, quarters):
     """No stored figure of the year differs from the printed ones."""
     for end, *amounts, _ in quarters:
         index = stored_quarter(document, end)
         for name, value in zip(FIELDS, amounts, strict=True):
             old = value_at(document, name, index)
-            if old is not None and abs(old - value) > max(SAME * abs(value), 2e-4 * abs(quarters[0][1]) + 1):
+            if old is not None and not close(old, value, quarters):
                 return False
     return True
 
 
-def fill(document, key, proven, now):
-    """→ (document or None, [(quarter end, fields)], {year end: why not}). proven: foreign_release_quarters.quarters."""
+def other_income(document, proven):
+    """
+    Why the announced net income is not the one of the stored quarters, or None. The stored years of some companies hold
+    the profit before minorities (ProfitLoss; JD), which announcements prove just as well, while their stored quarters are
+    the owners' profit: filling would mix the two in one series.
+    """
+    same = other = 0
+    for _, quarters in proven.values():
+        for end, _, income, _ in quarters:
+            index = stored_quarter(document, end)
+            old = value_at(document, "netIncome", index)
+            if old is not None and not ((document["quarterly"].get(COLUMN) or {index: None})[index]):
+                agreed = close(old, income, quarters)
+                same, other = same + agreed, other + (not agreed)
+    if other > same:
+        return "income-basis-differs"
+    whole = "ProfitLoss" in ((document.get("secConcepts") or {}).get("netIncome") or ())
+    return "income-basis-unproven" if whole and not same else None
+
+
+def fill(document, key, proven, now, asked):
+    """→ (document or None, [(quarter end, fields)], {year end: why not}) of the asked years, whose filings were all read.
+    proven: foreign_release_quarters.quarters; its other years only show which net income is stored."""
     sections, filled, refused = fin.read_sections(document), [], {}
+    if why := other_income(document, proven):
+        return None, [], {end: why for end in proven if end in asked}
     quarterly = [fin.period(p["end"], p["values"], p["src"], p["extra"]) for p in sections["quarterly"]]
-    for year, (proof, quarters) in sorted(proven.items()):
+    for year, (proof, quarters) in sorted((end, proven[end]) for end in asked if end in proven):
         if not agrees(document, quarters):
             refused[year] = "stored-differs"
             continue
@@ -200,7 +227,7 @@ def fill(document, key, proven, now):
 
 
 def ask_company(sec, cik, document, years):
-    """→ (proven, {year end: why not}) of the asked years."""
+    """→ (every proven year, {asked year end: why not})."""
     first = min(years)
     ends = quarter_ends(years)
     since = (announced.quarter_end(first, max(AROUND)) + timedelta(days=FILED_DAYS[0])).isoformat()
@@ -218,7 +245,7 @@ def ask_company(sec, cik, document, years):
         if not missing:
             break
         ends = quarter_ends(map(date.fromisoformat, missing))
-    return {end: value for end, value in found.items() if end in asked}, {end: reasons[end] for end in missing}
+    return found, {end: reasons[end] for end in missing}
 
 
 def queue(report, out, ledger, today):
@@ -269,8 +296,8 @@ def run(sec, report, out, ledger, save, now):
                 proven, missing = {}, dict.fromkeys(marks, "no-sec-ticker")
             else:
                 proven, missing = ask_company(sec, ciks[key], document, years)
-            updated, filled, refused = fill(document, key, proven, now)
-            missing = {**missing, **refused}
+            updated, filled, refused = fill(document, key, proven, now, marks)
+            missing.update(refused)
         except releases.OutOfBudget:
             return done, reasons, len(waiting) - at, "budget used"
         except releases.Forbidden:
