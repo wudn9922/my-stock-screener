@@ -79,6 +79,9 @@ export class MarketCalendarStore {
     })().finally(() => { if (this.day === day) this.loading = null; });
     return this.loading;
   }
+  /** Join an existing read without initiating another calendar request. */
+  get pendingRead(): Promise<void> | null { return this.loading; }
+
   /** Last date covered by the validated exchange calendars, not a guessed session. */
   get validThrough(): string | undefined { return this.document?.validTo; }
 

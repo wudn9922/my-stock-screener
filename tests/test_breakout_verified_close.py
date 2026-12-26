@@ -95,6 +95,18 @@ class VerifiedCloseTests(TestCase):
             fetch.return_value = rows.iloc[:1]
             self.assertEqual(self.provider.get_completed_close_quotes(["MMS"],"US",early), {})
 
+    def test_regular_us_batch_finishing_after_early_close_excludes_the_1300_quote(self):
+        session = get_us_market_decision(instant("2026-12-24T17:55:00+00:00"))
+        self.assertTrue(session.should_run)
+        self.now = instant("2026-12-24T18:00:01+00:00")
+        self.provider.get_market_quotes = Mock(return_value={
+            symbol: PriceQuote(symbol, "US", price, "yahoo_1m", stamp, _batch_received_at=self.now)
+            for symbol, price, stamp in [("NVDA", 142, "2026-12-24T18:00:00+00:00"),
+                                         ("SPY", 600, "2026-12-24T17:59:00+00:00")]
+        })
+        rows = self.provider.get_due_quotes([{"ticker": s, "market": "US"} for s in ("NVDA", "SPY")], {"US":session})
+        self.assertEqual(set(rows), {"SPY"})
+
     def test_reject_previous_day_or_fetch_time_only_in_normal_monitor(self):
         self.now = instant("2026-12-17T05:15:06+00:00")
         session = get_tw_market_decision(instant("2026-12-17T05:15:00+00:00"))

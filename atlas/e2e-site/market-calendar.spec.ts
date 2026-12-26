@@ -143,3 +143,43 @@ for (const [date, expectedBars] of [
   await panel.getByRole('button', { name: '執行回測', exact: true }).click();
   await expect(panel).toContainText(`已選用 ${expectedBars} 根已收盤 K 棒`);
 });
+
+test('US early-close NVDA hourly legend uses the native 12:30 half hour, never the mixed 13:00 row', async ({ page }) => {
+  const close = Date.parse('2026-12-24T18:00:00Z') / 1000;
+  await page.clock.install({time: new Date((close + 600) * 1000)});
+  await mockSite(page);
+  await page.route('**/my-stock-screener/report/market-calendar.json', route => route.fulfill({json:calendar}));
+  let halfReads = 0;
+  await page.route('https://edge.test/functions/v1/market-chart**', route => {
+    const query = new URL(route.request().url()).searchParams, tf = query.get('interval');
+    if (query.get('symbol') !== 'NVDA' || (tf !== '30m' && tf !== '60m')) return route.fallback();
+    if (tf === '30m') halfReads++;
+    const bar = (time: number, price: number) => [time, price, price, price, price, 100];
+    // Source observation: 12:30 native 60m has no values; 13:00 mixes in after-hours.
+    const rows = tf === '60m'
+      ? [bar(close - 12600, 140.1), bar(close - 9000, 141.0), bar(close - 5400, 141.4),
+         [close-1800, null, null, null, null, null], [close, 142.37, 142.37, 140.85, 140.85, 0]]
+      : [[close-1800, 141.52, 141.99, 141.44, 141.83, 100], [close, 142, 142, 140.85, 140.85, 0]];
+    return route.fulfill({json:{chart:{result:[{
+      meta:{...yahooChart('NVDA', tf).chart.result[0]!.meta, dataGranularity:tf,
+        regularMarketTime:close, regularMarketPrice:141.83, currentTradingPeriod:{regular:{start:close-12600,end:close}}},
+      timestamp:rows.map(r=>r[0]), indicators:{quote:[{open:rows.map(r=>r[1]),high:rows.map(r=>r[2]),
+        low:rows.map(r=>r[3]),close:rows.map(r=>r[4]),volume:rows.map(r=>r[5])}]},
+    }]}}});
+  });
+  // On WebKit the route and the lazy chart can mount at different times. Begin
+  // checking the painted legend after its actual missing-half-hour response, not at navigation.
+  await Promise.all([
+    page.waitForResponse(response => {
+      const url = new URL(response.url());
+      return url.origin === 'https://edge.test' && url.searchParams.get('symbol') === 'NVDA'
+        && url.searchParams.get('interval') === '30m' && response.ok();
+    }),
+    page.goto('./?page=chart&symbol=NVDA&tf=1H'),
+  ]);
+  const legend = page.getByTestId('ohlc-header');
+  await expect(legend).toContainText('O 141.52');
+  await expect(legend).toContainText('C 141.83');
+  await expect(legend).not.toContainText('140.85');
+  expect(halfReads).toBe(1);
+});

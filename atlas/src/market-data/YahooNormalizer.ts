@@ -19,7 +19,7 @@ import {
   SESSION_CLOSE_SOURCE_QUALIFIER,
 } from './MarketDataProvider';
 import { calendarDate, marketDateTime, sessionDate, TAIWAN_INDEX_EXCHANGES, US_SYMBOL_REGEX, type MarketProfile } from './MarketProfile';
-import { marketCalendar, type MarketCalendarStore } from './MarketCalendar';
+import { marketCalendar, type CalendarSession, type MarketCalendarStore } from './MarketCalendar';
 import { isTaiwanNativeInterval, isTaiwanIntervalStamp } from './taiwanIntradayClock';
 import { isQuarantinedBar, validKline } from './KlineIntegrity';
 // Keep malformed cells distinct from missing ones so normalization can reject
@@ -184,12 +184,95 @@ function checkUsVolumeBound(meta: YahooChartResult['meta'], bars: readonly Bar[]
     ? { session, reconciled: witness } : { session };
 }
 
+type Calendar = Pick<MarketCalendarStore, 'sessionForDate'>;
+type ChartMeta = YahooChartResult['meta'];
+
+/** Only identified NY-listed equities/ETFs use these rules. A calendar null means a known
+ * closed day, not permission to apply today's Yahoo session to a different date. */
+function usStockSessions(meta: ChartMeta, symbol: string | undefined, market: MarketProfile, calendar: Calendar) {
+  if (market.market !== 'US' || !symbol || !US_SYMBOL_REGEX.test(symbol) || meta?.symbol !== symbol ||
+      meta.currency !== 'USD' || meta.exchangeTimezoneName !== market.timezone ||
+      (meta.instrumentType !== 'EQUITY' && meta.instrumentType !== 'ETF')) return;
+  const sessions = new Map<string, CalendarSession | null | undefined>();
+  return (time: number) => {
+    const date = sessionDate(time, market);
+    if (!sessions.has(date)) {
+      let session = calendar.sessionForDate('US', date);
+      if (session === undefined && meta.currentTradingPeriod) {
+        const { start, end } = meta.currentTradingPeriod.regular;
+        const normalClose = marketDateTime(date, market.sessionCloseMinutes, market);
+        if (start === marketDateTime(date, market.sessionOpenMinutes, market) && start < end && end <= normalClose)
+          session = { open: start, close: end, earlyClose: end < normalClose };
+      }
+      sessions.set(date, session);
+    }
+    return sessions.get(date);
+  };
+}
+
+function sourceBar(result: YahooChartResult, i: number): Bar | undefined {
+  const q = result.indicators.quote[0];
+  if (!q) return;
+  const open = q.open[i], high = q.high[i], low = q.low[i], close = q.close[i], volume = q.volume?.[i];
+  if (open == null || high == null || low == null || close == null) return;
+  const bar = { time: result.timestamp[i], open, high, low, close, volume: volume ?? 0,
+    ...(volume == null ? { volumeUnknown: true as const } : {}) };
+  return validKline(bar) ? bar : undefined;
+}
+
+/** An early session can end halfway through the final hourly bucket. A separate native
+ * 30m read may supply precisely that bucket, never an estimate or a shifted 13:00 row. */
+export async function normalizeYahooHourlyResponse(raw: unknown, asOf: number, symbol: string,
+  loadHalfHour: () => Promise<unknown>, calendar: Calendar = marketCalendar): Promise<BarResult> {
+  if (!Number.isFinite(asOf) || asOf <= 0) throw new Error('Invalid Yahoo retrieval time');
+  const result = responseSchema.parse(raw).chart.result?.[0];
+  const lookup = usStockSessions(result?.meta, symbol, getMarketProfile(symbol), calendar);
+  const targets = new Set<number>(), recovered: Bar[] = [];
+  if (result && lookup && ['60m', '1h'].includes(result.meta?.dataGranularity ?? '')) {
+    const present = new Set<number>();
+    for (let i = 0; i < result.timestamp.length; i++) {
+      const time = result.timestamp[i], session = lookup(time);
+      if (!session?.earlyClose || asOf < session.close || (session.close - session.open) % 3600 !== 1800 ||
+          time < session.open || time > session.close) continue;
+      const last = session.close - 1800;
+      // Every transport supplies 30m with range=1mo, while 60m covers 3mo.
+      // Never issue an impossible supplementary read for an older gap.
+      if (asOf - last <= 32 * 86400 && !isQuarantinedBar(symbol, last, '1H')) targets.add(last);
+      if (time === last && sourceBar(result, i)) present.add(last);
+    }
+    for (const time of present) targets.delete(time);
+  }
+  if (targets.size) {
+    try {
+      const half = responseSchema.parse(await loadHalfHour()).chart.result?.[0];
+      if (half && half.meta?.dataGranularity === '30m' && half.meta.symbol === symbol &&
+          half.meta.currency === result?.meta?.currency && half.meta.exchangeTimezoneName === result?.meta?.exchangeTimezoneName &&
+          half.meta.instrumentType === result?.meta?.instrumentType) {
+        for (const time of targets) {
+          const i = half.timestamp.indexOf(time);
+          if (i < 0 || half.timestamp.lastIndexOf(time) !== i || isQuarantinedBar(symbol, time, '30m')) continue;
+          const bar = sourceBar(half, i);
+          if (bar) recovered.push(bar);
+        }
+      }
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') throw error;
+      // Optional, unavailable or unverifiable: retain the valid native hours, leave a gap.
+    }
+  }
+  return normalizeParsed(result, asOf, '1H', symbol, calendar, recovered);
+}
+
 /** Unofficial response structure stays entirely inside the provider boundary. */
 export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, timeframe?: Timeframe, expectedSymbol?: string,
   calendar: Pick<MarketCalendarStore, 'sessionForDate'> = marketCalendar): BarResult {
+  return normalizeParsed(responseSchema.parse(raw).chart.result?.[0], asOf, timeframe, expectedSymbol, calendar);
+}
+
+function normalizeParsed(result: YahooChartResult | undefined, asOf: number, timeframe: Timeframe | undefined,
+  expectedSymbol: string | undefined, calendar: Calendar, recovered: readonly Bar[] = []): BarResult {
   if (!Number.isFinite(asOf) || asOf <= 0) throw new Error('Invalid Yahoo retrieval time');
-  const result = responseSchema.parse(raw).chart.result?.[0],
-    q = result?.indicators.quote[0];
+  const q = result?.indicators.quote[0];
   if (!result || !q) throw new Error('No data');
   const canonicalSymbol = expectedSymbol ? normalizeSymbol(expectedSymbol) : result.meta?.symbol ? normalizeSymbol(result.meta.symbol) : undefined;
   if (expectedSymbol && result.meta?.symbol !== canonicalSymbol) throw new Error('Yahoo response symbol mismatch');
@@ -200,6 +283,7 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
   } else if (!indexZone(canonicalSymbol) && result.meta?.currency && result.meta.currency !== market.currency) {
     throw new Error('Only USD market data is supported');
   }
+  const lookup = usGridMinutes(timeframe) ? usStockSessions(result.meta, canonicalSymbol, market, calendar) : undefined;
   const byTime = new Map<number, Bar>();
   const missingVolumeAt = new Set<number>();
   const volumeChecks = timeframe === '5m' && market.market === 'TW' ? result.meta?.atlasFiveMinuteVolumes ?? [] : [];
@@ -331,9 +415,13 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
     // aggregate. If the aggregate is invalid, never present the appended
     // single session as the whole period.
     if ((periodStarts.get(time) ?? originalTime) < originalTime) continue;
+    // Interval timestamps are starts. A zero-share row at/after a verified close is not
+    // a regular candle, even when Yahoo has updated its OHLC with after-hours prices.
+    const session = rawVolume === 0 ? lookup?.(time) : undefined;
+    if (session && time >= session.close) continue;
     // US 5m timestamps mark the start of the interval. A flat zero-share
     // snapshot at/after the regular close is not another five-minute candle.
-    if (timeframe === '5m' && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
+    if (session === undefined && timeframe === '5m' && market.market === 'US' && canonicalSymbol && US_SYMBOL_REGEX.test(canonicalSymbol)
       && result.meta?.exchangeTimezoneName === market.timezone && rawVolume === 0
       && open === close && rowHigh === close && rowLow === close) {
       const day = sessionDate(time, market);
@@ -353,13 +441,18 @@ export function normalizeYahooResponse(raw: unknown, asOf = Date.now() / 1000, t
       close,
       volume,
       ...(rawVolume != null && suspectTimes.has(time) ? { volumeSuspect: true as const } : {}),
-      ...(rawVolume == null && conflictDates.size && conflictDates.has(calendarDate(time, market))
+      ...(rawVolume == null && (lookup || (conflictDates.size && conflictDates.has(calendarDate(time, market))))
         ? { volumeUnknown: true as const } : {}),
     });
     sessionCloseEligibility.set(
       time,
       canMarkSessionClose && rawVolume === 0 && isSessionCloseObservation({ time, open, high, low, close, volume }, market),
     );
+  }
+  for (const bar of recovered) {
+    if (byTime.has(bar.time)) continue;
+    byTime.set(bar.time, bar);
+    if (bar.volumeUnknown) missingVolumeAt.add(bar.time);
   }
   const bars = [...byTime.values()].sort((a, b) => a.time - b.time);
   if (!bars.length) throw new Error(firstInvalidTime === undefined ? 'No valid bars' : `Invalid Yahoo OHLCV values at ${firstInvalidTime}`);
