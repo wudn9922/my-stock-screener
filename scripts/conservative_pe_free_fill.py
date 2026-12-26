@@ -41,8 +41,10 @@ ROUTES = {
     "zro-v41": (pe.ZRO_SECRET, pe.ZRO_MODEL),
 }
 OPENROUTER_SECRET = "OPENROUTER_API_KEY"
-# compare only: not in the route registry, so none of these can publish a report. All share one 50-a-day allowance.
+# Compare only. These routes are separate from the report-publishing registry.
+SANDBASE_COMPARE = "sandbase-v41-1214"
 COMPARE_ROUTES = {
+    SANDBASE_COMPARE: (pe.SANDBASE_SECRET, pe.SANDBASE_1214_MODEL),
     "or-nemotron": (OPENROUTER_SECRET, "nvidia/nemotron-3-ultra-550b-a55b:free"),
     "or-particle": (OPENROUTER_SECRET, "particle-ai/particle-1:free"),
     "or-flint": (OPENROUTER_SECRET, "recursive/flint-v1.1:free"),
@@ -62,7 +64,8 @@ MAX_WAIT = 600  # OrcaRouter's free tier asked for about nine minutes after one 
 
 def openrouter_free(names, read=catalog.read_catalog):
     """{route: whether its free endpoint has a JSON mode} for the names listed at exactly zero price now."""
-    wanted = {COMPARE_ROUTES[name][1]: name for name in names if name in COMPARE_ROUTES}
+    wanted = {model: name for name, (secret, model) in COMPARE_ROUTES.items()
+              if name in names and secret == OPENROUTER_SECRET}
     if not wanted:
         return {}
     try:
@@ -133,20 +136,23 @@ def require_pinned_1214_free(session):
         raise pe.Invalid("Exact OrcaRouter 1214 zero-price catalog unavailable")
 
 
-def route_row(name, daily_limit, *, book=None):
+def route_row(name, daily_limit, *, book=None, sandbase_model=None):
+    secret, model = KNOWN[name]
+    if secret == pe.SANDBASE_SECRET:
+        return pe.aa_sandbase_provider(sandbase_model, daily_limit)
     if name in COMPARE_ROUTES:
-        return dict(pe.aa_openrouter_provider(COMPARE_ROUTES[name][1], daily_limit),
+        return dict(pe.aa_openrouter_provider(model, daily_limit),
                     max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS)
-    secret, model = ROUTES[name]
     row = pe.aa_orcarouter_provider(model, daily_limit) if secret == pe.ORCA_SECRET else pe.aa_zro_provider(daily_limit)
     return dict(row, max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS,
                 reasoning_effort=route_effort(name, book))
 
 
-def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, json_mode=True, **options):
+def make_providers(session, env, name, daily_limit, deadline, current=pe.now, *, book=None, json_mode=True,
+                   sandbase_model=None, **options):
     secret = KNOWN[name][0]
-    row = route_row(name, daily_limit, book=book)
-    if not json_mode:
+    row = route_row(name, daily_limit, book=book, sandbase_model=sandbase_model)
+    if secret == OPENROUTER_SECRET and not json_mode:
         row["json_mode"] = False
     return pe.Providers(session, {secret: env[secret]}, state=pe.empty_budget(current()),
                         config=[row], deadline=deadline, current=current, **options)
@@ -272,7 +278,11 @@ def compare(companies, output, out, session, sec, factories, current=pe.now, sle
             pinned = name == ORCA_1214_ROUTE
             row = providers.rows[route]
             top_effort = row.get("reasoning_effort")
-            for attempt, wait in enumerate((0, None) if pinned else (*RATE_LIMIT_WAITS, None)):
+            if name == SANDBASE_COMPARE:
+                waits = (None,)  # Providers already handles minute limits and persists the account hold in this run.
+            else:
+                waits = (0, None) if pinned else (*RATE_LIMIT_WAITS, None)
+            for attempt, wait in enumerate(waits):
                 limited_before = providers.failures.get(route, {}).get("http-429", 0)
                 timeouts_before = providers.failures.get(route, {}).get("timeout", 0)
                 posts_before = providers.used.get(route, 0) if pinned else None
@@ -384,18 +394,30 @@ def main(argv=None):
                                           route_effort(ORCA_1214_ROUTE, book), current)
             pinned_lower = step[0] if step else None
         listed = openrouter_free(names)
-        names = [name for name in names if name in ROUTES or name in listed]
+        requested_sandbase = SANDBASE_COMPARE in names
+        sandbase_model = None
+        if requested_sandbase:
+            sandbase_model = pe.sandbase_free_model(session, env[pe.SANDBASE_SECRET].strip())
+        names = [name for name in names if name in ROUTES or name in listed
+                 or name == SANDBASE_COMPARE and sandbase_model]
         if not names and not evidence_only:
+            if requested_sandbase:
+                raise pe.Invalid("No chosen SandBase free model is listed")
             raise pe.Invalid("No chosen free model is listed at zero price")
         # Room for one rewrite per stock, the same as the daily analysis asks for.
         factories = {name: make_providers(session, env, name, args.count * 2, deadline, book=book, polish=True,
-                                          json_mode=listed.get(name, True)) for name in names}
+                                          json_mode=listed.get(name, True), sandbase_model=sandbase_model) for name in names}
         out = Path(args.out)
         rows = compare(qwen, pe.OUTPUT, out, pe.NewsPacer(session), sec, factories, limit=args.count,
                        pinned_lower=pinned_lower, window=window)
+        picks = []
+        for name, providers in factories.items():
+            row = next(iter(providers.rows.values()))
+            picks.append(f"{name} = {row['model']} ({route_effort(name, book)}, {row['max_output_tokens']} tokens)")
+
         content = ("## Conservative PE free-model comparison (nothing published)\n"
-                   f"Routes: {', '.join(f'{n} = {KNOWN[n][1]} ({route_effort(n, book)})' for n in names)} | "
-                   f"output cap: {MAX_OUTPUT_TOKENS} | timeout: {TIMEOUT_SECONDS}s | evidence: {window} days\n\n"
+                   f"Routes: {', '.join(picks)} | "
+                   f"timeout: {TIMEOUT_SECONDS}s | evidence: {window} days\n\n"
                    "| Symbol | Route | Status | Reason |\n|---|---|---|---|\n")
         content += "".join(f"| {pe.normalize(s) or '-'} | {r} | {st} | {why} |\n" for s, r, st, why in rows)
         failures = "".join(f"### {n}\n\n" + pe.provider_failure_summary(p) + "\n" for n, p in factories.items())

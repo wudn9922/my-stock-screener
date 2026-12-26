@@ -201,6 +201,7 @@ jobs:
           CONSERVATIVE_PE_OPENROUTER_ENABLED: ${{ vars.CONSERVATIVE_PE_OPENROUTER_ENABLED }}
           PROJECT_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_PROJECT_REVIEW != '' && secrets.GEMINI_API_KEY != '' && '1' || '0' }}
           FREE_REVIEW_PRESENT: ${{ secrets.CONSERVATIVE_PE_FREE_REVIEW != '' && '1' || '0' }}
+          SANDBASE_PRESENT: ${{ secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.SANDBASE_API_KEY != '' && '1' || '0' }}
           OPENROUTER_KEY_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
           CONSERVATIVE_PE_AI_LIMIT: ${{ vars.CONSERVATIVE_PE_AI_LIMIT }}
         run: |
@@ -332,6 +333,7 @@ jobs:
           CONSERVATIVE_PE_AA_OPENROUTER_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.OPENROUTER_API_KEY || '' }}
           ORCAROUTER_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.ORCAROUTER_API_KEY || '' }}
           ZRO_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.ZRO_API_KEY || '' }}
+          SANDBASE_API_KEY: ${{ !inputs.confirm_project && inputs.mode != 'probe' && secrets.ARTIFICIAL_ANALYSIS_API_KEY != '' && secrets.SANDBASE_API_KEY || '' }}
           GROQ_API_KEY: ${{ !inputs.confirm_project && secrets.GROQ_API_KEY || '' }}
           CLOUDFLARE_API_TOKEN: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_API_TOKEN || '' }}
           CLOUDFLARE_ACCOUNT_ID: ${{ !inputs.confirm_project && secrets.CLOUDFLARE_ACCOUNT_ID || '' }}

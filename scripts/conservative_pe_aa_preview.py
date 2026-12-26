@@ -29,7 +29,9 @@ def score_text(value):
 def preview(session, env, openrouter_rows, orca_rows):
     ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
     lines = ["## AA model preview (no model requests)", ""]
+    sandbase = f"| {pe.SANDBASE_ROUTE} | free catalog checked at runtime | - | {present(env, 'SANDBASE_PRESENT')} |"
     if not ranking:
+        lines += ["| Route | Model | AA index | Key |", "|---|---|---:|---|", sandbase, ""]
         lines.append(f"AA ranking: {ranking.status}. Without it only the 30-day refresh runs and no free route is added.")
         return "\n".join(lines) + "\n"
     rows = {row["id"]: row for row in pe.load_providers()}
@@ -53,7 +55,7 @@ def preview(session, env, openrouter_rows, orca_rows):
     zro = ranking.score(pe.ZRO_MODEL)
     picks[pe.ZRO_ROUTE] = pe.ZRO_MODEL if zro is not None else None
     lines.append(f"| {pe.ZRO_ROUTE} | {pe.ZRO_MODEL} | {score_text(zro)} | {present(env, 'ZRO_PRESENT')} |")
-    lines += ["", "Would use:"]
+    lines += [sandbase, "", "Would use:"]
     for route, model in picks.items():
         lines.append(f"- {route}: {model or 'none (no AA-rated free model)'}")
     lines += ["", aa.ATTRIBUTION]

@@ -140,7 +140,7 @@ Deploy read-only SinoPac sync、Deploy statement sync、Atlas Research Terminal�
 
 每日排程預設停用。啟用時須同時設 `CONSERVATIVE_PE_AI_ENABLED=1`、`CONSERVATIVE_PE_AI_FREE_TIER=1`。選股只讀 `docs/report/financials/*.json` 的所有檔名，由 W6 selector 決定適用性；超過 600 檔拒絕整次執行。W6 符合其中一項即適用（台美股相同）：最近 10～15 年 EPS 均為正且 ≥70% 年份成長或全在平均值 ±20% 內；或最近 5 年 EPS 均為正、期別連續且逐年成長。2026-12-16 實測 537 檔（台股 164、美股 373；5 年條件新增 123 檔）。美股名稱優先使用已發布的公開 NasdaqTrader 股票目錄（缺漏才用 SEC）；此工作不讀取私有持股或自選清單，也不持有任何 Supabase 金鑰（ADR-031）。每次 AI 請求只含一檔股票的公開名稱、代號、財報及來源。報告與生成分支均公開，股票不再適用時保留舊報告但前端不顯示。
 
-每日 UTC 最多**嘗試 200 檔**（各家免費額度另有上限，通常先用完），不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
+每日 UTC 最多**嘗試 300 檔**（各家免費額度另有上限，通常先用完），不是保證寫出 45 份報告；`CONSERVATIVE_PE_AI_LIMIT` 只能調低。兩輪（UTC 03:17、15:43）共用同一個 generated 預算和不可重疊的執行群組。第二輪先還原預算，當天股票名額或全部 provider 預算已用完就成功結束，不執行 selector、RSS 或 AI。失敗或略過的股票當天不重試。先重做 prompt 版本低於 3 的舊報告（含沒有版本的舊格式），再做尚未有報告的股票、基期已變更的報告及其他到期報告，避免不合新上限的報告排在數百檔候補之後。基期與 prompt 版本相同的報告重用 14 天，前端 21 天過期。
 
 提供者依 [設定檔](../config/conservative-pe-providers.json) 順序：**Groq Qwen → Gemini Hydrogen → Cloudflare Qwen → Gemini Flash**。12/2 實測 Groq 成功回應最快，Hydrogen 多數 503 很快回來，故兩者優先。Hydrogen timeout 為 60 秒；Flash 保留 180 秒，單次請求若曾超過 100 秒，後續只列最後的候選。Cloudflare 408 不重問同一檔，退還該次本地用量、冷卻並換下一個 provider。其他 5xx／連線／逾時照常有限重試、退還暫時失敗用量，重試耗盡冷卻 5 分鐘，連續 3 檔失敗才停用；429 等非暫時 HTTP 錯誤算用量且本輪停用。回答驗證失敗不重問。每個已嘗試的代號在 stdout 有一行 `stock_result`，列出 written／skipped／failed 及不含原始內容的原因。
 

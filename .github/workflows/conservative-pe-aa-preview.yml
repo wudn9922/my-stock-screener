@@ -25,4 +25,5 @@ jobs:
           OPENROUTER_PRESENT: ${{ secrets.OPENROUTER_API_KEY != '' && '1' || '0' }}
           ORCAROUTER_PRESENT: ${{ secrets.ORCAROUTER_API_KEY != '' && '1' || '0' }}
           ZRO_PRESENT: ${{ secrets.ZRO_API_KEY != '' && '1' || '0' }}
+          SANDBASE_PRESENT: ${{ secrets.SANDBASE_API_KEY != '' && '1' || '0' }}
         run: python scripts/conservative_pe_aa_preview.py

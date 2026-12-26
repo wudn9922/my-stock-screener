@@ -27,8 +27,8 @@ class ThroughputTests(unittest.TestCase):
 
     def test_second_sweep_uses_reloaded_budget_then_stops(self):
         selected = {s: PUBLIC | {"symbol": s} for s in ("AAA", "BBB", "CCC")}
-        self.assertEqual(m.DAILY_LIMIT, 200)
-        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "201"}), 200)
+        self.assertEqual(m.DAILY_LIMIT, 300)
+        self.assertEqual(m.analysis_limit({"CONSERVATIVE_PE_AI_LIMIT": "301"}), 300)
         env = {"CONSERVATIVE_PE_AI_LIMIT": "2"}
         with TemporaryDirectory() as directory:
             out = Path(directory)
