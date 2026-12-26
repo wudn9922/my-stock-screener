@@ -14,8 +14,10 @@ model wrote less than STALE_DAYS ago.
 Every route shares one ranking: the route registry config/conservative-pe-routes.json lists
 each route's model, reasoning levels (highest first) and the score at each level. A route runs
 at its first level; its score is that level's score. A report's score is the registry level
-matching its model and modelEffort, else the model's entry in the dated AA snapshot
-config/conservative-pe-aa-snapshot.json, else unknown. A route therefore never replaces a
+matching its model and recorded modelEffort. Unlisted models with a recorded effort may use
+the dated AA snapshot config/conservative-pe-aa-snapshot.json. A known historical
+snapshot effort can also match a superseded registry level; an explicitly unscored
+registry level or a missing/unverified effort stays unknown. A route therefore never replaces a
 report written by an equal or higher-scored route within STALE_DAYS. Missing reports are open
 to every route (no route waits for a higher-ranked one).
 """
@@ -196,7 +198,7 @@ def report_score(book, report):
     """Score of the model + effort that wrote a report, or None. Aliases that disagree count
     at their highest, so an uncertain match never overstates the gap."""
     model, effort = report.get("model"), report.get("modelEffort")
-    if not isinstance(model, str) or not model:
+    if not isinstance(model, str) or not model or not aa.known_effort(report):
         return None
     if aa.deepseek_v41(model):
         entry = book.routes.get("orca-v41-1214")
@@ -204,16 +206,18 @@ def report_score(book, report):
                 or entry.model != pe.ORCA_1214_FREE_MODEL):
             return None
         return aa.verified_1214_score(report, ((level.effort, level.score) for level in entry.levels))
-    if isinstance(effort, str) and effort.strip():
-        wanted = effort.strip().lower()
-        levels = [level.score for entry in book.routes.values() for level in entry.levels
-                  if entry.id != "orca-v41-1214" and level.effort == wanted and level.score is not None
-                  and _listed(model, {entry.model: 0})]
-        if levels:
-            return max(levels)
-    if effort == UNVERIFIED_EFFORT:
-        # Only a registry level for exactly this effort (an explicit owner assumption) scores
-        # an unverified provider default; a plain AA score for the model never does.
+    registered = [entry for entry in book.routes.values()
+                  if entry.id != "orca-v41-1214" and _listed(model, {entry.model: 0})]
+    if registered:
+        levels = [level.score for entry in registered for level in entry.levels if level.effort == effort]
+        scores = [score for score in levels if score is not None]
+        if scores:
+            return max(scores)
+        # Explicit null is authoritative. A different registry level can use a
+        # historical rating only when its snapshot effort is independently known.
+        if levels or aa.snapshot_known_effort(model) != effort:
+            return None
+    if not aa.snapshot_effort_agrees(model, effort):
         return None
     plain = _listed(model, book.snapshot.scores)
     return max(plain) if plain else None

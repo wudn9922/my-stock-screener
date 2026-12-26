@@ -1561,10 +1561,20 @@ AA_ROUTE_FIELDS = {"id", "type", "secret", "base_url", "model", "max_output_toke
 FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}:free")
 
 
-def aa_openrouter_provider(model, daily_limit):
-    """Daily route on the best zero-price OpenRouter model that AA rates or we tested."""
+def aa_openrouter_provider(model, daily_limit, catalog_row=None):
+    """Use only the selected model's advertised limits and reasoning levels."""
+    from scripts import conservative_pe_aa as aa
+    row = catalog_row or {}
+    if row and row.get("id") != model:
+        raise Invalid("Mismatched OpenRouter catalog model")
+    # The daily picker always supplies a catalog row. Manual comparisons set their own explicit caps.
+    cap = aa.openrouter_output_cap(row) if catalog_row is not None else aa.OPENROUTER_OUTPUT_CAP
+    if cap is None:
+        raise Invalid("OpenRouter model output limit unavailable")
+    effort = aa.openrouter_effort(row)
     return dict(id=AA_ROUTE, type="openai-compatible", secret="OPENROUTER_API_KEY",
-                base_url="https://openrouter.ai/api/v1", model=model, max_output_tokens=32000,
+                base_url="https://openrouter.ai/api/v1", model=model, max_output_tokens=cap,
+                **({"reasoning_effort": effort} if effort else {}),
                 timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=4,
                 counts_failed_requests=True, free_fallbacks=True)
 
@@ -1572,12 +1582,15 @@ def aa_openrouter_provider(model, daily_limit):
 def check_aa_openrouter(row):
     # Only a ':free' id, zero max_price routing (set in call) and the
     # usage.cost == 0 receipt check; never a paid model or fallback.
-    if (row.keys() - {"json_mode"} != AA_ROUTE_FIELDS or row.get("json_mode", False) is not False or row["type"] != "openai-compatible" or row["secret"] != "OPENROUTER_API_KEY"
+    from scripts.conservative_pe_aa import EFFORT_ORDER
+    if (row.keys() - {"json_mode", "reasoning_effort"} != AA_ROUTE_FIELDS or row.get("json_mode", False) is not False
+            or "reasoning_effort" in row and row["reasoning_effort"] not in EFFORT_ORDER
+            or row["type"] != "openai-compatible" or row["secret"] != "OPENROUTER_API_KEY"
             or row["base_url"] != "https://openrouter.ai/api/v1" or not isinstance(row["model"], str)
             or not FREE_MODEL.fullmatch(row["model"]) or ".." in row["model"]
             or row["counts_failed_requests"] is not True or row["free_fallbacks"] is not True):
         raise Invalid("Invalid AA free route")
-    for name, low, high in (("max_output_tokens", 1, 32000), ("timeout_seconds", 10, 300),
+    for name, low, high in (("max_output_tokens", 1, 64000), ("timeout_seconds", 10, 300),
                             ("daily_limit", 1, 50), ("min_interval_seconds", 4, 120)):
         if type(row[name]) is not int or not low <= row[name] <= high:
             raise Invalid("Invalid AA free route")
@@ -1599,8 +1612,10 @@ ORCA_FREE_MODEL = re.compile(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127
 
 def aa_orcarouter_provider(model, daily_limit=ORCA_DAILY):
     """Daily route on the best AA-rated zero-price OrcaRouter '-free' model."""
+    from scripts.conservative_pe_aa import orcarouter_effort
+    effort = orcarouter_effort(model)
     return dict(id=ORCA_ROUTE, type="openai-compatible", secret=ORCA_SECRET, base_url=ORCA_BASE, model=model,
-                max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
+                **({"reasoning_effort": effort} if effort else {}), max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
                 counts_failed_requests=True)
 
 
@@ -1753,7 +1768,7 @@ ZRO_DAILY = 50  # Own cap: Zro does not publish the free allowance size
 def aa_zro_provider(daily_limit=ZRO_DAILY):
     """Daily route on Zro's free DeepSeek V4.1 Flash allowance."""
     return dict(id=ZRO_ROUTE, type="openai-compatible", secret=ZRO_SECRET, base_url=ZRO_BASE, model=ZRO_MODEL,
-                max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
+                reasoning_effort="max", max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit, min_interval_seconds=7,
                 counts_failed_requests=True)
 
 
@@ -1768,7 +1783,7 @@ SANDBASE_DAILY_HOLD = "sandbase-daily-limit"
 
 def aa_sandbase_provider(model, daily_limit=SANDBASE_DAILY):
     row = dict(id=SANDBASE_ROUTE, type="openai-compatible", secret=SANDBASE_SECRET, base_url=SANDBASE_BASE,
-               model=model, max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit,
+               model=model, reasoning_effort="max", max_output_tokens=FREE_ROUTE_OUTPUT, timeout_seconds=300, daily_limit=daily_limit,
                min_interval_seconds=7, counts_failed_requests=True)
     check_aa_sandbase(row)
     return row
@@ -3008,9 +3023,42 @@ def incomplete_reason(reason):
     return "incomplete:" + name
 
 
+def zro_effort_unsupported(response):
+    """Only a 400 which explicitly rejects the effort parameter permits the fallback."""
+    if response.status_code != 400:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    if not isinstance(payload, dict):
+        return False
+    error = payload.get("error", payload)
+    if isinstance(error, str):
+        error = {"message": error}
+    if not isinstance(error, dict):
+        return False
+    code = error.get("code")
+    message = error.get("message")
+    param = error.get("param")
+    effort_pattern = r"\breasoning[_. -]effort\b"
+    rejection_pattern = (r"\b(?:unsupported|not (?:a )?(?:valid|supported)|does not support|not allowed|"
+                         r"unknown (?:parameter|field|reasoning[_. -]effort)|unrecognized|unexpected (?:parameter|field)|"
+                         r"invalid (?:value|effort|parameter)|must be one of)\b")
+    if isinstance(code, str) and code.lower() in (
+            "unsupported_reasoning_effort", "invalid_reasoning_effort", "reasoning_effort_not_supported"):
+        return True
+    if isinstance(param, str) and re.fullmatch(effort_pattern, param.lower()):
+        return ((isinstance(code, str) and code.lower() in
+                 ("unsupported_parameter", "unsupported_value", "invalid_value", "unknown_parameter"))
+                or isinstance(message, str) and re.search(rejection_pattern, message.lower()) is not None)
+    return (isinstance(message, str) and re.search(effort_pattern, message.lower()) is not None
+            and re.search(rejection_pattern, message.lower()) is not None)
+
 class Providers:
     def __init__(self, session, env, state=None, publish=None, config=None,
-                 sleep=time.sleep, clock=time.monotonic, deadline=None, current=now, *, pool=None, project_only=False, polish=False):
+                 sleep=time.sleep, clock=time.monotonic, deadline=None, current=now, *, pool=None, project_only=False, polish=False,
+                 discover_aa=False):
         self.session, self.env, self.sleep, self.clock = session, env, sleep, clock
         self.current = current
         self.state = state if state is not None else empty_budget(current())
@@ -3055,6 +3103,7 @@ class Providers:
         self.project_id = None
         self.project_only = project_only
         self.observed = {}
+        self.observed_effort = {}  # Actual request metadata, never a later route setting.
         if pool and pool.profile:
             row = pool.row()
             if config is not None or row["id"] in self.rows:
@@ -3070,7 +3119,7 @@ class Providers:
             self.project_id = row["id"]
             self.next[self.project_id] = self.clock() + row["min_interval_seconds"]
             self.verified_routes.add(self.project_id)
-        if not self.rows:
+        if not self.rows and not discover_aa:
             raise Invalid("No free-tier provider credentials configured")
 
     def candidates(self, prompt=None):
@@ -3087,7 +3136,8 @@ class Providers:
             candidates = [key for key in candidates if self.aa_scores.get(key, -1.0) >= self.min_aa]
         if self.slow_flash:
             # Stable across the rest of this run, even with a different config order.
-            candidates.sort(key=lambda key: (key == "openrouter-free", key == "gemini-flash"))
+            candidates.sort(key=lambda key: (bool(self.aa_scores) and key not in self.aa_scores,
+                                             key == "openrouter-free", key == "gemini-flash"))
         if self.pool:
             def priority(key):
                 rating = self.pool.score(key, int(current.timestamp()))
@@ -3331,7 +3381,7 @@ class Providers:
                     code = free_error_code(response, secret=self.env[row["secret"]])
                     print(f"provider_error provider={provider} status={status} {code}", flush=True)
                 if row["secret"] in (ORCA_SECRET, ZRO_SECRET):
-                    print(f"provider_error provider={provider} {free_error_code(response)}", flush=True)
+                    print(f"provider_error provider={provider} {free_error_code(response, secret=self.env[row['secret']])}", flush=True)
                     # Manual free fills honor the upstream wait; the daily run only cools down.
                     self.retry_hint[provider] = provider_wait
                     if pinned_1214 and response.status_code == 429:
@@ -3357,6 +3407,29 @@ class Providers:
                     self.slow_flash = True
                 print(f"provider_request provider={provider} symbol={normalize(symbol) or '-'} "
                       f"status={status} elapsed_seconds={elapsed:.3f} retry={str(bool(attempt) or single_attempt).lower()}", flush=True)
+            if (provider == ZRO_ROUTE and reason == "http-400" and zro_effort_unsupported(response)
+                    and (provider_wait is None or provider_wait < PROVIDER_DAY_HOLD_SECONDS)):
+                if not body.get("reasoning_effort"):
+                    # The endpoint still reports an effort error without that parameter.
+                    # Do not loop or permanently disable this route for that same rejection.
+                    self.cooling[provider] = self.clock() + max(PROVIDER_COOLDOWN, provider_wait or 0)
+                    raise self.failure(provider, reason, ProviderTransient)
+                # Keep this process's route usable without claiming the rejected effort or its score.
+                # The retry must reserve another physical request, observe pacing/deadline and never cross a one-POST bound.
+                row = {k: v for k, v in row.items() if k != "reasoning_effort"}
+                check_aa_zro(row)
+                self.rows[provider] = row
+                self.aa_scores.pop(provider, None)
+                body = {k: v for k, v in body.items() if k != "reasoning_effort"}
+                print(f"provider_effort provider={provider} status=unsupported; using unverified default", flush=True)
+                if single_attempt or self.min_aa is not None:
+                    # The current task requested one physical POST or a minimum score: no unverified retry for it.
+                    raise RouteDeferred("Zro reasoning effort unsupported")
+                delay = provider_wait or 0
+                if delay > PROVIDER_MAX_WAIT:
+                    self.cooling[provider] = self.clock() + delay
+                    raise self.failure(provider, reason, ProviderTransient)
+                continue
             sandbase_daily = sandbase and reason == "http-429" and sandbase_allowance_spent(response)
             if (reason == "http-402" or sandbase_daily
                     or not sandbase and provider_wait is not None and provider_wait >= PROVIDER_DAY_HOLD_SECONDS):
@@ -3546,6 +3619,9 @@ class Providers:
             raise self.failure(provider, "unverified-project-model", ProviderInvalid)
         self.observed[provider] = actual if isinstance(actual, str) and actual != self.env[row["secret"]] and re.fullmatch(
             r"[@A-Za-z0-9][A-Za-z0-9._/@:-]{0,199}", actual) else None
+        from scripts.conservative_pe_aa import UNVERIFIED_EFFORT, provider_effort
+
+        self.observed_effort[provider] = provider_effort(row) or UNVERIFIED_EFFORT
         return raw, model
 
     def polished(self, provider, prompt, raw, answer, sources, included, symbol):
@@ -3558,6 +3634,9 @@ class Providers:
                    + ". Write the whole JSON again by the same rules: fix these points, check every figure, date and direction "
                      "against the input, and keep what was right.")
         failures = {key: dict(reasons) for key, reasons in self.failures.items()}
+        observed = getattr(self, "observed", {})
+        observed_effort = getattr(self, "observed_effort", {})
+        original_model, original_effort = observed.get(provider), observed_effort.get(provider)
         left = None
         try:
             retry_raw, _ = self.call(provider, request, symbol, single_attempt=True)
@@ -3571,6 +3650,10 @@ class Providers:
                                                                 or answer["affectedEarningsRatio"] is None)
         print(f"draft_rewrite provider={provider} symbol={normalize(symbol) or '-'} faults={len(faults)} "
               f"left={'-' if left is None else len(left)} used={'yes' if kept else 'no'}", flush=True)
+        if not kept:
+            # A rejected or unused rewrite must not lend its identity/effort to the first draft.
+            observed[provider] = original_model
+            observed_effort[provider] = original_effort
         return better if kept else answer
 
     def halt_pool(self, provider):
@@ -3682,17 +3765,20 @@ class Providers:
                 answer = self.polished(provider, prompt, raw, answer, sources, included, public["symbol"])
             # Never infer the historical effort or revision from a future config.
             result = dict(answer, provider=provider, model=self.observed.get(provider))
+            if provider in self.observed_effort:
+                result["modelEffort"] = self.observed_effort[provider]
             if (provider == ORCA_ROUTE and self.rows[provider]["model"] == ORCA_1214_FREE_MODEL
                     and result["model"] in (ORCA_1214_FREE_MODEL, ORCA_1214_UPSTREAM_MODEL)):
                 # Identity was checked with the response, not inferred from a generic model name.
                 # modelEffort is the request parameter, not an upstream effective effort attestation.
-                result.update(modelRevision="1214", modelEffort=self.rows[provider].get("reasoning_effort"))
+                result.update(modelRevision="1214")
             if (provider == SANDBASE_ROUTE and self.rows[provider]["model"] == SANDBASE_1214_MODEL
                     and sandbase_model_matches(result["model"], SANDBASE_1214_MODEL)):
-                result.update(modelRevision="1214", modelEffort=self.rows[provider].get("reasoning_effort"))
+                result.update(modelRevision="1214")
             rating = self.pool.score(provider, int(self.current().timestamp())) if self.pool else None
-            if rating and self.observed.get(provider) == rating.model:
-                result.update(modelRevision=rating.revision, modelEffort=rating.effort)
+            if (rating and self.observed.get(provider) == rating.model
+                    and self.observed_effort.get(provider) == rating.effort):
+                result.update(modelRevision=rating.revision)
             return result
         if cuts:
             raise BoundedEvidenceFailure(str(cuts[0])) from None
@@ -4782,7 +4868,8 @@ def add_ranked_sandbase(providers, ranking):
             or not provider_available(providers.state, aa_sandbase_provider(SANDBASE_1214_MODEL), providers.current())):
         return
     model = sandbase_free_model(providers.session, key)
-    if model and ranking.score(model) is not None:
+    if model:
+        # The account's authenticated free list authorizes use; a score is not an entitlement.
         providers.add_route(aa_sandbase_provider(model))
 
 
@@ -4834,24 +4921,31 @@ def main():
             pool.include_project(grant(private or env, primary, state, now()))
     providers = Providers(session, private or env, state=state, publish=publish_budget if args.mode != "probe" else None,
                           deadline=deadline, current=now, pool=pool, project_only=bool(private),
-                          polish=args.mode == "normal")
+                          polish=args.mode == "normal", discover_aa=(args.mode == "normal" and not private and cap
+                              and bool(env.get("ARTIFICIAL_ANALYSIS_API_KEY", "").strip())
+                              and any(env.get(k, "").strip() for k in (ZRO_SECRET, SANDBASE_SECRET, ORCA_SECRET,
+                                                                       "CONSERVATIVE_PE_AA_OPENROUTER_KEY"))))
     from scripts import conservative_pe_aa as aa
     ranking, free_picks, orca_picks, gemini_picks, upgrader = aa.Ranking(status="not-used"), [], [], [], None
     gemini_paid = set()
+    openrouter_catalog_rows = {}
     if args.mode == "normal" and not private and cap:
         ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
         free_key = env.get("CONSERVATIVE_PE_AA_OPENROUTER_KEY", "").strip()
         if ranking and free_key and AA_ROUTE not in providers.rows:
             from scripts import conservative_pe_catalog as catalog
             try:
-                free_picks = aa.free_openrouter_models(ranking, catalog.read_catalog()[1])
+                rows = catalog.read_catalog()[1]
+                openrouter_catalog_rows = aa.openrouter_rows_by_id(rows)
+                free_picks = aa.free_openrouter_models(ranking, openrouter_catalog_rows.values())
             except catalog.Unavailable:
                 free_picks = []
             left = aa.openrouter_free_left(session, free_key) if free_picks else None
             if left is not None and left[0] > 0 and (env.get("OPENROUTER_API_KEY") or free_key).strip() == free_key:
                 env["OPENROUTER_API_KEY"] = free_key
                 limit = min(50, state["providers"].get(AA_ROUTE, 0) + left[0])
-                providers.add_route(aa_openrouter_provider(free_picks[0][1], limit))
+                model = free_picks[0][1]
+                providers.add_route(aa_openrouter_provider(model, limit, openrouter_catalog_rows[model]))
         orca_key = env.get(ORCA_SECRET, "").strip()
         if ranking and orca_key and ORCA_ROUTE not in providers.rows:
             orca_picks = aa.free_orcarouter_models(ranking, aa.orcarouter_catalog(session))
@@ -4859,7 +4953,7 @@ def main():
                 providers.add_route(aa_orcarouter_provider(orca_picks[0][1]))
         add_ranked_sandbase(providers, ranking)
         if (ranking and env.get(ZRO_SECRET, "").strip() and ZRO_ROUTE not in providers.rows
-                and ranking.score(ZRO_MODEL) is not None and state["providers"].get(ZRO_ROUTE, 0) < ZRO_DAILY):
+                and provider_available(state, aa_zro_provider(), current)):
             providers.add_route(aa_zro_provider())
         gemini_key = env.get("GEMINI_API_KEY", "").strip()
         if ranking and gemini_key and GEMINI_AA_ROUTE not in providers.rows:
@@ -4880,6 +4974,8 @@ def main():
         if ranking:
             upgrader = aa.Upgrades(ranking, {**{r["id"]: r for r in load_providers()}, **providers.rows},
                                    providers.aa_scores)
+    if not providers.rows:
+        raise Invalid("No usable free-tier provider route")
     news_session = NewsPacer(session)
     if args.mode == "probe":
         summary(env, probe(selected, news_session, sec, providers) + "\n" +
@@ -4931,6 +5027,13 @@ def main():
     if not counts["attempted"] and state["used"] >= cap and not extra:
         counts["quota_exhausted"] = True
     missing = sum(not (OUTPUT / (symbol + ".json")).is_file() for symbol in selected)
+    ranked_candidates = (
+        [("openrouter free", score, model, aa.openrouter_effort(openrouter_catalog_rows[model]))
+         for score, model in free_picks[:5]]
+        + [("orcarouter free", score, model, aa.orcarouter_effort(model)) for score, model in orca_picks[:5]]
+        + [("gemini api (no free quota)" if model in gemini_paid else "gemini api", score, model, "high")
+           for score, model in gemini_picks[:5]]
+    )
     content = ("## Conservative PE daily analysis\n"
                f'Eligible: {len(selected)} | attempted: {counts["attempted"]} | analyzed: {counts["written"]} | '
                f'skipped: {counts["skipped"]} | failed: {counts["failed"]} | missing reports: {missing}\n\n'
@@ -4947,7 +5050,7 @@ def main():
                f'AA upgrades: planned {len(upgrader.thresholds) if upgrader else 0} | replaced {counts.get("aa_upgraded", 0)} | '
                f'reports by unrated models: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.unrated.items())) if upgrader and upgrader.unrated else "-"} | '
                f'scored from the dated AA snapshot: {", ".join(f"{k} {v}" for k, v in sorted(upgrader.from_snapshot.items())) if upgrader and upgrader.from_snapshot else "-"}\n\n'
-               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, [("openrouter free", *p) for p in free_picks[:5]] + [("orcarouter free", *p) for p in orca_picks[:5]] + [("gemini api (no free quota)" if p[1] in gemini_paid else "gemini api", *p) for p in gemini_picks[:5]])}\n'
+               f'{aa.summary_table(ranking, providers.aa_scores, providers.rows, ranked_candidates)}\n'
                f'{validation_skip_summary(counts)}'
                f'{report_change_summary(REPORT_CHANGES[changes_from:])}'
                "| Provider | Requests this run | Retries | Reserved today |\n|---|---:|---:|---:|\n")

@@ -7,7 +7,7 @@ Without ARTIFICIAL_ANALYSIS_API_KEY nothing is fetched and nothing is ranked.
 
 Matching never guesses upward: a model id is compared by its normalized name
 (``qwen/qwen3.8-27b`` -> ``qwen3-8-27b``); when AA lists several effort
-variants and none matches the configured effort, the LOWEST score is used.
+variants, only the level actually requested (or a genuinely unqualified model) matches.
 config/conservative-pe-aa-models.json can pin a model id to an exact AA slug.
 """
 from __future__ import annotations
@@ -48,6 +48,23 @@ def normalize(value):
     return re.sub(r"-+", "-", text).strip("-")
 
 
+# Numeric release tags (MMDD, YYMMDD, YYYYMMDD / YYYY-MM-DD) are identities, not effort labels.
+RELEASE = re.compile(r"(?:^|[-_.\s])((?:20\d{2}-?\d{2}-?\d{2}|\d{6}|\d{4}))$")
+EFFORT_ORDER = ("max", "xhigh", "high", "medium", "low", "minimal", "none")
+
+
+def release_tag(label):
+    text = str(label or "").lower().rsplit("/", 1)[-1].removesuffix(":free").removesuffix("-free")
+    text = re.sub(r"\s*\([^()]*\)$", "", text).strip()
+    if text.rsplit("-", 1)[-1] in EFFORT_WORDS:
+        text = text.rsplit("-", 1)[0]
+    match = RELEASE.search(text)
+    if not match:
+        return None
+    digits = match[1].replace("-", "")
+    return digits if 1 <= int(digits[-4:-2]) <= 12 and 1 <= int(digits[-2:]) <= 31 else None
+
+
 def split_name(name):
     """'GLM-5.3 (Max)' -> ('glm-5-3', 'max')."""
     match = re.match(r"^(.*?)\s*\(([^()]*)\)\s*$", str(name or ""))
@@ -79,30 +96,34 @@ class Ranking:
         """Return the matching Entry or None. Never the higher of two guesses."""
         if not self.entries or not model:
             return None
+        wanted = normalize(effort) if effort else None
         pinned = self.overrides.get(str(model)) or self.overrides.get(normalize(model))
         if pinned:
-            return next((e for e in self.entries if e.slug == pinned), None)
+            entry = next((e for e in self.entries if e.slug == pinned), None)
+            return entry if entry and entry.effort in (None, wanted) else None
         key = normalize(model)
         if not key:
             return None
+        revision = release_tag(model)
         matches = []
         for entry in self.entries:
             slug = normalize(entry.slug)
-            if entry.base == key or slug == key:
+            # A generic catalog slug can point at a named release (e.g. 1214 Max). Even an
+            # exact slug match cannot identify that release on an unversioned provider route.
+            if any(tag and tag != revision for tag in (release_tag(entry.name), release_tag(entry.slug))):
+                continue
+            if (entry.base == key or slug == key
+                    or slug.startswith(key + "-") and slug[len(key) + 1:] in EFFORT_WORDS):
                 matches.append(entry)
-            elif slug.startswith(key + "-") and slug[len(key) + 1:] in EFFORT_WORDS:
-                matches.append(entry)
-        if not matches:
-            return None
-        wanted = normalize(effort) if effort else None
-        if wanted:
-            exact = [e for e in matches if e.effort == wanted or normalize(e.slug) == key + "-" + wanted]
-            if exact:
-                return min(exact, key=lambda e: e.score)
-        plain = [e for e in matches if e.effort is None and normalize(e.slug) == key]
-        if len(plain) == 1:
-            return plain[0]
-        return min(matches, key=lambda e: e.score)
+        # Some AA rows specify effort only in the slug. Never let Max satisfy High or a
+        # request with no effort. An unqualified row is still a usable model-wide rating.
+        def rated_effort(entry):
+            suffix = normalize(entry.slug).removeprefix(key + "-")
+            return entry.effort or (suffix if suffix in EFFORT_WORDS else None)
+
+        exact = [e for e in matches if rated_effort(e) == wanted]
+        plain = [e for e in matches if rated_effort(e) is None]
+        return min(exact or plain, key=lambda e: e.score, default=None)
 
     def score(self, model, effort=None):
         entry = self.lookup(model, effort)
@@ -176,9 +197,7 @@ def provider_scores(ranking, rows):
     """provider id -> AA index for configured rows (unrated rows are omitted)."""
     scores = {}
     for key, row in rows.items():
-        value = ranking.score(row["model"], provider_effort(row))
-        if value is None:
-            value = TESTED_FREE.get(row["model"])
+        value, _ = model_score(ranking, row["model"], provider_effort(row))
         if value is not None:
             scores[key] = value
     return scores
@@ -187,7 +206,7 @@ def provider_scores(ranking, rows):
 ORCA_1214_ID = "deepseek/deepseek-v4.1-flash-1214-free"
 ORCA_1214_ECHO = "deepseek-v4-1-flash-261214"
 DEEPSEEK_41 = re.compile(r"^deepseek[-_.]v4[-_.]1[-_.]flash(?:$|[-_.])")
-EXACT_1214_AA = re.compile(r"^deepseek[-_.]v4[-_.]1[-_.]flash[-_.](?:1214|261214|20261214|2026-12-14)(?:$|[-_.])")
+EXACT_1214_AA = re.compile(r"^deepseek[-_.\s]v4[-_.]1[-_.\s]flash[-_.\s](?:1214|261214|20261214|2026-12-14)(?:$|[-_.\s(])", re.I)
 
 
 def deepseek_v41(model):
@@ -220,43 +239,101 @@ def verified_1214_score(report, exact_scores):
 
 def report_score(ranking, report, rows):
     """Score of the model that wrote an existing report, or None when unknown."""
-    if not isinstance(report, dict) or report.get("modelEffort") == UNVERIFIED_EFFORT:
+    if not isinstance(report, dict) or not known_effort(report):
         return None
     if deepseek_v41(report.get("model")):
         # Same exact-effort aggregation as the replacement planner. Never borrow Max for High.
         return verified_1214_score(report, ((entry.effort, entry.score) for entry in ranking.entries
-                                            if EXACT_1214_AA.match(entry.slug)))
+                                            if EXACT_1214_AA.match(entry.slug) or EXACT_1214_AA.match(entry.name)))
     row = rows.get(report.get("provider")) if isinstance(report.get("provider"), str) else None
-    effort = report.get("modelEffort") or (provider_effort(row) if row else None)
-    for model in (report.get("model"), row["model"] if row else None):
-        value = ranking.score(model, effort)
-        if value is not None:
-            return value
+    model = report.get("model")
+    # A different model may be selected tomorrow; never score a past report as today's route.
+    if not model and row and row.get("id") in {"gemini-flash", "gemini-hydrogen", "groq-qwen", "cloudflare-qwen"}:
+        model = row["model"]
+    score, _ = model_score(ranking, model, report["modelEffort"])
+    if score is None and report.get("provider") == "openrouter-aa":
+        # The free receipt may omit “:free” or append a dated snapshot. It was checked on write.
+        tested = next((key for key in TESTED_FREE if isinstance(model, str)
+                       and model.split("/", 1)[0] == key.split("/", 1)[0]
+                       and normalize(model) == normalize(key)), None)
+        if tested:
+            score, _ = model_score(ranking, tested, report["modelEffort"])
+    return score
+
+
+def known_effort(report):
+    return report.get("modelEffort") in EFFORT_ORDER
+
+
+# Self-tested, not an AA score: same 2026-12-23 rubric, Particle ~78 on 8 stocks vs DeepSeek 1214
+# ~71 on 6. Place it two points above the 1214 Max rating at the time of this change, below MIN_GAIN.
+TESTED_FREE = {"particle-ai/particle-1:free": 42.0}
+
+
+def model_score(ranking, model, effort):
+    if not isinstance(model, str) or not model:
+        return None, None
+    official = ranking.score(model, effort)
+    if official is not None:
+        return official, "AA"
+    if model in TESTED_FREE:
+        return TESTED_FREE[model], "自測"
+    return None, None
+
+
+def openrouter_effort(row):
+    info = row.get("reasoning")
+    if not isinstance(info, dict) or "supported_efforts" not in info:
+        return None
+    levels = info["supported_efforts"]
+    if levels is None:
+        return "max"
+    if isinstance(levels, list):
+        return next((level for level in EFFORT_ORDER if level in levels), None)
     return None
 
 
-# AA does not rate these. Scored against the same rubric on 2026-12-23, Particle 1 averaged about 78 on 8 stocks
-# and DeepSeek V4.1 Flash 1214 (AA 36) about 71 on 6 of them. The number is our placement on the AA scale: just above DeepSeek, by less
-# than MIN_GAIN, so it never rewrites a DeepSeek report on score alone.
-TESTED_FREE = {"particle-ai/particle-1:free": 38.0}
+OPENROUTER_OUTPUT_CAP = 64000
+
+
+def openrouter_output_cap(row):
+    # A context window is not an output limit. If neither the model nor its top provider
+    # publishes an output limit, don't guess one or send an oversized daily request.
+    top = row.get("top_provider") if isinstance(row.get("top_provider"), dict) else {}
+    values = [o[k] for o in (row, top) for k in ("max_completion_tokens", "max_output_tokens")
+              if o.get(k) is not None]
+    if not values or any(type(v) is not int or v <= 0 for v in values):
+        return None
+    contexts = [o["context_length"] for o in (row, top) if type(o.get("context_length")) is int and o["context_length"] > 0]
+    return min(OPENROUTER_OUTPUT_CAP, *values, *contexts)
+
+
+def orcarouter_effort(model):
+    return "max" if deepseek_v41(model) else None
+
+
+def openrouter_rows_by_id(catalog_rows):
+    """Only unique IDs; pricing, effort and output metadata must come from the same row."""
+    unique, ambiguous = {}, set()
+    for row in catalog_rows:
+        if isinstance(row, dict) and isinstance(model := row.get("id"), str):
+            if model in unique:
+                ambiguous.add(model)
+            unique[model] = row
+    return {model: row for model, row in unique.items() if model not in ambiguous}
 
 
 def free_openrouter_models(ranking, catalog_rows):
     """Zero-price ':free' OpenRouter models that AA rates or we tested, best first: [(score, id)]."""
     picks = []
-    for row in catalog_rows:
-        if not isinstance(row, dict):
-            continue
-        model = row.get("id")
+    for model, row in openrouter_rows_by_id(catalog_rows).items():
         pricing = row.get("pricing")
         if (not isinstance(model, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,63}/[a-z0-9][a-z0-9._-]{0,127}:free", model)
-                or not isinstance(pricing, dict)
+                or openrouter_output_cap(row) is None or not isinstance(pricing, dict)
                 or any(str(pricing.get(k, "x")) not in ("0", "0.0") for k in ("prompt", "completion"))
                 or any(str(v) not in ("0", "0.0") for k, v in pricing.items() if k not in ("discount",))):
             continue
-        score = ranking.score(model)
-        if score is None:
-            score = TESTED_FREE.get(model)
+        score, _ = model_score(ranking, model, openrouter_effort(row))
         if score is not None:
             picks.append((score, model))
     return sorted(picks, key=lambda item: (-item[0], item[1]))
@@ -300,7 +377,7 @@ def orcarouter_free_ids(catalog_rows):
 
 def free_orcarouter_models(ranking, catalog_rows):
     """Zero-price '-free' OrcaRouter models that AA rates, best first: [(score, id)]."""
-    picks = [(ranking.score(model), model) for model in orcarouter_free_ids(catalog_rows)]
+    picks = [(ranking.score(model, orcarouter_effort(model)), model) for model in orcarouter_free_ids(catalog_rows)]
     return sorted(((score, model) for score, model in picks if score is not None), key=lambda item: (-item[0], item[1]))
 
 
@@ -362,13 +439,28 @@ def gemini_free(session, key, model):
 
 
 def best_gemini_models(ranking, ids, effort="high"):
-    """Gemini API models that AA rates at this effort (lowest variant when unsure), best first."""
+    """Gemini API models that AA rates at this effort, best first."""
     picks = [(ranking.score(model, effort), model) for model in ids]
     return sorted(((score, model) for score, model in picks if score is not None),
                   key=lambda item: (-item[0], item[1]))
 
 
 SNAPSHOT = ROOT / "config/conservative-pe-aa-snapshot.json"
+
+# Known level of the dated snapshot, not a claim about the current AA score.
+# Flash was explicitly configured/ranked at LOW when its 22-point rating was saved.
+# Other historical snapshot scores lack level provenance; retain their existing
+# fallback behavior only for reports with a recorded effort.
+SNAPSHOT_KNOWN_EFFORTS = {"gemini-3-8-flash": "low"}
+
+
+def snapshot_known_effort(model):
+    return SNAPSHOT_KNOWN_EFFORTS.get(normalize(model))
+
+
+def snapshot_effort_agrees(model, effort):
+    known = snapshot_known_effort(model)
+    return known is None or known == effort
 
 
 def snapshot_scores(path=SNAPSHOT):
@@ -383,17 +475,26 @@ def snapshot_scores(path=SNAPSHOT):
             if isinstance(k, str) and type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 100}
 
 
+def score_label(model, score, source):
+    if score is None:
+        return "未評分（沒有標明版本）" if model == "deepseek-v4.1-flash" else "未評分"
+    return f"{score:g}（自測）" if source == "自測" else f"{score:g}"
+
+
 def summary_table(ranking, scores, rows, extra=()):
-    if not ranking:
-        return f"AA ranking: {ranking.status} (no model scores; age-based refresh only)\n"
-    lines = [f"AA ranking: {len(ranking.entries)} models, index {ranking.version or '-'}; "
-             f"replace when the new model scores at least {MIN_GAIN:g} higher\n",
-             "| Provider | Model | AA index |", "|---|---|---:|"]
+    if ranking:
+        heading = (f"AA ranking: {len(ranking.entries)} models, index {ranking.version or '-'}; "
+                   f"replace when the new model scores at least {MIN_GAIN:g} higher\n")
+    else:
+        heading = f"AA ranking: {ranking.status} (no model scores; age-based refresh only)\n"
+    lines = [heading, "| Provider | Model | 分數（AA／自測） | 送出思考等級 |", "|---|---|---:|---|"]
     for key, row in rows.items():
-        value = scores.get(key)
-        lines.append(f"| {key} | {row['model']} | {'unrated' if value is None else f'{value:g}'} |")
-    for source, score, model in extra:
-        lines.append(f"| {source} | {model} | {score:g} |")
+        model, effort = row["model"], provider_effort(row)
+        _, source = model_score(ranking, model, effort)
+        lines.append(f"| {key} | {model} | {score_label(model, scores.get(key), source)} | {effort or '未送'} |")
+    for route, score, model, effort in extra:
+        _, source = model_score(ranking, model, effort)
+        lines.append(f"| {route} | {model} | {score_label(model, score, source)} | {effort or '未送'} |")
     return "\n".join(lines) + f"\n\n{ATTRIBUTION}\n"
 
 
@@ -426,9 +527,12 @@ class Upgrades:
 
     def fallback(self, old):
         """Dated snapshot score minus SNAPSHOT_PENALTY for the exact model id, when the live index no longer names it."""
-        if not isinstance(old, dict) or old.get("modelEffort") == UNVERIFIED_EFFORT or deepseek_v41(old.get("model")):
+        if not isinstance(old, dict) or not known_effort(old) or deepseek_v41(old.get("model")):
             return None
-        value = self.snapshot.get(old.get("model")) if isinstance(old.get("model"), str) else None
+        model = old.get("model")
+        if not snapshot_effort_agrees(model, old["modelEffort"]):
+            return None
+        value = self.snapshot.get(model) if isinstance(model, str) else None
         if value is None:
             return None
         model = str(old["model"])[:80]

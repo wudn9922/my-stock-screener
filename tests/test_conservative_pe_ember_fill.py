@@ -51,8 +51,8 @@ class PlanTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory)
             write_reports(output, {
-                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at(1)),
-                "HY4": dict(provider="orcarouter-aa", model="tencent/hy4-preview-free", generatedAt=at(1)),
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=at(1)),
+                "HY4": dict(provider="orcarouter-aa", model="tencent/hy4-preview-free", modelEffort="max", generatedAt=at(1)),
                 "HYD": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(26)),
                 "HYDNEW": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(3)),
                 "EMB": dict(provider="openrouter-free", model=MODEL, modelEffort="max", generatedAt=at(24)),
@@ -196,7 +196,7 @@ class RunTests(unittest.TestCase):
 
     def test_recheck_keeps_a_report_another_route_refreshed_before_or_during_the_request(self):
         path = self.output / "QW.json"
-        path.write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at(1))))
+        path.write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=at(1))))
         route = policy.route(BOOK, "ember")
         still = fill.checker(route, BOOK)
 
@@ -227,7 +227,7 @@ class RunTests(unittest.TestCase):
         # A lower-score replacement is not justified at an unscored lower level: no retry.
         self.session.post.side_effect = [requests.Timeout("slow"), completion()]
         lower = policy.step_down(BOOK, "ember")
-        self.output.joinpath("QW.json").write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b",
+        self.output.joinpath("QW.json").write_text(json.dumps(dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low",
                                                                    generatedAt=at(1))))
         counts, rows, _ = self.go([("lower-score", company("QW"))], self.providers(), effort="max",
                                   lower=(lower.effort, fill.checker(lower, BOOK)))
@@ -289,7 +289,7 @@ class MainTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory)
             write_reports(output, {
-                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=at(2)),
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=at(2)),
                 "S": dict(provider="gemini-hydrogen", model="gemini-4-hydrogen", generatedAt=at(30)),
                 "E": dict(provider="openrouter-free", model=MODEL, generatedAt=at(3)),
             })

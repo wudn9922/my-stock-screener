@@ -38,6 +38,10 @@ def ranking(overrides=None):
 ORCA_ITEMS = [item("glm-5-3-flash", "GLM-5.3 Flash", 46), item("deepseek-v4-1-flash", "DeepSeek V4.1 Flash", 58)]
 
 
+REVISIONS = [item("deepseek-v4-1-flash", "DeepSeek V4.1 Flash 1214 (Max)", 40),
+             item("deepseek-v4-1-flash-1214-high", "DeepSeek V4.1 Flash 1214 (High)", 37)]
+
+
 def orca_ranking():
     return aa.Ranking("4", aa.parse_entries(ITEMS + ORCA_ITEMS), {}, "ok")
 
@@ -53,14 +57,52 @@ class MatchTests(unittest.TestCase):
         self.assertEqual(aa.normalize("meta/muse-ember-1.1-20261208:free"), "muse-ember-1-1")
         self.assertEqual(aa.split_name("Gemini 4 Hydrogen (Medium)"), ("gemini-4-hydrogen", "medium"))
 
-    def test_effort_match_else_lowest_variant_never_a_higher_guess(self):
+    def test_effort_must_match_and_unqualified_models_still_match(self):
         r = ranking()
         self.assertEqual(r.score("gemini-4-hydrogen", "medium"), 50)
-        self.assertEqual(r.score("gemini-4-hydrogen", "minimal"), 44)
-        self.assertEqual(r.score("gemini-4-hydrogen"), 44)
+        self.assertIsNone(r.score("gemini-4-hydrogen", "minimal"))
+        self.assertIsNone(r.score("gemini-4-hydrogen"))
         self.assertEqual(r.score("qwen/qwen3.8-27b", "low"), 30)
         self.assertIsNone(r.score("unknown/model"))
         self.assertEqual(len(r.entries), 7)
+
+    def test_1214_requires_both_release_and_exact_request_effort(self):
+        aliases = (m.ZRO_MODEL, "deepseek/deepseek-v4.1-flash-free", m.SANDBASE_MODELS[1])
+        for delta in (0, 3):  # Re-fetching AA changes the selected and recorded scores, not constants in code.
+            ranked = aa.Ranking(entries=aa.parse_entries([
+                item(entry["slug"], entry["name"], entry["evaluations"]["artificial_analysis_intelligence_index"] + delta)
+                for entry in REVISIONS]))
+            for model in (m.ORCA_1214_FREE_MODEL, m.SANDBASE_1214_MODEL):
+                self.assertEqual(ranked.score(model, "max"), 40 + delta)
+                self.assertEqual(ranked.score(model, "high"), 37 + delta)
+                self.assertIsNone(ranked.score(model))
+            for alias in aliases:
+                for effort in ("max", "high", None):
+                    self.assertIsNone(ranked.lookup(alias, effort), (alias, effort))
+            for provider, verified in ((m.ORCA_ROUTE, aa.ORCA_1214_ECHO), (m.SANDBASE_ROUTE, m.SANDBASE_1214_MODEL)):
+                report = dict(provider=provider, model=verified, modelRevision="1214")
+                self.assertIsNone(aa.report_score(ranked, report, {}))
+                for effort, value in (("max", 40), ("high", 37)):
+                    self.assertEqual(aa.report_score(ranked, dict(report, modelEffort=effort), {}), value + delta)
+        max_only = aa.Ranking(entries=aa.parse_entries(REVISIONS[:1]))
+        self.assertIsNone(max_only.score(m.ORCA_1214_FREE_MODEL, "high"))
+        self.assertIsNone(max_only.score(m.ORCA_1214_FREE_MODEL))
+        max_only.overrides = {m.ZRO_MODEL: REVISIONS[0]["slug"]}
+        self.assertEqual(max_only.score(m.ZRO_MODEL, "max"), 40)  # An explicit pin wins over automatic name matching.
+
+    def test_openrouter_and_provider_rank_match_when_efforts_change(self):
+        rows = [
+            dict(id="test/example:free", max_completion_tokens=65536, pricing={"prompt": "0", "completion": "0"}, reasoning={"supported_efforts": ["low", "high"]}),
+            dict(id="test/second:free", max_completion_tokens=65536, pricing={"prompt": "0", "completion": "0"}, reasoning={"supported_efforts": None}),
+        ]
+        rank = aa.Ranking(entries=aa.parse_entries([
+            item("example-max", "Example (Max)", 88), item("example-high", "Example (High)", 35),
+            item("second-max", "Second (Max)", 42)]))
+        self.assertEqual(aa.free_openrouter_models(rank, rows), [(42, "test/second:free"), (35, "test/example:free")])
+        for score, row in zip((35, 42), rows):
+            candidate = m.aa_openrouter_provider(row["id"], 20, row)
+            self.assertEqual(aa.provider_scores(rank, {"rt": candidate}), {"rt": score})
+        self.assertEqual(aa.free_openrouter_models(rank, [rows[0], rows[0] | {"pricing": {"prompt": "1"}}]), [])
 
     def test_override_pins_an_exact_slug(self):
         r = ranking({"vendor/odd-name": "other-model"})
@@ -72,8 +114,9 @@ class MatchTests(unittest.TestCase):
         scores = aa.provider_scores(ranking(), rows)
         self.assertEqual(scores, {"groq-qwen": 30, "gemini-hydrogen": 51, "cloudflare-qwen": 30, "gemini-flash": 40})
         self.assertEqual(aa.report_score(ranking(), {"provider": "openrouter-free",
-                                                     "model": "meta/muse-ember-1.1-20261208:free"}, rows), 52)
-        self.assertEqual(aa.report_score(ranking(), {"provider": "groq-qwen", "model": None}, rows), 30)
+                                                     "model": "meta/muse-ember-1.1-20261208:free", "modelEffort": "max"}, rows), 52)
+        self.assertEqual(aa.report_score(ranking(), {"provider": "groq-qwen", "model": None, "modelEffort": "low"}, rows), 30)
+        self.assertIsNone(aa.report_score(ranking(), {"provider": "gemini-flash", "model": "gemini-3.8-flash"}, rows))
         self.assertIsNone(aa.report_score(ranking(), {"provider": "x", "model": "y"}, rows))
 
     def test_verified_1214_report_uses_highest_exact_score_without_borrowing_effort_or_revision(self):
@@ -97,6 +140,7 @@ class MatchTests(unittest.TestCase):
             {"id": "vendor/other-model", "pricing": {"prompt": "0", "completion": "0"}},
             {"id": "x/unrated:free", "pricing": {"prompt": "0", "completion": "0"}},
         ]
+        rows = [r | {"top_provider": {"max_completion_tokens": 12000}} for r in rows]
         self.assertEqual(aa.free_openrouter_models(ranking(), rows),
                          [(52, "meta/muse-ember-1.1:free"), (30, "qwen/qwen3.8-27b:free")])
 
@@ -104,8 +148,10 @@ class MatchTests(unittest.TestCase):
         tested = "particle-ai/particle-1:free"
         free = {"prompt": "0", "completion": "0"}
         rows = [{"id": "qwen/qwen3.8-27b:free", "pricing": free}, {"id": tested, "pricing": free}]
+        self.assertEqual(aa.free_openrouter_models(ranking(), rows), [])  # No published output limit.
+        rows = [r | {"max_completion_tokens": 64000} for r in rows]
         self.assertEqual(aa.free_openrouter_models(ranking(), rows)[0], (aa.TESTED_FREE[tested], tested))
-        self.assertEqual(aa.free_openrouter_models(ranking(), [{"id": tested, "pricing": free | {"completion": "0.1"}}]), [])
+        self.assertEqual(aa.free_openrouter_models(ranking(), [rows[-1] | {"pricing": free | {"completion": "0.1"}}]), [])
         row = m.aa_openrouter_provider(tested, 50)
         m.check_openrouter(row)
         self.assertEqual(aa.provider_scores(ranking(), {m.AA_ROUTE: row}), {m.AA_ROUTE: aa.TESTED_FREE[tested]})
@@ -174,7 +220,8 @@ class FetchTests(unittest.TestCase):
 
 
 def write(output, symbol, provider, model, age_days):
-    answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=provider, model=model)
+    effort = {"groq-qwen": "low", "gemini-flash": "low", "gemini-hydrogen": "high", "openrouter-free": "max"}.get(provider)
+    answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=provider, model=model, modelEffort=effort)
     m.write_report(output / (symbol + ".json"), dict(PUBLIC, symbol=symbol), answer, NOW - dt.timedelta(days=age_days), window=m.FIRST_LOOKBACK_DAYS)
 
 
@@ -218,6 +265,29 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(providers.candidates(), ["gemini-hydrogen"])
         providers.min_aa = 60
         self.assertEqual(providers.candidates(), [])
+
+    def test_particle_orca_sandbase_zro_order_and_unscored_route_can_only_fill_or_refresh(self):
+        rank = aa.Ranking(entries=aa.parse_entries(REVISIONS))
+        particle = "particle-ai/particle-1:free"
+        routes = [m.aa_zro_provider(), m.aa_orcarouter_provider(m.ORCA_1214_FREE_MODEL),
+                  m.aa_sandbase_provider(m.SANDBASE_1214_MODEL),
+                  m.aa_openrouter_provider(particle, 50, {"id": particle, "max_completion_tokens": 65536, "reasoning": {"supported_efforts": ["max"]}})]
+        env = {r["secret"]: KEY for r in routes}
+        p = m.Providers(Mock(), env, config=routes, clock=lambda: 0, current=lambda: NOW)
+        p.aa_scores = aa.provider_scores(rank, p.rows)
+        self.assertEqual(p.aa_scores, {m.AA_ROUTE: 42, m.ORCA_ROUTE: 40, m.SANDBASE_ROUTE: 40})
+        self.assertEqual(p.candidates(), [m.AA_ROUTE, m.ORCA_ROUTE, m.SANDBASE_ROUTE, m.ZRO_ROUTE])
+        current = dict(provider=m.ORCA_ROUTE, model=aa.ORCA_1214_ECHO, modelEffort="max", modelRevision="1214")
+        self.assertIsNone(aa.Upgrades(rank, p.rows, p.aa_scores, snapshot={})(current))  # 42 - 40 < MIN_GAIN
+        p.disabled.update((m.ORCA_ROUTE, m.SANDBASE_ROUTE, m.AA_ROUTE))
+        self.assertEqual(p.candidates(), [m.ZRO_ROUTE])
+        p.min_aa = 1
+        self.assertEqual(p.candidates(), [])
+        later = aa.Ranking(entries=aa.parse_entries(REVISIONS + [item("particle-1-max", "Particle 1 (Max)", 39)]))
+        self.assertEqual(aa.model_score(later, particle, "max"), (39, "AA"))
+        self.assertEqual(aa.report_score(rank, dict(provider=m.AA_ROUTE, model=particle.removesuffix(":free"),
+                                                    modelEffort="max"), {}), 42)
+        self.assertIsNone(aa.report_score(rank, dict(provider=m.AA_ROUTE, model=particle), {}))
 
     def test_aa_free_route_is_validated_and_needs_the_key(self):
         row = m.aa_openrouter_provider("meta/muse-ember-1.1:free", 50)
@@ -312,7 +382,8 @@ class RoutingTests(unittest.TestCase):
         session.post.return_value = response(payload=orca_completion("zro/deepseek-v4.1-flash-1214"))
         providers = self.providers(session, {"GEMINI_API_KEY": "fake", m.ZRO_SECRET: KEY})
         providers.add_route(m.aa_zro_provider())
-        providers.aa_scores = {m.ZRO_ROUTE: 58, "gemini-hydrogen": 50}
+        # Exhaust the configured Gemini rows: the unscored Zro route can still fill a missing report.
+        providers.disabled.update({"gemini-hydrogen", "gemini-flash"})
         answer = providers.analyze(PUBLIC, NEWS, SEGMENTS)
         self.assertEqual(answer["provider"], m.ZRO_ROUTE)
         self.assertEqual(session.post.call_args.args[0], "https://zro.moonmath.ai/v1/chat/completions")
@@ -384,11 +455,11 @@ class MainTests(unittest.TestCase):
         provider = m.Providers(session, {"GEMINI_API_KEY": "fake", "OPENROUTER_API_KEY": KEY}, state=state,
                                sleep=Mock(), clock=lambda: 0, current=lambda: stamp)
         selected = [dict(PUBLIC, symbol=s) for s in ("AAA", "BBB")]
-        catalog_rows = [{"id": "meta/muse-ember-1.1:free", "pricing": {"prompt": "0", "completion": "0"}}]
+        catalog_rows = [{"id": "meta/muse-ember-1.1:free", "max_completion_tokens": 65536, "pricing": {"prompt": "0", "completion": "0"}}]
         with TemporaryDirectory() as directory:
             output = Path(directory) / "reports"
             output.mkdir()
-            answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="groq-qwen", model="qwen/qwen3.8-27b")
+            answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low")
             m.write_report(output / "BBB.json", dict(PUBLIC, symbol="BBB"), answer, stamp - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
@@ -419,22 +490,63 @@ class MainTests(unittest.TestCase):
         self.assertNotIn(KEY, content)
         self.assertNotIn("aa-test", content)
 
+    def test_daily_main_with_only_unscored_zro_fills_missing_and_stale_not_a_recent_report(self):
+        import os
+        import sys
+        from unittest.mock import patch
+        session = Mock()
+        session.get.return_value = response(payload={"data": REVISIONS})
+        session.post.return_value = response(payload=orca_completion(m.ZRO_MODEL))
+        selected = [dict(PUBLIC, symbol=s) for s in ("NEW", "STALE", "RECENT")]
+        env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
+               "ARTIFICIAL_ANALYSIS_API_KEY": "aa-fixture", m.ZRO_SECRET: KEY}
+        real = m.Providers
+        ticks = [0.]
+        def runner(*args, **kwargs):
+            return real(*args, **kwargs, sleep=lambda seconds: ticks.__setitem__(0, ticks[0] + seconds),
+                        clock=lambda: ticks[0])
+        with TemporaryDirectory() as directory:
+            output = Path(directory) / "reports"
+            output.mkdir()
+            for s, days in (("RECENT", 1), ("STALE", 31)):
+                prior = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider="groq-qwen",
+                             model="qwen/qwen3.8-27b", modelEffort="low")
+                m.write_report(output / (s + ".json"), dict(PUBLIC, symbol=s), prior,
+                               m.now() - dt.timedelta(days=days), window=m.FIRST_LOOKBACK_DAYS)
+            original = (output / "RECENT.json").read_bytes()
+            with (patch.dict(os.environ, env, clear=True),
+                  patch.object(sys, "argv", ["build_conservative_pe.py", "--selector", "unused"]),
+                  patch.object(m, "select_public", return_value={c["symbol"]: c for c in selected}),
+                  patch.object(m, "budget_state", return_value=m.empty_budget(m.now())),
+                  patch.object(m.requests, "Session", return_value=session),
+                  patch.object(m, "Providers", side_effect=runner), patch.object(m, "draft_faults", return_value=[]),
+                  patch.object(m, "publish_budget"), patch.object(m, "OUTPUT", output),
+                  patch.object(m, "STRESS_OUTPUT", Path(directory) / "stress.json"),
+                  patch.object(m.SecSegments, "segments", return_value=SEGMENTS | {"metric": "operating-income"}),
+                  patch.object(m, "evidence_for", side_effect=lambda c, *a, **k: (c, NEWS, SEGMENTS))):
+                m.main()
+            self.assertEqual((output / "RECENT.json").read_bytes(), original)
+            for s in ("NEW", "STALE"):
+                result = json.loads((output / (s + ".json")).read_text())
+                self.assertEqual((result["provider"], result["modelEffort"]), (m.ZRO_ROUTE, "max"))
+            self.assertEqual(session.post.call_count, 2)
+
     def test_daily_main_adds_the_best_orcarouter_free_model(self):
         import os
         import sys
         from unittest.mock import patch
         session = Mock()
         orca_catalog = {"data": [{"id": "z-ai/glm-5.3-flash-free", "pricing": {"request": "0.000000"}},
-                                 {"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"request": "0.000000"}}]}
+                                 {"id": m.ORCA_1214_FREE_MODEL, "pricing": {"request": "0.000000"}}]}
         session.get.side_effect = [
-            response(payload={"intelligence_index_version": "4", "data": ITEMS + ORCA_ITEMS,
+            response(payload={"intelligence_index_version": "4", "data": ITEMS + [ORCA_ITEMS[0], *REVISIONS],
                               "pagination": {"has_more": False}}),
             response(payload=orca_catalog),
         ]
-        session.post.return_value = response(payload=orca_completion("deepseek/deepseek-v4.1-flash"))
+        session.post.return_value = response(payload=orca_completion("z-ai/glm-5.3-flash"))
         stamp = m.now()
         state = m.empty_budget(stamp)
-        env = {"GEMINI_API_KEY": "fake", m.ORCA_SECRET: KEY, m.ZRO_SECRET: KEY}
+        env = {"GROQ_API_KEY": "fake", m.ORCA_SECRET: KEY, m.ZRO_SECRET: KEY}
         provider = m.Providers(session, env, state=state, sleep=Mock(), clock=lambda: 0, current=lambda: stamp)
         selected = [dict(PUBLIC, symbol="AAA")]
         with TemporaryDirectory() as directory:
@@ -458,12 +570,14 @@ class MainTests(unittest.TestCase):
                 m.main()
             content = path.read_text(encoding="utf-8")
             self.assertEqual(json.loads((output / "AAA.json").read_text())["provider"], m.ORCA_ROUTE)
-        self.assertEqual(provider.rows[m.ORCA_ROUTE]["model"], "deepseek/deepseek-v4.1-flash-free")
+        self.assertEqual(provider.rows[m.ORCA_ROUTE]["model"], "z-ai/glm-5.3-flash-free")
         self.assertEqual(session.get.call_args_list[1].args[0], aa.ORCA_MODELS_URL)
-        self.assertIn("| orcarouter-aa | deepseek/deepseek-v4.1-flash-free | 58 |", content)
+        self.assertIn("| orcarouter-aa | z-ai/glm-5.3-flash-free | 46 |", content)
         self.assertIn("| orcarouter free | z-ai/glm-5.3-flash-free | 46 |", content)
-        self.assertIn("| zro-aa | deepseek-v4.1-flash | 58 |", content)
+        self.assertIn("| zro-aa | deepseek-v4.1-flash | 未評分（沒有標明版本） |", content)
         self.assertEqual(provider.rows[m.ZRO_ROUTE]["model"], "deepseek-v4.1-flash")
+        self.assertNotIn(m.ZRO_ROUTE, provider.aa_scores)
+        self.assertEqual(provider.candidates()[-1], m.ZRO_ROUTE)
         self.assertNotIn(KEY, content)
 
 
@@ -533,13 +647,15 @@ class GeminiDiscoveryTests(unittest.TestCase):
         upgrader = aa.Upgrades(rank, rows, {"gemini-aa": 55},
                                snapshot={"gemini-3.8-flash": 22, "deepseek-v4-1-flash-261214": 40})
         # Snapshot 22, minus the 5-point old-score penalty, plus MIN_GAIN 3.
-        self.assertEqual(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash"}), 20)
+        self.assertEqual(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash", "modelEffort": "low"}), 20)
+        for old in ({}, {"modelEffort": "high"}):
+            self.assertIsNone(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash"} | old))
         self.assertIsNone(upgrader({"provider": "gemini-flash", "model": "gemini-3.8-flash",
                                     "modelEffort": aa.UNVERIFIED_EFFORT}))
         self.assertIsNone(upgrader({"provider": "orcarouter-aa", "model": "deepseek-v4-1-flash-261214"}))
         self.assertIsNone(upgrader({"provider": "x", "model": "vendor/unknown"}))
         self.assertEqual(upgrader.from_snapshot, {"gemini-3.8-flash": 1})
-        self.assertEqual(upgrader.unrated, {"gemini-3.8-flash": 1, "deepseek-v4-1-flash-261214": 1, "vendor/unknown": 1})
+        self.assertEqual(upgrader.unrated, {"gemini-3.8-flash": 3, "deepseek-v4-1-flash-261214": 1, "vendor/unknown": 1})
         self.assertTrue(aa.snapshot_scores())  # the committed snapshot parses
 
     def test_gemini_free_tells_paid_only_models_apart(self):
@@ -581,7 +697,7 @@ class GeminiDiscoveryTests(unittest.TestCase):
             output = Path(directory) / "reports"
             output.mkdir()
             if existing:
-                answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=existing[0], model=existing[1])
+                answer = dict(m.validate_answer(json.dumps(ANSWER), NEWS, SEGMENTS), provider=existing[0], model=existing[1], modelEffort="high")
                 m.write_report(output / "AAA.json", dict(PUBLIC, symbol="AAA"), answer, stamp - dt.timedelta(days=1), window=m.FIRST_LOOKBACK_DAYS)
             path = Path(directory) / "summary"
             run_env = {"CONSERVATIVE_PE_AI_ENABLED": "1", "CONSERVATIVE_PE_AI_FREE_TIER": "1",
@@ -641,25 +757,47 @@ class PreviewTests(unittest.TestCase):
     def test_preview_names_each_routes_model_without_model_requests(self):
         from scripts import conservative_pe_aa_preview as preview
         session = Mock()
-        session.get.return_value = response(payload={"intelligence_index_version": "4", "data": ITEMS + ORCA_ITEMS,
+        entries = ITEMS + [item("deepseek-v4-1-flash", "DeepSeek V4.1 Flash 1214 (Max)", 40),
+                           item("deepseek-v4-1-flash-1214-high", "DeepSeek V4.1 Flash 1214 (High)", 37)]
+        session.get.return_value = response(payload={"intelligence_index_version": "4", "data": entries,
                                                       "pagination": {"has_more": False}})
-        orca_rows = [{"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"prompt": "0.0", "completion": "0.0"}},
-                     {"id": "deepseek/deepseek-v4-flash-free", "pricing": {"request": "0.000000"}},
+        orca_rows = [{"id": m.ORCA_1214_FREE_MODEL, "pricing": {"prompt": "0.0", "completion": "0.0"}},
+                     {"id": "deepseek/deepseek-v4.1-flash-free", "pricing": {"request": "0.000000"}},
                      {"id": "x/paid-free", "pricing": {"request": "0.1"}}]
-        openrouter_rows = [{"id": "meta/muse-ember-1.1:free", "pricing": {"prompt": "0", "completion": "0"}}]
-        env = {"ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "ORCAROUTER_PRESENT": "1", "ZRO_PRESENT": "0"}
+        openrouter_rows = [{"id": "particle-ai/particle-1:free", "max_completion_tokens": 65536, "pricing": {"prompt": "0", "completion": "0"},
+                            "reasoning": {"supported_efforts": ["max", "high"]}}]
+        env = {"ARTIFICIAL_ANALYSIS_API_KEY": "aa-test", "OPENROUTER_PRESENT": "1", "ORCAROUTER_PRESENT": "1",
+               "ZRO_PRESENT": "1", "SANDBASE_PRESENT": "1"}
         text = preview.preview(session, env, openrouter_rows, orca_rows)
         session.post.assert_not_called()
-        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4.1-flash-free | 58 | set |", text)
-        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4-flash-free | unrated | set |", text)
+        session.get.assert_called_once()
+        self.assertIn(f"| orcarouter-aa candidate | {m.ORCA_1214_FREE_MODEL} | 40 | set | max |", text)
+        self.assertIn("| orcarouter-aa candidate | deepseek/deepseek-v4.1-flash-free | 未評分 | set | max |", text)
         self.assertNotIn("x/paid-free", text)
-        self.assertIn("- orcarouter-aa: deepseek/deepseek-v4.1-flash-free", text)
-        self.assertIn("- openrouter-aa: meta/muse-ember-1.1:free", text)
-        self.assertIn("| zro-aa | deepseek-v4.1-flash | 58 | not set |", text)
+        self.assertIn(f"- orcarouter-aa: {m.ORCA_1214_FREE_MODEL}", text)
+        self.assertIn("- openrouter-aa: particle-ai/particle-1:free", text)
+        self.assertIn("| openrouter-aa candidate | particle-ai/particle-1:free | 42（自測） | set | max |", text)
+        self.assertIn("| zro-aa | deepseek-v4.1-flash | 未評分（沒有標明版本） | set | max |", text)
+        self.assertIn("- zro-aa: deepseek-v4.1-flash", text)
+        self.assertIn(f"| sandbase-aa candidate | {m.SANDBASE_1214_MODEL} | 40 | set | max |", text)
+        self.assertIn("| sandbase-aa candidate | deepseek/deepseek-v4.1-flash:free | 未評分 | set | max |", text)
+        self.assertIn("- sandbase-aa:", text)
         self.assertNotIn("aa-test", text)
         self.assertIn("none (no AA-rated free model)", preview.preview(Mock(**{"get.return_value": response(
             payload={"data": ITEMS, "pagination": {"has_more": False}})}), env, [], []))
         self.assertIn("AA ranking: no-key", preview.preview(Mock(), {}, [], []))
+
+    def test_summary_marks_scores_and_request_efforts(self):
+        rank = aa.Ranking("4", aa.parse_entries([
+            item("deepseek-v4-1-flash", "DeepSeek V4.1 Flash 1214 (Max)", 40)]), {}, "ok")
+        particle = "particle-ai/particle-1:free"
+        rows = {m.AA_ROUTE: dict(m.aa_openrouter_provider(particle, 1), reasoning_effort="max"),
+                m.ORCA_ROUTE: m.aa_orcarouter_provider(m.ORCA_1214_FREE_MODEL),
+                m.ZRO_ROUTE: m.aa_zro_provider()}
+        text = aa.summary_table(rank, aa.provider_scores(rank, rows), rows)
+        self.assertIn("| openrouter-aa | particle-ai/particle-1:free | 42（自測） | max |", text)
+        self.assertIn(f"| orcarouter-aa | {m.ORCA_1214_FREE_MODEL} | 40 | max |", text)
+        self.assertIn("| zro-aa | deepseek-v4.1-flash | 未評分（沒有標明版本） | max |", text)
 
 
 if __name__ == "__main__":
