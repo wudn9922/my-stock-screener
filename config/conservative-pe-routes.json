@@ -15,7 +15,7 @@
      "levels": [{"effort": "high", "score": 41}], "fixedLevel": true, "reasoningParam": null,
      "dailyCap": 18, "ledger": "conservativePeAiBudget", "freeUntil": null, "timeLimitedFree": false},
     {"id": "gemini-flash", "workflow": "conservative-pe-ai.yml", "provider": "gemini-flash", "model": "gemini-3.8-flash",
-     "levels": [{"effort": "low", "score": 22}], "fixedLevel": true, "reasoningParam": null,
+     "levels": [{"effort": "high", "score": null}], "fixedLevel": true, "reasoningParam": null,
      "dailyCap": 18, "ledger": "conservativePeAiBudget", "freeUntil": null, "timeLimitedFree": false},
     {"id": "groq-qwen", "workflow": "conservative-pe-ai.yml", "provider": "groq-qwen", "model": "qwen/qwen3.8-27b",
      "levels": [{"effort": "low", "score": 16}], "fixedLevel": true, "reasoningParam": null,

@@ -139,7 +139,7 @@ def require_pinned_1214_free(session):
 def route_row(name, daily_limit, *, book=None, sandbase_model=None):
     secret, model = KNOWN[name]
     if secret == pe.SANDBASE_SECRET:
-        return pe.aa_sandbase_provider(sandbase_model, daily_limit)
+        return pe.aa_sandbase_provider(sandbase_model, daily_limit, effort=None)  # Keep the manual comparison at model default.
     if name in COMPARE_ROUTES:
         return dict(pe.aa_openrouter_provider(model, daily_limit),
                     max_output_tokens=MAX_OUTPUT_TOKENS, timeout_seconds=TIMEOUT_SECONDS)

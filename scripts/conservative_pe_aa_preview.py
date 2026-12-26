@@ -22,40 +22,57 @@ def present(env, name):
     return "set" if env.get(name) == "1" else "not set"
 
 
-def score_text(value):
-    return "unrated" if value is None else f"{value:g}"
+def score_text(ranking, model, effort):
+    return aa.score_label(model, *aa.model_score(ranking, model, effort))
 
 
 def preview(session, env, openrouter_rows, orca_rows):
     ranking = aa.fetch(session, env.get("ARTIFICIAL_ANALYSIS_API_KEY"))
     lines = ["## AA model preview (no model requests)", ""]
-    sandbase = f"| {pe.SANDBASE_ROUTE} | free catalog checked at runtime | - | {present(env, 'SANDBASE_PRESENT')} |"
-    if not ranking:
-        lines += ["| Route | Model | AA index | Key |", "|---|---|---:|---|", sandbase, ""]
+    if ranking:
+        lines.append(f"AA ranking: {len(ranking.entries)} models, index {ranking.version or '-'}")
+    else:
         lines.append(f"AA ranking: {ranking.status}. Without it only the 30-day refresh runs and no free route is added.")
-        return "\n".join(lines) + "\n"
+    lines += ["", "| Route | Model | 分數（AA／自測） | Key | 送出思考等級 |", "|---|---|---:|---|---|"]
+
+    def add(route, model, effort, key):
+        value = score_text(ranking, model, effort) if ranking else "未評分"
+        lines.append(f"| {route} | {model} | {value} | {key} | {effort or '未送'} |")
+
     rows = {row["id"]: row for row in pe.load_providers()}
-    lines += [f"AA ranking: {len(ranking.entries)} models, index {ranking.version or '-'}", "",
-              "| Route | Model | AA index | Key |", "|---|---|---:|---|"]
     for key, row in rows.items():
-        lines.append(f"| {key} | {row['model']} | {score_text(ranking.score(row['model'], aa.provider_effort(row)))} | - |")
+        add(key, row["model"], aa.provider_effort(row), "-")
+    if not ranking:
+        lines.append(f"| {pe.SANDBASE_ROUTE} | free catalog checked at runtime | - | "
+                     f"{present(env, 'SANDBASE_PRESENT')} | max |")
+        return "\n".join(lines) + "\n"
+
     picks = {}
     if openrouter_rows is None:
-        lines.append(f"| {pe.AA_ROUTE} | catalog unavailable | - | {present(env, 'OPENROUTER_PRESENT')} |")
+        lines.append(f"| {pe.AA_ROUTE} | catalog unavailable | 未評分 | {present(env, 'OPENROUTER_PRESENT')} | - |")
     else:
         free = aa.free_openrouter_models(ranking, openrouter_rows)
         picks[pe.AA_ROUTE] = free[0][1] if free else None
-        for score, model in free[:5]:
-            lines.append(f"| {pe.AA_ROUTE} candidate | {model} | {score:g} | {present(env, 'OPENROUTER_PRESENT')} |")
+        by_model = aa.openrouter_rows_by_id(openrouter_rows)
+        for _, model in free[:5]:
+            add(f"{pe.AA_ROUTE} candidate", model, aa.openrouter_effort(by_model[model]), present(env, 'OPENROUTER_PRESENT'))
     orca = aa.free_orcarouter_models(ranking, orca_rows)
     picks[pe.ORCA_ROUTE] = orca[0][1] if orca else None
     for model in aa.orcarouter_free_ids(orca_rows):
-        lines.append(f"| {pe.ORCA_ROUTE} candidate | {model} | {score_text(ranking.score(model))} | "
-                     f"{present(env, 'ORCAROUTER_PRESENT')} |")
-    zro = ranking.score(pe.ZRO_MODEL)
-    picks[pe.ZRO_ROUTE] = pe.ZRO_MODEL if zro is not None else None
-    lines.append(f"| {pe.ZRO_ROUTE} | {pe.ZRO_MODEL} | {score_text(zro)} | {present(env, 'ZRO_PRESENT')} |")
-    lines += [sandbase, "", "Would use:"]
+        add(f"{pe.ORCA_ROUTE} candidate", model, aa.orcarouter_effort(model), present(env, 'ORCAROUTER_PRESENT'))
+    zro = pe.aa_zro_provider()
+    add(pe.ZRO_ROUTE, zro["model"], aa.provider_effort(zro), present(env, 'ZRO_PRESENT'))
+    picks[pe.ZRO_ROUTE] = zro["model"]
+
+    # The preview deliberately receives no SandBase or Gemini inference key.
+    # Show the real preference order/effort without pretending the account's
+    # authenticated free catalog, or its remaining daily quota, was checked.
+    for model in pe.SANDBASE_MODELS:
+        row = pe.aa_sandbase_provider(model)
+        add(f"{pe.SANDBASE_ROUTE} candidate", model, aa.provider_effort(row), present(env, 'SANDBASE_PRESENT'))
+    picks[pe.SANDBASE_ROUTE] = f"{pe.SANDBASE_MODELS[0]} first, otherwise {pe.SANDBASE_MODELS[1]} (if present in free catalog)"
+    lines.append(f"| {pe.GEMINI_AA_ROUTE} | new model (if a better free model is available) | runtime AA lookup | - | high |")
+    lines += ["", "Would use (if key and free quota available; account free catalog checked at runtime):"]
     for route, model in picks.items():
         lines.append(f"- {route}: {model or 'none (no AA-rated free model)'}")
     lines += ["", aa.ATTRIBUTION]

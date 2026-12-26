@@ -261,7 +261,7 @@ class RouteTests(unittest.TestCase):
                 route, lower = ember.registry_route(book, fill.ORCA_1214_ROUTE, pe.ORCA_1214_FREE_MODEL, "max", NOW)
                 output = Path(directory)
                 report = output / "A.json"
-                prior = dict(model="qwen/qwen3.8-27b", generatedAt=NOW.isoformat())
+                prior = dict(model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=NOW.isoformat())
                 if kind == "lower-score":
                     report.write_text(json.dumps(prior))
                 with patch.object(pe, "now", return_value=NOW), patch.object(
@@ -524,7 +524,7 @@ class MainTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             output = Path(directory)
             for symbol, report in {
-                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", generatedAt=stamp(1)),
+                "Q": dict(provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low", generatedAt=stamp(1)),
                 "EMB": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", modelEffort="max",
                             generatedAt=stamp(5)),
                 "OLD": dict(provider="openrouter-free", model="meta/muse-ember-1.1:free", generatedAt=stamp(25)),
@@ -560,7 +560,7 @@ class MainTests(unittest.TestCase):
                 output = Path(directory)
                 for name, days in (("Q", 1), ("OLD", 25)):
                     (output / (name + ".json")).write_text(json.dumps(dict(
-                        provider="groq-qwen", model="qwen/qwen3.8-27b",
+                        provider="groq-qwen", model="qwen/qwen3.8-27b", modelEffort="low",
                         generatedAt=(NOW - dt.timedelta(days=days)).isoformat())))
                 seen = {}
 

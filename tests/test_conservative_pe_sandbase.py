@@ -79,8 +79,9 @@ class SandBaseTests(unittest.TestCase):
                 session.post.return_value = reply(actual, **extra)
                 runner = providers(session)
                 answer = runner.analyze(PUBLIC, NEWS, SEGMENTS)
-                self.assertEqual((answer["model"], answer["modelRevision"], answer["modelEffort"]), (actual, "1214", None))
-                self.assertFalse(aa.proven_1214_report(answer))  # no known reasoning effort
+                self.assertEqual((answer["model"], answer["modelRevision"], answer["modelEffort"]), (actual, "1214", "max"))
+                self.assertTrue(aa.proven_1214_report(answer))
+                self.assertFalse(aa.proven_1214_report(answer | {"modelEffort": aa.UNVERIFIED_EFFORT}))
                 self.assertTrue(aa.proven_1214_report(answer | {"modelEffort": "high"}))
                 call = session.post.call_args
                 self.assertEqual(call.args[0], m.SANDBASE_BASE + "/chat/completions")
@@ -89,7 +90,7 @@ class SandBaseTests(unittest.TestCase):
                 body = call.kwargs["json"]
                 self.assertEqual((body["model"], body["max_tokens"]), (MODEL, m.FREE_ROUTE_OUTPUT))
                 self.assertEqual(body["response_format"], {"type": "json_object"})
-                self.assertNotIn("reasoning_effort", body)
+                self.assertEqual(body["reasoning_effort"], "max")
                 self.assertNotIn("max_completion_tokens", body)
 
     def test_wrong_echo_or_reported_charge_discards_answer(self):
@@ -198,7 +199,10 @@ class SandBaseTests(unittest.TestCase):
         runner.state["providers"].pop(ROUTE)
         session.get.side_effect = [catalog(ALIAS), catalog(MODEL)]
         m.add_ranked_sandbase(runner, ranking)
-        self.assertNotIn(ROUTE, runner.rows)  # The fallback id has no AA score.
+        self.assertEqual((runner.rows[ROUTE]["model"], runner.rows[ROUTE]["reasoning_effort"]), (ALIAS, "max"))
+        self.assertNotIn(ROUTE, aa.provider_scores(ranking, runner.rows))
+        # Next run: the authenticated free list includes the versioned model.
+        del runner.rows[ROUTE]
         m.add_ranked_sandbase(runner, ranking)
         runner.aa_scores = aa.provider_scores(ranking, runner.rows)
         self.assertEqual(runner.candidates()[:2], [m.ORCA_ROUTE, ROUTE])
@@ -237,6 +241,7 @@ class SandBaseTests(unittest.TestCase):
                     row = compare.call_args.args[5][name].rows[ROUTE]
                     self.assertEqual(row["model"], ALIAS)
                     self.assertNotIn("json_mode", row)
+                    self.assertNotIn("reasoning_effort", row)
                 http.get.assert_called_once()
                 http.post.assert_not_called()
 
