@@ -99,7 +99,7 @@ def ecb_cny_reference(previous, now, fetch):
 
 
 def cny_stagnation(archived, fresh, previous):
-    """Allow normal repeated closes, but not identical OHLC on consecutive sessions.
+    """Dates that repeat the previous session's entire OHLC (equal closes alone are normal).
 
     The detector may also inspect rejected dates from the previous run, but never
     writes synthetic bars or substitutes the ECB cross rate as market data.
@@ -121,6 +121,7 @@ def cny_stagnation(archived, fresh, previous):
         if (last and date.fromisoformat(last[0]) < session
                 and world_next_session(date.fromisoformat(last[0]), cny_market_session) == session
                 and row[1:] == last[1:]):
-            dates.update((last[0], day))
+            # The first print is a genuine quote; only its unchanged repeats are doubtful.
+            dates.add(day)
         last = row
     return sorted(dates), observed.get(max(dates)) if dates else None

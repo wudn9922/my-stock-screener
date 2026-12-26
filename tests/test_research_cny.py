@@ -16,8 +16,9 @@ from research_publish import overlay, stage
 
 
 NOW = datetime(2026, 12, 26, 9, tzinfo=timezone.utc)
-GOOD = [["2026-12-16", 6.70, 6.72, 6.69, 6.70, 0], ["2026-12-17", 6.70, 6.72, 6.69, 6.71, 0]]
-STUCK_DAYS = ["2026-12-18", "2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]
+GOOD = [["2026-12-16", 6.70, 6.72, 6.69, 6.70, 0], ["2026-12-17", 6.70, 6.72, 6.69, 6.71, 0],
+        ["2026-12-18", *([6.7052001953125] * 4), 0]]  # a new price: only its repeats are doubtful
+STUCK_DAYS = ["2026-12-21", "2026-12-22", "2026-12-23", "2026-12-24"]
 STUCK = [[day, *([6.7052001953125] * 4), 0] for day in STUCK_DAYS]
 ECB_FIXTURE = """<?xml version="1.0" encoding="UTF-8"?>
 <gesmes:Envelope xmlns:gesmes="http://www.gesmes.org/xml/2002-08-01"
@@ -58,8 +59,8 @@ class YuanWorldTests(unittest.TestCase):
 
     def assert_held(self, asset):
         self.assertEqual(asset["status"], "stale")
-        self.assertEqual(asset["asOf"], "2026-12-17")
-        self.assertEqual(asset["latest"], 6.71)
+        self.assertEqual(asset["asOf"], "2026-12-18")
+        self.assertEqual(asset["latest"], 6.7052001953125)
         self.assertEqual(asset["stagnantDates"], STUCK_DAYS)
         self.assertEqual(asset["stalledThrough"], "2026-12-24")
         self.assertEqual(read(self.out.parent / asset["candlePath"])["bars"], GOOD)
@@ -67,13 +68,14 @@ class YuanWorldTests(unittest.TestCase):
         self.assertAlmostEqual(asset["cnyReference"]["history"][-1][1], 7.1433 / 1.0695, places=12)
 
     def test_completed_stagnation_blocks_append_and_stays_separate_from_reference(self):
-        save_csv(self.record, GOOD, now=NOW)
+        save_csv(self.record, GOOD[:2], now=NOW)
         original = self.record.read_bytes()
         weekend = [["2026-12-19", *STUCK[0][1:]]]
         asset = self.run_build([*GOOD, *STUCK[:1], *weekend, *STUCK[1:]])
         self.assert_held(asset)
         self.assertNotIn("lastFailureDate", asset)
-        self.assertEqual(self.record.read_bytes(), original)
+        self.assertTrue(self.record.read_bytes().startswith(original))
+        self.assertEqual(read_csv(self.record), GOOD)
         snapshot = self.out.read_bytes()
         self.run_build([*GOOD, *STUCK])
         self.assertEqual(self.out.read_bytes(), snapshot)

@@ -17,7 +17,7 @@ import { formatDateTime, formatPrice, formatPercent, toneClass } from '../ui/for
 import { completedCryptoDayAt, fxDirectionLabel } from '../ui/marketPresentation';
 import { fetchBtcSpotTicker } from '../market-data/binanceTicker';
 import { repeatedDailyCandle } from './worldPerformance';
-import { TimeChart, RATES_COLORS } from "../ui/rates/TimeChart";
+import { TimeChart, RATES_COLORS } from '../ui/rates/TimeChart';
 import { assetSnapshotDates, currentTaiwanFxReference } from './worldAssetDates';
 const keys = {
   commodities: ["wti", "brent", "gas", "gold", "silver", "copper"],
@@ -178,15 +178,15 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
 }
 function UsdCnyReference({ rate }: { rate: NonNullable<WorldAsset['cnyReference']> }) {
   const last = rate.history?.at(-1);
-  return <article className="card world-candle-card" aria-label="美元／人民幣 ECB 參考匯率">
-    <h3>美元／人民幣 · ECB 參考匯率</h3>
-    <p className="source-note">
-      歐洲央行（ECB）資料，由 EUR/CNY ÷ EUR/USD 換算；每 1 USD 兌 CNY，非市場收盤價，與 Yahoo 日 K 分開。
-    </p>
-    {last && <p><strong>{formatPrice(last[1], 4)}</strong> CNY／USD · 參考匯率資料日 {last[0]}</p>}
+  return <article className="card world-reference-card" aria-label="美元／人民幣 ECB 參考匯率">
+    <h3>USD/CNY 參考匯率</h3>
+    {last && <p className="world-reference-value"><strong>{formatPrice(last[1], 4)}</strong>
+      <small>1 美元兌人民幣 · 參考匯率資料日 {last[0]}</small></p>}
+    <p className="source-note">歐洲央行（ECB）每日公布，由兩組歐元匯率換算；非市場收盤價。</p>
     {rate.status !== 'ok' && <p className="source-note" role="status">{rate.missingReason ?? '暫無 ECB 參考匯率。'}</p>}
     {rate.history && rate.history.length > 1 && <TimeChart
       ariaLabel="ECB 美元／人民幣參考匯率折線"
+      className="world-reference-plot"
       lines={[{ id: 'ecb-usdcny', color: RATES_COLORS[0],
         points: rate.history.map(([time, value]) => ({ time, value })) }]}
       format={value => formatPrice(value, 4)}

@@ -190,6 +190,10 @@ test("USD/CNY keeps held Yahoo candles separate from the ECB reference line", as
   await expect(reference).toContainText("參考匯率資料日 2026-12-24");
   await expect(line).toHaveAttribute("data-chart-series", "ecb-usdcny:right");
   await expect(line.locator("canvas").first()).toBeVisible();
+  // The line needs room to move, and the text stays inside the card's padding.
+  expect((await line.boundingBox())!.height).toBeGreaterThanOrEqual(180);
+  const [card, heading] = [(await reference.boundingBox())!, (await reference.getByRole("heading").boundingBox())!];
+  expect(heading.x - card.x).toBeGreaterThanOrEqual(12);
   await expect(reference.getByTestId("research-candle-host")).toHaveCount(0);
   expect(await noOverflow(page)).toBeLessThanOrEqual(1);
   failed = true;
