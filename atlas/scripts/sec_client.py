@@ -183,8 +183,8 @@ class SecClient:
         self.failed_attempts = 0
         self.bytes_received = 0
 
-    def _request(self, url):
-        request = sec_request(url, self.user_agent)
+    def _request(self, url, accept="application/json"):
+        request = sec_request(url, self.user_agent, accept)
         self.requests += 1
         try:
             return self.opener(request)
@@ -196,6 +196,24 @@ class SecClient:
         self.consecutive_failures += 1
         if self.consecutive_failures >= self.max_failures:
             raise TooManyFailures(f"{self.consecutive_failures} consecutive failed requests (last: {problem} for {url})")
+
+    def get_html(self, url):
+        """One rate-limited SEC filing or filing index. No retries on a refusal."""
+        try:
+            status, body = self._request(url, "text/html")
+            self.bytes_received += len(body or b"")
+            if status == 403 and self.stop_on_forbidden:
+                raise SecForbidden(url)
+            if status != 200:
+                self._failed(url, f"HTTP {status}")
+                raise FetchError(f"HTTP {status} for {url}", status)
+            if body[:2] == b"\x1f\x8b":
+                body = gzip.decompress(body)
+            self.consecutive_failures = 0
+            return body.decode("utf-8", errors="replace")
+        except (OSError, EOFError, zlib.error, http.client.HTTPException) as error:
+            self._failed(url, str(error))
+            raise FetchError(f"unreadable SEC filing: {url}") from error
 
     def get_json(self, url, allow_404=False):
         """Decoded JSON of `url`; None for a 404 when allow_404. FetchError / TooManyFailures otherwise."""

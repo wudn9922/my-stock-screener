@@ -25,6 +25,7 @@ from sec_lost_years import with_lost_years
 import sec_merge
 import sec_older_periods as earlier
 import sec_parent_income
+import sec_restatements
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
@@ -1174,7 +1175,7 @@ def kept(before, after):
     return True
 
 
-def heal(document, key, cik, facts, now, splits=None):
+def heal(document, key, cik, facts, now, splits=None, *, exhibit=None):
     """
     → (updated document or None, why it is still not at SEC's newest quarter or None, {gap target: code}).
 
@@ -1211,10 +1212,14 @@ def heal(document, key, cik, facts, now, splits=None):
     # What was added only fills blanks: a stored profit is judged by what the company itself files as net income
     filed = sec_parent_income.with_parent_income(filed[OWN]) if OWN in filed else filed
     own = parsed if facts is filed or not sec_parent_income.mixed(document) else sec_parse.extract_periods(filed, reference)
-    if not own.skip and (corrected := sec_parent_income.repair_document(document, own, filed, today.isoformat())):
+    before_corrections = document
+    if not own.skip and (corrected := sec_parent_income.repair_document(document, own, filed, today.isoformat(), exhibit)):
+        document = corrected
+    if corrected := sec_restatements.reconcile_revenue(document, filed, today.isoformat()):
         document = corrected
     if corrected := sec_bank_correction.repair_document(document, parsed, today.isoformat()):
         document = corrected
+    if document is not before_corrections:
         coverage().regrade(document, set())
 
     document, view = on_one_basis(document, View(document, parsed, facts), key, splits)

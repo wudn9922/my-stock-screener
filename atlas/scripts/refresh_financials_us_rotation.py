@@ -21,6 +21,7 @@ from sec_client import facts_archive, resolve_user_agent
 from sec_bank_revenue import with_bank_revenue
 from sec_combined_reports import CombinedReports
 import sec_history_heal as history
+import sec_parent_exhibit
 import sec_older_periods as older
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
@@ -46,7 +47,7 @@ SAVE_EVERY = 50
 SPLIT_QUESTIONS = 25            # Yahoo charts per run for files whose share count jumps by a split ratio
 SPLIT_RECHECK_DAYS = 30
 GAP_QUESTIONS = 60              # ... and for files whose market value says the share count changed since the newest report
-CORRECTION_RULES = 1            # raise it with every new rule that corrects stored values (sec_bank_correction, sec_parent_income)
+CORRECTION_RULES = 2            # raise it with every new rule that corrects stored values (sec_bank_correction, sec_parent_income)
 MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
@@ -349,7 +350,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         item = items[key]
         item[ATTEMPT] = today.isoformat()
         try:
-            updated, reason, codes = history.heal(docs[key], key, cik, facts, now, splits)
+            exhibit = sec_parent_exhibit.reader(client, cik, today.isoformat(), lambda: clock() < stop)
+            updated, reason, codes = history.heal(docs[key], key, cik, facts, now, splits, exhibit=exhibit)
         except PAYLOAD_ERRORS as error:
             print(f"{key}: SEC facts not usable for the history ({type(error).__name__}: {error})")
             codes = dict.fromkeys(open_gaps[key], "invalid-facts")
