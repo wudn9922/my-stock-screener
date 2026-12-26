@@ -2343,3 +2343,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 - 台股比較欄請複核定穎 1:1 延續、中傑每股盈餘附註及 firstUsable。獨立審查待完成。
 
 第十九批：請核對分市場保留舊資料、台股同輪三切片、SEC 壞日期隔離、事件收據與上市備援來源。尚未獨立審查。
+
+台股全年比對請複核累計值修訂鏈、次年比較欄與四季 EPS 的一致性。尚未獨立審查。

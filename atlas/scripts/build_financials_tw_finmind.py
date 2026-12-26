@@ -56,6 +56,8 @@ fetched again (mops_disagreements); revenue / net income that the other quarters
 after the final MOPS page, becomes the MOPS quarter (gaps.replace_disagreements), and
 the EPS with a corrected net income when one share count explains the year (gaps.correct_eps). A Q4 EPS that provably
 still contains earlier quarters of the year becomes annual - Q1..Q3 (gaps.fourth_quarter_updates).
+Annual conflicts: replay audited cumulative corrections or verify the restated Q1 against the next Q1 comparative,
+Q2 single and all later YTDs (tw_annual_reconciliation). --dry-run --comparative-dir replays saved t164sb04 HTML.
 
 Gaps: every null or absent cell of the last 20 quarters and 10 years is classified after each run
 (tw_statement_gaps.py: settled / pending / needs a person, with the reason). A gap only FinMind can close makes the
@@ -85,6 +87,7 @@ import build_growth as growth
 from build_valuation_us import read_json, write_atomic
 import apply_tw_historical_eps as audited_eps
 import tw_statement_gaps as gaps
+import tw_annual_reconciliation as reconciliation
 from finmind_client import (HOURLY_LIMIT, AuthError, BudgetHttp, BudgetUsedUp, FinMindError, Http, LimitReached,
                             RateLimited, fetch_rows, request_interval)
 
@@ -497,6 +500,10 @@ def answer_periods(stock, modes, official_annual, rows, document=None):
                 stock["pl"][season][{"revenue": "rev", "netIncome": "ni", "epsBasic": "eps"}[field]] = value
             repaired[season] = tuple({*repaired.get(season, ()), *values})
     annual, quarterly, flags = derive(stock, modes, official_annual)
+    # An official EPS cannot settle a disagreement in the underlying annual amounts.
+    for year, values in annual.items():
+        if (official_annual or {}).get(year) is not None and reconciliation.conflict(values, rows.get(f"{year}Q4")):
+            values.pop("epsBasic", None)  # write_stock preserves the previous EPS when present
     annual, quarterly = periods_of(annual, quarterly)
     for item in quarterly:
         # MOPS figures, not FinMind's: the stored cell stays, or mops_quarter_updates fills it with its own provenance.
@@ -526,7 +533,7 @@ def is_quarter_sum(quarters, year, eps):
             and fmo.stable_share_count(eps_q, ni_q))
 
 
-def official_eps_updates(out_dir, official_annual, now, log=print):
+def official_eps_updates(out_dir, official_annual, now, log=print, official_rows=None):
     """Plan edits to existing Taiwan annual EPS, without writing files or contacting FinMind."""
     updates, years = {}, {}
     comparable, disagreements = set(), set()
@@ -555,6 +562,10 @@ def official_eps_updates(out_dir, official_annual, now, log=print):
             year = fin.fiscal_year(end)
             official = official_annual[code].get(year)
             if official is None:
+                continue
+            # Never introduce an EPS from a conflicting official income statement on its own.
+            row = (official_rows or {}).get(code, {}).get(f"{year}Q4")
+            if row and reconciliation.conflict({f: col[i] for f, col in values.items() if f in MOPS_FIELDS}, row):
                 continue
             old, official = eps_column[i], round(official, 4)
             prior = latest.get(end, {})
@@ -1515,6 +1526,10 @@ def repair_gaps(args, state, listing, out_dir, report_dir, financial, now, log, 
     eps_changed, eps_held = gaps.correct_eps(documents, evidence, mops_quarter_eps, MOPS_EPS_TOLERANCE, now, log)
     changed |= replaced | eps_changed | gaps.annual_updates(documents, evidence, financial, now, log)
     changed |= gaps.fourth_quarter_updates(documents, now, log)
+    online = write and getattr(args, "mops_statements", False)
+    read = reconciliation.reports((mops_http or tw.Http()) if online else None,
+                                  getattr(args, "comparative_dir", None) if not write else None, deadline, sleep, clock)
+    changed |= reconciliation.reconcile(documents, evidence, financial, read, now, log)
     scan = gaps.Scan(documents, evidence, state["mopsPages"])
     if write and getattr(args, "mops_statements", False) and scan():
         try:
@@ -1546,15 +1561,16 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     report_dir = args.report_dir
     out_dir = args.out_dir or os.path.join(report_dir, "financials")
     official_dry_run = getattr(args, "official_eps_dry_run", False)
-    official, official_annual = None, {}
+    official, official_annual, official_rows = None, {}, {}
     if official_dry_run or not (args.dry_run or args.probe):
         official = read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE))
         official_annual = fmo.official_annual_eps(official)
+        official_rows = mops_rows(official)
         if official_dry_run and not official_annual:
             log("::error::no official annual EPS in fundamentals/tw.json")
             return 1
         try:
-            updates = official_eps_updates(out_dir, official_annual, now, log)
+            updates = official_eps_updates(out_dir, official_annual, now, log, official_rows)
         except OfficialEpsMismatch as error:
             log(f"::error::{error}")
             return 1
@@ -1578,8 +1594,8 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
         log(f"::error::{state_path}: {error}; not touched (fix or delete it)")
         return 1
     token = token if token is not None else (os.environ.get("FINMIND_TOKEN") or "").strip() or None
-    official_rows = mops_rows(official if official is not None
-                              else read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE)))
+    if official is None:
+        official_rows = mops_rows(read_json(os.path.join(report_dir, "fundamentals", growth.TW_FILE)))
     if args.dry_run:
         forced = set(args.tickers or ())
         unknown = sorted(forced - set(listing))
@@ -1650,7 +1666,9 @@ def run(args, http=None, now=None, sleep=time.sleep, clock=time.monotonic, log=p
     official_deadline = clock() + args.budget
     # The gaps of the last run show whether the MOPS reports are needed: FinMind leaves them their time.
     official_due = getattr(args, "mops_statements", False) and gaps.open_codes(state["gaps"], ("mops-unread",))
-    deadline = official_deadline - (min(gaps.MOPS_BUDGET, args.budget / 4) if official_due else 0)
+    # Leave time for a pair of company reports even if no balance/cash-flow gaps were open.
+    reserve = gaps.MOPS_BUDGET if official_due else (60 if getattr(args, "mops_statements", False) else 0)
+    deadline = official_deadline - min(reserve, args.budget / 4)
     http = http or BudgetHttp(deadline, clock)
     next_at = clock()
     outcomes, held, unmatched = Counter(), [], Counter()
@@ -1852,10 +1870,12 @@ def parse_args(argv=None):
     parser.add_argument("--probe", type=lambda text: [part.strip().upper() for part in text.split(",") if part.strip()],
                         default=None, help="print every type / origin_name of the three datasets for these stocks")
     parser.add_argument("--dry-run", action="store_true", help="offline: stocks and requests the next run would make")
+    parser.add_argument("--comparative-dir", type=Path,
+                        help="--dry-run only: replay MOPS t164sb04 CODE-ROC_YEAR-QQ.html files")
     parser.add_argument("--official-eps-dry-run", action="store_true",
                         help="offline: report annual EPS edits from saved MOPS Q4 data without writing files")
     parser.add_argument("--mops-statements", action="store_true",
-                        help="request the MOPS balance sheet / cash flow summary reports that open gaps need")
+                        help="request MOPS comparisons for annual conflicts and balance sheet / cash flow gap reports")
     parser.add_argument("--only-after-backfill", action="store_true",
                         help="do not fetch until BACKFILL_SHARE of the listed stocks are fetched (the daily workflow: "
                              "the first full backfill is a manual run and must not race it for the quota or files)")
