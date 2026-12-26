@@ -145,7 +145,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -747,6 +747,8 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         if item["end"] not in ends.get(frequency, ()) and item.get("kind") != ROW_KIND:
             continue
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
+        if item.get("kind") == "q4-filing-basis":
+            identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
         if item.get("kind") == "filed-gross-review":
             identity += (item.get("old"), item.get("reason"), item.get("source"))
         if item.get("kind") == "foreign-filing-basis":
@@ -1233,6 +1235,8 @@ def fill_q4_eps(annual, quarterly):
         pieces = [_single(quarters.get((fy, number), [])) for number in (1, 2, 3)]
         if item is None or year is None:
             continue
+        if (item.get("extra", {}).get("secFilingBasis") or {}).get("nineMonthAccn"):
+            continue  # the Q4 monetary repair does not establish a common EPS basis
         from sec_restatements import BLOCKED, REASON, same_basis
         if any(piece is None for piece in pieces):
             if (year.get("extra", {}).get("secFilingBasis") or {}).get("restated"):
@@ -1513,13 +1517,20 @@ def reconcile(annual, quarterly):
         if item["fq"] is None or item["values"].get("revenue") is None:
             continue
         quarters = by_year.setdefault(item["fy"], {})
-        quarters[item["fq"]] = None if item["fq"] in quarters else item["values"]["revenue"]
+        quarters[item["fq"]] = None if item["fq"] in quarters else item
     for item in annual:
         total = item["values"].get("revenue")
         quarters = by_year.get(item["fy"]) or {}
-        values = [quarters.get(q) for q in (1, 2, 3, 4)]
-        if not total or any(value is None for value in values):
+        rows = [quarters.get(q) for q in (1, 2, 3, 4)]
+        if not total or None in rows:
             continue
+        values = [row["values"]["revenue"] for row in rows]
+        marker = rows[-1].get("extra", {}).get("secFilingBasis") or {}
+        if marker.get("q4Evidence"):
+            from sec_q4_repair import explained
+            ends = [r.get("extra", {}).get("secEnd") or r["end"] for r in rows]
+            if explained(marker, "revenue", total, values, ends, item.get("extra", {}).get("secEnd") or item["end"]):
+                continue
         if abs(sum(values) - total) > MISMATCH_TOLERANCE * abs(total):
             issues.add("quarter-annual-mismatch")
             # Compare adjacent quarters, not the unpaired final quarter.

@@ -296,6 +296,39 @@ class OriginalQuarters(unittest.TestCase):
         self.assertEqual(c["same-filing-ytd-difference"], 1)
         self.assertNotIn("epsDiluted", d["quarterly"]["values"])
 
+    def test_mixed_q4_repair_and_recovery_respect_each_others_filing_receipts(self):
+        import sec_q4_repair
+        from tests.test_sec_q4_repair import M, TODAY, sample
+
+        plain, facts = sample()
+        q = plain["quarterly"]
+        # Control: the old mixed-version subtraction IS still repaired by #1150.
+        fixed = sec_q4_repair.repair_document(plain, facts, TODAY)
+        self.assertEqual(fixed["quarterly"]["values"]["revenue"][-1], 20_367 * M)
+        self.assertTrue(qr.proven_quarter_revenue(fixed["quarterly"], 3))
+        # A numeric coincidence does not disprove an original-instance cell missing from companyfacts.
+        q[qr.RECEIPT] = [None] * 3 + [{"method": "filed-xbrl", "fields": {"revenue": "Revenues"}}]
+        self.assertIsNone(sec_q4_repair.repair_document(plain, facts, TODAY))
+        q[qr.RECEIPT][-1]["fields"] = {"operatingCashFlow": "NetCashProvidedByUsedInOperatingActivities"}
+        self.assertTrue(sec_q4_repair.repair_document(plain, facts, TODAY))
+
+    def test_proved_negative_q4_is_not_invalidated_by_another_filings_arithmetic(self):
+        d = doc()
+        q = d["quarterly"]
+        q.update(end=["2025-09-30", PR], fy=[2025, 2025], fq=[3, 4], values={"revenue": [15, -10]})
+        d["annual"].update(end=[PR], fy=[2025], values={"revenue": [50]})
+        self.assertTrue(qr.wrong_scope_candidates(d))
+        for key, mark in [
+            (qr.RECEIPT, {"fields": {"revenue": "Revenues"}}),
+            ("secFilingBasis", {"nineMonthAccn": F.accession, "q4Evidence": {"revenue": {}}}),
+            ("secFilingBasis", {"nineMonthAccn": F.accession, "reportedFields": ["revenue"]}),
+        ]:
+            with self.subTest(key=key, mark=mark):
+                q[key] = [None, mark]
+                self.assertFalse(qr.wrong_scope_candidates(d))
+                self.assertFalse(qr.potential_duration(d))
+                del q[key]
+
     def test_partnership_all_three_tags_null_only_split_pairs_conflicts(self):
         lp = src.LP
 

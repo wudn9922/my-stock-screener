@@ -22,6 +22,7 @@ from sec_bank_revenue import with_bank_revenue
 from sec_combined_reports import CombinedReports
 import sec_history_heal as history
 import sec_parent_exhibit
+import sec_q4_repair
 import sec_older_periods as older
 from sec_merge import read_index
 from sec_parent_income import mixed, with_parent_income
@@ -296,7 +297,8 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             if open_gaps.get(key):
                 known_gaps[key] = history.gap_entry(doc, dict.fromkeys(open_gaps[key], "unsupported-basis"), today)
             continue  # Foreign/ADR and unknown share bases keep their existing dedicated workflow.
-        if history.due(doc, known_gaps.get(key), today) or key not in income_checked and (bulk or mixed(doc)) \
+        recheck = key not in income_checked and (bulk or mixed(doc) or sec_q4_repair.candidate(doc))
+        if history.due(doc, known_gaps.get(key), today) or recheck \
                 or bulk and (key not in asked or older.corrected(doc, item.get(ATTEMPT))) and (older.short(doc) or open_gaps.get(key)):
             incomplete.append(((known_gaps.get(key) or {}).get("on") or "", -caps.get(key, 0), key))
         last = fin.parse_day(item.get(ATTEMPT))

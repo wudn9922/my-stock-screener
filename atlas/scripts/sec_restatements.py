@@ -588,6 +588,10 @@ def reconcile_revenue(document, facts, seen):
         js = [j for j, value in enumerate(q.get("fy") or []) if fy and value == fy]
         if len(js) != 4 or [(q.get("fq") or [None] * len(q["end"]))[j] for j in js] != [1, 2, 3, 4]:
             continue
+        # sec_q4_repair must switch these four quarters and their filing receipts together.
+        markers = q.get(BASIS)
+        if markers and (markers[js[-1]] or {}).get("q4Evidence"):
+            continue
         cells = [("annual", i), *(("quarterly", j) for j in js)]
         ends, old = [], []
         for kind, j in cells:

@@ -258,6 +258,18 @@ def comparative_row(doc, candidates, issuances, start, end, multi):
     return values, tags, proofs
 
 
+def proven_quarter_revenue(block, i):
+    """A dated filing receipt is stronger than an apparent arithmetic identity."""
+    def row(key):
+        values = block.get(key) or []
+        return (values[i] or {}) if i < len(values) else {}
+
+    filed, basis = row(RECEIPT), row("secFilingBasis")
+    return bool("revenue" in (filed.get("fields") or {})
+                or basis.get("nineMonthAccn") and ("revenue" in (basis.get("q4Evidence") or {})
+                or "revenue" in (basis.get("reportedFields") or [])))
+
+
 def potential_duration(doc):
     """All recent Q2–Q4 receipts, not ticker/size/outlier-specific. Exclude quarters lacking dated neighbours."""
     sec = doc.get("quarterly") or {}
@@ -272,6 +284,7 @@ def potential_duration(doc):
         and r[3] in (2, 3, 4)
         and isinstance(col[i], (int, float))
         and MIN_Q <= src.days(rows[i - 1][1], r[1]) <= MAX_Q
+        and not proven_quarter_revenue(sec, i)
     ]
 
 
@@ -384,6 +397,7 @@ def wrong_scope_candidates(doc):
         and v < 0
         and isinstance(years.get(day), (int, float))
         and years[day] > 0
+        and not proven_quarter_revenue(quarter, i)
     ]
 
 

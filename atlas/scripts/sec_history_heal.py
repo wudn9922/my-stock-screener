@@ -4,7 +4,8 @@ Close the gaps inside a stored domestic US statement from the companyfacts paylo
 heal() moves stored per-share figures onto a proven split basis, appends the newest quarters (sec_quarter_append),
 inserts missing interior quarters and years, fills empty cells, and names every gap that is left (gap_codes). Stored
 values change only through the repository's own rules: split adjustment (build_financials.adjust_splits), the audited
-restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income) and the curated duplicate quarters (sec_quarter_aliases).
+restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income),
+a mixed-version fourth quarter (sec_q4_repair) and the curated duplicate quarters (sec_quarter_aliases).
 A provisional Yahoo tail may be replaced as one verified 10-Q before the append-only history pass.
 
 A period or a cell is taken only when the stored rows next to it are the ones SEC reports, on the same concept and
@@ -27,6 +28,7 @@ import sec_merge
 import sec_older_periods as earlier
 import sec_parent_income
 import sec_restatements
+import sec_q4_repair
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
@@ -1253,6 +1255,11 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None, defer_rec
     document = updated or document
     if "restated" in view.left_out:
         document = restated(document, view, now) or document
+    # Check the stored quarters before gap filling can supply a missing input. Only the current
+    # issuer's filings may establish the two original accessions, never stitched predecessors.
+    if corrected := sec_q4_repair.repair_document(document, filed, today.isoformat()):
+        document = corrected
+        coverage().regrade(document, {fin.Q4_ISSUE})
     base, checked = document, view.split_checked
     document, holes, healed, issues = deepcopy(document), {}, False, set()
     for kind in ("annual", "quarterly"):        # a year first: its Q4 EPS needs it
