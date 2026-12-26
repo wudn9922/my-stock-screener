@@ -5,3 +5,5 @@ Atlas K 線下方顯示上櫃外陸資（不含外資自營商）現股買賣超
 PR3 adds admin-only lookup by email or account key and documents the deployment order.
 Review Edge and SQL authorization, search results and grant selection.
 Independent review has not been recorded.
+
+美股 FY EPS 審查請核對同年度 SEC 稀釋 EPS、報價股數、反分割方向與調整截止日。尚未經獨立審查。
