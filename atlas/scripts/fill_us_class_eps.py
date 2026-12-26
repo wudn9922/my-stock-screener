@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
@@ -71,14 +72,37 @@ def download(url, user_agent, target, opener=urllib.request.urlopen, clock=time.
         raise Unusable(f"{target.stat().st_size} of {size} bytes")
 
 
+def issuer_sics(quarter):
+    """Issuer industry declared in the same SEC dataset we already read, not a name guess."""
+    out = {}
+    with zipfile.ZipFile(quarter) as archive:
+        lines = classes.table(archive, "sub.txt")
+        at = {name: i for i, name in enumerate(next(lines))}
+        if not {"sic", "cik", "filed", "form"} <= at.keys():
+            return out
+        for line in lines:
+            row = line.decode("utf-8", "replace").rstrip("\r\n").split("\t")
+            if row[at["form"]].removesuffix("/A") not in {"10-Q", "10-K", "20-F", "40-F", "6-K"}:
+                continue
+            cik, sic, filed = (row[at[k]] for k in ("cik", "sic", "filed"))
+            if cik.isdigit() and sic.isdigit() and len(sic) == 4:
+                out[cik] = max(out.get(cik, ["", ""]), [filed, sic])
+    return out
+
+
 def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.urlopen, clock=time.monotonic,
                       budget=BUDGET_SECONDS):
     """Read the data sets the store does not know → how many. The first real failure ends the run's downloads."""
     stop, read, names = clock() + budget, 0, quarters(now.date())
     slowest = 0
-    for name in names:
-        if name in store["done"]:
-            continue
+    # The 20-F for many brokers arrives only once per year. Reuse newly read
+    # SEC sets first; for a long-established EPS cache populate at most one
+    # of the most recent four quarters on an otherwise idle run, never all 15 years.
+    unseen = [n for n in names if n not in store["done"]]
+    bootstrap = next((n for n in names[:4] if n in store["done"] and not store["done"][n].get("sicRead")), None)
+    for name in unseen + ([bootstrap] if bootstrap else []):
+        if name == bootstrap and read:
+            break
         started = clock()
         if started + slowest >= stop:
             break
@@ -86,7 +110,8 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
             target = Path(folder) / "quarter.zip"
             try:
                 download(DATA_URL.format(quarter=name), user_agent, target, opener, clock)
-                found, newest = classes.read_quarter(target, ciks)
+                found, newest = classes.read_quarter(target, ciks) if name != bootstrap else ({}, {})
+                sics = issuer_sics(target)
             except urllib.error.HTTPError as error:
                 error.close()
                 if error.code in (403, 404) and name in names[:2]:
@@ -97,11 +122,19 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
             except Exception as error:  # noqa: BLE001 - a cut or changed file: the stored statements stay as they are
                 print(f"::warning::SEC data set {name} not read ({type(error).__name__}: {error}); trying again on the next run")
                 break
+        registry = store.setdefault("industrySic", {})
+        for cik, receipt in sics.items():
+            registry[cik] = max(registry.get(cik, ["", ""]), receipt)
+        if name == bootstrap:
+            # Don't change when the EPS data were read or how many companies it yielded.
+            store["done"][name]["sicRead"] = True
+            save()
+            break
         for cik, filings in found.items():
             store["companies"].setdefault(str(cik), {}).update(filings)
         for cik, report in newest.items():
             store["newest"][str(cik)] = max(store["newest"].get(str(cik), ["", ""]), report)
-        store["done"][name] = {"on": now.date().isoformat(), "companies": len(found)}
+        store["done"][name] = {"on": now.date().isoformat(), "companies": len(found), "sicRead": True}
         save()
         read += 1
         slowest = max(slowest, clock() - started)

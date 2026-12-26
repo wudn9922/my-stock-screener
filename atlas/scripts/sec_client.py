@@ -249,7 +249,17 @@ class SecClient:
 
     def ticker_map(self):
         """{financials key: 10-digit CIK} from company_tickers.json."""
-        mapping = parse_ticker_map(self.get_json(TICKERS_URL))
+        raw = self.get_json(TICKERS_URL)
+        mapping = parse_ticker_map(raw)
+        # The gross-profit audit reuses this run's published directory (no extra SEC request).
+        dest = os.environ.get("ATLAS_GROSS_TICKER_FILE")
+        if dest and mapping and not Path(dest).exists():
+            from build_valuation_us import write_atomic
+            try:
+                write_atomic(dest, raw)
+            except OSError:
+                # The normal SEC reads never depend on this optional local witness.
+                pass
         if os.environ.get("ATLAS_BASIS_FACTS_DIR"):
             # No inference for multiple classes sharing a CIK.
             unique = {}
