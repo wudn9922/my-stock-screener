@@ -90,6 +90,12 @@ US_GAP_GROUPS = {**dict.fromkeys(fin.SEC_GAPS_NONE, NONE), **dict.fromkeys(fin.S
 US_QUARTERS = {
     **{code: US_GAPS[code] for code in ("no-sec-ticker", "no-company-facts", "unsupported-basis", "short-history",
                                         "identity-mismatch", "share-basis", "invalid-facts")},
+    "quarter-not-filed": "SEC 尚無可對應的同季財報",
+    "no-direct-quarter": "第四季沒有獨立季報，需另核對年報",
+    "filing-conflict": "申報數字有衝突或不是同一份季報",
+    "parent-unverified": "無法確認歸屬母公司的淨利",
+    "diluted-eps-unverified": "同一份季報未能證明稀釋每股盈餘",
+    "reviewed-row": "股別或股數基準待確認，保留原季報",
     "no-newer-quarter": "SEC 上也沒有更新的季報",
     "anchor-not-sec": "已存的季報不是來自 SEC，新季報接不上",
     "anchor-unverified": "無法確認已存的季報和 SEC 是同一份",
@@ -101,7 +107,7 @@ US_QUARTERS = {
     "restated": "公司重編過舊數字，新舊接不起來",
     "q4-unreconciled": "第四季和全年數字加不起來",
 }
-US_QUARTER_GROUPS = {"no-company-facts": NONE, "no-newer-quarter": NONE, "short-history": QUEUED}   # the others: stuck
+US_QUARTER_GROUPS = {"quarter-not-filed": QUEUED, "no-company-facts": NONE, "no-newer-quarter": NONE, "short-history": QUEUED}   # the others: stuck
 SAME_COMPANY = "無法確認 SEC 上是不是同一家公司"
 NO_USABLE = "SEC 的資料格式無法使用"
 # A listed stock without a file (fill_us_sec_coverage.py's outcomes; other texts are errors of one payload)

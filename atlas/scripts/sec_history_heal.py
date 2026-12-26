@@ -5,6 +5,7 @@ heal() moves stored per-share figures onto a proven split basis, appends the new
 inserts missing interior quarters and years, fills empty cells, and names every gap that is left (gap_codes). Stored
 values change only through the repository's own rules: split adjustment (build_financials.adjust_splits), the audited
 restatement of a recast year (sec_restatements), the shareholders' part of a stored total profit (sec_parent_income) and the curated duplicate quarters (sec_quarter_aliases).
+A provisional Yahoo tail may be replaced as one verified 10-Q before the append-only history pass.
 
 A period or a cell is taken only when the stored rows next to it are the ones SEC reports, on the same concept and
 share basis; quarters are single quarters, and a fourth quarter is the year minus nine months of one version.
@@ -1270,15 +1271,24 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None, defer_rec
         healed = healed or bool(inserted)
     history = earlier_periods(document, View(document, parsed, facts, checked), key, splits)
     issues |= history or set()
+    # A rejected Yahoo quarter must not be partially upgraded by the later cell passes.
+    hold_tail = bool(reason and (document["quarterly"].get("src") or [None])[-1] == "yahoo")
+
+    def cell_view():
+        candidate = View(document, parsed, facts, checked)
+        if hold_tail:
+            candidate.rows["quarterly"][-1] = candidate.stored["quarterly"][-1]
+        return candidate
+
     filled, step = False, True
     while step:             # a filled cell is the proven neighbour of the next one
-        step, found, held = fill_cells(document, View(document, parsed, facts, checked), today)
+        step, found, held = fill_cells(document, cell_view(), today)
         filled, issues = filled or bool(step), issues | found
-    lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed)
+    lone, _ = eps_gaps.fill(document, key, cik, facts, now, parsed, hold_tail=hold_tail)
     document = lone or document
     totals, step = False, True
     while step:             # a quarter of the cash flow needs the ones before it
-        step = line_totals.fill(document, View(document, parsed, facts, checked), today, coverage().PROTECTED)
+        step = line_totals.fill(document, cell_view(), today, coverage().PROTECTED)
         totals = totals or bool(step)
     fourth = fill_fourth_eps(document, View(document, parsed, facts, checked))
     if fourth:

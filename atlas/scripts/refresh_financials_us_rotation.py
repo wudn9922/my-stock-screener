@@ -47,7 +47,7 @@ SAVE_EVERY = 50
 SPLIT_QUESTIONS = 25            # Yahoo charts per run for files whose share count jumps by a split ratio
 SPLIT_RECHECK_DAYS = 30
 GAP_QUESTIONS = 60              # ... and for files whose market value says the share count changed since the newest report
-CORRECTION_RULES = 2            # raise it with every new rule that corrects stored values (sec_bank_correction, sec_parent_income)
+CORRECTION_RULES = 3            # raise it with every new rule that corrects stored values (sec_bank_correction, sec_parent_income)
 MAX_UNREACHED = 3               # single companies SEC did not answer for; a refusal (403 / 429) stops at once
 ATTEMPT = fin.SEC_MARKET_ATTEMPT_KEY
 OUTCOME = fin.SEC_MARKET_OUTCOME_KEY
@@ -234,8 +234,8 @@ def gap_summary(open_gaps, items, documents):
 def history_changed(before, after):
     """More than new periods at the end: a period or a value inside the stored history is different."""
     for kind in ("annual", "quarterly"):
-        columns = {"end": before[kind]["end"], **before[kind]["values"]}
-        newer = {"end": after[kind]["end"], **after[kind]["values"]}
+        columns = {"end": before[kind]["end"], "src": before[kind].get("src", []), **before[kind]["values"]}
+        newer = {"end": after[kind]["end"], "src": after[kind].get("src", []), **after[kind]["values"]}
         if any(newer.get(name, [])[:len(column)] != column for name, column in columns.items()):
             return True
     return False
@@ -313,6 +313,13 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         pending_annual_date = (annual_end and (annual.get("src") or [None])[-1] == "yahoo"
                                and not (annual.get("secEnd") or [None])[-1]
                                and 0 <= (today - annual_end).days <= 150)
+        provisional = (doc["quarterly"].get("src") or [None])[-1] == "yahoo"
+        if provisional:
+            # Frames matching the Yahoo label still need a 10-Q check. Keep a refusal
+            # visible between attempts, and revisit even when the file has no gaps.
+            if last is None or waited >= RECHECK_DAYS or item.get(HELD) == "no-newer-quarter":
+                fallback.append((False, last or datetime.min.date(), not stale, key))
+            continue
         if filed:
             item.pop(HELD, None)        # another writer brought the file to SEC's newest quarter
         if (timely and ((today - timely).days >= fin.REPORT_DUE_DAYS or pending_annual_date)
@@ -366,8 +373,15 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             asked.add(key)
         known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
         open_gaps[key] = history.gaps(updated or docs[key])
-        item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
         item.pop(HELD, None)
+        # Rechecking older gaps does not undo a successful same-quarter verification.
+        if reason == "no-newer-quarter" and (docs[key]["quarterly"].get("secQuarterVerified") or [None])[-1]:
+            if not updated:
+                return
+            reason = None
+        # Filling older cells cannot advance a Yahoo tail that failed verification.
+        advanced = updated and (updated["quarterly"].get("src") or [None])[-1] != "yahoo"
+        item[OUTCOME] = "advanced" if advanced else "no-verified-new-quarter"
         if reason:
             item[HELD] = reason
         if not updated:
