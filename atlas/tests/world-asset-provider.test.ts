@@ -68,8 +68,8 @@ describe('read-only world asset workbench provider', () => {
     expect(result.quote?.asOf).toBe(result.latestBarAt);
     expect(result.asOf).not.toBe(result.latestBarAt);
   });
-  it('labels the pending close without stale styling until the newer session is due', async () => {
-    const pendingClose = { date: '2026-10-23', dueAt: '2026-10-24T08:00:00Z' };
+  it('keeps the pending-close reason after the due date, aging only past the allowed trading-day delay', async () => {
+    const pendingClose = { date: '2026-10-23', dueAt: '2026-10-24T08:00:00Z', lateAt: '2026-10-27T08:00:00Z' };
     const provider = new WorldAssetProvider('/report/', fetcher((path, raw) => {
       if (path !== 'world-assets.json') return;
       const series = raw.series as Record<string, Record<string, unknown>>;
@@ -86,9 +86,16 @@ describe('read-only world asset workbench provider', () => {
       expect(worldQuoteStamp(yen.sourceSymbol, pending.quote?.researchSession, before))
         .toBe('資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價');
       vi.setSystemTime(cutoff);
-      expect((await provider.getBars(yen.symbol, '1D')).sourceStale).toBe(true);
+      expect((await provider.getBars(yen.symbol, '1D')).sourceStale).toBe(false);
       expect(worldQuoteStamp(yen.sourceSymbol, pending.quote?.researchSession, cutoff))
-        .toBe('資料日 2026-10-22 · 日線資料落後');
+        .toBe('資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價');
+      vi.setSystemTime(Date.parse(pendingClose.lateAt));
+      expect((await provider.getBars(yen.symbol, '1D')).sourceStale).toBe(true);
+      expect(worldQuoteStamp(yen.sourceSymbol, pending.quote?.researchSession))
+        .toBe('資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價 · 日線資料落後');
+      // Legacy snapshots have dueAt only; the first due session was never a failure.
+      const legacy = { asOf: '2026-10-22', status: 'ok' as const, pendingClose: { date: pendingClose.date, dueAt: pendingClose.dueAt } };
+      expect(worldQuoteStamp(yen.sourceSymbol, legacy, cutoff)).toBe('資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價');
     } finally {
       vi.useRealTimers();
     }

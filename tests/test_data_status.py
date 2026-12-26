@@ -279,12 +279,22 @@ class DataStatusTests(unittest.TestCase):
                                  ("ok", 0, "2026-12-24"))
                 self.assertIn("來源尚未提供 2026-12-25 收盤價", early["reason"])
                 self.assertNotIn("來源本次更新失敗", early["reason"])
-                for cutoff in ("2026-12-26T08:00:00Z", "2026-12-28T07:59:59Z"):
-                    late = evaluate(source, document, now(cutoff))
-                    self.assertEqual((late["status"], late["lagTradingDays"], late["expectedDate"]),
-                                     ("stale", 1, "2026-12-25"))
-                    self.assertIn("最後有效資料日 2026-12-24，落後 1 個交易日", late["reason"])
-                    self.assertNotIn("已達正常更新範圍", late["reason"])
+                for cutoff, status, lag, expected, code in (
+                    ("2026-12-26T08:00:00Z", "ok", 1, "2026-12-25", "within-window"),
+                    ("2026-12-28T07:59:59Z", "ok", 1, "2026-12-25", "within-window"),
+                    ("2026-12-29T08:00:00Z", "late", 2, "2026-12-28", "late-source"),
+                    ("2026-12-30T08:00:00Z", "stale", 3, "2026-12-29", "stale-source"),
+                ):
+                    # A cached pending row, with no new producer run, ages exactly like an ordinary close.
+                    history = []
+                    result = evaluate(source, document, now(cutoff), history=history)
+                    self.assertEqual((result["status"], result["lagTradingDays"], result["expectedDate"]), (status, lag, expected))
+                    self.assertEqual(history[0]["reasonCode"], code)
+                    self.assertIn("來源尚未提供 2026-12-25 收盤價", result["reason"])
+                    self.assertNotIn("失敗", result["reason"])
+                    if status != "ok":
+                        self.assertIn(f"最後有效資料日 2026-12-24，落後 {lag} 個交易日", result["reason"])
+                        self.assertNotIn("已達正常更新範圍", result["reason"])
 
     def test_fx_retention_and_calendar_lag_do_not_issue_contradictory_messages(self):
         source = next(s for s in SOURCES if s.id == "world-usdjpy")

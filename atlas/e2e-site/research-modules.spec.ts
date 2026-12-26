@@ -115,14 +115,18 @@ test("world views, historical source frequency, reload and browser back", async 
     fullPage: true,
   });
 });
-test("FX lists a pending close with the last verified date, not a source failure", async ({ page }) => {
+for (const [label, time, late] of [
+  ["before due", "2026-10-24T07:59:59Z", false],
+  ["one trading day", "2026-10-25T09:25:45Z", false],
+  ["three trading days", "2026-10-28T09:25:45Z", true],
+] as const) test(`FX lists a pending close with the last verified date, not a source failure (${label})`, async ({ page }) => {
   await setup(page);
-  await page.clock.setFixedTime(new Date("2026-10-24T07:59:59Z"));
+  await page.clock.setFixedTime(new Date(time));
   await page.route("**/my-stock-screener/report/research/world-assets.json", route => {
     const snapshot = JSON.parse(researchFixtureBody("world-assets.json").toString());
     Object.assign(snapshot.series.usdjpy, {
       status: "ok",
-      pendingClose: { date: "2026-10-23", dueAt: "2026-10-24T08:00:00Z" },
+      pendingClose: { date: "2026-10-23", dueAt: "2026-10-24T08:00:00Z", lateAt: "2026-10-27T08:00:00Z" },
     });
     return route.fulfill({ json: snapshot });
   });
@@ -137,9 +141,11 @@ test("FX lists a pending close with the last verified date, not a source failure
   await expect(yen).toContainText("資料日 2026-10-22");
   await expect(yen).toContainText("來源尚未提供 2026-10-23 收盤價");
   await expect(yen).not.toContainText("沿用有效報價");
+  if (late) await expect(yen).toContainText("日線資料落後");
+  else await expect(yen).not.toContainText("日線資料落後");
   await yen.click();
   await expect(page.getByTestId("world-quote-stamp")).toHaveText(
-    "資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價",
+    "資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價" + (late ? " · 日線資料落後" : ""),
   );
 });
 test("Taiwan real chips, institutional units, volume structure and symbol separation", async ({
