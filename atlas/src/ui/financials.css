@@ -1257,14 +1257,20 @@
 }
 
 @media (max-width: 767px) {
+  /* Flush with the cards above and below, which leaves the cells room for 「年增 +14.7pp」 on one line. */
   .fin-quarter {
-    padding: 10px 12px 10px;
+    padding: 10px 0;
   }
   .fin-quarter-cells {
     gap: 5px;
   }
   .fin-quarter-cell {
-    padding: 7px 7px;
+    padding: 7px 6px;
+  }
+  /* 「年增 +14.7pp」 is wider than a phone cell in the monospaced number face; a longer one breaks after 年增. */
+  .site .fin-quarter-cells .fin-quarter-cell .fin-quarter-change {
+    font-family: var(--font-ui);
+    white-space: normal;
   }
   .fin-fold-head {
     padding: 8px 12px;
@@ -1324,9 +1330,7 @@
   .fin-head-row > .segmented { flex: none; }
   .fin-head-tools { gap: 2px; flex: 0 1 auto; min-width: 0; }
   .fin-head-tools .fin-other-queries,
-  .fin-head-tools .fin-quality { min-inline-size: 0; flex: 0 1 50%; }
-  /* A single control need not leave half the group empty. */
-  .fin-head-tools > :only-child { flex-basis: auto; }
+  .fin-head-tools .fin-quality { min-inline-size: 0; flex: 0 1 auto; }
   .fin-head-tools .fin-quality,
   .fin-head-tools .fin-other-queries > summary {
     font-size: .75rem;
@@ -1340,6 +1344,7 @@
 }
 @media (max-width: 359px) {
   .fin-head-row { padding-inline: 4px; gap: 2px; }
+  .fin-quarter-cells { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .fin-head-tools .fin-quality { padding-inline: 2px; }
   .fin-head-tools .fin-quality svg,
   .fin-head-tools .fin-other-queries > summary::before { display: none; }

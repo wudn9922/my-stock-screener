@@ -1735,7 +1735,7 @@ export function App({
               <span className="ws-meta-item" role="status">{catalogStatus === 'loading' ? '載入證券分類中…' : '證券分類暫無法確認'}</span>
             )}
             {symbolReady && !symbolNotFound && !isIndex && fund && providerId !== 'demo' && (
-              <span className="ws-meta-item ws-stock-statistics">
+              <span className="ws-meta-item ws-stock-statistics ws-help-only">
                 <StockStatsMenu label="本益比說明" testId="valuation-help-toggle" trigger={<Info size={14} />}>
                   <p>ETF 持有一籃子資產，不適用以單一公司的年度或近四季 EPS 計算本益比。</p>
                 </StockStatsMenu>

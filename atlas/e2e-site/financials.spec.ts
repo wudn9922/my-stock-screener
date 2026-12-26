@@ -286,6 +286,14 @@ test('financial controls stay compact and the header scrolls away from the figur
     await page.evaluate(() => document.documentElement.style.removeProperty('font-size'));
     await page.setViewportSize(original);
     await settleLayout(page);
+    if (original.width >= 390) {
+      const query = head.locator('.fin-other-queries > summary');
+      expect(await query.evaluate((node) => {
+        const label = document.createRange();
+        label.selectNodeContents(node);
+        return new Set([...label.getClientRects()].map((box) => Math.round(box.top))).size;
+      })).toBe(1);
+    }
   }
   await expect(page.locator('.fin-other-queries')).not.toHaveAttribute('open');
   await expect(page.locator('.fin-notes')).not.toHaveAttribute('open');
@@ -1234,6 +1242,20 @@ test('Taiwan QuarterStrip on a 390px phone has one compact row without overflow'
   expect(overflowing).toBe(0);
   expect(await noHorizontalScroll(page)).toBeLessThanOrEqual(0);
   await strip.screenshot({ path: info.outputPath('financials-strip-390.png') });
+  const changes = await strip.locator('.fin-quarter-change').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+  expect(Math.max(...changes)).toBeLessThan(24);
+  // The change line stays inside the cell's padding, a four-digit one too, down to the narrowest phone.
+  await strip.locator('.fin-quarter-change').last().evaluate((node) => { node.textContent = '年增 +1234.5pp'; });
+  for (const width of [390, 360, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await settleLayout(page);
+    const outside = await strip.locator('.fin-quarter-cell').evaluateAll((nodes) => nodes.map((node) => {
+      const line = document.createRange();
+      line.selectNodeContents(node.querySelector('.fin-quarter-change')!);
+      return line.getBoundingClientRect().right - (node.getBoundingClientRect().right - parseFloat(getComputedStyle(node).paddingRight));
+    }));
+    expect(Math.max(...outside), `${width}px`).toBeLessThanOrEqual(1);
+  }
 });
 
 test('quarterly chart attributes only the selected disclosed EPS to its 8-K filing', async ({ page }) => {
