@@ -66,7 +66,7 @@ US_GAPS = {
     "not-reported": "那一期的報表沒有列這個數字",
     "q4-eps-underivable": "年報沒有單獨的第四季每股盈餘",
     "not-derivable": "只有累計數字，算不出單季",
-    "no-filed-period": "SEC 沒有那一期的報表",
+    "no-filed-period": "SEC 資料裡沒有那一期的數字",
     "filing-list-pending": "排隊核對 SEC 申報清單與原件",
     "calendar-change": "公司改過會計年度，期間對不齊",
     "year-recast": "公司重編過全年數字，拆不出單季",

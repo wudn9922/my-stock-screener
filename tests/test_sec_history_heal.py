@@ -130,6 +130,12 @@ class HealTests(unittest.TestCase):
         facts = company([row for row in FILED if row["end"] != "2025-06-30"], YEARS)
         self.untouched(cut, facts, "q:2025-03-31/2025-09-30", "filing-list-pending")
 
+    def test_only_holes_the_filing_list_lane_works_on_are_shown_as_queued(self):
+        """The lane starts at 2025: an older hole or a blank cell must not wait in a queue that never reaches it."""
+        old, cell, new = "q:2020-09-30/2021-03-31", "q:2026-03-31:epsDiluted", "q:2024-09-30/2025-03-31"
+        groups = history.verified_gap_groups({"gaps": {"no-filed-period": [old, cell, new]}}, {})
+        self.assertEqual(groups, {"no-filed-period": [old, cell], "filing-list-pending": [new]})
+
     def test_half_year_minus_first_quarter_is_not_a_filed_quarter(self):
         cut = without(stored(WITH_Q4, YEARS), "quarterly", "2025-06-30")
         facts = company(FILED, YEARS)

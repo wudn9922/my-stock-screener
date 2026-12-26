@@ -52,6 +52,7 @@ WINDOW = {"quarterly": 60, "annual": 15}
 AUDITED = {"quarterly": (20, 12), "annual": (10, 10)}   # rows, cells
 HOLE_DAYS = {"quarterly": 125, "annual": 400}
 DUPLICATE_DAYS = 60
+FILING_LIST_FROM = "2025-01-01"      # newer end of the quarterly holes that filed_quarter_recovery works on
 BANK_PARTS = ("InterestAndDividendIncomeOperating", "InterestIncomeExpenseNet", "NoninterestIncome",
               "InterestIncomeExpenseAfterProvisionForLoanLoss")
 CODE_OF = {"original-needed": "filing-list-pending", "filing-unverified": "unproven", "q4-unreconciled": "year-recast", "restated": "year-recast",
@@ -141,13 +142,18 @@ def unpacked(targets, document):
     return found
 
 
+def awaits_filing_list(target):
+    """filed_quarter_recovery reads the filing list of quarterly holes that end here or later; nothing asks for other ones."""
+    return target.startswith("q:") and "/" in target and target.rpartition("/")[2] >= FILING_LIST_FROM
+
+
 def verified_gap_groups(entry, document):
     """A missing companyfacts point is not evidence the issuer did not file. Sanitize old ledgers on read."""
     groups = dict((entry or {}).get("gaps") or {})
     old = groups.pop("no-filed-period", ())
     proof = (document or {}).get("secAbsentPeriods") or {}
     for target in old:
-        if not target.startswith("q:"):
+        if not awaits_filing_list(target):
             groups["no-filed-period"] = [*groups.get("no-filed-period", ()), target]
             continue
         note = proof.get(target) or {}
@@ -803,7 +809,7 @@ def missing_periods(view, kind, today, defer_recent_q4=False):
             reasons[hole] = held.args[0]
             continue
         for end, (label, before) in sorted(labels.items()):
-            if defer_recent_q4 and kind == "quarterly" and label[1] == 4 and last["end"] >= "2025-01-01":
+            if defer_recent_q4 and kind == "quarterly" and label[1] == 4 and last["end"] >= FILING_LIST_FROM:
                 # The scheduled source lane checks the actual 10-K before any YTD fallback.
                 # Leave the hole intact, particularly its EPS; the filing-index ledger owns the verdict.
                 reasons[hole] = "original-needed"
@@ -1125,7 +1131,7 @@ def gap_codes(document, view, holes, held):
             if any(older < day <= newer for day in transition) or any(a < newer and older < b for a, b in changes):
                 codes[target] = "calendar-change"
             elif reason in (None, "quarter-gap"):
-                codes[target] = "not-filed-yet" if newest <= older else ("filing-list-pending" if kind == "quarterly" else "no-filed-period")
+                codes[target] = "not-filed-yet" if newest <= older else "filing-list-pending" if awaits_filing_list(target) else "no-filed-period"
             else:
                 codes[target] = CODE_OF.get(reason, "conflict")
             continue
@@ -1139,7 +1145,7 @@ def gap_codes(document, view, holes, held):
         if name in EPS and item["extra"].get(fin.BASIS_UNPROVEN):
             codes[target] = "share-basis"
         elif filed is None:
-            codes[target] = "not-filed-yet" if actual_end(row) > newest else ("filing-list-pending" if kind == "quarterly" else "no-filed-period")
+            codes[target] = "not-filed-yet" if actual_end(row) > newest else "no-filed-period"
         elif name == "revenue" and bank.computed(filed):
             codes[target] = held.get((kind, end)) or "components-only"     # the stored revenue has another definition
         elif filed["values"].get(name) is None:

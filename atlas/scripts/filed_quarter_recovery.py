@@ -10,9 +10,8 @@ from xml.etree.ElementTree import ParseError
 
 import build_financials as fin
 import filed_quarter_sources as src
-from sec_history_heal import insert_row
+from sec_history_heal import FILING_LIST_FROM as START, insert_row
 
-START = "2025-01-01"
 MIN_Q, MAX_Q = 80, 105
 RECEIPT = "filedQuarter"
 SCOPE_KIND = "filed-quarter-scope"
