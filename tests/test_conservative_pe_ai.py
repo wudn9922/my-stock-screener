@@ -360,6 +360,8 @@ class ScenarioTests(unittest.TestCase):
                 with self.subTest(family=family, reason=reason, mode=mode):
                     session = Mock()
                     attempts = 3 if reason in ("http-503", "timeout", "connection") else 1
+                    if family == "gemini" and reason == "timeout":
+                        attempts = 2
                     if mode == "normal" and reason in ("validation:citation-not-in-input", "validation:risk-not-in-input", "validation:missing-clickable-source",
                                                         "validation:missing-field"):
                         attempts = 2  # One corrective request; a twice-invalid answer stays a hard failure.
@@ -382,7 +384,7 @@ class ScenarioTests(unittest.TestCase):
                     self.assertEqual(session.post.call_count, attempts)
                     self.assertEqual(provider.retries.get(key, 0), attempts - 1)
                     self.assertEqual(bool(provider.disabled), reason == "http-429")
-                    if attempts == 3:
+                    if reason in ("http-503", "timeout", "connection"):
                         self.assertEqual(provider.transient_streak[key], 1)
                         self.assertEqual(provider.state["providers"][key], attempts)
                         self.assertEqual(provider.cooling[key], provider.clock() + m.PROVIDER_COOLDOWN)
@@ -451,7 +453,7 @@ class ScenarioTests(unittest.TestCase):
         def post(*args, **kwargs):
             self.assertEqual(publish.call_count, session.post.call_count)
             self.assertEqual(provider.state["providers"][key], session.post.call_count)
-            self.assertEqual(kwargs["timeout"], 180)
+            self.assertEqual(kwargs["timeout"], 300)
             return next(outcomes)
 
         session.post.side_effect = post
@@ -526,7 +528,7 @@ class ScenarioTests(unittest.TestCase):
 
     def test_timeout_config_and_reasoning_output(self):
         config = m.load_providers()
-        for row, timeout in zip(config, (180, 180, 180, 180), strict=False):
+        for row, timeout in zip(config, (180, 300, 180, 300), strict=True):
             session = Mock()
             raw = json.dumps(ANSWER)
             if row["type"] == "gemini":

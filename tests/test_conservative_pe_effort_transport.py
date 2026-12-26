@@ -49,8 +49,8 @@ class EffortTransportTests(unittest.TestCase):
 
     def test_configured_provider_efforts_and_tokens(self):
         wanted = {
-            "gemini-hydrogen": ("high", 16000),
-            "gemini-flash": ("high", 16000),
+            "gemini-hydrogen": ("high", 32768),
+            "gemini-flash": ("high", 32768),
             "groq-qwen": ("low", 4500),
             "cloudflare-qwen": ("medium", 4000),
         }

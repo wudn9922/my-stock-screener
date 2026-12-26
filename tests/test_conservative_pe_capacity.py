@@ -109,7 +109,7 @@ class CapacityTests(unittest.TestCase):
 
     def test_each_post_uses_fresh_remaining_budget_after_ledger_persist_and_retry_wait(self):
         session = Mock()
-        provider, key, publish, clock = self.provider(session, deadline=200)
+        provider, key, publish, clock = self.provider(session, deadline=320)
         timeouts = []
         publish.side_effect = lambda _: clock.__setitem__(0, clock[0] + 5)
 

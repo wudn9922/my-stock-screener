@@ -150,11 +150,16 @@ class Benchmark(unittest.TestCase):
 
     def test_configured_limits_levels_and_quota(self):
         self.http.post.return_value = response(200, candidates=[dict(finishReason="MAX_TOKENS")])
-        row = self.run_cli("--provider", "gemini-hydrogen", "--effort", "xhigh", "--profile", "configured", "--live")[0]
-        config = self.http.post.call_args.kwargs["json"]["generationConfig"]
-        self.assertEqual((config["thinkingConfig"]["thinkingLevel"], config["maxOutputTokens"]), ("XHIGH", 16000))
-        self.assertEqual(row["status"], "incomplete:MAX_TOKENS")
-        self.assertIsNone(row["reasoningTokens"])
+        for provider, effort in (("gemini-hydrogen", "xhigh"), ("gemini-flash", "high")):
+            with self.subTest(provider=provider):
+                row = self.run_cli("--provider", provider, "--effort", effort, "--profile", "configured", "--live")[0]
+                call = self.http.post.call_args.kwargs
+                config = call["json"]["generationConfig"]
+                self.assertEqual((config["thinkingConfig"]["thinkingLevel"], config["maxOutputTokens"]),
+                                 (effort.upper(), 16000))
+                self.assertEqual((row["cap"], row["timeout"], call["timeout"]), (16000, 180, 180))
+                self.assertEqual(row["status"], "incomplete:MAX_TOKENS")
+                self.assertIsNone(row["reasoningTokens"])
         self.http.post.reset_mock()
         self.http.post.return_value = reply()
         rows = self.run_cli("--provider", "cloudflare-qwen", "--cases", "4", "--live")
