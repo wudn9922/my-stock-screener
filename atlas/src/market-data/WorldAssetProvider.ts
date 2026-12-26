@@ -5,7 +5,7 @@ import { reportUrl } from '../report/loadReport';
 import { filterBarsByRange, getMarketProfile, normalizeMarketRange, type Bar, type BarResult, type MarketDataProvider, type MarketRange, type Quote, type Timeframe } from './MarketDataProvider';
 import { worldAssetFor } from './worldAssets';
 
-type WorldFreshness = Pick<WorldAsset, 'asOf' | 'symbol' | 'status' | 'pendingClose'>;
+type WorldFreshness = Pick<WorldAsset, 'asOf' | 'symbol' | 'status' | 'pendingClose' | 'stalledThrough' | 'marketLateAt'>;
 
 export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Date.now()) {
   // Binance labels a completed 24/7 session by the UTC date on which it opened.
@@ -17,10 +17,15 @@ export function worldAssetFreshness<T extends WorldFreshness>(asset: T, now = Da
     const lag = lastCompleted - published;
     if (lag > 0) return `已落後 ${lag} 根 UTC 日 K，非即時報價`;
   }
+  if (asset.status === 'stale' && asset.symbol === 'FX-USDCNY' && asset.stalledThrough &&
+      asset.asOf && asset.stalledThrough > asset.asOf)
+    return `來源日 K 疑似停滯（截至 ${asset.stalledThrough}） · 沿用有效報價`;
   if (asset.status === 'stale') return '沿用有效報價';
   // dueAt is the first due session, still inside the monitor's normal delay.
   if (asset.status === 'ok' && asset.pendingClose?.lateAt && now >= Date.parse(asset.pendingClose.lateAt))
     return '日線資料落後';
+  if (asset.status === 'ok' && asset.symbol === 'FX-USDCNY' && asset.marketLateAt)
+    return now >= Date.parse(asset.marketLateAt) ? '日線資料落後' : '';
   if (asset.asOf && now - Date.parse(asset.asOf) > 10 * 86_400_000) return '資料較舊';
   return '';
 }
@@ -118,7 +123,9 @@ export class WorldAssetProvider implements MarketDataProvider {
     if (previous === undefined) throw new Error('缺少前一日報價，暫無法計算漲跌。');
     return { symbol: worldAssetFor(symbol)!.symbol, price: last.close, change: last.close - previous, changePercent: (last.close / previous - 1) * 100,
       researchSession: { asOf: asset.asOf, status: asset.status,
-        ...(asset.pendingClose && { pendingClose: asset.pendingClose }) },
+        ...(asset.pendingClose && { pendingClose: asset.pendingClose }),
+        ...(asset.stalledThrough && { stalledThrough: asset.stalledThrough }),
+        ...(asset.marketLateAt && { marketLateAt: asset.marketLateAt }) },
       asOf: last.time, retrievedAt: sourceRetrievedAt(asset), source: quoteSource(asset), dataState: 'delayed' };
   }
   async getQuote(symbol: string, signal?: AbortSignal) {

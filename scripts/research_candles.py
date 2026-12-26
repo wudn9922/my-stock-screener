@@ -14,7 +14,11 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from research_io import ROOT, Http, SourceError, meta, read, retain, stamp, write
-from research_freshness import ASSET_LAG, world_next_due, world_next_session, world_pending_close_note
+from research_freshness import (
+    ASSET_LAG, cny_market_session, cny_stagnation_note, weekday_session,
+    world_next_due, world_next_session, world_pending_close_note,
+)
+from research_cny import cny_stagnation, ecb_cny_reference, fetch_ecb_xml
 import kline_integrity as kline
 
 ASSETS = {
@@ -80,6 +84,9 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
         completed = [i for i, ts in enumerate(item["timestamp"])
                      if datetime.fromtimestamp(ts, zone).date() < today
                      and not (period.get("start", float("inf")) <= ts and clock.timestamp() < period.get("end", 0))]
+        if identity == "FX-USDCNY":
+            completed = [i for i in completed
+                         if cny_market_session(datetime.fromtimestamp(item["timestamp"][i], zone).date())]
         data = item["indicators"]["quote"][0]
         rows, excluded, repairs, gaps = {}, 0, {}, {}
         for i in completed:
@@ -168,10 +175,13 @@ def read_csv(path):
         ]
 
 
-def save_csv(path, rows, now=None, zone="America/New_York", source_url=None):
+def save_csv(path, rows, now=None, zone="America/New_York", source_url=None, *, append_only=False):
     if path.exists() and not {r[0] for r in read_csv(path)} <= {r[0] for r in rows}:
         raise ValueError("Refusing to delete retained K-line dates")
-    old = {r[0]: r for r in read_csv(path)}
+    archived = read_csv(path)
+    old = {r[0]: r for r in archived}
+    if append_only and rows[:len(archived)] != archived:
+        raise ValueError("Refusing to rewrite retained USD/CNY rows")
     accepted = []
     for row in rows:
         # Keep the prior validator in charge of incoming rows with optional volume.
@@ -194,15 +204,23 @@ def save_csv(path, rows, now=None, zone="America/New_York", source_url=None):
     rows = accepted
     buffer = io.StringIO(newline="")
     writer = csv.writer(buffer, lineterminator="\n")
-    writer.writerow(FIELDS)
-    writer.writerows(rows)
-    body = buffer.getvalue()
-    if path.exists() and path.read_text() == body:
+    if append_only and path.exists():
+        # Also preserve formatting and precision of the on-disk prefix.
+        if not rows[len(archived):]:
+            return
+        prefix = path.read_bytes()
+        writer.writerows(rows[len(archived):])
+        body = prefix + (b"" if prefix.endswith(b"\n") else b"\n") + buffer.getvalue().encode()
+    else:
+        writer.writerow(FIELDS)
+        writer.writerows(rows)
+        body = buffer.getvalue().encode()
+    if path.exists() and path.read_bytes() == body:
         return
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
     try:
-        temp.write_text(body)
+        temp.write_bytes(body)
         os.replace(temp, path)
     finally:
         temp.unlink(missing_ok=True)
@@ -222,16 +240,41 @@ def taiwan_fx_reference(info, clock, completed_day):
     return {"price": price, "asOf": observed.isoformat(), "observedAt": stamp.isoformat()}
 
 
-def build_world_candles(out, data_dir=None, http=None, now=None):
+def market_candle_snapshot(out, key, identity, path, clock, zone, stagnant=()):
+    # Build from durable records; a held or unverified observation is not a K-line.
+    excluded = kline.quarantined_dates(identity) | set(stagnant)
+    usable = [r for r in read_csv(path) if r[0] not in excluded
+              and not kline.violation(dict(zip(FIELDS[1:], r[1:], strict=False)))
+              and (key != "usdcny" or cny_market_session(date.fromisoformat(r[0])))
+              and kline.session_complete(r[0], identity, now=clock, zone=zone)]
+    if not usable:
+        raise SourceError("No usable, completed world candles")
+    relative = f"candles/{key}.json"
+    write(out.parent / relative, dict(version=1, symbol=identity, interval="1D", fields=FIELDS, bars=usable))
+    return usable, dict(
+        asOf=usable[-1][0], latest=usable[-1][4], candlePath=relative,
+        candleSha256=hashlib.sha256((out.parent / relative).read_bytes()).hexdigest(),
+        csvSha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        coverageFrom=usable[0][0], observations=len(usable),
+    )
+
+
+def build_world_candles(out, data_dir=None, http=None, now=None, *, reference_fetch=None):
     clock = now or datetime.now(timezone.utc)
     out = Path(out)
     data_dir = Path(data_dir or ROOT / "data" / "world")
     previous = read(out, {})
+    # Injecting a Yahoo transport for an offline replay never opens a new network path.
+    if reference_fetch is None and http is None:
+        reference_fetch = fetch_ecb_xml
     assets, http = {}, http or Http(delay=0.8)
     blocked = None
     for key, (name, ticker, identity, unit) in ASSETS.items():
         path = data_dir / (identity + ".csv")
         old = previous.get("series", {}).get(key)
+        cny = key == "usdcny"
+        is_session = cny_market_session if cny else weekday_session
+        stagnant, stagnant_tail, fetch_failed = [], None, False
         url = f"https://query1.finance.yahoo.com/v8/finance/chart/{quote(ticker, safe='')}?range={'1mo' if path.exists() else '5y'}&interval=1d"
         try:
             if blocked is not None:
@@ -257,8 +300,14 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                 raise SourceError("Source currency disagrees with quote direction")
             # An adjusted range must not replace a previously accepted raw bar.
             repairs = dict((old or {}).get("repaired", {}))
+            if cny:
+                stagnant, stagnant_tail = cny_stagnation(rows.values(), fresh, old or {})
+            archive_through = max(rows, default="")
+            held = set(stagnant)
             for row in fresh:
                 day = row[0]
+                if cny and (day <= archive_through or day in held):
+                    continue  # Never rewrite an archived USD/CNY row or append a stalled print.
                 if backfill and (day < first or day in rows):
                     continue  # Fill gaps only; leave all verified dates intact.
                 if day in info["repaired"]:
@@ -269,37 +318,29 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                     repairs.pop(day, None)
                 rows[day] = row
             rows = [rows[d] for d in sorted(rows)]
-            save_csv(path, rows, now=clock, zone=info["exchangeTimezoneName"])
-            # Build the snapshot from the permanent record itself, so a bar the record
-            # deferred (unfinished session) can never appear in the chart snapshot.
-            rows = read_csv(path)
-            relative = f"candles/{key}.json"
-            excluded_dates = kline.quarantined_dates(identity)
-            usable = [r for r in rows if r[0] not in excluded_dates
-                      and not kline.violation(dict(zip(FIELDS[1:], r[1:], strict=False)))
-                      and kline.session_complete(r[0], identity, now=clock, zone=info["exchangeTimezoneName"])]
-            if not usable:
-                raise SourceError("No usable, completed world candles")
-            candle = dict(version=1, symbol=identity, interval="1D", fields=FIELDS, bars=usable)
-            write(out.parent / relative, candle)
-            body = (out.parent / relative).read_bytes()
-            asof = usable[-1][0]
+            zone = info["exchangeTimezoneName"]
+            if rows:
+                save_csv(path, rows, now=clock, zone=zone, append_only=cny)
+            usable, snapshot = market_candle_snapshot(out, key, identity, path, clock, zone, stagnant)
+            asof = snapshot["asOf"]
             local_today = clock.astimezone(ZoneInfo(info["exchangeTimezoneName"])).date()
             reason, pending_close = None, None
             latest_source_date = info["latestCompletedDate"]
-            if fresh[-1][0] < latest_source_date:
+            if stagnant and stagnant[-1] > asof:
+                reason = cny_stagnation_note(stagnant[-1])
+            elif fresh[-1][0] < latest_source_date:
                 trailing_gaps = {day: gap for day, gap in info["sourceGaps"].items() if day > asof}
                 # A successful source response does not become a failed fetch at the
                 # deadline. Do not extend that exception across an intervening gap.
-                if (asof == fresh[-1][0] and latest_source_date <= world_next_session(date.fromisoformat(asof)).isoformat()
+                if (asof == fresh[-1][0] and latest_source_date <= world_next_session(date.fromisoformat(asof), is_session).isoformat()
                         and trailing_gaps == {latest_source_date: "missing-source-close"}):
-                    pending_close = {"date": latest_source_date, "dueAt": world_next_due(asof).isoformat(),
-                                     "lateAt": world_next_due(asof, ASSET_LAG + 1).isoformat()}
+                    pending_close = {"date": latest_source_date, "dueAt": world_next_due(asof, is_session=is_session).isoformat(),
+                                     "lateAt": world_next_due(asof, ASSET_LAG + 1, is_session).isoformat()}
                 else:
                     reason = f'{latest_source_date} 的來源日線未通過驗證，顯示最後有效報價。'
             elif fresh[-1][0] < asof:
                 reason = "來源回傳較早的日線，保留已驗證的報價。"
-            elif (local_today - date.fromisoformat(asof)).days > 10:
+            elif not cny and (local_today - date.fromisoformat(asof)).days > 10:
                 reason = "最近有效日線已超過十天。"
             assets[key] = dict(
                 meta(
@@ -319,10 +360,6 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                 instrumentType=kind,
                 contract=info.get("shortName"),
                 timezone=info["exchangeTimezoneName"],
-                latest=usable[-1][4],
-                candlePath=relative,
-                candleSha256=hashlib.sha256(body).hexdigest(),
-                csvSha256=hashlib.sha256(path.read_bytes()).hexdigest(),
                 quoteDirection=(
                     f"每 1 {name[:3]} 兌 {name[4:]}" if kind == "forex" else None
                 ),
@@ -333,11 +370,10 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                     if kind == "futures"
                     else "Source daily OTC FX OHLC, indicative and delayed; no central exchange volume"
                 ),
-                coverageFrom=usable[0][0],
-                observations=len(usable),
                 excludedInvalidOHLC=info["excludedInvalidOHLC"],
                 **({"repaired": {r[0]: repairs[r[0]] for r in usable if r[0] in repairs}} if repairs else {}),
             )
+            assets[key].update(snapshot)
             if pending_close is not None:
                 assets[key]["pendingClose"] = pending_close
             if key == "usdtwd":
@@ -352,6 +388,7 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                     d: gaps[d] for d in sorted(gaps) if d >= usable[0][0] and d not in accepted
                 }
         except SourceError as exc:
+            fetch_failed = True
             if exc.status in (403, 429):
                 blocked = exc
             print(key, str(exc), flush=True)
@@ -360,7 +397,38 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             assets[key] = retain(last_good, "Yahoo Finance daily OHLC", url, exc)
             # A fresh failure supersedes the prior successful retrieval.
             assets[key].pop("pendingClose", None)
-        if identity.startswith("FX-") and assets[key]["status"] != "ok":
+            if cny:
+                # Apply the same archival quality gate even if Yahoo is down on
+                # the first post-change collection. Do not write the CSV here.
+                archived = read_csv(path)
+                old_dates, old_tail = cny_stagnation(archived, [], old or {})
+                if not stagnant or (old_dates and old_dates[-1] > stagnant[-1]):
+                    stagnant, stagnant_tail = old_dates, old_tail
+                zone = (old or {}).get("timezone") or "Europe/London"
+                try:
+                    _, snapshot = market_candle_snapshot(out, key, identity, path, clock, zone, stagnant)
+                    assets[key].update(snapshot, status="stale", symbol=identity, name=name,
+                                       providerSymbol=ticker, unit=unit, timezone=zone, instrumentType="forex",
+                                       quoteDirection="每 1 USD 兌 CNY", baseCurrency="USD", quoteCurrency="CNY")
+                except SourceError:
+                    # A cached last print may itself be the stalled date.
+                    if stagnant:
+                        assets[key] = retain(None, "Yahoo Finance daily OHLC", url, exc)
+        if cny:
+            assets[key].pop("stalledThrough", None)
+            assets[key]["stagnantDates"] = stagnant
+            if assets[key].get("asOf"):
+                assets[key]["marketLateAt"] = world_next_due(
+                    assets[key]["asOf"], ASSET_LAG + 1, cny_market_session
+                ).isoformat()
+            if stagnant:
+                assets[key]["stagnantTail"] = stagnant_tail
+                if stagnant[-1] > (assets[key].get("asOf") or ""):
+                    assets[key]["stalledThrough"] = stagnant[-1]
+            if reference_fetch is not None:
+                assets[key]["cnyReference"] = ecb_cny_reference((old or {}).get("cnyReference"), clock, reference_fetch)
+        if (identity.startswith("FX-") and assets[key]["status"] != "ok"
+                and (not cny or fetch_failed or not assets[key].get("stalledThrough"))):
             today = clock.astimezone(timezone.utc).date()
             previous_failure = (old or {}).get("lastFailureDate")
             assets[key]["lastFailureDate"] = today.isoformat()
