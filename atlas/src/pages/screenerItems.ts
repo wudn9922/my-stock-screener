@@ -1,3 +1,4 @@
+import { patternDetail, patternText, type PatternRow } from '../report/chartPatterns';
 import { ITEM_STATUSES, itemStatusOf, type GroupItem, type ItemStatus } from '../report/schema';
 import type { GrowthFile, GrowthOrigin, GrowthRecord } from '../fundamentals/GrowthProvider';
 import { formatPercent, toneClass } from '../ui/format';
@@ -121,7 +122,7 @@ export function resultCountText(shown: readonly GroupItem[], total: number, view
 
 // ---------------------------------------------------------------- row pills
 
-export type MetricPill = 'rs' | 'hi' | 'vr' | 'ma50' | 'ema20' | 'r21' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss';
+export type MetricPill = 'kp' | 'rs' | 'hi' | 'vr' | 'ma50' | 'ema20' | 'r21' | 'eps' | 'rev' | 'epsY' | 'revY' | 'epss';
 const MAX_PILLS = 2;
 /** Fundamental pills (EPS / revenue growth) have their own allowance so a growth filter always shows its numbers. */
 const MAX_GROWTH_PILLS = 5;
@@ -137,6 +138,7 @@ export function rowMetricPills(sort: SortMode, state: FilterState, maList: reado
   const add = (key: MetricPill) => {
     if (!keys.includes(key) && !(key === 'ma50' && maList.slice(0, 3).includes(50))) keys.push(key);
   };
+  if (state.kp) add('kp');
   if (sort === 'ma') add('ema20');
   if (sort === 'rs' || sort === 'hi' || sort === 'vr' || sort === 'ma50' || sort === 'r21' || sort === 'eps') add(sort);
   if (state.ema20) add('ema20');
@@ -161,6 +163,16 @@ export interface PillContent {
   growth?: { marks: string[]; details: string[] };
 }
 
+/** The first matching chart pattern; the title lists all of them. */
+export function patternPill(rows: readonly PatternRow[]): PillContent | null {
+  if (!rows.length) return null;
+  return {
+    text: `${patternText(rows[0]!)}${rows.length > 1 ? ` ＋${rows.length - 1}` : ''}`,
+    title: rows.map(patternDetail).join('；'),
+    tone: rows[0]!.status === 'broken' ? 'up' : 'flat',
+  };
+}
+
 /** The growth gate a metric pill counts its periods against (the applied condition of that metric), or null. */
 export function gateForPill(state: FilterState, key: MetricPill): GrowthGate | YearGate | (GrowthGate | YearGate)[] | null {
   if (key !== 'eps' && key !== 'rev' && key !== 'epsY' && key !== 'revY') return null;
@@ -183,6 +195,8 @@ export function metricPill(
 ): PillContent | null {
   const m = item.metrics;
   switch (key) {
+    case 'kp': // Not a report metric: see patternPill.
+      return null;
     case 'rs': {
       if (m?.rsRank == null && m?.rs63 == null) return null;
       const bench = m.rsBench === '^TWII' ? '加權指數' : (m.rsBench ?? '大盤');

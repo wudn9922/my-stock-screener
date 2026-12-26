@@ -5,6 +5,7 @@ import {
   amountThresholdOf, amountUnit, dailyLatentPreset, formatAmount, isCustomVolume, toggleVolume,
   trendFlagUnavailable, volumeThresholdOf, type FilterState,
 } from '../../pages/screenerFilters';
+import { CHART_PATTERN_LABELS, PATTERN_STAGES, PATTERN_STAGE_LABELS, patternsOf, type ChartPattern, type PatternStage } from '../../report/chartPatterns';
 import { latentCriteria } from '../../pages/screenerLabels';
 import { formatMarketVolume, marketVolumeUnit, marketVolumeValue } from '../format';
 import { Choice, RangeSlider, Section, TermInput, type ChoiceOption } from './Controls';
@@ -15,7 +16,7 @@ const upperBoundOptions = (presets: readonly number[]): ChoiceOption<number>[] =
   ...presets.map((preset) => ({ value: preset, label: `≤${preset}%` })),
 ];
 
-interface TechnicalSectionsProps extends FilterSectionProps, Pick<FilterSheetProps, 'onPreset' | 'hasFixedMAs' | 'shortHighWindow'> {
+interface TechnicalSectionsProps extends FilterSectionProps, Pick<FilterSheetProps, 'onPreset' | 'hasFixedMAs' | 'shortHighWindow' | 'patternsAsOf'> {
   setDraft: Dispatch<SetStateAction<FilterState>>;
   invalidDraft: boolean;
   volumeText: string;
@@ -42,6 +43,16 @@ export function TechnicalSections(props: TechnicalSectionsProps) {
       tr: previous.tr.includes(flag) ? previous.tr.filter((f) => f !== flag) : TREND_FLAGS.filter((f) => f === flag || previous.tr.includes(f)),
     }));
 
+  const kp = draft.kp ?? null;
+  const togglePattern = (kind: ChartPattern) => {
+    const kinds = kp?.kinds.includes(kind) ? kp.kinds.filter(value => value !== kind) : [...(kp?.kinds ?? []), kind];
+    update({ kp: kinds.length || kp?.stage ? { kinds, stage: kp?.stage ?? null } : null });
+  };
+  const toggleStage = (stage: PatternStage) => {
+    const next = kp?.stage === stage ? null : stage;
+    update({ kp: next || kp?.kinds.length ? { kinds: kp?.kinds ?? [], stage: next } : null });
+  };
+
   const benchmark = market === 'US' ? 'S&P 500（SPY）' : '加權指數（^TWII）';
   // The preset needs the MA20 distance and slope; a group without them cannot show its result.
   const presetBlocked = trendFlagUnavailable('near20', availability) ?? trendFlagUnavailable('slope', availability)
@@ -58,6 +69,17 @@ export function TechnicalSections(props: TechnicalSectionsProps) {
         <p className="fs-hint">
           {latentCriteria(market)}會取代目前條件，各項可個別移除。
         </p>
+      </Section>
+      <Section title="K 線型態" unavailable={availability.kp} notice={props.patternsAsOf ? `${props.patternsAsOf} 收盤` : null}
+        hint="收盤後計算。可複選，符合任一型態即列出。快突破＝收盤距突破價不到半個 ATR；已突破會保留 10 個交易日，收盤跌進型態下半部就提早移除。V轉整理的小箱還沒成形，沒有突破價。">
+        <div className="fs-chips" role="group" aria-label="K 線型態">
+          {patternsOf(market).map(kind => <button key={kind} type="button" className={`fs-chip ${kp?.kinds.includes(kind) ? 'active' : ''}`}
+            aria-pressed={!!kp?.kinds.includes(kind)} onClick={() => togglePattern(kind)}>{CHART_PATTERN_LABELS[kind]}</button>)}
+        </div>
+        <div className="fs-chips" role="group" aria-label="型態階段">
+          {PATTERN_STAGES.map(stage => <button key={stage} type="button" className={`fs-chip ${kp?.stage === stage ? 'active' : ''}`}
+            aria-pressed={kp?.stage === stage} onClick={() => toggleStage(stage)}>只看{PATTERN_STAGE_LABELS[stage]}</button>)}
+        </div>
       </Section>
       {draft.dayVol != null && <p className="fs-hint">最新日 K 成交量 ≥{formatMarketVolume(draft.dayVol, market)} <button type="button" className="fs-chip" onClick={() => update({ dayVol: null })}>移除日成交量門檻</button></p>}
       <Section title={`20 日平均成交量（${volumeUnit}）`} unavailable={availability.vol} hint="以含資料日在內、最近完整 20 個交易日的平均成交量篩選。台股顯示整張（1 張＝1,000 股），不足一張顯示股數；自訂仍可輸入小數張數。美股以股顯示；未滿 20 日不提供均量。留白或輸入 0 可取消門檻。">

@@ -1,3 +1,4 @@
+import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { insiderBuysFor } from '../report/insiderBuys';
 import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
@@ -47,6 +48,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
       : figures?.peTtmMissing ? figures.reason ?? '近四季 EPS 資料不足' : `本益比 ${number(screenerPeValue(figures), ' 倍')}`;
   }
   if (chip.id === 'insiderCluster') return insiderBuysFor(context.insiderBuys, item.symbol)?.clusterBuy ? '近 30 天達集體買進' : '近 30 天未達集體買進';
+  if (chip.id === 'kp') return matchingPatterns(context.chartPatterns, context.market, item.symbol, { kinds: [], stage: null }).map(patternDetail).join('；') || '目前沒有型態';
   if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
   if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
   const record = growthRecordFor(item, context.growth);

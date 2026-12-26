@@ -1,3 +1,4 @@
+import type { PatternRow } from '../report/chartPatterns';
 import { stockDisplayName } from '../ui/format';
 import { ScreenerSparkline } from './ScreenerSparkline';
 import { ScreenerDisplayMetrics, type ScreenerDisplayMode } from './ScreenerDisplayGroup';
@@ -6,7 +7,7 @@ import { useId, useState, type MouseEvent } from 'react';
 import { itemStatusOf, type GroupItem } from '../report/schema';
 import { type PeFigures } from '../app/dataSources';
 import { ConsoleDialog } from '../ui/ConsoleDialog';
-import { STATUS_VIEW_LABELS, gateForPill, isRedundantRowNote, metricPill, type MetricPill, type PillContent } from './screenerItems';
+import { STATUS_VIEW_LABELS, gateForPill, isRedundantRowNote, metricPill, patternPill, type MetricPill, type PillContent } from './screenerItems';
 import { type FilterState, type FixedScreenerMas } from './screenerFilters';
 import { type GrowthFile } from '../fundamentals/GrowthProvider';
 import { displayTicker, formatPercent, formatPrice, formatRatio, maDistance, maValue, toneClass } from '../ui/format';
@@ -59,6 +60,7 @@ export function Row({
   barScale,
   displayMode,
   hot,
+  patterns = [],
 }: {
   item: GroupItem;
   pe: PeFigures | undefined;
@@ -79,13 +81,15 @@ export function Row({
   displayMode: ScreenerDisplayMode;
   /** 美股熱門 only: state tag, main reason and the Yahoo badge. */
   hot?: HotNote;
+  /** The row's chart patterns that satisfy the applied pattern condition. */
+  patterns?: readonly PatternRow[];
 }) {
   const [growthDetail, setGrowthDetail] = useState<PillContent['growth']>();
   const tone = toneClass(item.changePct);
   const status = itemStatusOf(item);
   const ticker = <b>{displayTicker(item.symbol)}</b>;
-  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20')).flatMap((key) => {
-    const pill = metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
+  const metricPills = (displayMode === 'default' ? pills : pills.filter((key) => key === 'ema20' || key === 'kp')).flatMap((key) => {
+    const pill = key === 'kp' ? patternPill(patterns) : metricPill(item, key, growth, filters.turn, gateForPill(filters, key), key === 'ema20' && !filters.ema20 ? undefined : fixedMAs);
     return pill ? [{ key, pill }] : [];
   });
   // A failed row has no close, so its MA distances would only read "—".

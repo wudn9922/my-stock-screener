@@ -1,3 +1,4 @@
+import { CHART_PATTERN_LABELS, PATTERN_STAGE_LABELS, type PatternFilter } from '../../report/chartPatterns';
 import { INSIDER_CLUSTER_LABEL } from '../../report/insiderBuys';
 import { formatMarketVolume, formatMarketVolumeDetail } from '../../ui/format';
 import { trendFlagUnavailable } from './availability';
@@ -67,9 +68,14 @@ export function gateCountText(periods: number, share: number): string {
 }
 export const streakLabel = (years: number): string => `EPS 連續成長 ≥${years} 年`;
 
+/** 「型態 箱型、W底／ABC・快突破」. */
+export const patternLabel = ({ kinds, stage }: PatternFilter): string =>
+  `型態 ${kinds.length ? kinds.map(kind => CHART_PATTERN_LABELS[kind]).join('、') : '全部'}${stage ? `・${PATTERN_STAGE_LABELS[stage]}` : ''}`;
+
 /** One removable chip per condition (each trend flag separately), in the encoding's order. */
 export function activeChips(state: FilterState, availability?: FilterAvailability, market: 'TW' | 'US' = 'US', hasFixedMAs = false): FilterChip[] {
   const chips: Omit<FilterChip, 'unavailable'>[] = [];
+  if (state.kp) chips.push({ id: 'kp', key: 'kp', label: patternLabel(state.kp) });
   if (state.ema20) chips.push({ id: 'ema20', key: 'ema20', label: `${hasFixedMAs ? '固定最小均線／EMA20' : 'EMA20'} 乖離 ${formatRange(state.ema20)}` });
   for (const flag of TREND_FLAGS)
     if (state.tr.includes(flag)) chips.push({ id: `tr:${flag}`, key: 'tr', label: TREND_LABELS[flag] });
@@ -139,7 +145,7 @@ export function removeFilter(state: FilterState, id: ChipId): FilterState {
     } else next[id] = null;
   } else if (id === 'chg' || id === 'ema20' || id === 'epss' || id === 'pe' || id === 'per') next[id] = null;
   else if (id === 'hi' || id === 'rs' || id === 'rs3' || id === 'rs1' || id === 'vr' || id === 'vol') next[id] = null;
-  else if (id === 'amt' || id === 'dayVol' || id === 'fq') next[id] = null;
+  else if (id === 'amt' || id === 'dayVol' || id === 'fq' || id === 'kp') next[id] = null;
   else if (id === 'insiderCluster') next.insiderCluster = false;
   else if (id === 'fqeps') next.fqeps = false;
   else if (id === 'mrev' || id === 'mrev3') next[id] = null;

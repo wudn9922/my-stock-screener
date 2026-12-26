@@ -22,6 +22,7 @@
       "docs/report/breakouts-history.json",
       "docs/report/market-warnings.json",
       "docs/report/breakout-warning.json",
+      "docs/report/chart-patterns.json",
       "docs/report/market-closures.json",
       "docs/report/tw-split-factors.json",
       "docs/report/breakouts-archive/*.json"

@@ -7,3 +7,5 @@ Review Edge and SQL authorization, search results and grant selection.
 Independent review has not been recorded.
 
 美股 FY EPS 審查請核對同年度 SEC 稀釋 EPS、報價股數、反分割方向與調整截止日。尚未經獨立審查。
+
+K 線型態清單：請核對 320 根快取回放、突破天數與提早移除，以及每日一則快突破通知的日期判斷。尚未獨立審查。

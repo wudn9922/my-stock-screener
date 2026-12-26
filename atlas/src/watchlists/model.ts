@@ -1,3 +1,4 @@
+import type { ChartPatterns } from '../report/chartPatterns';
 import type { InsiderBuys } from '../report/insiderBuys';
 import type { MonthlyRevenueFile } from '../report/monthlyRevenue';
 import { z } from 'zod';
@@ -66,6 +67,7 @@ export function evaluateWatchlist(
   peRiver?: PeRiverFile | null,
   monthlyRevenue?: MonthlyRevenueFile | null,
   insiderBuys?: InsiderBuys | null,
+  chartPatterns?: ChartPatterns | null,
 ): WatchlistMember[] {
   // A hand-picked list without conditions is exactly its symbols; the market data (common shares only) decides nothing.
   if (list.kind === 'manual' && !list.filters) {
@@ -78,7 +80,7 @@ export function evaluateWatchlist(
   const missingFixedSymbols = filters.ema20 ? items.filter(item => fixedMAs?.[item.symbol]?.distance === null).map(item => item.symbol) : [];
   if (missingFixedSymbols.length)
     throw new Error(`固定均線行情暫時無法取得（${missingFixedSymbols.join('、')}），保留上次清單，暫不判定出榜。`);
-  const availability = filterAvailability(items, { market: list.market, growth, growthLoading: false, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys });
+  const availability = filterAvailability(items, { market: list.market, growth, growthLoading: false, fixedMAs, pe, peRiver, monthlyRevenue, insiderBuys, chartPatterns });
   const blocked = activeChips(filters, availability, list.market, !!fixedMAs && Object.keys(fixedMAs).length > 0).find((chip) => chip.unavailable);
   if (blocked) throw new Error(`${blocked.label}：${blocked.unavailable}。保留上次清單，待資料恢復後再比較。`);
   const source = items.filter((item) => item.status !== 'failed');
@@ -94,6 +96,7 @@ export function evaluateWatchlist(
     peRiver,
     monthlyRevenue,
     insiderBuys,
+    chartPatterns,
   }).map(({ symbol, name }) => ({ symbol, name }));
 }
 

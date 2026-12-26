@@ -1,3 +1,4 @@
+import { useChartPatterns } from '../ui/useChartPatterns';
 import { useInsiderBuys } from '../ui/useInsiderBuys';
 import { useMonthlyRevenue } from '../ui/useMonthlyRevenue';
 import { type ScreenerDisplayMode } from './ScreenerDisplayGroup';
@@ -17,6 +18,7 @@ import {
   activeChips,
   ambushLiquidityUnavailable,
   applyFilters,
+  chartPatternsUnavailable,
   insiderBuysUnavailable,
   filterAvailability,
   growthQualityAvailability,
@@ -93,9 +95,13 @@ export function useScreenerResults({
   const insiderBuys = useInsiderBuys(market === 'US' && (sheetOpen || !!filters.insiderCluster), insiderAttempt);
   const insiderSourceStatus = insiderBuysUnavailable({ market, insiderBuys });
   const insiderBlocked = !!filters.insiderCluster && insiderSourceStatus !== null;
+  const [patternsAttempt, setPatternsAttempt] = useState(0);
+  const chartPatterns = useChartPatterns(sheetOpen || !!filters.kp, patternsAttempt);
+  const patternsStatus = chartPatternsUnavailable({ market, chartPatterns });
+  const patternsBlocked = filters.kp ? patternsStatus : null;
 
   // Only the applied conditions filter rows, regardless of what requested the growth data.
-  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, pe: peFigures, peRiver, asOf: observationDate, dailyAsOf, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, peFigures, peRiver, observationDate, dailyAsOf, fixedMAs, maReferenceReason]);
+  const context = useMemo<FilterContext>(() => ({ market, growth, growthLoading, monthlyRevenue, insiderBuys, chartPatterns, pe: peFigures, peRiver, asOf: observationDate, dailyAsOf, fixedMAs, maReferenceReason }), [market, growth, growthLoading, monthlyRevenue, insiderBuys, chartPatterns, peFigures, peRiver, observationDate, dailyAsOf, fixedMAs, maReferenceReason]);
   // Preserve the strict group-wide reasons for saved-watchlist baseline protection.
   // The screener evaluates missing comparisons per stock once the required source fields exist.
   const sourceAvailability = useMemo(() => filterAvailability(groupItems, context), [groupItems, context]);
@@ -141,7 +147,7 @@ export function useScreenerResults({
   }, [peFigures, peRiver, availability.per]);
   const valuationStatus = valuationStatusFor(filters);
   const ambushUnavailable = ambushLiquidityUnavailable(filters, market, availability);
-  const resultsBlocked = insiderBlocked || monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
+  const resultsBlocked = insiderBlocked || patternsBlocked !== null || monthlyRevenueBlocked || growthBlocked || valuationStatus !== null || ambushUnavailable !== null;
   useEffect(() => {
     if (resultsBlocked) setCharts(false);
   }, [resultsBlocked]);
@@ -155,10 +161,10 @@ export function useScreenerResults({
   const barScale = useMemo(() => maBarScale(items), [items]);
   const countFor = useCallback(
     (draft: FilterState) => (market === 'TW' && needsMonthlyRevenue(draft) && !monthlyRevenue) ||
-      (draft.insiderCluster && insiderSourceStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
+      (draft.insiderCluster && insiderSourceStatus !== null) || (draft.kp && patternsStatus !== null) || growthUnavailableFor(draft) || valuationStatusFor(draft) !== null || ambushLiquidityUnavailable(draft, market, availability) !== null
       ? null
       : filterAndSortItems(applyFilters(viewItems, draft, context), query, 'default').length,
-    [market, monthlyRevenue, insiderSourceStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
+    [market, monthlyRevenue, insiderSourceStatus, patternsStatus, growthUnavailableFor, valuationStatusFor, availability, viewItems, context, query],
   );
   const coverage = useCallback(
     (kind: FundamentalKind | 'accel' | 'accelY' | 'streak', periods: number, includeTurn: boolean) => ({
@@ -178,6 +184,7 @@ export function useScreenerResults({
     groupItems, groupDates, counts, showStatusViews, activeView, viewItems, sortModes, activeSort, fixedMAs,
     hasFixedMAs, setGrowthAttempt, growth, growthLoading, growthSourceFailed, peFigures, observationDate,
     peRiver, retryPe, retryPeRiver, setMonthlyRevenueAttempt, monthlyRevenue, monthlyRevenueBlocked,
+    setPatternsAttempt, chartPatterns, patternsBlocked,
     setInsiderAttempt, insiderBuys, insiderSourceStatus, insiderBlocked, availability, monthlyMissingReasons,
     chips, growthBlocked, valuationStatusFor, valuationStatus, ambushUnavailable, resultsBlocked,
     growthKeepMissing, items, barScale, countFor, coverage, pills,
