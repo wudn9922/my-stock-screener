@@ -198,7 +198,7 @@ class FiscalQ4Test(unittest.TestCase):
             self.assertEqual(list(history.targets(dd)), [])
 
     def test_reject_restatements_dimensions_perimeter_changes_wrong_units_cik_and_missing_quarters(self):
-        for risk in ("restated", "disposal", "other-taxonomy", "ytd-only", "later-nine-only", "only-annual",
+        for risk in ("restated", "disposal", "other-taxonomy", "ytd-only", "later-nine-only", "one-nine-on-annual-date", "only-annual",
                      "wrong-unit", "wrong-scope", "dimension", "issuer", "row-basis"):
             d, p = operands()
             for name in history.AMOUNTS:
@@ -209,6 +209,9 @@ class FiscalQ4Test(unittest.TestCase):
                 elif risk == "wrong-unit": p["facts"]["ifrs-full"][tag]["units"]["EUR"] = [pts.pop(1)]
                 elif risk == "dimension": pts[2]["dimensions"] = {"ExampleAxis": "SubsidiaryMember"}
                 elif risk == "later-nine-only": pts.pop(-2)
+                elif risk == "one-nine-on-annual-date":
+                    pts.pop(-1)
+                    pts[-1]["filed"] = pts[3]["filed"]
                 elif risk == "only-annual": pts[:] = [f for f in pts if f["end"] == ENDS[-1]]
             if risk == "other-taxonomy": d["quality"]["issues"] = ["foreign-gaap"]
             if risk == "wrong-scope":

@@ -349,7 +349,7 @@ class Facts:
                 # all three singles. A lone later YTD could be on an unrelated restated basis.
                 # Alternatively accept a matching explicit filed Q4. Record the actual bridges.
                 first_nine = [f for f in nine.values() if f.filed <= first]
-                later_nine = [f for f in nine.values() if f.filed >= first]
+                later_nine = [f for f in nine.values() if f.filed > first]
                 direct_q4 = [f for f in direct.values() if f.filed >= end.isoformat()]
                 if direct_q4:
                     bridge = [min(direct_q4, key=lambda f: f.filed)]
