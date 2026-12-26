@@ -294,4 +294,6 @@ class IntegrationTest(unittest.TestCase):
         summary = audit.lane("foreign", date(2024,1,1), {"TSM": (6.0,v)}, [])
         self.assertEqual(summary["shortHistory"], [["TSM",3,1]])
         self.assertEqual(summary["groups"]["complete"], 0)
+        many = audit.lane("foreign", date(2024,1,1), {f"S{i}": (float(i), v) for i in range(60)}, [])
+        self.assertEqual((many["groups"]["short"], len(many["shortHistory"]), many["shortHistory"][0]), (60, 50, ["S59",3,1]))
         self.assertFalse(any(x.group=="short" for x in audit.foreign_stock(d, {"freq":"semiannual"}, date(2024,1,1))))

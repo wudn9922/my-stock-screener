@@ -5,6 +5,8 @@ const count = z.number().int().nonnegative().max(1_000_000);
 const text = z.string().min(1).max(200);
 const reasons = z.array(z.tuple([text, count])).max(60);
 
+/** The largest 50; a report made before that limit lists every one. */
+const shortHistoryFits = (listed: number, short: number) => listed <= short && listed >= Math.min(short, 50);
 const lane = z.object({
   id: z.enum(["us", "foreign", "tw"]),
   status: z.enum(["ok", "late", "stale", "unchecked"]),
@@ -20,7 +22,7 @@ const lane = z.object({
   if (!groups || !why) return !groups && !why && checkedOn === null;
   // One group per stock: a sum that does not match the list must not be shown as a complete check.
   return checkedOn !== null && groups.stuck + groups.queued + groups.none + groups.complete + (groups.short ?? 0) === total
-    && (!groups.short || id === "foreign") && (shortHistory?.length ?? 0) === (groups.short ?? 0)
+    && (!groups.short || id === "foreign") && shortHistoryFits(shortHistory?.length ?? 0, groups.short ?? 0)
     && (["stuck", "queued", "none"] as const).every(group =>
       why[group].reduce((sum, [, n]) => sum + n, 0) === groups[group])
     && stuck.length === Math.min(groups.stuck, 50);
