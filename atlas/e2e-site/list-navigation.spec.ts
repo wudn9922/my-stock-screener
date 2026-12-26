@@ -305,7 +305,11 @@ test('hidden pages issue no data requests or live polls while another page is op
   await expect.poll(() => polls(mark).length).toBeGreaterThan(0);
 
   await primary(page).getByRole('button', { name: '選股', exact: true }).click();
-  await page.getByRole('button', { name: '台股全市場篩選', exact: true }).click();
+  // A plain screener visit starts on the manual list. Use its picker to enter the full market.
+  const source = page.getByRole('combobox', { name: '自選清單篩選來源' });
+  await expect(source.locator('option:checked')).toHaveText('台股 · 盤中（2 檔）');
+  await source.selectOption({ label: '市場／策略群組' });
+  await expect(page.getByRole('button', { name: '台股全市場篩選', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.screener-row').first()).toBeVisible();
   await page.locator('.screener-row').first().click();
   await expect(page.locator('.site')).toHaveAttribute('data-page', 'chart');
