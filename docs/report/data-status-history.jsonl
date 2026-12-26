@@ -1500,3 +1500,4 @@
 {"kind":"source","id":"world-usdkrw","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T05:32:33.059412+00:00"}
 {"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-26T01:46:08+00:00","reasonCode":"schedule-late","observedAt":"2026-12-26T08:38:09.328196+00:00"}
 {"kind":"source","id":"us-insider-buys","status":"ok","reasonCode":"within-window","lastSuccessAt":"2026-12-26T08:34:59+00:00","observedAt":"2026-12-26T08:38:09.328196+00:00"}
+{"kind":"workflow","id":"conservative-pe-ai.yml","status":"in_progress","lastSuccessAt":"2026-12-26T00:32:16+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T10:09:02.015293+00:00"}
