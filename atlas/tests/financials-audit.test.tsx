@@ -28,6 +28,15 @@ describe("financial statement audit", () => {
     expect(html).toContain("美股 259 檔、台股 31 檔近期沒有成交或行情");
   });
 
+  it("shows depth for quarterly foreign filers without counting them complete", () => {
+    const foreign = { ...lane("foreign"), groups: { ...lane("foreign").groups, complete: 3, short: 1 },
+      shortHistory: [["TSM", 6, 11]] };
+    const html = render({ ...audit, lanes: [lane("us"), foreign, unchecked] });
+    expect(html).toContain("歷史太短");
+    expect(html).toContain("<b>TSM</b><span>6 季、11 年</span>");
+    expect(financialsAuditSchema.safeParse({ ...audit, lanes: [lane("us"), { ...foreign, shortHistory: [] }, unchecked] }).success).toBe(false);
+  });
+
   it("shows an unchecked market as unchecked, never as zero gaps", () => {
     const html = render({ ...audit, lanes: [unchecked, { ...unchecked, id: "us" }, { ...unchecked, id: "foreign", total: null }] });
     expect(html.match(/尚未檢查/g)).toHaveLength(3);

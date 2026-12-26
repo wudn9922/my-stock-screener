@@ -1235,8 +1235,9 @@ def fill_q4_eps(annual, quarterly):
         pieces = [_single(quarters.get((fy, number), [])) for number in (1, 2, 3)]
         if item is None or year is None:
             continue
-        if (item.get("extra", {}).get("secFilingBasis") or {}).get("nineMonthAccn"):
-            continue  # the Q4 monetary repair does not establish a common EPS basis
+        extra = item.get("extra") or {}
+        if extra.get("foreignHistoryFill") or (extra.get("secFilingBasis") or {}).get("nineMonthAccn"):
+            continue  # neither proved monetary Q4 history nor a recast nine-month basis proves EPS
         from sec_restatements import BLOCKED, REASON, same_basis
         if any(piece is None for piece in pieces):
             if (year.get("extra", {}).get("secFilingBasis") or {}).get("restated"):
@@ -1296,7 +1297,7 @@ def repair_q4_document(document):
         items = [
             {
                 "end": end, "fy": fys[index], "fq": fqs[index], "src": sources[index],
-                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT)
+                "extra": {key: block[key][index] for key in ("secFilingBasis", "secQ4EpsBlockedReason", EPS_BASIC_CONCEPT, "foreignHistoryFill")
                           if isinstance(block.get(key), list) and len(block[key]) == count},
                 "values": {field: column[index] for field, column in columns.items()},
             }
