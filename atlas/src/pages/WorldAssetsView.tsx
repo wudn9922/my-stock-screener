@@ -12,7 +12,7 @@ import { useNearViewport } from "../ui/MiniChart";
 import { Provenance, Status } from "../ui/research/Common";
 import type { PageProps } from './pageProps';
 import { WORLD_ASSETS } from '../market-data/worldAssets';
-import { WorldAssetProvider, worldAssetFreshness } from '../market-data/WorldAssetProvider';
+import { WorldAssetProvider, worldAssetNotice } from '../market-data/WorldAssetProvider';
 import { formatDateTime, formatPrice, formatPercent, toneClass } from '../ui/format';
 import { completedCryptoDayAt, fxDirectionLabel } from '../ui/marketPresentation';
 import { fetchBtcSpotTicker } from '../market-data/binanceTicker';
@@ -55,7 +55,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
   const verified = snapshot.candlePath ? loaded : undefined;
   const asset = verified?.asset ?? snapshot;
   const cryptoClose = id === 'btcusdt' ? completedCryptoDayAt(asset.asOf) : null;
-  const bitcoinFreshness = id === 'btcusdt' && worldAssetFreshness(asset);
+  const quoteNotice = (id === 'btcusdt' || asset.pendingClose) && worldAssetNotice(asset);
   return (
     <article ref={ref} className="card world-candle-card">
       <h3>{asset.name ?? id}</h3>
@@ -68,7 +68,7 @@ function AssetChart({ asset: snapshot, id, retainedBars, openChart }: { asset: W
             : (asset.quoteDirection ?? "尚未取得OHLC報價")}{" "}
         · {fxDirectionLabel(id) ?? asset.unit ?? ""}
         {id === 'btcusdt' ? (cryptoClose !== null ? ` · 最近日 K 收盤 ${formatDateTime(cryptoClose)}（台北）` : ' · 日 K 時間尚未確認')
-          : ` · 資料日 ${asset.asOf ?? '尚未確認'}`}{retainedBars ? " · 保存資料" : ""}{bitcoinFreshness && ` · ${bitcoinFreshness}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
+          : ` · 資料日 ${asset.asOf ?? '尚未確認'}`}{retainedBars ? " · 保存資料" : ""}{quoteNotice && ` · ${quoteNotice}`}{error && verified ? " · 更新失敗，沿用上次日線" : ""}
       </p>
       {near ? (
         <DrawableCandleChart
@@ -151,7 +151,7 @@ function AssetRow({ id, asset, openChart }: { id: string; asset?: WorldAsset } &
   }, [definition.symbol, loaded]);
   const cached = asset?.candlePath && asset.symbol === definition.sourceSymbol && !error ? prior : undefined;
   const quote = loaded?.asset ?? cached?.asset;
-  const freshness = quote && worldAssetFreshness(quote);
+  const freshness = quote && worldAssetNotice(quote);
   const cryptoClose = id === 'btcusdt' ? completedCryptoDayAt(quote?.asOf) : null;
   const previous = loaded ? loaded.bars.at(-2)?.close : cached?.previous;
   const latest = loaded ? loaded.bars.at(-1)?.close : cached?.latest;

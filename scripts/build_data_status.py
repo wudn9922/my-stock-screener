@@ -179,6 +179,8 @@ def calendar_for(name, year):
 
 
 def expected_date(source, now):
+    if source.path == research.WORLD_PATH and source.calendar == "24/5":
+        return research.world_expected_date(now, source.publish_minutes / 60)
     cal = calendar_for(source.calendar, now.year)
     today = now.astimezone(cal.tz).date()
     sessions = cal.sessions_in_range(today - timedelta(days=40), today)
@@ -451,6 +453,19 @@ def evaluate(source, document, now, *, archive_generated=None, error=None, histo
                 result["reason"] = "來源暫時無法取得；" + result["reason"]
             elif upstream != "ok":
                 raise ValueError("來源未提供可辨識的更新狀態")
+            elif source.path == research.WORLD_PATH and source.calendar == "24/5":
+                pending = document["series"][source.id.removeprefix("world-")].get("pendingClose")
+                if pending is not None:
+                    pending_day = pending.get("date") if isinstance(pending, dict) else None
+                    if (not isinstance(pending_day, str) or date.fromisoformat(pending_day).isoformat() != pending_day
+                            or not day < pending_day <= today):
+                        raise ValueError("來源待補收盤價日期無效")
+                    # A previously published waiting row must not mask a real
+                    # overdue close if the watchdog runs before the next fetch.
+                    if lag:
+                        result["status"], history_reason = "stale", "stale-source"
+                        result["reason"] = f"最後有效資料日 {day}，{lag_reason}"
+                    result["reason"] = research.world_pending_close_note(pending_day) + result["reason"]
             result["reason"] += "依各來源有效資料日判定，整包快照時間不代表該來源更新時間。"
         if source.id == "signal-prices-tw":
             affected, usable = tw_signal_price_warning(document, day, today, now)
