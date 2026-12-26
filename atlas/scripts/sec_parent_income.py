@@ -1,4 +1,9 @@
-"""Choose *filed* parent income. Minority interest and EPS are checks, never sources of amounts."""
+"""Net income of the shareholders where a filer tags only the total (offline, no request).
+
+Stored values change only to a *filed* amount: minority interest and EPS are checks there, never sources. For reading a
+new filing, a period whose own filing states total and minority interest but no NetIncomeLoss still gets the difference
+(MA, CAT, F, PNC, SPG tag their quarters that way); without it those quarters contradict the stored ones and are refused.
+"""
 from collections import defaultdict
 from copy import deepcopy
 
@@ -13,6 +18,7 @@ BASIC_SHARES = "WeightedAverageNumberOfSharesOutstandingBasic"
 CONTINUING = "IncomeLossFromContinuingOperationsIncludingPortionAttributableToNoncontrollingInterest"
 CONT_BASIC = "IncomeLossFromContinuingOperationsPerBasicShare"
 CONT_DILUTED = "IncomeLossFromContinuingOperationsPerDilutedShare"
+DIFFERENCE = "total-minus-minority"
 FORMS = sec_parse.ANNUAL_FORMS | sec_parse.QUARTERLY_FORMS
 CENT, SAME = 0.0051, 0.01
 UNITS = {**dict.fromkeys((PARENT, TOTAL, COMMON, *MINORITY, CONTINUING), "USD"),
@@ -30,6 +36,7 @@ def filings(gaap):
         for p in points if isinstance(points, list) else ():
             if (not isinstance(p, dict) or not finite(p.get("val")) or p.get("segment") is not None
                     or p.get("form") not in FORMS or not ACC.fullmatch(str(p.get("accn")))
+                    or p.get("parentSource") == DIFFERENCE  # our subtraction is not the filer's statement
                     or not all(day(p.get(k)) for k in ("start", "end", "filed"))
                     or not p["start"] < p["end"] <= p["filed"]):
                 continue
@@ -69,21 +76,65 @@ def verified(v):
     return None
 
 
-def with_parent_income(facts):
-    """Expose an explicitly reported common amount as parent only when the same statement proves equality."""
-    gaap = ((facts or {}).get("facts") or {}).get("us-gaap") if isinstance(facts, dict) else None
-    if not isinstance(gaap, dict) or not all(t in gaap for t in (COMMON, TOTAL)):
-        return facts
-    groups = filings(gaap)
-    reported = {key[:2] for key, v in groups.items() if PARENT in v}
-    added = [{**v["commonPoint"], "parentSource": COMMON} for key, v in groups.items()
-             if key[:2] not in reported and COMMON in v and verified(v)]
+def _points(gaap, tag, unit="USD"):
+    entry = gaap.get(tag)
+    units = entry.get("units") if isinstance(entry, dict) else None
+    points = units.get(unit) if isinstance(units, dict) else None
+    return [p for p in points if isinstance(p, dict) and type(p.get("val")) in (int, float) and p.get("start")
+            ] if isinstance(points, list) else []
+
+
+def _with_parent(facts, added):
     if not added:
         return facts
+    gaap = facts["facts"]["us-gaap"]
     entry = gaap.get(PARENT) if isinstance(gaap.get(PARENT), dict) else {}
     units = entry.get("units") if isinstance(entry.get("units"), dict) else {}
-    changed = {**gaap, PARENT: {**entry, "units": {**units, "USD": [*(units.get("USD") or []), *added]}}}
-    return {**facts, "facts": {**facts["facts"], "us-gaap": changed}}
+    points = [*(units.get("USD") if isinstance(units.get("USD"), list) else []), *added]
+    return {**facts, "facts": {**facts["facts"], "us-gaap": {**gaap, PARENT: {**entry, "units": {**units, "USD": points}}}}}
+
+
+def with_parent_income(facts):
+    """
+    The companyfacts payload with the shareholders' income its filings do not tag as NetIncomeLoss: an explicitly reported
+    common amount where the same statement proves equality, else total minus the minority interest of the same filing.
+    """
+    gaap = ((facts or {}).get("facts") or {}).get("us-gaap") if isinstance(facts, dict) else None
+    if not isinstance(gaap, dict) or TOTAL not in gaap:
+        return facts
+    if COMMON in gaap:
+        groups = filings(gaap)
+        reported = {key[:2] for key, v in groups.items() if PARENT in v}
+        facts = _with_parent(facts, [{**v["commonPoint"], "parentSource": COMMON} for key, v in groups.items()
+                                     if key[:2] not in reported and COMMON in v and verified(v)])
+        gaap = facts["facts"]["us-gaap"]
+    return _with_parent(facts, _differences(gaap))
+
+
+def _differences(gaap):
+    filed = {(p["start"], p.get("end")) for p in _points(gaap, PARENT)}
+
+    def by_filing(tag, unit="USD"):
+        return {(p["start"], p.get("end"), p.get("accn")): p["val"] for p in _points(gaap, tag, unit)}
+
+    minority = {**by_filing(MINORITY[1]), **by_filing(MINORITY[0])}
+    if not minority:
+        return []
+    common, eps, shares = by_filing(COMMON), by_filing(EPS, "USD/shares"), by_filing(SHARES, "shares")
+    added = []
+    for point in _points(gaap, TOTAL):
+        key = (point["start"], point.get("end"), point.get("accn"))
+        if key[:2] in filed or key not in minority or point.get("form") not in FORMS:
+            continue
+        total, part = point["val"], minority[key]
+        witness, count = common.get(key), shares.get(key) or 0
+        if witness is None and eps.get(key) and count:
+            witness = eps[key] * count
+        if witness is not None and abs(total - part - witness) > (
+                abs(total - witness) + max(CENT * count, SAME * abs(witness))):
+            continue
+        added.append({**point, "val": total - part, "parentSource": DIFFERENCE})
+    return added
 
 
 def mixed(document):

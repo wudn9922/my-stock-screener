@@ -45,6 +45,11 @@ def extracted(facts):
     return sec_parse.extract_periods(parent.with_parent_income(facts))
 
 
+def sources(facts):
+    """How each added NetIncomeLoss was obtained."""
+    return {p.get("parentSource") for p in parent.with_parent_income(facts)["facts"]["us-gaap"][parent.PARENT]["units"]["USD"]}
+
+
 class PayloadTests(unittest.TestCase):
     def test_the_filing_s_own_minority_line_gives_the_shareholders_income(self):
         facts = minority()
@@ -64,6 +69,7 @@ class PayloadTests(unittest.TestCase):
         del no_line["facts"]["us-gaap"][parent.MINORITY[0]]
         # EPS counts the total (units exchangeable into shares), or the line has the opposite sign
         fits_total = minority()
+        del fits_total["facts"]["us-gaap"][parent.COMMON]
         for point in fits_total["facts"]["us-gaap"]["EarningsPerShareDiluted"]["units"]["USD/shares"]:
             point["val"] *= 1.6
         other_filing = minority()
@@ -80,10 +86,21 @@ class PayloadTests(unittest.TestCase):
         gaap[parent.BASIC_SHARES] = deepcopy(gaap[parent.SHARES])
         self.assertEqual({q["values"]["netIncome"] for q in extracted(facts).quarterly if not q["end"].endswith("12-31")}, {OURS_Q})
         gaap[parent.COMMON] = {"units": {"USD": [{**p, "val": OURS_Q - 2_000_000} for p in gaap["ProfitLoss"]["units"]["USD"]]}}
-        # Common after a preferred allocation is not parent, nor is a computed difference a filed amount.
-        self.assertIs(parent.with_parent_income(facts), facts)
+        # Common after a preferred allocation is not parent: only total minus minority gives it.
         self.assertEqual({q["values"]["netIncome"] for q in extracted(facts).quarterly
-                          if not q["end"].endswith("12-31")}, {TOTAL_Q})
+                          if not q["end"].endswith("12-31")}, {OURS_Q})
+        self.assertNotIn(parent.COMMON, sources(facts))
+
+    def test_a_quarter_filed_without_the_shareholders_line_is_still_read(self):
+        # MA, CAT, F, PNC and SPG tag their 10-Qs with total and minority interest only.
+        facts = minority()
+        del facts["facts"]["us-gaap"][parent.COMMON]
+        self.assertEqual({q["values"]["netIncome"] for q in extracted(facts).quarterly}, {OURS_Q})
+        document = stored(FILED[:-1], YEARS)
+        healed, reason, _ = history.heal(document, "TEST", CIK, parent.with_parent_income(facts), NOW)
+        self.assertIsNone(reason)
+        self.assertEqual((healed["quarterly"]["end"][-1], healed["quarterly"]["values"]["netIncome"][-1]),
+                         (FILED[-1]["end"], OURS_Q))
 
 
 class StoredFileTests(unittest.TestCase):
@@ -147,7 +164,7 @@ class StoredFileTests(unittest.TestCase):
 
 
 class FilingTests(unittest.TestCase):
-    def test_no_subtraction_or_cross_filing_eps_fallback(self):
+    def test_a_difference_or_cross_filing_eps_never_corrects_a_stored_value(self):
         for tag in (parent.COMMON, parent.EPS, parent.SHARES, parent.MINORITY[0]):
             for mode in ("missing", "other", "conflict"):
                 with self.subTest(tag=tag, mode=mode):
@@ -161,7 +178,9 @@ class FilingTests(unittest.TestCase):
                             point["accn"] = "0000000042-26-999999"
                     else:
                         values.extend([{**p, "val": p["val"] + 1} for p in values])
-                    self.assertIs(parent.with_parent_income(facts), facts)
+                    self.assertNotIn(parent.COMMON, sources(facts))
+                    read = parent.with_parent_income(facts)
+                    self.assertIsNone(parent.repair_document(mixed_file(), extracted(facts), read, "2026-12-21"))
 
     def test_basic_and_diluted_counts_do_not_mix(self):
         v = {parent.PARENT: -10_635_000, parent.TOTAL: -232_694_000, parent.BASIC: -0.08,

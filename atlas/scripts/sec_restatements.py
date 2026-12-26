@@ -586,14 +586,15 @@ def reconcile_revenue(document, facts, seen):
     result = None
     for i, fy in enumerate(a.get("fy") or []):
         js = [j for j, value in enumerate(q.get("fy") or []) if fy and value == fy]
-        if len(js) != 4 or [q["fq"][j] for j in js] != [1, 2, 3, 4]:
+        if len(js) != 4 or [(q.get("fq") or [None] * len(q["end"]))[j] for j in js] != [1, 2, 3, 4]:
             continue
         cells = [("annual", i), *(("quarterly", j) for j in js)]
         ends, old = [], []
         for kind, j in cells:
             block = document[kind]
             fields = (block.get("fieldSrc") or [None] * len(block["end"]))[j] or {}
-            if fields.get("revenue", block["src"][j]) != "sec" or "revenue" not in block["values"]:
+            source = (block.get("src") or [None] * len(block["end"]))[j]
+            if fields.get("revenue", source) != "sec" or "revenue" not in block["values"]:
                 break
             ends.append((block.get("secEnd") or [None] * len(block["end"]))[j] or block["end"][j])
             old.append(block["values"]["revenue"][j])
