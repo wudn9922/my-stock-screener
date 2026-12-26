@@ -52,6 +52,7 @@ import { accessState } from '../auth/access';
 import { canPersist } from '../auth/storage';
 
 import { getDailyBars, getScreenerPeFigures } from '../app/dataSources';
+import { loadSymbolDirectory, resolveDirectoryInput } from '../market-data/SymbolCatalog';
 import { loadScreenerFixedMAs } from './screenerFixedMAs';
 import { HoldingsPanel } from '../holdings/HoldingsPanel';
 import { getStorageContextKey } from '../auth/storage';
@@ -368,6 +369,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       setAttempt((value) => value + 1);
       setCloudMessage('雲端清單已匯入；之後開啟會先讀取每日紀錄，再比較上次開啟時的名單。');
     });
+  const [resolving, setResolving] = useState(false);
   const manualName = useRef<HTMLInputElement>(null);
   const startManual = () => {
     setActionsOpen(false);
@@ -408,18 +410,26 @@ export default function ConsolePage({ report, navigate, openChart, list: request
     })}>確認還原</button>
     <button className="ghost-button" onClick={()=>setPreview(undefined)}>取消</button>
   </fieldset>;
-  const create = (event: FormEvent) => {
+  const create = async (event: FormEvent) => {
     event.preventDefault();
+    let symbols = manual.split(/[\s,，、]+/).filter(Boolean).map((symbol) => symbol.toUpperCase());
+    // Bare Taiwan codes (2330) get their market suffix from the directory; an unknown code is named, never guessed.
+    if (market === 'TW' && symbols.some((symbol) => /^\d/.test(symbol) && !symbol.includes('.'))) {
+      setResolving(true);
+      try {
+        const { entries } = await loadSymbolDirectory();
+        symbols = symbols.map((symbol) => /^\d/.test(symbol) ? resolveDirectoryInput(symbol, entries) : symbol);
+      } catch (caught) {
+        setError(caught instanceof Error ? caught.message : '股票代號讀取失敗，請加上 .TW 或 .TWO 再試。');
+        return;
+      } finally {
+        setResolving(false);
+      }
+      if (context !== getStorageContextKey()) return;
+    }
+    symbols = [...new Set(symbols)];
     action(() => {
-      const symbols = [
-        ...new Set(
-          manual
-            .split(/[\s,，]+/)
-            .filter(Boolean)
-            .map((symbol) => symbol.toUpperCase()),
-        ),
-      ];
-      if (!symbols.length) throw new Error('請至少輸入一個完整代號，例如 2330.TW 或 NVDA。');
+      if (!symbols.length) throw new Error('請至少輸入一個代號，例如 2330 或 NVDA。');
       if (symbols.some((symbol) => symbolMarket(symbol) !== market))
         throw new Error('請使用所選市場的完整代號；台股股票代號包含 .TW 或 .TWO。');
       const next = createWatchlist({
@@ -435,6 +445,8 @@ export default function ConsolePage({ report, navigate, openChart, list: request
       setCreating(false);
       setName('');
       setManual('');
+      // The form sits below the list, so without this the new list opens above the visible area.
+      requestAnimationFrame(() => window.document.getElementById('main')?.scrollTo?.({ top: 0 }));
     });
   };
   const activeVisit = visit?.list.id === selected?.id ? visit : null;
@@ -723,7 +735,7 @@ export default function ConsolePage({ report, navigate, openChart, list: request
             {backupLink()}
           </div>
           {creating && (
-            <form className="console-form console-card" onSubmit={create}>
+            <form className="console-form console-card" onSubmit={(event) => void create(event)}>
               <label>
                 清單名稱
                 <input ref={manualName} aria-label="手動清單名稱" value={name} onChange={(event) => setName(event.target.value)} maxLength={40} required />
@@ -742,10 +754,10 @@ export default function ConsolePage({ report, navigate, openChart, list: request
                   value={manual}
                   onChange={(event) => setManual(event.target.value)}
                   required
-                  placeholder="2330.TW, 2317.TW"
+                  placeholder={market === 'TW' ? '2330, 6488' : 'NVDA, AAPL'}
                 />
               </label>
-              <button type="submit" className="primary-button">
+              <button type="submit" className="primary-button" disabled={resolving}>
                 {access.storageMode === 'none' ? '套用手動清單' : '儲存手動清單'}
               </button>
             </form>

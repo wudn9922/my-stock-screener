@@ -38,6 +38,13 @@ export function HoldingsTotals({
     const group = principalGroups?.get(currency);
     return group ? <PrincipalGroupSummary currency={currency} metrics={group} /> : null;
   };
+  const has = (currency: HoldingCurrency) =>
+    rows.some(({ holding }) => holding.costCurrency === currency) || !!principalGroups?.has(currency);
+  const showUsdt = has('USDT') || futures.length > 0 || exchangeAccounts.length > 0;
+  // Only markets in use are listed. While an account is pending, or with nothing at all, both stay.
+  const foreignUsed = has('USD') || showUsdt;
+  const showForeign = foreignUsed || pending || !has('TWD');
+  const showTw = has('TWD') || pending || !foreignUsed;
   const metrics = (value: PortfolioAmount, currency: string) => (
     <dl className="portfolio-total-values">
       <div>
@@ -67,7 +74,7 @@ export function HoldingsTotals({
     <section className="console-card portfolio-totals" aria-label="持股總計">
       <h3>持股總計</h3>
       <div className="portfolio-total-groups">
-        <section aria-label="美股總計">
+        {showForeign && <section aria-label="美股總計">
           <h4>
             美股 <small>含加密資產</small>
           </h4>
@@ -101,7 +108,7 @@ export function HoldingsTotals({
               </ul>
             </section>
           )}
-          {!total.factor && (
+          {!total.factor && showUsdt && (
             <div aria-label="USDT 分列總計">
               <p className="holdings-muted">
                 目前無 USDT/TWD 匯率或 USD/TWD 匯率，USDT 部位另列，未假設 USDT 與 USD 等值。
@@ -109,7 +116,7 @@ export function HoldingsTotals({
               {metrics(total.usdt, 'USDT')}
             </div>
           )}
-          {total.factor && (
+          {total.factor && showUsdt && (
             <p className="holdings-muted">
               換算基準：1 USDT＝{formatAmount(total.factor, 6)} USD，依同頁 USDT/TWD ÷ USD/TWD。
             </p>
@@ -119,12 +126,12 @@ export function HoldingsTotals({
               不含合約（暫時無法讀取）：{total.excludedFutures} 個帳戶；無權限或尚在載入亦不計入。
             </p>
           )}
-        </section>
-        <section aria-label="台股總計">
+        </section>}
+        {showTw && <section aria-label="台股總計">
           <h4>台股</h4>
           {metrics(total.tw, 'TWD')}
           {principalGroup('TWD')}
-        </section>
+        </section>}
       </div>
       {(pending || total.tw.missing + total.foreign.missing > 0) && (
         <p role="note">
