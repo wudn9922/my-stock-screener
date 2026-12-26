@@ -438,11 +438,14 @@ def share_jump(newer, shares):
     return bool(near) and not fin.SHARE_JUMP_DOWN < shares / near < fin.SHARE_JUMP_UP
 
 
-def fill(doc, key, cik, facts, now, parsed=None):
+def fill(doc, key, cik, facts, now, parsed=None, *, hold_tail=False):
     """→ (document, [(kind, end, fields)]) with proven empty EPS cells filled, or (None, []) when none is."""
     if not eligible(doc, key) or not facts:
         return None, []
     targets = list(fillable(doc))
+    if hold_tail:
+        tail = ("quarterly", len(doc["quarterly"]["end"]) - 1)
+        targets = [target for target in targets if target != tail]
     if not targets:
         return None, []
     parsed = parsed or sec_parse.extract_periods(facts, sec_merge.reference_from_document(doc))
