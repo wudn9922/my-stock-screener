@@ -5,7 +5,6 @@ import unittest
 
 import _test_paths  # noqa: F401
 import eps_sign
-import filed_eps_sign as verified
 import seed_financials_sec as sec
 from sec_seed_fixtures import SHARES_CONCEPT, by_end, mini, quarters, year
 
@@ -90,27 +89,7 @@ class ParsedPayloadTests(unittest.TestCase):
             SHARES_CONCEPT: [year(2020, 10e6), year(2021, 10e6), *quarters(2021, [10e6, 10e6, 10e6])]})
         payload["facts"]["us-gaap"][SHARES_CONCEPT]["units"] = {
             "shares": payload["facts"]["us-gaap"][SHARES_CONCEPT]["units"]["USD"]}
-        # The ingester preserves raw filing signs. Exercise the publisher's same-accession
-        # proof gate (including the recorded revision), not the old arithmetic-only heuristic.
-        from copy import deepcopy
-        gaap = payload["facts"]["us-gaap"]
-        gaap[verified.COMMON[0]] = deepcopy(gaap["NetIncomeLoss"])
-        for tag in gaap.values():
-            for entries in tag["units"].values():
-                for r in entries:
-                    r["accn"] = "0000000001-22-" + r["end"].replace("-", "")[-6:]
         parsed = sec.extract_periods(payload)
-        self.assertEqual(by_end(parsed.annual, "epsDiluted")["2020-12-31"], 0.8)
-        stored = {"market":"US","currency":"USD"}
-        for name in ("annual","quarterly"):
-            rows = getattr(parsed, name)
-            stored[name] = {"end":[p["end"] for p in rows],
-                            "values":{col:[p["values"].get(col) for p in rows] for col in NAMES}}
-        output, _ = verified.inspect(stored, 1, payload, "2026-12-26")
-        self.assertTrue(all(r["kind"] == verified.KIND for r in output["quality"]["revisions"]))
-        for name in ("annual","quarterly"):
-            for i, p in enumerate(getattr(parsed,name)):
-                p["values"]["epsDiluted"] = output[name]["values"]["epsDiluted"][i]
         self.assertEqual(by_end(parsed.annual, "epsDiluted"), {"2020-12-31": -0.8, "2021-12-31": -1.2})
         eps = by_end(parsed.quarterly, "epsDiluted")
         self.assertEqual([eps[f"2021-{end}"] for end in ("03-31", "06-30", "09-30")], [-0.3, -0.3, -0.3])

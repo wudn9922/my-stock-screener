@@ -1,9 +1,9 @@
-"""Legacy arithmetic-only reproduction helper (offline, not called by any publisher).
+"""Losses per share filed as positive numbers (offline, no request).
 
-Published history uses filed_eps_sign: even close agreement with consolidated losses can misidentify common earnings.
-
-This reproduces the previous calculation for historical comparisons/tests. The ratio alone cannot establish
-the sign of a listed common share, particularly in two-class, participating-stock and minority-interest cases.
+Some filers tag a loss per share without its minus sign (TMC 2025: +0.83 next to a net loss of 319 million), which turns
+a loss into earnings and gives the stock a P/E. Only a proven case changes: net income is a loss, EPS equals that loss ÷
+diluted shares in size, and pretax income is not a profit. Any other opposite sign (minority interest, preferred
+dividends, no share count) stays as filed and stays listed by financial_basis_review.py.
 """
 from copy import deepcopy
 from datetime import date, timedelta
