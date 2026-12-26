@@ -93,6 +93,7 @@ export function explainWatchlistChanges(visit: WatchlistVisit, list: SavedWatchl
   const explain = (symbol: string, entered: boolean): ChangeReason => {
     if (list.kind === 'manual' && !list.symbols.includes(symbol)) return { title: '目前未列入手動清單', conditions: [] };
     const item = bySymbol.get(symbol);
+    if (!item && entered && list.kind === 'manual') return { title: '本次在手動清單內', conditions: [] };
     if (!item) return { title: '已不在目前來源名單，無法判定原始指標原因', conditions: [] };
     const conditions = chips.map(chip => ({ label: chip.label, value: chip.unavailable ?? actualValue(chip, item, state, context), passed: passing.get(chip.id)?.has(symbol) ?? null }));
     const failed = conditions.filter(condition => condition.passed === false);

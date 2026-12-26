@@ -142,6 +142,8 @@ test('the manual watchlist form accepts bare Taiwan codes and opens at the new l
   await expect(rows.nth(1)).toHaveAttribute('href', '?page=chart&symbol=2317.TW');
   // Taiwan ETFs are outside the common-share directory.
   await expect(rows.nth(2)).toHaveAttribute('href', '?page=chart&symbol=0050.TW');
+  await expect(rows.nth(2)).toContainText('元大台灣50');
+  await expect(page.getByText('部分手動自選股缺少行情')).toHaveCount(0);
   await expect(rows.first()).toBeInViewport();
   await expect(page.locator('#main')).toHaveJSProperty('scrollTop', 0);
 });

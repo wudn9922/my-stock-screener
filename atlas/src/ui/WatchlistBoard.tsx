@@ -142,7 +142,7 @@ function SupportedQuoteRow({ row, onOpen, onLoginRequired, calendarPending, cuto
   useEffect(() => {
     if (!near || row.name !== row.symbol) return;
     let live = true;
-    void searchStocks(row.symbol, 20).then(entries => {
+    void searchStocks(row.symbol, 20, { includeTaiwanFunds: true }).then(entries => {
       const entry = entries.find(item => item.symbol === row.symbol);
       if (live && entry) setResolvedName({ symbol: row.symbol, name: entry.name });
     }).catch(() => undefined);
