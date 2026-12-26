@@ -32,6 +32,7 @@ TEXTS = {
     **{code: audit.US_GAPS[code] for code in fin.SEC_GAPS_NONE},
     **dict.fromkeys(fin.SEC_GAPS_HELD, UNCONFIRMED),
     WAITING: "等 SEC 更新",
+    "filing-list-pending": "排隊核對申報清單與原件",
     "short-history": "剛上市，等 SEC 更新",
     "conflict": "公司可能重編過數字，還不能確認",
     "scope-changed": "公司換過申報項目，還不能確認",
@@ -115,7 +116,8 @@ def build(report, today):
     for key, entry in (known or {}).items():
         if isinstance(entry, dict) and isinstance(entry.get("gaps"), dict) and key not in (files or {}):
             state, document = fin.load_document(str(report / "financials" / f"{key}.json"), key) if entry["gaps"] else ("", None)
-            companies[key] = company(entry["gaps"], document if state == "ok" else None)
+            doc = document if state == "ok" else None
+            companies[key] = company(history_heal.verified_gap_groups(entry, doc), doc)
             days.append(entry.get("on"))
     for key, entry in (files or {}).items():
         if not isinstance(entry, dict):

@@ -351,7 +351,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
         item[ATTEMPT] = today.isoformat()
         try:
             exhibit = sec_parent_exhibit.reader(client, cik, today.isoformat(), lambda: clock() < stop)
-            updated, reason, codes = history.heal(docs[key], key, cik, facts, now, splits, exhibit=exhibit)
+            updated, reason, codes = history.heal(docs[key], key, cik, facts, now, splits, exhibit=exhibit, defer_recent_q4=True)
         except PAYLOAD_ERRORS as error:
             print(f"{key}: SEC facts not usable for the history ({type(error).__name__}: {error})")
             codes = dict.fromkeys(open_gaps[key], "invalid-facts")
