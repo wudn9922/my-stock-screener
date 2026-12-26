@@ -1242,6 +1242,13 @@
   font-weight: 600;
   line-height: 1.4;
 }
+.fin-eps-doubt {
+  display: inline-block; /* without the cell's dotted line */
+  color: var(--text-2);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.4;
+}
 .fin-cell-yoy {
   display: block;
   margin-top: 1px;
@@ -1320,6 +1327,7 @@
 /* Secondary financial controls use the same readable size and touch area. */
 .fin-head-tools .fin-quality,
 .fin-head-tools .fin-other-queries > summary { font-size: .8rem; min-height: 40px; }
+.fin-yoy-beyond { fill: currentColor; stroke: var(--panel, #101a28); stroke-width: 1px; }
 .fin-yoy-overflow { font-size: 10px; font-weight: 700; fill: currentColor; paint-order: stroke; stroke: var(--panel, #101a28); stroke-width: 2px; }
 
 /* Give the two period/display groups their full width at all mobile sizes.

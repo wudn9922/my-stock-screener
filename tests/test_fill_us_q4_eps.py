@@ -387,6 +387,22 @@ class DerivedTests(Case):
         self.put(newer)
         self.assertEqual([symbol for symbol, _ in step.queue(self.out, self.ledger, NOW.date())], ["A", "C", "B"])
 
+    def test_derived_values_a_second_calculation_disagrees_with_go_before_the_others(self):
+        def shares(item, year):
+            item["annual"]["values"]["dilutedShares"] = [year]
+            item["quarterly"]["values"]["dilutedShares"] = [89e6, 89e6, 90e6, None]
+            return item
+        # 49,418,000 over 89.8 million shares is .55, over 85.4 million .58 (three cents), over 87.2 million .567 (within two)
+        near, far, close = (shares(self.derived(symbol=symbol), year) for symbol, year in (("NEAR", 89.45e6), ("FAR", 88.35e6), ("CLOSE", 88.8e6)))
+        self.assertEqual([step.doubtful(item, 3) for item in (near, far, close, self.derived())], [False, True, False, False])
+        newer = self.derived(symbol="NEW")
+        for block in (newer["annual"], newer["quarterly"]):
+            block["end"] = [f"{int(end[:4]) + 9}{end[4:]}" for end in block["end"]]
+        self.put(near, far, newer, document("EMPTY"))
+        self.assertEqual([symbol for symbol, _ in step.queue(self.out, self.ledger, NOW.date())], ["EMPTY", "FAR", "NEW", "NEAR"])
+        far["annual"]["values"]["dilutedShares"] = [60e6]           # no positive share count is left for the quarter
+        self.assertFalse(step.doubtful(far, 3))
+
     def test_a_sign_correction_does_not_compute_a_filed_quarter_again(self):
         item = self.derived()
         item["annual"]["values"] |= {"netIncome": [-176937000], "dilutedShares": [89800000]}

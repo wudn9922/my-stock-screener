@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
-import { barLayout, barPath, labelPlan, labelWidth, linePath, overlayScale } from './barGeometry';
+import { barLayout, barPath, labelPlan, labelsThatFit, labelWidth, linePath, overlayScale } from './barGeometry';
 import { digitsFor, formatNumber } from './financialsView';
 import { initialBarViewport, panBarViewport, zoomBarViewport } from './barViewport';
 
@@ -76,6 +76,17 @@ export function BarChart({ values, texts, axis, ariaLabels, labelMode, selected,
     return { scale, points, path: linePath(points), digits: digitsFor([scale.hi, scale.lo], 'pct') };
   }, [overlay, layout, viewport]);
   const axisTop = layout.height - (visibleAxis.some((a) => a.sub) ? 30 : 18);
+  // Growth beyond the axis: an arrow on every point, its figure where there is room (the selected bar, then the newest).
+  const beyond = !line || overlay?.cap === undefined ? [] : line.points.flatMap((point, index) => {
+    if (!point || Math.abs(point.value) <= overlay.cap!) return [];
+    const text = `${point.value > 0 ? '+' : ''}${formatNumber(point.value, 1)}%`, width = labelWidth(text, 10);
+    return [{ index, text, width, up: point.value > 0, x: Math.min(Math.max(point.x, width / 2), plotWidth - width / 2) }];
+  });
+  const beyondShown = new Set([true, false].flatMap((up) => {
+    const side = beyond.filter((item) => item.up === up);
+    const order = side.map((_, i) => i).sort((a, b) => Number(side[b]!.index === visibleSelected) - Number(side[a]!.index === visibleSelected) || b - a);
+    return [...labelsThatFit(side, order)].map((i) => side[i]!.index);
+  }));
   // Labels stay inside the plot: a first or last bar's label moves in instead of being cut off.
   const clampX = (text: string, size: number, cx: number) => {
     const half = labelWidth(text, size) / 2;
@@ -139,7 +150,7 @@ export function BarChart({ values, texts, axis, ariaLabels, labelMode, selected,
                   {visibleAxis[bar.index]?.main}
                 </text>
                 {visibleAxis[bar.index]?.sub && (
-                  <text className="fin-axis sub" x={bar.cx} y={axisTop + 25} textAnchor="middle">
+                  <text className="fin-axis sub" x={clampX(visibleAxis[bar.index]!.sub!, 10, bar.cx)} y={axisTop + 25} textAnchor="middle">
                     {visibleAxis[bar.index]!.sub}
                   </text>
                 )}
@@ -156,12 +167,19 @@ export function BarChart({ values, texts, axis, ariaLabels, labelMode, selected,
               </text>
             ))}
             <path className="fin-yoy-line" d={line.path} />
+            {beyond.map(({ index, text, up, x }) => {
+              const { x: at, y } = line.points[index]!;
+              return (
+                <g key={`beyond-${index}`}>
+                  <path className="fin-yoy-beyond" d={up ? `M${at - 4},${y + 3}h8l-4,-7Z` : `M${at - 4},${y - 3}h8l-4,7Z`}>
+                    <title>{`${overlay.label} ${text}`}</title>
+                  </path>
+                  {beyondShown.has(index) && <text className="fin-yoy-overflow" x={x} y={y + (up ? 14 : -7)} textAnchor="middle">{text}</text>}
+                </g>
+              );
+            })}
             {line.points.map((point, index) =>
-              point && overlay.cap !== undefined && Math.abs(point.value) > overlay.cap ? (
-                <text key={index} className="fin-yoy-overflow" x={point.x} y={point.y + (point.value > 0 ? 12 : -5)} textAnchor="middle">
-                  {point.value > 0 ? '↑ +' : '↓ '}{formatNumber(point.value, 1)}%
-                </text>
-              ) : point ? (
+              point && (overlay.cap === undefined || Math.abs(point.value) <= overlay.cap) ? (
                 <circle key={index} className="fin-yoy-dot" cx={point.x} cy={point.y} r={2.5}>
                   <title>{`${overlay.label} ${point.value > 0 ? '+' : ''}${formatNumber(point.value, 1)}%`}</title>
                 </circle>
