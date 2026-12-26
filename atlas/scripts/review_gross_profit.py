@@ -38,12 +38,27 @@ def mops_formats(pages):
         if not table or page[-4:] not in (":sii", ":otc"):
             continue
         for code, row in table.items():
-            if not isinstance(row, dict) or not row.get("revenue") or not row.get("netIncome"):
+            if not isinstance(row, dict):
+                continue
+            labels = {f: pair[1] for f, pair in row.items()
+                      if isinstance(pair, list) and len(pair) == 2 and gp.number(pair[0]) and isinstance(pair[1], str)}
+            if "netIncome" not in labels:
                 continue
             symbol = code + (".TW" if page.endswith(":sii") else ".TWO")
-            if "grossProfit" in row or "costOfRevenue" in row:
+            # Insurers may file operating cost yet have *no* gross line. A
+            # genuine reported gross—not the existence of any cost—identifies
+            # the commercial insurance agents in the same exchange sector.
+            if "毛利" in labels.get("grossProfit", "") and "率" not in labels["grossProfit"]:
                 out[symbol] = "commercial"
-            elif row["revenue"][1] in ("收益", "淨收益", "利息淨收益+利息以外淨損益", "營業收入") and "pretaxIncome" in row:
+            elif labels.get("revenue") in ("收益", "淨收益", "利息淨收益+利息以外淨損益"):
+                out[symbol] = "financial"
+            elif ("grossProfit" not in labels and "pretaxIncome" not in labels
+                  and labels.get("revenue") in (None, "營業收入")
+                  and labels.get("operatingIncome") == "營業利益(損失)" and labels.get("nonOperating") == "營業外收入及支出"
+                  and labels.get("taxProvision") == "所得稅費用(利益)" and labels["netIncome"] == "本期淨利(淨損)"):
+                # Recognizable projection of the official insurance-table headings
+                # in older t163sb04 caches (which do not store the layout itself).
+                # It is NEVER used without the separate exchange financial sector.
                 out[symbol] = "financial"
     return out
 
@@ -134,7 +149,7 @@ def targets(document, quarantined):
             old = gp.cell(section, "grossReview", i)
             if not old and vals[2] is None and (kind, end) in held:
                 old = {"original": held[kind, end]}
-            held_field = any((kind, end, f) in quarantined and v is None for f, v in zip(gp.FIELDS, vals))
+            held_field = any((kind, end, f) in quarantined and v is None for f, v in zip(gp.FIELDS, vals, strict=True))
             if gp.suspect(vals[0], vals[2]) or isinstance(old, dict) or held_field:
                 yield kind, section, i, end, vals, old
 
@@ -171,7 +186,7 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         if old and gross is None:
             gross = old.get("original")
         vals = (sales, cost, gross)
-        blocked = tuple(f for f, v in zip(gp.FIELDS, current) if v is None and (kind, end, f) in quarantined)
+        blocked = tuple(f for f, v in zip(gp.FIELDS, current, strict=True) if v is None and (kind, end, f) in quarantined)
         if finance:
             d = gp.Decision("format", "financial-statement-no-gross-line", source="; ".join(x for x in (industry, f"SEC SIC {sic}" if sic else "",
                              "MOPS financial format" if tw_format == "financial" else "") if x))

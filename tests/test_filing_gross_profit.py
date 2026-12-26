@@ -24,7 +24,7 @@ END = "2025-12-31"
 def doc(symbol="HCTI", vals=(13891000, 12001000, 1235000000), end=END, kind="annual", market="US"):
     return {"version": 1, "symbol": symbol, "market": market, "currency": "TWD" if market == "TW" else "USD",
             kind: {"end": [end], "src": ["finmind" if market == "TW" else "sec"],
-                   "values": dict(zip(gp.FIELDS, ([v] for v in vals)))}}
+                   "values": dict(zip(gp.FIELDS, ([v] for v in vals), strict=True))}}
 
 
 def fact(v, acc=A, start="2025-01-01", end=END, **kw):
@@ -152,6 +152,34 @@ class TestGrossProfit(unittest.TestCase):
         self.assertFalse(gate.noncommercial("金融保險業", "TW", tw_format=fmt["5878.TWO"]))
         self.assertFalse(gate.noncommercial("金融保險業", "TW"))
         self.assertTrue(gate.noncommercial("金融保險業", "TW", tw_format="financial"))
+
+    def test_actual_fhc_and_insurance_mops_shapes_without_pretax_include_ordinary_gross(self):
+        from backfill_financials_tw_mops import statement_format
+        from build_fundamentals_tw import decode, mops_company_tables, normalise
+        import gzip
+        from pathlib import Path
+        # The actual TWSE table, not an inference from the ticker or a finance name.
+        src = Path(__file__).parent / "fixtures/mops/t163sb04_2016Q4_sii.html.gz"
+        original = {}
+        for header, rows in mops_company_tables(decode(gzip.decompress(src.read_bytes())), 0)[0]:
+            column = next(i for i, k in enumerate(header) if normalise(k) == "公司代號")
+            for row in rows:
+                if len(row) > column:
+                    original[row[column]] = (header, statement_format(header))
+        self.assertIn("淨收益", original["2885"][0])
+        self.assertEqual(original["2851"][1], "保險業")
+        # Actual 2026Q2 MOPS-cache column layouts: holding companies have no
+        # parsed pretax line, and insurance company parsed cells have no revenue.
+        insurance = {"operatingIncome": [7266550, "營業利益(損失)"], "nonOperating": [23780, "營業外收入及支出"],
+                     "taxProvision": [961481, "所得稅費用(利益)"], "netIncome": [6328849, "本期淨利(淨損)"]}
+        fhc = {"revenue": [101599775, "淨收益"], "netIncome": [36572168, "淨利(淨損)歸屬於母公司業主"]}
+        fmts = gate.mops_formats({"2026Q2:sii": {"2885": fhc, "2851": insurance, "0000": {"netIncome": [2,"淨利"]}}})
+        self.assertEqual(fmts, {"2885.TW": "financial", "2851.TW": "financial"})
+        for sym, fmt in fmts.items():
+            d = doc(sym, (70, 20, 50), market="TW")
+            self.assertEqual(gate.review(d, "金融保險業", None, None, {}, DAY, tw_format=fmt)[0][0]["category"], "format")
+            self.assertIsNone(d["annual"]["values"]["grossProfit"][0])
+        self.assertFalse(gate.noncommercial("貿易百貨業", "TW", tw_format=fmts["2851.TW"]))
 
     def test_2905_not_a_confirmed_singlescope_gross_and_mops_ytd_does_not_resolve_q2(self):
         d = doc("2905.TW", (46343539000, 46856260000, 65330174000), "2025-06-30", "quarterly", "TW")
