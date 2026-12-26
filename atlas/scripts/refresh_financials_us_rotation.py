@@ -379,7 +379,9 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             if not updated:
                 return
             reason = None
-        item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
+        # Filling older cells cannot advance a Yahoo tail that failed verification.
+        advanced = updated and (updated["quarterly"].get("src") or [None])[-1] != "yahoo"
+        item[OUTCOME] = "advanced" if advanced else "no-verified-new-quarter"
         if reason:
             item[HELD] = reason
         if not updated:

@@ -153,7 +153,10 @@ class ProvisionalTests(unittest.TestCase):
             (root / "fundamentals/us-sec.json").write_text(json.dumps({
                 "version": 1, "asOf": "2026-12-21", "fields": ["symbol", "qEnd"], "rows": [["TEST", Q3["end"]]]}))
             path = out / "TEST.json"
-            path.write_text(json.dumps(provisional()))
+            doc = provisional()
+            for field in ("epsBasic", "epsDiluted"):
+                doc["annual"]["values"][field][-1] = None
+            path.write_text(json.dumps(doc))
             index = out / "index.json"
             index.write_text(json.dumps({"version": 1, "items": {"TEST": {
                 rotation.ATTEMPT: "2026-12-20", rotation.HELD: "no-newer-quarter"}}}))
@@ -161,7 +164,12 @@ class ProvisionalTests(unittest.TestCase):
             client.ticker_map.return_value = {"TEST": CIK}
             client.company_facts.return_value = company([Q2], YEARS)
             rotation.run(root, out, NOW, client)
+            # Filling prior years does not mean the provisional quarter advanced.
+            self.assertEqual(json.loads(path.read_text())["annual"]["values"]["epsDiluted"][-1], 4.)
+            pending = json.loads(index.read_text())["items"]["TEST"]
+            self.assertEqual(pending[rotation.OUTCOME], "no-verified-new-quarter")
             rotation.run(root, out, NOW, client)
+            self.assertEqual(json.loads(index.read_text())["items"]["TEST"], pending)
             self.assertEqual(json.loads(index.read_text())["items"]["TEST"][rotation.HELD], "quarter-not-filed")
             self.assertEqual(json.loads(path.read_text())["quarterly"]["src"][-1], "yahoo")
             client.company_facts.return_value = company([Q2, Q3], YEARS)
