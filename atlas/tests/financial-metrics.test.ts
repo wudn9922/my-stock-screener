@@ -8,6 +8,7 @@ import {
   cagr,
   consecutiveQuarters,
   contextOf,
+  costOfRevenue,
   debtToEquity,
   effectiveTaxRate,
   eps,
@@ -577,6 +578,14 @@ describe('filed gross profit review', () => {
     if (parsed.status !== 'ok') throw new Error(parsed.message);
     return contextOf(parsed.data, 'annual');
   };
+  it('does not reverse-engineer a foreign filing hold', () => {
+    const held = quarterlyCtx([], { quarterly: { end: ['2025-12-31'], values: {
+      revenue: [100], grossProfit: [50], costOfRevenue: [null],
+    }, grossReview: [{ category: 'basis-unverified', held: ['costOfRevenue'] }] } });
+    expect(costOfRevenue(held, 0).value).toBeNull();
+    expect(grossMargin(held, 0).value).toBeNull();
+    expect(grossProfit(held, 0).value).toBe(50); // a directly filed line is not itself a guess
+  });
   it('never recreates held or inapplicable gross amounts or percentages', () => {
     for (const ctx of [reviewedContext({ grossProfitNotApplicable: true }), reviewedContext({}, 'unverified')]) {
       expect(grossProfit(ctx, 0).value).toBeNull();

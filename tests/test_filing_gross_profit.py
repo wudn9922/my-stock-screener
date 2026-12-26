@@ -181,6 +181,71 @@ class TestGrossProfit(unittest.TestCase):
         archive.company_facts.assert_not_called()
         self.assertEqual(normal, baseline)
 
+    def test_mvis_filed_negative_total_and_separate_product_cost_both_present(self):
+        for sales, cost, part_cost, gross in ((1295000, -33000, -281000, 1328000), (1219000, -1000, -10000, 1220000)):
+            d = doc("MVIS", (sales, cost, gross))
+            raw = payload(65770, Revenues=[fact(sales)], CostOfRevenue=[fact(cost)], CostOfGoodsSold=[fact(part_cost)],
+                          GrossProfit=[fact(gross)])
+            self.assertEqual(apply(d, raw, cik=65770)[0][0]["category"], "keep")
+            before = deepcopy(d)
+            self.assertFalse(gate.review(d, "", None, None, {}, DAY)[1])
+            self.assertEqual(d, before)
+            self.assertFalse(apply(d, None, cik=65770)[1])
+            d["annual"]["values"]["revenue"][0] = sales-2
+            self.assertTrue(gate.review(d, "", None, None, {}, DAY)[1])
+            self.assertIsNone(d["annual"]["values"]["grossProfit"][0])
+
+    def test_missing_bulk_keeps_proved_strict_match_not_mismatched_old_anchors(self):
+        d = doc()
+        raw = payload(1839285, Revenues=[fact(13891000)], CostOfRevenue=[fact(12001000)], GrossProfit=[fact(1235000000)])
+        apply(d, raw)
+        # The importer re-offers the very same bad tag on a day without the bulk archive.
+        d["annual"]["values"]["grossProfit"][0] = 1235000000
+        gate.review(d, "", None, None, {}, DAY)
+        self.assertEqual(d["annual"]["values"]["grossProfit"], [1890000])
+        self.assertEqual(len(d["quality"]["revisions"]), 1)
+        d["annual"]["values"]["grossProfit"][0] = 1235000000
+        d["annual"]["values"]["costOfRevenue"][0] = 999
+        gate.review(d, "", None, None, {}, DAY)
+        self.assertIsNone(d["annual"]["values"]["grossProfit"][0])
+
+    def test_foreign_quarantine_overrides_previous_proof_until_source_releases_field(self):
+        d = doc()
+        apply(d, None)
+        d["quality"]["revisions"].append({"kind": "foreign-filing-basis", "period": "annual", "end": END,
+            "field": "grossProfit", "old": 1235000000, "new": None, "why": "annual-perimeter-changed-no-comparable-quarter"})
+        raw = payload(1839285, Revenues=[fact(13891000)], CostOfRevenue=[fact(12001000)], GrossProfit=[fact(1235000000)])
+        self.assertEqual(apply(d, raw)[0][0]["category"], "foreign-held")
+        self.assertIsNone(d["annual"]["values"]["grossProfit"][0])
+        self.assertEqual(d["annual"]["grossReview"][0]["held"], ["grossProfit"])
+        self.assertFalse(apply(d, raw)[1])
+        d["quality"]["revisions"].append({"kind":"foreign-filing-basis", "period":"annual", "end":END,
+            "field":"grossProfit", "old":None, "new":1890000})
+        d["annual"]["values"]["grossProfit"][0] = 1890000
+        apply(d, raw)
+        self.assertNotIn("grossReview", d["annual"])
+
+    def test_component_and_cost_cannot_be_used_to_overwrite_proven_filed_gross(self):
+        raw = payload(123, Revenues=[fact(20)], InvestmentIncomeNonoperating=[fact(20)], GrossProfit=[fact(85)],
+                      CostOfRevenue=[fact(15)])
+        d=doc("PART", (20,15,85))
+        self.assertEqual(apply(d,raw,cik=123)[0][0]["category"], "revenue-unverified")
+        self.assertEqual(d["annual"]["values"]["grossProfit"],[85])
+
+    def test_financial_format_missing_sources_preserve_confirmation_not_unknown_company(self):
+        d = doc("S.EX", (70, 20, 50), market="TW")
+        gate.review(d,"金融保險業",None,None,{},DAY,None,"financial")
+        before = deepcopy(d)
+        self.assertFalse(gate.review(d,"金融保險業",None,None,{},DAY,None,None)[1])
+        self.assertEqual(before, d)
+        d=doc("BROKER", (70,20,50))
+        gate.review(d,"Investment Bankers/Brokers/Service",None,None,{},DAY,"6211")
+        before=deepcopy(d)
+        self.assertFalse(gate.review(d,"Investment Bankers/Brokers/Service",None,None,{},DAY,None)[1])
+        self.assertEqual(before,d)
+        other = doc("EXCHANGE", (70,20,50))
+        self.assertFalse(gate.review(other,"Investment Bankers/Brokers/Service",None,None,{},DAY,None)[1])
+
     def test_protected_revisions_survive_ordinary_import(self):
         d = doc()
         apply(d, None)

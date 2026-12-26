@@ -119,8 +119,9 @@ export interface FinancialSeries {
   /** The period's revenue is a bank's net interest + noninterest income (atlas/scripts/sec_bank_revenue.py); it tags no total. */
   bankRevenue?: boolean[];
   /** Filed gross cannot be reconstructed from mixed/unverified lines; keep a blank blank. */
-  grossReview?: ('unverified' | 'revenue-unverified' | null)[];
+  grossReview?: ('unverified' | 'revenue-unverified' | 'basis-unverified' | null)[];
   grossNotApplicable?: boolean;
+  grossCostHeld?: boolean[];
   /** The period's EPS is its continuing + discontinued EPS (atlas/scripts/sec_line_totals.py); the filing tags no total. */
   addedEps?: boolean[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
@@ -386,8 +387,10 @@ export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): Fi
       (out.fieldSrc ??= []).push(sources);
     }
     if (Array.isArray(block.grossReview)) {
-      const category = recordOf(block.grossReview[index]).category;
-      (out.grossReview ??= []).push(category === 'unverified' || category === 'revenue-unverified' ? category : null);
+      const review = recordOf(block.grossReview[index]);
+      const category = review.category;
+      (out.grossReview ??= []).push(category === 'unverified' || category === 'revenue-unverified' || category === 'basis-unverified' ? category : null);
+      (out.grossCostHeld ??= []).push(category === 'basis-unverified' && arrayOf(review.held).includes('costOfRevenue'));
     }
     if (revenueConcepts) (out.bankRevenue ??= []).push(revenueConcepts[index] === BANK_REVENUE);
     if (lineTotals) {

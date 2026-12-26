@@ -108,7 +108,20 @@ def taiwan(section, i, vals, mops):
     return gp.Decision("unverified", "no-matching-filing-scope")
 
 
-def targets(document):
+def foreign_holds(document):
+    """Respect active field-level foreign-basis quarantine even when independent PRs run in either order."""
+    result = {}
+    for r in (document.get("quality") or {}).get("revisions", []):
+        if r.get("kind") == "foreign-filing-basis" and r.get("field") in gp.FIELDS:
+            k = r.get("period"), r.get("end"), r["field"]
+            if r.get("new") is None:
+                result[k] = r.get("why") or "foreign-filing-basis"
+            else:
+                result.pop(k, None)
+    return result
+
+
+def targets(document, quarantined):
     # An upstream writer can reconstruct an entire section. Restore its hold
     # from the protected ledger rather than silently re-enabling the UI fallback.
     held = {(r.get("period"), r.get("end")): r.get("old") for r in
@@ -121,7 +134,8 @@ def targets(document):
             old = gp.cell(section, "grossReview", i)
             if not old and vals[2] is None and (kind, end) in held:
                 old = {"original": held[kind, end]}
-            if gp.suspect(vals[0], vals[2]) or isinstance(old, dict):
+            held_field = any((kind, end, f) in quarantined and v is None for f, v in zip(gp.FIELDS, vals))
+            if gp.suspect(vals[0], vals[2]) or isinstance(old, dict) or held_field:
                 yield kind, section, i, end, vals, old
 
 
@@ -139,7 +153,8 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         changed = True
     elif not finance and document.pop("grossProfitNotApplicable", None):
         changed = True
-    records = list(targets(document))
+    quarantined = foreign_holds(document)
+    records = list(targets(document, quarantined))
     if finance:
         positions = {(r[0], r[2]) for r in records}
         for kind in ("annual", "quarterly"):
@@ -156,9 +171,14 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         if old and gross is None:
             gross = old.get("original")
         vals = (sales, cost, gross)
+        blocked = tuple(f for f, v in zip(gp.FIELDS, current) if v is None and (kind, end, f) in quarantined)
         if finance:
             d = gp.Decision("format", "financial-statement-no-gross-line", source="; ".join(x for x in (industry, f"SEC SIC {sic}" if sic else "",
                              "MOPS financial format" if tw_format == "financial" else "") if x))
+        elif blocked:
+            # Do not resurrect any cross-version/currency field, even if a
+            # previously retained (old) gross happens to match an SEC number.
+            d = gp.Decision("foreign-held", "foreign-filing-basis", value=current[2])
         elif not gp.suspect(sales, gross):
             d = None
         elif market == "TW":
@@ -177,8 +197,24 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
                 tax = "us-gaap" if standard == "us-gaap" else "ifrs-full"
                 facts = {key: evidence for key, evidence in facts.items() if key[0] == tax}
             d = gp.decide(ref, facts, vals)
-            if old and old.get("reason") == "filed-negative-cost" and d.category == "unverified" and not archive:
-                continue
+            if not facts and d.category == "unverified":
+                # A transient missing archive/CIK, or a missing filing in today's
+                # file, cannot erase the old *exact* receipt. Changed inputs
+                # or currency/date do not inherit it.
+                if (old and old.get("category") == "keep" and old.get("observed") == list(vals)
+                        and old.get("currency") == document.get("currency") and old.get("asOf") == actual_end):
+                    continue
+                prior = (r for r in (document.get("quality") or {}).get("revisions", []) if
+                         r.get("kind") == gp.KIND and r.get("period") == kind and r.get("end") == end
+                         and r.get("field") in gp.FIELDS and r.get("observed") == list(vals)
+                         and r.get("currency") == document.get("currency") and r.get("asOf") == actual_end
+                         and gp.number(r.get("new")) and r.get("decision") in ("revenue", "gross", "cost"))
+                found = list(prior)
+                if found:
+                    r = next((v for v in found if v["field"] == "revenue"), found[0])
+                    secondary = next((v["new"] for v in found if r["field"] == "revenue" and v["field"] == "costOfRevenue"), None)
+                    d = gp.Decision(r["decision"], r["reason"], r["field"], r["new"], r["source"],
+                                    tuple(r["tags"]), tuple(r["inputs"]), secondary)
         marker = None
         if d and d.category in ("keep", "unverified", "revenue-unverified"):
             marker = {"category": d.category, "reason": d.reason, "original": gross}
@@ -187,6 +223,14 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         if d and d.category == "cost" and gp.number(d.value) and d.value < 0 and gp.equal(sales - d.value, gross):
             marker = {"category": "keep", "reason": "mops-filed-negative-cost" if market == "TW" else "filed-negative-cost",
                       "original": gross, "source": d.source}
+        asof = gp.cell(sec, "secEnd", i) or end
+        if d and d.category == "foreign-held":
+            marker = {"category": "basis-unverified", "reason": "foreign-filing-basis", "held": list(blocked)}
+            if gp.number(gross):
+                marker["original"] = gross
+        if marker and marker["category"] == "keep":
+            marker.update(observed=[sales, d.value if d.category == "cost" else cost, gross],
+                          currency=document.get("currency"), asOf=asof)
         if marker != gp.cell(sec, "grossReview", i):
             marks = sec.setdefault("grossReview", [None] * len(sec["end"]))
             marks[i] = marker
@@ -199,7 +243,7 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
                        "period": kind, "end": end, "revenue": sales, "cost": cost, "gross": gross, "field": d.field,
                        "after": d.value, "category": d.category, "reason": d.reason, "source": d.source,
                        "tags": "|".join(d.tags), "filedInputs": "|".join(map(str, d.inputs))})
-        if d.category == "revenue-unverified":
+        if d.category in ("revenue-unverified", "foreign-held"):
             continue
         edits = [(d.field, d.value)]
         if d.also_cost is not None:
@@ -212,7 +256,8 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
             changed = True
             ledger = document.setdefault("quality", {}).setdefault("revisions", [])
             receipt = {"kind": gp.KIND, "period": kind, "end": end, "field": field, "old": before,
-                       "new": new, "reason": d.reason, "source": d.source, "tags": list(d.tags), "inputs": list(d.inputs)}
+                       "new": new, "decision": d.category, "reason": d.reason, "source": d.source, "tags": list(d.tags),
+                       "inputs": list(d.inputs), "observed": list(vals), "asOf": asof, "currency": document.get("currency")}
             if not any(all(r.get(k) == v for k, v in receipt.items()) for r in ledger):
                 ledger.append({**receipt, "seen": day})
     # Earlier foreign years are physically separate (another currency/standard).

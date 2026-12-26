@@ -101,13 +101,25 @@ def unique(row, tags):
     return populated[0]
 
 
+def partial_witness(facts, sales):
+    for tag in PARTS:
+        if sales not in facts.get(tag, ()):
+            continue
+        if tag not in ("SalesRevenueGoodsNet", "SalesRevenueServicesNet"):
+            return True
+        other = "SalesRevenueServicesNet" if tag == "SalesRevenueGoodsNet" else "SalesRevenueGoodsNet"
+        if any(v != 0 for v in facts.get(other, ())) or any(v > sales for key in TOTALS for v in facts.get(key, ())):
+            return True
+    return False
+
+
 def decision_for_filing(cik, accn, facts, values):
     sales, cost, gross = values
     face = FACE_ROLES.get((str(cik).lstrip("0"), accn))
     rev_tag, r = unique(facts, (face[0],) if face else TOTALS)
     cost_tag, c = unique(facts, (face[1],) if face and face[1] else COSTS)
     _, g = unique(facts, (GROSS,))
-    partial = any(sales in facts.get(tag, ()) for tag in PARTS)
+    partial = partial_witness(facts, sales)
     url = f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accn.replace('-', '')}/{accn}-index.htm"
 
     # Companyfacts sometimes also calls a *segment* Revenues. Independently
@@ -118,8 +130,18 @@ def decision_for_filing(cik, accn, facts, values):
     matches = {(rt, rv, ct, cv) for rt in revs if len(facts.get(rt, ())) == 1 for rv in facts[rt]
                for ct in costs if len(facts.get(ct, ())) == 1 for cv in facts[ct]
                if equal(rv - cv, g) and equal(g, gross)}
+    # A product subtotal is not total sales when the filing also reports
+    # nonzero service sales (or vice versa) without an independent total tag.
+    goods, services = ("SalesRevenueGoodsNet", "SalesRevenueServicesNet")
+    matches = {m for m in matches if m[0] not in (goods, services) or face or
+               not any(n != 0 for n in facts.get(services if m[0] == goods else goods, ())) or
+               any(m[1] in facts.get(t, ()) for t in TOTALS)}
     if len({(rv, cv) for _, rv, _, cv in matches}) == 1:
         rt, rv, ct, cv = sorted(matches)[0]
+        if equal(rv, sales) and cv < 0:
+            if not equal(cost, cv):
+                return Decision("cost", "filed-negative-cost", "costOfRevenue", cv, url, (rt, ct, GROSS), (rv, cv, g))
+            return Decision("keep", "filed-negative-cost", value=g, source=url, tags=(rt, ct, GROSS), inputs=(rv, cv, g))
         if rv != sales and rv > 0 and cv >= 0:
             return Decision("revenue", "filed-total-cost-gross-agree", "revenue", rv, url,
                             (rt, ct, GROSS), (rv, cv, g), cv if number(cost) and cost != cv else None)
@@ -128,7 +150,7 @@ def decision_for_filing(cik, accn, facts, values):
     # necessary to establish the alternative really is total sales.
     if partial and equal(g, gross) and number(r) and r != sales and (bool(face) or (number(c) and equal(r, g + c))):
         return Decision("revenue", "filed-total-not-component", "revenue", r, url, (rev_tag, GROSS), (r, g))
-    if not equal(r, sales):
+    if (partial and equal(g, gross)) or not equal(r, sales):
         return None
     if number(c) and c < 0 and equal(r - c, gross) and (g is None or equal(g, gross)):
         if not equal(cost, c):
@@ -152,7 +174,11 @@ def decide(cik, rows, values):
         if d:
             found.append(d)
         seen_partial |= (equal(unique(facts, (GROSS,))[1], values[2])
-                         and any(values[0] in facts.get(t, ()) for t in PARTS))
+                         and partial_witness(facts, values[0]))
+    if seen_partial:
+        # A filing directly identifies this as a partial revenue. A different
+        # filing simply tagging the same number Revenues must not overturn it.
+        found = [d for d in found if d.category in ("revenue", "keep", "cost")]
     if found and len({(d.field, d.value, d.category, d.also_cost) for d in found}) == 1:
         return found[-1]
     if seen_partial:
