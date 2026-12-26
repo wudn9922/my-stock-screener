@@ -514,6 +514,19 @@ class OriginalQuarters(unittest.TestCase):
         qr.supplement_units(d, [original(only_basic, 0.86)], lambda _: {"symbol": "TEST"})
         self.assertEqual(d["quarterly"]["values"], {"epsBasic": [0.86]})
 
+    def test_unavailable_class_file_retries_later_without_starving_other_periods(self):
+        source = job.Source(user_agent="test contact@example.org")
+        certs = {}
+        key = f"{CIK}/TEST/{F.accession}"
+        with patch.object(source, "original", return_value=None) as missing:
+            self.assertFalse(job.ClassCheck(source, CIK, "TEST", certs).issuer_class(F))
+            self.assertGreater(src.day(certs[key]), date.today())
+            self.assertFalse(job.ClassCheck(source, CIK, "TEST", certs).issuer_class(F))
+            self.assertEqual(missing.call_count, 1)
+            certs[key] = "2000-01-01"
+            self.assertFalse(job.ClassCheck(source, CIK, "TEST", certs).issuer_class(F))
+            self.assertEqual(missing.call_count, 2)
+
     def test_contact_hold_and_retry_after_survive_new_runners(self):
         with patch.dict("os.environ", {"SEC_USER_AGENT": ""}):
             s = job.Source(fetch=lambda *_: self.fail())

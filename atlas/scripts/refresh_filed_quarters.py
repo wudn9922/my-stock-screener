@@ -9,7 +9,7 @@ import os
 import time
 import zlib
 from collections import Counter
-from datetime import date
+from datetime import date, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -112,8 +112,11 @@ class ClassCheck:
 
     def issuer_class(self, filing):
         key = f"{self.cik}/{self.key}/{filing.accession}"
-        if key in self.certificates:
-            return self.certificates[key]
+        cached = self.certificates.get(key)
+        if isinstance(cached, bool):
+            return cached
+        if not self.source.cache and src.day(cached) and src.day(cached) > date.today():
+            return False  # unreadable earlier; not a class determination or a permanent stop
         if not self.source.cache and (self.source.held or self.source.n >= 4):
             return False  # reserve at least twelve live requests for other lanes
         blob = self.source.original(filing)
@@ -121,8 +124,12 @@ class ClassCheck:
         if result is not None:
             # A validated immutable original can confirm or rule out the class. A failed fetch cannot.
             self.certificates[key] = result
-            if len(self.certificates) > 512:
-                del self.certificates[next(iter(self.certificates))]
+        elif not self.source.cache:
+            # An old EDGAR instance may be 404. Don't burn every slot on it for each subsequent
+            # issuer visit: recheck quarterly while letting other filed periods progress.
+            self.certificates[key] = (date.today() + timedelta(days=90)).isoformat()
+        if len(self.certificates) > 512:
+            del self.certificates[next(iter(self.certificates))]
         return bool(result)
 
     def __call__(self, fact):
