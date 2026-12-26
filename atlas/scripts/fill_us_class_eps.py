@@ -19,6 +19,7 @@ import tempfile
 import time
 import urllib.error
 import urllib.request
+import zipfile
 
 import build_financials as fin
 from build_valuation_us import read_json, write_atomic
@@ -71,13 +72,34 @@ def download(url, user_agent, target, opener=urllib.request.urlopen, clock=time.
         raise Unusable(f"{target.stat().st_size} of {size} bytes")
 
 
+def issuer_sics(quarter):
+    """Issuer industry declared in the same SEC dataset we already read, not a name guess."""
+    out = {}
+    with zipfile.ZipFile(quarter) as archive:
+        lines = classes.table(archive, "sub.txt")
+        at = {name: i for i, name in enumerate(next(lines))}
+        if not {"sic", "cik", "filed", "form"} <= at.keys():
+            return out
+        for line in lines:
+            row = line.decode("utf-8", "replace").rstrip("\r\n").split("\t")
+            if row[at["form"]].removesuffix("/A") not in {"10-Q", "10-K", "20-F", "40-F"}:
+                continue
+            cik, sic, filed = (row[at[k]] for k in ("cik", "sic", "filed"))
+            if cik.isdigit() and sic.isdigit() and len(sic) == 4:
+                out[cik] = max(out.get(cik, ["", ""]), [filed, sic])
+    return out
+
+
 def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.urlopen, clock=time.monotonic,
                       budget=BUDGET_SECONDS):
     """Read the data sets the store does not know → how many. The first real failure ends the run's downloads."""
     stop, read, names = clock() + budget, 0, quarters(now.date())
     slowest = 0
+    # Bootstrap just the newest already-published quarter once. Do not reset the
+    # class-EPS ledger or request the 15-year history again. Same time budget.
+    bootstrap = None if "industrySic" in store else next((n for n in names if n in store["done"]), None)
     for name in names:
-        if name in store["done"]:
+        if name in store["done"] and name != bootstrap:
             continue
         started = clock()
         if started + slowest >= stop:
@@ -87,6 +109,7 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
             try:
                 download(DATA_URL.format(quarter=name), user_agent, target, opener, clock)
                 found, newest = classes.read_quarter(target, ciks)
+                sics = issuer_sics(target)
             except urllib.error.HTTPError as error:
                 error.close()
                 if error.code in (403, 404) and name in names[:2]:
@@ -97,6 +120,10 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
             except Exception as error:  # noqa: BLE001 - a cut or changed file: the stored statements stay as they are
                 print(f"::warning::SEC data set {name} not read ({type(error).__name__}: {error}); trying again on the next run")
                 break
+        registry = store.setdefault("industrySic", {})
+        for cik, receipt in sics.items():
+            registry[cik] = max(registry.get(cik, ["", ""]), receipt)
+        bootstrap = None
         for cik, filings in found.items():
             store["companies"].setdefault(str(cik), {}).update(filings)
         for cik, report in newest.items():

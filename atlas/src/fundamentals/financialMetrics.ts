@@ -325,6 +325,8 @@ export const GROSS_NOT_SEPARATE = '財報未單獨列示營業成本／毛利';
  * of the cost-of-revenue fallback. A derived value below zero is not adopted, like the cost fallback.
  */
 export function grossProfit(ctx: MetricContext, index: number): MetricResult {
+  if (ctx.series.grossNotApplicable) return missing(FIELD_LABELS.grossProfit, [], GROSS_NOT_APPLICABLE);
+  if (ctx.series.grossReview?.[index] === 'unverified') return missing(FIELD_LABELS.grossProfit, [], '無法證明營收與成本為同份、同口徑的申報');
   const reported = at(ctx, 'grossProfit', index);
   if (reported !== null) return result(reported, `財報原始數字（${FIELD_LABELS.grossProfit}）`, []);
   const sales = at(ctx, 'revenue', index);
@@ -464,6 +466,8 @@ export const comparableValues = (results: readonly MetricResult[]): (number | nu
 
 /** Gross profit ÷ revenue; without gross profit, (revenue − cost of revenue) ÷ revenue. Revenue ≤ 0 → null. */
 export function grossMargin(ctx: MetricContext, index: number): MetricResult {
+  if (ctx.series.grossNotApplicable) return missing('毛利 ÷ 營收', [], GROSS_NOT_APPLICABLE);
+  if (ctx.series.grossReview?.[index]) return missing('毛利 ÷ 營收', [], '同期間營收、成本或毛利仍待核對');
   const sales = at(ctx, 'revenue', index);
   const gross = at(ctx, 'grossProfit', index);
   const cost = at(ctx, 'costOfRevenue', index);

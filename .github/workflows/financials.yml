@@ -60,7 +60,9 @@ jobs:
     timeout-minutes: 75
     steps:
       - name: Note when the job started
-        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+        run: |
+          echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
+          echo "ATLAS_GROSS_TICKER_FILE=$RUNNER_TEMP/atlas-sec-tickers.json" >> "$GITHUB_ENV"
 
       - name: Checkout main
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -172,6 +174,11 @@ jobs:
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -u scripts/fill_us_q4_eps.py
 
+      - name: Verify gross profit after all US imports and rotations (offline)
+        id: gross_review
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') }}
+        run: python atlas/scripts/review_gross_profit.py --apply --tickers "$ATLAS_GROSS_TICKER_FILE"
+
       # 即使上一步中途失敗，也用已寫入的財報檔重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
         id: growth
@@ -190,11 +197,11 @@ jobs:
         run: python -u scripts/financial_basis_review.py
 
       - name: Publish owned outputs to generated and durable records to main
-        if: (always()) && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
+        if: (always()) && steps.gross_review.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success'
         run: python scripts/generated_branch.py publish financials
 
       - name: Commit and Push changes
-        if: (always()) && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
+        if: (always()) && steps.gross_review.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.q4_fill == '' || (steps.q4_fill.outcome == 'success' && steps.growth.outcome == 'success')) && vars.GENERATED_BRANCH_MODE != '1'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"

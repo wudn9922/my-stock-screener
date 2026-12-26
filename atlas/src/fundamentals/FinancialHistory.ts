@@ -118,6 +118,9 @@ export interface FinancialSeries {
   fieldSrc?: Partial<Record<RawField, PeriodSource>>[];
   /** The period's revenue is a bank's net interest + noninterest income (atlas/scripts/sec_bank_revenue.py); it tags no total. */
   bankRevenue?: boolean[];
+  /** Filed gross cannot be reconstructed from mixed/unverified lines; keep a blank blank. */
+  grossReview?: ('unverified' | 'revenue-unverified' | null)[];
+  grossNotApplicable?: boolean;
   /** The period's EPS is its continuing + discontinued EPS (atlas/scripts/sec_line_totals.py); the filing tags no total. */
   addedEps?: boolean[];
   /** Fiscal year as written by the builder (labels are recomputed by financialMetrics.ts). */
@@ -342,7 +345,7 @@ function parseQuality(value: unknown): EpsQuality | null {
   return Object.keys(out).length > 0 ? out : null;
 }
 
-export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
+export function parseSeries(raw: unknown, kind: PeriodKind, noGross = false): FinancialSeries {
   const block = recordOf(raw);
   const ends = arrayOf(block.end);
   const fy = arrayOf(block.fy);
@@ -368,6 +371,7 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
   });
   const order = [...byEnd.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1)).slice(-MAX_PERIODS[kind]);
   const out = emptySeries();
+  if (noGross) out.grossNotApplicable = true;
   for (const [end, index] of order) {
     out.end.push(end);
     if (secEnds) (out.secEnd ??= []).push(validDateOnly(secEnds[index]));
@@ -380,6 +384,10 @@ export function parseSeries(raw: unknown, kind: PeriodKind): FinancialSeries {
             (source === 'issuer' && (field === 'epsBasic' || field === 'epsDiluted'))) sources[field] = source;
       }
       (out.fieldSrc ??= []).push(sources);
+    }
+    if (Array.isArray(block.grossReview)) {
+      const category = recordOf(block.grossReview[index]).category;
+      (out.grossReview ??= []).push(category === 'unverified' || category === 'revenue-unverified' ? category : null);
     }
     if (revenueConcepts) (out.bankRevenue ??= []).push(revenueConcepts[index] === BANK_REVENUE);
     if (lineTotals) {
@@ -527,7 +535,7 @@ function parseEarlier(value: unknown, file: FinancialHistory): EarlierYears[] {
     const raw = recordOf(item);
     const changed = (['standard', 'currency'] as const).filter((what) => arrayOf(raw.changed).includes(what));
     const standard = raw.standard === 'ifrs' || raw.standard === 'us-gaap' ? raw.standard : null;
-    const annual = parseSeries(raw.annual, 'annual');
+    const annual = parseSeries(raw.annual, 'annual', file.annual.grossNotApplicable === true || raw.grossProfitNotApplicable === true);
     const own = typeof raw.currency === 'string' && /^[A-Z]{3}$/.test(raw.currency) ? raw.currency : null;
     // A block that a rebuild of the file has overtaken says nothing true any more
     if (!standard || !own || !changed.length || !next || !annual.end.length || annual.end.at(-1)! >= next ||
@@ -549,6 +557,7 @@ const historySchema = z
     market: z.unknown().optional(),
     currency: optionalText,
     foreignReporter: z.unknown().optional(),
+    grossProfitNotApplicable: z.unknown().optional(),
     adrRatio: z.unknown().optional(),
     generatedAt: optionalText,
     checkedAt: optionalText,
@@ -586,8 +595,8 @@ const historySchema = z
       checkedAt: validDate(raw.checkedAt),
       source: raw.source,
       fyEndMonth: month !== null && Number.isInteger(month) && month >= 1 && month <= 12 ? month : null,
-      annual: parseSeries(raw.annual, 'annual'),
-      quarterly: parseSeries(raw.quarterly, 'quarterly'),
+      annual: parseSeries(raw.annual, 'annual', raw.grossProfitNotApplicable === true),
+      quarterly: parseSeries(raw.quarterly, 'quarterly', raw.grossProfitNotApplicable === true),
       split: {
         adjusted: split.adjusted === true,
         events: arrayOf(split.events).flatMap((event) => {

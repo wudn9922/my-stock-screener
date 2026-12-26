@@ -187,6 +187,11 @@ def hits_of(dataset, type_name, origin):
     name = canon(origin)
     found = []
     for field, rank, names, types, must, excludes in RULES[dataset]:
+        # FinMind uses the GrossProfit code for other financial statement formats, too.
+        # An explicit conflicting origin label is not an income-statement gross profit.
+        if field == "grossProfit" and name and (("毛利" not in name and "毛損" not in name and name.lower() != "grossprofit")
+                                               or any(x in name for x in ("毛利率", "每股", "部門"))):
+            continue
         if (name and name in names) or (type_name and type_name in types and not any(word in name for word in excludes)):
             found.append((field, rank))
         elif must and name and all(any(word in name for word in group) for group in must) \

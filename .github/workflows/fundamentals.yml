@@ -192,6 +192,11 @@ jobs:
           steps.notice_soft_01.outputs.mops_transport_ok == 'true'
         run: python -u atlas/scripts/backfill_tw_legacy_income.py
 
+      - name: Verify gross profit after Taiwan statement imports (offline)
+        id: gross_review
+        if: ${{ !cancelled() && (vars.GENERATED_BRANCH_MODE != '1' || steps.generated_restore.outcome == 'success') && contains(inputs.markets || 'TW,US', 'TW') }}
+        run: python atlas/scripts/review_gross_profit.py --market TW --apply
+
       # 即使上一步失敗，也用 repo 內已有的檔案重建（純離線讀檔，很快）
       - name: Build screener growth data (EPS / revenue YoY)
         if: always()
@@ -205,12 +210,12 @@ jobs:
 
       - name: Publish owned outputs to generated and durable records to main
         id: publish_generated
-        if: (always()) && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' && steps.mops_transaction.outcome == 'success'
+        if: (always()) && (steps.gross_review.outcome == 'success' || steps.gross_review.outcome == 'skipped') && vars.GENERATED_BRANCH_MODE == '1' && steps.generated_restore.outcome == 'success' && steps.mops_transaction.outcome == 'success'
         run: python scripts/generated_branch.py publish fundamentals
 
       - name: Commit and Push changes
         id: publish_legacy
-        if: (always()) && vars.GENERATED_BRANCH_MODE != '1' && steps.mops_transaction.outcome == 'success'
+        if: (always()) && (steps.gross_review.outcome == 'success' || steps.gross_review.outcome == 'skipped') && vars.GENERATED_BRANCH_MODE != '1' && steps.mops_transaction.outcome == 'success'
         run: |
           git config --local user.name "github-actions[bot]"
           git config --local user.email "github-actions[bot]@users.noreply.github.com"

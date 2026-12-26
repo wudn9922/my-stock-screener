@@ -1,0 +1,295 @@
+"""Final offline gate after Yahoo/SEC (including rotation and foreign) or FinMind/MOPS import.
+
+Default is a read-only per-cell replay. Production passes --apply. Neither path fetches an
+issuer: the official bulk archive and the exchange classification are the existing inputs.
+"""
+import argparse
+from collections import Counter
+import csv
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+
+from build_valuation_us import write_atomic
+import filing_gross_profit as gp
+import sec_client
+
+
+def industry_map(universe):
+    out = {}
+    fields = universe.get("fields", [])
+    if not {"symbol", "industry"} <= set(fields):
+        return out
+    s, j = map(fields.index, ("symbol", "industry"))
+    for market in universe.get("markets", {}).values():
+        for row in market.get("rows", []):
+            if isinstance(row, list) and len(row) > max(s, j):
+                out[row[s]] = row[j] or ""
+    return out
+
+
+def mops_formats(pages):
+    """Last informative *original* table per symbol. A finance-industry agency
+    that actually files a gross line is not an insurer using insurance statements.
+    """
+    out = {}
+    for page, table in sorted(pages.items()):
+        if not table or page[-4:] not in (":sii", ":otc"):
+            continue
+        for code, row in table.items():
+            if not isinstance(row, dict) or not row.get("revenue") or not row.get("netIncome"):
+                continue
+            symbol = code + (".TW" if page.endswith(":sii") else ".TWO")
+            if "grossProfit" in row or "costOfRevenue" in row:
+                out[symbol] = "commercial"
+            elif row["revenue"][1] in ("收益", "淨收益", "利息淨收益+利息以外淨損益", "營業收入") and "pretaxIncome" in row:
+                out[symbol] = "financial"
+    return out
+
+
+def noncommercial(industry, market, sic=None, tw_format=None):
+    # Never use the financial-sector-format quality flag: it can mean only that
+    # operating income was missing. Real estate, financial technology etc. have gross profit.
+    if market == "TW":
+        if tw_format == "commercial":
+            return False
+        return ("金融保險" in industry and tw_format == "financial") or industry in {
+            "證券", "證券業", "金融控股", "金融控股業", "保險業"}
+    if sic:
+        # SEC 6211 = security brokers/dealers; 6712 = bank holding companies;
+        # don't classify farms or exchange/data vendors from a name or the very
+        # broad Nasdaq "Investment Bankers/Brokers/Service" category.
+        if sic == "6211" or sic == "6712" or sic.startswith("63") and sic[:4] in {
+                "6311", "6321", "6324", "6331", "6351", "6361", "6399"}:
+            return True
+        if sic in {"6411", "6231"}:   # insurance agents and exchange operators can file real gross profit
+            return False
+    return industry in ("Life Insurance", "Specialty Insurers", "Property-Casualty Insurers",
+                        "Accident &Health Insurance", "Major Banks", "Commercial Banks", "Banks",
+                        "Savings Institutions")
+
+
+def official_mops(pages, symbol, kind, end):
+    # MOPS t163sb04 is YTD in TWD thousands; don't equate Q2/Q3/Q4 YTD to
+    # individual quarters (or subtract two releases). Only Q1 and FY are direct.
+    if (kind == "annual" and not end.endswith("-12-31")) or (kind == "quarterly" and not end.endswith("-03-31")):
+        return None
+    code, _, suffix = symbol.partition(".")
+    key = end[:4] + ("Q4" if kind == "annual" else "Q1") + (":sii" if suffix == "TW" else ":otc")
+    row = (pages.get(key) or {}).get(code) or {}
+    lines = [row.get(f) or [] for f in gp.FIELDS]
+    if not all(isinstance(v, list) and len(v) == 2 and gp.number(v[0]) for v in lines):
+        return None
+    if not (lines[0][1] in ("營業收入", "營業收入合計") and lines[1][1] in ("營業成本", "營業成本合計")
+            and "毛利" in lines[2][1] and "率" not in lines[2][1]):
+        return None
+    return tuple(v[0] * 1000 for v in lines)
+
+
+def taiwan(section, i, vals, mops):
+    sales, cost, gross = vals
+    if mops:
+        r, c, g = mops
+        if gp.equal(r - c, g) and gp.equal(sales, r):
+            if gp.equal(gross, g) and not gp.equal(cost, c):
+                return gp.Decision("cost", "mops-consolidated-cost", "costOfRevenue", c, "MOPS/t163sb04", inputs=mops)
+            if not gp.equal(gross, g) and gp.equal(cost, c):
+                return gp.Decision("gross", "mops-consolidated-gross", value=g, source="MOPS/t163sb04", inputs=mops)
+            if c < 0 and gp.equal(gross, g):
+                return gp.Decision("keep", "mops-filed-negative-cost", value=g, source="MOPS/t163sb04", inputs=mops)
+    base = gp.cell(section, "src", i)
+    sources = gp.cell(section, "fieldSrc", i) or {}
+    # Preservation, not reconstruction: all three lines already agree in one
+    # TW filing stream. Never extend this exception to mixed Yahoo sources.
+    origins = {sources.get(f, base) for f in gp.FIELDS}
+    if len(origins) == 1 and next(iter(origins)) in ("mops", "finmind") and gp.number(cost) and cost < 0 and gp.equal(sales-cost, gross):
+        return gp.Decision("keep", "reported-negative-cost-identity", value=gross, source=next(iter(origins)), inputs=vals)
+    return gp.Decision("unverified", "no-matching-filing-scope")
+
+
+def targets(document):
+    # An upstream writer can reconstruct an entire section. Restore its hold
+    # from the protected ledger rather than silently re-enabling the UI fallback.
+    held = {(r.get("period"), r.get("end")): r.get("old") for r in
+            (document.get("quality") or {}).get("revisions", []) if r.get("kind") == gp.KIND
+            and r.get("field") == "grossProfit" and r.get("new") is None and gp.number(r.get("old"))}
+    for kind in ("annual", "quarterly"):
+        section = document.get(kind) or {}
+        for i, end in enumerate(section.get("end", [])):
+            vals = tuple(gp.cell(section.get("values", {}), k, i) for k in gp.FIELDS)
+            old = gp.cell(section, "grossReview", i)
+            if not old and vals[2] is None and (kind, end) in held:
+                old = {"original": held[kind, end]}
+            if gp.suspect(vals[0], vals[2]) or isinstance(old, dict):
+                yield kind, section, i, end, vals, old
+
+
+def review(document, industry, cik, archive, pages, day, sic=None, tw_format=None):
+    """Mutates only this in-memory symbol. Returns events for audit, changed flag."""
+    symbol, market = document["symbol"], document["market"]
+    unresolved_format = (not industry and not sic) or (
+        market == "TW" and "金融保險" in industry and tw_format is None) or (
+        market == "US" and industry == "Investment Bankers/Brokers/Service" and sic is None)
+    finance = noncommercial(industry, market, sic, tw_format) or (
+        unresolved_format and document.get("grossProfitNotApplicable", False))
+    changed, events = False, []
+    if finance and not document.get("grossProfitNotApplicable"):
+        document["grossProfitNotApplicable"] = True
+        changed = True
+    elif not finance and document.pop("grossProfitNotApplicable", None):
+        changed = True
+    records = list(targets(document))
+    if finance:
+        positions = {(r[0], r[2]) for r in records}
+        for kind in ("annual", "quarterly"):
+            sec = document.get(kind) or {}
+            for i, end in enumerate(sec.get("end", [])):
+                if (kind, i) not in positions and gp.cell(sec.get("values", {}), "grossProfit", i) is not None:
+                    vals = tuple(gp.cell(sec["values"], f, i) for f in gp.FIELDS)
+                    records.append((kind, sec, i, end, vals, None))
+    indexed = None
+    # Reading the 1.4 GB archive means local, per-issuer keyed reads only for
+    # the small flagged set. No SEC request, previous-day lookup, or ticker guess.
+    for kind, sec, i, end, current, old in records:
+        sales, cost, gross = current
+        if old and gross is None:
+            gross = old.get("original")
+        vals = (sales, cost, gross)
+        if finance:
+            d = gp.Decision("format", "financial-statement-no-gross-line", source="; ".join(x for x in (industry, f"SEC SIC {sic}" if sic else "",
+                             "MOPS financial format" if tw_format == "financial" else "") if x))
+        elif not gp.suspect(sales, gross):
+            d = None
+        elif market == "TW":
+            d = taiwan(sec, i, vals, official_mops(pages, symbol, kind, end))
+        else:
+            ref = cik
+            if not ref and symbol in gp.HISTORICAL_CIK and end <= gp.HISTORICAL_CIK[symbol][1]:
+                ref = gp.HISTORICAL_CIK[symbol][0]
+            if indexed is None:
+                raw = archive.company_facts(ref) if ref and archive else None
+                indexed = gp.indexed(raw, document.get("currency"), ref)
+            actual_end = gp.cell(sec, "secEnd", i) or end
+            facts = indexed.get((kind, actual_end), {})
+            standard = document.get("standard")
+            if standard in ("us-gaap", "ifrs"):
+                tax = "us-gaap" if standard == "us-gaap" else "ifrs-full"
+                facts = {key: evidence for key, evidence in facts.items() if key[0] == tax}
+            d = gp.decide(ref, facts, vals)
+            if old and old.get("reason") == "filed-negative-cost" and d.category == "unverified" and not archive:
+                continue
+        marker = None
+        if d and d.category in ("keep", "unverified", "revenue-unverified"):
+            marker = {"category": d.category, "reason": d.reason, "original": gross}
+            if d.source:
+                marker["source"] = d.source
+        if d and d.category == "cost" and gp.number(d.value) and d.value < 0 and gp.equal(sales - d.value, gross):
+            marker = {"category": "keep", "reason": "mops-filed-negative-cost" if market == "TW" else "filed-negative-cost",
+                      "original": gross, "source": d.source}
+        if marker != gp.cell(sec, "grossReview", i):
+            marks = sec.setdefault("grossReview", [None] * len(sec["end"]))
+            marks[i] = marker
+            if not any(marks):
+                sec.pop("grossReview")
+            changed = True
+        if d is None:
+            continue
+        events.append({"symbol": symbol, "market": "TW" if market == "TW" else "foreign" if document.get("foreignReporter") else "US",
+                       "period": kind, "end": end, "revenue": sales, "cost": cost, "gross": gross, "field": d.field,
+                       "after": d.value, "category": d.category, "reason": d.reason, "source": d.source,
+                       "tags": "|".join(d.tags), "filedInputs": "|".join(map(str, d.inputs))})
+        if d.category == "revenue-unverified":
+            continue
+        edits = [(d.field, d.value)]
+        if d.also_cost is not None:
+            edits.append(("costOfRevenue", d.also_cost))
+        for field, new in edits:
+            before = gp.cell(sec["values"], field, i)
+            if before == new:
+                continue
+            sec["values"].setdefault(field, [None] * len(sec["end"]))[i] = new
+            changed = True
+            ledger = document.setdefault("quality", {}).setdefault("revisions", [])
+            receipt = {"kind": gp.KIND, "period": kind, "end": end, "field": field, "old": before,
+                       "new": new, "reason": d.reason, "source": d.source, "tags": list(d.tags), "inputs": list(d.inputs)}
+            if not any(all(r.get(k) == v for k, v in receipt.items()) for r in ledger):
+                ledger.append({**receipt, "seen": day})
+    # Earlier foreign years are physically separate (another currency/standard).
+    # Do not apply evidence from the current series or combine old and new periods.
+    for block in document.get("earlier") or ():
+        if not isinstance(block, dict) or not block.get("annual") or block.get("currency") is None:
+            continue
+        standalone = {**block, "symbol": symbol, "market": market, "foreignReporter": True}
+        earlier_events, touched = review(standalone, industry, cik, archive, pages, day, sic, tw_format)
+        if touched:
+            changed = True
+            for key in ("annual", "quality", "grossProfitNotApplicable"):
+                if key in standalone:
+                    block[key] = standalone[key]
+                else:
+                    block.pop(key, None)
+        events.extend({**row, "period": "earlier-" + row["period"]} for row in earlier_events)
+    return events, changed
+
+
+def read(path):
+    return json.loads(path.read_text()) if path.is_file() else {}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--report", type=Path, default=Path(__file__).resolve().parents[2] / "docs/report")
+    parser.add_argument("--statements", type=Path)
+    parser.add_argument("--universe", type=Path)
+    parser.add_argument("--tickers", type=Path, help="the SEC's existing ticker directory from this run")
+    parser.add_argument("--mops", type=Path, help="existing t163sb04 page cache")
+    parser.add_argument("--industry-store", type=Path, default=Path(__file__).resolve().parents[2] / ".cache/us-class-eps.json")
+    parser.add_argument("--market", choices=("TW", "US", "all"), default="all")
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--csv", type=Path)
+    args = parser.parse_args(argv)
+    root, folder = args.report, args.statements or args.report/"financials"
+    industries = industry_map(read(args.universe or root/"universe.json"))
+    mops = read(args.mops or root/"fundamentals/tw-mops-backfill.json").get("pages", {})
+    from_frames = read(root/"fundamentals/us-sec.json")
+    fields = from_frames.get("fields", [])
+    ciks = {}
+    if "cik" in fields and "symbol" in fields:
+        ciks = {r[fields.index("symbol")]: r[fields.index("cik")] for r in from_frames.get("rows", [])}
+    if args.tickers:
+        ciks.update(sec_client.parse_ticker_map(read(args.tickers)))
+    formats = mops_formats(mops) if args.market != "US" else {}
+    sics = read(args.industry_store).get("industrySic", {}) if args.market != "TW" else {}
+    archive = sec_client.facts_archive(os.environ) if args.market != "TW" else None
+    rows, changes = [], 0
+    try:
+        for path in sorted(folder.glob("*.json")):
+            if path.name == "index.json":
+                continue
+            doc = read(path)
+            if doc.get("version") != 1 or doc.get("market") not in ("TW", "US") or doc.get("symbol") != path.stem:
+                continue
+            if args.market not in ("all", doc["market"]):
+                continue
+            cik = ciks.get(path.stem)
+            sic = (sics.get(str(cik).lstrip("0")) or [None, None])[1]
+            report, changed = review(doc, industries.get(path.stem, ""), cik, archive, mops,
+                                     datetime.now(timezone.utc).date().isoformat(), sic, formats.get(path.stem))
+            rows.extend(report)
+            changes += changed
+            if changed and args.apply:
+                write_atomic(str(path), doc)
+    finally:
+        if archive:
+            archive.members.close()
+    if args.csv and rows:
+        with args.csv.open("w", newline="") as f:
+            writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+            writer.writeheader()
+            writer.writerows(rows)
+    print(f"Gross-profit review: {changes} files; {dict(Counter(r['category'] for r in rows))}")
+
+
+if __name__ == "__main__":
+    main()
