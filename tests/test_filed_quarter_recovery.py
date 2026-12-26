@@ -23,9 +23,7 @@ import sec_client
 import sec_history_heal as history
 
 CIK = 751364
-F = src.Filing(
-    CIK, "2026-03-31", "0001193125-26-194215", "10-Q", "2026-04-30", "nnn-20260331.htm"
-)
+F = src.Filing(CIK, "2026-03-31", "0001193125-26-194215", "10-Q", "2026-04-30", "nnn-20260331.htm")
 ST, PR, NE = "2026-01-01", "2025-12-31", "2026-06-30"
 
 
@@ -37,9 +35,7 @@ def listing(f=F):
     )
     # An older filing date proves the recent submission list begins before the gap.
     forms = (
-        src.Filing(
-            f.cik, "2025-09-30", "0001193125-25-000003", "10-Q", "2025-11-04", "z.htm"
-        ),
+        src.Filing(f.cik, "2025-09-30", "0001193125-25-000003", "10-Q", "2025-11-04", "z.htm"),
         *forms,
     )
     return {
@@ -66,9 +62,7 @@ def xml(f=F):
         return f'<context id="{ident}"><entity><identifier scheme="http://www.sec.gov/CIK">{cik:010d}</identifier>{dim}</entity><period><startDate>{start}</startDate><endDate>{end}</endDate></period></context>'
 
     def fact(tag, value, context="q", unit="usd"):
-        return (
-            f'<gaap:{tag} contextRef="{context}" unitRef="{unit}">{value}</gaap:{tag}>'
-        )
+        return f'<gaap:{tag} contextRef="{context}" unitRef="{unit}">{value}</gaap:{tag}>'
 
     return (
         '<xbrl xmlns="http://www.xbrl.org/2003/instance" xmlns:dei="http://xbrl.sec.gov/dei/2025" xmlns:gaap="http://fasb.org/us-gaap/2025" xmlns:iso4217="http://www.xbrl.org/2003/iso4217" xmlns:d="http://xbrl.org/2006/xbrldi">'
@@ -150,9 +144,7 @@ class OriginalQuarters(unittest.TestCase):
         self.assertEqual(q["filedQuarter"][1]["source"], F.url(True))
         self.assertEqual(q["fy"], [2025, 2026, 2026])
         before = deepcopy(d)
-        self.assertEqual(
-            sum(qr.recover(d, [], original_list, lambda f: self.fail())[0].values()), 0
-        )
+        self.assertEqual(sum(qr.recover(d, [], original_list, lambda f: self.fail())[0].values()), 0)
         self.assertEqual(before, d)
         with self.assertRaises(ValueError):
             src.parse_xml(
@@ -172,9 +164,7 @@ class OriginalQuarters(unittest.TestCase):
         ]
         d = doc()
         self.assertTrue(qr.local_complete(d, facts, CIK, False))
-        counts, *_ = qr.recover(
-            d, facts, src.Listing(None, CIK), lambda f: self.fail(), False, CIK
-        )
+        counts, *_ = qr.recover(d, facts, src.Listing(None, CIK), lambda f: self.fail(), False, CIK)
         self.assertEqual(counts["companyfacts"], 1)
         self.assertEqual(d["quarterly"]["values"]["revenue"], [15, 0, 20])
         self.assertNotIn("epsDiluted", d["quarterly"]["values"])
@@ -206,9 +196,7 @@ class OriginalQuarters(unittest.TestCase):
         d = doc()
         listed = src.Listing(l, CIK)
         c, _, absent = qr.recover(d, [later], listed, lambda _: self.fail())
-        self.assertEqual(
-            (c["companyfacts-comparative"], c["cells"], absent), (1, 1, {})
-        )
+        self.assertEqual((c["companyfacts-comparative"], c["cells"], absent), (1, 1, {}))
         self.assertEqual(d["quarterly"]["values"]["netIncome"], [3, -15, 4])
         self.assertIsNone(d["quarterly"]["values"]["revenue"][1])
         self.assertEqual(d["quarterly"]["filedQuarter"][1]["filedReportEnd"], NE)
@@ -222,14 +210,8 @@ class OriginalQuarters(unittest.TestCase):
                 filed=later.filed,
             ),
         ]:
-            self.assertFalse(
-                qr.recover(doc(), [wrong], listed, lambda _: self.fail())[0]
-            )
-        self.assertFalse(
-            qr.recover(
-                doc(), [later], src.Listing(None, CIK), lambda _: self.fail(), cik=CIK
-            )[0]
-        )
+            self.assertFalse(qr.recover(doc(), [wrong], listed, lambda _: self.fail())[0])
+        self.assertFalse(qr.recover(doc(), [later], src.Listing(None, CIK), lambda _: self.fail(), cik=CIK)[0])
 
     def test_no_10q_only_with_complete_submissions_and_no_transition(self):
         l = listing()
@@ -240,9 +222,7 @@ class OriginalQuarters(unittest.TestCase):
         key = f"q:{PR}/{NE}"
         self.assertTrue(good.no_quarter(PR, NE))
         counts, why, absence = qr.recover(d, [], good, lambda _: self.fail())
-        self.assertEqual(
-            (counts, why[key], absence[key]["cik"]), (Counter(), "no-filed-period", CIK)
-        )
+        self.assertEqual((counts, why[key], absence[key]["cik"]), (Counter(), "no-filed-period", CIK))
         for bad in [
             None,
             {"cik": "999", "filings": l["filings"]},
@@ -255,9 +235,7 @@ class OriginalQuarters(unittest.TestCase):
             },
         ]:
             self.assertEqual(
-                qr.recover(
-                    doc(), [], src.Listing(bad, CIK), lambda f: self.fail(), False, CIK
-                )[1][key],
+                qr.recover(doc(), [], src.Listing(bad, CIK), lambda f: self.fail(), False, CIK)[1][key],
                 "filing-list-pending",
             )
         legacy = {"gaps": {"no-filed-period": [key]}}
@@ -267,9 +245,18 @@ class OriginalQuarters(unittest.TestCase):
             history.verified_gap_groups(legacy, {**d, "secAbsentPeriods": absence}),
         )
         d["quarterly"]["fq"] = [1, 1]
-        self.assertEqual(
-            qr.recover(d, [], good, lambda f: self.fail())[1][key], "calendar-change"
-        )
+        self.assertEqual(qr.recover(d, [], good, lambda f: self.fail())[1][key], "calendar-change")
+
+    def test_partial_multi_quarter_gap_reindexes_residual_in_first_replay(self):
+        d = doc()
+        d["quarterly"]["end"] = [PR, "2026-09-30"]
+        d["quarterly"]["fq"] = [4, 3]
+        # Only Q1 has filed single-quarter numbers. The Q2 target now starts AFTER Q1.
+        li = src.Listing(listing(), CIK)
+        count, why, _ = qr.recover(d, [original("NetIncomeLoss", 10)], li, lambda _: None)
+        self.assertEqual(count["quarters"], 1)
+        self.assertEqual(why, {f"q:{F.end}/2026-09-30": "filing-list-pending"})
+        self.assertEqual(qr.recover(d, [original("NetIncomeLoss", 10)], li, lambda _: None)[1], why)
 
     def test_same_filing_same_basis_difference_only_three_additive_fields(self):
         prev = "2026-03-31"
@@ -311,6 +298,10 @@ class OriginalQuarters(unittest.TestCase):
 
     def test_partnership_all_three_tags_null_only_split_pairs_conflicts(self):
         lp = src.LP
+
+        def proven(_):
+            return {"symbol": "MPLX", "securityClass": "common-partnership-units"}
+
         for field, tags in lp.items():
             for tag in tags:
                 d = doc()
@@ -321,7 +312,7 @@ class OriginalQuarters(unittest.TestCase):
                     values={"netIncome": [3], "revenue": [15]},
                 )
                 facts = [original(tag, 1.2)]
-                n = qr.supplement_units(d, facts)
+                n = qr.supplement_units(d, facts, proven)
                 self.assertEqual(n, 2 if tag == src.JOINT else 1)
                 self.assertEqual(d["quarterly"]["values"][field], [1.2])
                 self.assertEqual(qr.supplement_units(d, [original(tag, 99)]), 0)
@@ -329,15 +320,11 @@ class OriginalQuarters(unittest.TestCase):
         d["quarterly"].update(end=[F.end], fy=[2026], fq=[1], values={"epsBasic": [3]})
         d["split"] = {"adjusted": True, "events": [["2026-05-01", 2]]}
         f1 = original(lp["epsDiluted"][0], 2.4)
-        later = original(
-            lp["epsDiluted"][0], 1.2, acc="0001193125-26-000099", filed="2026-08-02"
-        )
-        self.assertEqual(qr.supplement_units(d, [f1]), 0)
-        self.assertEqual(qr.supplement_units(d, [f1, later], True), 0)
-        self.assertEqual(qr.supplement_units(d, [f1, later]), 1)
-        self.assertEqual(
-            d["quarterly"]["values"], {"epsBasic": [3], "epsDiluted": [1.2]}
-        )
+        later = original(lp["epsDiluted"][0], 1.2, acc="0001193125-26-000099", filed="2026-08-02")
+        self.assertEqual(qr.supplement_units(d, [f1], proven), 0)
+        self.assertEqual(qr.supplement_units(d, [f1, later]), 0)
+        self.assertEqual(qr.supplement_units(d, [f1, later], proven), 1)
+        self.assertEqual(d["quarterly"]["values"], {"epsBasic": [3], "epsDiluted": [1.2]})
 
     def test_vylor_scope_exact_and_real_loss_retained_ant_not_deleted(self):
         d = doc()
@@ -382,9 +369,7 @@ class OriginalQuarters(unittest.TestCase):
         self.assertTrue(fin.refuted(d, "quarterly", PR, "revenue", -3424000000))
         self.assertEqual(qr.protect_scope(d, [f0, f1], f), 0)
         d["quarterly"]["values"]["revenue"][-1] = -3424000000
-        self.assertIsNone(
-            fin.keep_filed_loss_signs(d, None)["quarterly"]["values"]["revenue"][-1]
-        )
+        self.assertIsNone(fin.keep_filed_loss_signs(d, None)["quarterly"]["values"]["revenue"][-1])
         # ANT's prospectus explicitly says three months; magnitude jump alone never triggers quarantine.
         ant = doc()
         ant["quarterly"]["values"]["revenue"] = [2040000000, 16956000000]
@@ -409,22 +394,16 @@ class OriginalQuarters(unittest.TestCase):
                 s.original(F)
             self.assertEqual(len(calls), 1)
             self.assertTrue(calls[0].get_header("User-agent"))
-        s = job.Source(
-            fetch=lambda *_: self.fail(), user_agent="test contact@example.org"
-        )
+        s = job.Source(fetch=lambda *_: self.fail(), user_agent="test contact@example.org")
         s.n = job.NET
         with self.assertRaisesRegex(job.Stop, "budget"):
             s.listing(CIK)
 
     def test_direct_comparative_companyfacts_and_conflicting_versions(self):
         d = doc()
-        later = src.Filing(
-            CIK, "2027-03-31", "0001193125-27-000083", "10-Q", "2027-04-30", "n.htm"
-        )
+        later = src.Filing(CIK, "2027-03-31", "0001193125-27-000083", "10-Q", "2027-04-30", "n.htm")
         others = [
-            original(
-                "Revenues", 240424000, acc=later.accession, fy=2027, filed=later.filed
-            ),
+            original("Revenues", 240424000, acc=later.accession, fy=2027, filed=later.filed),
             original(
                 "NetIncomeLoss",
                 93951000,
@@ -438,9 +417,7 @@ class OriginalQuarters(unittest.TestCase):
         result = qr.recover(d, others, l, lambda f: self.fail("original not required"))
         self.assertEqual(result[0]["companyfacts"], 1)
         self.assertEqual(
-            d["quarterly"]["filedQuarter"][1]["comparativeFilings"]["revenue"][
-                "source"
-            ],
+            d["quarterly"]["filedQuarter"][1]["comparativeFilings"]["revenue"]["source"],
             later.url(),
         )
         self.assertNotIn(
@@ -449,9 +426,7 @@ class OriginalQuarters(unittest.TestCase):
                 doc(),
                 [
                     *others,
-                    original(
-                        "Revenues", 1, acc=later.accession, fy=2027, filed=later.filed
-                    ),
+                    original("Revenues", 1, acc=later.accession, fy=2027, filed=later.filed),
                 ],
                 l,
                 ST,
@@ -471,14 +446,10 @@ class OriginalQuarters(unittest.TestCase):
         )
 
         def fact(value, start):
-            return original(
-                "Revenues", value, start, "2026-09-30", fp="Q3", filed="2026-11-04"
-            )
+            return original("Revenues", value, start, "2026-09-30", fp="Q3", filed="2026-11-04")
 
         facts = [fact(33242000000, ST), fact(16956000000, "2026-07-01")]
-        self.assertEqual(
-            qr.correct_duration(d, facts, CIK), 0
-        )  # real ANT amounts: 3M growth is genuine
+        self.assertEqual(qr.correct_duration(d, facts, CIK), 0)  # real ANT amounts: 3M growth is genuine
         q["values"]["revenue"][1] = 33242000000
         self.assertEqual(qr.correct_duration(d, facts, CIK), 1)
         self.assertEqual(q["values"]["revenue"][1], 16956000000)
@@ -490,21 +461,58 @@ class OriginalQuarters(unittest.TestCase):
             16956000000,
         )
         q["values"]["revenue"][1] = 33242000000
-        self.assertEqual(
-            qr.correct_duration(d, facts + [fact(33650000000, "2026-07-01")], CIK), 0
-        )
+        self.assertEqual(qr.correct_duration(d, facts + [fact(33650000000, "2026-07-01")], CIK), 0)
 
     def test_common_unit_must_match_same_context_security_title(self):
         fields = b'<dei:Security12bTitle contextRef="q">Common units representing limited partner interests</dei:Security12bTitle><dei:TradingSymbol contextRef="q">NGL</dei:TradingSymbol><dei:Security12bTitle contextRef="long">Preferred units</dei:Security12bTitle><dei:TradingSymbol contextRef="long">NGL-PB</dei:TradingSymbol>'
         body = xml().replace(b"</xbrl>", fields + b"</xbrl>")
         self.assertTrue(src.common_lp_symbol(body, F, "NGL"))
         self.assertFalse(src.common_lp_symbol(body, F, "NGL-PB"))
-        self.assertFalse(
-            src.common_lp_symbol(
-                body.replace(b"Preferred units", b"Other common units"), F, "NGL"
-            )
-        )
+        self.assertFalse(src.common_lp_symbol(body.replace(b"Preferred units", b"Other common units"), F, "NGL"))
         self.assertFalse(src.common_lp_symbol(b"", F, "NGL"))
+
+    def test_single_ticker_is_not_proof_of_ordinary_units_and_both_filing_dates_must_match(self):
+        later = src.Filing(CIK, "2027-03-31", "0001193125-27-000083", "10-Q", "2027-04-30", "a.htm")
+        fact = original(src.LP["epsBasic"][0], 0.86, acc=later.accession, filed=later.filed, fy=2027)
+        filed = src.Listing(listing(), CIK)
+        filed.rows.append(later)
+
+        def cover(f, name):
+            fields = f'<dei:Security12bTitle contextRef="q">{name}</dei:Security12bTitle><dei:TradingSymbol contextRef="q">TEST</dei:TradingSymbol>'
+            return xml(f).replace(b"</xbrl>", fields.encode() + b"</xbrl>")
+
+        source = job.Source(Path("unused"))
+        for latest, past, ok in [
+            ("Common units", "Common stock", False),
+            ("Common stock", "Common units", False),
+            ("Common units", "Preferred units", False),
+            ("Common units", "Common units", True),
+        ]:
+            memory = {}
+            with (
+                patch.object(source, "listing", return_value=filed),
+                patch.object(
+                    source,
+                    "original",
+                    side_effect=lambda f, latest=latest, past=past: cover(f, latest if f is later else past),
+                ),
+            ):
+                proof = job.ClassCheck(source, CIK, "TEST", memory)(fact)
+                self.assertEqual(bool(proof), ok)
+                if ok:
+                    self.assertEqual(proof["periodClassSource"], F.url())
+                    self.assertEqual(proof["classSource"], later.url())
+                    self.assertTrue(job.ClassCheck(source, CIK, "TEST", memory)(fact))
+        self.assertFalse(qr.supplement_units(doc(), [fact]))
+        with patch.object(source, "listing", return_value=filed), patch.object(source, "original", return_value=None):
+            memory = {}
+            self.assertIsNone(job.ClassCheck(source, CIK, "TEST", memory)(fact))
+            self.assertEqual(memory, {})
+        only_basic = src.LP["epsBasic"][0]
+        d = doc()
+        d["quarterly"].update(end=[F.end], fy=[2026], fq=[1], values={})
+        qr.supplement_units(d, [original(only_basic, 0.86)], lambda _: {"symbol": "TEST"})
+        self.assertEqual(d["quarterly"]["values"], {"epsBasic": [0.86]})
 
     def test_contact_hold_and_retry_after_survive_new_runners(self):
         with patch.dict("os.environ", {"SEC_USER_AGENT": ""}):
@@ -526,15 +534,7 @@ class OriginalQuarters(unittest.TestCase):
             directory = p / "financials"
             directory.mkdir()
             (directory / "index.json").write_text(
-                json.dumps(
-                    {
-                        "usSecGaps": {
-                            "items": {
-                                "NNN": {"gaps": {"no-filed-period": [f"q:{PR}/{NE}"]}}
-                            }
-                        }
-                    }
-                )
+                json.dumps({"usSecGaps": {"items": {"NNN": {"gaps": {"no-filed-period": [f"q:{PR}/{NE}"]}}}}})
             )
             (directory / "NNN.json").write_text(json.dumps(doc()))
             (p / f"sub-{CIK}").write_text(json.dumps(listing()))
@@ -543,25 +543,19 @@ class OriginalQuarters(unittest.TestCase):
                 z.writestr(f"CIK{CIK:010d}.json", json.dumps({"cik": CIK, "facts": {}}))
             archive = sec_client.FactsArchive(p / "facts.zip")
             self.addCleanup(archive.members.close)
-            actual = job.run(
-                directory, archive, {"NNN": str(CIK)}, job.Source(p), date(2026, 12, 26)
-            )
+            actual = job.run(directory, archive, {"NNN": str(CIK)}, job.Source(p), date(2026, 12, 26))
             self.assertEqual(actual["quarters"], 1)
             self.assertEqual(
                 json.loads((directory / "index.json").read_bytes())[job.KEY]["periods"],
                 "NNN",
             )
             saved = {x: x.read_bytes() for x in directory.iterdir()}
-            second = job.run(
-                directory, archive, {"NNN": str(CIK)}, job.Source(p), date(2026, 12, 26)
-            )
+            second = job.run(directory, archive, {"NNN": str(CIK)}, job.Source(p), date(2026, 12, 26))
             self.assertEqual(second["changedSymbols"], 0)
             self.assertEqual(saved, {x: x.read_bytes() for x in directory.iterdir()})
             # A truncated submissions response or absence of cached XML never calls a live network.
             with patch.object(job, "urlopen", side_effect=AssertionError("no HTTP")):
-                self.assertIsNone(
-                    job.Source(p).get("nonexistent", "unused", "application/xml")
-                )
+                self.assertIsNone(job.Source(p).get("nonexistent", "unused", "application/xml"))
 
 
 if __name__ == "__main__":

@@ -24,22 +24,14 @@ def quarters(doc):
     ends = block.get("end", [])
     actual = block.get("secEnd") or ends
     years, qs = block.get("fy") or [], block.get("fq") or []
-    if not len(actual) == len(years) == len(qs) == len(ends) or ends != sorted(
-        set(ends)
-    ):
+    if not len(actual) == len(years) == len(qs) == len(ends) or ends != sorted(set(ends)):
         return []
-    return [
-        (e, a or e, y, q) for e, a, y, q in zip(ends, actual, years, qs, strict=True)
-    ]
+    return [(e, a or e, y, q) for e, a, y, q in zip(ends, actual, years, qs, strict=True)]
 
 
 def holes(doc):
     rows = quarters(doc)
-    return [
-        (a, b)
-        for a, b in pairwise(rows)
-        if b[0] >= START and src.days(a[1], b[1]) > 125
-    ]
+    return [(a, b) for a, b in pairwise(rows) if b[0] >= START and src.days(a[1], b[1]) > 125]
 
 
 def labels(a, b):
@@ -69,11 +61,7 @@ def checked_split(doc, facts, fact):
     if not split["adjusted"]:
         return None
     # Two actually filed per-unit observations on opposite sides of the known unit split(s).
-    versions = [
-        r
-        for r in facts
-        if not r.member and (r.tag, r.start, r.end) == (fact.tag, fact.start, fact.end)
-    ]
+    versions = [r for r in facts if not r.member and (r.tag, r.start, r.end) == (fact.tag, fact.start, fact.end)]
     before = {r.value for r in versions if r.filed < later[0][0]}
     after = [r for r in versions if r.filed >= later[-1][0]]
     if len(before) != 1 or len({v.value for v in after}) != 1 or not after:
@@ -83,15 +71,11 @@ def checked_split(doc, facts, fact):
     return max(after, key=lambda r: (r.filed, r.accession))
 
 
-def supplement_units(doc, facts, multiple_listings=False, class_verified=None):
+def supplement_units(doc, facts, class_verified=None):
     """Already-filed basic/diluted unit earnings. Only empty cells and an identifiable common-unit class."""
-    if multiple_listings and not class_verified:
+    if not class_verified:
         return 0
-    tagged = [
-        r
-        for r in facts
-        if any(r.tag in tags for tags in src.LP.values()) and not r.member
-    ]
+    tagged = [r for r in facts if any(r.tag in tags for tags in src.LP.values()) and not r.member]
     if not tagged:
         return 0
     by_end = defaultdict(list)
@@ -106,9 +90,7 @@ def supplement_units(doc, facts, multiple_listings=False, class_verified=None):
         for i in range(len(ends) - 1, -1, -1):
             label = ends[i]
             end = (section.get("secEnd") or ends)[i] or label
-            prior = (
-                ((section.get("secEnd") or ends)[i - 1] or ends[i - 1]) if i else None
-            )
+            prior = ((section.get("secEnd") or ends)[i - 1] or ends[i - 1]) if i else None
             for field, tags in src.LP.items():
                 col = section["values"].get(field, [None] * len(ends))
                 if col[i] is not None:
@@ -119,39 +101,29 @@ def supplement_units(doc, facts, multiple_listings=False, class_verified=None):
                     if r.tag in tags
                     and lo <= src.days(r.start, r.end) <= hi
                     and (not annual or r.form.startswith("10-K"))
-                    and (
-                        not prior
-                        or src.days(prior, end) > hi + 14
-                        or src.days(prior, r.start) == 1
-                    )
+                    and (not prior or src.days(prior, end) > hi + 14 or src.days(prior, r.start) == 1)
                 ]
                 if not group or len({r.start for r in group}) != 1:
                     continue
-                newest = max(
-                    group, key=lambda r: (r.filed, r.accession, -tags.index(r.tag))
-                )
-                if (
-                    len({r.value for r in group if r.accession == newest.accession})
-                    != 1
-                ):
+                newest = max(group, key=lambda r: (r.filed, r.accession, -tags.index(r.tag)))
+                if len({r.value for r in group if r.accession == newest.accession}) != 1:
                     continue
                 chosen = checked_split(doc, group, newest)
                 if (
                     chosen is None
                     or fin.refuted(doc, kind, label, field, chosen.value)
-                    or (
-                        not any(e[0] > end for e in doc["split"]["events"])
-                        and len({r.value for r in group}) > 1
-                    )
+                    or (not any(e[0] > end for e in doc["split"]["events"]) and len({r.value for r in group}) > 1)
                 ):
                     continue
-                if multiple_listings and not class_verified(chosen):
+                proof = class_verified(chosen)
+                if not isinstance(proof, dict) or not proof:
                     continue
                 section["values"].setdefault(field, col)[i] = chosen.value
                 receipts = section.setdefault("filedUnitEps", [None] * len(ends))
                 receipts[i] = {
                     **(receipts[i] or {}),
                     field: {
+                        **proof,
                         "tag": chosen.tag,
                         "accession": chosen.accession,
                         "start": chosen.start,
@@ -169,17 +141,10 @@ def values_at(doc, facts, start, filing, multiple_listings):
     for field, tags in {**src.AMOUNTS, **src.PER_SHARE}.items():
         if field in src.PER_SHARE and multiple_listings:
             continue
-        offered = tuple(
-            t for t in tags if t in (doc.get("secConcepts") or {}).get(field, ())
-        )
+        offered = tuple(t for t in tags if t in (doc.get("secConcepts") or {}).get(field, ()))
         chosen = src.unique(facts, offered or tags, start, filing.end, filing.accession)
         # The sole ASC 606 fact can be fees/commissions rather than the issuer's total (banks/REITs).
-        if (
-            chosen
-            and field == "revenue"
-            and chosen.tag not in ("Revenues", "SalesRevenueNet")
-            and not offered
-        ):
+        if chosen and field == "revenue" and chosen.tag not in ("Revenues", "SalesRevenueNet") and not offered:
             q = doc.get("quarterly") or {}
             anchors = {
                 end: val
@@ -202,9 +167,7 @@ def values_at(doc, facts, start, filing, multiple_listings):
                 chosen = None
         if chosen and field in src.PER_SHARE:
             chosen = checked_split(doc, facts, chosen)
-        if chosen and not fin.refuted(
-            doc, "quarterly", filing.end, field, chosen.value
-        ):
+        if chosen and not fin.refuted(doc, "quarterly", filing.end, field, chosen.value):
             result[field], selected[field] = chosen.value, chosen.tag
     return result, selected
 
@@ -343,11 +306,7 @@ def correct_duration(doc, cf, cik):
                 and versions.value == actual.value
                 and actual.value != old
                 and not any(
-                    x.value == old
-                    for x in cf
-                    if x.tag in src.AMOUNTS["revenue"]
-                    and x.end == end
-                    and x.start == start
+                    x.value == old for x in cf if x.tag in src.AMOUNTS["revenue"] and x.end == end and x.start == start
                 )
                 and not fin.refuted(doc, "quarterly", label, "revenue", actual.value)
             ):
@@ -395,13 +354,7 @@ def cumulative(facts, prev, end, fq, accession):
                 continue
             before = src.unique(facts, (r.tag,), r.start, prev, r.accession)
             after = src.unique(facts, (r.tag,), r.start, end, r.accession)
-            if (
-                before
-                and after
-                and MIN_Q * (fq - 1) - 1
-                <= src.days(r.start, prev)
-                <= MAX_Q * (fq - 1) - 1
-            ):
+            if before and after and MIN_Q * (fq - 1) - 1 <= src.days(r.start, prev) <= MAX_Q * (fq - 1) - 1:
                 choices.append((after.value - before.value, r.tag))
         if len({v for v, _ in choices}) == 1:
             out[name], tags[name] = choices[0]
@@ -456,9 +409,7 @@ def protect_scope(doc, original, filing):
                 or annual - other.value != old
             ):
                 continue
-            own = src.unique(
-                original, (other.tag,), other.start, prior, other.accession
-            )
+            own = src.unique(original, (other.tag,), other.start, prior, other.accession)
             if not own or own.value == other.value:
                 continue
             doc["quality"].setdefault("revisions", []).append(
@@ -507,8 +458,7 @@ def cf_filings(cf, cik, a, b):
         if (
             not a[1] < r.end < b[1]
             or not 0 < src.days(r.end, r.filed) <= 110
-            or (r.fy, r.fp)
-            not in {(y, "FY" if q == 4 else f"Q{q}") for y, q in labels(a, b)}
+            or (r.fy, r.fp) not in {(y, "FY" if q == 4 else f"Q{q}") for y, q in labels(a, b)}
             or r.form not in ("10-Q", "10-K")
             or r.form == "10-K"
             and r.fp != "FY"
@@ -541,7 +491,7 @@ def local_complete(doc, cf, cik, multi):
     return True
 
 
-def recover(doc, cf, listing, read_original, multi=False, cik=None):
+def recover(doc, cf, listing, read_original, multi=False, cik=None, *, _only=None):
     """Mutate only after evidence passes. Source skips/errors never become filing-absence confirmations."""
     counts, reasons, absent = Counter(), {}, {}
     cik = cik or (listing.rows[0].cik if listing.valid and listing.rows else None)
@@ -558,31 +508,25 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None):
                 originals[f.accession] = None
         return originals[f.accession]
 
+    processed = set()
     for a, b in holes(doc):
         target = f"q:{a[0]}/{b[0]}"
+        if _only is not None and target not in _only:
+            continue
+        processed.add(target)
         expected = labels(a, b)
         if not expected:
             reasons[target] = "calendar-change"
             continue
         filings = defaultdict(list)
-        entries = (
-            listing.rows if listing.valid else cf_filings(cf, cik, a, b) if cik else []
-        )
+        entries = listing.rows if listing.valid else cf_filings(cf, cik, a, b) if cik else []
         for f in entries:
             if a[1] < f.end < b[1]:
                 filings[f.end].append(f)
-        later, issuances = (
-            comparative_dates(cf, listing, a[1], b[1])
-            if len(filings) < len(expected)
-            else ({}, {})
-        )
+        later, issuances = comparative_dates(cf, listing, a[1], b[1]) if len(filings) < len(expected) else ({}, {})
         dates = set(filings) | set(later)
         if len(dates) != len(expected):
-            if (
-                not filings
-                and all(fq != 4 for _, fq in expected)
-                and listing.no_quarter(a[1], b[1])
-            ):
+            if not dates and all(fq != 4 for _, fq in expected) and listing.no_quarter(a[1], b[1]):
                 reasons[target] = "no-filed-period"
                 absent[target] = {
                     "cik": listing.rows[0].cik,
@@ -605,9 +549,7 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None):
             prev, end = ends[j - 1 : j + 1]
             if end not in filings:
                 start = src.plus(prev, 1)
-                values, chosen, proofs = comparative_row(
-                    doc, later[end], issuances, start, end, multi
-                )
+                values, chosen, proofs = comparative_row(doc, later[end], issuances, start, end, multi)
                 if not {"netIncome", "revenue"} & values.keys():
                     reasons[target] = "filing-list-pending"
                     continue
@@ -629,9 +571,7 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None):
                     {"end": end, "values": values, "extra": {RECEIPT: receipt}},
                     {"fy": fy, "fq": fq},
                 )
-                counts.update(
-                    {"companyfacts-comparative": 1, "quarters": 1, "cells": len(values)}
-                )
+                counts.update({"companyfacts-comparative": 1, "quarters": 1, "cells": len(values)})
                 continue
             # Never use an older 10-Q in place of an amendment or transition report.
             fs = filings[end]
@@ -658,15 +598,13 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None):
                 instance = read(f)
                 if instance is not None:
                     facts, focus = instance
-                    if focus.get("DocumentFiscalYearFocus") != str(fy) or focus.get(
-                        "DocumentFiscalPeriodFocus"
-                    ) != ("FY" if fq == 4 else f"Q{fq}"):
+                    if focus.get("DocumentFiscalYearFocus") != str(fy) or focus.get("DocumentFiscalPeriodFocus") != (
+                        "FY" if fq == 4 else f"Q{fq}"
+                    ):
                         reasons[target] = "calendar-change"
                         continue
                     xml_values, xml_tags = values_at(doc, facts, start, f, multi)
-                    if any(
-                        k in values and values[k] != v for k, v in xml_values.items()
-                    ):
+                    if any(k in values and values[k] != v for k, v in xml_values.items()):
                         reasons[target] = "conflict"
                         continue
                     values.update(xml_values)
@@ -704,7 +642,23 @@ def recover(doc, cf, listing, read_original, multi=False, cik=None):
             counts["quarters"] += 1
             counts["cells"] += len(values)
             counts[method] += 1
-    pending = wrong_scope_candidates(doc)
+    if counts["quarters"]:
+        # A recovered row can split an old multi-quarter gap. Re-evaluate the narrower intervals now,
+        # rather than publishing stale bounds in usSecGaps and silently changing the index on the next run.
+        remaining = {f"q:{a[0]}/{b[0]}" for a, b in holes(doc)}
+        shrinking = {
+            k
+            for k in remaining - processed
+            if any(a[2 : a.index("/")] <= k[2 : k.index("/")] and k.split("/")[1] <= a.split("/")[1] for a in processed)
+        }
+        reasons = {k: v for k, v in reasons.items() if k in remaining}
+        absent = {k: v for k, v in absent.items() if k in remaining}
+        if shrinking:
+            extra, why, proven_absent = recover(doc, cf, listing, read_original, multi, cik, _only=shrinking)
+            counts.update(extra)
+            reasons.update(why)
+            absent.update(proven_absent)
+    pending = wrong_scope_candidates(doc) if _only is None else []
     # Only the company's next comparable Q3 can establish which prior-year YTD was subtracted.
     for _, end, _, _ in pending:
         for f in sorted(listing.rows, key=lambda f: (f.end, f.filed), reverse=True):

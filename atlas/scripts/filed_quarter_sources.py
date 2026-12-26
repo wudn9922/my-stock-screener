@@ -237,8 +237,7 @@ def parse_xml(blob, filing):
             re.fullmatch(r"\{https?://xbrl\.sec\.gov/dei/[^/]+", ns)
             and end == filing.end
             and not member
-            and tag
-            in ("DocumentType", "DocumentPeriodEndDate", "DocumentFiscalPeriodFocus", "DocumentFiscalYearFocus")
+            and tag in ("DocumentType", "DocumentPeriodEndDate", "DocumentFiscalPeriodFocus", "DocumentFiscalYearFocus")
         ):
             focus.setdefault(tag, set()).add(node.text)
         if not re.fullmatch(r"\{https?://fasb\.org/us-gaap/[^/]+", ns) and not re.fullmatch(
@@ -279,7 +278,7 @@ def common_lp_symbol(blob, filing, symbol):
     try:
         parse_xml(blob, filing)  # identity, form, DEI end and decoding validated first
     except (ValueError, ET.ParseError):
-        return False
+        return None
     root = ET.fromstring(blob)
     valid = {
         ctx.get("id")

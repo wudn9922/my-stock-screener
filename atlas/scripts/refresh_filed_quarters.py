@@ -104,22 +104,53 @@ class Source:
 
 
 class ClassCheck:
-    def __init__(self, source, cik, key):
+    """SEC cover class *at the economic period and at the source filing*, not just a unique ticker in today's map."""
+
+    def __init__(self, source, cik, key, certificates):
         self.source, self.cik, self.key = source, cik, key
-        self.filings, self.verified = None, {}
+        self.filings, self.by_end, self.certificates = None, {}, certificates
+
+    def issuer_class(self, filing):
+        key = f"{self.cik}/{self.key}/{filing.accession}"
+        if key in self.certificates:
+            return self.certificates[key]
+        if not self.source.cache and (self.source.held or self.source.n >= 4):
+            return False  # reserve at least twelve live requests for other lanes
+        blob = self.source.original(filing)
+        result = src.common_lp_symbol(blob, filing, self.key)
+        if result is not None:
+            # A validated immutable original can confirm or rule out the class. A failed fetch cannot.
+            self.certificates[key] = result
+            if len(self.certificates) > 512:
+                del self.certificates[next(iter(self.certificates))]
+        return bool(result)
 
     def __call__(self, fact):
-        if fact.accession in self.verified:
-            return self.verified[fact.accession]
-        if not self.source.cache and self.source.n >= 4:
-            return False  # reserve at least 12 HTTP slots for missing statements
         if self.filings is None:
+            if not self.source.cache and (self.source.held or self.source.n >= 4):
+                return None
             listed = self.source.listing(self.cik)
             self.filings = {f.accession: f for f in listed.rows if listed.valid and src.PRIMARY.fullmatch(f.primary)}
+            for f in listed.rows:
+                self.by_end.setdefault(f.end, []).append(f)
         f = self.filings.get(fact.accession)
-        ok = bool(f and src.common_lp_symbol(self.source.original(f), f, self.key))
-        self.verified[fact.accession] = ok
-        return ok
+        if not f or f.form != fact.form or f.filed != fact.filed or not self.issuer_class(f):
+            return None
+        period = f
+        if f.end != fact.end:
+            options = self.by_end.get(fact.end) or []
+            if len(options) != 1 or options[0].form not in ("10-Q", "10-K"):
+                return None  # no original or amendment/transition; cannot carry predecessor units across
+            period = options[0]
+            if period.accession not in self.filings or not self.issuer_class(period):
+                return None
+        return {
+            "symbol": self.key,
+            "securityClass": "common-partnership-units",
+            "classSource": f.url(),
+            "periodClassSource": period.url(),
+            "periodClassAccession": period.accession,
+        }
 
 
 def cycle(values, after):
@@ -132,6 +163,7 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
     index = json.loads(index_path.read_bytes())
     state = index.get(KEY) or {}
     next_state = {**state, "version": 1}
+    certificates = dict(state.get("unitClassProofsV1") or {})
     earlier = index.get(SEC_MARKET_ROTATION_KEY) or {}
     held_today = source.cache is None and (
         float(state.get("notBefore", 0)) > time.time()
@@ -189,13 +221,11 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                             # Only these tags can explain a stored direct/YTD mismatch. Other hundreds of
                             # thousands of issuer facts do not need numeric or date conversion.
                             relevant = raw if is_lp else {k: raw[k] for k in src.AMOUNTS["revenue"] if k in raw}
-                            facts = src.company_facts(
-                                {"cik": payload.get("cik"), "facts": {"us-gaap": relevant}}, cik
-                            )
+                            facts = src.company_facts({"cik": payload.get("cik"), "facts": {"us-gaap": relevant}}, cik)
                             counters["durationCorrections"] += recovery.correct_duration(doc, facts, cik)
                         if is_lp:
-                            verify = ClassCheck(source, cik, key)
-                            n = recovery.supplement_units(doc, facts, multiple[mapping[key]] > 1, verify)
+                            verify = ClassCheck(source, cik, key, certificates)
+                            n = recovery.supplement_units(doc, facts, verify)
                             counters["unitCells"] += n
                             if n:
                                 lp_symbols.add(key)
@@ -212,7 +242,7 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                     counters, reasons, absence = recovery.recover(doc, facts, listing, source.original, multi, cik)
                     if counters["quarters"]:
                         quarter_symbols.add(key)
-                        added_units = recovery.supplement_units(doc, facts, multi)
+                        added_units = recovery.supplement_units(doc, facts, ClassCheck(source, cik, key, certificates))
                         if added_units:
                             counters["unitCells"] += added_units
                             lp_symbols.add(key)
@@ -271,6 +301,8 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
             if not all_issuers:
                 next_state[lane] = key
     if not all_issuers:
+        if certificates:
+            next_state["unitClassProofsV1"] = certificates
         index[KEY] = next_state
     if json.loads(index_path.read_bytes()) != index:
         write_atomic(str(index_path), index)
