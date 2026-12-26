@@ -1493,3 +1493,8 @@
 {"kind":"workflow","id":"nightly-market-slices.yml","status":"skipped","lastSuccessAt":"2026-12-25T15:59:37+00:00","reasonCode":"run-observed","observedAt":"2026-12-26T04:22:23.616844+00:00"}
 {"kind":"workflow","id":"breadth-calibration.yml","status":"skipped","lastSuccessAt":"2026-12-25T15:59:29+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T04:22:23.616844+00:00"}
 {"kind":"workflow","id":"startup-failure-watchdog.yml","status":"success","lastSuccessAt":"2026-12-26T01:46:08+00:00","reasonCode":"schedule-ok","observedAt":"2026-12-26T04:22:23.616844+00:00"}
+{"kind":"source","id":"world-usdtwd","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T05:32:33.059412+00:00"}
+{"kind":"source","id":"world-usdjpy","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T05:32:33.059412+00:00"}
+{"kind":"source","id":"world-eurusd","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T05:32:33.059412+00:00"}
+{"kind":"source","id":"world-usdcny","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T05:32:33.059412+00:00"}
+{"kind":"source","id":"world-usdkrw","status":"stale","reasonCode":"upstream-retained","lastSuccessAt":"2026-12-24","observedAt":"2026-12-26T05:32:33.059412+00:00"}
