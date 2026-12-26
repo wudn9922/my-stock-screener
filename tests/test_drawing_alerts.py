@@ -752,8 +752,90 @@ class StoreFilterTest(unittest.TestCase):
         self.assertEqual((method, table), ("GET", "chart_drawings"))
         self.assertEqual(params["line_user_id"], "eq.U123")
         self.assertEqual(params["timeframe"], "eq.atlas")
-        self.assertEqual(params["limit"], "2000")
+        self.assertEqual(params["limit"], "1000")
+        self.assertEqual(params["order"], "ticker.asc")
         self.assertEqual(params["select"], "ticker,drawings,updated_at")
+
+    def page_store(self, rows, key, fail_after=None):
+        store = self.make_store([])
+
+        def request(method, table, *, params=None, **_kwargs):
+            store.calls.append((method, table, params))
+            self.assertEqual(params.get("line_user_id"), "eq.U123")
+            if method != "GET":
+                return None
+            self.assertEqual(params["order"], f"{key}.asc")
+            if table == "chart_drawings":
+                self.assertEqual(params["timeframe"], "eq.atlas")
+            after = params.get(key)
+            if after is not None and after == fail_after:
+                raise SupabaseRequestError("second page failed", status_code=503)
+            limit = int(params["limit"])
+            self.assertLessEqual(limit, 1000)
+            ordered = sorted(rows, key=lambda row: row[key])
+            if after is not None:
+                self.assertTrue(after.startswith("gt."))
+                value = after.removeprefix("gt.")
+                if key == "id":
+                    value = int(value)
+                ordered = [row for row in ordered if row[key] > value]
+            return ordered[:limit]
+
+        store._request = request
+        return store
+
+    def test_atlas_drawing_pages_and_overflow(self):
+        for count, expected_limits in (
+            (999, [1000]), (1000, [1000, 1000]), (1001, [1000, 1000]),
+            (2000, [1000, 1000, 1]), (2001, [1000, 1000, 1]),
+        ):
+            with self.subTest(count=count):
+                rows = [{"ticker": f"X{i:04d}", "drawings": []} for i in range(count)]
+                store = self.page_store(rows[::-1], "ticker")
+                if count > 2000:
+                    with self.assertRaisesRegex(SupabaseRequestError, "超過 2000 筆"):
+                        store.get_atlas_drawings()
+                else:
+                    self.assertEqual(store.get_atlas_drawings(), rows)
+                self.assertEqual([int(call[2]["limit"]) for call in store.calls], expected_limits)
+                self.assertEqual([call[2].get("ticker") for call in store.calls],
+                                 [None, "gt.X0999", "gt.X1999"][:len(expected_limits)])
+
+    def test_second_drawing_page_failure_returns_no_list(self):
+        rows = [{"ticker": f"X{i:04d}"} for i in range(1001)]
+        store = self.page_store(rows, "ticker", fail_after="gt.X0999")
+        with self.assertRaisesRegex(SupabaseRequestError, "second page failed"):
+            store.get_atlas_drawings()
+        self.assertEqual(len(store.calls), 2)
+        for bad_response in (None, {"data": []}, [{"ticker": "X0999"}]):
+            with self.subTest(bad_response=bad_response):
+                store = self.make_store([rows[:1000], bad_response])
+                with self.assertRaises(SupabaseRequestError):
+                    store.get_atlas_drawings()
+
+    def test_drawing_states_and_cleanup_read_beyond_1000(self):
+        rows = [{"id": i, "ticker": f"X{i:04d}"} for i in range(1, 1002)]
+        store = self.page_store(rows, "id")
+        self.assertEqual(store.get_drawing_states(), rows)
+        self.assertTrue(all(call[2]["group_id"] == "eq.atlas_lines" for call in store.calls))
+        self.assertEqual(store.calls[1][2]["id"], "gt.1000")
+
+        store = self.page_store(rows, "id")
+        self.assertEqual(store.prune_drawing_states({row["ticker"] for row in rows[:-1]}), 1)
+        self.assertEqual([c[0] for c in store.calls], ["GET", "GET", "DELETE"])
+        self.assertEqual(store.calls[-1][2]["id"], "in.(1001)")
+
+    def test_cleanup_never_deletes_anything_if_page_two_fails(self):
+        rows = [{"id": i, "ticker": f"X{i:04d}", "group_id": "us_g1", "ma_period": 20}
+                for i in range(1, 1002)]
+        store = self.page_store(rows, "id", fail_after="gt.1000")
+        with self.assertRaises(SupabaseRequestError):
+            store.get_drawing_states()
+        with self.assertRaises(SupabaseRequestError):
+            store.prune_drawing_states({"X0001"})
+        with self.assertRaises(SupabaseRequestError):
+            store.prune_orphan_states([{"group_id": "us_g1", "ticker": "X0001", "ma_list": [20]}])
+        self.assertEqual([c[0] for c in store.calls], ["GET"] * 6)
 
     def test_prune_drawing_states(self):
         store = self.make_store([[

@@ -49,15 +49,29 @@ async function status(db: Db, owner: string) {
     .select('broker,received_at,report_date,status,trades,processed_at').eq('line_user_id', owner)
     .order('processed_at', { ascending: false }).limit(20);
   if (error) throw missingTable(error) ? unavailable() : new HoldingsError(503, '對帳單同步暫時無法使用。');
-  const { data: pending, error: pendingError } = await db.from('atlas_statement_trades')
-    .select('broker,market').eq('line_user_id', owner).is('applied_at', null).limit(1000);
-  if (pendingError) throw new HoldingsError(503, '對帳單同步暫時無法使用。');
+  const pending = () => db.from('atlas_statement_trades')
+    .select('trade_key', { count: 'exact', head: true }).eq('line_user_id', owner).is('applied_at', null);
+  const exactCount = async (query: ReturnType<typeof pending>) => {
+    const { count, error } = await query;
+    if (error || count === null || !Number.isSafeInteger(count) || count < 0)
+      throw new HoldingsError(503, '對帳單同步暫時無法使用。');
+    return count;
+  };
+  // The SQL CHECK constraints bound broker and market, including legacy KGI.
+  // Count the disjoint linked/unlinked scopes; never subtract across separate reads.
+  const unlinkedScopes = ['cathay', 'sinopac', 'kgi'].flatMap(broker =>
+    ['TW', 'US'].filter(market => !current.some(l => l.broker === broker && l.market === market))
+      .map(market => `and(broker.eq.${broker},market.eq.${market})`));
+  const [counts, unlinkedPending] = await Promise.all([
+    Promise.all(current.map(l => exactCount(pending().eq('broker', l.broker).eq('market', l.market)))),
+    !current.length ? exactCount(pending())
+      : unlinkedScopes.length ? exactCount(pending().or(unlinkedScopes.join(','))) : 0,
+  ]);
   return {
-    links: current.map((l) => ({
-      accountId: l.account_id, broker: l.broker, market: l.market,
-      pending: (pending ?? []).filter((p) => p.broker === l.broker && p.market === l.market).length,
+    links: current.map((l, i) => ({
+      accountId: l.account_id, broker: l.broker, market: l.market, pending: counts[i],
     })),
-    unlinkedPending: (pending ?? []).filter((p) => !current.some((l) => l.broker === p.broker && l.market === p.market)).length,
+    unlinkedPending,
     messages: (messages ?? []).map((m) => ({
       broker: m.broker, receivedAt: m.received_at, reportDate: m.report_date, status: m.status, trades: m.trades, processedAt: m.processed_at,
     })),

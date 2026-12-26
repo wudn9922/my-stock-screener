@@ -15,16 +15,26 @@ function fakeDb(accounts: { id: string; kind: string }[], applyStatus: Row = { s
   const query = (table: string) => {
     const filters: ((row: Row) => boolean)[] = [];
     let mode: 'select' | 'delete' = 'select';
+    let head = false;
     const run = () => {
       const rows = tables[table]!.filter((row) => filters.every((f) => f(row)));
       if (mode === 'delete') tables[table] = tables[table]!.filter((row) => !rows.includes(row));
-      return Promise.resolve({ data: rows, error: null });
+      return Promise.resolve({ data: head ? null : rows.slice(0, 1000), count: head ? rows.length : null, error: null });
     };
     const builder: Record<string, unknown> = {
-      select: () => builder,
+      select: (_columns: string, options?: { head?: boolean; count?: string }) => {
+        head = options?.head === true && options.count === 'exact';
+        return builder;
+      },
       delete: () => ((mode = 'delete'), builder),
       eq: (key: string, value: unknown) => (filters.push((row) => row[key] === value), builder),
       is: (key: string, value: unknown) => (filters.push((row) => (row[key] ?? null) === value), builder),
+      or: (logic: string) => {
+        const pairs = [...logic.matchAll(/and\(broker\.eq\.(\w+),market\.eq\.(TW|US)\)/g)];
+        expect(pairs.length).toBeGreaterThan(0);
+        filters.push(row => pairs.some(([, broker, market]) => row.broker === broker && row.market === market));
+        return builder;
+      },
       order: () => builder,
       limit: () => builder,
       upsert: (row: Row) => {
@@ -111,6 +121,20 @@ describe('e-mail statement sync bridge', () => {
       .toEqual({ status: 'oversell', applied: 0, snapshots: 0, missingCost: 0, symbol: 'UHS', tradeDate: '2026-11-19' });
     expect(await handle(db, owner, owner, { action: 'holdings.statement.unlink', accountId: us })).toEqual({ unlinked: true });
     expect(tables.atlas_statement_links).toEqual([]);
+  });
+
+  it('counts over 1,000 pending trades without counting other owners or booked rows', async () => {
+    const { db, tables } = fakeDb(accounts);
+    tables.atlas_statement_links.push({ line_user_id: owner, account_id: us, broker: 'cathay', market: 'US' });
+    tables.atlas_statement_trades.push(
+      ...Array.from({ length: 1001 }, () => ({ line_user_id: owner, broker: 'cathay', market: 'US', applied_at: null })),
+      ...Array.from({ length: 1002 }, () => ({ line_user_id: owner, broker: 'kgi', market: 'TW', applied_at: null })),
+      { line_user_id: owner, broker: 'cathay', market: 'US', applied_at: '2026-12-20T00:00:00Z' },
+      { line_user_id: 'U' + 'b'.repeat(32), broker: 'kgi', market: 'TW', applied_at: null },
+    );
+    const status = await handle(db, owner, owner, { action: 'holdings.statement.status' });
+    expect(status.links).toEqual([{ accountId: us, broker: 'cathay', market: 'US', pending: 1001 }]);
+    expect(status.unlinkedPending).toBe(1002);
   });
 
   it('skips data blocked as out of order only for a linked account and reports what was skipped', async () => {

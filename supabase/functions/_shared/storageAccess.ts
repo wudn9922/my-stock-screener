@@ -1,4 +1,5 @@
 import { ACCOUNT_KEY_PATTERN, LINE_USER_ID_PATTERN } from './accountKeys.ts';
+import { readBoundedPages } from './readBoundedPages.ts';
 /** Server-only account storage policy. A verified account identity is required by callers. */
 export const DEFAULT_ADMIN_LINE_ID = "Ua0037dbd5037b64fc76804c60520ad76";
 
@@ -34,6 +35,7 @@ interface PolicyResult {
 interface PolicyQuery extends PromiseLike<PolicyResult> {
   select(columns: string, options?: { count?: "exact"; head?: boolean }): PolicyQuery;
   eq(column: string, value: unknown): PolicyQuery;
+  gt(column: string, value: string): PolicyQuery;
   order(column: string, options?: { ascending?: boolean }): PolicyQuery;
   limit(value: number): PolicyQuery;
   maybeSingle(): PolicyQuery;
@@ -119,10 +121,21 @@ export function requireStorageAdmin(userId: string, adminId: string) {
 
 export async function listStorageGrants(database: PolicyDatabase, userId: string, adminId: string): Promise<StorageGrant[]> {
   requireStorageAdmin(userId, adminId);
-  const { data, error } = await table(database).select(COLUMNS).order("updated_at", { ascending: false }).limit(MAX_STORAGE_GRANTS + 1);
-  if (error) throw missingTable(error) ? migrationRequired() : unavailable();
-  if (!Array.isArray(data) || data.length > MAX_STORAGE_GRANTS) throw unavailable();
-  const rows = data.map(grant);
+  let data: PolicyRow[] | null;
+  try {
+    data = await readBoundedPages<PolicyRow>(MAX_STORAGE_GRANTS, row => row.line_user_id, async (after, limit) => {
+      // The primary key remains stable when a grant's mode or revision changes.
+      let query = table(database).select(COLUMNS).order("line_user_id", { ascending: true });
+      if (after !== undefined) query = query.gt("line_user_id", after);
+      const { data, error } = await query.limit(limit);
+      if (error) throw missingTable(error) ? migrationRequired() : unavailable();
+      return Array.isArray(data) ? data : null;
+    });
+  } catch (error) {
+    throw error instanceof StorageAccessError ? error : unavailable();
+  }
+  if (data === null) throw unavailable();
+  const rows = data.map(grant).sort((left, right) => Date.parse(right.revision) - Date.parse(left.revision));
   if (!rows.some((row) => row.userId === adminId))
     rows.unshift({ userId: adminId, label: "管理員", storageMode: "cloud", revision: "owner-default" });
   return rows;

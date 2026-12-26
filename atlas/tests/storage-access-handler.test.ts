@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { transformSync } from 'esbuild';
 import { describe, expect, it } from 'vitest';
 import * as policy from '../../supabase/functions/_shared/storageAccess';
+import { readBoundedPages } from '../../supabase/functions/_shared/readBoundedPages';
 import * as watchlists from '../../supabase/functions/user-settings/watchlists';
 import * as lineHandoff from '../../supabase/functions/_shared/lineLoginHandoff';
 import * as deviceSession from '../../supabase/functions/_shared/deviceSession';
@@ -34,6 +35,8 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
   const rows: Record<string, Row[]> = structuredClone({ atlas_storage_access: [], groups: [], stocks: [], atlas_watchlists: [], chart_drawings: [], index_configs: [], ...seed });
   const calls: { table: string; operation: string; filters: [string, unknown][] }[] = [];
   const selects: { table: string; columns: string }[] = [];
+  const pageReads: { table: string; order: string; limit: number; after?: string }[] = [];
+  const failedPages = new Set<string>();
   const rpcCalls: { name: string; parameters: Row }[] = [];
   // Hash → owner, as public.atlas_device_session keeps it (no raw tokens).
   const deviceSessions = new Map<string, string>();
@@ -97,12 +100,17 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
       calls.push(entry);
       const predicates: ((row: Row) => boolean)[] = [];
       let head = false, single = false, limit = Infinity;
-      let value: Row = {};
+      let value: Row = {}, order: string | undefined, after: string | undefined;
       const query = {
         select: (columns: string, options?: { head?: boolean }) => { selects.push({ table, columns }); head = options?.head ?? false; return query; },
         eq: (key: string, expected: unknown) => { entry.filters.push([key, expected]); predicates.push(row => row[key] === expected); return query; },
         neq: (key: string, expected: unknown) => { predicates.push(row => row[key] !== expected); return query; },
-        order: () => query,
+        gt: (key: string, expected: string) => {
+          after = expected;
+          predicates.push(row => String(row[key]) > expected);
+          return query;
+        },
+        order: (key: string) => { order = key; return query; },
         limit: (count: number) => { limit = count; return query; },
         maybeSingle: () => { single = true; return query; },
         single: () => { single = true; return query; },
@@ -112,6 +120,11 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
         delete: () => { entry.operation = 'delete'; return query; },
         then: (resolve: (result: Result) => unknown) => {
           if (table === policy.STORAGE_ACCESS_TABLE && policyError) return Promise.resolve(resolve({ data: null, error: policyError }));
+          if (entry.operation === 'read' && order && Number.isFinite(limit)) {
+            pageReads.push({ table, order, limit, after });
+            if (failedPages.has(table + ':' + after))
+              return Promise.resolve(resolve({ data: null, error: { code: '08006' } }));
+          }
           const records = rows[table as keyof typeof rows];
           if (!records) throw new Error(`Unexpected table ${table}`);
           let matched = records.filter(row => predicates.every(predicate => predicate(row)));
@@ -123,13 +136,17 @@ function database(seed: Record<string, Row[]> = {}, policyError: DbError | null 
           } else if (entry.operation === 'delete') {
             matched.forEach(row => records.splice(records.indexOf(row), 1));
           }
-          return Promise.resolve(resolve({ data: head ? null : single ? (matched[0] ?? null) : structuredClone(matched.slice(0, limit)), error: null, count: matched.length }));
+          if (order && Number.isFinite(limit)) {
+            const field = order;
+            matched.sort((left, right) => String(left[field]) < String(right[field]) ? -1 : Number(String(left[field]) !== String(right[field])));
+          }
+          return Promise.resolve(resolve({ data: head ? null : single ? (matched[0] ?? null) : structuredClone(matched.slice(0, Math.min(limit, 1000))), error: null, count: matched.length }));
         },
       };
       return query;
     },
   };
-  return { db, rows, calls, selects, rpcCalls, deviceSessions, portfolios };
+  return { db, rows, calls, selects, pageReads, failedPages, rpcCalls, deviceSessions, portfolios };
 }
 
 function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Record<string, Row[]> = {}, policyError: DbError | null = null, verified = true, monitorOwner?: string,
@@ -141,7 +158,7 @@ function handler(kind: 'user-settings' | 'chart-drawings', user = A, seed: Recor
   const source = readFileSync(new URL(`../../supabase/functions/${kind}/index.ts`, import.meta.url), 'utf8').replace(/^import .*;\r?\n/gm, '');
   runInNewContext(transformSync(source, { loader: 'ts', target: 'es2022', format: 'cjs' }).code, {
     ...policy, ...watchlists, ...lineHandoff, ...accountIdentity, ...accountSearch, ...deviceSession, ...lineIdToken, ...holdings,
-    ...breakoutLine, WebPushError, handleTradeReview: (...args: Parameters<typeof handleTradeReview>) => handleTradeReview(args[0], args[1], args[2],
+    ...breakoutLine, readBoundedPages, WebPushError, handleTradeReview: (...args: Parameters<typeof handleTradeReview>) => handleTradeReview(args[0], args[1], args[2],
       (name) => ai && args[3](name), async (url, init) => ai!(String(url), init!)),
     Deno: { env: { get: (key: string) => key === 'ADMIN_LINE_USER_ID' ? OWNER : key === 'ATLAS_BREAKOUT_MONITOR_OWNER' ? monitorOwner : key === 'ATLAS_FIXED_PARAMETERS_ENABLED' ? '1' : 'offline-test-only' }, serve: (callback: typeof serve) => { serve = callback; } },
     createClient: () => fixture.db,
@@ -415,6 +432,71 @@ describe('storage authorization is enforced by deployed private-data handlers', 
       expect(response.status).toBe(200);
       expect(fixture.rows.chart_drawings.at(-1)).toMatchObject({ line_user_id: A, ticker: 'NVDA' });
     }
+  });
+
+  it.each([
+    [999, [1000]], [1000, [1000, 1000]], [1001, [1000, 1000]], [2000, [1000, 1000, 1]], [2001, [1000, 1000, 1]],
+  ] as const)('reads %i draw rows or returns an explicit limit error, never a partial list', async (count, limits) => {
+    const ticker = (i: number) => 'X' + String(i).padStart(4, '0');
+    const own = Array.from({ length: count }, (_, i) =>
+      ({ line_user_id: A, ticker: ticker(i), timeframe: 'atlas', drawings: [{ id: 'own' }], updated_at: REVISION }));
+    const fixture = handler('chart-drawings', A, { atlas_storage_access: [grant(A, 'cloud')], chart_drawings: [
+      { ...own[0]!, line_user_id: B, ticker: 'OTHER' },
+      { ...own[0]!, timeframe: '1d', ticker: 'LEGACY' },
+      ...own.slice().reverse(),
+    ] });
+    const result = await fixture.request({ action: 'atlas.list', line_user_id: B });
+    if (count <= 2000) {
+      expect(result).toMatchObject({ status: 200, body: { ok: true } });
+      expect(result.body.records.map((row: { symbol: string }) => row.symbol)).toEqual(own.map(row => row.ticker));
+    } else {
+      expect(result).toMatchObject({ status: 409, body: { ok: false, code: 'ATLAS_DRAWINGS_LIMIT' } });
+      expect(result.body).not.toHaveProperty('records');
+    }
+    expect(fixture.pageReads.map(({ limit }) => limit)).toEqual(limits);
+    expect(fixture.pageReads.map(({ order, after }) => [order, after])).toEqual(
+      limits.map((_, i) => ['ticker', i === 0 ? undefined : ticker(1000 * i - 1)]),
+    );
+    const reads = fixture.calls.filter(call => call.table === 'chart_drawings');
+    expect(reads).toHaveLength(limits.length);
+    expect(reads.every(call => call.filters.some(([key, value]) => key === 'line_user_id' && value === A)
+      && call.filters.some(([key, value]) => key === 'timeframe' && value === 'atlas'))).toBe(true);
+  });
+
+  it('rejects the entire draw list when page two fails', async () => {
+    const fixture = handler('chart-drawings', A, { atlas_storage_access: [grant(A, 'cloud')], chart_drawings:
+      Array.from({ length: 1001 }, (_, i) => ({
+        line_user_id: A, ticker: 'X' + String(i).padStart(4, '0'), timeframe: 'atlas', drawings: [], updated_at: REVISION,
+      })),
+    });
+    fixture.failedPages.add('chart_drawings:X0999');
+    const result = await fixture.request({ action: 'atlas.list' });
+    expect(result).toMatchObject({ status: 500, body: { ok: false } });
+    expect(result.body).not.toHaveProperty('records');
+    expect(fixture.pageReads).toHaveLength(2);
+  });
+
+  it.each([2000, 2001])('lists user storage grants up to 2000 and detects %i rows', async count => {
+    const rows = Array.from({ length: count }, (_, i) => grant('U' + i.toString(16).padStart(32, '0'), 'device'));
+    const fixture = handler('user-settings', OWNER, { atlas_storage_access: rows });
+    const response = await fixture.request({ action: 'admin.access.list' });
+    expect(fixture.pageReads.map(row => row.limit)).toEqual([1000, 1000, 1]);
+    if (count === 2000) {
+      expect(response.status).toBe(200);
+      expect(response.body.data.map((row: { userId: string }) => row.userId)).toEqual([OWNER, ...rows.map(row => row.line_user_id)]);
+    } else {
+      expect(response).toMatchObject({ status: 503, body: { ok: false } });
+      expect(response.body).not.toHaveProperty('data');
+    }
+  });
+
+  it('does not return a partial storage grant list if the second page fails', async () => {
+    const rows = Array.from({ length: 1001 }, (_, i) => grant('U' + i.toString(16).padStart(32, '0'), 'device'));
+    const fixture = handler('user-settings', OWNER, { atlas_storage_access: rows });
+    fixture.failedPages.add('atlas_storage_access:' + rows[999]!.line_user_id);
+    const response = await fixture.request({ action: 'admin.access.list' });
+    expect(response).toMatchObject({ status: 503, body: { ok: false } });
+    expect(response.body).not.toHaveProperty('data');
   });
 
   it.each(['admin.access.list', 'admin.access.save'])('denies non-owner %s before table access despite forged flags', async action => {
