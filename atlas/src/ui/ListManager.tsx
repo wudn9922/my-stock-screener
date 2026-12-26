@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { OpenChartOptions } from '../app/Site';
 import type { Route } from '../app/routes';
 import { getChartStore, initializeChartStore } from '../app/chartStore';
+import { resolveTaiwanCodes } from '../app/dataSources';
 import { chartList } from '../app/listContext';
 import { parameterStorageMessage } from '../cloud/settingsApi';
 import { parameterTickerKey, stockParameterMap } from '../cloud/stockParameters';
@@ -146,9 +147,11 @@ function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, noti
   const renamable = list.watchlistId !== undefined || list.customGroupId !== undefined;
   const add = (event: FormEvent) => {
     event.preventDefault();
-    const ticker = symbol.trim().toUpperCase();
-    const reason = listAvailability(list, ticker);
+    const typed = symbol.trim().toUpperCase();
     void run(async () => {
+      const bare = list.market !== 'US' && /^\d[0-9A-Z]*$/.test(typed);
+      const ticker = bare ? (await resolveTaiwanCodes([typed])).get(typed)! : typed;
+      const reason = listAvailability(list, ticker);
       if (reason) throw new Error(`${ticker}：${reason}`);
       const result = await setListMembership(list, ticker, true, getChartStore());
       setSymbol('');
@@ -167,7 +170,7 @@ function ListCard({ list, busy, fixed, run, openChart, navigate, onEditMas, noti
         <div className="list-card-body">
           {list.editable && (
             <form className="list-card-add" onSubmit={add}>
-              <input aria-label={`加入股票到 ${list.name}`} placeholder={list.market === 'TW' ? '2330.TW' : list.market === 'US' ? 'NVDA' : '2330.TW 或 NVDA'}
+              <input aria-label={`加入股票到 ${list.name}`} placeholder={list.market === 'TW' ? '2330' : list.market === 'US' ? 'NVDA' : '2330 或 NVDA'}
                 value={symbol} maxLength={32} required onChange={(event) => setSymbol(event.target.value)} />
               <button type="submit" className="ghost-button" disabled={busy || !symbol.trim()}>加入</button>
             </form>

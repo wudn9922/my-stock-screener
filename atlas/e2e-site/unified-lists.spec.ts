@@ -134,12 +134,14 @@ test('the manual watchlist form accepts bare Taiwan codes and opens at the new l
   await save.click();
   await expect(page.getByRole('alert').filter({ hasText: '查無台股代號 9999' })).toBeVisible();
   await expect(symbols).toHaveValue('2330, 9999');
-  await symbols.fill('2330、2317.TW 2330.tw');
+  await symbols.fill('2330、2317.TW 2330.tw 0050');
   await save.click();
   const rows = page.getByRole('list', { name: '自選行情列表' }).getByRole('link');
-  await expect(rows).toHaveCount(2);
+  await expect(rows).toHaveCount(3);
   await expect(rows.nth(0)).toHaveAttribute('href', '?page=chart&symbol=2330.TW');
   await expect(rows.nth(1)).toHaveAttribute('href', '?page=chart&symbol=2317.TW');
+  // Taiwan ETFs are outside the common-share directory.
+  await expect(rows.nth(2)).toHaveAttribute('href', '?page=chart&symbol=0050.TW');
   await expect(rows.first()).toBeInViewport();
   await expect(page.locator('#main')).toHaveJSProperty('scrollTop', 0);
 });
@@ -165,6 +167,11 @@ test('我的 › 清單 manages groups, watchlists and favourites in one place; 
   await group.getByRole('textbox', { name: '加入股票到 短線' }).fill('2330.tw');
   await group.getByRole('button', { name: '加入', exact: true }).click();
   await expect(group.getByRole('list', { name: '短線 的股票' })).toContainText('2330');
+  await group.getByRole('textbox', { name: '加入股票到 短線' }).fill('0050');
+  await group.getByRole('button', { name: '加入', exact: true }).click();
+  await expect(group.getByRole('button', { name: '從 短線 移除 0050.TW' })).toBeVisible();
+  await group.getByRole('button', { name: '從 短線 移除 0050.TW' }).click();
+  await expect(group.getByRole('button', { name: '從 短線 移除 0050.TW' })).toHaveCount(0);
   await expect(group.locator('.list-card-mas')).toHaveText('20 / 50 / 200');
   await expect(group.getByRole('button', { name: '刪除清單' })).toBeDisabled();
 
