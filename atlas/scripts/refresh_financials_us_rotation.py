@@ -15,6 +15,7 @@ from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
 from revenue_consistency import repair_document
 import eps_sign
+import filed_eps_sign
 from sec_client import FactsArchive, FetchError, SecClient, SecForbidden, SplitChecker, TooManyFailures
 from sec_client import facts_archive, resolve_user_agent
 from sec_bank_revenue import with_bank_revenue
@@ -276,7 +277,7 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
                 items[key].update(fin.index_item(doc, items[key].get("checkedAt"), items[key].get("lastListed")))
             stats["revenueCorrected"] = stats.get("revenueCorrected", 0) + 1
             print(f"{key}: revenue corrected from the file's own statements")
-        if corrected := eps_sign.repair_document(doc, today.isoformat()):
+        if corrected := filed_eps_sign.restore_document(doc, today.isoformat()) or eps_sign.repair_document(doc, today.isoformat()):
             history.coverage().regrade(corrected, set())
             write_atomic(str(out / f"{key}.json"), corrected)
             doc = corrected

@@ -48,7 +48,7 @@ def explains(eps, value):
     return eps * value > 0 and gap(eps, value) <= 2 and abs(eps-value) <= max(.0051, abs(eps) * .01)
 
 
-def groups(payload, currency, cutoff):
+def groups(payload, currency, cutoff, ends=None):
     """Group by exact XBRL start, end and accession; conflicting duplicate contexts omit that tag."""
     entries = defaultdict(dict)
     cik = str(payload.get('cik') or '')
@@ -64,7 +64,7 @@ def groups(payload, currency, cutoff):
         unit = (currency + unit if unit.startswith('/') else currency if unit == 'money' else unit)
         facts = ((payload.get('facts') or {}).get('us-gaap') or {}).get(tag) or {}
         for p in (facts.get('units') or {}).get(unit, []):
-            if not isinstance(p, dict) or not finite(p.get('val')):
+            if not isinstance(p, dict) or not finite(p.get('val')) or (ends is not None and p.get('end') not in ends):
                 continue
             start, end, filed, acc, form = (p.get(k) for k in ('start', 'end', 'filed', 'accn', 'form'))
             if (not day(start) or not day(end) or not day(filed) or not start < end <= filed <= cutoff

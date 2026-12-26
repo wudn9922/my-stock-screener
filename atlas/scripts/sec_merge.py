@@ -10,7 +10,7 @@ from build_financials import (
     adjust_splits, adr_eps_factor, assign_fiscal_labels, carry_sec_market_checkpoint,
     clean_value, days_between, dedupe,
     eps_inconsistent, fill_q4_eps, financials_key, finite_number, followed_rows, fiscal_label_eligible_ends,
-    fy_end_month, index_item, known_splits, load_document, market_of, merge_events, merge_revisions,
+    fy_end_month, index_item, keep_filed_loss_signs, known_splits, load_document, market_of, merge_events, merge_revisions,
     merge_section, parse_day, parse_splits, period, quality, read_sections, relative_change,
     repair_split_eps, resolve_eps_basis, revision, share_jump, shares_of, split_basis, split_factors, write_section,
 )
@@ -413,7 +413,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
                                     factor=adr_eps_factor(previous))
         info.update(issues=document.get("quality", {}).get("issues", []),
                     level=document.get("quality", {}).get("level"))
-        return document, info
+        return keep_filed_loss_signs(document, now.date().isoformat(), previous), info
 
     # The newest 20 annual / 60 quarterly SEC periods (copies: the SecResult is never modified)
     new = {
@@ -605,7 +605,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
         info["issues"] = list(document["quality"]["issues"])
     if transition:
         document["fiscalCalendarFiling"] = transition
-    return document, info
+    return keep_filed_loss_signs(document, now.date().isoformat(), previous), info
 
 
 def reference_from_document(document):
