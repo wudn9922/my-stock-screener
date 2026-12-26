@@ -266,6 +266,26 @@ class DataStatusTests(unittest.TestCase):
             self.assertEqual(evaluate(source, sample, observed)["status"], expected)
         self.assertEqual(evaluate(source, doc, observed + timedelta(days=6))["status"], "stale")
 
+    def test_world_pending_close_matches_publish_grace_and_cannot_hide_lag(self):
+        for key in ("usdjpy", "gold"):
+            source = next(s for s in SOURCES if s.id == f"world-{key}")
+            asset = {"asOf": "2026-12-24", "status": "ok", "pendingClose": {
+                "date": "2026-12-25", "dueAt": "2026-12-26T08:00:00+00:00",
+            }}
+            document = {"series": {key: asset}}
+            with self.subTest(key=key):
+                early = evaluate(source, document, now("2026-12-26T05:32:33Z"))
+                self.assertEqual((early["status"], early["lagTradingDays"], early["expectedDate"]),
+                                 ("ok", 0, "2026-12-24"))
+                self.assertIn("來源尚未提供 2026-12-25 收盤價", early["reason"])
+                self.assertNotIn("來源本次更新失敗", early["reason"])
+                for cutoff in ("2026-12-26T08:00:00Z", "2026-12-28T07:59:59Z"):
+                    late = evaluate(source, document, now(cutoff))
+                    self.assertEqual((late["status"], late["lagTradingDays"], late["expectedDate"]),
+                                     ("stale", 1, "2026-12-25"))
+                    self.assertIn("最後有效資料日 2026-12-24，落後 1 個交易日", late["reason"])
+                    self.assertNotIn("已達正常更新範圍", late["reason"])
+
     def test_fx_retention_and_calendar_lag_do_not_issue_contradictory_messages(self):
         source = next(s for s in SOURCES if s.id == "world-usdjpy")
         observed = now("2026-12-14T04:55:00Z")

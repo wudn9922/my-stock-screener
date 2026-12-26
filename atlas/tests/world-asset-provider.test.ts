@@ -68,6 +68,31 @@ describe('read-only world asset workbench provider', () => {
     expect(result.quote?.asOf).toBe(result.latestBarAt);
     expect(result.asOf).not.toBe(result.latestBarAt);
   });
+  it('labels the pending close without stale styling until the newer session is due', async () => {
+    const pendingClose = { date: '2026-10-23', dueAt: '2026-10-24T08:00:00Z' };
+    const provider = new WorldAssetProvider('/report/', fetcher((path, raw) => {
+      if (path !== 'world-assets.json') return;
+      const series = raw.series as Record<string, Record<string, unknown>>;
+      Object.assign(series.usdjpy!, { status: 'ok', pendingClose });
+    }));
+    const yen = WORLD_ASSETS.find(asset => asset.id === 'usdjpy')!;
+    const before = Date.parse('2026-10-24T07:59:59Z');
+    const cutoff = Date.parse(pendingClose.dueAt);
+    try {
+      vi.setSystemTime(before);
+      const pending = await provider.getBars(yen.symbol, '1D');
+      expect(pending.sourceStale).toBe(false);
+      expect(pending.quote?.researchSession).toEqual({ asOf: '2026-10-22', status: 'ok', pendingClose });
+      expect(worldQuoteStamp(yen.sourceSymbol, pending.quote?.researchSession, before))
+        .toBe('資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價');
+      vi.setSystemTime(cutoff);
+      expect((await provider.getBars(yen.symbol, '1D')).sourceStale).toBe(true);
+      expect(worldQuoteStamp(yen.sourceSymbol, pending.quote?.researchSession, cutoff))
+        .toBe('資料日 2026-10-22 · 日線資料落後');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
   it('re-evaluates BTC freshness using completed UTC sessions, not a cached label or a fetched-at date', () => {
     const session = { asOf: '2026-12-09', status: 'ok' as const };
     expect(worldQuoteStamp('CRYPTO-BTCUSDT', session, Date.parse('2026-12-10T23:59Z'))).toBe('資料日 2026-12-09 UTC · 日線快照');

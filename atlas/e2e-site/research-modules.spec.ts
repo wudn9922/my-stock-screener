@@ -115,6 +115,33 @@ test("world views, historical source frequency, reload and browser back", async 
     fullPage: true,
   });
 });
+test("FX lists a pending close with the last verified date, not a source failure", async ({ page }) => {
+  await setup(page);
+  await page.clock.setFixedTime(new Date("2026-10-24T07:59:59Z"));
+  await page.route("**/my-stock-screener/report/research/world-assets.json", route => {
+    const snapshot = JSON.parse(researchFixtureBody("world-assets.json").toString());
+    Object.assign(snapshot.series.usdjpy, {
+      status: "ok",
+      pendingClose: { date: "2026-10-23", dueAt: "2026-10-24T08:00:00Z" },
+    });
+    return route.fulfill({ json: snapshot });
+  });
+  // The FX module is lazy loaded after navigation. Wait for its actual
+  // manifest before checking the DOM, rather than spending the assertion
+  // timeout resolving unrelated startup modules on a cold browser.
+  await Promise.all([
+    page.waitForResponse(response => response.ok() && new URL(response.url()).pathname.endsWith("/research/world-assets.json")),
+    page.goto("./?page=world&view=fx", { waitUntil: "domcontentloaded" }),
+  ]);
+  const yen = page.getByRole("region", { name: "匯率清單" }).getByRole("button", { name: /USD\/JPY/ });
+  await expect(yen).toContainText("資料日 2026-10-22");
+  await expect(yen).toContainText("來源尚未提供 2026-10-23 收盤價");
+  await expect(yen).not.toContainText("沿用有效報價");
+  await yen.click();
+  await expect(page.getByTestId("world-quote-stamp")).toHaveText(
+    "資料日 2026-10-22 · 來源尚未提供 2026-10-23 收盤價",
+  );
+});
 test("Taiwan real chips, institutional units, volume structure and symbol separation", async ({
   page,
 }, info) => {

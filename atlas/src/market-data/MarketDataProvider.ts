@@ -1,4 +1,4 @@
-import type { ResearchMeta } from '../report/research';
+import type { WorldAsset } from '../report/research';
 import type { IndexObservation } from './foreignIndex';
 import {
   CANONICAL_SYMBOL_REGEX,
@@ -45,7 +45,7 @@ export interface Quote {
    * Must be freshly observed in this same symbol's current session by the supplying adapter. */
   tradingPause?: { reason: 'TW_LIMIT_LOCKED' | 'US_LULD_HALTED'; observedAt: number };
   /** Validated daily research manifest; neither its calendar anchor nor fetchedAt is a trade time. */
-  researchSession?: Pick<ResearchMeta, 'asOf' | 'status'>;
+  researchSession?: Pick<WorldAsset, 'asOf' | 'status' | 'pendingClose'>;
   indexObservation?: IndexObservation;
   symbol: string;
   price: number;

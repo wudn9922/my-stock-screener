@@ -14,6 +14,7 @@ from pathlib import Path
 from urllib.parse import quote
 from zoneinfo import ZoneInfo
 from research_io import ROOT, Http, SourceError, meta, read, retain, stamp, write
+from research_freshness import world_expected_date, world_next_due
 import kline_integrity as kline
 
 ASSETS = {
@@ -87,6 +88,17 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                 gaps[day.isoformat()] = "quarantined"
                 continue
             values = [data[k][i] for k in ("open", "high", "low", "close")]
+            volume = data["volume"][i] if "volume" in data else None
+            o, h, l, c = values
+            # A source row with a missing close is not a bar. Classify it
+            # separately only if the remaining fields are usable. A missing
+            # column, all-null row, broken bounds, or bad volume is not pending.
+            if (c is None
+                    and all(type(v) in (int, float) and math.isfinite(v) for v in (o, h, l))
+                    and 0 < l <= o <= h
+                    and (volume is None or (type(volume) in (int, float) and math.isfinite(volume) and volume >= 0))):
+                gaps.setdefault(day.isoformat(), "missing-source-close")
+                continue
             if any(
                 v is None or not isinstance(v, (int, float)) or not math.isfinite(v)
                 for v in values
@@ -118,7 +130,6 @@ def parse_ohlc(payload, symbol, now=None, refetch=None, log_path=None):
                                 source_url=source_url, fetched_at=clock.isoformat(),
                                 reason="invalid-world-OHLC", log_path=log_path)
                 continue
-            volume = data.get("volume", [None] * len(item["timestamp"]))[i]
             if volume is not None and (not math.isfinite(volume) or volume < 0):
                 raise SourceError("Invalid source volume")
             if volume is not None:
@@ -274,9 +285,15 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             body = (out.parent / relative).read_bytes()
             asof = usable[-1][0]
             local_today = clock.astimezone(ZoneInfo(info["exchangeTimezoneName"])).date()
-            reason = None
-            if fresh[-1][0] < info["latestCompletedDate"]:
-                reason = f'{info["latestCompletedDate"]} 的來源日線未通過驗證，顯示最後有效報價。'
+            reason, pending_close = None, None
+            latest_source_date = info["latestCompletedDate"]
+            if fresh[-1][0] < latest_source_date:
+                trailing_gaps = {day: gap for day, gap in info["sourceGaps"].items() if day > asof}
+                if (asof == fresh[-1][0] and asof >= world_expected_date(clock)
+                        and trailing_gaps == {latest_source_date: "missing-source-close"}):
+                    pending_close = {"date": latest_source_date, "dueAt": world_next_due(asof).isoformat()}
+                else:
+                    reason = f'{latest_source_date} 的來源日線未通過驗證，顯示最後有效報價。'
             elif fresh[-1][0] < asof:
                 reason = "來源回傳較早的日線，保留已驗證的報價。"
             elif (local_today - date.fromisoformat(asof)).days > 10:
@@ -318,6 +335,8 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
                 excludedInvalidOHLC=info["excludedInvalidOHLC"],
                 **({"repaired": {r[0]: repairs[r[0]] for r in usable if r[0] in repairs}} if repairs else {}),
             )
+            if pending_close is not None:
+                assets[key]["pendingClose"] = pending_close
             if key == "usdtwd":
                 reference = taiwan_fx_reference(info, clock, asof)
                 if reference:
@@ -336,6 +355,8 @@ def build_world_candles(out, data_dir=None, http=None, now=None):
             # Preserve previously validated candle snapshots and their real dates.
             last_good = old if old and old.get("asOf") and old.get("latest") is not None else None
             assets[key] = retain(last_good, "Yahoo Finance daily OHLC", url, exc)
+            # A fresh failure supersedes the prior successful retrieval.
+            assets[key].pop("pendingClose", None)
         if identity.startswith("FX-") and assets[key]["status"] != "ok":
             today = clock.astimezone(timezone.utc).date()
             previous_failure = (old or {}).get("lastFailureDate")
