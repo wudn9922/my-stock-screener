@@ -7,3 +7,5 @@ Review Edge and SQL authorization, search results and grant selection.
 Independent review has not been recorded.
 
 美股 FY EPS 審查請核對同年度 SEC 稀釋 EPS、報價股數、反分割方向與調整截止日。尚未經獨立審查。
+
+美股暫存季報審查請核對同份申報、拆股基準、缺欄來源與輪替重跑。尚未經獨立審查。

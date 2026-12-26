@@ -112,6 +112,7 @@ SEC_MARKET_OUTCOMES = ("advanced", "no-verified-new-quarter")
 SEC_MARKET_HELD_REASONS = (
     "no-sec-ticker", "no-company-facts", "no-newer-quarter", "unsupported-basis", "short-history",
     "identity-mismatch", "anchor-not-sec", "anchor-unverified", "anchor-conflict", "quarter-gap", "period-label",
+    "quarter-not-filed", "no-direct-quarter", "filing-conflict", "parent-unverified", "diluted-eps-unverified", "reviewed-row",
     "filing-unverified", "concept-changed", "share-basis", "restated", "q4-unreconciled", "invalid-facts",
 )
 # Gaps inside a file that SEC's data could not close (sec_history_heal.py), and what each code means for the reader:
@@ -144,7 +145,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("sec-quarter", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
