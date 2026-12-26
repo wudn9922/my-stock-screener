@@ -144,7 +144,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -708,6 +708,15 @@ def merge_section(old, new, frequency, today_iso, renamed=None, filled=None):
 
 def revision(kind, frequency, end, field, old, new, seen):
     return {"kind": kind, "period": frequency, "end": end, "field": field, "old": old, "new": new, "seen": seen}
+
+
+def keep_filed_loss_signs(document, seen):
+    """Protect same-basis verified cells during source refresh, even when tonight's SEC archive is unavailable."""
+    if (document and document.get("market") == "US" and
+            any(r.get("kind") == "filed-loss-sign" for r in (document.get("quality") or {}).get("revisions") or [])):
+        from filed_eps_sign import restore_document
+        return restore_document(document, seen) or document
+    return document
 
 
 def refuted(document, frequency, end, field, value):
@@ -1821,7 +1830,7 @@ def update_document(previous, payload, key, now, fetch_splits=None, *, currency_
     elif changed:
         info["status"] = "currency-changed"
         print(f"::warning::{key}: Yahoo now reports in {parsed['detected']}, file kept in {currency}")
-    return document, info
+    return keep_filed_loss_signs(document, today_iso), info
 
 
 # ---------------------------------------------------------------------------------------------

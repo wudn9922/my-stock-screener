@@ -260,6 +260,14 @@ class MarketRotationTests(unittest.TestCase):
             report, out, sec = self.market(tmp, {"TMC": ("0000000001", 1, "2026-07-31")})
             document = history("TMC")
             document["quarterly"]["values"].update(epsDiluted=[0.14], netIncome=[-60_123_000], dilutedShares=[433_243_064])
+            # The natural archive pass already verified this observation; a new upstream
+            # download restored the unsigned tag. Reapplying its immutable receipt costs no request.
+            end = document["quarterly"]["end"][0]
+            document["quality"]["revisions"] = [{"kind":"filed-loss-sign","period":"quarterly","end":end,
+                "field":"epsDiluted","old":.14,"new":-.14,"evidence":{"secEnd":end,"storedNetIncome":-60123000,
+                "symbol":"TMC","cik":"0000000001","accession":"0000000001-26-000001",
+                "start":"2026-05-01","filed":"2026-08-15","url":"https://www.sec.gov/Archives/edgar/data/1/000000000126000001/",
+                "numerator":-60123000,"shares":433243064,"eps":.14,"splitFactor":1}}]
             (out / "TMC.json").write_text(json.dumps(document))
             stats = rotation.run(report, out, NOW, sec, max_facts=0)
             stored = json.loads((out / "TMC.json").read_text())

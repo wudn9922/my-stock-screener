@@ -10,7 +10,6 @@ from build_financials import (
     FIELDS, PER_SHARE_FIELDS, SAME_PERIOD_DAYS, adr_eps_factor, clean_value, eps_inconsistent,
     finite_number, parse_day, period, q4_eps, read_sections, share_basis,
 )
-import eps_sign
 import revenue_consistency
 import sec_bank_correction
 import sec_bank_revenue as bank
@@ -1646,7 +1645,8 @@ def _extract_periods(companyfacts, reference=None, bank_revenue=True):
     _reconcile_revenue(facts, result, [concept for concept, _ in CONCEPTS["revenue"]
                                        if concept not in ARBITER_ONLY_CONCEPTS])
     _bank_revenue(facts, result, bank_revenue)
-    eps_sign.correct_loss_signs(result.annual, result.quarterly)
+    # Keep the filed EPS intact here. The natural correction step verifies common allocation,
+    # share basis and identity and records each changed value in quality.revisions.
     # Partial debt balances next to full ones (_suspect_debt): null
     for frequency, items in (("annual", result.annual), ("quarterly", result.quarterly)):
         series = [(item["end"], item["values"]["totalDebt"], result.period_concepts[(frequency, item["end"])]["totalDebt"])
