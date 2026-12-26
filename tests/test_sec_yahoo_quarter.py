@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import _test_paths  # noqa: F401
 import refresh_financials_us_rotation as rotation
@@ -170,3 +170,12 @@ class ProvisionalTests(unittest.TestCase):
             self.assertEqual(stats["healed"], 1)
             self.assertNotIn(rotation.HELD, json.loads(index.read_text())["items"]["TEST"])
             self.assertEqual(json.loads(path.read_text())["quarterly"]["src"][-1], "sec")
+
+            # An unrelated historical gap can schedule the just-verified issuer again.
+            prior = json.loads(index.read_text())["items"]["TEST"]
+            statement = path.read_bytes()
+            with patch.object(history, "due", return_value=True):
+                again = rotation.run(root, out, later, client)
+            self.assertEqual(again["requested"], 1)
+            self.assertEqual(path.read_bytes(), statement)
+            self.assertEqual(json.loads(index.read_text())["items"]["TEST"], prior)

@@ -373,8 +373,13 @@ def run(report, out, now, client, clock=time.monotonic, max_facts=None, splits=N
             asked.add(key)
         known_gaps[key] = history.gap_entry(updated or docs[key], codes, today)
         open_gaps[key] = history.gaps(updated or docs[key])
-        item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
         item.pop(HELD, None)
+        # Rechecking older gaps does not undo a successful same-quarter verification.
+        if reason == "no-newer-quarter" and (docs[key]["quarterly"].get("secQuarterVerified") or [None])[-1]:
+            if not updated:
+                return
+            reason = None
+        item[OUTCOME] = "advanced" if updated else "no-verified-new-quarter"
         if reason:
             item[HELD] = reason
         if not updated:
