@@ -145,7 +145,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("q4-recast-cycle", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -738,7 +738,7 @@ def keep_filed_loss_signs(document, seen, previous=None):
                         for r in (document.get("quality") or {}).get("revisions") or []):
         from sec_gross_reconcile import restore
         restore(document)
-    if document and any(r.get("kind") == "filed-fiscal-comparison" for source in (document, previous or {})
+    if document and any(r.get("kind") in ("filed-fiscal-comparison", "q4-recast-cycle") for source in (document, previous or {})
                         for r in (source.get("quality") or {}).get("revisions") or []):
         from fiscal_reconcile import protect
         protect(document, previous)
@@ -765,7 +765,7 @@ def merge_revisions(previous, new, annual, quarterly, renamed):
         identity = (item.get("kind"), frequency, item["end"], item.get("field"), item.get("new"))
         if item.get("kind") in ("filed-debt-total", "filed-duplicate-period", "filed-fiscal-comparison"):
             identity += (item.get("old"), item.get("accn"))
-        if item.get("kind") == "q4-filing-basis":
+        if item.get("kind") in ("q4-filing-basis", "q4-recast-cycle"):
             identity += (item.get("old"), item.get("accn"), item.get("nineMonthAccn"), item.get("restatedAccn"))
         if item.get("kind") == "filed-gross-review":
             identity += (item.get("old"), item.get("reason"), item.get("source"), item.get("strictGross"),

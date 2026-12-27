@@ -2351,3 +2351,5 @@ Updated volume unit expectations (spec-driven); raised mobile tab labels to 12px
 美股 Q4 請複核同版 10-K 與九個月數、完整重編的優先順序及每日比對的例外範圍。尚未獨立審查。
 
 美股年度與四季差異請複核申報證據、重編整季及比較欄位的使用範圍。尚未獨立審查。
+
+美股重編 Q4 請複核跨申報日整組更新、受保護舊值與多次重編的保留條件。尚未獨立審查。

@@ -383,7 +383,11 @@ def protect(doc, previous):
     """Reject a replay of the exact old amount only, preserving unrelated subsequent filings."""
     for source in (previous or {}, doc):
         for r in (source.get("quality") or {}).get("revisions") or ():
-            if r.get("kind") != KIND or not r.get("evidence") or doc.get("currency") != "USD":
+            if doc.get("currency") != "USD":
+                continue
+            fiscal = r.get("kind") == KIND and r.get("evidence")
+            recast = r.get("kind") == "q4-recast-cycle" and r.get("nineMonthAccn") and r.get("accn")
+            if not fiscal and not recast:
                 continue
             block = doc.get(r["period"]) or {}
             for j in range(len(block.get("end") or [])):

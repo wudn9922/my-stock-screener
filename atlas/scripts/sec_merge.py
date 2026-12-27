@@ -169,6 +169,24 @@ def _merge_section(old, new, frequency, today_iso):
             if marks.get("epsDiluted") and frequency == "quarterly" and item["extra"].get("derived"):
                 for field in Q4_PER_SHARE_FIELDS:
                     values[field] = target["values"].get(field)
+        if frequency == "quarterly" and len(targets) == 1 and targets[0]["src"] == SRC:
+            for name, proof in item.get("q4Review", {}).items():
+                from sec_recast_q4 import KIND, residuals
+                previous = targets[0]["values"].get(name)
+                if previous is None or previous == values.get(name):
+                    continue
+                old_extra = targets[0]["extra"]
+                if (not proof or values.get(name) != proof["annual"] - proof["nineMonth"]
+                        or old_extra.get("derived") != 1 or name in ((old_extra.get("filedQuarter") or {}).get("fields") or {})
+                        or (old_extra.get("fieldSrc") or {}).get(name, SRC) != SRC
+                        or previous not in (*residuals(proof), proof["originalAnnual"] - proof["originalNineMonth"])):
+                    if old_extra.get("derived"):
+                        extra["derived"] = old_extra["derived"]
+                    values[name] = previous
+                    continue
+                record = revision(KIND, frequency, end, name, previous, values[name], today_iso)
+                record.update(secEnd=item["end"], **proof)
+                revisions.append(record)
         result.append(period(end, values, SRC, extra))
     gap = OVERLAP_DAYS[frequency]
     for index, item in enumerate(periods):
@@ -441,7 +459,7 @@ def merge_into_document(previous, sec, key, now, fetch_splits=None):
                 abs(days_between(p["end"], old["end"])) <= _window(frequency) for old in stored[frequency]
             )]
     new = {
-        frequency: [period(p["end"], p["values"], SRC, p["extra"]) for p in items]
+        frequency: [{**p, **period(p["end"], p["values"], SRC, p["extra"])} for p in items]
         for frequency, items in new.items()
     }
     # A foreign reporter's file holds EPS per ADR (adrRatio, see build_financials.resolve_eps_basis): SEC's

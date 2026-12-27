@@ -48,6 +48,7 @@ def _index(gaap, ends, seen):
             for p in ((gaap.get(tag) or {}).get("units") or {}).get("USD") or []:
                 if (not isinstance(p, dict) or p.get("end") not in ends or p.get("form") not in
                         {"10-Q", "10-Q/A", "10-K", "10-K/A"} or p.get("segment") is not None
+                        or any(p.get(k) is not None for k in ("dimensions", "axis", "coreg"))
                         or p.get("parentSource") or not finite(p.get("val")) or not day(p.get("start"))
                         or not day(p.get("filed")) or not p["start"] < p["end"] <= p["filed"] <= seen
                         or not ACC.fullmatch(str(p.get("accn"))) or type(p.get("fy")) is not int):
