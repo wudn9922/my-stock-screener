@@ -33,8 +33,13 @@ OTHER_NONCURRENT = ("NotesPayableNoncurrent", "ConvertibleDebtNoncurrent", "Loan
 DEBT_TAGS = (TOTAL, NONCURRENT, LONG, CURRENT, MATURITIES, SHORT, CAPITAL_NONCURRENT, CAPITAL_CURRENT,
              PAPER, *OTHER_CURRENT, *OTHER_NONCURRENT)
 BOUNDS = ("Assets", "Liabilities", "LiabilitiesCurrent")
-LEASES = ("FinanceLeaseLiability", "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent",
-          "CapitalLeaseObligations", "CapitalLeaseObligationsCurrent", "CapitalLeaseObligationsNoncurrent")
+FINANCE_LEASES = (("FinanceLeaseLiability", "FinanceLeaseLiabilityCurrent", "FinanceLeaseLiabilityNoncurrent"),
+                  ("CapitalLeaseObligations", "CapitalLeaseObligationsCurrent", "CapitalLeaseObligationsNoncurrent"))
+OPERATING_LEASES = (("OperatingLeaseLiability", "OperatingLeaseLiabilityCurrent", "OperatingLeaseLiabilityNoncurrent"),)
+# Only an independently tagged borrowing can refute an existing value when
+# a complete total cannot be proved. A debt-and-lease subtotal cannot do it.
+BORROWING_TAGS = (LONG, NONCURRENT, CURRENT, MATURITIES, SHORT, PAPER, *OTHER_CURRENT, *OTHER_NONCURRENT)
+NONCURRENT_BORROWING_TAGS = (LONG, NONCURRENT, *OTHER_NONCURRENT)
 ANNUAL = frozenset(("10-K", "10-K/A", "10-KT", "10-KT/A"))
 QUARTERLY = frozenset(("10-Q", "10-Q/A"))
 ACCESSION = re.compile(r"\d{10}-\d{2}-\d{6}")
@@ -105,6 +110,29 @@ def close(left, right):
     return abs(left - right) <= max(1, abs(left) * .001, abs(right) * .001)
 
 
+def lease_amounts(parts, groups):
+    amounts = set()
+    for total, current, noncurrent in groups:
+        c, nc = parts.get(current, 0), parts.get(noncurrent, 0)
+        amounts.update((parts.get(total, 0), c, nc, c + nc))
+    return amounts - {0}
+
+
+def lease_match(amount, amounts):
+    # One rounding tick in statements stated in thousands (UTMD's face
+    # and its operating-lease footnote differ by 1,000 USD). Numerically
+    # coincident tags are *ambiguous*, not proof of the underlying obligation.
+    return amount > 0 and any(abs(amount - lease) <= 1_000 or close(amount, lease) for lease in amounts)
+
+
+def operating_alias(amount, parts):
+    return lease_match(amount, lease_amounts(parts, OPERATING_LEASES))
+
+
+def lease_difference(old, new, parts):
+    return lease_match(new - old, lease_amounts(parts, (*FINANCE_LEASES, *OPERATING_LEASES)))
+
+
 @dataclass(frozen=True)
 class Filing:
     end: str
@@ -128,19 +156,26 @@ class Total:
     def value(self):
         return fin.clean_value(sum(self.filing.parts[tag] for tag in self.tags))
 
-    def legacy_parts(self):
-        """Subsets the old parser could have selected (not arbitrary sums of unrelated lines)."""
+    def legacy_components(self, amount):
+        """Exact tag/value proof of the stored subtotal, not an arbitrary combination."""
         parts = self.filing.parts
-        current = parts.get(CURRENT)
-        short = parts.get(SHORT, 0)
-        result = {parts[tag] for tag in DEBT_TAGS if tag != TOTAL and tag in parts}
-        for long in (NONCURRENT, CAPITAL_NONCURRENT):
-            if long in parts:
-                matched = parts.get(MATURITIES, parts.get(CAPITAL_CURRENT, 0) if long == CAPITAL_NONCURRENT else 0)
-                result.add(parts[long] + (current if current is not None else matched + short))
-        if LONG in parts:
-            result.add(parts[LONG] + short)
-        return result
+        for tag in DEBT_TAGS:
+            if tag != TOTAL and parts.get(tag) == amount:
+                return {tag: parts[tag]}
+        for noncurrent in (NONCURRENT, CAPITAL_NONCURRENT, LONG):
+            if noncurrent not in parts:
+                continue
+            if noncurrent == LONG:
+                candidates = (noncurrent, SHORT)
+            elif CURRENT in parts:
+                candidates = (noncurrent, CURRENT)
+            else:
+                maturity = CAPITAL_CURRENT if noncurrent == CAPITAL_NONCURRENT and MATURITIES not in parts else MATURITIES
+                candidates = (noncurrent, maturity, SHORT)
+            recognized = {tag: parts[tag] for tag in candidates if tag in parts}
+            if sum(recognized.values()) == amount:
+                return recognized
+        return None
 
 
 def full_total(filing, cik):
@@ -157,6 +192,14 @@ def full_total(filing, cik):
         value = sum(p[tag] for tag in tags)
         if not math.isfinite(value) or not known_limit(value, p):
             return None
+        # A tag that also describes an operating lease cannot authorize
+        # adding it as borrowing. Do not infer the true classification from
+        # the amount, or subtract a lease to try to recover missing debt.
+        if operating_alias(value, p) or any(operating_alias(p[tag], p) for tag in tags):
+            return None
+        if not any(p.get(tag, 0) > 0 and not operating_alias(p[tag], p) for tag in BORROWING_TAGS):
+            if lease_match(value, lease_amounts(p, FINANCE_LEASES)):
+                return None
         if any(not known(tag, value) for tag in DEBT_TAGS if tag not in tags):
             return None
         return Total(filing, tuple(tags), method)
@@ -253,7 +296,8 @@ class Debts:
         self.finance = independent_funding or financial_scope(gaap, payload.get("sic"))
         self.by_date = defaultdict(list)
         filings = defaultdict(lambda: defaultdict(set))
-        for tag in (*DEBT_TAGS, *BOUNDS, *LEASES):
+        lease_tags = tuple(tag for group in (*FINANCE_LEASES, *OPERATING_LEASES) for tag in group)
+        for tag in (*DEBT_TAGS, *BOUNDS, *lease_tags):
             entry = gaap.get(tag)
             units = entry.get("units") if isinstance(entry, dict) else None
             points = units.get("USD") if isinstance(units, dict) else None
@@ -296,6 +340,7 @@ class Debts:
                     # apply commercial fallback sums to deposits or securities finance.
                     tagged = [Total(f, (TOTAL,), "reported-financial-borrowing-total") for f in findings
                               if TOTAL in f.parts and known_limit(f.parts[TOTAL], f.parts)
+                              and not operating_alias(f.parts[TOTAL], f.parts)
                               and all(f.parts.get(tag, 0) <= f.parts[TOTAL] for tag in DEBT_TAGS)]
                     return (tagged[-1], None) if tagged else (None, "financial-funding-basis")
                 totals = [total for f in findings if (total := full_total(f, self.cik))]
@@ -316,16 +361,6 @@ class Debts:
 def active(document):
     return (document.get("market") == "US" and document.get("currency") == "USD"
             and not fin.foreign_filer(document) and not document.get("adrRatio") and not document.get("currencyHistory"))
-
-
-def lease_difference(old, total):
-    """A change explained only by a separate finance lease is not a partial-debt correction."""
-    p = total.filing.parts
-    possible = [p.get(tag, 0) for tag in LEASES]
-    possible.extend(p.get(LEASES[a], 0) + p.get(LEASES[b], 0) for a, b in ((1, 2), (4, 5)))
-    # Lease-vs-no-lease comparability is relevant if the old balance still
-    # accounts for substantially all borrowing; not for a tiny loan subtotal.
-    return old >= total.value * .5 and any(v > 0 and close(old + v, total.value) for v in possible)
 
 
 def audit(document, debts, cik, today):
@@ -371,26 +406,42 @@ def audit(document, debts, cik, today):
             # Do not change lease policy for an alias-only vendor mismatch.
             # The exact stored amount must be a supported partial calculation
             # from this very filing; a standalone lease change does not suffice.
-            matched = [total for total in complete if total.value > old and old in total.legacy_parts()]
-            provable = [total for total in matched if not lease_difference(old, total)]
+            matched = [(total, components) for total in complete if total.value > old
+                       and (components := total.legacy_components(old))]
+            provable = [(total, components) for total, components in matched
+                        if not lease_difference(old, total.value, total.filing.parts)
+                        and (old > 0 or any(total.filing.parts.get(tag, 0) > 0
+                                            and not operating_alias(total.filing.parts[tag], total.filing.parts)
+                                            and not lease_match(total.filing.parts[tag], lease_amounts(total.filing.parts, FINANCE_LEASES))
+                                            for tag in BORROWING_TAGS))]
             if provable:
-                chosen = provable[-1]
-                changes.append((kind, i, end, old, chosen.value, chosen.filing.receipt(chosen.tags), chosen.method))
+                chosen, components = provable[-1]
+                proof = chosen.filing.receipt(chosen.tags) | {"previousComponents": components}
+                changes.append((kind, i, end, old, chosen.value, proof, chosen.method))
                 continue
-            # Even without a complete composition, a same-filing larger
-            # principal balance can prove the exact stored subline is not the total.
+            # Do not null a genuine zero or infer missing borrowings from a
+            # lease-inclusive label. The previous amount must be a documented,
+            # positive SEC subtotal, independently refuted by a non-lease
+            # borrowing in the same filing. Coincident lease amounts cannot
+            # prove that the old obligation had a different economic scope.
             incomplete = [Total(f, (), "partial-without-complete-total") for f in primary]
-            contradicts = [(total.filing, tag) for total in incomplete if old in total.legacy_parts()
-                           for tag in (TOTAL, LONG, NONCURRENT, CAPITAL_NONCURRENT, *OTHER_NONCURRENT)
-                           if total.filing.parts.get(tag, 0) > max(2 * old, 0) and not values
-                           and known_limit(total.filing.parts[tag], total.filing.parts)
-                           and not (old > 0 and any(
-                               close(total.filing.parts[tag], old * 10**scale) for scale in (3, 6, 9)))]
+            contradicts = [(total.filing, tag, components) for total in incomplete
+                           if old > 0 and not values and (components := total.legacy_components(old))
+                           for tag in NONCURRENT_BORROWING_TAGS
+                           if (larger := total.filing.parts.get(tag, 0)) > 2 * old
+                           and known_limit(larger, total.filing.parts)
+                           and not operating_alias(larger, total.filing.parts)
+                           and not lease_match(larger, lease_amounts(total.filing.parts, FINANCE_LEASES))
+                           and not lease_difference(old, larger, total.filing.parts)
+                           and not any(close(larger, old * 10**scale) for scale in (3, 6, 9))]
             if contradicts:
-                filing, tag = contradicts[-1]
-                changes.append((kind, i, end, old, None, filing.receipt((tag,)), "partial-without-complete-total"))
+                filing, tag, components = contradicts[-1]
+                proof = filing.receipt((tag,)) | {"previousComponents": components}
+                changes.append((kind, i, end, old, None, proof, "partial-without-complete-total"))
             else:
-                reason = ("lease-scope-difference" if matched else "incomplete-filing-debt" if not complete
+                doubtful = any(f.parts.get(tag, 0) > 0 and operating_alias(f.parts[tag], f.parts)
+                                for f in primary for tag in DEBT_TAGS)
+                reason = ("lease-scope-difference" if matched or doubtful else "incomplete-filing-debt" if not complete
                           else "stored-basis-unverified")
                 held.append((kind, end, reason))
     return changes, held

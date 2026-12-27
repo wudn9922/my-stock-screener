@@ -112,6 +112,7 @@ class DebtProofTests(unittest.TestCase):
         self.assertEqual((proof["kind"], proof["old"], proof["new"], proof["accn"], proof["currency"]),
                          (debt.KIND, 23*M, 6_843*M, point["accn"], "USD"))
         self.assertEqual(proof["components"], {debt.TOTAL: 6_843*M})
+        self.assertEqual(proof["previousComponents"], {debt.NONCURRENT: 23*M})
         self.assertIn(debt.KIND, fin.PROVEN_KINDS)
         self.assertIsNone(debt.repair_document(result, d, CIK, today))
         self.assertEqual(debt.restore(doc, result)["quarterly"]["values"][debt.FIELD][-1], 6_843*M)
@@ -132,6 +133,57 @@ class DebtProofTests(unittest.TestCase):
         self.assertEqual(changes, [])
         self.assertIn(("quarterly", END, "lease-scope-difference"), reasons)
 
+    def test_operating_lease_tag_alias_cannot_refute_true_zero_utmd(self):
+        # UTMD, 2025 10-K: no borrowings; the face of the statement says
+        # operating lease 225,000, its lease table rounds to 226,000.
+        # https://www.sec.gov/Archives/edgar/data/706698/000109690626000395/utmd-20251231_10k.htm
+        doc = stored([Q1, Q2, {**Q3, debt.FIELD: 0}], YEARS)
+        f = case({debt.LONG: 0, debt.CURRENT: 0, debt.CAPITAL_NONCURRENT: 225_000,
+                  "OperatingLeaseLiability": 286_000, "OperatingLeaseLiabilityCurrent": 60_000,
+                  "OperatingLeaseLiabilityNoncurrent": 226_000})
+        self.assertEqual(self.select(f), (None, "incomplete-filing-debt"))
+        changed, held = debt.audit(doc, debt.Debts(f), CIK, NOW.date().isoformat())
+        self.assertEqual(changed, [])
+        self.assertIn(("quarterly", END, "lease-scope-difference"), held)
+        self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], 0)
+
+    def test_coincident_lease_and_actual_borrowing_tags_are_not_net_or_added(self):
+        # The source can have distinct obligations of equal dollar value.
+        # Without proof of scope, do not infer that they are the same item.
+        doc = stored([Q1, Q2, {**Q3, debt.FIELD: 540*M}], YEARS)
+        f = case({debt.NONCURRENT: 500*M, debt.CURRENT: 40*M, "OperatingLeaseLiability": 540*M})
+        self.assertEqual(self.select(f), (None, "incomplete-filing-debt"))
+        self.assertIsNone(debt.repair_document(doc, debt.Debts(f), CIK, NOW.date().isoformat()))
+        self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], 540*M)
+        clean = case({debt.NONCURRENT: 500*M, debt.CURRENT: 40*M, "OperatingLeaseLiability": 200*M})
+        self.assertEqual(self.select(clean)[0].value, 540*M)
+
+    def test_finance_only_balance_cannot_replace_zero_or_prove_a_positive_subtotal_wrong(self):
+        today = NOW.date().isoformat()
+        cases = (
+            (0, {debt.LONG: 0, debt.TOTAL: 250*M, "FinanceLeaseLiability": 250*M}),
+            (30*M, {debt.NONCURRENT: 30*M, debt.TOTAL: 280*M, "FinanceLeaseLiability": 250*M}),
+            (3_856_000, {debt.LONG: 3_856_000, debt.CAPITAL_NONCURRENT: 9_841_000,
+                         debt.CAPITAL_CURRENT: 3_575_000, "FinanceLeaseLiability": 9_560_000}),
+        )
+        for old, facts in cases:
+            with self.subTest(old=old):
+                doc = stored([Q1, Q2, {**Q3, debt.FIELD: old}], YEARS)
+                self.assertIsNone(debt.repair_document(doc, debt.Debts(case(facts)), CIK, today))
+                self.assertEqual(doc["quarterly"]["values"][debt.FIELD][-1], old)
+
+    def test_history_review_does_not_fill_previously_empty_cells_or_rewrite_a_financial_issuer(self):
+        today = NOW.date().isoformat()
+        facts = {debt.TOTAL: 400*M, debt.NONCURRENT: 30*M}
+        empty = stored([Q1, Q2, {**Q3, debt.FIELD: None}], YEARS)
+        self.assertIsNotNone(self.select(case(facts))[0])
+        self.assertIsNone(debt.repair_document(empty, debt.Debts(case(facts)), CIK, today))
+        banks = case(facts | {"Deposits": 600*M, "InterestExpenseDeposits": 20*M})
+        original = stored([Q1, Q2, {**Q3, debt.FIELD: 30*M}], YEARS)
+        changes, reasons = debt.audit(original, debt.Debts(banks), CIK, today)
+        self.assertEqual(changes, [])
+        self.assertIn(("quarterly", END, "financial-funding-basis"), reasons)
+
     def test_incomplete_proven_partial_is_null_with_its_receipt(self):
         doc = stored([Q1, Q2, {**Q3, debt.FIELD: 1_716_000}], YEARS)
         f = company([Q1, Q2, {**Q3, debt.FIELD: 1_716_000}], YEARS)
@@ -141,6 +193,9 @@ class DebtProofTests(unittest.TestCase):
         fixed = debt.repair_document(doc, d, CIK, NOW.date().isoformat())
         self.assertIsNone(fixed["quarterly"]["values"][debt.FIELD][-1])
         self.assertEqual(fixed["quarterly"][debt.NOTE][-1], "partial-without-complete-total")
+        proof = fixed["quality"]["revisions"][-1]
+        self.assertEqual(proof["previousComponents"], {debt.NONCURRENT: 1_716_000})
+        self.assertEqual(proof["components"], {debt.LONG: 36_869_000})
         self.assertTrue(fin.refuted(fixed, "quarterly", END, debt.FIELD, 1_716_000))
         self.assertIsNone(debt.repair_document(fixed, d, CIK, NOW.date().isoformat()))
         self.assertIsNone(debt.restore(doc, fixed)["quarterly"]["values"][debt.FIELD][-1])
