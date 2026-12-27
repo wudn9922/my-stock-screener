@@ -14,6 +14,20 @@ else:
 
 PROGRESS = "insider-buys-us-progress.json"
 FIRST_DAYS = 20
+# SEC calendar notices: these observed closures are not NYSE trading holidays
+# or missing index files. Keep them explicit, never guess from an absent file.
+EDGAR_SPECIAL_CLOSURES = frozenset({
+    date(2025, 12, 24), date(2025, 12, 26),  # SEC December 22, 2025 announcement
+    date(2026, 12, 24),                     # SEC December 15, 2026 announcement
+})
+
+
+def expected_index_days(start, end):
+    from pandas.tseries.holiday import USFederalHolidayCalendar
+
+    holidays = set(USFederalHolidayCalendar().holidays(start=start, end=end).date) | EDGAR_SPECIAL_CLOSURES
+    return {day for i in range((end - start).days + 1)
+            if (day := start + timedelta(days=i)).weekday() < 5 and day not in holidays}
 
 
 def resume_point(report, indices):
@@ -76,18 +90,17 @@ def snapshot_progress(db, indices, target):
     index/amendment blocks older figures, even if it would get us over the threshold.
     """
     from exchange_calendars import get_calendar
-    from pandas.tseries.holiday import USFederalHolidayCalendar
 
     cutoff = target - timedelta(days=29)
     calendar = get_calendar("XNYS", start=cutoff - timedelta(days=7), end=target + timedelta(days=7))
-    sessions = set(calendar.sessions_in_range(cutoff, target).date)
+    sessions = set(calendar.sessions_in_range(cutoff, target).date) & expected_index_days(cutoff, target)
     first, last, through = min(indices), max(indices), None
-    holidays = set(USFederalHolidayCalendar().holidays(start=first, end=target).date)
+    expected_days = expected_index_days(first, target)
     docs, complete, eligible = {}, set(), set()
     active = True
     for offset in range((last - first).days + 1):
         day = last - timedelta(days=offset)
-        if day not in indices and (day.weekday() >= 5 or day in holidays):
+        if day not in indices and day not in expected_days:
             continue
         rows, amendments = verified_day(db, day) if day in indices else (None, None)
         if rows is not None:

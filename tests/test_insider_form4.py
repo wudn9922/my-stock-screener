@@ -59,6 +59,7 @@ Form Type   Company Name                               CIK       Date Filed  Fil
         rows = parse_form_index(raw, date(2026, 11, 27))
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[RECORD["accession"]]["filed"], "2026-11-27")
+        self.assertEqual(rows[RECORD["accession"]]["filers"], ["0001090001", "0001970001"])
         self.assertEqual(rows["0001090002-26-000002"]["form"], "4/A")
         with self.assertRaises(FormError):
             parse_form_index(raw.replace(b".txt", b".json"), date(2026, 11, 27))
