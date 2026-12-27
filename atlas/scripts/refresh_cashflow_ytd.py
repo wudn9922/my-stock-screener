@@ -10,6 +10,7 @@ from datetime import date
 from pathlib import Path
 from zipfile import BadZipFile
 
+import filed_cashflow_covers as cover
 from build_valuation_us import write_atomic
 from filed_cashflow_ytd import TAGS, apply
 from refresh_sec_eps_gaps import eligible
@@ -26,6 +27,7 @@ def run(
     mapping,
     cutoff,
     *,
+    covers=None,
     full=False,
     clock=time.monotonic,
     stop=None,
@@ -33,6 +35,12 @@ def run(
 ):
     """The scheduled and replay entry points share *all* target, proof and storage logic."""
     totals, issuers, visited, changed = Counter(), set(), 0, 0
+    if covers is None:
+        covers = cover.load(
+            Path(
+                os.environ.get("US_CLASS_EPS_STORE", ROOT / ".cache/us-class-eps.json")
+            )
+        )
     index_path = directory / "index.json"
     index = json.loads(index_path.read_bytes())
     state = (
@@ -66,7 +74,7 @@ def run(
             continue
         before = deepcopy(q)
         log = [] if diagnostics is not None else None
-        stats = apply(doc, key, cik, facts, cutoff, diagnostics=log)
+        stats = apply(doc, key, cik, facts, cutoff, covers=covers, diagnostics=log)
         if diagnostics is not None and log:
             diagnostics[key] = log
         totals.update({f"{field}/{reason}": n for (field, reason), n in stats.items()})

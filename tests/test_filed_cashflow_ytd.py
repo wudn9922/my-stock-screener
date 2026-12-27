@@ -11,6 +11,7 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "atlas/scripts"))
 
+import filed_cashflow_covers as cv
 import filed_cashflow_ytd as cf
 import refresh_cashflow_ytd as rotate
 from sec_client import FactsArchive
@@ -87,8 +88,16 @@ def setup_data(
     return doc, {"cik": CIK, "facts": {"us-gaap": {tag: {"units": {"USD": rr}}}}}
 
 
+def known(f):
+    return {
+        (CIK, r["accn"]): (r["form"], r["end"], r["filed"])
+        for tag in f["facts"]["us-gaap"].values()
+        for r in tag.get("units", {}).get("USD", [])
+    }
+
+
 def apply(d, f):
-    return cf.apply(d, d["symbol"], CIK, f, TODAY)
+    return cf.apply(d, d["symbol"], CIK, f, TODAY, covers=known(f))
 
 
 def rows(f, tag):
@@ -130,6 +139,70 @@ class Ledger(unittest.TestCase):
                 after = deepcopy(d)
                 apply(d, f)
                 self.assertEqual(after, d)
+
+    def test_independent_cover_catches_mislabeled_amendments_suppressed_dates_and_absence(
+        self,
+    ):
+        for mode in (
+            "annual-amended",
+            "quarter-amended",
+            "wrong-date",
+            "wrong-filing-date",
+            "missing",
+        ):
+            with self.subTest(mode):
+                d, f = setup_data()
+                covers = known(f)
+                key = (CIK, accession(3 if mode == "quarter-amended" else 4))
+                form, end, filed = covers[key]
+                covers[key] = (
+                    (form + "/A", end, filed)
+                    if mode.endswith("amended")
+                    else (
+                        form,
+                        "2014-12-30" if mode == "wrong-date" else end,
+                        "2015-02-08" if mode == "wrong-filing-date" else filed,
+                    )
+                )
+                if mode == "missing":
+                    del covers[key]
+                stats = cf.apply(d, d["symbol"], CIK, f, TODAY, covers=covers)
+                self.assertEqual(
+                    stats["operatingCashFlow", "original-filing-cover-unverified"], 1
+                )
+                self.assertIsNone(d["quarterly"]["values"]["operatingCashFlow"][-1])
+
+    def test_new_headers_use_existing_fsds_bytes_and_conflicts_are_not_receipts(self):
+        d, f = setup_data()
+        target = rows(f, OCF)[3]
+        with TemporaryDirectory() as raw:
+            folder = Path(raw)
+            zpath = folder / "quarter.zip"
+            with ZipFile(zpath, "w") as z:
+                z.writestr(
+                    "sub.txt",
+                    "adsh\tcik\tform\tperiod\tfiled\n"
+                    + f"{accession(4)}\t{CIK}\t10-K\t20141231\t{target['filed'].replace('-', '')}\n",
+                )
+            with patch("urllib.request.urlopen", side_effect=AssertionError("network")):
+                batch = cv.from_quarter(zpath, {CIK})
+            self.assertEqual(
+                batch, [[str(CIK), accession(4), "10-K", "2014-12-31", target["filed"]]]
+            )
+            seed, store = folder / "seed.csv", folder / "store.json"
+            seed.write_text("cik,accession,form,reportDate,filingDate\n")
+            store.write_text(json.dumps({cv.CACHE: {"2015q1": batch}}))
+            self.assertEqual(
+                cv.load(store, seed)[CIK, accession(4)],
+                ("10-K", target["end"], target["filed"]),
+            )
+            seed.write_text(
+                seed.read_text()
+                + ",".join([*batch[0][:2], "10-K/A", *batch[0][3:]])
+                + "\n"
+            )
+            self.assertIsNone(cv.load(store, seed)[CIK, accession(4)])
+            self.assertEqual(cv.from_quarter(zpath, {999}), [])
 
     def test_akam_without_stored_first_two_quarters_is_not_fillable(self):
         d, f = setup_data(
@@ -310,6 +383,7 @@ class Ledger(unittest.TestCase):
                         archive,
                         {"TAP": "0000001234"},
                         TODAY,
+                        covers=known(f),
                         clock=lambda: 10,
                         stop=20,
                     )
@@ -323,6 +397,7 @@ class Ledger(unittest.TestCase):
                             archive,
                             {"TAP": "0000001234"},
                             TODAY,
+                            covers=known(f),
                             clock=lambda: 10,
                             stop=20,
                         )["changedFiles"],

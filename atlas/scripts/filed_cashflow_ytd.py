@@ -10,6 +10,7 @@ from datetime import timedelta
 from typing import NamedTuple
 
 import build_financials as fin
+import filed_cashflow_covers as cover
 from financial_basis_evidence import ACC, day, finite
 from refresh_sec_eps_gaps import eligible
 
@@ -275,7 +276,7 @@ def _proofs(doc, lookup, latest, ends, positions, i, field):
     )
 
 
-def apply(doc, key, cik, payload, cutoff, *, diagnostics=None):
+def apply(doc, key, cik, payload, cutoff, *, covers, diagnostics=None):
     """Mutates only previously-null target values and their own receipts/reasons. No I/O."""
     stats = Counter()
     if (
@@ -310,6 +311,8 @@ def apply(doc, key, cik, payload, cutoff, *, diagnostics=None):
             proof, why, actionable = _proofs(
                 doc, lookup, latest, ends, positions, i, field
             )
+            if proof and not cover.verified(proof, cik, at(q["fq"], i), covers):
+                proof, why = None, "original-filing-cover-unverified"
             stats[field, why] += 1
             if diagnostics is not None:
                 diagnostics.append((q["end"][i], field, why, proof))

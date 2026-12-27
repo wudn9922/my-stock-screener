@@ -19,6 +19,7 @@ from zipfile import BadZipFile
 
 import filed_quarter_progress as progress
 import filed_quarter_queue as queue
+import filed_quarter_receipts as receipts
 import filed_quarter_recovery as recovery
 import filed_quarter_sources as src
 import sec_client
@@ -193,6 +194,7 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
         interrupted = {}
     gap_items = (index.get("usSecGaps") or {}).get("items") or {}
     multiple = Counter(mapping.values())
+    proven, restored = receipts.by_symbol(receipts.ledger()["rows"]), {}
     for path in sorted(directory.glob("*.json")):
         key = path.stem
         cik = mapping.get(key)
@@ -211,6 +213,11 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                 queue.retire_ineligible(entry, recovery.holes(doc, era="legacy"), recovery.RECENT_FROM)
             continue
         symbols[key] = path
+        # Already proven from the original documents: no request, and nothing left to queue for.
+        if key in proven and (ends := receipts.apply(doc, proven[key], cik)):
+            write_atomic(str(path), doc)
+            receipts.close_gaps(entry, doc)
+            restored[key] = len(ends)
         recent = recovery.holes(doc, era="recent")
         scope = recovery.wrong_scope_candidates(doc)
         if recent or scope:
@@ -220,6 +227,8 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
         for a, b in recovery.holes(doc, era="legacy"):
             token = key + "|" + queue.interval(a, b)
             sigs[token] = queue.signature([(a, b)])
+            if not all_issuers:
+                receipts.already_checked(rechecks, token, sigs[token], today)
             if all_issuers or queue.due(rechecks, token, sigs[token], today):
                 legacy[token] = (key, a, b)
             if not all_issuers:
@@ -408,6 +417,7 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
         **dict(+totals),
         "changedSymbols": len(changed_symbols),
         "quarterSymbols": len(quarter_symbols),
+        "receiptQuarters": sum(restored.values()),
         "unitSymbols": len(lp_symbols),
         "sampledUniverse": len(symbols),
         "scopeSymbols": len(needed | {t[0] for t in legacy.values()}),

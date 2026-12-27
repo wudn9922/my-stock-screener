@@ -22,6 +22,7 @@ import urllib.request
 import zipfile
 
 import build_financials as fin
+import filed_cashflow_covers as cashflow_covers
 from build_valuation_us import read_json, write_atomic
 from refresh_sec_eps_gaps import eligible
 import sec_class_eps as classes
@@ -112,6 +113,15 @@ def read_new_quarters(store, ciks, user_agent, now, save, opener=urllib.request.
                 download(DATA_URL.format(quarter=name), user_agent, target, opener, clock)
                 found, newest = classes.read_quarter(target, ciks) if name != bootstrap else ({}, {})
                 sics = issuer_sics(target)
+                # No additional downloads, bootstrap flag or schedule. Eight recent FSDS
+                # quarters supplement a small fixed ledger of historical EDGAR filing headers.
+                if name in names[:8]:
+                    headers = cashflow_covers.from_quarter(target, ciks)
+                    if headers:
+                        old = store.get(cashflow_covers.CACHE, {})
+                        store[cashflow_covers.CACHE] = {
+                            k: v for k, v in {**old, name: headers}.items() if k in names[:8]
+                        }
             except urllib.error.HTTPError as error:
                 error.close()
                 if error.code in (403, 404) and name in names[:2]:
