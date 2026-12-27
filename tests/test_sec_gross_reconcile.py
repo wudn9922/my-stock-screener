@@ -2,6 +2,7 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock
@@ -210,20 +211,25 @@ class StrictGross(unittest.TestCase):
         new["annual"]["values"]["revenue"][0] = 5
         process(new, None, prior, True)
         self.assertEqual(new["annual"]["values"], previous["annual"]["values"])
-        self.assertEqual(new["annual"]["grossReview"][0]["held"], ["revenue"])
+        self.assertNotIn("grossReview", new["annual"])
         self.assertNotIn("quality", new)
         new = doc(vals=(5, 60, 40))
         process(new, None, {}, True)
         self.assertEqual(new["annual"]["values"], {f: [None] for f in strict.FIELDS})
         self.assertNotIn("quality", new)
 
-    def test_old_unknown_existing_is_retained_even_if_importer_replaces_with_plausible_guess(self):
+    def test_a_refuted_old_pair_never_comes_back_over_a_sensible_new_one(self):
         previous = doc(vals=(5, 60, 40))
         prior = strict.snapshot(previous)
         new = deepcopy(previous)
         new["annual"]["values"]["revenue"][0] = 100
         process(new, None, prior, True)
-        self.assertEqual(new["annual"]["values"], previous["annual"]["values"])
+        self.assertEqual(new["annual"]["values"], {"revenue": [100], "costOfRevenue": [60], "grossProfit": [40]})
+        # The same when the other review has just proved the revenue or blanked the gross profit.
+        for vals in ((100, 60, 40), (5, 60, None)):
+            settled = doc(vals=vals)
+            process(settled, None, prior, True)
+            self.assertEqual(settled["annual"]["values"], doc(vals=vals)["annual"]["values"])
         once = deepcopy(new)
         self.assertFalse(process(new, None, strict.snapshot(new), True)[1])
         self.assertEqual(new, once)
@@ -234,7 +240,7 @@ class StrictGross(unittest.TestCase):
                        CostOfRevenue=60, GrossProfit=40))
         self.assertEqual(d["annual"]["values"]["revenue"], [4])
 
-    def test_raw_producer_anomaly_cannot_hide_behind_legacy_scale_heuristic(self):
+    def test_raw_producer_receipt_is_dropped_and_a_total_that_adds_up_is_kept(self):
         from test_revenue_consistency import mini, k
         from sec_parse import extract_periods
         data = mini({"Revenues": [k("2025-03-30", "2025-06-28", 1018308, form="10-Q", filed="2025-08-01")],
@@ -245,7 +251,8 @@ class StrictGross(unittest.TestCase):
         received = doc("SAMPLE", (1018308000, 915020000, 103288000), item["end"], "quarterly")
         received["quarterly"]["grossInput"] = [item["extra"]["grossInput"]]
         process(received, None, {}, True)
-        self.assertEqual(received["quarterly"]["values"], {f: [None] for f in strict.FIELDS})
+        self.assertEqual(received["quarterly"]["values"],
+                         {"revenue": [1018308000], "costOfRevenue": [915020000], "grossProfit": [103288000]})
         self.assertNotIn("grossInput", received["quarterly"])
 
     def test_existing_sub_two_percent_is_not_reclassified_but_new_is_checked(self):
@@ -273,7 +280,7 @@ class StrictGross(unittest.TestCase):
                        "--previous-snapshot", str(snapshot)])
             saved = json.loads(p.read_text())
             self.assertEqual(saved["annual"]["values"], previous["annual"]["values"])
-            self.assertEqual(saved["annual"]["grossReview"][0]["held"], ["revenue"])
+            self.assertNotIn("grossReview", saved["annual"])
             first = p.read_bytes()
             gate.main(["--report", folder, "--market", "US", "--apply",
                        "--previous-snapshot", str(snapshot)])
@@ -287,6 +294,30 @@ class StrictGross(unittest.TestCase):
         self.assertLess(flow.index("--previous-snapshot"), flow.index("generated_branch.py publish financials"))
         self.assertIn("steps.gross_review.outcome == 'success'", flow)
         self.assertNotIn("steps.gross_review.outcome == 'skipped'", flow)
+
+    def test_the_existing_review_keeps_its_answers_and_one_bad_file_does_not_hold_up_the_others(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            files = root/"financials"
+            files.mkdir()
+            git = ["git", "-C", folder, "-c", "user.name=t", "-c", "user.email=t@example.com"]
+            # Unproved: the existing review blanks the gross profit, the stricter one must not bring it back.
+            (files/"SAMPLE.json").write_text(json.dumps(doc("SAMPLE", (5, 60, 40))))
+            (files/"BROKEN.json").write_text(json.dumps(doc("BROKEN", (100, 60, 40))))
+            for command in (["init", "-q"], ["add", "."], ["commit", "-qm", "published"]):
+                subprocess.run([*git, *command], check=True)
+            snapshot = root/"before.json"
+            gate.main(["--report", folder, "--snapshot", str(snapshot)])
+            published = (files/"BROKEN.json").read_bytes()
+            for symbol in ("BROKEN", "BRANDNEW"):
+                odd = doc(symbol, (90, 60, 30))
+                odd["annual"]["grossInput"] = "not a list"
+                (files/f"{symbol}.json").write_text(json.dumps(odd))
+            gate.main(["--report", folder, "--market", "US", "--apply", "--previous-snapshot", str(snapshot)])
+            self.assertEqual((files/"BROKEN.json").read_bytes(), published)
+            self.assertFalse((files/"BRANDNEW.json").exists())
+            saved = json.loads((files/"SAMPLE.json").read_text())["annual"]["values"]
+            self.assertEqual(saved, {"revenue": [5], "costOfRevenue": [60], "grossProfit": [None]})
 
     def test_publishability_checks_even_producers_not_reached_by_reviewer(self):
         before = doc(vals=(100, 60, 40))

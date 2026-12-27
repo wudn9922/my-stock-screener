@@ -260,6 +260,18 @@ def row_values(section, i):
     return tuple(gp.cell(section.get("values", {}), f, i) for f in FIELDS)
 
 
+def bad(vals):
+    """Gross profit above revenue, beyond rounding."""
+    return gp.number(vals[0]) and gp.number(vals[2]) and vals[2] > vals[0] and not gp.equal(vals[0], vals[2])
+
+
+def drop_receipt(section, i):
+    section["grossInput"][i] = None
+    if not any(section["grossInput"]):
+        section.pop("grossInput")
+    return True
+
+
 def snapshot(document):
     """Local pre-import receipt for comparing candidates, not evidence of correctness."""
     return {"currency": document.get("currency"), "standard": document.get("standard"),
@@ -309,7 +321,7 @@ def restore(document, cik=None):
     return changed
 
 
-def review(document, cik, archive, day, prior=None, guarded=False, financial=False):
+def review(document, cik, archive, day, prior=None, guarded=False, financial=False, incoming=None):
     """Existing unresolved pairs are retained; new/changed pairs cannot leak through publication."""
     changed = restore(document, cik)
     events, rows = [], []
@@ -321,26 +333,30 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
             asof = gp.cell(sec, "secEnd", i) or end
             old = previous_row(prior, document, kind, end, asof)
             old_vals = tuple(old["values"]) if old else None
-            proposed_bad = (guarded and gp.number(vals[0]) and gp.number(vals[2]) and vals[2] > vals[0]
-                            and not gp.equal(vals[0], vals[2]) and old_vals != vals)
+            # What tonight's imports brought, before the other review blanked an unproved gross profit.
+            came = previous_row(incoming, document, kind, end, asof)
+            came = tuple(came["values"]) if came else vals
+            refused = guarded and bad(came) and came != old_vals and vals in (came, (*came[:2], None))
             upstream = gp.cell(sec, "grossInput", i)
             raw_vals = (upstream or {}).get("values") if isinstance(upstream, dict) else None
             if (guarded and isinstance(raw_vals, list) and len(raw_vals) == 3
                     and gp.number(raw_vals[0]) and gp.number(raw_vals[2]) and raw_vals[2] > raw_vals[0]):
-                rows.append((kind, sec, i, end, tuple(raw_vals), vals))
-            elif (gp.suspect(vals[0], vals[2]) and vals[2] > vals[0] * 1.02) or proposed_bad:
-                rows.append((kind, sec, i, end, vals, vals))
+                rows.append((kind, sec, i, end, tuple(raw_vals), vals, refused))
+            elif refused:
+                rows.append((kind, sec, i, end, came, vals, True))
+            elif gp.suspect(vals[0], vals[2]) and vals[2] > vals[0] * 1.02:
+                rows.append((kind, sec, i, end, vals, vals, False))
             elif guarded and old_vals is not None and gp.suspect(old_vals[0], old_vals[2]) and old_vals != vals:
                 # An earlier producer can silently replace the wrong revenue
                 # with a guessed total and make the ratio look plausible.
-                rows.append((kind, sec, i, end, old_vals, vals))
+                rows.append((kind, sec, i, end, old_vals, vals, False))
     if not cik and document["symbol"] in gp.HISTORICAL_CIK:
         historic, through = gp.HISTORICAL_CIK[document["symbol"]]
-        if all(end <= through for _, _, _, end, _, _ in rows):
+        if all(end <= through for _, _, _, end, _, _, _ in rows):
             cik = historic
     raw = archive.company_facts(cik) if rows and archive and cik else None
-    indexed = index(raw, cik, {gp.cell(s, "secEnd", i) or end for _, s, i, end, _, _ in rows})
-    for kind, sec, i, end, vals, current in rows:
+    indexed = index(raw, cik, {gp.cell(s, "secEnd", i) or end for _, s, i, end, _, _, _ in rows})
+    for kind, sec, i, end, vals, current, refused in rows:
         asof = gp.cell(sec, "secEnd", i) or end
         old = previous_row(prior, document, kind, end, asof)
         held = {r.get("field"): r.get("new") is None for r in (document.get("quality") or {}).get("revisions", ())
@@ -362,6 +378,13 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                        "field": proof.changes[0][0] if proof.changes else "", "after": proof.changes[0][1] if proof.changes else "",
                        "category": proof.category, "reason": proof.reason, "source": proof.source,
                        "tags": "|".join(t for t, _ in proof.inputs), "filedInputs": "|".join(str(v) for _, v in proof.inputs)})
+        # The current pair makes sense: another step already proved the total, or the gross profit was blanked.
+        # Only an exact same-filing answer may replace it; a missing proof never brings the refuted figures back.
+        if current != vals and not bad(current) and not refused and (not proof.changes or any(v is None for _, v in proof.changes)):
+            events.pop()
+            if upstream:
+                changed = drop_receipt(sec, i)
+            continue
         witness = proof.public()
         marker = None
         existing = gp.cell(sec, "grossReview", i)
@@ -370,10 +393,7 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                 and existing.get("currency") == currency and existing.get("asOf") == asof):
             # Exact prior proof remains applicable during an archive outage.
             if upstream:
-                sec["grossInput"][i] = None
-                if not any(sec["grossInput"]):
-                    sec.pop("grossInput")
-                changed = True
+                changed = drop_receipt(sec, i)
             continue
         if proof.changes:
             # Resolve only the proved cells. If an upstream import already
@@ -421,17 +441,17 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
                     write_value(sec, i, field, previous, origin)
                     changed = True
                 marker["category"] = "basis-unverified"
-                marker["held"] = [field for field, before, previous in zip(FIELDS, current, old_values, strict=True)
+                marker["held"] = [field for field, before, previous
+                                  in zip(FIELDS, vals if refused else current, old_values, strict=True)
                                   if before != previous]
+                if old and not bad(old_values):
+                    marker = None   # back to published figures that agree with each other: nothing left to flag
         if (marker and existing and existing.get("category") == "basis-unverified"
                 and existing.get("observed") == marker.get("observed")
                 and tuple(row_values(sec, i)) == vals):
             marker = existing
         if upstream:
-            sec["grossInput"][i] = None
-            if not any(sec["grossInput"]):
-                sec.pop("grossInput")
-            changed = True
+            changed = drop_receipt(sec, i)
         if marker != existing:
             marks = sec.setdefault("grossReview", [None] * len(sec["end"]))
             marks[i] = marker
@@ -442,10 +462,11 @@ def review(document, cik, archive, day, prior=None, guarded=False, financial=Fal
         if not isinstance(block, dict) or block.get("currency") is None:
             continue
         standalone = {**block, "symbol": document["symbol"], "market": "US", "foreignReporter": True}
-        previous = [b for b in (prior or {}).get("earlier", ())
-                    if b.get("currency") == block.get("currency") and b.get("standard") == block.get("standard")]
-        subevents, touched = review(standalone, cik, archive, day,
-                                    previous[0] if len(previous) == 1 else None, guarded, financial)
+        previous, before = ([b for b in (rows or {}).get("earlier", ())
+                             if b.get("currency") == block.get("currency") and b.get("standard") == block.get("standard")]
+                            for rows in (prior, incoming))
+        subevents, touched = review(standalone, cik, archive, day, previous[0] if len(previous) == 1 else None,
+                                    guarded, financial, before[0] if len(before) == 1 else None)
         if touched:
             changed = True
             for key in ("annual", "quarterly", "quality"):

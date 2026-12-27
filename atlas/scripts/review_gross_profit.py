@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import subprocess
 
 from build_valuation_us import write_atomic
 import filing_gross_profit as gp
@@ -260,6 +261,8 @@ def review(document, industry, cik, archive, pages, day, sic=None, tw_format=Non
         if marker and marker["category"] == "keep":
             marker.update(observed=[sales, d.value if d.category == "cost" else cost, gross],
                           currency=document.get("currency"), asOf=asof)
+        if marker and isinstance(old, dict) and all(old.get(k) == v for k, v in marker.items()):
+            marker = old   # the same finding, already on file with its receipt
         if marker != gp.cell(sec, "grossReview", i):
             marks = sec.setdefault("grossReview", [None] * len(sec["end"]))
             marks[i] = marker
@@ -318,6 +321,18 @@ def read(path):
     return json.loads(path.read_text()) if path.is_file() else {}
 
 
+def published_version(path):
+    """The file as this job checked it out, or None for a company without one."""
+    shown = subprocess.run(["git", "show", f"HEAD:./{path.name}"], cwd=path.parent, capture_output=True, check=False)
+    return shown.stdout if shown.returncode == 0 else None
+
+
+def write_bytes(path, data):
+    temporary = path.with_suffix(".tmp")
+    temporary.write_bytes(data)
+    temporary.replace(path)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", type=Path, default=Path(__file__).resolve().parents[2] / "docs/report")
@@ -371,15 +386,10 @@ def main(argv=None):
             try:
                 industry = industries.get(path.stem, "")
                 seen = datetime.now(timezone.utc).date().isoformat()
+                incoming = strict.snapshot(doc)
+                report, changed = review(doc, industry, cik, archive, mops, seen, sic, formats.get(path.stem))
                 if doc["market"] == "US":
-                    unresolved_format = (not industry and not sic) or (
-                        industry in ("Investment Bankers/Brokers/Service", "Specialty Insurers") and sic is None)
-                    financial = noncommercial(industry, "US", sic, cik=cik) or (
-                        unresolved_format and doc.get("grossProfitNotApplicable", False))
-                    if financial:
-                        # Keep the independently established financial-format
-                        # rule from the existing gate (including normal rows).
-                        report, changed = review(doc, industry, cik, archive, mops, seen, sic)
+                    if doc.get("grossProfitNotApplicable"):
                         for block in (doc, *(doc.get("earlier") or ())):
                             if not isinstance(block, dict):
                                 continue
@@ -387,20 +397,26 @@ def main(argv=None):
                                 if (block.get(kind) or {}).pop("grossInput", None) is not None:
                                     changed = True
                     else:
-                        report, changed = strict.review(doc, cik, archive, seen,
-                                                       (prior or {}).get(path.stem), prior is not None)
-                        if doc.pop("grossProfitNotApplicable", None):
-                            changed = True
+                        # The review above has settled what it can prove and blanked what it cannot. This one adds
+                        # the same-filing identities it does not know, and never takes one of its answers back.
+                        more, again = strict.review(doc, cik, archive, seen,
+                                                    (prior or {}).get(path.stem), prior is not None, incoming=incoming)
+                        report, changed = report + more, changed or again
                     if prior is not None:
                         strict.assert_publishable(doc, prior.get(path.stem))
-                else:
-                    report, changed = review(doc, industry, cik, archive, mops, seen, sic, formats.get(path.stem))
             except (AttributeError, IndexError, KeyError, TypeError, ValueError) as error:
                 # Publication waits for this step: one unusual file keeps its figures, the other companies go on.
                 if prior is not None and doc.get("market") == "US":
-                    # A candidate may have changed since the snapshot. Failing
-                    # this gate must prevent publication, not publish unchecked.
-                    raise RuntimeError(f"{path.stem}: US gross review failed; publication withheld") from error
+                    # Tonight's figures of this company are not published unchecked, and the other companies do not
+                    # wait for it: its file goes back to the published version.
+                    published = published_version(path)
+                    if published is None:
+                        path.unlink()
+                    else:
+                        write_bytes(path, published)
+                    print(f"::warning::{path.stem}: gross profit not reviewed ({type(error).__name__}: {error}); "
+                          f"{'new file left out' if published is None else 'published version kept'}")
+                    continue
                 print(f"::warning::{path.stem}: gross profit not reviewed ({type(error).__name__}); file kept")
                 continue
             rows.extend(report)
