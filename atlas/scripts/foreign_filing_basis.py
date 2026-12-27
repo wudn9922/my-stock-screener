@@ -11,6 +11,7 @@ from datetime import date
 from functools import lru_cache
 from pathlib import Path
 
+import foreign_attribution as attribution
 import sec_ifrs
 
 KIND = "foreign-filing-basis"
@@ -67,9 +68,11 @@ class Ledger:
         block = (payload.get("facts") or {}).get(basis.taxonomy, {})
         self.names = {key: tuple(n for n, _ in names) for key, names in basis.concepts.items()}
         self.scope_tags = {n for n in block if "DiscontinuedOperation" in n and ("ProfitLoss" in n or "IncomeLoss" in n)}
-        concepts = set(OTHER[basis.taxonomy]) | self.scope_tags | set().union(*map(set, self.names.values()))
+        concepts = (set(OTHER[basis.taxonomy]) | self.scope_tags | set(attribution.concepts(basis.taxonomy))
+                    | set().union(*map(set, self.names.values())))
         # (start, end, accession) -> unique consolidated facts; parallel contradictory facts are NOT evidence.
         self.rows, self.ends, self.filings = {}, defaultdict(set), {}
+        self.forms = {}
         self.by_start, self.others = defaultdict(dict), defaultdict(list)
         for name in sorted(concepts):
             units = (block.get(name) or {}).get("units") or {}
@@ -95,6 +98,7 @@ class Ledger:
                     record[name] = f.value
                 self.ends[f.end].add(key)
                 self.filings[f.accn] = f.filed
+                self.forms[f.accn] = f.form if self.forms.get(f.accn, f.form) == f.form else None
                 if f.start:
                     self.by_start[f.start][key] = record
 
@@ -298,14 +302,18 @@ class Ledger:
         return None
 
 
-def apply(document, payload, basis, cik, seen):
+def apply(document, payload, basis, cik, seen, *, fresh_seed=False, archived_attribution=False):
     """Mutate ONLY changed cells in the supplied document; return new revision objects. No neighbouring-period edits."""
     if not foreign_doc(document) or not basis or not isinstance(payload, dict) or not cik or not payload.get("cik"):
         return []
     if str(payload["cik"]).zfill(10) != str(cik).zfill(10) or not document.get("currency"):
         return []
     ledger = Ledger(payload, basis, document["currency"])
+    if archived_attribution and not attribution.retired_issuer_matches(document, ledger):
+        return []
     disclosures = {r["end"]: r for r in untagged() if r["cik"] == int(cik) and r["currency"] == ledger.unit}
+    scope_receipts = [r for r in attribution.reviewed_statements() if r["cik"] == int(cik)
+                      and r["currency"] == ledger.unit and r["taxonomy"] == basis.taxonomy]
     banking = "financial-sector-format" in document.get("quality", {}).get("issues", ())
     result = []
     for freq in ("annual", "quarterly"):
@@ -314,9 +322,9 @@ def apply(document, payload, basis, cik, seen):
             day = date.fromisoformat(end)
             current = {k: v[i] for k, v in section.get("values", {}).items()}
             changes = {}
-            if freq == "annual":
+            if freq == "annual" and not archived_attribution:
                 changes = ledger.annual(day, current, banking)
-            else:
+            elif freq == "quarterly" and not archived_attribution:
                 # An untagged vendor quarter is not presumed derived just because it is large or negative.
                 # Require a contradicting direct disclosure, or a documented perimeter break PLUS unsupported
                 # negative sales/cost and no comparably filed quarter. Leave legitimate negative financial income alone.
@@ -352,6 +360,21 @@ def apply(document, payload, basis, cik, seen):
                         bad = ledger.crossed(day, name, held)
                         if bad:
                             changes[name] = ledger.quarter(day, name, bad[0]) or (None, bad[1])
+            scope_field = "netIncome" if freq == "annual" else "revenue"
+            actual_end = (section.get("secEnd") or [None] * len(section["end"]))[i] or end
+            scope = attribution.decision(ledger, date.fromisoformat(actual_end), freq, current.get(scope_field), scope_receipts)
+            if scope is not None and (scope_field not in changes or changes[scope_field][0] == scope[0]):
+                changes[scope_field] = scope
+            else:
+                scope = None
+            if fresh_seed and scope is None and scope_field not in changes:
+                held = current.get(scope_field)
+                verify = attribution.unproven_seed_parent if freq == "annual" else attribution.unproven_seed_sales
+                pending = verify(ledger, date.fromisoformat(actual_end), held, scope_receipts)
+                if pending:
+                    section["values"][scope_field][i] = None
+                    document.setdefault("quality", {}).setdefault("attributionPending", []).append(
+                        {"field": scope_field, "period": freq, "end": end, "asFiled": held, **pending})
             for field, (new, proof) in changes.items():
                 old = current.get(field)
                 if old is None or new == old:
@@ -362,23 +385,24 @@ def apply(document, payload, basis, cik, seen):
                 if new is not None and field_src.get(field, row_src) != "sec":
                     sources = section.setdefault("fieldSrc", [None] * len(section["end"]))
                     sources[i] = {**(sources[i] or {}), field: "sec"}
-                result.append({"kind": KIND, "period": freq, "end": end, "field": field,
+                this_kind = attribution.KIND if field == scope_field and scope is not None else KIND
+                result.append({"kind": this_kind, "period": freq, "end": end, "field": field,
                                "old": old, "new": new, "seen": seen, **proof})
     if result:
         history = document.setdefault("quality", {}).setdefault("revisions", [])
         known = {(r.get("period"), r.get("end"), r.get("field"), r.get("old"), r.get("new"), r.get("currency"))
-                 for r in history if r.get("kind") == KIND}
+                 for r in history if r.get("kind") in (KIND, attribution.KIND)}
         history.extend(r for r in result if (r["period"], r["end"], r["field"], r["old"], r["new"],
                                              r["currency"]) not in known)
     return result
 
 
-def retain(document):
+def retain(document, previous=None):
     """An ordinary Yahoo merge may replay the exact refuted number. Don't suppress a genuinely new value/source."""
     if not foreign_doc(document):
         return
     for r in (document.get("quality") or {}).get("revisions", ()):
-        if r.get("kind") != KIND or r.get("currency") != document.get("currency"):
+        if r.get("kind") not in (KIND, attribution.KIND) or r.get("currency") != document.get("currency"):
             continue
         series = document.get(r["period"], {})
         if r["end"] not in series.get("end", ()):
@@ -386,4 +410,12 @@ def retain(document):
         i = series["end"].index(r["end"])
         column = series.get("values", {}).get(r["field"])
         if column and column[i] == r["old"]:
+            if r.get("kind") == attribution.KIND:
+                have = set((document.get("quality") or {}).get("issues", ()))
+                taxa = {sec_ifrs.IFRS_BASIS.code: "ifrs-full", sec_ifrs.US_GAAP_FOREIGN_BASIS.code: "us-gaap"}
+                if any(code in have and r.get("taxonomy") != tax for code, tax in taxa.items()):
+                    continue
+                sources = series.setdefault("fieldSrc", [None] * len(series["end"]))
+                sources[i] = {**(sources[i] or {}), r["field"]: "sec"}
             column[i] = r["new"]
+    attribution.retain_pending(document, previous)
