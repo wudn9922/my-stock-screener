@@ -17,6 +17,8 @@ from urllib.request import urlopen
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
+import filed_quarter_progress as progress
+import filed_quarter_queue as queue
 import filed_quarter_recovery as recovery
 import filed_quarter_sources as src
 import sec_client
@@ -184,28 +186,72 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
     can_check = source.cache is not None or source.clock() < source.deadline
     if not archive or not can_check:
         return {"unavailable": 1}
-    symbols, needed = {}, set()
+    symbols, needed, legacy, sigs = {}, set(), {}, {}
+    rechecks = dict(state.get("checkedIntervalsV1") or {})
+    interrupted = dict(state.get("legacyResumeV1") or {})
+    if not isinstance(interrupted.get("owner"), str):
+        interrupted = {}
+    gap_items = (index.get("usSecGaps") or {}).get("items") or {}
     multiple = Counter(mapping.values())
     for path in sorted(directory.glob("*.json")):
         key = path.stem
         cik = mapping.get(key)
-        if not cik:
+        entry = gap_items.get(key)
+        pending = ((entry or {}).get("gaps") or {}).get("filing-list-pending", ())
+        if not cik and not pending:
             continue
         try:
             doc = json.loads(path.read_bytes())
         except (ValueError, OSError):
             continue
-        if not eligible(doc, key):
+        if not cik or not eligible(doc, key):
+            # A stock can disappear from the SEC symbol map or change eligibility
+            # after a prior run. It is no longer queued by this worker.
+            if pending:
+                queue.retire_ineligible(entry, recovery.holes(doc, era="legacy"), recovery.RECENT_FROM)
             continue
         symbols[key] = path
-        if recovery.holes(doc) or recovery.wrong_scope_candidates(doc):
-            needed.add(key)
+        recent = recovery.holes(doc, era="recent")
+        scope = recovery.wrong_scope_candidates(doc)
+        if recent or scope:
+            sigs[key] = queue.signature(recent, scope)
+            if all_issuers or queue.due(rechecks, key, sigs[key], today):
+                needed.add(key)
+        for a, b in recovery.holes(doc, era="legacy"):
+            token = key + "|" + queue.interval(a, b)
+            sigs[token] = queue.signature([(a, b)])
+            if all_issuers or queue.due(rechecks, token, sigs[token], today):
+                legacy[token] = (key, a, b)
+            if not all_issuers:
+                # Eligibility for a 90-day recheck does not invalidate a proven
+                # verdict while the worker waits for its next spare HTTP slot.
+                queue.restore_reason(entry, queue.interval(a, b), rechecks.get(token), sigs[token])
+    rechecks = {k: v for k, v in rechecks.items() if k in sigs}
+    if interrupted.get("owner") not in legacy:
+        interrupted = {}
     totals, changed_symbols, quarter_symbols, lp_symbols = Counter(), set(), set(), set()
     # Separate finite local/HTTP work. The local lane also audits direct-vs-YTD revenue in all recent US statements.
-    for lane, candidates, cap in (("units", symbols, LP_ISSUERS), ("periods", needed, ISSUERS)):
+    for lane, candidates, cap in (("units", symbols, LP_ISSUERS), ("periods", needed, ISSUERS), ("legacy", legacy, ISSUERS)):
+        if lane == "legacy":
+            # Preserve the recent lane's full eight-issuer turn. Even if it checks eight issuers from
+            # local facts, do not discard the spare *HTTP/time* budget that could advance an old gap.
+            if not all_issuers and (held_today or source.held or source.n >= NET):
+                continue
         ordered = cycle(candidates, state.get(lane, ""))
+        # Among due cases of the same priority, finish the first pass before re-opening old
+        # receipts. Otherwise long historical queues can re-check their first issuers forever.
+        if lane != "units":
+            ordered.sort(key=lambda token: token in rechecks)
+        if lane == "legacy":
+            # A gap crossing New Year can contain both 2024 and 2025 missing quarters. It
+            # needs the historical source, but is still served ahead of wholly old cases.
+            ordered.sort(key=lambda token: not recovery.mixed(*legacy[token][1:]))
+        if lane == "legacy" and interrupted.get("owner") in ordered:
+            resume = interrupted["owner"]
+            ordered = [resume, *(k for k in ordered if k != resume)]
         local_until = min(source.deadline, source.clock() + 42)
-        for key in ordered if all_issuers else ordered[:cap]:
+        for token in ordered if all_issuers else ordered[:cap]:
+            key = legacy[token][0] if lane == "legacy" else token
             if not all_issuers and lane == "units" and source.clock() >= local_until:
                 break
             if not all_issuers and source.clock() + 2 >= source.deadline:
@@ -215,7 +261,10 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
             before = json.dumps(doc, sort_keys=True)
             facts = None
             counters = Counter()
-            reasons = {}
+            reasons, visited = {}, set()
+            journal = None
+            if lane == "legacy" and not all_issuers and source.n >= NET:
+                break
             try:
                 if lane == "units":
                     name = f"CIK{cik:010d}.json"
@@ -239,17 +288,36 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                 else:
                     facts = src.company_facts(archive.company_facts(cik), cik)
                     multi = multiple[mapping[key]] > 1
-                    if held_today and not recovery.local_complete(doc, facts, cik, multi):
-                        raise Stop("source-hold")
-                    listing = (
-                        src.Listing(None, cik)
-                        if recovery.local_complete(doc, facts, cik, multi)
-                        else source.listing(cik)
-                    )
-                    counters, reasons, absence = recovery.recover(doc, facts, listing, source.original, multi, cik)
+                    if lane == "periods":
+                        visited = {queue.interval(a, b) for a, b in recovery.holes(doc, era="recent")}
+                        complete = recovery.local_complete(doc, facts, cik, multi, era="recent")
+                        if held_today and not complete:
+                            raise Stop("source-hold")
+                        listing = src.Listing(None, cik) if complete else source.listing(cik)
+                        counters, reasons, absence = recovery.recover(doc, facts, listing, source.original, multi, cik,
+                                                                     era="recent")
+                    else:
+                        _, a, b = legacy[token]
+                        target = queue.interval(a, b)
+                        visited = {target}
+                        # A previous successful insert (or another recovery step) may already have divided this gap.
+                        if (a, b) not in recovery.holes(doc, era="legacy"):
+                            continue
+                        if interrupted.get("owner") == token and interrupted.get("signature") == sigs[token]:
+                            journal = progress.unpack(interrupted.get("proof"))
+                        else:
+                            journal = {}
+                        provider = progress.HistoricalEvidence(source, cik, a[1], b[1], journal, facts)
+                        listing = provider.listing() if recovery.labels(a, b) else src.Listing(None, cik)
+                        counters, reasons, absence = recovery.recover(doc, facts, listing, provider.original, multi, cik,
+                                                                     era="legacy", _only=visited)
+                        if interrupted.get("owner") == token:
+                            interrupted = {}
                     if counters["quarters"]:
                         quarter_symbols.add(key)
-                        added_units = recovery.supplement_units(doc, facts, ClassCheck(source, cik, key, certificates))
+                        # A historical gap must not cause writes to other pre-existing EPS cells.
+                        added_units = (recovery.supplement_units(doc, facts, ClassCheck(source, cik, key, certificates))
+                                       if lane == "periods" else 0)
                         if added_units:
                             counters["unitCells"] += added_units
                             lp_symbols.add(key)
@@ -269,22 +337,38 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                         elif "secAbsentPeriods" in doc:
                             del doc["secAbsentPeriods"]
                     if diagnostics is not None:
-                        diagnostics[key] = {"counts": dict(+counters), "reasons": reasons}
+                        note = diagnostics.setdefault(key, {"counts": {}, "reasons": {}})
+                        note["counts"] = dict(+(Counter(note["counts"]) + counters))
+                        note["reasons"].update(reasons)
             except Stop as stop:
+                if lane == "legacy" and journal is not None and not all_issuers and str(stop) == "budget":
+                    interrupted = {"owner": token, "signature": sigs[token], "proof": progress.packed(journal)}
                 if source.not_before:
                     next_state["notBefore"] = source.not_before
                 if str(stop) == "source-pending" and not all_issuers:
-                    next_state[lane] = key  # rotates back; do not let one 5xx starve other issuers
+                    next_state[lane] = token  # rotates back; do not let one 5xx starve other issuers
+                    if lane == "legacy" and interrupted.get("owner") == token:
+                        interrupted = {}
                 totals[str(stop)] += 1
                 break
             except (OSError, BadZipFile, zlib.error, ValueError, ParseError):
                 # Failed parsing/ZIP is not a negative answer, and no partial file is published.
                 totals["unreadable"] += 1
                 continue
+            if lane != "units" and not all_issuers:
+                # Store the result only after the whole attempt completed; never mark an interrupted issuer checked.
+                new_holes = recovery.holes(doc, era="legacy" if lane == "legacy" else "recent")
+                still_open = (any(queue.interval(a, b) in visited for a, b in new_holes) if lane == "legacy"
+                              else bool(new_holes or recovery.wrong_scope_candidates(doc)))
+                if still_open:
+                    queue.checked(rechecks, token, sigs[token], today, lane == "legacy",
+                                  reasons.get(target) if lane == "legacy" else None)
+                else:
+                    rechecks.pop(token, None)
             if before != json.dumps(doc, sort_keys=True):
                 write_atomic(str(path), doc)
                 changed_symbols.add(key)
-            if lane == "periods" and (entry := ((index.get("usSecGaps") or {}).get("items") or {}).get(key)):
+            if lane in ("periods", "legacy") and (entry := ((index.get("usSecGaps") or {}).get("items") or {}).get(key)):
                 # Keep other fields/older periods. Do not present an already filled or not-yet-checked gap as absent.
                 remaining = {f"q:{a[0]}/{b[0]}" for a, b in recovery.holes(doc)}
                 groups = {
@@ -294,8 +378,7 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                         if not (
                             t.startswith("q:")
                             and "/" in t
-                            and t.split("/")[-1] >= recovery.START
-                            and (t not in remaining or t in reasons)
+                            and (t in reasons or (t in visited and t not in remaining))
                         )
                     ]
                     for code, targets in (entry.get("gaps") or {}).items()
@@ -306,8 +389,16 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
                 entry["gaps"] = {c: sorted(set(ts)) for c, ts in groups.items() if ts}
             totals.update(counters)
             if not all_issuers:
-                next_state[lane] = key
+                next_state[lane] = token
     if not all_issuers:
+        if rechecks:
+            next_state["checkedIntervalsV1"] = rechecks
+        else:
+            next_state.pop("checkedIntervalsV1", None)
+        if interrupted:
+            next_state["legacyResumeV1"] = interrupted
+        else:
+            next_state.pop("legacyResumeV1", None)
         if certificates:
             next_state["unitClassProofsV1"] = certificates
         index[KEY] = next_state
@@ -319,7 +410,7 @@ def run(directory, archive, mapping, source, today, *, all_issuers=False, diagno
         "quarterSymbols": len(quarter_symbols),
         "unitSymbols": len(lp_symbols),
         "sampledUniverse": len(symbols),
-        "scopeSymbols": len(needed),
+        "scopeSymbols": len(needed | {t[0] for t in legacy.values()}),
     }
 
 
