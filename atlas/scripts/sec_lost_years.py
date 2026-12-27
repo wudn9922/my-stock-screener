@@ -13,6 +13,7 @@ import re
 
 import build_financials as fin
 import sec_parse
+from sec_legacy_total_sales import LEGACY
 
 INCOME, PROFIT, COMMON = "NetIncomeLoss", "ProfitLoss", "NetIncomeLossAvailableToCommonStockholdersBasic"
 # What lies between net income and the common shareholders' part
@@ -129,11 +130,13 @@ def with_retired_revenue(facts, parsed):
     if not used:
         return facts, []
     sales = [tag for tag in gaap if SALES.search(tag) and not NOT_SALES.search(tag)]
-    largest = {}
+    largest, named_parts = {}, {}
     for tag in sales:
         for p in points(gaap, tag):
             at = (p.get("accn"), *period(p))
             largest[at] = max(largest.get(at, 0), p.get("val") or 0)
+            if tag in LEGACY and p.get("val"):
+                named_parts.setdefault(at, set()).add(tag)
     covered = {period(p) for tag in listed for p in points(gaap, tag)}
     proven = {}
     for tag in sales:
@@ -151,7 +154,8 @@ def with_retired_revenue(facts, parsed):
                 agree, differ = agree + same, differ + (not same)
         if agree >= MIN_SAME and not differ:
             proven[tag] = [p for p in points(gaap, tag) if p.get("start") and period(p) not in covered
-                           and p.get("val", 0) >= largest[p.get("accn"), *period(p)]]
+                           and p.get("val", 0) >= largest[p.get("accn"), *period(p)]
+                           and (tag not in LEGACY or not named_parts.get((p.get("accn"), *period(p)), set()) - {tag})]
     added = [p for rows in proven.values() for p in rows]
     if not added:
         return facts, []

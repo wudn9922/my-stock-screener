@@ -94,6 +94,10 @@ class LostYearsTests(unittest.TestCase):
         usd(other, "SalesRevenueServicesNet").extend({**p, "val": p["val"] * 2} for p in usd(facts, goods) if p["end"] == "2016-12-31")
         self.assertNotIn("2016", self.years(other, "revenue"))      # another line of that report is larger
         self.assertIn("2017", self.years(other, "revenue"))
+        # A smaller service line is STILL a second line of this filing.
+        for r in usd(other, "SalesRevenueServicesNet"):
+            r["val"] = 1
+        self.assertNotIn("2016", self.years(other, "revenue"))
         next(p for p in usd(facts, goods) if p["end"] == "2021-12-31")["val"] *= .9
         self.assertNotIn("2016", self.years(facts, "revenue"))      # a part of the revenue, not all of it
 
