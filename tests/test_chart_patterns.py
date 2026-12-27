@@ -91,8 +91,16 @@ class DetectorTests(unittest.TestCase):
         data[["Open", "Close"]] = np.column_stack([closes, closes])
         data["High"], data["Low"] = closes + 0.2, closes - 0.2
         self.assertIsNone(detect(data))
-        with mock.patch.dict(cp.FLAT, recent_fall=1):
+        with mock.patch.dict(cp.FLAT, recent_fall=1, min_touches=0):
             self.assertIsNotNone(detect(data))
+
+    def test_flat_line_needs_two_tops_and_two_bottoms_like_a_box(self):
+        self.assertEqual(cp._edge_touches([10, 7, 10, 7], [8, 5, 8, 5], 10, 5, 0.25), 4)
+        self.assertEqual(cp._edge_touches([10, 10, 7, 7], [8, 8, 5, 5], 10, 5, 0.25), 2)  # 只是由上往下滑
+        self.assertEqual(cp._edge_touches([10, 10], [5, 5], 10, 5, 0.25), 0)  # 一根長 K 不算兩邊
+        weeks = cp.weekly(self.flat_frame())
+        with mock.patch.dict(cp.FLAT, min_touches=99):
+            self.assertIsNone(cp.detect_flat(weeks, len(weeks) - 1))
 
     def test_flat_breakout_is_found_on_any_day_after_the_week(self):
         data = self.flat_frame()
