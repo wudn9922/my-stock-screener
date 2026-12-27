@@ -2124,6 +2124,17 @@ def long_context(row):
                                  or row.get("id") in LONG_GEMINI and row.get("type") == "gemini"))
 
 
+def tw_quarter_number(raw):
+    # Taiwan files use real calendar-quarter ends. Reject gaps and duplicates.
+    try:
+        end = dt.date.fromisoformat(raw)
+    except (TypeError, ValueError):
+        return None
+    if raw != end.isoformat() or end.month % 3 or end.day != calendar.monthrange(end.year, end.month)[1]:
+        return None
+    return end.year * 4 + end.month // 3
+
+
 def reported_trend(symbol, financials=None):
     """Latest, previous and year-ago quarters from the project's official statements: growth, margins, capex."""
     try:
@@ -2132,7 +2143,8 @@ def reported_trend(symbol, financials=None):
         ends, values = quarters["end"], quarters["values"]
     except (OSError, ValueError, KeyError, TypeError):
         return None
-    if not isinstance(ends, list) or len(ends) < 5 or not isinstance(values, dict):
+    tw = symbol.endswith((".TW", ".TWO"))
+    if not isinstance(ends, list) or len(ends) < (4 if tw else 5) or not isinstance(values, dict):
         return None
 
     def value(field, index):
@@ -2146,21 +2158,62 @@ def reported_trend(symbol, financials=None):
     def growth(new, old):
         return f"{(new / old - 1) * 100:+.1f}%" if new is not None and old and old > 0 else None
 
+    quarter_numbers = [tw_quarter_number(end) for end in ends] if tw else []
+
+    def yearly_aligned(index):
+        position = len(ends) + index
+        return (position >= 4 and quarter_numbers[position] is not None
+                and quarter_numbers[position - 4] == quarter_numbers[position] - 4)
+
+    def tw_number(field, index):
+        column = values.get(field)
+        if not isinstance(column, list) or len(column) != len(ends):
+            return None
+        amount = value(field, index)
+        return amount if amount is not None and math.isfinite(amount) else None
+
+    def four_quarters(field, index):
+        position = len(ends) + index
+        end = quarter_numbers[position] if position >= 3 else None
+        if end is None or quarter_numbers[position - 3:position + 1] != list(range(end - 3, end + 1)):
+            return None
+        amounts = [tw_number(field, i) for i in range(index - 3, index + 1)]
+        return None if None in amounts else sum(amounts)
+
+    def capex_evidence(index, revenue):
+        if not tw:  # Keep the existing US vendor convention and comparison unchanged.
+            capex, previous = (abs(v) if v is not None else None
+                               for v in (value("capex", index), value("capex", index - 4)))
+        else:
+            capex = tw_number("capex", index)
+            previous = tw_number("capex", index - 4) if yearly_aligned(index) else None
+        meaningful = capex is not None and capex >= revenue * .03
+        negative = tw and capex is not None and capex < 0
+        negative_base = tw and previous is not None and previous < 0
+        out = dict(capexToRevenue=None if negative else share(capex, revenue),
+                   capexYoY=growth(capex, previous) if meaningful and not negative_base else None)
+        if negative or (negative_base and meaningful):
+            # A negative TW YTD difference is not a stand-alone outlay. Offer a
+            # separately labelled window only if it can be reconstructed exactly.
+            total, sales = four_quarters("capex", index), four_quarters("revenue", index)
+            if total is not None and total >= 0 and sales is not None and sales > 0:
+                out["fourQuarterCapexToRevenue"] = share(total, sales)
+                if total >= sales * .03 and yearly_aligned(index):
+                    out["fourQuarterCapexYoY"] = growth(total, four_quarters("capex", index - 4))
+        return out
+
     rows = []
-    for index in (-1, -2, -5):
+    for index in (-1, -2, -5) if len(ends) >= 5 else (-1, -2):
         revenue = value("revenue", index)
         if not revenue or revenue <= 0:
             continue
-        gross, capex, old_capex = value("grossProfit", index), value("capex", index), value("capex", index - 4)
-        capex, old_capex = (abs(v) if v is not None else None for v in (capex, old_capex))
+        gross = value("grossProfit", index)
         row = dict(end=ends[index], revenueYoY=growth(revenue, value("revenue", index - 4)),
                    # Services report almost no cost of revenue; their "gross margin" means nothing.
                    grossMargin=share(gross, revenue) if gross is not None and gross < revenue * .9 else None,
                    operatingMargin=share(value("operatingIncome", index), revenue),
                    netIncomeYoY=growth(value("netIncome", index), value("netIncome", index - 4)),
-                   capexToRevenue=share(capex, revenue),
-                   # Capex growth matters only where capex is a real share of revenue.
-                   capexYoY=growth(capex, old_capex) if capex is not None and capex >= revenue * .03 else None)
+                   **capex_evidence(index, revenue))
         rows.append({key: item for key, item in row.items() if item is not None})
     if not rows or len(rows[0]) <= 2:
         return None

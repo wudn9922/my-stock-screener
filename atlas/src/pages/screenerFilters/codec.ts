@@ -1,3 +1,4 @@
+import { CHART_PATTERNS, PATTERN_STAGES } from '../../report/chartPatterns';
 import { FILTER_PARAM_MAX } from './pattern';
 import {
   EMPTY_FILTERS, MAX_GATE_QUARTERS, MAX_GATE_YEARS, MAX_STREAK_YEARS, SHARE_DEFAULT, TREND_FLAGS,
@@ -40,6 +41,7 @@ import {
  * - tn:0: loss-to-profit turnarounds do NOT count as growth: in an EPS gate they count as a decline, in the streak and
  *   acceleration they are missing (the default counts them as growth, in any period of the window)
  * - nd:keep keeps stocks whose fundamentals are missing (the default excludes them)
+ * - kp:<all | patterns joined by ,>[:near | :broken]: K 線型態 of the last close (any listed pattern, in that stage)
  * Unknown or malformed tokens are ignored, so old or hand-edited links never break the page. That includes the
  * retired `ma20` / `ma50` / `ma200` ranges: they are dropped, not migrated. An old `vr:N` keeps its number
  * but now means today ÷ yesterday. Serialization keeps whole tokens within FILTER_PARAM_MAX (a token that would
@@ -132,6 +134,13 @@ export function parseFilters(value: string | null | undefined): FilterState {
       state.insiderCluster = parts.length === 1 && parts[0] === '1';
       continue;
     }
+    if (key === 'kp' && parts.length <= 2) {
+      const names = new Set((parts[0] ?? '').split(','));
+      const kinds = CHART_PATTERNS.filter(kind => names.has(kind));
+      const stage = PATTERN_STAGES.find(value => value === parts[1]) ?? null;
+      if (kinds.length || names.has('all')) state.kp = { kinds, stage };
+      continue;
+    }
     const volatility = volatilityFilterByKey.get(key);
     if (volatility) {
       const bound = parts.length === 1 ? number(parts[0]) : null;
@@ -202,6 +211,10 @@ const gateParam = (name: string, periods: number, min: number, share: number) =>
 /** Canonical `f` text; '' when nothing is set. Whole tokens only: one that would not fit is dropped. */
 export function serializeFilters(state: FilterState): string {
   const tokens: string[] = [];
+  if (state.kp) {
+    const { kinds, stage } = state.kp;
+    tokens.push(`kp:${CHART_PATTERNS.filter(kind => kinds.includes(kind)).join(',') || 'all'}${stage ? `:${stage}` : ''}`);
+  }
   if (state.ema20) tokens.push(`ema20:${formatRangeParam(state.ema20)}`);
   const flags = TREND_FLAGS.filter((flag) => state.tr.includes(flag));
   if (flags.length) tokens.push(`tr:${flags.join(',')}`);

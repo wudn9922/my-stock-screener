@@ -1,4 +1,5 @@
 import { insiderClusterStatus } from '../report/insiderBuys';
+import { matchingPatterns, patternDetail } from '../report/chartPatterns';
 import { monthlyYoYs } from '../report/monthlyRevenue';
 import type { GroupItem } from '../report/schema';
 import type { SavedWatchlist, WatchlistVisit } from './model';
@@ -50,6 +51,7 @@ function actualValue(chip: FilterChip, item: GroupItem, state: FilterState, cont
     const status = insiderClusterStatus(context.insiderBuys, item.symbol);
     return status === null ? 'SEC 內部人申報未確認' : status ? '近 30 天達集體買進' : '近 30 天未達集體買進';
   }
+  if (chip.id === 'kp') return matchingPatterns(context.chartPatterns, context.market, item.symbol, { kinds: [], stage: null }).map(patternDetail).join('；') || '目前沒有型態';
   if (chip.id === 'mrev' && state.mrev) return monthlyYoYs(context.monthlyRevenue, item.symbol, state.mrev.months).map(value => number(value, '%')).join('／');
   if (chip.id === 'mrev3') return `近三月累計營收年增 ${number(context.monthlyRevenue?.items[item.symbol]?.yoy3, '%')}`;
   const record = growthRecordFor(item, context.growth);
