@@ -13,12 +13,18 @@ PER_SHARE = re.compile(
     r"\b(?:eps|per\s+(?:(?:diluted|common|ordinary)\s+)*share)\b", re.I
 )
 GAAP = re.compile(r"\b(?:gaap|reported|as reported)\b", re.I)
+FX_VARIANT = r"\b(?:excluding currency|constant currency|currency.neutral)(?=\b|\d)"
+# Special-item exclusions qualify individual EPS labels. A broad section
+# heading can also introduce the issuer's only adjusted measure.
 SECONDARY = re.compile(
-    r"\b(?:excluding (?:currency|unlocking|(?:total )?notable items)|constant currency|currency.neutral)(?=\b|\d)",
+    FX_VARIANT + r"|\bexcluding (?:unlocking|(?:total )?notable items)\b", re.I
+)
+OTHER_ENTITY = re.compile(
+    r"\b(?:segment|division|competitor|peer|other compan(?:y|ies)|acquired company)\b",
     re.I,
 )
 VARIANT = re.compile(
-    SECONDARY.pattern
+    FX_VARIANT
     + "|"
     + r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|(?:exclud\w*|excluding the)\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?|(?:53(?:rd)?|extra|additional)[ -]week|guidance|outlook|forecast|projected|estimated)\b",
     re.I,
@@ -102,7 +108,12 @@ def dates(text, *, expanded=True):
 
 def period(header, target, filed, *, expanded=True):
     header = clean(header)
-    if VARIANT.search(header) or NOT_QUARTER.search(header) or PERCENT.search(header):
+    if (
+        VARIANT.search(header)
+        or OTHER_ENTITY.search(header)
+        or NOT_QUARTER.search(header)
+        or PERCENT.search(header)
+    ):
         return False
     short = SHORT_Q.search(header) or (REVERSED_Q.search(header) if expanded else None)
     if not QUARTER.search(header) and not short:
@@ -233,6 +244,7 @@ def guidance_table(table):
     caption = getattr(table, "caption", "")
     if len(caption) <= 160 and (
         NOT_USD.search(caption)
+        or OTHER_ENTITY.search(caption)
         or re.search(
             r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|exclud\w*\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?)\b",
             caption,
@@ -383,6 +395,8 @@ def header_for(grid, index, point):
 def labels_match(label, kind):
     if (
         VARIANT.search(label)
+        or SECONDARY.search(label)
+        or OTHER_ENTITY.search(label)
         or NOT_TOTAL.search(label)
         or NOT_USD.search(label)
         or (re.search(r"\bbasic\b", label, re.I) and not DILUTED.search(label))
@@ -654,6 +668,8 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
             if (
                 (operational_currency and re.search(r"\boperational\b", label, re.I))
                 or VARIANT.search(label)
+                or SECONDARY.search(label)
+                or OTHER_ENTITY.search(label)
                 or VARIANT.search(prior)
                 or NOT_TOTAL.search(label)
                 or OTHER_BASIS.search(label)
@@ -927,7 +943,7 @@ DILUTED_UNITS = re.compile(
     r"per-share amounts in dollars, diluted|diluted, per-share amounts in dollars", re.I
 )
 UNSAFE_CONTEXT = re.compile(
-    r"\b(?:segment|division|subsidiary|peer|competitor|estimates?|expects?|projected|range|basic|prior guidance|target)\b",
+    r"\b(?:subsidiary|estimates?|expects?|projected|range|basic|prior guidance|target)\b",
     re.I,
 )
 
@@ -1038,7 +1054,8 @@ def summary_hits(tables, grids, target, filed, factor, prose):
                         continue
                     si = section_start(grid, ri)
                     if any(
-                        UNSAFE_CONTEXT.search(cell_label(r))
+                        OTHER_ENTITY.search(cell_label(r))
+                        or UNSAFE_CONTEXT.search(cell_label(r))
                         or VARIANT.search(cell_label(r))
                         for r in grid[si:ri]
                         if not list(numeric_cells(r))
@@ -1163,6 +1180,7 @@ def prose_hits(prose, target, filed, factor):
             VARIANT.search(quote)
             or NOT_USD.search(quote)
             or NOT_QUARTER.search(quote)
+            or OTHER_ENTITY.search(quote)
             or UNSAFE_CONTEXT.search(quote)
             or re.search(
                 r"\b(?:to|through|versus|vs|excluding)\b|[-–]\s*\$", suffix, re.I

@@ -164,6 +164,23 @@ class SummaryTests(TestCase):
         ):
             self.assertEqual(values(bad), [])
 
+    def test_section_title_is_not_a_second_eps_label(self):
+        html = table(
+            ["", "Third Quarter 2026"],
+            [
+                ["Reported diluted EPS", "0.56"],
+                ["Non-GAAP measures, excluding notable items", ""],
+                ["Adjusted diluted EPS", "0.81"],
+            ],
+        )
+        self.assertEqual(values(html), [0.81])
+        self.assertEqual(values(html.replace("notable items", "currency")), [])
+        for caption in ("Other company", "Peer results", "Consumer segment"):
+            self.assertEqual(values(f"<p>{caption}</p>" + html), [])
+            self.assertEqual(
+                values(html.replace("Third Quarter", caption + " Third Quarter")), []
+            )
+
     def test_variants_are_not_competing_totals(self):
         for variant in (
             "excluding Currency",
