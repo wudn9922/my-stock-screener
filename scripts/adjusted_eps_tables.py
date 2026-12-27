@@ -13,8 +13,14 @@ PER_SHARE = re.compile(
     r"\b(?:eps|per\s+(?:(?:diluted|common|ordinary)\s+)*share)\b", re.I
 )
 GAAP = re.compile(r"\b(?:gaap|reported|as reported)\b", re.I)
+SECONDARY = re.compile(
+    r"\b(?:excluding (?:currency|unlocking|(?:total )?notable items)|constant currency|currency.neutral)(?=\b|\d)",
+    re.I,
+)
 VARIANT = re.compile(
-    r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|(?:exclud\w*|excluding the)\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?|(?:53(?:rd)?|extra|additional)[ -]week|guidance|outlook|forecast|projected|estimated)\b",
+    SECONDARY.pattern
+    + "|"
+    + r"\b(?:constant (?:currency|exchange rates?)|currency.neutral|in\s+cc(?=\b)|(?:exclud\w*|excluding the)\s+(?:the\s+)?(?:53(?:rd)?|extra|additional)\s*(?:week)?|(?:53(?:rd)?|extra|additional)[ -]week|guidance|outlook|forecast|projected|estimated)\b",
     re.I,
 )
 NOT_TOTAL = re.compile(
@@ -902,6 +908,315 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
         )
 
 
+# Match complete metric names. A reconciliation component mentioning EPS
+# or a specially adjusted measure cannot become a second headline result.
+SUMMARY_EPS = (
+    r"(?:eps|(?:net )?(?:earnings|income|loss) per (?:diluted )?(?:common )?share)"
+)
+ACTUAL = re.compile(
+    rf"(?:(?:gaap|reported) (?:diluted )?|diluted ){SUMMARY_EPS}"
+    rf"(?:, diluted| - diluted| \(gaap\)| attributable to .+)?|{SUMMARY_EPS} (?:- diluted|\(diluted\))|eps, as reported|eps as reported, diluted",
+    re.I,
+)
+HEADLINE = re.compile(
+    rf"(?:non[ -]?gaap|adjusted|core) (?:diluted )?{SUMMARY_EPS}"
+    r"(?:, diluted| - diluted| \(diluted\)| \(non[ -]?gaap(?: measure)?\)| that excludes (?:certain items|items listed below))?|eps, adjusted",
+    re.I,
+)
+DILUTED_UNITS = re.compile(
+    r"per-share amounts in dollars, diluted|diluted, per-share amounts in dollars", re.I
+)
+UNSAFE_CONTEXT = re.compile(
+    r"\b(?:segment|division|subsidiary|peer|competitor|estimates?|expects?|projected|range|basic|prior guidance|target)\b",
+    re.I,
+)
+
+
+def summary_header(table, grid, row, col, target, filed):
+    parts = header_parts(grid, row, col)
+    # A reconciliation title can describe several bases. Only a specific
+    # period header below that title, and the actual labels, select the basis.
+    parts = [
+        p for p in parts if not re.match(r"^(?:and )?reconciliation of .* to ", p, re.I)
+    ]
+    header = re.sub(
+        r"\bQuarters?\s*Ended\b", "Quarter Ended", " ".join(parts), flags=re.I
+    )
+    if (
+        Q_ORDINAL.search(header)
+        and not YEAR.search(header)
+        and not SHORT_Q.search(header)
+    ):
+        if not period(table.caption, target, filed):
+            return None
+        header += " " + table.caption
+    if not period(header, target, filed) or UNSAFE_CONTEXT.search(header):
+        return None
+    if any(
+        not period(q.group() + " " + str(target["fy"]), target, filed)
+        for q in Q_ORDINAL.finditer(header)
+    ):
+        return None
+    return header
+
+
+def summary_cell(ti, ri, col, header, label, amount, digits):
+    return dict(
+        table=ti,
+        row=ri,
+        column=col,
+        header=header,
+        label=label,
+        printed=amount,
+        digits=digits,
+    )
+
+
+def summary_hit(candidate, proof):
+    stated = dates(candidate["header"])
+    evidence = {
+        k: candidate[k]
+        for k in ("header", "table", "row", "column", "quote")
+        if k in candidate
+    }
+    evidence.update(
+        sourceEnd=stated[0].isoformat() if stated else None, witnesses=[proof]
+    )
+    return dict(
+        printed=candidate["printed"], label=candidate["label"], evidence=evidence
+    )
+
+
+def summary_hits(tables, grids, target, filed, factor, prose):
+    if not factor:
+        return
+    certified, reconciled, abbreviated = [], [], []
+    for ti, (table, grid) in enumerate(zip(tables, grids, strict=True)):
+        # Also handle a mixed "Total Company Results & Guidance" caption,
+        # but only for columns which independently identify historical results.
+        if (
+            guidance_table(table)
+            and not re.fullmatch(
+                r"(?:total company )?(?:financial )?results (?:and|&) guidance",
+                table.caption,
+                re.I,
+            )
+            or UNSAFE_CONTEXT.search(table.caption)
+            or NOT_USD.search(table.caption)
+        ):
+            continue
+        actuals, candidates = [], []
+        for ri, row in enumerate(grid):
+            labels = [
+                (clean(label), start)
+                for label, start, _ in row
+                if re.search(r"\b(?:eps|per (?:diluted |common )*share)", label, re.I)
+            ]
+            for raw, start in labels:
+                raw = re.sub(r"\s+\(\d+\)$", "", raw)
+                label = re.sub(r"(?:[*,\d†‡]+|(?<=share)[a-z])$", "", raw, flags=re.I)
+                if (
+                    VARIANT.search(label)
+                    or UNSAFE_CONTEXT.search(label)
+                    or NOT_USD.search(label)
+                    or not (ACTUAL.fullmatch(label) or HEADLINE.fullmatch(label))
+                ):
+                    continue
+                # Both panels must name their own metric and period. A single
+                # centered stub instead labels amounts on either side of it.
+                for col, width, amount, digits in numeric_cells(row):
+                    if digits < 2 or (
+                        len(labels) > 1
+                        and max((s for _, s in labels if s < col), default=None)
+                        != start
+                    ):
+                        continue
+                    header = summary_header(table, grid, ri, col, target, filed)
+                    if not header or any(
+                        v.strip() == "%" and c == col + width for v, c, _ in row
+                    ):
+                        continue
+                    si = section_start(grid, ri)
+                    if any(
+                        UNSAFE_CONTEXT.search(cell_label(r))
+                        or VARIANT.search(cell_label(r))
+                        for r in grid[si:ri]
+                        if not list(numeric_cells(r))
+                        and len([x for x, _, _ in r if x]) == 1
+                        and not re.match(
+                            r"^(?:and )?reconciliation of .* to ", cell_label(r), re.I
+                        )
+                    ):
+                        continue
+                    cell = summary_cell(ti, ri, col, header, raw, amount, digits)
+                    if ACTUAL.fullmatch(label):
+                        actuals.append((si, width, cell))
+                    else:
+                        candidates.append((si, width, cell))
+        for si, width, cell in candidates:
+            matches = [
+                a
+                for section, w, a in actuals
+                if width == w
+                and (
+                    si == section
+                    and a["header"] == cell["header"]
+                    or section < si
+                    and DILUTED.search(cell["label"])
+                    and DILUTED.search(a["label"])
+                    and SHORT_Q.search(a["header"])
+                    and SHORT_Q.search(cell["header"])
+                    and ADJUSTED.search(cell["header"])
+                    and not ADJUSTED.search(a["header"])
+                    and same_stated_period(a["header"], cell["header"], target)
+                )
+                and (
+                    a["column"] == cell["column"]
+                    or a["row"] == cell["row"]
+                    and a["column"] < cell["column"]
+                )
+            ]
+            if matches:
+                # A second diluted subtotal signals a different denominator.
+                # Only the explicit share-definition path can resolve that.
+                if any(
+                    FULL_DILUTION_SUBTOTAL.fullmatch(cell_label(row))
+                    for row in grid[si : cell["row"]]
+                ):
+                    continue
+                if not all(
+                    agrees(a["printed"], a["digits"], target["epsDiluted"], 1 / factor)
+                    for a in matches
+                ):
+                    continue
+                # Don't silently extend a GAAP-only dilution qualifier to
+                # a differently labelled, unspecified adjusted basis.
+                if (
+                    DILUTED.search(matches[0]["label"])
+                    and not DILUTED.search(cell["label"])
+                    and not re.search(r"non[ -]?gaap", cell["label"], re.I)
+                    and matches[0]["row"] != cell["row"]
+                ):
+                    abbreviated.append((cell, matches[0]))
+                    continue
+                yield summary_hit(cell, dict(matches[0], kind="gaap-diluted-eps"))
+            elif any(
+                DILUTED_UNITS.search(cell_label(r)) for r in grid[si : cell["row"]]
+            ):
+                certified.append(cell)
+        # When the summary has continuing EPS rather than total GAAP EPS,
+        # require a second independent diluted EPS column in a reconciliation.
+        if any(DILUTED_UNITS.search(cell_label(r)) for r in grid[:4]):
+            for ri, row in enumerate(grid):
+                if not re.fullmatch(
+                    r"adjusted net (?:income|earnings)(?: \(loss\))? \(non-gaap\)",
+                    cell_label(row),
+                    re.I,
+                ):
+                    continue
+                for col, _, amount, digits in numeric_cells(row):
+                    header = summary_header(table, grid, ri, col, target, filed)
+                    if header and digits >= 2 and re.search(r"\bEPS$", header, re.I):
+                        reconciled.append(
+                            summary_cell(
+                                ti, ri, col, header, cell_label(row), amount, digits
+                            )
+                        )
+    for cell, proof in abbreviated:
+        if any(
+            other["table"] != cell["table"]
+            and same_stated_period(other["header"], cell["header"], target)
+            and other["printed"] == cell["printed"]
+            for other, _ in abbreviated
+        ):
+            yield summary_hit(cell, dict(proof, kind="gaap-diluted-eps"))
+    for cell in certified:
+        confirmations = [
+            a
+            for a in reconciled
+            if a["table"] != cell["table"]
+            and same_stated_period(a["header"], cell["header"], target)
+        ]
+        if confirmations and all(
+            c["printed"] == cell["printed"] for c in confirmations
+        ):
+            yield summary_hit(
+                cell, dict(confirmations[0], kind="diluted-reconciliation")
+            )
+    yield from prose_hits(prose, target, filed, factor)
+
+
+PAIR = re.compile(
+    r"\bGAAP (?:diluted )?EPS\d* (?:of|was) \$(\d+\.\d{2,3})\s*(?:;|,|and)\s*"
+    r"((?:Adjusted|Non-GAAP) (?:diluted )?EPS\d*) (?:of|was) \$(\d+\.\d{2,3})(?![\d%])",
+    re.I,
+)
+
+
+def prose_hits(prose, target, filed, factor):
+    for match in PAIR.finditer(prose):
+        before = prose[: match.start()]
+        prefix = re.split(r"[•\n]|(?<=[.!?])\s+", before)[-1]
+        suffix = re.split(r"[•\n]|(?<=[.!?])\s+", prose[match.end() :], maxsplit=1)[0]
+        quote = (prefix + match.group() + suffix).strip()
+        if (
+            VARIANT.search(quote)
+            or NOT_USD.search(quote)
+            or NOT_QUARTER.search(quote)
+            or UNSAFE_CONTEXT.search(quote)
+            or re.search(
+                r"\b(?:to|through|versus|vs|excluding)\b|[-–]\s*\$", suffix, re.I
+            )
+            or re.search(r"non[- ]?$", prefix, re.I)
+        ):
+            continue
+        header = prefix.strip()
+        if header and not re.fullmatch(
+            rf"(?:for (?:the )?)?(?:q[1-4] (?:fy ?)?['’]?\d{{2,4}}|(?:first|second|third|fourth)[ -]quarter (?:of )?(?:fiscal )?\d{{4}}|(?:three months|quarter) ended (?:{MONTH}) \d{{1,2}},? \d{{4}})[:, -]*",
+            header,
+            re.I,
+        ):
+            continue
+        if not period(header, target, filed):
+            # A headline bullet may omit the year. Require both a matching
+            # results title and an explicit fiscal quarter/year in the release.
+            title = re.search(
+                r"\breports ((?:first|second|third|fourth)[ -]quarter) results\b",
+                before[:350],
+                re.I,
+            )
+            if (
+                prefix.strip()
+                or match.start() > 800
+                or not title
+                or not before.rstrip().endswith("•")
+                or not period(title[1] + " " + str(target["fy"]), target, filed)
+            ):
+                continue
+            header = next(
+                (
+                    q.group()
+                    for q in SHORT_Q.finditer(prose)
+                    if period(q.group(), target, filed)
+                ),
+                None,
+            )
+            if not header:
+                continue
+        gaap, label, adj = match.groups()
+        digits = len(gaap.split(".")[1])
+        if agrees(float(gaap), digits, target["epsDiluted"], 1 / factor):
+            yield summary_hit(
+                dict(header=header, label=label, printed=float(adj), quote=quote),
+                dict(
+                    kind="gaap-diluted-eps",
+                    printed=float(gaap),
+                    digits=digits,
+                    label="GAAP EPS",
+                ),
+            )
+
+
 def extract(html, target, filed, factor=1):
     """Return all distinct printed values and their same-column evidence; never impute."""
     if target.get("currency") != "USD" or (
@@ -1157,6 +1472,8 @@ def extract(html, target, filed, factor=1):
         tables, grids, target, filed, factor, prose, operational_currency
     ):
         hits.setdefault(value, proven)
+    for hit in summary_hits(tables, grids, target, filed, factor, prose):
+        hits.setdefault(hit["printed"], hit)
     all_hits = list(hits.values())
     result = [hit for hit in all_hits if not is_dilution_subtotal(hit, grids)]
     return (
