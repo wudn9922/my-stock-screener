@@ -17,7 +17,7 @@ VARIANT = re.compile(
     re.I,
 )
 NOT_TOTAL = re.compile(
-    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|used (?:to|in) (?:comput|calculat)\w*)\b",
+    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flow|book value|used (?:to|in) (?:comput|calculat)\w*)\b",
     re.I,
 )
 NET_INCOME = re.compile(r"\bnet\s+(?:income|earnings|profit|loss|\(loss\))\b", re.I)
@@ -44,6 +44,7 @@ Q_ORDINAL = re.compile(
     r"\b(first|second|third|fourth|[1-4](?:st|nd|rd|th))[- ]quarter\b|\bq([1-4])\b",
     re.I,
 )
+MONTH_WORD = "|".join(m.capitalize() for m in q4.MONTHS)
 MONTH = "|".join(q4.MONTHS + [m[:3] for m in q4.MONTHS])
 DATE = re.compile(rf"\b({MONTH})\.?\s+(\d{{1,2}}),?\s*(19\d{{2}}|20\d{{2}})\b", re.I)
 UNITS = re.compile(r"\b(?:in|\$\s*in)\s+(thousands|millions|billions)\b", re.I)
@@ -56,6 +57,8 @@ def finite(x):
 
 def clean(text):
     text = re.sub(r"(?<=\w)\(\d+\)", "", text)
+    # A line break inside a header cell can disappear: "Three Months EndedDecember 31, 2024".
+    text = re.sub(rf"(?<=[a-z])(?=(?:{MONTH_WORD})\b)", " ", text)
     return " ".join(text.replace("–", "-").replace("—", "-").split())
 
 

@@ -249,3 +249,25 @@ class AdjustedTablesTest(TestCase):
                     [["GAAP diluted EPS", ".56"], [label, amount]],
                 )
                 self.assertEqual(values(html), [])
+
+    def test_funds_from_operations_are_not_earnings(self):
+        for label in (
+            "Adjusted FFO per diluted share",
+            "Core FFO per share / unit - diluted",
+            "Core funds from operations per diluted share",
+            "Adjusted EBITDAre per diluted share",
+            "Adjusted NAREIT AFFO per diluted share",
+        ):
+            with self.subTest(label=label):
+                html = table(
+                    ["", "Three months ended September 30, 2026"],
+                    [["GAAP diluted EPS", ".56"], [label, "1.20"]],
+                )
+                self.assertEqual(values(html), [])
+
+    def test_lost_line_break_before_the_month(self):
+        html = table(
+            ["", "Three Months EndedSeptember 30, 2026", "Nine Months EndedSeptember 30, 2026"],
+            [["GAAP diluted EPS", ".56", ".56"], ["Adjusted diluted EPS", ".87", "2.39"]],
+        )
+        self.assertEqual(values(html), [0.87])
