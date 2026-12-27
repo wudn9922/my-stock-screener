@@ -145,7 +145,7 @@ SAME_PERIOD_DAYS = 5
 RESTATE_TOLERANCE = 0.02
 MISMATCH_TOLERANCE = 0.05
 ROW_KIND = "no-period"               # figures of a removed row that was no fiscal period (foreign_corrections)
-PROVEN_KINDS = ("filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
+PROVEN_KINDS = ("tw-filed-revenue-quarter", "filed-duplicate-period", "filed-fiscal-comparison", "filed-debt-total", "foreign-statement-attribution", "sec-quarter", "filed-quarter-duration", "filed-quarter-scope", "q4-filing-basis", "foreign-filing-basis", "filed-gross-review", "filed-share-unit", "filed-revenue", "parent-income", "filed-loss-sign", "bank-revenue", "eps-class", "share-count", "q4-eps-filed", "eps-basis", "income-sign", ROW_KIND)     # quality.revisions of values SEC proved wrong: every old value stays
 KEEP_REVISIONS = 50
 # Three consecutive comparable annual statements give two year-over-year comparisons. An
 # annual-only foreign issuer need not report quarters, but may not lose a newer stored quarter.
@@ -1633,9 +1633,11 @@ def write_section(periods, extras, quarterly):
 
 def preserve_backfill_quality(previous, grade, annual):
     """Backfill does not authorize a daily writer to discard historical audit notes."""
+    prior = (previous or {}).get("quality") or {}
+    if "twQuarterlyRevenueReview" in prior:
+        grade["twQuarterlyRevenueReview"] = prior["twQuarterlyRevenueReview"]
     if not previous or not any(p["extra"].get("yahooAnnualBackfill") for p in annual):
         return
-    prior = previous.get("quality") or {}
     grade["issues"] = list(dict.fromkeys((prior.get("issues") or []) + grade["issues"]))
     history = list(prior.get("revisions") or [])
     history.extend(r for r in grade.get("revisions", []) if r not in history)
