@@ -587,16 +587,51 @@ class FilterCoverageTest(unittest.TestCase):
         fixed = build(client=source, as_of=target, **self.args)
         self.assertEqual((fixed["asOf"], fixed["filterCoverage"]["status"]), (target.isoformat(), "complete"))
 
-    def test_unannounced_closure_stops_blocking_after_a_week_of_later_indexes(self):
+    def test_missing_business_days_remain_blocked_after_five_or_more_later_indexes(self):
         source = self.CalendarSec()
-        # 11/19 has five later indexes up to 11/27 (11/26 is a holiday); 11/20 only four.
-        source.omit = {date(2026, 11, 19)}
+        # Once 11/20 is restored, 11/19 has five later indexes up to 11/27
+        # (11/26 is a holiday). Tuesday 11/10 already has many later indexes.
+        # None of these omitted dates is a documented closure.
+        source.omit = {date(2026, 11, 10), date(2026, 11, 19), date(2026, 11, 20)}
+        expected_days = expected_index_days(DAY - timedelta(days=93), DAY)
         report = build(client=source, as_of=DAY, **self.args)
-        self.assertEqual((report["filterCoverage"]["status"], report["filterCoverage"]["missingIndexDates"]), ("complete", []))
-        self.args["cache"].unlink()
-        source.omit = {date(2026, 11, 20)}
-        report = build(client=source, as_of=DAY, **self.args)
-        self.assertEqual(report["filterCoverage"]["missingIndexDates"], ["2026-11-20"])
+        coverage = report["filterCoverage"]
+        self.assertEqual(report["asOf"], DAY.isoformat())
+        self.assertEqual((coverage["status"], coverage["reason"]), ("blocked", "index-gap"))
+        self.assertEqual(coverage["missingIndexDates"], ["2026-11-10", "2026-11-19", "2026-11-20"])
+        self.assertEqual(coverage["expectedIndexDays"], len(expected_days))
+        self.assertEqual(coverage["readIndexDays"], len(expected_days) - 3)
+
+        # Recover just one previously missing index, without advancing asOf.
+        source.omit.remove(date(2026, 11, 10))
+        source.requests.clear()
+        partial = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(partial["filterCoverage"]["status"], "blocked")
+        self.assertEqual(partial["filterCoverage"]["missingIndexDates"], ["2026-11-19", "2026-11-20"])
+        self.assertEqual([url.rsplit("/", 1)[-1] for url in source.requests if url.endswith(".idx")],
+                         ["form.20261110.idx"])
+        source.omit.remove(date(2026, 11, 20))
+        source.requests.clear()
+        five_later = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(five_later["filterCoverage"]["status"], "blocked")
+        self.assertEqual(five_later["filterCoverage"]["missingIndexDates"], ["2026-11-19"])
+        self.assertEqual([url.rsplit("/", 1)[-1] for url in source.requests if url.endswith(".idx")],
+                         ["form.20261120.idx"])
+        source.omit.clear()
+        recovered = build(client=source, as_of=DAY, **self.args)
+        self.assertEqual(recovered["filterCoverage"]["status"], "complete")
+        self.assertEqual(recovered["filterCoverage"]["missingIndexDates"], [])
+        self.assertEqual(recovered["stocks"], report["stocks"])
+
+    def test_documented_edgar_christmas_eve_closure_does_not_block_coverage(self):
+        source = self.CalendarSec()
+        source.target = date(2026, 12, 28)
+        report = build(client=source, as_of=source.target, **self.args)
+        coverage = report["filterCoverage"]
+        self.assertEqual(report["asOf"], "2026-12-28")
+        self.assertEqual((coverage["status"], coverage["missingIndexDates"]), ("complete", []))
+        self.assertEqual(coverage["readIndexDays"], coverage["expectedIndexDays"])
+        self.assertFalse(any(url.endswith(("form.20261224.idx", "form.20261225.idx")) for url in source.requests))
 
     def test_high_unattributed_rate_is_blocked_even_when_ingestion_allows_one_small_sample_failure(self):
         source = self.CalendarSec()
@@ -611,7 +646,8 @@ class FilterCoverageTest(unittest.TestCase):
         out = cache.with_name("github-output")
         for status, fault, omitted in (
                 ("complete", None, set()), ("limited", "known", set()),
-                ("blocked", None, {date(2026, 11, 25)}), ("blocked", "unknown", set())):
+                ("blocked", None, {date(2026, 11, 25)}),
+                ("blocked", None, {date(2026, 11, 19)}), ("blocked", "unknown", set())):
             with self.subTest(status=status, fault=fault):
                 for path in (cache, report, out):
                     path.unlink(missing_ok=True)
