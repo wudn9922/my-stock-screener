@@ -203,6 +203,8 @@ def _proofs(doc, lookup, latest, ends, positions, i, field):
         ):
             return None, "unproven-capex-sign-or-scope", True
         val = full_val - sub_val
+        if not finite(val):
+            return None, "nonfinite-subtraction", True
         direct_start = (day(prev) + timedelta(days=1)).isoformat()
         # A direct fact is an independent check, never average or override it.
         if any(r.start == direct_start and r.value != val for r in rows):
@@ -222,6 +224,13 @@ def _proofs(doc, lookup, latest, ends, positions, i, field):
         if (fq == 4 or restated) and not all_known:
             reasons.add("stored-prior-quarters-incomplete")
             continue
+        if all_known:
+            first = full.start
+            for n in range(1, fq):
+                actual_end = ends[positions[fy, n][0]]
+                if not day(actual_end) or not duration(first, actual_end, 1):
+                    return None, "nonconsecutive-stored-quarters", True
+                first = (day(actual_end) + timedelta(days=1)).isoformat()
         if all_known and sum(parts) != sub_val:
             reasons.add("stored-quarters-do-not-tie")
             continue

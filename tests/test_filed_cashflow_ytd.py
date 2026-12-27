@@ -149,6 +149,15 @@ class Ledger(unittest.TestCase):
         )
         self.assertIsNone(d["quarterly"]["values"]["operatingCashFlow"][-1])
 
+    def test_mislabeled_pieces_with_matching_sum_cannot_prove_a_fiscal_year(self):
+        d, f = setup_data()
+        d["quarterly"]["end"][0] = "2013-12-31"
+        stats = apply(d, f)
+        self.assertEqual(
+            stats["operatingCashFlow", "nonconsecutive-stored-quarters"], 1
+        )
+        self.assertIsNone(d["quarterly"]["values"]["operatingCashFlow"][-1])
+
     def test_strict_stored_tie_and_protected_blank(self):
         d, f = setup_data()
         d["quarterly"]["values"]["operatingCashFlow"][1] += 1
