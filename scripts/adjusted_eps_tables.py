@@ -18,7 +18,7 @@ VARIANT = re.compile(
     re.I,
 )
 NOT_TOTAL = re.compile(
-    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flows?|(?:free )?cash from operations|book values?|net asset values?|used (?:to|in) (?:comput|calculat)\w*)\b",
+    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flows?|(?:net )?(?:revenues?|sales|gross profit|working capital|operating income) per (?:[a-z]+ ){0,3}share|(?:free )?cash from operations|book values?|net asset values?|used (?:to|in) (?:comput|calculat)\w*)\b",
     re.I,
 )
 NET_INCOME = re.compile(r"\bnet\s+(?:income|earnings|profit|loss|\(loss\))\b", re.I)
@@ -35,7 +35,7 @@ QUARTER = re.compile(
     re.I,
 )
 NOT_QUARTER = re.compile(
-    r"\b(?:year(?:s)? (?:ended|to date)|full year|fiscal year|annual|ytd|(?:six|nine|twelve|6|9|12) months|(?:26|39|52|53) weeks)\b",
+    r"\b(?:years?[ -](?:ended|to[ -]date)|full[ -]year|fiscal[ -]year|annual|ytd|year[ -]to[ -]date|(?:six|nine|twelve|6|9|12)[ -]months|(?:26|27|39|40|52|53)[ -]weeks)\b",
     re.I,
 )
 YEAR = re.compile(r"\b(19\d{2}|20\d{2})\b")
@@ -100,6 +100,11 @@ def period(header, target, filed):
     if not QUARTER.search(header) and not short:
         return False
     end = date.fromisoformat(target.get("secEnd") or target["end"])
+    numeric_dates = NUMERIC_DATE.findall(header)
+    if numeric_dates and len(dates(header)) != len(numeric_dates) + len(
+        DATE.findall(header)
+    ):
+        return False
     stated = dates(header)
     if stated:
         # For month-end-normalized fiscal dates, accept only a uniquely stated
@@ -418,6 +423,14 @@ TITLE_EPS = re.compile(
     r"^reconciliation (?:of|between) (?:gaap (?:and|to) non[ -]?gaap|reported (?:and|to) adjusted)\s*[-:]\s*diluted (?:earnings per (?:common )?share|eps)\b",
     re.I,
 )
+OTHER_METRIC = re.compile(
+    r"\b(?:sales|revenues?|operating income|gross profit|pretax|cash flows?|working capital|adjustments?|class [ab]|segment income)\b",
+    re.I,
+)
+UNIT_HEADING = re.compile(
+    r"^\s*\(?\s*(?:(?:amounts?|dollars?|usd|u\.s\. dollars?|\$)\s+)*in\s+(?:millions|thousands|billions)\b",
+    re.I,
+)
 DEFINES_DILUTION = re.compile(
     r"\badjusted (?:eps|earnings per (?:common )?share) (?:is|represents|means) (?:our |the company's |the )?diluted (?:earnings|income|loss) per (?:common )?share\b",
     re.I,
@@ -432,7 +445,7 @@ def field_basis(parts):
             kinds.add("gaap")
         if ADJ_COLUMN.fullmatch(t):
             kinds.add("adjusted")
-    return next(iter(kinds)) if len(kinds) == 1 else None
+    return next(iter(kinds)) if len(kinds) == 1 else "ambiguous" if kinds else None
 
 
 def anchor_relation(coordinates, t, c, w, r, header, named):
@@ -453,7 +466,21 @@ def anchor_relation(coordinates, t, c, w, r, header, named):
 def supplemental(tables, grids, target, filed, factor, prose, operational_currency):
     """Additional proofs. No ordinal column joins, EPS calculations, or matching a naked number."""
     candidates, witnesses, mismatches = [], [], []
-    definition = DEFINES_DILUTION.search(prose)
+    # Do not let a definition in an outlook, relative/FX variant or hypothetical
+    # paragraph bless an otherwise unlabeled historical number.
+    definition = None
+    for m in DEFINES_DILUTION.finditer(prose):
+        nearby = (
+            re.split(r"[;.!?]", prose[max(0, m.start() - 180) : m.start()])[-1] + m[0]
+        )
+        if not (
+            VARIANT.search(nearby)
+            or re.search(
+                r"\b(?:expected|projected|future|prior|would|might)\b", nearby, re.I
+            )
+        ):
+            definition = m
+            break
     for ti, (table, grid) in enumerate(zip(tables, grids, strict=True)):
         if not grid or guidance_table(table):
             continue
@@ -461,7 +488,13 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
         top = [" ".join(t for t, _, _ in row if t) for row in grid[:8]]
         if NOT_USD.search(" ".join(top[:4]) + " " + caption[:160]):
             continue
-        units = {m.lower() for m in UNITS.findall(" ".join(top) + " " + caption)}
+        scale_labels = [text for row in grid[:8] for text, _, _ in row] + [caption]
+        units = {
+            m.lower()
+            for text in scale_labels
+            if len(text) <= 160 and UNIT_HEADING.match(text)
+            for m in UNITS.findall(text)
+        }
         scale = q4.UNIT_FACTOR[next(iter(units))] if len(units) == 1 else None
         title = next(
             (
@@ -519,6 +552,8 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                 if not period(header, target, filed):
                     continue
                 role = field_basis(parts)
+                if role == "ambiguous" or re.search(r"\bclass [ab]\b", header, re.I):
+                    continue
                 # A repeating column can name a measure (CNMD); an EPS row in
                 # that column is a GAAP EPS, not the income/numerator above it.
                 measure = next((t for t in parts if EPS_HEADING.fullmatch(t)), "")
@@ -533,7 +568,14 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                     full = "Diluted - " + full
                 if subbasis == "adjusted" and not ADJUSTED.search(full):
                     full = "Non-GAAP - " + full
-                is_eps = bool(PER_SHARE.search(full) and DILUTED.search(full))
+                is_eps = bool(
+                    PER_SHARE.search(full)
+                    and DILUTED.search(full)
+                    and not OTHER_METRIC.search(full)
+                    and re.search(
+                        r"\b(?:eps|income|earnings|loss|profit)\b", full, re.I
+                    )
+                )
                 is_adj = bool(ADJUSTED.search(full))
                 meta = {"table": ti, "row": ri, "column": col, "header": header}
                 if raw_label != full and not DILUTED.search(raw_label):
@@ -619,6 +661,11 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
         method, anchor = next(
             ((m, w) for m, w in anchors if w["table"] == ti), anchors[0]
         )
+        # Keep both independent GAAP measures when available; project() revalidates
+        # the saved witnesses after a subsequent amendment or share-basis change.
+        checks = {anchor["kind"]: anchor}
+        for _, witness in anchors:
+            checks.setdefault(witness["kind"], witness)
         # Keep the issuer's words rather than manufacturing a diluted label.
         yield (
             value,
@@ -628,8 +675,15 @@ def supplemental(tables, grids, target, filed, factor, prose, operational_curren
                 "evidence": {
                     **meta,
                     "method": method,
-                    "sourceEnd": dates(h)[0].isoformat() if dates(h) else None,
-                    "witnesses": [anchor],
+                    "sourceEnd": next(
+                        (
+                            d.isoformat()
+                            for text in (h, anchor["header"])
+                            for d in dates(text)
+                        ),
+                        None,
+                    ),
+                    "witnesses": list(checks.values()),
                 },
             },
         )

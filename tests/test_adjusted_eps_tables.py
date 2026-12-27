@@ -433,3 +433,62 @@ class FiledLayoutRegression(TestCase):
         self.assertEqual(
             extract(h + more, TARGET, FILED)[1], "conflicting-adjusted-values"
         )
+
+    def test_period_and_metric_cannot_be_borrowed_from_an_unrelated_column_or_outlook(
+        self,
+    ):
+        a = table(["", "Third Quarter 2026"], [["GAAP diluted EPS", "0.56"]])
+        for hdr, label in (
+            (
+                "Third Quarter / 40 weeks ended September 30, 2026",
+                "Adjusted diluted EPS",
+            ),
+            (
+                "Third Quarter / nine-months ended September 30, 2026",
+                "Adjusted diluted EPS",
+            ),
+            ("Third Quarter 2026", "Adjusted revenue per diluted common share"),
+            ("Third Quarter 2026", "Adjusted operating cash flows per diluted share"),
+            ("Three months ended 11/31/26 and 09/30/26", "Adjusted diluted EPS"),
+        ):
+            with self.subTest(header=hdr, label=label):
+                b = table(["", hdr], [[label, "9.88"]])
+                self.assertEqual(values(a + b), [])
+                self.assertEqual(
+                    values(
+                        table(
+                            ["", hdr], [["GAAP diluted EPS", "0.56"], [label, "9.88"]]
+                        )
+                    ),
+                    [],
+                )
+        h = table(
+            ["", "Third Quarter 2026"],
+            [["GAAP diluted EPS", "0.56"], ["Adjusted EPS", "0.87"]],
+        )
+        self.assertEqual(
+            values(
+                "<p>Guidance: adjusted EPS is our diluted earnings per share.</p>" + h
+            ),
+            [],
+        )
+        self.assertEqual(
+            values("<p>Adjusted EPS is our diluted earnings per share.</p>" + h), [0.87]
+        )
+
+    def test_gaap_millions_must_belong_to_actual_table_not_a_previous_news_sentence(
+        self,
+    ):
+        h = table(
+            ["", "Third Quarter 2026"],
+            [["GAAP net income", "3,242"], ["Adjusted diluted EPS", "0.87"]],
+        )
+        self.assertEqual(
+            values(
+                "<p>The discussion of the merger was in millions of dollars.</p>" + h
+            ),
+            [],
+        )
+        self.assertEqual(
+            values("<p>(in millions, except per share amounts)</p>" + h), [0.87]
+        )
