@@ -66,6 +66,10 @@ after 50,000 site requests per Asia/Taipei day only cloud users and the admin ar
 - Secrets: `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `LINE_LOGIN_CHANNEL_ID`, optional `ADMIN_LINE_USER_ID`
   (the same ones user-settings uses). All responses are `Cache-Control: private`, `Vary: X-Atlas-Token, Origin`.
 
+`?analystEps=CRM` returns analysts' EPS and estimates of one US company to the owner only: the admin, and the account the
+admin granted to themself in the Fugle self-grant. Everyone else gets 403. It is read from Yahoo at that moment and never
+stored or published (the provider forbids redistribution); after a 429 it pauses for 15 minutes.
+
 ```
 GET /functions/v1/market-chart?symbol=2330.TW&interval=1d&range=5y&events=1
 ```
