@@ -7,8 +7,8 @@ Fill the older quarters of quarterly-reporting foreign issuers from their own re
 
 Yahoo has the last five quarters and SEC's structured data only the years of these companies. foreign_release_quarters
 reads the announcements and says which quarters the stored, audited years prove; here only empty cells of revenue and net
-income are filled and missing quarters added. A stored number never changes: a year whose announcement differs from a
-stored quarter is left alone. EPS stays empty.
+income, and the diluted EPS that foreign_release_eps reads beside them, are filled and missing quarters added. A stored
+number never changes: a year whose announcement differs from a stored quarter is left alone.
 
 One company at a time, the largest first: the biggest 6-K after each quarter end is read (three after a year end), and
 only for the years that they did not prove the second and third biggest. The ledger keeps why a year stayed empty; it is asked again after RETRY_DAYS,
@@ -29,6 +29,7 @@ import zlib
 import backfill_q4_eps_8k as releases
 import build_financials as fin
 from build_valuation_us import write_atomic
+import foreign_release_eps as per_share
 import foreign_release_quarters as announced
 import foreign_release_receipts as receipts
 import foreign_statements as foreign
@@ -39,6 +40,7 @@ RULES = 1                       # raise it when a change of the parser can prove
 LEDGER = "../.cache/foreign-release-quarters.json"
 COLUMN = "releaseQuarter"       # receipt of a filled quarter: proof, filing, what was subtracted
 FIELDS = ("revenue", "netIncome")
+EPS = "epsDiluted"
 OLDEST = "2010-06-30"           # 15 years; 6-Ks before it are mostly PDF or plain text
 MAX_REQUESTS = 6000             # a run; backfill_q4_eps_8k.Sec sends at most 5 a second
 BUDGET_SECONDS = 1200
@@ -107,7 +109,7 @@ class Reader:
     """The announcements of one company, read on demand and only once."""
 
     def __init__(self, sec, cik, filings):
-        self.sec, self.cik, self.filings, self.pairs, self.read = sec, cik, filings, [], set()
+        self.sec, self.cik, self.filings, self.pairs, self.eps, self.read = sec, cik, filings, [], [], set()
 
     def round(self, number, ends):
         """Reads the filing of rank `number` by size after each quarter end."""
@@ -121,7 +123,9 @@ class Reader:
                 for path, _ in filing_documents(self.sec.get_text(f"{base}{accession}-index.htm")):
                     text = self.sec.get_text("https://www.sec.gov" + path)
                     if text:
-                        self.pairs += announced.pairs_of(day, accession + path[path.rfind("/"):], text)
+                        pairs = announced.pairs_of(day, accession + path[path.rfind("/"):], text)
+                        self.pairs += pairs
+                        self.eps += per_share.readings(pairs, text)
 
 
 def stored_quarter(document, end):
@@ -182,7 +186,8 @@ def other_income(document, proven):
         for end, _, income, _ in quarters:
             index = stored_quarter(document, end)
             old = value_at(document, "netIncome", index)
-            if old is not None and not ((document["quarterly"].get(COLUMN) or {index: None})[index]):
+            receipt = (document["quarterly"].get(COLUMN) or {index: None})[index] if index is not None else None
+            if old is not None and "netIncome" not in (receipt or {}).get("fields", ()):
                 agreed = close(old, income, quarters)
                 same, other = same + agreed, other + (not agreed)
     if other > same:
@@ -191,9 +196,10 @@ def other_income(document, proven):
     return "income-basis-unproven" if whole and not same else None
 
 
-def fill(document, key, proven, now, asked):
+def fill(document, key, proven, now, asked, eps=None):
     """→ (document or None, [(quarter end, fields)], {year end: why not}) of the asked years, whose filings were all read.
-    proven: foreign_release_quarters.quarters; its other years only show which net income is stored."""
+    proven: foreign_release_quarters.quarters; its other years only show which net income is stored.
+    eps: foreign_release_eps.eps_of. A quarter keeps an EPS it has."""
     sections, filled, refused = fin.read_sections(document), [], {}
     if why := other_income(document, proven):
         return None, [], {end: why for end in proven if end in asked}
@@ -212,12 +218,16 @@ def fill(document, key, proven, now, asked):
                 target = fin.period(end, {}, "sec")
                 quarterly.append(target)
             names = {name: value for name, value in zip(FIELDS, amounts, strict=True) if target["values"].get(name) is None}
+            value = ((eps or {}).get(year) or {}).get(end)
+            if value is not None and target["values"].get(EPS) is None and not fin.refuted(document, "quarterly", end, EPS, value):
+                names[EPS] = value
             if not names:
                 continue
             target["values"].update(names)
             if target["src"] != "sec":
                 target["extra"]["fieldSrc"] = {**(target["extra"].get("fieldSrc") or {}), **dict.fromkeys(names, "sec")}
-            target["extra"][COLUMN] = {"proof": proof, "form": "6-K", "fields": sorted(names),
+            before = (target["extra"].get(COLUMN) or {}).get("fields", ())
+            target["extra"][COLUMN] = {"proof": proof, "form": "6-K", "fields": sorted({*before, *names}),
                                        **({} if printed else {"subtracted": True})}
             filled.append((target["end"], sorted(names)))
     if not filled:
@@ -230,13 +240,13 @@ def fill(document, key, proven, now, asked):
 
 
 def ask_company(sec, cik, document, years):
-    """→ (every proven year, {asked year end: why not})."""
+    """→ (every proven year, {asked year end: why not}, foreign_release_eps.eps_of)."""
     first = min(years)
     ends = quarter_ends(years)
     since = (announced.quarter_end(first, max(AROUND)) + timedelta(days=FILED_DAYS[0])).isoformat()
     filings = announcements(sec, cik, since)
     if not filings:
-        return {}, {end.isoformat(): "no-6-K" for end in years}
+        return {}, {end.isoformat(): "no-6-K" for end in years}, {}
     reader, asked = Reader(sec, cik, filings), {end.isoformat() for end in years}
     # What could contradict a year (a restated total, a printed fourth quarter) is filed after its end: always read in full
     for number in range(1, ROUNDS):
@@ -248,7 +258,7 @@ def ask_company(sec, cik, document, years):
         if not missing:
             break
         ends = quarter_ends(map(date.fromisoformat, missing))
-    return found, {end: reasons[end] for end in missing}
+    return found, {end: reasons[end] for end in missing}, per_share.eps_of(document, found, reader.eps)
 
 
 def reporter(out, files, key):
@@ -301,8 +311,11 @@ def apply_receipts(out, ledger, now):
             why = receipts.refused(key, end, marks[end])
             if why and (items.get(end) or {}).get("of") != marks[end]:
                 items[end] = why
+        eps = receipts.eps(key, document)
+        without = {year for year, quarters in eps.items()
+                   if any(value_at(document, EPS, stored_quarter(document, end)) is None for end in quarters)}
         try:
-            updated, filled, _ = fill(document, key, receipts.proven(key, marks.get), now, years)
+            updated, filled, _ = fill(document, key, receipts.proven(key, marks.get), now, years | without, eps)
         except (KeyError, ValueError, TypeError, IndexError, AttributeError, OverflowError) as error:
             print(f"::warning::{key}: stored announcements not applied ({type(error).__name__}); file kept")
             updated = None
@@ -332,10 +345,10 @@ def run(sec, report, out, ledger, save, now):
         filled, failed = [], None
         try:
             if key not in ciks:
-                proven, missing = {}, dict.fromkeys(marks, "no-sec-ticker")
+                proven, missing, eps = {}, dict.fromkeys(marks, "no-sec-ticker"), {}
             else:
-                proven, missing = ask_company(sec, ciks[key], document, years)
-            updated, filled, refused = fill(document, key, proven, now, marks)
+                proven, missing, eps = ask_company(sec, ciks[key], document, years)
+            updated, filled, refused = fill(document, key, proven, now, marks, eps)
             missing.update(refused)
         except releases.OutOfBudget:
             return done, reasons, len(waiting) - at, "budget used"

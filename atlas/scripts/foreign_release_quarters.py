@@ -9,7 +9,7 @@ tables of the announcements. A number is worth nothing until the audited year th
 - "nine-months": three quarters, each from its own announcement, add up to the nine months printed with the third one,
   and the announcement a year later repeats those nine months (nothing was restated or left out since). The fourth
   quarter is then the stored year minus the nine months. If the fourth quarter is printed anywhere it must agree.
-Two different answers for a year are no answer. EPS is never computed, and not read here.
+Two different answers for a year are no answer. EPS is never computed; foreign_release_eps reads it.
 """
 from collections import Counter, defaultdict
 from datetime import date
@@ -70,9 +70,10 @@ def number(text):
     return -value if negative else value
 
 
-def rows_of(table):
-    """[(label, {grid column: number})]; the column is where the cell ends, so spanned headers do not shift it."""
-    rows = []
+def headed_rows(table):
+    """[(label, the last row above it without numbers, {grid column: number})]; the column is where the cell ends, so
+    spanned headers do not shift it."""
+    rows, heading = [], ""
     for row in ROW.findall(table):
         position, label, numbers = 0, [], {}
         for attributes, raw in CELL.findall(row):
@@ -84,9 +85,16 @@ def rows_of(table):
                 numbers[position - 1] = value
             elif not numbers and len(text) > 1:
                 label.append(text)
+        name = " ".join(label)[:160].strip(" .:*")
         if label and numbers:
-            rows.append((" ".join(label)[:160].strip(" .:*"), numbers))
+            rows.append((name, heading, numbers))
+        elif name:
+            heading = name
     return rows
+
+
+def rows_of(table):
+    return [(label, numbers) for label, _, numbers in headed_rows(table)]
 
 
 def beside(numbers, column):
