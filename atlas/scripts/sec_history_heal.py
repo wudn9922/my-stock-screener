@@ -29,6 +29,7 @@ import sec_older_periods as earlier
 import sec_parent_income
 import sec_restatements
 import sec_q4_repair
+import sec_total_debt
 import sec_parse
 import sec_quarter_append as append
 from sec_quarter_append import CORE, SUPPORT, Held, actual_end
@@ -1272,6 +1273,11 @@ def heal(document, key, cik, facts, now, splits=None, *, exhibit=None, defer_rec
     if parsed.cik != cik:
         return result("identity-mismatch", whole("identity-mismatch"))
     facts, parsed = earlier.on_stored_definition(document, facts, parsed, reference)
+    if "foreign-filer" not in parsed.issues:
+        debt = sec_total_debt.Debts(filed)
+        if corrected := sec_total_debt.repair_document(document, debt, cik, now.date().isoformat()):
+            document = corrected
+            coverage().regrade(document, set())
     if parsed.skip or "foreign-filer" in parsed.issues:
         reason = "short-history" if parsed.skip == "short-history" else "unsupported-basis"
         return result(reason, whole(reason))
