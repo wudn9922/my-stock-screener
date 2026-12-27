@@ -181,6 +181,15 @@ class SummaryTests(TestCase):
                 values(html.replace("Third Quarter", caption + " Third Quarter")), []
             )
 
+    def test_words_about_others_near_the_table_do_not_hide_it(self):
+        rows = [["Reported diluted EPS", "0.56"], ["Adjusted diluted EPS", "0.81"]]
+        html = table(["", "Third Quarter 2026"], rows)
+        highlight = "• Full year Property segment combined ratio of 89.7% improved more than 8 points"
+        self.assertEqual(values(f"<p>{highlight}</p>" + html), [0.81])
+        self.assertEqual(values("<p>• Property segment</p>" + html), [])
+        note = "This may differ from that used by other companies. "
+        self.assertEqual(values(html.replace("Third Quarter", note + "Third Quarter")), [0.81])
+
     def test_variants_are_not_competing_totals(self):
         for variant in (
             "excluding Currency",
