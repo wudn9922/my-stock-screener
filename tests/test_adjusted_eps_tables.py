@@ -239,7 +239,10 @@ class AdjustedTablesTest(TestCase):
     def test_income_used_for_the_calculation_is_not_a_per_share_amount(self):
         # BAND FY2022 Q4: the numerator sits right above the printed per-share figure.
         for label, amount in (
-            ("Numerator used to compute Non-GAAP diluted net income per share", "5,760"),
+            (
+                "Numerator used to compute Non-GAAP diluted net income per share",
+                "5,760",
+            ),
             ("Numerator for Adjusted Diluted EPS - Adjusted net income", "5,760.25"),
             ("Adjusted diluted EPS", "5,760"),
         ):
@@ -267,7 +270,166 @@ class AdjustedTablesTest(TestCase):
 
     def test_lost_line_break_before_the_month(self):
         html = table(
-            ["", "Three Months EndedSeptember 30, 2026", "Nine Months EndedSeptember 30, 2026"],
-            [["GAAP diluted EPS", ".56", ".56"], ["Adjusted diluted EPS", ".87", "2.39"]],
+            [
+                "",
+                "Three Months EndedSeptember 30, 2026",
+                "Nine Months EndedSeptember 30, 2026",
+            ],
+            [
+                ["GAAP diluted EPS", ".56", ".56"],
+                ["Adjusted diluted EPS", ".87", "2.39"],
+            ],
         )
         self.assertEqual(values(html), [0.87])
+
+
+class FiledLayoutRegression(TestCase):
+    # Small transcriptions of printed rows, not copies of data files.
+    def test_short_dates_and_fiscal_month_dont_promote_sibling_annual_column(self):
+        from scripts.adjusted_eps_tables import period
+
+        target = {**TARGET, "end": "2026-03-28", "secEnd": "2026-03-28"}
+        self.assertTrue(period("Quarter Ended Fiscal March 2026", target, "2026-05-01"))
+        self.assertFalse(period("Year Ended Fiscal March 2026", target, "2026-05-01"))
+        self.assertFalse(
+            period("Quarter Ended Fiscal April 2026", target, "2026-05-01")
+        )
+        self.assertFalse(
+            period(
+                "Quarter Ended Fiscal March 2026",
+                {**target, "neighbourEnds": ["2026-03-25"]},
+                "2026-05-01",
+            )
+        )
+        html = table(
+            ["", "FourteenWeeks Ended 12/31/24", "Year Ended 12/31/24"],
+            [
+                ["GAAP diluted EPS", "0.76", "0.26"],
+                ["Adjusted diluted EPS", "1.04", "1.35"],
+            ],
+        )
+        t = {**TARGET, "end": "2024-12-31", "secEnd": "2024-12-31", "epsDiluted": 0.76}
+        self.assertEqual(
+            [x["printed"] for x in extract(html, t, "2025-01-22")[0]], [1.04]
+        )
+        for bad in ("12/30/24", "32/31/24", "12/31/23"):
+            self.assertEqual(
+                extract(html.replace("12/31/24", bad), t, "2025-01-22")[0], []
+            )
+        self.assertFalse(period("12/31/24", t, "2025-01-22"))
+
+    def test_alcoa_limited_section_and_real_million_unit_caption(self):
+        # AA 0000950170-25-007765, Adjusted Income / Diluted EPS(4) section.
+        t = {
+            "end": "2024-12-31",
+            "fy": 2024,
+            "fq": 4,
+            "currency": "USD",
+            "epsDiluted": None,
+            "netIncome": 202000000,
+        }
+        h = """<p>(in millions, except per-share amounts)</p><table>
+        <tr><th></th><th>Quarter ended</th><th>Year ended</th></tr>
+        <tr><th></th><th>December 31, 2024</th><th>December 31, 2024</th></tr>
+        <tr><td>Net income (loss) attributable to Alcoa Corporation</td><td>202</td><td>60</td></tr>
+        <tr><td>Diluted EPS(4):</td></tr>
+        <tr><td>Net income (loss) attributable to Alcoa Corporation common shareholders</td><td>0.76</td><td>0.26</td></tr>
+        <tr><td>Net income (loss) attributable to Alcoa Corporation common shareholders – as adjusted</td><td>1.04</td><td>1.35</td></tr>
+        </table>"""
+        out = extract(h, t, "2025-01-22")[0]
+        self.assertEqual([r["printed"] for r in out], [1.04])
+        self.assertEqual(out[0]["evidence"]["witnesses"][0]["scale"], 1e6)
+        for changed in (
+            h.replace("Diluted EPS(4):", "Income:"),
+            h.replace("202</td>", "204</td>"),
+            h.replace("in millions", "in USD"),
+            h.replace("as adjusted", "as adjusted (constant currency)"),
+        ):
+            self.assertEqual(extract(changed, t, "2025-01-22")[0], [])
+
+    def test_two_explicit_quarter_columns_required_across_tables(self):
+        # ICHR 0001564590-19-002133: U.S. GAAP Financial Results vs an EPS reconciliation.
+        target = {
+            **TARGET,
+            "end": "2018-12-28",
+            "fq": 4,
+            "fy": 2018,
+            "epsDiluted": 0.15,
+        }
+        a = table(
+            ["", "Q4 2018"], [["U.S. GAAP Financial Results:"], ["Diluted EPS", "0.15"]]
+        )
+        b = table(
+            ["", "Three Months Ended December 28, 2018"],
+            [["Non-GAAP adjusted diluted EPS", "0.32"]],
+        )
+        out = extract(a + b, target, "2019-02-06")[0]
+        self.assertEqual([r["printed"] for r in out], [0.32])
+        self.assertEqual(out[0]["evidence"]["witnesses"][0]["table"], 0)
+        self.assertEqual(out[0]["evidence"]["table"], 1)
+        for changed in (
+            a.replace("Q4 2018", "Fiscal year 2018") + b,
+            a + b.replace("Three Months", "Nine months"),
+            a.replace("0.15", "0.21") + b,
+            a.replace("GAAP Financial", "non-GAAP Financial") + b,
+        ):
+            self.assertEqual(extract(changed, target, "2019-02-06")[0], [])
+
+    def test_horizontal_reconciliation_needs_gaap_basis_not_fee_column(self):
+        # ABG 0001144980-24-000014: GAAP 2.70, fee 0.12, adjusted 7.12.
+        t = {
+            **TARGET,
+            "end": "2023-12-31",
+            "fq": 4,
+            "fy": 2023,
+            "epsDiluted": 2.70,
+            "netIncome": 55500000,
+        }
+        h = """<table><tr><td></td><th colspan="3">Three Months Ended December 31, 2023</th></tr>
+        <tr><td>(in millions)</td><th>GAAP</th><th>Professional fees associated with acquisition</th><th>Non-GAAP adjusted</th></tr>
+        <tr><td>Net income</td><td>55.5</td><td>2.4</td><td>146.3</td></tr>
+        <tr><td>Diluted EPS</td><td>2.70</td><td>0.12</td><td>7.12</td></tr></table>"""
+        self.assertEqual([r["printed"] for r in extract(h, t, "2024-02-08")[0]], [7.12])
+        # Original local EPS disagrees in this quarter: its matching income must not override it.
+        self.assertEqual(extract(h, {**t, "epsDiluted": 2.84}, "2024-02-08")[0], [])
+        for bad in (
+            h.replace(">GAAP<", ">fees<"),
+            h.replace("Non-GAAP adjusted", "Adjustments"),
+            h.replace("Three Months", "Twelve Months"),
+            h.replace("Diluted EPS", "Adjusted FFO per diluted share"),
+        ):
+            self.assertEqual(extract(bad, t, "2024-02-08")[0], [])
+
+    def test_coherent_rowspan_does_not_shift_date_or_year(self):
+        # COHR 0001193125-23-213587: label/currency spacers use rowspan;
+        # values from the Jun-30 quarter (-1.54 / 0.41) vs fiscal year (-2.93 / 3.00).
+        t = {**TARGET, "secEnd": "2023-06-30", "end": "2023-06-30", "epsDiluted": -1.54}
+        h = """<table><tr><th rowspan="2"></th><th>Three Months Ended</th><th>Year Ended</th></tr>
+          <tr><th>Jun 30,2023</th><th>Jun 30,2023</th></tr>
+          <tr><td>GAAP Diluted Earnings (Loss) Per Share</td><td>(1.54)</td><td>(2.93)</td></tr>
+          <tr><td>Non-GAAP Diluted Earnings Per Share(1)</td><td>0.41</td><td>3.00</td></tr></table>"""
+        self.assertEqual([r["printed"] for r in extract(h, t, "2023-08-15")[0]], [0.41])
+        self.assertEqual(extract(h, {**t, "epsDiluted": -1.55}, "2023-08-15")[0], [])
+        for bad in ("0", "99", "invalid"):
+            self.assertEqual(
+                extract(h.replace('rowspan="2"', f'rowspan="{bad}"'), t, "2023-08-15")[
+                    0
+                ],
+                [],
+            )
+
+    def test_dilution_is_scoped_and_conflicts_not_collapsed(self):
+        # EL 0001001250-22-000117 style: issuer titles the specific reconciliation "Diluted Earnings Per Share".
+        title = '<tr><th colspan="2">Reconciliation between GAAP and Non-GAAP - Diluted Earnings Per Share (“EPS”)(Unaudited)</th></tr>'
+        h = table(
+            ["", "Third Quarter 2026"],
+            [["As Reported EPS - GAAP", "0.56"], ["Adjusted EPS - Non-GAAP", "0.87"]],
+        ).replace("<table>", "<table>" + title)
+        self.assertEqual(values(h), [0.87])
+        self.assertEqual(values(h.replace(title, "")), [])
+        self.assertEqual(values(h.replace("Third Quarter", "Fiscal Year")), [])
+        more = h.replace("0.87", "0.98")
+        self.assertEqual(sorted(values(h + more)), [0.87, 0.98])
+        self.assertEqual(
+            extract(h + more, TARGET, FILED)[1], "conflicting-adjusted-values"
+        )

@@ -1,6 +1,7 @@
 """Strict, read-only evidence for an issuer's printed quarterly adjusted diluted EPS."""
 
 from datetime import date
+from functools import cached_property
 import math
 import re
 
@@ -17,7 +18,7 @@ VARIANT = re.compile(
     re.I,
 )
 NOT_TOTAL = re.compile(
-    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flow|book value|used (?:to|in) (?:comput|calculat)\w*)\b",
+    r"\b(?:weighted.average|shares outstanding|share count|shares used|number of shares|adjustment(?:s)?|impact|effect|bonus|dividend|continuing operations|discontinued operations|dilutive securities|margin|percent|numerator|denominator|a?ffo|nareit|funds from operations|funds available|ebitda\w*|cash flows?|(?:free )?cash from operations|book values?|net asset values?|used (?:to|in) (?:comput|calculat)\w*)\b",
     re.I,
 )
 NET_INCOME = re.compile(r"\bnet\s+(?:income|earnings|profit|loss|\(loss\))\b", re.I)
@@ -47,6 +48,11 @@ Q_ORDINAL = re.compile(
 MONTH_WORD = "|".join(m.capitalize() for m in q4.MONTHS)
 MONTH = "|".join(q4.MONTHS + [m[:3] for m in q4.MONTHS])
 DATE = re.compile(rf"\b({MONTH})\.?\s+(\d{{1,2}}),?\s*(19\d{{2}}|20\d{{2}})\b", re.I)
+NUMERIC_DATE = re.compile(r"(?<![\d/])(\d{1,2})/(\d{1,2})/(\d{4}|\d{2})(?![\d/])")
+FISCAL_MONTH = re.compile(
+    rf"\bquarter ended (?:fiscal )?({MONTH})\.?\s+((?:19|20)\d{{2}})\b", re.I
+)
+REVERSED_Q = re.compile(r"\b([1-4])Q['’]?(\d{4}|\d{2})\b", re.I)
 UNITS = re.compile(r"\b(?:in|\$\s*in)\s+(thousands|millions|billions)\b", re.I)
 PERCENT = re.compile(r"(?:%|percent|change|(?:incr|decr)\.)", re.I)
 
@@ -59,6 +65,9 @@ def clean(text):
     text = re.sub(r"(?<=\w)\(\d+\)", "", text)
     # A line break inside a header cell can disappear: "Three Months EndedDecember 31, 2024".
     text = re.sub(rf"(?<=[a-z])(?=(?:{MONTH_WORD})\b)", " ", text)
+    # Keep a constrained set of filing-layout repairs, not arbitrary word splits.
+    text = re.sub(r"\b(Thirteen|Fourteen|13|14)(Weeks)\b", r"\1 \2", text, flags=re.I)
+    text = re.sub(r"\b(Weeks)(Ended)\b", r"\1 \2", text, flags=re.I)
     return " ".join(text.replace("–", "-").replace("—", "-").split())
 
 
@@ -72,6 +81,14 @@ def dates(text):
             out.append(date(int(y), month, int(d)))
         except ValueError:
             pass
+    for m, d, y in NUMERIC_DATE.findall(text):
+        year = int(y) + (
+            2000 if len(y) == 2 and int(y) < 70 else 1900 if len(y) == 2 else 0
+        )
+        try:
+            out.append(date(year, int(m), int(d)))
+        except ValueError:
+            pass
     return out
 
 
@@ -79,7 +96,7 @@ def period(header, target, filed):
     header = clean(header)
     if VARIANT.search(header) or NOT_QUARTER.search(header) or PERCENT.search(header):
         return False
-    short = SHORT_Q.search(header)
+    short = SHORT_Q.search(header) or REVERSED_Q.search(header)
     if not QUARTER.search(header) and not short:
         return False
     end = date.fromisoformat(target.get("secEnd") or target["end"])
@@ -101,6 +118,19 @@ def period(header, target, filed):
                 for other in target.get("neighbourEnds", [])
             )
         )
+    months = FISCAL_MONTH.findall(header)
+    if (
+        len(months) == 1
+        and not target.get("neighbourEnds")
+        and len(set(YEAR.findall(header))) == 1
+    ):
+        month, year = months[0]
+        if (
+            q4.MONTHS[end.month - 1].startswith(month.lower()[:3])
+            and end.year == int(year)
+            and 0 <= (date.fromisoformat(filed) - end).days <= 150
+        ):
+            return True
     q = None
     ordinal = Q_ORDINAL.search(header)
     if ordinal:
@@ -138,6 +168,16 @@ class CaptionedTables(q4._TableParser):
         self._caption = ""
 
     def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            self._heights, self._height_row = [], None
+            self._invalid_span = False
+        if tag == "tr" and self._table is not None:
+            self._height_row = []
+        if tag in ("th", "td") and self._row is not None:
+            span = dict(attrs).get("rowspan", "1")
+            if not span or not re.fullmatch(r"[1-9]\d{0,2}", span.strip()):
+                self._invalid_span = True  # zero extends to row-group end; don't guess
+            self._height = q4._attr_count(attrs, "rowspan")
         if tag == "table" and self._table is None:
             self._caption = clean(self._block) or self._previous
             self._block = self._previous = ""
@@ -150,9 +190,19 @@ class CaptionedTables(q4._TableParser):
 
     def handle_endtag(self, tag):
         in_table = self._table is not None
+        if (
+            tag in ("td", "th")
+            and self._cell is not None
+            and self._height_row is not None
+        ):
+            self._height_row.append(self._height)
+        if tag == "tr" and self._row is not None:
+            self._heights.append(self._height_row)
         super().handle_endtag(tag)
         if tag == "table" and in_table and self._table is None:
             self.tables[-1].caption = self._caption
+            self.tables[-1].heights = self._heights
+            self.tables[-1].invalid_span = self._invalid_span
         elif self._table is None and tag in ("p", "div", "h1", "h2", "h3", "h4", "li"):
             if clean(self._block):
                 self._previous = clean(self._block)
@@ -194,11 +244,67 @@ def guidance_table(table):
     return False
 
 
+class Grid(list):
+    """Expanded columns retain actual table/row provenance; cache headers only for this exhibit."""
+
+    @cached_property
+    def starts(self):
+        data, start, starts = False, 0, []
+        for i, row in enumerate(self):
+            starts.append(start)
+            texts = clean(" ".join(t for t, _, _ in row))
+            nums = list(numeric_cells(row))
+            years_only = bool(nums) and all(
+                1900 <= n <= 2099 and n == int(n) for _, _, n, _ in nums
+            )
+            if (
+                QUARTER.search(texts) or NOT_QUARTER.search(texts) or dates(texts)
+            ) and (not nums or years_only):
+                if data:
+                    start, data = i, False
+            elif nums and not years_only:
+                data = True
+        return starts + [start]
+
+
 def grid_rows(table):
-    # Re-use the same span-aware SEC grid as Q4, but refuse unsupported rowspan.
-    if table.rowspan:
-        return []
-    return q4._grid(table)
+    if getattr(table, "invalid_span", False):
+        return Grid()
+    if not table.rowspan:
+        return Grid(q4._grid(table))
+    heights = getattr(table, "heights", ())
+    if len(heights) != len(table):
+        return Grid()
+    grid, active = Grid(), {}
+    for ri, (row, ws, hs) in enumerate(zip(table, table.spans, heights, strict=True)):
+        if len(row) != len(ws) or len(ws) != len(hs):
+            return Grid()
+        active = {c: x for c, x in active.items() if x[0] > ri}
+        occupied = {
+            c for start, (_, w, _) in active.items() for c in range(start, start + w)
+        }
+        # Propagate textual column/section headings; a printed number spanning two rows
+        # must never become a second independent number or GAAP witness.
+        cells = [
+            (txt if re.search("[a-zA-Z]", txt) else "", c, w)
+            for c, (_, w, txt) in active.items()
+        ]
+        col = 0
+        for txt, w, h in zip(row, ws, hs, strict=True):
+            while col in occupied:
+                col += 1
+            if (
+                col + w > 1024
+                or ri + h > len(table)
+                or any(c in occupied for c in range(col, col + w))
+            ):
+                return Grid()
+            cells.append((txt, col, w))
+            if h > 1:
+                active[col] = (ri + h, w, txt)
+            col += w
+        grid.append(sorted(cells, key=lambda x: x[1]))
+    return grid
 
 
 def numeric_cells(row):
@@ -240,25 +346,10 @@ def covers(start, width, point):
 
 def section_start(grid, index):
     """New period headers after data reset the table section and its witnesses."""
-    section, data = 0, False
-    for i, row in enumerate(grid[:index]):
-        texts = " ".join(t for t, _, _ in row)
-        numeric = list(numeric_cells(row))
-        years_only = bool(numeric) and all(
-            1900 <= n <= 2099 and n == int(n) for _, _, n, _ in numeric
-        )
-        period_header = bool(
-            QUARTER.search(texts) or NOT_QUARTER.search(texts) or dates(texts)
-        )
-        if period_header and (not numeric or years_only):
-            if data:
-                section, data = i, False
-        elif numeric and not years_only:
-            data = True
-    return section
+    return grid.starts[index]
 
 
-def header_for(grid, index, point):
+def header_parts(grid, index, point):
     out = []
     for row in grid[section_start(grid, index) : index]:
         values = list(numeric_cells(row))
@@ -269,7 +360,11 @@ def header_for(grid, index, point):
         for t, start, width in row:
             if covers(start, width, point) and clean(t):
                 out.append(clean(t))
-    return " ".join(out)
+    return out
+
+
+def header_for(grid, index, point):
+    return " ".join(header_parts(grid, index, point))
 
 
 def labels_match(label, kind):
@@ -303,6 +398,243 @@ def agrees(value, digits, truth, scale):
     )
 
 
+# Only a heading that names a basis, not an adjustment component or a prose mention.
+GAAP_COLUMN = re.compile(
+    r"(?:u\.?s\.? )?(?:gaap(?: basis)?|as reported|reported(?: results)?)", re.I
+)
+ADJ_COLUMN = re.compile(
+    r"(?:(?:as )?adjusted|(?:non[ -]?gaap)(?: adjusted| results)?|adjusted non[ -]?gaap)",
+    re.I,
+)
+EPS_HEADING = re.compile(
+    r"(?:(?:fully )?diluted (?:eps|(?:earnings|income|loss)(?: \(loss\))? per (?:common )?share)|(?:earnings|income|loss) per diluted (?:common )?share):?",
+    re.I,
+)
+OTHER_BASIS = re.compile(
+    r"\b(?:pro[ -]?forma|ongoing|normalized|preliminary estimate|per unit|segment|currency impact|before (?:tax|special)|as if)\b",
+    re.I,
+)
+TITLE_EPS = re.compile(
+    r"^reconciliation (?:of|between) (?:gaap (?:and|to) non[ -]?gaap|reported (?:and|to) adjusted)\s*[-:]\s*diluted (?:earnings per (?:common )?share|eps)\b",
+    re.I,
+)
+DEFINES_DILUTION = re.compile(
+    r"\badjusted (?:eps|earnings per (?:common )?share) (?:is|represents|means) (?:our |the company's |the )?diluted (?:earnings|income|loss) per (?:common )?share\b",
+    re.I,
+)
+
+
+def field_basis(parts):
+    kinds = set()
+    for t in parts:
+        t = re.sub(r"\s*\(\d+\)\s*$", "", t).strip(" :*†‡")
+        if GAAP_COLUMN.fullmatch(t):
+            kinds.add("gaap")
+        if ADJ_COLUMN.fullmatch(t):
+            kinds.add("adjusted")
+    return next(iter(kinds)) if len(kinds) == 1 else None
+
+
+def anchor_relation(coordinates, t, c, w, r, header, named):
+    ti, col, width, role, h = coordinates
+    # Two explicit ends must agree, even if each separately lies within the normalized date tolerance.
+    if dates(header) and dates(h) and set(dates(header)) != set(dates(h)):
+        return None
+    if t == ti:
+        if role == "adjusted":
+            return "named-basis-columns" if r == "gaap" else None
+        if covers(c, w, col) or covers(col, width, c):
+            return "same-quarter-column"
+    elif role != "adjusted" and named:
+        return "named-quarter-other-table"
+    return None
+
+
+def supplemental(tables, grids, target, filed, factor, prose, operational_currency):
+    """Additional proofs. No ordinal column joins, EPS calculations, or matching a naked number."""
+    candidates, witnesses, mismatches = [], [], []
+    definition = DEFINES_DILUTION.search(prose)
+    for ti, (table, grid) in enumerate(zip(tables, grids, strict=True)):
+        if not grid or guidance_table(table):
+            continue
+        caption = getattr(table, "caption", "")
+        top = [" ".join(t for t, _, _ in row if t) for row in grid[:8]]
+        if NOT_USD.search(" ".join(top[:4]) + " " + caption[:160]):
+            continue
+        units = {m.lower() for m in UNITS.findall(" ".join(top) + " " + caption)}
+        scale = q4.UNIT_FACTOR[next(iter(units))] if len(units) == 1 else None
+        title = next(
+            (
+                t
+                for t in top[:4]
+                if TITLE_EPS.search(clean(t)) and not VARIANT.search(t)
+            ),
+            None,
+        )
+        prior, subbasis = "", None
+        for ri, row in enumerate(grid):
+            label, vals = cell_label(row), list(numeric_cells(row))
+            if not vals:
+                if label:
+                    prior = label
+                    if re.fullmatch(
+                        r"(?:u\.?s\.? )?gaap financial results:?", label, re.I
+                    ):
+                        subbasis = "gaap"
+                    elif re.fullmatch(r"non[ -]?gaap financial results:?", label, re.I):
+                        subbasis = "adjusted"
+                continue
+            if not label or (
+                not PER_SHARE.search(label)
+                and not NET_INCOME.search(label)
+                and label.lower()
+                not in ("basic", "diluted", "eps", "as reported", "as adjusted")
+            ):
+                continue
+            raw_label = label
+            if prior and (
+                label.lower() in ("basic", "diluted")
+                or (
+                    EPS_HEADING.fullmatch(prior)
+                    and (
+                        NET_INCOME.search(label)
+                        or re.fullmatch(r"(?:as )?(?:adjusted|reported)", label, re.I)
+                    )
+                )
+            ):
+                label = prior + " - " + label
+            if (
+                (operational_currency and re.search(r"\boperational\b", label, re.I))
+                or VARIANT.search(label)
+                or VARIANT.search(prior)
+                or NOT_TOTAL.search(label)
+                or OTHER_BASIS.search(label)
+                or NOT_USD.search(label)
+                or (re.search(r"\bbasic\b", label, re.I) and not DILUTED.search(label))
+            ):
+                continue
+            for col, width, value, digits in vals:
+                parts = header_parts(grid, ri, col)
+                header = " ".join(parts)
+                if not period(header, target, filed):
+                    continue
+                role = field_basis(parts)
+                # A repeating column can name a measure (CNMD); an EPS row in
+                # that column is a GAAP EPS, not the income/numerator above it.
+                measure = next((t for t in parts if EPS_HEADING.fullmatch(t)), "")
+                full = label
+                if raw_label.lower() == "eps" and measure:
+                    full = measure
+                if (
+                    not DILUTED.search(full)
+                    and PER_SHARE.search(full)
+                    and (title or (definition and ADJUSTED.search(full)))
+                ):
+                    full = "Diluted - " + full
+                if subbasis == "adjusted" and not ADJUSTED.search(full):
+                    full = "Non-GAAP - " + full
+                is_eps = bool(PER_SHARE.search(full) and DILUTED.search(full))
+                is_adj = bool(ADJUSTED.search(full))
+                meta = {"table": ti, "row": ri, "column": col, "header": header}
+                if raw_label != full and not DILUTED.search(raw_label):
+                    meta["dilutionEvidence"] = (
+                        prior
+                        if DILUTED.search(prior)
+                        else (title or (definition[0] if definition else measure))
+                    )
+                if is_eps and digits >= 2 and (is_adj or role == "adjusted"):
+                    if role != "gaap":
+                        candidates.append((value, meta, role, raw_label, width))
+                    continue
+                if (
+                    role == "adjusted"
+                    or is_adj
+                    or subbasis == "adjusted"
+                    or OTHER_BASIS.search(full)
+                ):
+                    continue
+                # A neutral GAAP row can corroborate its own section, but for a
+                # different table require an explicitly reported/GAAP source.
+                cross_ok = (
+                    role == "gaap" or subbasis == "gaap" or bool(GAAP.search(full))
+                )
+                if is_eps and digits >= 2:
+                    if factor is None or not finite(target.get("epsDiluted")):
+                        continue
+                    if not agrees(value, digits, target["epsDiluted"], 1 / factor):
+                        mismatches.append((ti, col, width, role, header, cross_ok))
+                        continue
+                    kind = "gaap-diluted-eps"
+                elif (
+                    not is_eps
+                    and scale
+                    and labels_match(full, "net-income")
+                    and agrees(value, digits, target.get("netIncome"), scale)
+                ):
+                    kind = "gaap-net-income"
+                else:
+                    continue
+                witness = {
+                    **meta,
+                    "kind": kind,
+                    "label": full,
+                    "printed": value,
+                    "digits": digits,
+                }
+                if kind == "gaap-net-income":
+                    witness["scale"] = scale
+                witnesses.append((ti, col, width, role, cross_ok, witness))
+
+    for value, meta, role, raw, width in candidates:
+        ti, ri, col = (meta[k] for k in ("table", "row", "column"))
+        h = meta["header"]
+        coords = ti, col, width, role, h
+
+        if any(
+            anchor_relation(coords, t, c, w, r, header, named)
+            for t, c, w, r, header, named in mismatches
+        ):
+            continue
+        anchors = [
+            (anchor_relation(coords, t, c, w, r, z["header"], named), z)
+            for t, c, w, r, named, z in witnesses
+        ]
+        anchors = [(method, z) for method, z in anchors if method]
+        if not anchors:
+            continue
+        # A spanning witness that can prove two candidate columns is not uniquely aligned.
+        if any(
+            z["table"] == ti
+            and kind == "same-quarter-column"
+            and sum(
+                covers(s, sw, vc) or covers(vc, vw, s)
+                for s, sw, n, d in numeric_cells(grids[ti][z["row"]])
+                if s == z["column"]
+                for vc, vw, _, _ in numeric_cells(grids[ti][ri])
+            )
+            != 1
+            for kind, z in anchors
+        ):
+            continue
+        method, anchor = next(
+            ((m, w) for m, w in anchors if w["table"] == ti), anchors[0]
+        )
+        # Keep the issuer's words rather than manufacturing a diluted label.
+        yield (
+            value,
+            {
+                "printed": value,
+                "label": raw,
+                "evidence": {
+                    **meta,
+                    "method": method,
+                    "sourceEnd": dates(h)[0].isoformat() if dates(h) else None,
+                    "witnesses": [anchor],
+                },
+            },
+        )
+
+
 def extract(html, target, filed, factor=1):
     """Return all distinct printed values and their same-column evidence; never impute."""
     if target.get("currency") != "USD" or (
@@ -312,6 +644,7 @@ def extract(html, target, filed, factor=1):
     hits = {}
     had_basis_conflict = False
     tables = issuer_tables(html)
+    grids = [grid_rows(t) for t in tables]
     prose = q4.visible_text(html)
     operational_currency = bool(
         re.search(
@@ -326,10 +659,9 @@ def extract(html, target, filed, factor=1):
     # cells. Accept that abbreviated label only when the exact EPS amount
     # also occurs in a diluted-per-share row for this same quarter.
     diluted_amounts = set()
-    for table in tables:
+    for table, grid in zip(tables, grids, strict=True):
         if guidance_table(table):
             continue
-        grid = grid_rows(table)
         for ri, row in enumerate(grid):
             label = cell_label(row)
             if (
@@ -346,7 +678,7 @@ def extract(html, target, filed, factor=1):
     for ti, table in enumerate(tables):
         if guidance_table(table):
             continue
-        grid = grid_rows(table)
+        grid = grids[ti]
         if not grid:
             continue
         text = " ".join(t for row in table for t in row)
@@ -409,7 +741,7 @@ def extract(html, target, filed, factor=1):
                         or VARIANT.search(header)
                     ):
                         continue
-                    previous = grid_rows(tables[ti - 1])
+                    previous = grids[ti - 1]
                     previous_text = " ".join(
                         t for row in tables[ti - 1][:10] for t in row
                     )
@@ -534,6 +866,10 @@ def extract(html, target, filed, factor=1):
                             },
                         },
                     )
+    for value, proven in supplemental(
+        tables, grids, target, filed, factor, prose, operational_currency
+    ):
+        hits.setdefault(value, proven)
     result = list(hits.values())
     return (
         result,
