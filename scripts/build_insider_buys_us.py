@@ -442,6 +442,18 @@ def _index_ciks(raw, accession):
     return found if len(found) > 1 else set()  # One filer alone may be an owner, not the issuer.
 
 
+def _indexed_filers(client, url, record, raw_index):
+    if record["form"] == "4" and "filers" in record:
+        filers = set(record["filers"])
+        return (filers if len(filers) > 1 else set()), raw_index
+    # Legacy receipts lack joint filers. For 4/A the existing safety rule
+    # always checks the current index, since a stale filer list might miss an
+    # affected issuer. Reuse the fetched bytes for all defects on a day.
+    if raw_index is None:
+        raw_index = client.get(url)
+    return _index_ciks(raw_index, record["accession"]), raw_index
+
+
 def _roster(path):
     universe = read(path, {})
     try:
@@ -571,19 +583,6 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                 if db.execute("SELECT 1 FROM day_index WHERE day = ?", (day_text,)).fetchone():
                     read_days.add(day)
 
-                def indexed_filers(record):
-                    nonlocal raw_index
-                    if record["form"] == "4" and "filers" in record:
-                        names = set(record["filers"])
-                        return names if len(names) > 1 else set()
-                    # Legacy receipts lack joint filers. For 4/A the existing
-                    # safety rule always checks the current index, since a
-                    # stale filer list could miss an affected issuer. Reuse the
-                    # fetched bytes for all defects on a day.
-                    if raw_index is None:
-                        raw_index = client.get(url)
-                    return _index_ciks(raw_index, record["accession"])
-
                 if retry_only:
                     priority_indices[day_text] = index
                     ordered = ((a, r) for a, r in index.items() if pending.get(a) == day_text)
@@ -597,7 +596,8 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                     if (record["form"] == "4" and accession not in pending
                             and (accession in excluded or missing.get(accession))):
                         skipped.add(accession)
-                        defects[accession] = (indexed_filers(record), "")
+                        filers, raw_index = _indexed_filers(client, url, record, raw_index)
+                        defects[accession] = (filers, "")
                         filings[accession] = None
                         continue
                     cached = db.execute("SELECT payload FROM filing WHERE accession = ?", (accession,)).fetchone()
@@ -647,9 +647,9 @@ def build(*, client, cache, universe, report, as_of, observed_on=None):
                                     if record["form"] == "4/A":
                                         raise
                             elif not isinstance(exc, FilingDeferred) or record["form"] == "4/A":
-                                issuers = indexed_filers(record)
+                                issuers, raw_index = _indexed_filers(client, url, record, raw_index)
                             if raw is not None and not issuers:
-                                issuers = indexed_filers(record)
+                                issuers, raw_index = _indexed_filers(client, url, record, raw_index)
                             if record["form"] == "4/A":
                                 # A missing amendment can reverse an original.
                                 # Do not accept a single filer as the issuer.
