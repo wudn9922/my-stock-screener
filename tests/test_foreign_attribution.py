@@ -30,3 +30,194 @@ class AttributionTest(unittest.TestCase):
         self.assertIsNone(allocation.revenue({"Revenue": 6115}, 5565, "ifrs-full")[0])
         self.assertEqual(allocation.revenue({"RevenueFromSaleOfGoods": 5565, "Revenue": 6115},
                                             5565, "ifrs-full")[0], (6115, "Revenue"))
+
+
+class FilingBoundaryTest(unittest.TestCase):
+    start, end = "2025-01-01", "2025-12-31"
+
+    def inputs(self):
+        from test_foreign_filing_basis import doc, facts
+        return facts(12345), doc(self.end, {"netIncome": 100, "epsDiluted": 2.50})
+
+    def put(self, payload, tag, val, **options):
+        from test_foreign_filing_basis import put
+        start = options.pop("start", self.start)
+        put(payload, tag, val, start, self.end, **options)
+
+    @staticmethod
+    def apply(d, p, **kw):
+        import foreign_filing_basis as guard
+        import sec_ifrs as sec
+        return guard.apply(d, p, sec.US_GAAP_FOREIGN_BASIS, 12345, "2026-12-27", **kw)
+
+    def test_same_accession_currency_exact_duration_and_consolidation_are_mandatory(self):
+        from copy import deepcopy
+        for bad in ({"a": "other"}, {"unit": "CAD"}, {"start": "2025-02-01"},
+                    {"segment": "A"}, {"dimensions": ["a"]}, {"scenario": "x"}, {"form": "6-K"}):
+            p, d = self.inputs()
+            with self.subTest(bad=bad):
+                self.put(p, "ProfitLoss", 100)
+                self.put(p, "NetIncomeLoss", 95, **bad)
+                before = deepcopy(d)
+                self.assertFalse(self.apply(d, p))
+                self.assertEqual(before, d)
+        p, d = self.inputs()
+        self.put(p, "ProfitLoss", 100)
+        self.put(p, "NetIncomeLoss", 95)
+        p["cik"] = 12346
+        self.assertEqual(self.apply(d, p), [])
+
+    def test_newer_restated_allocation_and_ambiguous_same_filing_not_cherrypicked(self):
+        p, d = self.inputs()
+        for a, total, parent, filed in [("1", 100, 95, "2026-01-15"), ("2", 101, 96, "2026-04-15")]:
+            self.put(p, "ProfitLoss", total, a=a, filed=filed)
+            self.put(p, "NetIncomeLoss", parent, a=a, filed=filed)
+        self.assertFalse(self.apply(d, p))
+        p, d = self.inputs()
+        self.put(p, "ProfitLoss", 100)
+        self.put(p, "NetIncomeLoss", 95)
+        self.put(p, "NetIncomeLoss", 90)  # identical context with conflicting explicit parent values
+        self.assertFalse(self.apply(d, p))
+
+    def test_same_filing_source_audit_and_second_pass_immutable(self):
+        from copy import deepcopy
+
+        import build_financials as financials
+        import foreign_filing_basis
+        p, d = self.inputs()
+        self.put(p, "ProfitLoss", 100)
+        self.put(p, "NetIncomeLoss", 95)
+        self.put(p, "NetIncomeLossAttributableToNoncontrollingInterest", 5)
+        change, = self.apply(d, p)
+        self.assertEqual((change["accn"], change["old"], change["new"], change["period"], change["currency"]),
+                         ("1", 100, 95, "annual", "USD"))
+        self.assertIn(change["kind"], financials.PROVEN_KINDS)
+        self.assertEqual(d["annual"]["values"]["epsDiluted"], [2.5])
+        before = deepcopy(d)
+        self.assertEqual(self.apply(d, p), [])
+        self.assertEqual(before, d)
+        d["annual"]["values"]["netIncome"][0] = 100
+        foreign_filing_basis.retain(d)
+        self.assertEqual(before, d)
+        d["annual"]["values"]["netIncome"][0] = 93
+        foreign_filing_basis.retain(d)
+        self.assertEqual(d["annual"]["values"]["netIncome"], [93])
+
+    def test_new_sec_seed_does_not_publish_a_refuted_positive_tag(self):
+        p, d = self.inputs()
+        self.put(p, "ProfitLoss", -100)
+        self.put(p, "NetIncomeLossAttributableToNoncontrollingInterest", 5)
+        self.put(p, "NetIncomeLoss", 100)
+        self.apply(d, p, fresh_seed=True)
+        self.assertIsNone(d["annual"]["values"]["netIncome"][0])
+        self.assertEqual(d["quality"]["attributionPending"][0]["accessions"], ["1"])
+
+    def test_no_minority_or_equal_never_rewrites_the_old_number(self):
+        p, d = self.inputs()
+        for n, v in [("ProfitLoss", 100), ("NetIncomeLoss", 100), ("NetIncomeLossAttributableToNoncontrollingInterest", 0),
+                     ("NetIncomeLossAvailableToCommonStockholdersBasic", 90)]:
+            self.put(p, n, v)
+        self.assertFalse(self.apply(d, p, fresh_seed=True))
+        self.assertEqual(d["annual"]["values"]["netIncome"], [100])
+        self.assertNotIn("attributionPending", d["quality"])
+
+    def test_reviewed_azn_original_quarter_and_not_ytd_or_currency(self):
+        import foreign_filing_basis
+        import sec_ifrs
+        from test_foreign_filing_basis import doc, facts
+        end = "2016-03-31"
+        p = facts(901832)
+        for unit, old, expected in (("USD", 5_565_000_000, 6_115_000_000),
+                                    ("EUR", 5_565_000_000, 5_565_000_000), ("USD", 5_565, 5_565)):
+            d = doc(end, {"revenue": old, "epsDiluted": 1.25}, frequency="quarterly", currency=unit)
+            changes = foreign_filing_basis.apply(d, p, sec_ifrs.IFRS_BASIS, 901832, "2026-12-27")
+            self.assertEqual(d["quarterly"]["values"]["revenue"], [expected])
+            self.assertEqual(d["quarterly"]["values"]["epsDiluted"], [1.25])
+            if changes:
+                self.assertEqual(changes[0]["accn"], "0001191638-16-002009")
+                self.assertIn("/Archives/edgar/data/901832/", changes[0]["source"])
+                self.assertEqual(changes[0]["sourceEnd"], end)
+
+    def test_full_seed_and_daily_check_share_allocation(self):
+        import refresh_financials_foreign as job
+        import sec_ifrs
+        from test_refresh_financials_foreign import NOW, company
+        p = company()
+        ns = p["facts"]["ifrs-full"]
+        points = ns["ProfitLossAttributableToOwnersOfParent"]["units"]["USD"]
+        last = [x for x in points if x["end"] == self.end and x["form"] == "20-F"][0]
+        held = last["val"] + 1000
+        ns["ProfitLoss"] = {"units": {"USD": [{**last, "val": held}]}}
+        ns["ProfitLossAttributableToNoncontrollingInterests"] = {"units": {"USD": [{**last, "val": 1000}]}}
+        seeded, why = sec_ifrs.build_document(p, "FPI", NOW)
+        self.assertIsNone(why)
+        idx = seeded["annual"]["end"].index(self.end)
+        self.assertEqual(seeded["annual"]["values"]["netIncome"][idx], last["val"])
+        seeded["annual"]["values"]["netIncome"][idx] = held  # historical fallback on next normal rotation
+        restored, revisions = job.apply_basis(seeded, p, p["cik"], NOW.date())
+        self.assertEqual(restored["annual"]["values"]["netIncome"][idx], last["val"])
+        self.assertEqual(len([x for x in revisions if x["kind"] == allocation.KIND]), 1)
+        self.assertIsNone(job.apply_basis(restored, p, p["cik"], NOW.date()))
+
+    def test_new_known_product_only_series_waits_for_same_period_total(self):
+        import foreign_filing_basis
+        import sec_ifrs
+        from test_foreign_filing_basis import doc, facts, put
+        end, start = "2026-03-31", "2026-01-01"
+        p = facts(901832)
+        put(p, "RevenueFromContractsWithCustomers", 5000, start, end, ns="ifrs-full", form="6-K")
+        d = doc(end, {"revenue": 5000}, frequency="quarterly")
+        foreign_filing_basis.apply(d, p, sec_ifrs.IFRS_BASIS, 901832, end, fresh_seed=True)
+        self.assertEqual(d["quarterly"]["values"]["revenue"], [None])
+        self.assertEqual(d["quality"]["attributionPending"][0]["field"], "revenue")
+        d = doc(end, {"revenue": 5000}, frequency="quarterly")
+        put(p, "RevenueFromSaleOfGoods", 5000, start, end, ns="ifrs-full", form="6-K")
+        put(p, "Revenue", 5100, start, end, ns="ifrs-full", form="6-K")
+        foreign_filing_basis.apply(d, p, sec_ifrs.IFRS_BASIS, 901832, end, fresh_seed=True)
+        self.assertEqual(d["quarterly"]["values"]["revenue"], [5100])
+
+    def test_signed_primary_overrides_tag_error_only_for_exact_audited_period(self):
+        import foreign_filing_basis as guard
+        import sec_ifrs
+        from test_foreign_filing_basis import doc, facts
+        p = facts(1161125)
+        d = doc("2021-12-31", {"netIncome": 1_056_317_000_000}, currency="CLP")
+        change, = guard.apply(d, p, sec_ifrs.IFRS_BASIS, 1161125, "2026-12-27")
+        self.assertEqual((change["old"], change["new"]), (1_056_317_000_000, 1_056_316_000_000))
+        d = doc("2021-12-31", {"netIncome": 1_056_316_000_000}, currency="CLP")
+        self.assertEqual(guard.apply(d, p, sec_ifrs.IFRS_BASIS, 1161125, "2026-12-27"), [])
+
+    def test_whole_and_ordinary_are_distinct_in_reviewed_primary_receipts(self):
+        import foreign_filing_basis as guard
+        import sec_ifrs
+        from test_foreign_filing_basis import doc, facts
+        for cik, currency, old, expected in ((1666175, "CAD", 1_961_000_000, 1_799_000_000),
+                (1736541, "CNY", -14_942_601_000, -14_960_821_000),
+                (913353, "USD", 224_553_000, 103_100_000)):
+            with self.subTest(cik=cik):
+                d = doc("2025-12-31", {"netIncome": old}, currency=currency)
+                change, = guard.apply(d, facts(cik), sec_ifrs.US_GAAP_FOREIGN_BASIS, cik, "2026-12-27")
+                self.assertEqual(change["new"], expected)
+                self.assertIn("SEC".lower(), change["source"].lower())
+
+    def test_pending_seed_does_not_resurrect_on_ordinary_vendor_merge(self):
+        from copy import deepcopy
+
+        import foreign_filing_basis
+        p, d = self.inputs()
+        self.put(p, "ProfitLoss", 100)
+        self.put(p, "NetIncomeLossAvailableToCommonStockholdersBasic", 85)
+        self.put(p, "NetIncomeLossAttributableToNoncontrollingInterest", 5)
+        self.apply(d, p, fresh_seed=True)
+        self.assertEqual(d["annual"]["values"]["netIncome"], [None])
+        later = deepcopy(d)
+        later["quality"].pop("attributionPending")
+        later["annual"]["values"]["netIncome"][0] = 100
+        foreign_filing_basis.retain(later, d)
+        self.assertEqual(later["annual"]["values"]["netIncome"], [None])
+        self.assertEqual(later["quality"]["attributionPending"], d["quality"]["attributionPending"])
+        later["annual"]["values"]["netIncome"][0] = 95
+        later["quality"].pop("attributionPending")
+        foreign_filing_basis.retain(later, d)
+        self.assertEqual(later["annual"]["values"]["netIncome"], [95])
+        self.assertNotIn("attributionPending", later["quality"])
