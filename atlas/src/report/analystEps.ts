@@ -53,9 +53,17 @@ export interface AnalystEpsRow {
   filed: number | null;
 }
 
-/** Newest first. A quarter is matched with the one filed quarter that ends near it, else it has no filed EPS. */
-export function analystEpsRows(data: Pick<AnalystEps, 'quarters'>, filed: readonly { end: string; eps: number | null }[]): AnalystEpsRow[] {
-  return [...data.quarters].sort((a, b) => b.end.localeCompare(a.end)).slice(0, SHOWN).map(({ end, actual, estimate }) => {
+/**
+ * Newest first. A quarter is matched with the one filed quarter that ends near it, else it has no filed EPS. The company's
+ * own figures fill the quarters without an estimate: an estimate is only comparable with the figure of its own source.
+ */
+export function analystEpsRows(
+  data: Pick<AnalystEps, 'quarters'>,
+  filed: readonly { end: string; eps: number | null }[],
+  issuer: readonly { end: string; actual: number }[] = [],
+): AnalystEpsRow[] {
+  const own = issuer.filter(({ end }) => !data.quarters.some((quarter) => daysApart(quarter.end, end) <= NEAR_DAYS));
+  return [...data.quarters, ...own.map((quarter) => ({ ...quarter, estimate: null }))].sort((a, b) => b.end.localeCompare(a.end)).slice(0, SHOWN).map(({ end, actual, estimate }) => {
     const near = filed.filter((quarter) => daysApart(quarter.end, end) <= NEAR_DAYS);
     return {
       end, actual, estimate,

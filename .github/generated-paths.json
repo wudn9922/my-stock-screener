@@ -1,7 +1,7 @@
 {
   "branch": "generated",
   "owners": {
-    "adjustedEpsUs": ["docs/report/adjusted-eps/us.json", ".cache/adjusted-eps-us-state.json"],
+    "adjustedEpsUs": ["docs/report/adjusted-eps/us.json", "docs/report/adjusted-eps/us-view.json", ".cache/adjusted-eps-us-state.json"],
     "nightlyMarketSlices": ["docs/report/nightly-market-slices.json"],
     "insiderBuysUs": ["docs/report/insider-buys-us.json", "docs/report/insider-buys-us-progress.json"],
     "calendar": ["docs/report/market-calendar.json"],
