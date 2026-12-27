@@ -69,7 +69,8 @@ Annual horizon: up to YEAR_SLOTS (10) YoY values, computed from the financials f
 up to 19 years). The Taiwan statements (MOPS) and the SEC frames have only a few annual periods and keep
 RECENT_YEAR_SLOTS (3) values. A source's annual block only competes when it has a YoY value within its
 newest RECENT_YEAR_SLOTS years (the choice is the same as with the 3-year horizon); its older years come
-with it when it wins.
+with it when it wins. If a basis hold removes the only recent comparison, remaining historical slots
+are kept only in the absence of any eligible recent block.
 """
 import json
 import math
@@ -166,6 +167,7 @@ def read_periods(section, quarterly, market=None):
     fqs = section.get("fq") if isinstance(section.get("fq"), list) else []
     srcs = section.get("src") if isinstance(section.get("src"), list) else []
     eps_d, eps_b = column(values, "epsDiluted", count), column(values, "epsBasic", count)
+    marks = section.get("yearBasis") or []
     eps_quality = section.get("epsQuality") if isinstance(section.get("epsQuality"), list) else []
     revenue, shares = column(values, "revenue", count), column(values, "dilutedShares", count)
     income = column(values, "netIncome", count)
@@ -191,7 +193,10 @@ def read_periods(section, quarterly, market=None):
                 gated["epsB"] = eps_b[i]
             eps_b[i] = None
         src = srcs[i] if i < len(srcs) and isinstance(srcs[i], str) else "yahoo"
+        mark = (marks[i] or {}) if i < len(marks) else {}
         periods.append({
+            **({"mixed": True} if mark.get("revenue") else {}),
+            **({"mixedEps": True} if mark.get("epsDiluted") else {}),
             "end": end, "day": day, "fy": fy, "fq": fq,
             "epsD": eps_d[i], "epsB": eps_b[i], "rev": revenue[i], "shares": shares[i], "ni": income[i],
             "cost": cost[i], "gross": gross[i],
@@ -330,6 +335,7 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
     step = 4 if quarterly else 1
     eps, rev, mask, derived, excluded = [], [], 0, 0, 0
     latest_eps_pair = None
+    held_recent = False
     for slot in range(slots):
         current, base = by_number.get(top - slot), by_number.get(top - slot - step)
         if current is None or base is None or not same_period(current, base):
@@ -347,6 +353,15 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
                     excluded |= 1 << slot
         else:
             value, turn, revenue = pair(current, base)
+        if current.get("mixed") or base.get("mixed"):
+            if not quarterly and slot < RECENT_YEAR_SLOTS and revenue is not None:
+                held_recent = True
+            revenue = None
+        if current.get("mixedEps") or base.get("mixedEps"):
+            if not quarterly and slot < RECENT_YEAR_SLOTS and (value is not None or turn):
+                held_recent = True
+            value, turn = None, False
+            excluded &= ~(1 << slot)
         if quarterly and slot == 0 and value is not None:
             # Data already passed the same share-basis and low-confidence guards as YoY.
             for field, basis in (("epsD", "diluted"), ("epsB", "basic")):
@@ -370,7 +385,8 @@ def yoy_series(periods, quarterly, slots, events, today, stale_days, pair=None):
     if not (eps or rev or mask):
         return None
     return {"eps": eps, "rev": rev, "mask": mask, "end": latest["end"], "src": latest["src"],
-            "derived": derived, "excluded": excluded, "latestEpsPair": latest_eps_pair}
+            "derived": derived, "excluded": excluded, "latestEpsPair": latest_eps_pair,
+            **({"heldRecent": True} if held_recent else {})}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -610,7 +626,7 @@ def recompute_derived_q4(document, quarterly, annual, splits=None):
         pieces = {period["fq"]: period for period in quarterly
                   if period.get("fy") == q4["fy"] and period.get("fq") in (1, 2, 3) and period["day"] < q4["day"]}
         q3 = pieces.get(3)
-        if year is None or q3 is None:
+        if year is None or q3 is None or any(p.get("mixedEps") for p in (year, q4, *pieces.values())):
             continue
         crossing = abs(factor(q3) / factor(year) - 1) > 1e-6 or abs(factor(q4) / factor(year) - 1) > 1e-6
         if not crossing:
@@ -727,7 +743,12 @@ def choose_block(blocks, slots):
 def merge_candidates(key, candidates):
     """candidates: [(quality level or None, quarterly block, annual block)] → one row (or None)."""
     q = choose_block([candidate[1] for candidate in candidates], QUARTER_SLOTS)
-    y = choose_block([candidate[2] for candidate in candidates], RECENT_YEAR_SLOTS)
+    annual = [candidate[2] for candidate in candidates]
+    y = choose_block(annual, RECENT_YEAR_SLOTS)
+    # Keep older valid pairs when a field hold suppressed the last recent comparison.
+    # Historical slots cannot displace a source with a usable recent pair.
+    if y is None:
+        y = choose_block([b for b in annual if b and b.get("heldRecent")], YEAR_SLOTS)
     level = None
     for candidate in candidates:
         if candidate[0] and ((q is not None and candidate[1] is q) or (y is not None and candidate[2] is y)):
@@ -846,6 +867,36 @@ def coverage(rows, files):
     return stats
 
 
+def screen_mixed(block, section, quarterly):
+    """Gate both endpoints of packed alternatives without losing unrelated historical slots."""
+    marks = (section or {}).get("yearBasis") or []
+    if not block or not any(marks):
+        return block
+    stop = parse_day(block.get("end"))
+    if not stop:
+        return None
+    blocked = {"eps": set(), "rev": set()}
+    for end, mark in zip(section["end"], marks, strict=False):
+        if mark and (d := parse_day(end)):
+            offset = round((stop - d).days / (91.31 if quarterly else 365.25))
+            for name, field in (("eps", "epsDiluted"), ("rev", "revenue")):
+                if mark.get(field):
+                    blocked[name].update((offset, offset - (4 if quarterly else 1)))
+    result = dict(block)
+    for name, slots in blocked.items():
+        result[name] = [None if i in slots else value for i, value in enumerate(block[name])]
+    for key in ("mask", "excluded"):
+        if key in block:
+            result[key] = block[key] & ~sum(1 << i for i in blocked["eps"] if i >= 0)
+    for i in blocked["eps"] | blocked["rev"]:
+        if i >= 0 and result.get("derived") and not (result.get("mask", 0) & (1 << i)) and not any(
+                i < len(result[name]) and result[name][i] is not None for name in blocked):
+            result["derived"] &= ~(1 << i)
+    if 0 in blocked["eps"]:
+        result["latestEpsPair"] = None
+    return result
+
+
 def build_document(files, now, extra=None, *, universe=None):
     """files: [(key, financials document)]; extra: {key: [(level, q block, y block)]} of the other sources."""
     today = now.date()
@@ -867,6 +918,9 @@ def build_document(files, now, extra=None, *, universe=None):
                     for level, q, y in candidates.get(key, [])
                 ]
         if isinstance(document, dict) and candidates.get(key):
+            candidates[key] = [(level, screen_mixed(q, document.get("quarterly"), True),
+                                screen_mixed(y, document.get("annual"), False))
+                               for level, q, y in candidates[key]]
             blocked = {
                 side: [(end, field) for _, end, _, field, _, _, hold in
                        basis_checks(document.get(kind) or {}, financial_issuer=finance, symbol=key) if hold]

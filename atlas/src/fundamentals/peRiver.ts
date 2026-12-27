@@ -178,7 +178,7 @@ function periodsOf(series: FinancialSeries, kind: 'quarter' | 'annual', market: 
     const gated = market === 'US';
     const diluted = gated && !gradeUsable(evidence?.epsDiluted, isQ4) ? null : (series.values.epsDiluted[index] ?? null);
     const basicValue = gated && !gradeUsable(evidence?.epsBasic, isQ4) ? null : (series.values.epsBasic[index] ?? null);
-    const raw = diluted ?? basicValue;
+    const raw = kind === 'quarter' && series.yearBasis?.[index]?.epsDiluted ? null : diluted ?? basicValue;
     const eps =
       raw === null || Number.isNaN(splitFactor) ? null : typeof periodBasis !== 'number' ? periodBasis.eps : splitFactor === 1 ? raw : raw / splitFactor;
     const filed = diluted !== null ? evidence?.epsDilutedFiled : evidence?.epsBasicFiled;

@@ -65,6 +65,14 @@ class DigestTests(unittest.TestCase):
         doc["quarterly"]["values"]["grossProfit"][0] = None
         self.assertEqual([r["kind"] for r in digest.margin_events(doc, prev, TODAY)], ["operating-margin"])
 
+    def test_gross_and_operating_margin_depend_on_sales_only(self):
+        prev = 2026 * 4 + 2
+        doc = financial()
+        doc["quarterly"]["yearBasis"] = [None, {"netIncome": "quarter-versions", "epsDiluted": "incomplete"}]
+        self.assertEqual(digest.margin_events(doc, prev, TODAY), digest.margin_events(financial(), prev, TODAY))
+        doc["quarterly"]["yearBasis"][0] = {"revenue": "A-recast-annual"}
+        self.assertEqual(digest.margin_events(doc, prev, TODAY), [])
+
     def test_sec_only_actual_restatement_and_effective_date(self):
         doc = financial()
         doc["quality"] = {"revisions": [

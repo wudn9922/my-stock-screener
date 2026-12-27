@@ -34,6 +34,8 @@ except ModuleNotFoundError as error:  # Direct invocation: python scripts/<name>
     import jsonio
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.conservative_pe_quantitative import comparable_statement
+
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs/report/conservative-pe"
 BUDGET = ROOT / "docs/report/conservative-pe-budget.json"
@@ -2138,7 +2140,7 @@ def tw_quarter_number(raw):
 def reported_trend(symbol, financials=None):
     """Latest, previous and year-ago quarters from the project's official statements: growth, margins, capex."""
     try:
-        data = json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8")))
         quarters = data["quarterly"]
         ends, values = quarters["end"], quarters["values"]
     except (OSError, ValueError, KeyError, TypeError):
@@ -2231,7 +2233,7 @@ def reported_trend(symbol, financials=None):
 def net_income_move(symbol, financials=None):
     """One sentence on which lines moved the latest quarter's net income against a year earlier; small parts are left out."""
     try:
-        data = json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8")))
         end, values, currency = data["quarterly"]["end"], data["quarterly"]["values"], data["currency"]
         old, new = ({key: values[key][index] for key in ("operatingIncome", "pretaxIncome", "netIncome")} for index in (-5, -1))
         gross = [values["grossProfit"][index] for index in (-5, -1)] if values.get("grossProfit") else [None, None]
@@ -2281,7 +2283,7 @@ def monthly_snapshot(path, modified):
 def yearly_net_income(symbol, financials=None):
     """The last four quarters' net income in millions: the scale an announced amount is read against."""
     try:
-        data = json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8"))
+        data = comparable_statement(json.loads((Path(financials or FINANCIALS) / f"{symbol}.json").read_text(encoding="utf-8")))
         rows = data["quarterly"]["values"]["netIncome"][-4:]
         currency = data["currency"]
     except (OSError, ValueError, KeyError, TypeError):

@@ -61,6 +61,17 @@ class StoredQ4Tests(unittest.TestCase):
                                  tuple(points(facts, "revenue")[i]["accn"] for i in (3, 2, 5)))
                 self.assertIsNone(repair.repair_document(fixed, facts, TODAY))
 
+    def test_marked_field_neither_triggers_nor_gets_rewritten_by_other_line(self):
+        doc, facts = sample()
+        doc["annual"]["yearBasis"] = [{"revenue": "A-recast-annual"}]
+        self.assertIsNone(repair.repair_document(doc, facts, TODAY))
+        doc["annual"]["yearBasis"] = [None]
+        doc["quarterly"]["yearBasis"] = [None, {"netIncome": "quarter-versions"}, None, None]
+        doc["quarterly"]["values"]["netIncome"][-1] = 12*M
+        fixed = repair.repair_document(doc, facts, TODAY)
+        self.assertEqual(fixed["quarterly"]["values"]["revenue"][-1], 20_367*M)
+        self.assertEqual(fixed["quarterly"]["values"]["netIncome"], doc["quarterly"]["values"]["netIncome"])
+
     def test_normal_and_unrelated_wrong_quarters_untouched(self):
         for old in (20_367*M, 1_926*M + 1, None):
             doc, facts = sample()

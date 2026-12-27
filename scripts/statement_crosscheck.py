@@ -112,6 +112,9 @@ def american(document, record, market_cap, price, per_ads=1):
         for name, label in (("revenue", "營收"), ("netIncome", "淨利")):
             total, parts = annual.value(name, i), [quarterly.value(name, j) for j in quarters]
             if total is not None and len(parts) == 4 and None not in parts:
+                if (annual.label("yearBasis", i) or {}).get(name) == "A-recast-annual":
+                    note("us-year", None)
+                    continue
                 marker = quarterly.label("secFilingBasis", quarters[-1]) or {}
                 if (marker.get("q4Evidence") and [quarterly.label("fq", j) for j in quarters] == [1, 2, 3, 4]
                         and sec_q4_repair.explained(marker, name, total, parts,
